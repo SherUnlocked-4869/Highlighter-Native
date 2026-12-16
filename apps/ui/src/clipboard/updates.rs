@@ -95,35 +95,44 @@ impl Panel {
         if let Some((writer, _)) = &mut self.archive {
             writer.queue(&self.history);
         }
-        let (mut rows, counts) =
+        let (matches, counts) =
             self.history
                 .filter_view(&self.query, self.category, self.pinned_only);
         self.counts = counts;
-        // Keep the selection in the loaded range when new arrivals move it across a page boundary.
-        if matches!(change, Change::Select(None)) {
-            self.limit = grid::PAGE;
-        }
+        let top = self.item_anchor();
+        let index_of = |id| matches.iter().position(|&row| row == id);
         let keep = match change {
             Change::Select(id) => id,
             Change::Remove(_) => None,
             _ => self.selected,
         };
-        if let Some(index) = keep.and_then(|id| rows.iter().position(|v| *v == id)) {
-            self.limit = self
-                .limit
-                .max((index + 1).div_ceil(grid::PAGE) * grid::PAGE);
+        let mut end = self.limit.max(grid::PAGE);
+        if matches!(change, Change::Select(None)) {
+            end = grid::PAGE;
+        } else if matches!(change, Change::Background(_)) && self.limit >= grid::VIEW {
+            // Keep a scrolled page in place when newer records arrive above it.
+            if let Some(index) = self.rows.first().and_then(|id| index_of(*id)) {
+                end = index + self.rows.len();
+            }
         }
-        self.more = rows.len() > self.limit;
-        rows.truncate(self.limit);
-        let update = change.reconcile(
-            &self.rows,
-            &rows,
-            self.selected,
-            self.recent,
-            self.item_anchor(),
-        );
+        if let Some(index) = keep.and_then(index_of) {
+            if index >= end || index < end.saturating_sub(grid::VIEW) {
+                end = (index + 1).div_ceil(grid::PAGE) * grid::PAGE;
+            }
+        }
+        self.limit = end.min(matches.len());
+        self.more = matches.len() > self.limit;
+        let rows = matches[self.limit.saturating_sub(grid::VIEW)..self.limit].to_vec();
+        let outside = match change {
+            Change::Background(id) if !rows.contains(&id) && index_of(id).is_some() => Some(id),
+            Change::Select(_) => None,
+            _ => self
+                .recent
+                .filter(|id| !rows.contains(id) && index_of(*id).is_some()),
+        };
+        let update = change.reconcile(&self.rows, &rows, self.selected, self.recent, top);
         self.selected = update.selected;
-        self.recent = update.recent;
+        self.recent = outside.or(update.recent);
         if !update.keep_preview {
             self.preview = false;
             self.sync_preview(cx);
@@ -145,6 +154,10 @@ impl Panel {
         let Some(id) = self.recent else { return };
         if !self.search_ready(cx) || self.pending_copy.is_some() || self.publishing {
             return;
+        }
+        if !self.rows.contains(&id) {
+            self.limit = grid::PAGE;
+            self.refresh(Some(id), cx);
         }
         let Some(item_ix) = self.rows.iter().position(|&row| row == id) else {
             return;

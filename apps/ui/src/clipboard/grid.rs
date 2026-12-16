@@ -5,6 +5,7 @@ use gpui::{AnyElement, ListOffset, WeakEntity};
 use std::ops::Range;
 
 pub(super) const PAGE: usize = 50;
+pub(super) const VIEW: usize = 3 * PAGE;
 pub(super) struct Grid {
     cols: usize,
     height: i32,
@@ -96,18 +97,26 @@ impl Panel {
         {
             return;
         }
-        let top = self.item_anchor();
-        self.limit += PAGE;
-        let (mut rows, _) = self
+        let mut top = self.item_anchor();
+        let (rows, _) = self
             .history
             .filter_view(&self.query, self.category, self.pinned_only);
-        if !rows.starts_with(&self.rows) {
+        let old_start = self.limit.saturating_sub(self.rows.len());
+        if rows.get(old_start..self.limit) != Some(self.rows.as_slice()) {
             self.refresh(None, cx);
             return;
         }
+        self.limit = (self.limit + PAGE).min(rows.len());
         self.more = rows.len() > self.limit;
-        rows.truncate(self.limit);
-        self.rows = Rc::new(rows);
+        let start = self.limit.saturating_sub(VIEW);
+        // Mixed tiles may straddle the trimmed prefix. The first surviving
+        // cell shares the old row's vertical offset even if columns shift.
+        top.item_ix = top.item_ix.saturating_sub(start - old_start);
+        self.rows = Rc::new(rows[start..self.limit].to_vec());
+        if self.selected.is_some_and(|id| !self.rows.contains(&id)) {
+            self.selected = None;
+            self.sync_preview(cx);
+        }
         self.invalidate_intent();
         self.reset_grid();
         self.scroll_anchor(top);
