@@ -45,21 +45,21 @@ fn snapshot(root: u32) -> io::Result<Totals> {
             rows.push((row.th32ProcessID, row.th32ParentProcessID, row.cntThreads));
             ok = Process32NextW(snap, &mut row);
         }
+        let end = GetLastError();
         CloseHandle(snap);
-        let mut ids = vec![root];
+        if end != ERROR_NO_MORE_FILES {
+            return Err(io::Error::from_raw_os_error(end as i32));
+        }
+        let mut ids = vec![(root, 0)];
         let mut index = 0;
         while index < ids.len() {
-            let id = ids[index];
+            let (id, parent_created) = ids[index];
             index += 1;
-            for &(pid, parent, count) in &rows {
-                if pid == id {
-                    total.threads += count
-                }
-                if parent == id && !ids.contains(&pid) {
-                    ids.push(pid)
-                }
-            }
-            let p = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, id);
+            let p = OpenProcess(
+                PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SYNCHRONIZE,
+                0,
+                id,
+            );
             if p.is_null() {
                 return Err(io::Error::last_os_error());
             }
@@ -80,12 +80,39 @@ fn snapshot(root: u32) -> io::Result<Totals> {
                     &mut times[3],
                 ) != 0;
             let err = io::Error::last_os_error();
+            let state = WaitForSingleObject(p, 0);
+            let wait_error = io::Error::last_os_error();
             CloseHandle(p);
             if !success {
                 return Err(err);
             }
+            // Holding a handle keeps a process object queryable even after exit.
+            // Its remaining memory counters cannot represent an idle sample.
+            if state == WAIT_FAILED {
+                return Err(wait_error);
+            }
+            if state != WAIT_TIMEOUT {
+                return Err(io::Error::other("process exited during sampling"));
+            }
+            let created = ticks(times[0]);
+            if created < parent_created {
+                // Stale parent PID from an earlier process with the same ID.
+                continue;
+            }
+            let threads = rows.iter().find(|r| r.0 == id).map(|r| r.2).unwrap_or(0);
+            if threads == 0 {
+                return Err(io::Error::other(
+                    "process missing from live thread snapshot",
+                ));
+            }
+            total.threads += threads;
+            for &(pid, parent, _) in &rows {
+                if parent == id && !ids.iter().any(|entry| entry.0 == pid) {
+                    ids.push((pid, created));
+                }
+            }
             total.processes += 1;
-            total.identities.push((id, ticks(times[0])));
+            total.identities.push((id, created));
             total.cpu += ticks(times[2]) + ticks(times[3]);
             total.handles += n;
             total.private += mem.PrivateUsage;
@@ -282,4 +309,18 @@ fn self_sample() {
     let t = snapshot(std::process::id()).unwrap();
     assert!(t.private > 0 && t.working > 0 && t.handles > 0 && t.threads > 0);
     assert_ne!(status(3), "ok");
+}
+
+#[test]
+fn an_exited_process_is_not_an_idle_sample() {
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .creation_flags(0x08000000)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(snapshot(child.id()).is_err());
+    drop(child);
 }
