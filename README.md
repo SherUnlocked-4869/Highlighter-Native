@@ -2,7 +2,7 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**0.2.0 Windows x64 安装包已交付，待用户实机确认。** 上一版用户报告安装后没有主界面、托盘左键单击无响应、右键菜单跳到副屏、截图工具栏大量缺项、新贴图出现自动穿透。新包包含针对这些问题的修改，完整功能与原版交互仍在对齐。
+**0.3.0 Windows x64 安装包已交付，待用户实机确认。** 用户在早期开发版报告安装后没有主界面、托盘左键单击无响应、右键菜单跳到副屏、截图工具栏大量缺项、新贴图出现自动穿透。新包包含针对这些问题的修改，完整功能与原版交互仍在对齐。
 
 [新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
@@ -19,6 +19,11 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 | 划词与剪贴板 | 保留选文、焦点和现有条目。用户没有请求时不抢前台、不改系统剪贴板 |
 
 ## 现有版本
+
+- [Highlighter Native 0.3.0 安装包](dist/Highlighter-Native-Setup-0.3.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.3.0-x64.exe.sha256)。安装前从托盘退出旧 Native，可手动选择安装位置。未签名，未测试或代为安装。
+- 0.3.0 新增模型设置、划词翻译和解释、自定义指令、追问、截图翻译、成品样式、拆图及剪贴板容量管理和分层预览。AI 操作需自行配置供应商，可能产生费用，详见[使用说明](docs/tools-guide.txt)。
+
+### 历史版本
 
 - [Highlighter Native 0.2.0 安装包](dist/Highlighter-Native-Setup-0.2.0-x64.exe) 与 [SHA-256](dist/Highlighter-Native-Setup-0.2.0-x64.exe.sha256) 仅保留在本地，未签名。安装前请退出旧 Native。可以输入或浏览选择安装目录。保留原版 Highlighter。
 - 0.2.0 包含主界面、划词浮条、剪贴板历史、截图与贴图。自动划词、剪贴板记录和快捷键默认关闭，可在主界面设置。未包含视频录制。本次交付没有运行测试或安装程序。
