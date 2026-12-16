@@ -10,14 +10,18 @@
 
 ## 先试用三项工具
 
-**安装试用版** 在本地 `dist/Highlighter-Native-Setup-0.1.0-x64.exe`，旁边有同名 `.sha256`。适用于 Windows 11 x64，需 Microsoft Visual C++ v14 x64 运行库及扩展副屏。安装包未签名。保存所需内容并从托盘退出已有的 Native 便携版或安装版，再双击 Setup。
+**可自选目录的安装试用版 r2** 在本地 `dist/Highlighter-Native-Setup-0.1.0-r2-x64.exe`，旁边有同名 `.sha256`。适用于 Windows 11 x64，需 Microsoft Visual C++ v14 x64 运行库及扩展副屏。安装包未签名。保存所需内容并从托盘退出已有的 Native 便携版或安装版，再双击 r2。
 
-安装到当前账户的 `%LOCALAPPDATA%\Programs\Highlighter Native`。从开始菜单打开 Highlighter Native 即可在副屏看到工具菜单，已运行时也可右键托盘蓝底黄笔图标。没有扩展副屏时只提供连接提示与退出项。安装版不导入原版数据，卸载保留已保存的截图。详见[使用说明](docs/tools-guide.txt)。
+**选择安装位置**。选完快捷方式，点「下一步」。在「安装到」框中输入完整路径或点「浏览」，核对最终目录后再安装。首次默认使用当前账户的 `%LOCALAPPDATA%\Programs\Highlighter Native`，后续默认上次安装位置。请选择可写的本地独立文件夹。变更位置需要在向导中确认，原有截图留在旧目录。只移除清单内的程序文件，不递归清理目录。
+
+从开始菜单打开 Highlighter Native 即可在副屏看到工具菜单，已运行时也可右键托盘蓝底黄笔图标。没有扩展副屏时只提供连接提示与退出项。安装版不导入原版数据，卸载保留已保存的截图。详见[使用说明](docs/tools-guide.txt)。
 
 最新开发构建入口为 `target/release/highlighter-host.exe`。宿主、`highlighter-native.exe` 和 `selection-toolbar.exe` 必须配套使用。第五版便携包 `dist/Highlighter-Native-0.1.0-tools5-win-x64.zip` 和包内说明仍对应 `24d53e2`，不含最近的直接复制识别文字、键盘导航、浮条布局与贴图操作保护。
 
 **最新构建快捷操作**
 
+- 在可交互贴图上按 Ctrl+滚轮以鼠标为中心缩放，贴图有焦点时按 Ctrl+0 恢复 1:1。显示尺寸不改变复制、另存或识字的原始像素。
+- 划词浮条收到原应用的重选、滚动或位置变化通知后自动收起。部分自绘控件不发送通知，点击时仍会复核选文。
 - 剪贴板用 Tab 和 Shift+Tab 切换焦点。分类栏用左右键切换，向下进入结果。列表按 Home / End 跳到首尾，Page Up / Page Down 翻页，预览中可用同一组键滚动长文。搜索框和列表按 Enter 复制选中项，按钮用 Enter 或空格执行其标明的操作。Ctrl+F 回到搜索框。
 - 图片预览识字成功后，点「复制文字」或按 Ctrl+T 直接复制识别结果，保留原图和当前预览。Ctrl+Shift+T 或按住 Shift 点「复制文字」可请求跳过历史。底部「复制」仍复制原图。需要独立文字条目时点「收录识别文字」。
 - 截图未标注时可拖动八个手柄调整选区，Ctrl+拖动平移。F7 可隐藏工具和手柄。F8 进入文字模式，单击或拖动定位，Shift+单击另起一处。退格可整组删除组合字或表情，Ctrl+Z 一次恢复。黑色遮挡始终盖住文字和笔迹。

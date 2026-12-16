@@ -1,12 +1,16 @@
 # Highlighter Native 新会话交接
 
-2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。本地入口 `target/release/highlighter-host.exe` 对应 `b3fb8f4`，Setup 对应 `adb504c`，受控投递开发构建截至 `da5416c`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[最新操作](../README.md)和[本批进度](progress.md)。
+2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。本地 release 程序截至 `b812591`，Setup r2 对应 `1dd4d72`，受控投递开发构建截至 `da5416c`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[最新操作](../README.md)和[本批进度](progress.md)。
 
 ## 用户最新要求，优先执行
 
+> 不能指定安装路径，要能手动修改安装路径
+
+当前交付 `dist/Highlighter-Native-Setup-0.1.0-r2-x64.exe` 支持手填路径或浏览目录，已有安装可在确认后迁移，旧截图留在原处。成品静态核对已确认路径框与浏览按钮可用。独立路径验证命令遭策略拦截，未运行用户安装流程。r2 同时包含贴图 Ctrl+滚轮缩放、Ctrl+0 恢复及来源变化时收起旧划词浮条。三程序编译、两项新增纯逻辑测试及解包核对通过。不要重跑 `trial_a_`、重复打包或代为安装。详见[进度](progress.md)。
+
 > 这轮结束后交付一个setup安装包，我安装使用看看
 
-已交付 `dist/Highlighter-Native-Setup-0.1.0-x64.exe` 和同名 `.sha256`。三个程序编译和包内 7 文件解包核对通过。未签名，由用户自行安装。未实测安装、更新、卸载及安装后操作。不要为补记录重打包或代为安装。保留全部历史便携包，依赖声明缺项见[进度](progress.md)。
+初版 `dist/Highlighter-Native-Setup-0.1.0-x64.exe` 和同名 `.sha256` 留作历史记录，该版固定目录。安装包未签名，由用户自行安装。保留全部历史便携包，依赖声明缺项见[进度](progress.md)。
 
 > 进度太慢了，你测试太频繁了，资源有限，你应该将主要精力聚焦在开发，不要参考文档中的人力安排，给我把效率提升100倍，项目推进速度提升100倍
 
