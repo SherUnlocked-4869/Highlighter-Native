@@ -30,17 +30,26 @@ impl Home {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = if page == 3 && name == PAGES[page].0 {
-            self.capture_form.tab
-        } else {
-            tab
+        let tab = match page {
+            0 if name == PAGES[page].0 => self.quick_tab,
+            3 if name == PAGES[page].0 => self.capture_form.tab,
+            _ => tab,
         };
         self.navigate(page, tab, w, cx);
-        if self.settings_scroll().is_none()
-            || name == PAGES[page].0
-            || (page == 0 && name == "快捷键")
-        {
+        if self.settings_scroll().is_none() || name == PAGES[page].0 {
             return;
+        }
+        if page == 0 {
+            if tab != 0 && name == TABS[tab] {
+                w.focus(&self.quick_focus[tab], cx);
+                return;
+            }
+            if tab == SHORTCUTS_TAB
+                && let Some((_, (cmd, _, _, _))) = quick_commands().find(|(_, row)| row.1 == name)
+                && let Some(i) = KEY_COMMANDS.iter().position(|&key| key == cmd)
+            {
+                w.focus(&self.key_focus[i], cx);
+            }
         }
         let label = match (page, name) {
             (1, "跳转 · 打开链接") => "跳转",

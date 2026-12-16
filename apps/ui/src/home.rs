@@ -103,105 +103,111 @@ const PAGES: [(&str, &str); 9] = [
     ("系统与数据", "\u{e950}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
-const COMMANDS: [(usize, &str, &str, &str); KEY_COMMANDS.len()] = [
-    (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
-    (REGION_DELAY, "延迟截图", "倒计时后开始区域截图", "\u{e916}"),
-    (
-        REGION_PIN,
-        "固定到屏幕",
-        "截图完成后直接贴到桌面",
-        "\u{e718}",
-    ),
-    (
-        REGION_OCR,
-        "文本识别",
-        "截图后提取中文、英文等文字",
-        "\u{e8d2}",
-    ),
-    (
-        REGION_TABLE,
-        "表格识别",
-        "恢复截图中的行列并保存到 Excel",
-        "\u{e80a}",
-    ),
-    (
-        REGION_QR,
-        "二维码识别",
-        "扫描二维码内容或打开其中的链接",
-        "\u{ed14}",
-    ),
-    (
-        REGION_TRANSLATE,
-        "文本识别翻译",
-        "识别选区文字并在贴图原位显示译文",
-        "\u{e8c1}",
-    ),
-    (
-        REGION_COPY,
-        "复制到剪贴板",
-        "完成选区后立即复制",
-        "\u{e8c8}",
-    ),
-    (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
-    (REGION_FULL, "截取全屏", "捕获鼠标所在显示器", "\u{e740}"),
-    (REGION_FOCUS, "当前焦点窗口", "捕获当前活动窗口", "\u{e737}"),
-    (
-        CLIPBOARD,
-        "剪贴板历史",
-        "查看、搜索和粘贴本地记录",
-        "\u{e77f}",
-    ),
-    (
-        EXPLAIN_CLIPBOARD,
-        "解释剪贴板文本",
-        "只读剪贴板并送入解释窗口，不写回剪贴板",
-        "\u{e8bd}",
-    ),
-    (
-        PIN_LOCAL,
-        "固定本地图片",
-        "选择图片并固定到桌面",
-        "\u{e718}",
-    ),
-    (
-        OPEN_PICTURES,
-        "打开图片目录",
-        "打开默认截图保存位置",
-        "\u{e8da}",
-    ),
-    (
-        OPEN_GALLERY,
-        "打开截图历史",
-        "回顾、复制和重新编辑截图",
-        "\u{e81c}",
-    ),
-    (REGION_FAST, "快速保存", "将选区直接保存为 PNG", "\u{e74e}"),
-    (
-        REGION_SAVE_AS,
-        "另存为",
-        "选择截图文件名及保存位置",
-        "\u{e792}",
-    ),
-    (
-        EXIT_THROUGH,
-        "取消全部穿透",
-        "立即让所有贴图退出点击穿透状态",
-        "\u{e718}",
-    ),
-    (
+const SHORTCUTS_TAB: usize = 2;
+type QuickCommand = (usize, &'static str, &'static str, &'static str);
+// The launch tabs, all-shortcuts list and search share one ordered catalogue.
+// The final group has no launcher: selection happens in the foreground app.
+const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
+    &[
+        (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
+        (REGION_DELAY, "延迟截图", "倒计时后开始区域截图", "\u{e916}"),
+        (
+            REGION_PIN,
+            "固定到屏幕",
+            "截图完成后直接贴到桌面",
+            "\u{e718}",
+        ),
+        (
+            REGION_OCR,
+            "文本识别",
+            "截图后提取中文、英文等文字",
+            "\u{e8d2}",
+        ),
+        (
+            REGION_TABLE,
+            "表格识别",
+            "恢复截图中的行列并保存到 Excel",
+            "\u{e80a}",
+        ),
+        (
+            REGION_QR,
+            "二维码识别",
+            "扫描二维码内容或打开其中的链接",
+            "\u{ed14}",
+        ),
+        (
+            REGION_TRANSLATE,
+            "文本识别翻译",
+            "识别选区文字并在贴图原位显示译文",
+            "\u{e8c1}",
+        ),
+        (
+            REGION_COPY,
+            "复制到剪贴板",
+            "完成选区后立即复制",
+            "\u{e8c8}",
+        ),
+        (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
+        (REGION_FULL, "截取全屏", "捕获鼠标所在显示器", "\u{e740}"),
+        (REGION_FOCUS, "当前焦点窗口", "捕获当前活动窗口", "\u{e737}"),
+    ],
+    &[
+        (
+            CLIPBOARD,
+            "剪贴板历史",
+            "查看、搜索和粘贴本地记录",
+            "\u{e77f}",
+        ),
+        (
+            EXPLAIN_CLIPBOARD,
+            "解释剪贴板文本",
+            "只读剪贴板并送入解释窗口，不写回剪贴板",
+            "\u{e8bd}",
+        ),
+        (
+            PIN_LOCAL,
+            "固定本地图片",
+            "选择图片并固定到桌面",
+            "\u{e718}",
+        ),
+        (
+            OPEN_PICTURES,
+            "打开图片目录",
+            "打开默认截图保存位置",
+            "\u{e8da}",
+        ),
+        (
+            OPEN_GALLERY,
+            "打开截图历史",
+            "回顾、复制和重新编辑截图",
+            "\u{e81c}",
+        ),
+        (REGION_FAST, "快速保存", "将选区直接保存为 PNG", "\u{e74e}"),
+        (
+            REGION_SAVE_AS,
+            "另存为",
+            "选择截图文件名及保存位置",
+            "\u{e792}",
+        ),
+        (
+            EXIT_THROUGH,
+            "取消全部穿透",
+            "立即让所有贴图退出点击穿透状态",
+            "\u{e718}",
+        ),
+    ],
+    &[(
         SELECTION_KEY,
         "划词工具栏",
         "选中文字后用快捷键呼出工具栏",
         "\u{e8d2}",
-    ),
+    )],
 ];
-fn command_tab(command: usize) -> usize {
-    match command {
-        CLIPBOARD | REGION_FAST | REGION_SAVE_AS | PIN_LOCAL | OPEN_PICTURES | OPEN_GALLERY
-        | EXIT_THROUGH | EXPLAIN_CLIPBOARD => 1,
-        SELECTION_KEY => 2,
-        _ => 0,
-    }
+fn quick_commands() -> impl Iterator<Item = (usize, QuickCommand)> {
+    QUICK_GROUPS
+        .into_iter()
+        .enumerate()
+        .flat_map(|(tab, commands)| commands.iter().copied().map(move |command| (tab, command)))
 }
 
 struct Home {
@@ -217,6 +223,9 @@ struct Home {
     keep_shots: bool,
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
+    quick_tab: usize,
+    quick_focus: [FocusHandle; TABS.len()],
+    key_focus: [FocusHandle; KEY_COMMANDS.len()],
     quick_scroll: [gpui::ScrollHandle; TABS.len()],
     clipboard_scroll: gpui::ScrollHandle,
     capture_scroll: [gpui::ScrollHandle; capture::SECTIONS.len()],
@@ -370,6 +379,13 @@ impl Home {
         .detach();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        cx.on_blur(&focus, w, |this, w, cx| {
+            if this.recording.is_some() {
+                this.cancel_recording(w);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.refresh(w);
@@ -428,11 +444,30 @@ impl Home {
                 for (page, (name, _)) in PAGES.iter().enumerate() {
                     add(page, 0, name, "")
                 }
-                for &(cmd, name, desc, _) in &COMMANDS {
-                    add(0, command_tab(cmd), name, desc);
+                let keys = tokens.iter().any(|&t| {
+                    matches!(t, "快捷键" | "热键" | "hotkey" | "shortcut") || t.contains('+')
+                });
+                for (group, (cmd, name, desc, _)) in quick_commands() {
+                    if keys {
+                        let chord: &str = KEY_COMMANDS
+                            .iter()
+                            .position(|&key| key == cmd)
+                            .filter(|&i| this.keys[i] as u32 != 0)
+                            .map(|i| this.key_labels[i].as_ref())
+                            .unwrap_or("");
+                        add(
+                            0,
+                            SHORTCUTS_TAB,
+                            name,
+                            &format!("{desc} {chord} 快捷键 热键 hotkey shortcut"),
+                        );
+                    } else {
+                        add(0, group, name, desc);
+                    }
                 }
                 for (page, tab, name) in [
-                    (0, 2, "快捷键"),
+                    (0, 1, "其它"),
+                    (0, SHORTCUTS_TAB, "快捷键"),
                     (1, 0, "启用划词工具栏"),
                     (1, 0, "剪贴板兼容模式"),
                     (1, 0, "搜索引擎"),
@@ -519,6 +554,8 @@ impl Home {
                     (8, 0, "恢复默认设置"),
                 ] {
                     let keywords = match name {
+                        "其它" => "其他 桌面工具",
+                        "快捷键" => "热键 hotkey shortcut",
                         "主题" => "外观 深色 浅色 跟随系统",
                         "主色" | "圆角" | "紧凑布局" => "外观",
                         "开机自动启动" => "启动与托盘 开机自启 登录",
@@ -571,6 +608,9 @@ impl Home {
             keep_shots: gallery::enabled(),
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
+            quick_tab: 0,
+            quick_focus: std::array::from_fn(|_| cx.focus_handle()),
+            key_focus: std::array::from_fn(|_| cx.focus_handle()),
             quick_scroll: Default::default(),
             clipboard_scroll: gpui::ScrollHandle::new(),
             capture_scroll: Default::default(),
@@ -723,6 +763,9 @@ impl Home {
             self.shots = None;
         }
         self.page = page;
+        if page == 0 {
+            self.quick_tab = tab;
+        }
         if page == 1 && self.prompts.is_none() {
             self.prompts = Some(prompts::Prompts::new(w, cx));
         }
@@ -819,12 +862,16 @@ impl Home {
                     })
                     .hover(|v| v.bg(rgb(0xe0eaf5)))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        let tab = if page == 3 { this.capture_form.tab } else { 0 };
+                        let tab = match page {
+                            0 => this.quick_tab,
+                            3 => this.capture_form.tab,
+                            _ => 0,
+                        };
                         this.navigate(page, tab, w, cx);
                     })),
             );
         }
-        let narrow = w.viewport_size().width < px(840.);
+        let narrow = self.narrow_sidebar(w);
         div()
             .w(px(if narrow { 188. } else { 224. }))
             .h_full()
@@ -1053,8 +1100,17 @@ impl Render for Home {
                                         .cursor_pointer()
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)))
                                         .hover(|v| v.bg(rgb(0xe8f1fb)))
-                                        .child(div().flex_1().child(name))
-                                        .child(note(PAGES[page].0))
+                                        .child(div().flex_1().min_w_0().text_ellipsis().child(name))
+                                        .child(note(
+                                            if page == 0
+                                                && name != PAGES[0].0
+                                                && (tab == 0 || name != TABS[tab])
+                                            {
+                                                TABS[tab]
+                                            } else {
+                                                PAGES[page].0
+                                            },
+                                        ))
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             this.open_hit(page, tab, name, w, cx)
                                         }))

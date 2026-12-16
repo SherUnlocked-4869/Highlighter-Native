@@ -1,6 +1,22 @@
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
+struct ShortcutHint(gpui::SharedString);
+impl Render for ShortcutHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(320.))
+            .px(px(9.))
+            .py(px(5.))
+            .rounded_md()
+            .shadow_sm()
+            .bg(rgb(0x263440))
+            .text_color(rgb(0xffffff))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
 fn key_code(key: &str) -> Option<u16> {
     let bytes = key.as_bytes();
     if let [byte] = bytes
@@ -178,6 +194,41 @@ impl Home {
         cx.stop_propagation();
         cx.notify();
     }
+    fn shortcut_hint(&self, i: usize) -> gpui::SharedString {
+        let code = self.keys[i] as u32;
+        if self.recording == Some(i) {
+            return "请按组合键…".into();
+        }
+        if self.states == 0 || self.keys[i] == 0 {
+            return "无法读取快捷键".into();
+        }
+        if code == 0 {
+            return "点击录入快捷键".into();
+        }
+        if self.states & 128 != 0 {
+            return "游戏模式已暂停此快捷键".into();
+        }
+        if self.keys[i] & (1 << 32) == 0 {
+            return "快捷键已启用".into();
+        }
+        if !valid_chord(code) {
+            return "快捷键格式无效".into();
+        }
+        let conflicts = self
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(j, value)| *j != i && **value as u32 == code)
+            .filter_map(|(j, _)| quick_commands().find(|(_, row)| row.0 == KEY_COMMANDS[j]))
+            .map(|(_, row)| row.1)
+            .collect::<Vec<_>>();
+        if conflicts.is_empty() {
+            "已被系统或其他应用占用".into()
+        } else {
+            format!("与“{}”重复", conflicts.join("、")).into()
+        }
+    }
+
     pub(super) fn shortcut(&self, cmd: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let i = KEY_COMMANDS
             .iter()
@@ -185,22 +236,27 @@ impl Home {
             .expect("registered command");
         let recording = self.recording == Some(i);
         let value = self.keys[i];
-        let conflict = value & (1 << 32) != 0;
+        let conflict =
+            !recording && value as u32 != 0 && (value & (1 << 32) != 0 || self.states & 128 != 0);
+        let hint = self.shortcut_hint(i);
         let label = if recording {
-            "请按下快捷键…".into()
+            "请按组合键…".into()
         } else {
             self.key_labels[i].clone()
         };
         div()
             .id(("shortcut", cmd))
             .role(Role::Button)
-            .aria_label(format!("录入快捷键，当前为{label}，右键清除"))
+            .track_focus(&self.key_focus[i])
+            .aria_label(format!("{label}，{hint}，右键清除"))
+            .tooltip(move |_, cx| cx.new(|_| ShortcutHint(hint.clone())).into())
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .h(px(30.))
+            .min_h(px(30.))
+            .py(px(4.))
             .min_w(px(96.))
             .px(px(10.))
             .border_1()
@@ -215,6 +271,7 @@ impl Home {
             }))
             .text_color(rgb(if conflict { 0xad342f } else { 0x244363 }))
             .bg(rgb(if conflict { 0xffedeb } else { 0xf3f6fa }))
+            .when(!conflict, |d| d.shadow_sm())
             .hover(|v| v.border_color(rgb(0x70869c)))
             .child(label)
             .on_mouse_down(
@@ -230,12 +287,15 @@ impl Home {
                 if this.states & 128 != 0 {
                     return;
                 }
+                this.cancel_recording(w);
                 w.focus(&this.focus, cx);
                 if Self::request(w, RECORD_KEY) != 0 {
                     this.recording = Some(i);
                     this.message = None;
-                    cx.notify();
+                } else {
+                    this.message = Some("暂时无法录入快捷键");
                 }
+                cx.notify();
             }))
     }
 }

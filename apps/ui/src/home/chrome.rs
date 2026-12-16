@@ -98,6 +98,14 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
 }
 
 impl Home {
+    pub(super) fn narrow_sidebar(&self, w: &Window) -> bool {
+        let width = w.viewport_size().width;
+        if self.page == 0 {
+            width <= px(920.)
+        } else {
+            width < px(840.)
+        }
+    }
     pub(super) fn titlebar(&self, heading: &'static str, cx: &mut Context<Self>) -> Div {
         div()
             .flex_none()
@@ -134,7 +142,7 @@ impl Home {
         if !matches!(self.page, 0 | 3 | 4) {
             return div();
         }
-        let narrow = w.viewport_size().width < px(840.);
+        let narrow = self.narrow_sidebar(w);
         let gap = if narrow { 8. } else { 18. };
         let model = if self.page == 4
             && let Some(models) = &self.models
@@ -195,7 +203,8 @@ impl Home {
         for (i, &label) in labels.iter().enumerate() {
             let active = self.tab == i;
             let tab = div()
-                .id(("home-tab", i))
+                .id(("home-tab", page * 8 + i))
+                .when(page == 0, |d| d.track_focus(&self.quick_focus[i]))
                 .role(Role::Button)
                 .aria_label(label)
                 .aria_toggled(if active {
@@ -226,7 +235,12 @@ impl Home {
                 })
                 .focus_visible(|d| d.border_color(rgb(INK)))
                 .child(label)
-                .on_click(cx.listener(move |this, _, w, cx| this.navigate(page, i, w, cx)));
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.navigate(page, i, w, cx);
+                    if page == 0 {
+                        w.focus(&this.quick_focus[i], cx);
+                    }
+                }));
             tabs = tabs.child(tab);
         }
         div().flex().mb(px(16.)).child(tabs)
@@ -234,22 +248,26 @@ impl Home {
 
     pub(super) fn quick_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let width = w.viewport_size().width;
-        let sidebar = if width < px(840.) { px(188.) } else { px(224.) };
+        let sidebar = if self.narrow_sidebar(w) {
+            px(188.)
+        } else {
+            px(224.)
+        };
         let narrow = width - sidebar - px(48.) < px(560.);
-        let shortcuts = self.tab == 2;
+        let shortcuts = self.tab == SHORTCUTS_TAB;
         let mut list = div()
             .flex()
             .flex_col()
             .gap(px(if general::compact() { 5. } else { 10. }));
-        for (cmd, label, detail, mark) in COMMANDS {
-            if !shortcuts && self.tab != command_tab(cmd) {
+        for (tab, (cmd, label, detail, mark)) in quick_commands() {
+            if !shortcuts && self.tab != tab {
                 continue;
             }
             let mark = div()
                 .w(px(26.))
                 .flex_none()
                 .font_family("Segoe Fluent Icons")
-                .text_size(px(20.))
+                .text_size(px(22.))
                 .text_color(rgb(0x455d76))
                 .group_hover("quick-row", |d| d.text_color(rgb(ACCENT)))
                 .child(mark);
@@ -289,7 +307,7 @@ impl Home {
                 let launch = div()
                     .id(("home-action", cmd))
                     .role(Role::Button)
-                    .aria_label(label)
+                    .aria_label(format!("{label}，{detail}"))
                     .tab_index(0)
                     .flex_1()
                     .min_w_0()
@@ -318,14 +336,13 @@ impl Home {
                 .tab_index(0)
                 .rounded(px(10.))
                 .font_family("Cascadia Mono")
-                .shadow_sm()
                 .focus_visible(|d| d.border_color(rgb(INK)));
             list = list.child(row.child(shortcut));
         }
         let description = if shortcuts {
-            "点击右侧按键框后录入组合键，右键可清除。红色警告表示快捷键冲突或不可用。"
+            "点击右侧按键框后录入组合键（输入法组合键等无效按键会被忽略），右键可清除。红色警告表示快捷键冲突或不可用。"
         } else {
-            "统一管理截图、剪贴板历史和划词工具快捷键。"
+            "统一管理截图、剪贴板历史、划词和桌面工具。"
         };
         div()
             .w_full()
