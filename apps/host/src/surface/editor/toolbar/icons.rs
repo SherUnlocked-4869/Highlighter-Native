@@ -1,0 +1,543 @@
+//! Small line drawings for the capture strip. Rasterize on first use at 4x,
+//! then draw the cached, premultiplied 18px icon with one GDI operation.
+use super::*;
+
+const SIDE: usize = 18;
+const SCALE: usize = 4;
+const GRID: usize = SIDE * SCALE;
+const SLOTS: usize = 64;
+type Point = (i32, i32);
+type Key = (Action, u32, u32);
+
+// 0 = transparent, 1 = button foreground, 2 = annotation swatch.
+struct Drawing([u8; GRID * GRID]);
+impl Drawing {
+    fn stroke(&mut self, a: Point, b: Point, width: f32, ink: u8) {
+        let (x, y) = (a.0 as f32 + 0.5, a.1 as f32 + 0.5);
+        let (dx, dy) = ((b.0 - a.0) as f32, (b.1 - a.1) as f32);
+        let length = (dx * dx + dy * dy).max(1.);
+        let radius = width * 0.5;
+        let margin = radius.ceil() as i32;
+        let span = |p: i32, q: i32| {
+            let start = (p.min(q) - margin).max(0) as usize;
+            let end = ((p.max(q) + margin + 1) as usize).min(SIDE);
+            start * SCALE..end * SCALE
+        };
+        let cols = span(a.0, b.0);
+        for row in span(a.1, b.1) {
+            let v = (row as f32 + 0.5) / SCALE as f32 - y;
+            for col in cols.clone() {
+                let u = (col as f32 + 0.5) / SCALE as f32 - x;
+                let t = ((u * dx + v * dy) / length).clamp(0., 1.);
+                let (i, j) = (u - t * dx, v - t * dy);
+                if i * i + j * j <= radius * radius {
+                    self.0[row * GRID + col] = ink;
+                }
+            }
+        }
+    }
+    fn path(&mut self, points: &[Point]) {
+        for pair in points.windows(2) {
+            self.stroke(pair[0], pair[1], 1.2, 1);
+        }
+    }
+    fn frame(&mut self, l: i32, t: i32, r: i32, b: i32) {
+        self.path(&[(l, t), (r, t), (r, b), (l, b), (l, t)]);
+    }
+    fn bar(&mut self, l: i32, r: i32, y: i32) {
+        self.stroke((l, y), (r, y), 1.2, 1);
+    }
+    fn dot(&mut self, p: Point, size: f32, ink: u8) {
+        self.stroke(p, p, size, ink);
+    }
+    fn plus(&mut self, x: i32, y: i32, r: i32) {
+        self.bar(x - r, x + r, y);
+        self.path(&[(x, y - r), (x, y + r)]);
+    }
+    fn page(&mut self) {
+        self.path(&[(3, 16), (3, 1), (10, 1), (14, 5), (14, 16), (3, 16)]);
+        self.path(&[(10, 1), (10, 5), (14, 5)]);
+    }
+    fn clipboard(&mut self) {
+        self.path(&[
+            (4, 2),
+            (3, 2),
+            (2, 3),
+            (2, 15),
+            (3, 16),
+            (14, 16),
+            (15, 15),
+            (15, 3),
+            (14, 2),
+            (13, 2),
+        ]);
+        self.frame(6, 1, 11, 4);
+    }
+    fn corners(&mut self) {
+        for x in [1, 16] {
+            for y in [1, 16] {
+                self.path(&[
+                    (if x == 1 { 4 } else { 13 }, y),
+                    (x, y),
+                    (x, if y == 1 { 4 } else { 13 }),
+                ]);
+            }
+        }
+    }
+    fn tool(&mut self, tool: Tool) {
+        match tool {
+            Tool::Select => self.path(&[(1, 8), (15, 2), (9, 16), (6, 11), (1, 8)]),
+            Tool::Box => self.path(&[
+                (2, 1),
+                (15, 1),
+                (16, 2),
+                (16, 15),
+                (15, 16),
+                (2, 16),
+                (1, 15),
+                (1, 2),
+                (2, 1),
+            ]),
+            Tool::Ellipse => {
+                self.dot((8, 8), 16.5, 1);
+                self.dot((8, 8), 14.1, 0);
+            }
+            Tool::Arrow => {
+                self.path(&[(2, 15), (15, 2), (8, 2)]);
+                self.path(&[(15, 2), (15, 9)]);
+            }
+            Tool::Line => self.path(&[(2, 15), (15, 2)]),
+            Tool::Pen => {
+                self.path(&[(1, 16), (3, 11), (13, 1), (16, 4), (6, 14), (1, 16)]);
+                self.path(&[(3, 11), (6, 14)]);
+                self.path(&[(11, 3), (14, 6)]);
+            }
+            Tool::Highlight => {
+                self.path(&[
+                    (2, 13),
+                    (12, 1),
+                    (14, 1),
+                    (16, 3),
+                    (16, 5),
+                    (7, 15),
+                    (4, 15),
+                    (2, 13),
+                ]);
+                self.path(&[(5, 10), (9, 13)]);
+                self.stroke((1, 16), (3, 14), 1.9, 1);
+            }
+            Tool::Mosaic => {
+                for x in [1, 7, 13] {
+                    for y in [1, 7, 13] {
+                        self.frame(x, y, x + 3, y + 3);
+                    }
+                }
+            }
+            Tool::Mask => {
+                self.frame(1, 3, 16, 14);
+                self.stroke((5, 8), (12, 8), 5.0, 1);
+            }
+            Tool::Text => {
+                self.path(&[(4, 6), (4, 4), (13, 4), (13, 6)]);
+                self.stroke((8, 4), (8, 14), 1.65, 1);
+                self.bar(6, 10, 14);
+            }
+            Tool::Serial => {
+                self.path(&[(1, 6), (3, 5), (3, 12)]);
+                self.path(&[(6, 6), (7, 5), (9, 5), (10, 6), (10, 7), (6, 12), (10, 12)]);
+                self.path(&[
+                    (12, 6),
+                    (13, 5),
+                    (15, 5),
+                    (16, 6),
+                    (16, 7),
+                    (15, 8),
+                    (14, 8),
+                    (15, 8),
+                    (16, 9),
+                    (16, 11),
+                    (15, 12),
+                    (13, 12),
+                    (12, 11),
+                ]);
+            }
+            Tool::Watermark => {
+                self.path(&[
+                    (8, 1),
+                    (13, 7),
+                    (14, 10),
+                    (14, 12),
+                    (13, 14),
+                    (11, 16),
+                    (6, 16),
+                    (4, 14),
+                    (3, 12),
+                    (3, 10),
+                    (4, 7),
+                    (8, 1),
+                ]);
+                self.path(&[(6, 10), (6, 12), (8, 14)]);
+            }
+            Tool::Lens => {
+                // The capture tool is a magnifier with a plus in the lens.
+                self.dot((7, 7), 13.5, 1);
+                self.dot((7, 7), 11.1, 0);
+                self.stroke((12, 12), (16, 16), 2.2, 1);
+                self.plus(7, 7, 3);
+            }
+        }
+    }
+    fn draw(&mut self, action: Action) -> bool {
+        match action {
+            Action::Pick(tool) => self.tool(tool),
+            Action::Palette | Action::Color(_) => {
+                self.dot((8, 8), 14.5, 1);
+                self.dot((8, 8), 12.4, 2);
+            }
+            Action::Sample => {
+                // Screen colour is labelled HEX, independent of the swatch.
+                self.path(&[(1, 5), (1, 12)]);
+                self.path(&[(5, 5), (5, 12)]);
+                self.bar(1, 5, 8);
+                self.path(&[(11, 5), (7, 5), (7, 12), (11, 12)]);
+                self.bar(7, 10, 8);
+                self.path(&[(13, 5), (17, 12)]);
+                self.path(&[(13, 12), (17, 5)]);
+            }
+            Action::Width(n) => self.stroke(
+                (4, 8),
+                (13, 8),
+                match n {
+                    ..=2 => 1.,
+                    3..=4 => 2.,
+                    _ => 3.6,
+                },
+                1,
+            ),
+            Action::Undo | Action::Redo => {
+                let reflect = |x| if action == Action::Undo { x } else { 17 - x };
+                let arc = [
+                    (8, 2),
+                    (11, 2),
+                    (14, 4),
+                    (15, 7),
+                    (15, 10),
+                    (14, 13),
+                    (11, 15),
+                    (7, 15),
+                    (4, 13),
+                    (2, 10),
+                    (2, 7),
+                ]
+                .map(|(x, y)| (reflect(x), y));
+                self.path(&arc);
+                self.path(&[
+                    (reflect(8), 0),
+                    (reflect(5), 2),
+                    (reflect(8), 4),
+                    (reflect(8), 0),
+                ]);
+                self.dot((reflect(7), 2), 2.6, 1);
+            }
+            Action::Long => {
+                self.path(&[(5, 5), (8, 2), (11, 5)]);
+                self.path(&[(8, 2), (8, 15)]);
+                self.path(&[(5, 12), (8, 15), (11, 12)]);
+            }
+            Action::Qr => {
+                self.corners();
+                for (x, y) in [(4, 4), (10, 4), (4, 10)] {
+                    self.frame(x, y, x + 3, y + 3);
+                }
+                self.path(&[(10, 10), (11, 10), (11, 12), (13, 12), (13, 13)]);
+                self.dot((10, 13), 1.2, 1);
+                self.dot((13, 10), 1.2, 1);
+            }
+            Action::Table => {
+                self.frame(1, 1, 16, 16);
+                self.stroke((2, 3), (15, 3), 3., 1);
+                for y in [4, 8, 12] {
+                    self.bar(1, 16, y);
+                }
+                for x in [6, 11] {
+                    self.path(&[(x, 4), (x, 16)]);
+                }
+            }
+            Action::Ocr => {
+                self.frame(1, 3, 16, 14);
+                self.bar(4, 13, 6);
+                self.bar(4, 13, 9);
+                self.bar(4, 10, 12);
+            }
+            Action::Translate => {
+                self.frame(1, 1, 11, 11);
+                self.path(&[(6, 11), (6, 16), (16, 16), (16, 6), (11, 6)]);
+                self.path(&[(3, 9), (6, 3), (9, 9)]);
+                self.bar(4, 8, 7);
+                self.path(&[(11, 8), (14, 8), (13, 11), (9, 14)]);
+                self.path(&[(11, 11), (14, 14)]);
+            }
+            Action::Document => {
+                self.page();
+                for y in [7, 10] {
+                    self.bar(6, 11, y);
+                }
+                self.bar(6, 9, 13);
+            }
+            Action::Annotate => {
+                self.stroke((4, 12), (8, 2), 1.8, 1);
+                self.stroke((8, 2), (12, 12), 1.8, 1);
+                self.bar(5, 11, 9);
+                self.stroke((3, 15), (14, 15), 2., 1);
+            }
+            Action::ConvertMenu | Action::Convert(_) => {
+                self.page();
+                self.plus(8, 10, 3);
+            }
+            Action::Pin | Action::PinCopy => {
+                self.path(&[
+                    (10, 1),
+                    (16, 7),
+                    (14, 7),
+                    (10, 11),
+                    (10, 14),
+                    (3, 7),
+                    (6, 7),
+                    (10, 3),
+                    (10, 1),
+                ]);
+                self.path(&[(1, 16), (6, 11)]);
+                self.path(&[(10, 3), (14, 7)]);
+            }
+            Action::LivePin => {
+                self.frame(1, 3, 16, 14);
+                self.frame(9, 9, 14, 12);
+                self.stroke((10, 10), (13, 10), 2.8, 1);
+            }
+            Action::Save => {
+                self.path(&[(1, 11), (1, 15), (2, 16), (15, 16), (16, 15), (16, 11)]);
+                self.path(&[(4, 7), (8, 11), (12, 7)]);
+                self.path(&[(8, 1), (8, 11)]);
+            }
+            Action::Copy => {
+                self.clipboard();
+                self.path(&[(6, 9), (8, 11), (12, 7)]);
+            }
+            Action::Close => {
+                self.path(&[(3, 3), (14, 14)]);
+                self.path(&[(14, 3), (3, 14)]);
+            }
+            Action::OutputStyle => {
+                self.frame(1, 4, 16, 9);
+                self.frame(4, 9, 13, 14);
+            }
+            Action::Pdf => {
+                self.path(&[(4, 5), (4, 2), (13, 2), (13, 5)]);
+                self.path(&[(4, 12), (1, 12), (1, 6), (16, 6), (16, 12), (13, 12)]);
+                self.frame(4, 10, 13, 15);
+                self.dot((13, 8), 1.5, 1);
+            }
+            Action::Split => {
+                self.frame(1, 2, 16, 15);
+                for x in [3, 7, 11, 15] {
+                    self.bar(x - 1, x, 8);
+                }
+            }
+            Action::Arrange | Action::Layer(_) => {
+                self.path(&[(1, 5), (8, 1), (16, 5), (8, 9), (1, 5)]);
+                self.path(&[(1, 9), (8, 13), (16, 9)]);
+                self.path(&[(1, 12), (8, 16), (16, 12)]);
+            }
+            Action::Delete => {
+                self.bar(2, 15, 4);
+                self.path(&[(6, 4), (6, 2), (11, 2), (11, 4)]);
+                self.path(&[(4, 4), (5, 16), (12, 16), (13, 4)]);
+                for x in [7, 10] {
+                    self.path(&[(x, 7), (x, 13)]);
+                }
+            }
+            Action::Collect => {
+                self.frame(1, 2, 16, 15);
+                self.dot((5, 6), 2.8, 1);
+                self.path(&[(1, 13), (6, 9), (9, 11), (12, 8), (16, 12)]);
+            }
+            Action::Recognize => {
+                self.clipboard();
+                self.bar(5, 12, 7);
+                self.bar(5, 12, 10);
+                self.bar(5, 9, 13);
+            }
+            Action::More => {
+                for x in [3, 8, 13] {
+                    self.dot((x, 8), 2.5, 1);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn resolve(&self, color: u32, accent: u32, pixels: &mut [u32]) {
+        const SAMPLES: u32 = (SCALE * SCALE) as u32;
+        for (index, pixel) in pixels.iter_mut().enumerate() {
+            let start = (index / SIDE * GRID + index % SIDE) * SCALE;
+            let mut counts = [0u32; 3];
+            for row in 0..SCALE {
+                let at = start + row * GRID;
+                for &ink in &self.0[at..at + SCALE] {
+                    counts[ink as usize] += 1;
+                }
+            }
+            // Win32 COLORREF is 00BBGGRR. The top-down DIB expects AARRGGBB.
+            let channel = |shift: u32| {
+                let a = ((color >> shift) & 255) * counts[1];
+                let b = ((accent >> shift) & 255) * counts[2];
+                (a + b + SAMPLES / 2) / SAMPLES
+            };
+            let alpha = ((counts[1] + counts[2]) * 255 + SAMPLES / 2) / SAMPLES;
+            *pixel = (alpha << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16);
+        }
+    }
+}
+
+// One memory DC and one 81 KiB DIB per drawing thread. A color/hover change
+// can retire old slots, but never grows the cache or allocates extra handles.
+struct Atlas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u32,
+    keys: [Option<Key>; SLOTS],
+    next: usize,
+}
+impl Drop for Atlas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+impl Atlas {
+    fn new(target: HDC) -> Option<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIDE as i32,
+                biHeight: -((SIDE * SLOTS) as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(target);
+            if dc.is_null() {
+                return None;
+            }
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() || bits.is_null() {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+                DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, bitmap);
+            if previous.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                previous,
+                bits: bits.cast(),
+                keys: [None; SLOTS],
+                next: 0,
+            })
+        }
+    }
+    fn slot(&mut self, key: Key) -> Option<usize> {
+        if let Some(index) = self.keys.iter().position(|v| *v == Some(key)) {
+            return Some(index);
+        }
+        let mut drawing = Drawing([0; GRID * GRID]);
+        if !drawing.draw(key.0) {
+            return None;
+        }
+        let index = self.next;
+        unsafe {
+            // A queued AlphaBlend may still reference a slot being replaced.
+            if self.keys[index].is_some() && GdiFlush() == 0 {
+                return None;
+            }
+            let bits = self.bits.add(index * SIDE * SIDE);
+            drawing.resolve(
+                key.1,
+                key.2,
+                std::slice::from_raw_parts_mut(bits, SIDE * SIDE),
+            );
+        }
+        self.keys[index] = Some(key);
+        self.next = (index + 1) % SLOTS;
+        Some(index)
+    }
+}
+
+thread_local! {
+    static ICONS: RefCell<Option<Atlas>>=const {RefCell::new(None)};
+}
+
+pub(super) fn paint(dc: HDC, rect: RECT, action: Action, color: u32, accent: u32) -> bool {
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    let size = (SIDE as i32).min(width).min(height);
+    if size < 12 || dc.is_null() {
+        return false;
+    }
+    let swatch = match action {
+        Action::Palette => accent,
+        Action::Color(value) => value,
+        _ => 0,
+    };
+    ICONS.with(|cache| {
+        let Ok(mut cache) = cache.try_borrow_mut() else {
+            return false;
+        };
+        if cache.is_none() {
+            *cache = Atlas::new(dc);
+        }
+        let Some(atlas) = cache.as_mut() else {
+            return false;
+        };
+        let Some(slot) = atlas.slot((action, color, swatch)) else {
+            return false;
+        };
+        unsafe {
+            AlphaBlend(
+                dc,
+                rect.left + (width - size) / 2,
+                rect.top + (height - size) / 2,
+                size,
+                size,
+                atlas.dc,
+                0,
+                (slot * SIDE) as i32,
+                SIDE as i32,
+                SIDE as i32,
+                BLENDFUNCTION {
+                    BlendOp: 0,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: 1,
+                },
+            ) != 0
+        }
+    })
+}
