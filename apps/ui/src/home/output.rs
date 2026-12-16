@@ -3,7 +3,7 @@ use super::*;
 use highlighter_host::settings::output as directory;
 
 pub(super) struct Output {
-    path: Entity<input::TextInput>,
+    pub(super) path: Entity<input::TextInput>,
     saved: String,
     error: Option<&'static str>,
     picking: bool,

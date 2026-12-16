@@ -79,6 +79,7 @@ mod shots;
 use highlighter_host::gallery;
 mod custom;
 mod general;
+mod output;
 use general::rgb;
 mod history;
 mod models;
@@ -207,6 +208,9 @@ struct Home {
     rail_model: Option<String>,
     general: general::General,
     system: system::System,
+    output: output::Output,
+    mask: Entity<input::TextInput>,
+    double_copy: bool,
     shots: Option<Entity<shots::Gallery>>,
     keep_shots: bool,
     shot_limit: Entity<input::TextInput>,
@@ -324,6 +328,31 @@ impl Home {
         crate::window_frame::install(w);
         let search = input::field(cx, w, "搜索设置", "搜索设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
+        let mask = input::field(
+            cx,
+            w,
+            "截图选区遮罩",
+            "rgba(0,0,0,.46)",
+            1,
+            highlighter_host::settings::mask::text(),
+        );
+        mask.update(cx, |f, _| f.compact = true);
+        cx.on_blur(&mask.focus_handle(cx), w, |this: &mut Home, _, cx| {
+            let field = this.mask.read(cx);
+            if field.composing() {
+                return;
+            }
+            let value = field.query().trim();
+            if value != highlighter_host::settings::mask::text() {
+                this.message = Some(
+                    highlighter_host::settings::mask::save(value)
+                        .err()
+                        .unwrap_or("已保存，下一次截图生效"),
+                );
+                cx.notify();
+            }
+        })
+        .detach();
         let shot_limit = input::field(
             cx,
             w,
@@ -429,6 +458,9 @@ impl Home {
                     (2, 0, "打开历史面板"),
                     (2, 0, "清空普通记录"),
                     (2, 0, "清空全部记录（含置顶）"),
+                    (3, 0, "截图导出目录"),
+                    (3, 0, "截图选区遮罩"),
+                    (3, 0, "双击复制截图"),
                     (3, 0, "截图时包含主界面"),
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
@@ -497,6 +529,11 @@ impl Home {
             rail_model: Self::rail_model(),
             general: general::General::new(),
             system: system::System::default(),
+            output: output::Output::new(w, cx),
+            mask,
+            double_copy: highlighter_host::settings::enabled(
+                highlighter_host::settings::DOUBLE_COPY,
+            ),
             shots: None,
             keep_shots: gallery::enabled(),
             shot_limit,
@@ -844,70 +881,104 @@ impl Home {
         match self.page {
             1 => self.toolbar_page(box_, cx),
             2 => self.clipboard_page(box_, cx),
-            3 => box_
-                .child(title("截图"))
-                .child(self.setting(
-                    INCLUDE_HOME,
-                    "截图时包含主界面",
-                    "关闭后，截图时自动隐藏 Highlighter 主界面。",
-                    13,
-                    cx,
-                ))
-                .child(self.setting(
-                    SHOW_PICKER,
-                    "截图工具栏显示取色",
-                    "在选区工具栏中显示取色工具。",
-                    14,
-                    cx,
-                ))
-                .child(self.setting(
-                    FAST_SAVE,
-                    "快速保存",
-                    "保存时直接写入 Screenshots 文件夹。",
-                    15,
-                    cx,
-                ))
-                .child(self.spot("长截图默认方向", self.direction(cx)))
-                .child(
-                    self.spot("记录截图历史", row())
-                        .child(
-                            div()
-                                .flex_1()
-                                .child("记录截图历史")
-                                .child(note("将截图成品保存在本机，关闭后保留已有记录。")),
-                        )
-                        .child(
-                            switch("keep-captures", "记录截图历史", self.keep_shots).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    if gallery::set_enabled(!this.keep_shots) {
-                                        this.keep_shots = !this.keep_shots;
-                                        this.message = None;
-                                    } else {
-                                        this.message = Some("无法保存截图历史设置");
-                                    }
-                                    cx.notify();
-                                }),
+            3 => {
+                box_.child(title("截图"))
+                    .child(self.spot("截图导出目录", self.output_row(cx)))
+                    .child(
+                        self.spot("截图选区遮罩", row())
+                            .child(general::label("截图选区遮罩", ""))
+                            .child(
+                                div()
+                                    .w(px(195.))
+                                    .px_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(0xd7e1ec))
+                                    .child(self.mask.clone()),
                             ),
-                        ),
-                )
-                .child(
-                    self.spot("历史数量上限", row())
-                        .child(
-                            div()
-                                .flex_1()
-                                .child("历史数量上限")
-                                .child(note("10–1000 张，达到上限后从最早的历史开始清理。")),
-                        )
-                        .child(
-                            div()
-                                .w(px(128.))
-                                .px_2()
-                                .border_1()
-                                .border_color(rgb(0xd7e1ec))
-                                .rounded_md()
-                                .child(self.shot_limit.clone()),
-                        ),
-                ),
+                    )
+                    .child(
+                        self.spot("双击复制截图", row())
+                            .child(general::label("双击复制截图", ""))
+                            .child(
+                                switch("double-click-copy", "双击复制截图", self.double_copy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if highlighter_host::settings::set(
+                                            highlighter_host::settings::DOUBLE_COPY,
+                                            !this.double_copy,
+                                        ) {
+                                            this.double_copy = !this.double_copy;
+                                            this.message = None;
+                                        } else {
+                                            this.message = Some("无法保存双击复制设置");
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(self.setting(
+                        INCLUDE_HOME,
+                        "截图时包含主界面",
+                        "关闭后，截图时自动隐藏 Highlighter 主界面。",
+                        13,
+                        cx,
+                    ))
+                    .child(self.setting(
+                        SHOW_PICKER,
+                        "截图工具栏显示取色",
+                        "在选区工具栏中显示取色工具。",
+                        14,
+                        cx,
+                    ))
+                    .child(self.setting(
+                        FAST_SAVE,
+                        "快速保存",
+                        "保存时直接写入截图导出目录。",
+                        15,
+                        cx,
+                    ))
+                    .child(self.spot("长截图默认方向", self.direction(cx)))
+                    .child(
+                        self.spot("记录截图历史", row())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child("记录截图历史")
+                                    .child(note("将截图成品保存在本机，关闭后保留已有记录。")),
+                            )
+                            .child(
+                                switch("keep-captures", "记录截图历史", self.keep_shots).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if gallery::set_enabled(!this.keep_shots) {
+                                            this.keep_shots = !this.keep_shots;
+                                            this.message = None;
+                                        } else {
+                                            this.message = Some("无法保存截图历史设置");
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        self.spot("历史数量上限", row())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child("历史数量上限")
+                                    .child(note("10–1000 张，达到上限后从最早的历史开始清理。")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(128.))
+                                    .px_2()
+                                    .border_1()
+                                    .border_color(rgb(0xd7e1ec))
+                                    .rounded_md()
+                                    .child(self.shot_limit.clone()),
+                            ),
+                    )
+            }
             4 => box_.children(self.models.iter().cloned()),
             7 => self.general_page(box_, cx),
             8 => self.system_page(box_, cx),

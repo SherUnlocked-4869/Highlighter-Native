@@ -1,6 +1,7 @@
 //! Current-account switches. Read at action boundaries, never in paint loops.
 pub mod data;
 pub mod diagnostics;
+pub mod mask;
 pub mod output;
 use crate::preferences;
 use std::{

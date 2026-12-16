@@ -161,6 +161,7 @@ pub(super) struct Editor {
     pub pressed: Option<Action>,
     pub hover_tool: Option<Action>,
     pub strip_dpi: i32,
+    pub overlay: crate::settings::mask::Overlay,
     strip_cache: RefCell<Option<toolbar::CachedStrip>>,
     patch: Option<patch::Buffer>,
     pub adjusting: Option<resize::Drag>,

@@ -248,7 +248,7 @@ impl Canvas {
                 SetTextColor(dc, 0xffffff);
                 TextOutW(dc, 18, 18, label.as_ptr(), label.len() as i32 - 1);
                 SelectObject(dc, GetStockObject(DC_PEN));
-                SetDCPenColor(dc, 0x00ad64);
+                SetDCPenColor(dc, self.editor.overlay.outline);
                 SelectObject(dc, GetStockObject(NULL_BRUSH));
                 if a.w > 0 && a.h > 0 {
                     Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);

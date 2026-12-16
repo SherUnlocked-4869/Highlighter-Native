@@ -25,30 +25,36 @@ pub(super) fn paint(c: &Canvas, dc: HDC, a: Area) -> bool {
             return true;
         }
         let (w, h) = (right - x, bottom - y);
-        if !dim {
+        let overlay = &c.editor.overlay;
+        if !dim || overlay.original == 255 {
             return BitBlt(dc, x, y, w, h, c.dc, x, y, SRCCOPY) != 0;
         }
-        // 54% original over black matches the default 46% black overlay.
-        // Blend only the dirty outside bands. No second display-sized DIB.
-        FillRect(dc, &rect, GetStockObject(BLACK_BRUSH)) != 0
-            && AlphaBlend(
-                dc,
-                x,
-                y,
-                w,
-                h,
-                c.dc,
-                x,
-                y,
-                w,
-                h,
-                BLENDFUNCTION {
-                    BlendOp: 0,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 138,
-                    AlphaFormat: 0,
-                },
-            ) != 0
+        // Blend only dirty outside bands. Preserve the brush shared with
+        // the editor's other passes, including the local hover buffer.
+        let previous = SetDCBrushColor(dc, overlay.color);
+        let filled = FillRect(dc, &rect, GetStockObject(DC_BRUSH)) != 0;
+        SetDCBrushColor(dc, previous);
+        if !filled || overlay.original == 0 {
+            return filled;
+        }
+        AlphaBlend(
+            dc,
+            x,
+            y,
+            w,
+            h,
+            c.dc,
+            x,
+            y,
+            w,
+            h,
+            BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: overlay.original,
+                AlphaFormat: 0,
+            },
+        ) != 0
     };
     if a.w <= 0 || a.h <= 0 {
         return band(0, 0, w, h, true);

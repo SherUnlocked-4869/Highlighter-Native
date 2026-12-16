@@ -280,7 +280,7 @@ impl Home {
             )
             .child(
                 self.spot("主色", row())
-                    .child(label("主色", "主界面按钮和选中状态"))
+                    .child(label("主色", "按钮、选中状态和截图框颜色"))
                     .child(
                         div()
                             .id("main-color")

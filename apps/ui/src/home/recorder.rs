@@ -131,9 +131,10 @@ impl Home {
             return;
         }
         if self.page == 3
-            && self.shot_limit.focus_handle(cx).is_focused(w)
             && key == "enter"
-            && !self.shot_limit.read(cx).composing()
+            && [&self.shot_limit, &self.mask]
+                .iter()
+                .any(|f| f.focus_handle(cx).is_focused(w) && !f.read(cx).composing())
         {
             w.focus(&self.focus, cx);
             cx.stop_propagation();
