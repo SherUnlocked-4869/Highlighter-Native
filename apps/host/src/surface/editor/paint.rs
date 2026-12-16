@@ -215,46 +215,124 @@ fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
     }
 }
 
+// Use a bounded scratch tile even for a full-resolution export. Render the
+// anti-aliased glyphs over the existing image, then blend back at the user's
+// chosen opacity. Neither the crop nor an editor repaint moves the grid.
+fn watermark(dc: HDC, item: &Shape) -> bool {
+    let r = item.rect;
+    if item.style.alpha == 0 || item.text.is_empty() {
+        return true;
+    }
+    unsafe {
+        let mut clip = RECT::default();
+        match IntersectClipRect(dc, r.x, r.y, r.x + r.w, r.y + r.h) {
+            NULLREGION => return true,
+            0 => return false,
+            _ => {}
+        }
+        if GetClipBox(dc, &mut clip) <= 1 {
+            return false;
+        }
+        let width = (clip.right - clip.left).min(512);
+        let height = (clip.bottom - clip.top).min(512);
+        if width <= 0 || height <= 0 {
+            return true;
+        }
+        let font = CreateFontW(
+            -24,
+            0,
+            -300,
+            -300,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            ANTIALIASED_QUALITY.into(),
+            0,
+            w!("Microsoft YaHei UI"),
+        );
+        if font.is_null() {
+            return false;
+        }
+        let ok = with_bitmap(dc, width, height, |tile| {
+            let mut size = SIZE::default();
+            if SelectObject(tile, font).is_null()
+                || GetTextExtentPoint32W(
+                    tile,
+                    item.text.as_ptr(),
+                    item.text.len() as i32,
+                    &mut size,
+                ) == 0
+            {
+                return false;
+            }
+            SetTextAlign(tile, TA_CENTER | TA_BASELINE);
+            SetBkMode(tile, TRANSPARENT as _);
+            SetTextColor(tile, item.style.color);
+            let reach = f64::from(r.w).hypot(f64::from(r.h)) / 2.;
+            let (sx, sy) = (
+                (0.3 * f64::from(r.w)).max(48.),
+                (0.3 * f64::from(r.h)).max(48.),
+            );
+            let (sin, cos) = 30_f64.to_radians().sin_cos();
+            let pad = size.cx / 2 + size.cy + 4;
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: ((u16::from(item.style.alpha) * 255 + 50) / 100) as u8,
+                AlphaFormat: 0,
+            };
+            for y in (clip.top..clip.bottom).step_by(height as usize) {
+                for x in (clip.left..clip.right).step_by(width as usize) {
+                    let w = (clip.right - x).min(width);
+                    let h = (clip.bottom - y).min(height);
+                    if BitBlt(tile, 0, 0, w, h, dc, x, y, SRCCOPY) == 0 {
+                        return false;
+                    }
+                    for row in 0..=(2. * reach / sy) as i32 {
+                        let v = f64::from(row) * sy - reach;
+                        for col in 0..=(2. * reach / sx) as i32 {
+                            let u = f64::from(col) * sx - reach;
+                            let tx = r.x + r.w / 2 - x + (u * cos - v * sin).round() as i32;
+                            let ty = r.y + r.h / 2 - y + (u * sin + v * cos).round() as i32 + 8;
+                            if tx >= -pad
+                                && tx < w + pad
+                                && ty >= -pad
+                                && ty < h + pad
+                                && TextOutW(
+                                    tile,
+                                    tx,
+                                    ty,
+                                    item.text.as_ptr(),
+                                    item.text.len() as i32,
+                                ) == 0
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    if AlphaBlend(dc, x, y, w, h, tile, 0, 0, w, h, blend) == 0 {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        DeleteObject(font);
+        ok
+    }
+}
+
 fn label(dc: HDC, item: &Shape) -> bool {
     let r = item.rect;
     unsafe {
         SetTextColor(dc, item.style.color);
         SetBkMode(dc, TRANSPARENT as _);
         if item.tool == Tool::Watermark {
-            let font = CreateFontW(
-                -24,
-                0,
-                300,
-                300,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.into(),
-                0,
-                0,
-                ANTIALIASED_QUALITY.into(),
-                0,
-                w!("Microsoft YaHei UI"),
-            );
-            if font.is_null() {
-                return false;
-            }
-            let old = SelectObject(dc, font);
-            let mut size = SIZE::default();
-            let mut ok = !old.is_null()
-                && GetTextExtentPoint32W(dc, item.text.as_ptr(), item.text.len() as i32, &mut size)
-                    != 0
-                && IntersectClipRect(dc, r.x, r.y, r.x + r.w, r.y + r.h) > 1;
-            let stride = (size.cx + 30).max(80) as usize;
-            for y in (r.y..r.y + r.h + size.cx / 2 + 32).step_by(68) {
-                for x in (r.x..r.x + r.w).step_by(stride) {
-                    ok = ok && TextOutW(dc, x, y, item.text.as_ptr(), item.text.len() as i32) != 0;
-                }
-            }
-            SelectObject(dc, old);
-            DeleteObject(font);
-            return ok;
+            return watermark(dc, item);
         }
         if item.tool == Tool::Serial {
             SetDCBrushColor(dc, item.style.color);

@@ -510,6 +510,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     }
     unsafe {
         match action {
+            Action::Pick(Tool::Watermark) => {
+                update(hwnd, |c| c.editor.start_watermark(c.selection))
+            }
             Action::Pick(tool) => update(hwnd, |c| c.editor.pick(tool)),
             Action::Palette | Action::Arrange | Action::More | Action::ConvertMenu => {
                 editor::menu(hwnd, action)

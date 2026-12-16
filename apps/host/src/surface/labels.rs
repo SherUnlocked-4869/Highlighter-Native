@@ -86,7 +86,12 @@ impl Editor {
         let mut next = if tool == Tool::Watermark {
             self.watermark
                 .as_ref()
-                .map(|item| item.text.clone())
+                .map(|item| {
+                    item.text
+                        .strip_suffix(self.watermark_suffix.as_slice())
+                        .unwrap_or(&item.text)
+                        .to_vec()
+                })
                 .unwrap_or_default()
         } else {
             editing.map_or_else(|| caption.clone(), |i| self.items[i].text.clone())
@@ -128,7 +133,8 @@ impl Editor {
         });
         item.text = next.clone();
         if tool == Tool::Watermark {
-            self.watermark = (!next.is_empty()).then_some(item);
+            item.text.extend_from_slice(&self.watermark_suffix);
+            self.watermark = (!item.text.is_empty()).then_some(item);
             *caption = next;
             return;
         }

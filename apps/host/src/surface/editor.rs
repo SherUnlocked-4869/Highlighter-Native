@@ -150,6 +150,7 @@ pub(super) struct Editor {
     drag: Option<Drag>,
     draft: Option<Shape>,
     watermark: Option<Shape>,
+    watermark_suffix: Vec<u16>,
     pending: Option<u16>,
     text_origin: Option<Pt>,
     placing: Option<(Pt, bool)>,
@@ -257,6 +258,24 @@ impl Editor {
         true
     }
 
+    pub fn start_watermark(&mut self, crop: Area) {
+        self.pick(Tool::Watermark);
+        let defaults = crate::settings::watermark::Watermark::read();
+        self.style.alpha = defaults.opacity;
+        self.style.color = defaults.color;
+        // Freeze the timestamp for this annotation so a repaint, undo or
+        // export cannot change what the user saw in the preview.
+        self.watermark_suffix = defaults.suffix();
+        let mut item = Shape::new(Tool::Watermark, self.drawing_style(), (crop.x, crop.y));
+        item.rect = crop;
+        item.text.extend(defaults.content.encode_utf16());
+        item.text.extend_from_slice(&self.watermark_suffix);
+        if !item.text.is_empty() {
+            self.watermark = Some(item);
+            self.status = Some("回车应用水印    Esc 取消");
+        }
+    }
+
     pub fn apply_watermark(&mut self) {
         let Some(item) = self.watermark.take() else {
             return;
@@ -265,8 +284,21 @@ impl Editor {
             self.watermark = Some(item);
             self.status = Some(FULL);
         } else {
+            let base = item
+                .text
+                .strip_suffix(self.watermark_suffix.as_slice())
+                .unwrap_or(&item.text);
+            let defaults = crate::settings::watermark::Watermark {
+                content: String::from_utf16_lossy(base),
+                opacity: item.style.alpha,
+                date: !self.watermark_suffix.is_empty(),
+                color: item.style.color,
+            };
             self.commit(Edit::Insert(self.items.len(), item));
             self.pick(Tool::Select);
+            if defaults.save().is_err() {
+                self.status = Some("已应用水印，未能保存默认值");
+            }
         }
     }
 
@@ -278,6 +310,7 @@ impl Editor {
 
     pub fn pick(&mut self, tool: Tool) {
         self.watermark = None;
+        self.watermark_suffix.clear();
         self.sampling = false;
         self.sample = None;
         self.pending = None;

@@ -3,6 +3,7 @@ pub mod data;
 pub mod diagnostics;
 pub mod mask;
 pub mod output;
+pub mod watermark;
 use crate::preferences;
 use std::{
     fs,
