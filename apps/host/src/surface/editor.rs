@@ -167,6 +167,7 @@ pub(super) struct Editor {
     pub hover_tool: Option<Action>,
     pub strip_dpi: i32,
     pub overlay: crate::settings::mask::Overlay,
+    pub pointer: Option<pointer::Pointer>,
     strip_cache: RefCell<Option<toolbar::CachedStrip>>,
     patch: Option<patch::Buffer>,
     pub adjusting: Option<resize::Drag>,
@@ -225,6 +226,7 @@ impl Editor {
             fast_save: self.fast_save,
             skip_history: self.skip_history,
             skip_history_locked: self.skip_history_locked,
+            pointer: self.pointer.take(),
             ..Self::default()
         };
     }

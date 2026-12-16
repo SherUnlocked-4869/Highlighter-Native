@@ -92,11 +92,13 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
             h: r.bottom - r.top,
         };
         let hidden = crate::home::hide_for_capture();
+        let pointer = pointer::Pointer::capture(area);
         let image = Canvas::allocate(area, None);
         if let Some(home) = hidden {
             crate::home::show_after_capture(home);
         }
         let result = image.and_then(|mut c| {
+            c.editor.pointer = pointer;
             c.selection = Area { x: 0, y: 0, ..area };
             let frame = Snapshot::finished(&c)?;
             Some((dib::Packed::pack_ref(&frame)?, frame))

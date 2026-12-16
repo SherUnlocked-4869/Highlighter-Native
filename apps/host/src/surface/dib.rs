@@ -214,6 +214,9 @@ impl Snapshot {
                 } else {
                     canvas.draw(dc.0, true)
                 };
+            if drawn && finished && !recognize && !canvas.pinned {
+                canvas.stamp_pointer(dc.0);
+            }
             let detached = SelectObject(dc.0, old) == bmp;
             let flushed = GdiFlush() != 0;
             if !drawn || !detached || !flushed || DeleteDC(dc.0) == 0 {

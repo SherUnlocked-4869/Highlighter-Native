@@ -23,6 +23,7 @@ pub(super) use pin::{
     RECOVER as PIN_RECOVER,
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
 };
+mod pointer;
 mod precision;
 pub(super) mod qr;
 mod reannotate;
@@ -686,6 +687,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         } else {
                             c.editor.paint_from(pin.dc, c.dc, a, true)
                         };
+                    if painted && matches!(action, Action::Pin | Action::PinCopy) {
+                        c.stamp_pointer(pin.dc);
+                    }
                     if !painted || GdiFlush() == 0 {
                         c.editor.status = Some("无法绘制标注");
                         return;
@@ -1504,12 +1508,18 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         h: s.bottom - s.top,
     };
     let hidden = (!quiet).then(crate::home::hide_for_capture).flatten();
+    let pointer = if quiet {
+        None
+    } else {
+        pointer::Pointer::capture(a)
+    };
     let canvas = Canvas::allocate(a, None);
     if let Some(window) = hidden {
         crate::home::show_after_capture(window);
     }
     if let Some(mut c) = canvas {
         use crate::home::*;
+        c.editor.pointer = pointer;
         c.editor.skip_history_locked = !gallery::enabled();
         c.editor.skip_history = quiet;
         c.editor.show_picker = !quiet && !crate::STATE.with_borrow(|host| host.hide_picker);

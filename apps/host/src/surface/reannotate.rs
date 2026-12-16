@@ -42,6 +42,9 @@ pub(super) fn retain(source: &Canvas, pin: &mut Canvas) {
             {
                 return None;
             }
+            // The captured pointer belongs to the old image. Never query a new
+            // cursor when the user later opens the editor on this pin.
+            source.stamp_pointer(base.dc);
             base.selection = Area { x: 0, y: 0, ..a };
             Some(Box::new(base))
         })

@@ -6,6 +6,7 @@ use windows_sys::Win32::Foundation::POINT;
 pub(super) struct CaptureForm {
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
+    cursor: bool,
     auto_save: bool,
     serial: bool,
     pin_step: u32,
@@ -33,6 +34,7 @@ impl CaptureForm {
         Self {
             fields,
             date: mark.date,
+            cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
             pin_step: prefs::pin_zoom_step(),
@@ -124,6 +126,8 @@ impl Home {
                             "复制后自动保存" => prefs::set(prefs::AUTO_SAVE_COPY, next)
                                 .then(|| home.capture_form.auto_save = next),
                             "一键快速保存" => return home.send(FAST_SAVE, w, cx),
+                            "截图带光标" => prefs::set(prefs::CAPTURE_CURSOR, next)
+                                .then(|| home.capture_form.cursor = next),
                             "截图时隐藏主界面" => return home.send(INCLUDE_HOME, w, cx),
                             "截图工具栏显示取色" => return home.send(SHOW_PICKER, w, cx),
                             "序号跨截图保留" => prefs::set(prefs::KEEP_SERIAL, next)
@@ -159,6 +163,12 @@ impl Home {
                 "一键快速保存",
                 "保存时直接写入上次使用的目录，首次保存时选择位置。",
                 self.states & (1 << 15) != 0,
+                false,
+            ))
+            .child(toggle(
+                "截图带光标",
+                "在框选和全屏截图的成品中显示截图时的鼠标指针。光标位置在选区外时不显示。",
+                self.capture_form.cursor,
                 false,
             ))
             .child(toggle(
