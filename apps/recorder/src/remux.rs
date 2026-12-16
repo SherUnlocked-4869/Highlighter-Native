@@ -4,6 +4,7 @@ use super::ffmpeg;
 use std::{
     fs::{self, File},
     io::{self, Read},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
@@ -27,7 +28,9 @@ impl Drop for Candidate {
     }
 }
 
-const COPY_TRACKS: [&str; 6] = ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"];
+// Map every input stream. Selecting just the first video/audio pair would
+// silently omit extra tracks from both the output and the original digest.
+const COPY_TRACKS: [&str; 4] = ["-map", "0", "-c", "copy"];
 
 // One line per stream, independent of clip length. Hash encoded packet
 // payloads, since WebM headers, indexes and interleaving change during remux.
@@ -55,21 +58,36 @@ pub(super) fn check_tracks(expected: &[u8], actual: &[u8]) -> io::Result<()> {
             ));
         }
     }
-    if lines.next().is_some() || actual != expected {
+    if lines.next().is_some() {
+        return Err(io::Error::other("unexpected additional recovery track"));
+    }
+    if actual != expected {
         return Err(io::Error::other("recovered packet payload mismatch"));
     }
     Ok(())
 }
 
+pub(super) struct Verified<'a> {
+    lock: File,
+    path: &'a Path,
+    pub(super) hashes: String,
+}
+impl Verified<'_> {
+    pub(super) fn publish(&self, output: &Path) -> io::Result<()> {
+        self.lock.sync_all()?;
+        fs::hard_link(self.path, output)
+    }
+}
+
 pub(super) fn copy_verified(
-    source: &mut File,
+    source: impl Read,
     prefix: u64,
     tmp: &str,
     mut command: Command,
     mut spawn: impl FnMut(&mut Command) -> io::Result<Child>,
-) -> io::Result<String> {
+) -> io::Result<Verified<'_>> {
     // Fork the demuxed tracks into a hash sink in the same FFmpeg pass.
-    // Only these two fixed-size digests go to stdout while we feed stdin.
+    // Only stream digests go to stdout, one per input track.
     command
         .args([
             "-protocol_whitelist",
@@ -90,6 +108,12 @@ pub(super) fn copy_verified(
     if written? != prefix || !original.status.success() {
         return Err(io::Error::other("repair failed"));
     }
+    // Keep the verified inode stable through all probes and publication.
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .share_mode(1)
+        .open(tmp)?;
     let repaired = spawn(hash_tracks(ffmpeg().args([
         "-xerror",
         "-protocol_whitelist",
@@ -104,5 +128,9 @@ pub(super) fn copy_verified(
         return Err(io::Error::other("cannot read repaired packets"));
     }
     check_tracks(&original.stdout, &repaired.stdout)?;
-    String::from_utf8(original.stdout).map_err(io::Error::other)
+    Ok(Verified {
+        lock,
+        path: Path::new(tmp),
+        hashes: String::from_utf8(original.stdout).map_err(io::Error::other)?,
+    })
 }

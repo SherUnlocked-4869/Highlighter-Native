@@ -2,15 +2,39 @@
 //! directory. Never make the partial recording eligible for a passing audit.
 use super::{Guard, Slots, WARMUP, coverage, ffmpeg, interruption, marker, timing};
 use std::{
-    fs::{self, File},
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read},
     os::windows::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 #[path = "../../remux.rs"]
 mod remux;
+
+fn repair_guard(limit: Duration) -> io::Result<Guard> {
+    Guard::watch(None, limit, true)
+}
+
+// Report real throughput, not elapsed time. A blocked read or pipe write
+// still trips the idle watchdog, regardless of the original clip length.
+struct Progress<'a, R> {
+    guard: &'a Guard,
+    input: R,
+    bytes: usize,
+}
+impl<R: Read> Read for Progress<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.guard.check()?;
+        let n = self.input.read(out)?;
+        self.bytes += n;
+        if self.bytes >= 4 * 1024 * 1024 {
+            self.guard.progress();
+            self.bytes = 0;
+        }
+        Ok(n)
+    }
+}
 
 fn field<'a>(line: &'a str, name: &str) -> io::Result<&'a str> {
     line.split('|')
@@ -103,7 +127,12 @@ fn probe(guard: &Guard, path: &Path, fps: u32, limit: u32) -> io::Result<u32> {
             .arg(path)
             .stdout(Stdio::piped()),
     )?;
-    let parsed = timeline(BufReader::new(child.stdout.take().unwrap()), fps, limit);
+    let data = Progress {
+        guard,
+        input: child.stdout.take().unwrap(),
+        bytes: 0,
+    };
+    let parsed = timeline(BufReader::new(data), fps, limit);
     if parsed.is_err() {
         let _ = child.kill();
     }
@@ -199,19 +228,23 @@ pub fn recover(dir: &Path, output: &Path) -> io::Result<()> {
         ));
     }
     let mut input = interruption::open_failed(&source_dir)?;
-    let guard = Guard::start(None)?;
+    let guard = repair_guard(Duration::from_secs(90))?;
     let candidate = remux::Candidate::new(Path::new("."))?;
     let path = &candidate.0;
     let mut copy = ffmpeg();
     copy.arg("-copyts");
-    let hashes = remux::copy_verified(
-        &mut input.source,
+    let verified = remux::copy_verified(
+        Progress {
+            guard: &guard,
+            input: &mut input.source,
+            bytes: 0,
+        },
         input.prefix,
         path.to_str().unwrap(),
         copy,
         |cmd| guard.spawn(cmd),
     )?;
-    print!("{hashes}");
+    print!("{}", verified.hashes);
     let fps = input.fps;
     let n = probe(&guard, path, fps, input.slots.ids.len() as u32 + fps)?;
     tail(&guard, path, fps, &input.slots, n)?;
@@ -221,9 +254,13 @@ pub fn recover(dir: &Path, output: &Path) -> io::Result<()> {
     if last_pulse > 1 {
         timing::check_sync(&guard, path, &mut io::stdout(), last_pulse)?;
     }
-    File::options().write(true).open(path)?.sync_all()?;
     let bytes = path.metadata()?.len();
-    fs::hard_link(path, output)?;
+    guard.check()?;
+    verified.publish(output)?;
     println!("published_partial_bytes={bytes} original_result=failed full_decode=false");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "repair_safety.rs"]
+mod tests;

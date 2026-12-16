@@ -8,6 +8,7 @@ use std::{
     ptr::null,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
     },
     time::Duration,
@@ -17,12 +18,13 @@ use windows_sys::Win32::System::JobObjects::*;
 pub struct Guard {
     job: Arc<OwnedHandle>,
     tx: SyncSender<()>,
+    expired: Arc<AtomicBool>,
 }
 impl Guard {
     pub fn start(log: Option<File>) -> io::Result<Self> {
-        Self::watch(log, Duration::from_secs(90))
+        Self::watch(log, Duration::from_secs(90), false)
     }
-    fn watch(mut log: Option<File>, limit: Duration) -> io::Result<Self> {
+    pub fn watch(mut log: Option<File>, limit: Duration, repair: bool) -> io::Result<Self> {
         let handle = unsafe {
             let raw = CreateJobObjectW(null(), null());
             if raw.is_null() {
@@ -44,6 +46,8 @@ impl Guard {
         };
         let job = Arc::new(handle);
         let active = job.clone();
+        let expired = Arc::new(AtomicBool::new(false));
+        let timer = expired.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("motion-timeout".into())
@@ -53,8 +57,23 @@ impl Guard {
                         Ok(()) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
+                            timer.store(true, Ordering::Release);
                             unsafe {
                                 TerminateJobObject(active.as_raw_handle(), 124);
+                            }
+                            if repair {
+                                // A broken FFmpeg pipe normally unwinds the repair immediately.
+                                // Keep a hard stop for an unresponsive filesystem or driver.
+                                let until = std::time::Instant::now() + Duration::from_secs(2);
+                                loop {
+                                    match rx.recv_timeout(
+                                        until.saturating_duration_since(std::time::Instant::now()),
+                                    ) {
+                                        Ok(()) => {}
+                                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                    }
+                                }
                             }
                             // A blocked volume must not keep the watchdog alive.
                             if let Some(mut log) = log.take() {
@@ -74,17 +93,32 @@ impl Guard {
                     }
                 }
             })?;
-        Ok(Self { job, tx })
+        Ok(Self { job, tx, expired })
+    }
+    pub fn check(&self) -> io::Result<()> {
+        if self.expired.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "motion worker timed out",
+            ));
+        }
+        Ok(())
     }
     pub fn progress(&self) {
         let _ = self.tx.try_send(());
     }
     pub fn spawn(&self, cmd: &mut Command) -> io::Result<Child> {
+        self.check()?;
         self.progress();
         let mut child = cmd.spawn()?;
         if unsafe { AssignProcessToJobObject(self.job.as_raw_handle(), child.as_raw_handle()) } == 0
         {
             let error = io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        if let Err(error) = self.check() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
@@ -107,7 +141,7 @@ mod tests {
     #[test]
     fn watchdog_stops_stalled_worker() {
         if std::env::var_os("MOTION_WATCHDOG_TEST").is_some() {
-            let _guard = Guard::watch(None, Duration::from_millis(150)).unwrap();
+            let _guard = Guard::watch(None, Duration::from_millis(150), false).unwrap();
             std::thread::sleep(Duration::from_secs(3));
             panic!("worker did not time out");
         }

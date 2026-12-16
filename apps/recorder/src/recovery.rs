@@ -3,7 +3,7 @@
 //! for markers. Re-scan after a crash instead of trusting stale journal data.
 use super::{ffmpeg, playback, verify};
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, BufReader, Seek, Write},
     os::windows::fs::OpenOptionsExt,
     path::Path,
@@ -87,7 +87,7 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
         .0
         .to_str()
         .ok_or(io::Error::other("invalid candidate path"))?;
-    remux::copy_verified(
+    let verified = remux::copy_verified(
         &mut source,
         prefix,
         tmp,
@@ -101,8 +101,8 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
     }
     // Publish only a fully decoded candidate, with no overwrite even when
     // another repair races us. An interrupted attempt never replaces input.
-    File::options().write(true).open(&candidate.0)?.sync_all()?;
-    fs::hard_link(&candidate.0, restored)?;
+    verified.publish(&restored)?;
+    print!("{}", verified.hashes);
     drop(source);
     Ok(recovered)
 }
@@ -111,7 +111,7 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
 mod tests {
     use super::remux::check_tracks;
     use super::*;
-    use std::{io::Cursor, path::PathBuf};
+    use std::{fs, io::Cursor, path::PathBuf};
     const HEADER: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff];
     const BLOCK: &[u8] = &[0x1f, 0x43, 0xb6, 0x75, 0x85, 0x1f, 0x43, 0xb6, 0x75, 0x81];
     #[test]
