@@ -8,6 +8,8 @@ mod bar;
 mod model;
 #[path = "selection-toolbar/uia.rs"]
 mod uia;
+#[path = "selection-toolbar/watch.rs"]
+mod watch;
 use bar::{Bar, screen};
 use model::{Action, Area, Target};
 use platform_win::session::{Ack, Kind, Pipe, valid_lookup};
@@ -191,12 +193,7 @@ fn run() -> Option<()> {
         return None;
     }
     let monitor = screen()?;
-    let mut r = RECT::default();
-    if unsafe { GetWindowRect(target.window as HWND, &mut r) } == 0
-        || !intersects(monitor, Area(r.left, r.top, r.right, r.bottom))
-    {
-        return None;
-    }
+    let source = watch::Source::start(target, monitor)?;
     let (_apartment, client) = automation()?;
     let selection = uia::Selection::read(&client, target, monitor)?;
     if Instant::now() >= until {
@@ -208,6 +205,7 @@ fn run() -> Option<()> {
         selection.text.chars().count(),
         target,
         pipe.is_some(),
+        &source,
     )?;
     if hosted {
         unsafe {
@@ -222,11 +220,15 @@ fn run() -> Option<()> {
             }
         }
     }
-    let choice = bar.choose(target, until)?;
+    let choice = bar.choose(target, until, &source)?;
     if choice.action == Action::Close || (choice.action.uses_panel() && choice.private) {
         return None;
     }
-    let status = if !selection.unchanged(&client, target, monitor) || screen() != Some(monitor) {
+    let unchanged = selection.unchanged(&client, target, monitor);
+    if screen() != Some(monitor) || !bar.confirm(target, until, &source) {
+        return None;
+    }
+    let status = if !unchanged {
         "复核未通过，请重新选择"
     } else if choice.action.uses_panel() {
         let pipe = pipe.as_mut()?;
@@ -249,7 +251,7 @@ fn run() -> Option<()> {
             Err(message) => message,
         }
     };
-    bar.feedback(status, target);
+    bar.feedback(status, target, &source);
     Some(())
 }
 

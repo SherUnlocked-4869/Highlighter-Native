@@ -1,4 +1,5 @@
 use super::model::{Action, Area, Layout, Target};
+use super::watch::Source;
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
@@ -57,6 +58,7 @@ struct View {
     hover: Option<Action>,
     pressed: Option<Choice>,
     result: Option<Choice>,
+    committed: bool,
     status: Option<&'static str>,
 }
 impl View {
@@ -88,6 +90,7 @@ thread_local! {
         hover: None,
         pressed: None,
         result: None,
+        committed: false,
         status: None,
     }) };
 }
@@ -218,13 +221,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 draw(hwnd);
             }
             platform_win::selection::DISMISS_TOOLBAR => {
-                // Ignore a refresh during a committed click, including any
-                // reentrant delivery while the clipboard is open. Feedback
-                // is safe to dismiss once the action has finished.
+                // A physical release can still be waiting on UIA. Only an
+                // actual write/transfer must finish before we hide the HWND.
                 let mut view = VIEW.get();
-                if view.result.is_none() || view.status.is_some() {
-                    view.pressed = None;
-                    view.update(hwnd);
+                view.result = Some(Choice::CANCEL);
+                view.pressed = None;
+                view.update(hwnd);
+                if !view.committed || view.status.is_some() {
                     ShowWindow(hwnd, SW_HIDE);
                 }
             }
@@ -360,9 +363,11 @@ impl Bar {
         count: usize,
         target: Target,
         connected: bool,
+        source: &Source,
     ) -> Option<Self> {
         let bar = Self::prepare(monitor, bounds, count, connected, Some(proc))?;
-        target.accepts(Target::current()).then(|| bar.reveal())
+        (!bar.cancelled() && source.anchored() && target.accepts(Target::current()))
+            .then(|| bar.reveal())
     }
 
     #[cfg(test)]
@@ -470,19 +475,27 @@ impl Bar {
         }
     }
 
-    fn pump(&self) -> bool {
+    fn pump(&self) -> Option<u32> {
         unsafe {
             let mut msg = MSG::default();
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
-                return false;
+                return None;
             }
             DispatchMessageW(&msg);
-            IsWindowVisible(self.0) != 0 && GetAsyncKeyState(VK_ESCAPE as i32) >= 0
+            (IsWindowVisible(self.0) != 0 && GetAsyncKeyState(VK_ESCAPE as i32) >= 0)
+                .then_some(msg.message)
         }
     }
 
-    pub fn choose(&self, target: Target, until: Instant) -> Option<Choice> {
-        while self.pump() && Instant::now() < until && target.accepts(Target::current()) {
+    pub fn choose(&self, target: Target, until: Instant, source: &Source) -> Option<Choice> {
+        while let Some(message) = self.pump() {
+            if Instant::now() >= until
+                || !source.live()
+                || !target.accepts(Target::current())
+                || (message == WM_TIMER && !source.anchored())
+            {
+                return None;
+            }
             if let Some(action) = VIEW.get().result {
                 return Some(action);
             }
@@ -490,8 +503,45 @@ impl Bar {
         None
     }
 
-    pub fn feedback(&self, status: &'static str, target: Target) {
-        if unsafe { GetForegroundWindow() } as usize != target.window {
+    // GetText can block while a replacement hotkey or display change is
+    // queued. Check for cancellation before committing, never inside a lock.
+    fn cancelled(&self) -> bool {
+        let mut msg = MSG::default();
+        [
+            platform_win::selection::DISMISS_TOOLBAR,
+            WM_CLOSE,
+            WM_CANCELMODE,
+            WM_RBUTTONUP,
+            WM_DISPLAYCHANGE,
+            WM_SETTINGCHANGE,
+            WM_DPICHANGED,
+        ]
+        .into_iter()
+        .any(|id| unsafe { PeekMessageW(&mut msg, self.0, id, id, PM_NOREMOVE) != 0 })
+            || VIEW.get().result == Some(Choice::CANCEL)
+    }
+
+    pub fn confirm(&self, target: Target, until: Instant, source: &Source) -> bool {
+        if self.cancelled()
+            || !source.anchored()
+            || !target.accepts(Target::current())
+            || Instant::now() >= until
+            || unsafe { IsWindowVisible(self.0) == 0 || GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
+        {
+            return false;
+        }
+        VIEW.set(View {
+            committed: true,
+            ..VIEW.get()
+        });
+        true
+    }
+
+    pub fn feedback(&self, status: &'static str, target: Target, source: &Source) {
+        if self.cancelled()
+            || !source.anchored()
+            || unsafe { GetForegroundWindow() } as usize != target.window
+        {
             return;
         }
         VIEW.set(View {
@@ -504,7 +554,8 @@ impl Bar {
         let until = Instant::now() + Duration::from_millis(650);
         while Instant::now() < until
             && unsafe { GetForegroundWindow() } as usize == target.window
-            && self.pump()
+            && self.pump().is_some()
+            && source.anchored()
         {}
     }
 }
