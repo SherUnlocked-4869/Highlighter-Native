@@ -181,8 +181,7 @@ impl Canvas {
 pub(super) fn cursor(hwnd: HWND, verify_hit: bool) -> bool {
     let mut p = POINT::default();
     unsafe {
-        if !session::foreground(hwnd)
-            || GetCursorPos(&mut p) == 0
+        if GetCursorPos(&mut p) == 0
             || (verify_hit && WindowFromPoint(p) != hwnd)
             || ScreenToClient(hwnd, &mut p) == 0
         {
@@ -190,15 +189,19 @@ pub(super) fn cursor(hwnd: HWND, verify_hit: bool) -> bool {
         }
         let point = (p.x, p.y);
         let ctrl = GetKeyState(VK_CONTROL.into()) < 0;
+        let foreground = session::foreground(hwnd);
         let id = CANVASES.with(|all| {
             let all = all.try_borrow().ok()?;
             let c = all.get(&hwnd)?;
-            if c.pinned || c.editor.composing || !c.editing {
+            if let Some(pointer) = c.control_cursor(point) {
+                return Some(pointer);
+            }
+            if c.pinned || c.editor.composing || !c.editing || !foreground {
                 return None;
             }
             let side = if let Some(drag) = &c.editor.adjusting {
                 Some(drag.side)
-            } else if c.adjustable() && !c.editor.busy() && c.button(point).is_none() {
+            } else if c.adjustable() && !c.editor.busy() {
                 hit(c.selection, c.screen, point, ctrl)
             } else {
                 None

@@ -884,7 +884,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     all.get(&hwnd).is_some_and(|c| {
                         c.editor.sampling
                             && c.editor.pressed.is_none()
-                            && (msg == WM_MOUSEMOVE || c.button(p).is_none())
+                            && c.control_cursor(p).is_none()
                     })
                 }) =>
             {
@@ -919,13 +919,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_LBUTTONDBLCLK if pin::interactive_id(hwnd).is_some() => {
                 DestroyWindow(hwnd);
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if reannotate::header_hit(hwnd, p) => return 0,
             WM_LBUTTONDBLCLK
                 if CANVASES.with_borrow(|all| {
                     all.get(&hwnd).is_some_and(|c| {
                         !c.pinned
                             && c.editing
-                            && c.button(p).is_none()
+                            && c.control_cursor(p).is_none()
                             && !c.editor.busy()
                             && !c.editor.composing
                     })
@@ -946,14 +945,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let Some(button) = CANVASES.with_borrow(|all| {
                     let c = all.get(&hwnd)?;
                     let button = c.button(p);
-                    if !c.pinned
-                        && c.editing
-                        && button.is_none()
-                        && c.strip_bounds().is_some_and(|bar| {
-                            (bar.x..bar.x + bar.w).contains(&p.0)
-                                && (bar.y..bar.y + bar.h).contains(&p.1)
-                        })
-                    {
+                    if button.is_none() && c.control_cursor(p).is_some() {
                         return None;
                     }
                     if !c.pass.interactive()
@@ -1033,9 +1025,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let mut redraw = false;
                 let mut run = None;
                 let mut copy_start = None;
-                let mut adjusting = false;
+                let mut pressed = false;
                 update(hwnd, |c| {
                     let source_point = c.source_point(p);
+                    pressed = c.editor.pressed.is_some() && !c.pinned;
                     if c.editor.pressed == Some(Action::Pin)
                         && (msg == WM_LBUTTONUP || c.button(p) != Some(Action::Pin))
                     {
@@ -1051,7 +1044,6 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         }
                         redraw = true;
                     } else if c.editor.adjusting.is_some() {
-                        adjusting = true;
                         let valid = GetCapture() == hwnd && session::foreground(hwnd);
                         let before = c.preview();
                         redraw = c.track_adjust(p, msg == WM_LBUTTONUP, valid);
@@ -1123,9 +1115,6 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     if captured {
                         ReleaseCapture();
                     }
-                    if adjusting {
-                        resize::cursor(hwnd, true);
-                    }
                     if run.is_some_and(|a| !allow_release(a, captured, session::foreground(hwnd))) {
                         return 0;
                     }
@@ -1142,6 +1131,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     }
                 } else if let Some(action) = run {
                     execute(hwnd, action);
+                }
+                // SetCapture suppresses WM_SETCURSOR. Refresh at release as
+                // the strip can appear or move without another mouse move.
+                if (msg == WM_LBUTTONUP || pressed)
+                    && placement::current(hwnd).is_some_and(|(_, pinned)| !pinned)
+                {
+                    resize::cursor(hwnd, true);
                 }
                 if redraw {
                     InvalidateRect(hwnd, null_mut(), 0);

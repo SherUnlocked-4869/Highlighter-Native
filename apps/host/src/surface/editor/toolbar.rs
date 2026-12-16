@@ -368,6 +368,7 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
         });
         let mut p = POINT::default();
         GetCursorPos(&mut p);
+        SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
         let choice = TrackPopupMenu(
             m,
             TPM_RETURNCMD | TPM_WORKAREA,
@@ -388,6 +389,7 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
         {
             execute(hwnd, action);
         }
+        resize::cursor(hwnd, true);
     }
 }
 
@@ -489,6 +491,41 @@ impl Canvas {
     pub(in crate::surface) fn strip_bounds(&self) -> Option<Area> {
         (!self.editor.hide_tools).then(|| self.strip().outer)
     }
+    // Buttons, gaps and floating panels all own the mouse. Use the same
+    // physical bounds for pointer feedback and for excluding canvas gestures.
+    pub(in crate::surface) fn control_cursor(&self, (x, y): Pt) -> Option<*const u16> {
+        if self.pinned || !self.editing || self.editor.adjusting.is_some() {
+            return None;
+        }
+        let inside = |a: Area| (a.x..a.x + a.w).contains(&x) && (a.y..a.y + a.h).contains(&y);
+        if self
+            .output_panel
+            .as_ref()
+            .is_some_and(|p| inside(p.bounds()))
+        {
+            return Some(IDC_ARROW);
+        }
+        if self.strip_bounds().is_some_and(inside)
+            || self.history_bounds().into_iter().flatten().any(inside)
+        {
+            return Some(
+                if self
+                    .button((x, y))
+                    .is_some_and(|a| !self.editor.disabled(a))
+                {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                },
+            );
+        }
+        self.editor
+            .reedit
+            .as_ref()
+            .and_then(|s| s.header)
+            .filter(|a| inside(*a))
+            .map(|_| IDC_ARROW)
+    }
     pub(in crate::surface) fn style_anchor(&self) -> Option<RECT> {
         self.strip()
             .items
@@ -518,6 +555,13 @@ impl Canvas {
     }
 
     pub(in crate::surface) fn hover_button(&mut self, hwnd: HWND, p: Pt) {
+        if self.editor.sample.is_some() && (p.0 < 0 || p.1 < 0 || self.control_cursor(p).is_some())
+        {
+            self.editor.sample = None;
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }
         if self.pinned || !self.editing || self.editor.busy() || self.editor.adjusting.is_some() {
             return;
         }

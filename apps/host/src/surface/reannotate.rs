@@ -82,7 +82,7 @@ pub(super) struct Session {
     // A history document owns only the flattened input and has no pin to restore.
     target: Option<Target>,
     view: Area,
-    header: Option<Area>,
+    pub(super) header: Option<Area>,
     region: Option<[Option<Area>; 6]>,
 }
 
@@ -330,23 +330,6 @@ pub(super) fn history(hwnd: HWND) -> bool {
         all.get(&hwnd)
             .and_then(|c| c.editor.reedit.as_ref())
             .is_some_and(|s| s.target.is_none())
-    })
-}
-
-pub(super) fn header_hit(hwnd: HWND, (x, y): Pt) -> bool {
-    CANVASES.with_borrow(|all| {
-        let Some(c) = all.get(&hwnd) else {
-            return false;
-        };
-        c.editor
-            .reedit
-            .as_ref()
-            .and_then(|e| e.header)
-            .is_some_and(|a| {
-                (a.x..a.x + a.w).contains(&x)
-                    && (a.y..a.y + a.h).contains(&y)
-                    && c.button((x, y)).is_none()
-            })
     })
 }
 
