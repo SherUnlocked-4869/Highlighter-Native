@@ -50,6 +50,9 @@ fn scheduled(frame: u32) -> Duration {
     Duration::from_secs_f64(frame as f64 / FPS as f64)
 }
 fn encoder(seconds: u32) -> Command {
+    sized_encoder(seconds, (WIDTH, HEIGHT))
+}
+fn sized_encoder(seconds: u32, (w, h): (i32, i32)) -> Command {
     let mut cmd = ffmpeg();
     cmd.args([
         "-f",
@@ -57,7 +60,7 @@ fn encoder(seconds: u32) -> Command {
         "-pixel_format",
         "bgra",
         "-video_size",
-        "640x360",
+        &format!("{w}x{h}"),
         "-framerate",
         "15",
         "-i",
@@ -95,9 +98,17 @@ fn encoder(seconds: u32) -> Command {
     .stdin(Stdio::piped());
     cmd
 }
-fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Print,
+    Window,
+    Region,
+    Display,
+}
+fn run(seconds: u32, interrupt: bool, mode: Mode) -> io::Result<()> {
+    let monitor = (mode != Mode::Print).then_some(mode != Mode::Window);
     let _runtime = monitor.map(|_| capture::Runtime::start()).transpose()?;
-    let mut chart = Chart::new()?;
+    let mut chart = Chart::sized(mode == Mode::Display)?;
     let mut source = monitor
         .map(|m| capture::Source::open(chart.hwnd, m))
         .transpose()?;
@@ -110,7 +121,7 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
     let path = format!("{root}/capture.webm");
     let mut journal = recovery::Journal::create(&root)?;
     println!("recording={path}");
-    let mut enc = encoder(seconds).arg(&path).spawn()?;
+    let mut enc = sized_encoder(seconds, chart.size).arg(&path).spawn()?;
     let mut pipe = enc.stdin.take().unwrap();
     let start = Instant::now();
     let mut paused = Duration::ZERO;
@@ -214,15 +225,16 @@ fn main() -> io::Result<()> {
             println!("verified_ids={recovered}");
             Ok(())
         }
-        Some("--short") => run(4, false, None),
-        Some("--interrupt") => run(7, true, None),
-        Some("--wgc-interrupt") => run(7, true, Some(false)),
-        Some("--ten-minutes") => run(600, false, None),
-        Some("--wgc-window") => run(4, false, Some(false)),
-        Some("--wgc-region") => run(4, false, Some(true)),
-        Some("--wgc-ten-minutes") => run(600, false, Some(false)),
+        Some("--short") => run(4, false, Mode::Print),
+        Some("--interrupt") => run(7, true, Mode::Print),
+        Some("--wgc-interrupt") => run(7, true, Mode::Window),
+        Some("--ten-minutes") => run(600, false, Mode::Print),
+        Some("--wgc-window") => run(4, false, Mode::Window),
+        Some("--wgc-region") => run(4, false, Mode::Region),
+        Some("--wgc-display") => run(4, false, Mode::Display),
+        Some("--wgc-ten-minutes") => run(600, false, Mode::Window),
         _ => Err(io::Error::other(
-            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes | --wgc-interrupt | --recover FILE | --disk-fault [BYTES]",
+            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-display | --wgc-ten-minutes | --wgc-interrupt | --recover FILE | --disk-fault [BYTES]",
         )),
     }
 }

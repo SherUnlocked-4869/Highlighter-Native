@@ -134,10 +134,19 @@ impl Source {
                 || r.top < rect.top
                 || r.right > rect.right
                 || r.bottom > rect.bottom
-                || r.right - r.left != WIDTH
-                || r.bottom - r.top != HEIGHT
             {
                 return Err(io::Error::other("test chart outside secondary"));
+            }
+            let standard = r.right - r.left == WIDTH && r.bottom - r.top == HEIGHT;
+            let full = monitor
+                && r.left == rect.left
+                && r.top == rect.top
+                && r.right == rect.right
+                && r.bottom == rect.bottom;
+            if !standard
+                && (!full || i64::from(r.right - r.left) * i64::from(r.bottom - r.top) > 8_294_400)
+            {
+                return Err(io::Error::other("unexpected chart dimensions"));
             }
             if monitor {
                 let handle = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
@@ -179,9 +188,10 @@ impl Source {
         let dxgi: IDXGIDevice = device.cast()?;
         let winrt: IDirect3DDevice =
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()? };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: WIDTH as u32,
-            Height: HEIGHT as u32,
+            Width: w as u32,
+            Height: h as u32,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -258,11 +268,11 @@ impl Source {
                 left: x as _,
                 top: y as _,
                 front: 0,
-                right: (x + WIDTH) as _,
-                bottom: (y + HEIGHT) as _,
+                right: (x + w) as _,
+                bottom: (y + h) as _,
                 back: 1,
             },
-            output: vec![0; (WIDTH * HEIGHT * 4) as usize],
+            output: vec![0; (w * h * 4) as usize],
             last: None,
             rejected: 0,
             _runtime: runtime,
@@ -327,12 +337,14 @@ impl Source {
                 self.context
                     .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
                 let pitch = data.RowPitch as usize;
-                if data.pData.is_null() || pitch < (WIDTH as usize) * 4 {
+                let height = (self.region.bottom - self.region.top) as usize;
+                if data.pData.is_null()
+                    || pitch < (self.region.right - self.region.left) as usize * 4
+                {
                     self.context.Unmap(&self.staging, 0);
                     return Err(io::Error::other("invalid mapped WGC texture"));
                 }
-                let bytes =
-                    std::slice::from_raw_parts(data.pData.cast::<u8>(), pitch * HEIGHT as usize);
+                let bytes = std::slice::from_raw_parts(data.pData.cast::<u8>(), pitch * height);
                 let ok = verify(bytes, pitch, &mut self.output);
                 self.context.Unmap(&self.staging, 0);
                 ok

@@ -14,10 +14,16 @@ impl Source {
     }
 }
 fn copy_verified(mapped: &[u8], pitch: usize, expected: &[u8], output: &mut [u8]) -> bool {
-    let width = WIDTH as usize * 4;
+    if pitch == 0 || mapped.is_empty() || !mapped.len().is_multiple_of(pitch) {
+        return false;
+    }
+    let height = mapped.len() / pitch;
+    let width = expected.len() / height;
     if pitch < width
-        || mapped.len() != pitch * HEIGHT as usize
-        || expected.len() != width * HEIGHT as usize
+        || width < WIDTH as usize * 4
+        || height < HEIGHT as usize
+        || !width.is_multiple_of(4)
+        || expected.len() != width * height
         || output.len() != expected.len()
     {
         return false;
@@ -44,6 +50,18 @@ fn copy_verified(mapped: &[u8], pitch: usize, expected: &[u8], output: &mut [u8]
     true
 }
 
+#[test]
+fn full_screen_rejects_even_one_foreign_corner_pixel() {
+    let pitch = 1440 * 4 + 64;
+    let mut gpu = vec![0; pitch * 2560];
+    let expected = vec![0; 1440 * 2560 * 4];
+    let mut out = expected.clone();
+    assert!(copy_verified(&gpu, pitch, &expected, &mut out));
+    gpu[pitch * 2559 + 1439 * 4 + 2] = 1;
+    assert!(!copy_verified(&gpu, pitch, &expected, &mut out));
+    assert!(!copy_verified(&gpu, 0, &expected, &mut out));
+    assert!(!copy_verified(&gpu, pitch, &expected, &mut out[4..]));
+}
 #[test]
 fn reject_foreign_pixels_and_strip_padding() {
     let pitch = WIDTH as usize * 4 + 12;
