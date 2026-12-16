@@ -53,11 +53,51 @@ impl ClipboardLimits {
 pub struct ClipboardPolicy {
     pub options: u32,
     pub limits: ClipboardLimits,
+    pub storage: ClipboardStorage,
     pub excluded: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardStorage {
+    pub payload_mib: usize,
+    pub disk_mib: usize,
+    pub thumbnails_mib: usize,
+    pub release_ms: u32,
+}
+
+impl Default for ClipboardStorage {
+    fn default() -> Self {
+        Self {
+            payload_mib: 256,
+            disk_mib: 384,
+            thumbnails_mib: 64,
+            release_ms: 60_000,
+        }
+    }
+}
+
+impl ClipboardStorage {
+    pub const DELAYS: [u32; 3] = [0, 60_000, 300_000];
+    pub fn validate(self) -> Result<Self, &'static str> {
+        if !(64..=1024).contains(&self.payload_mib)
+            || !(128..=2048).contains(&self.disk_mib)
+            || !(16..=256).contains(&self.thumbnails_mib)
+            || !Self::DELAYS.contains(&self.release_ms)
+        {
+            return Err("剪贴板容量或面板释放时间无效");
+        }
+        if self.disk_mib < self.payload_mib + self.thumbnails_mib + 64 {
+            return Err("磁盘软上限至少为原件上限加缩略图上限再加 64 MiB");
+        }
+        Ok(self)
+    }
 }
 
 impl ClipboardPolicy {
     const KEY: &'static str = "ClipboardPolicyV1";
+    // Keep permissions, limits and exclusions in the same atomic value. Older
+    // readers reject the high bit instead of mistaking a new header for names.
+    const STORAGE: u32 = 1 << 31;
     pub fn exclusions(text: &str) -> Result<Vec<String>, &'static str> {
         let mut names = Vec::new();
         for name in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
@@ -87,15 +127,40 @@ impl ClipboardPolicy {
             return Ok(Self {
                 options: old & 31,
                 limits: ClipboardLimits::unpack(old).unwrap_or_default(),
+                storage: ClipboardStorage::default(),
                 excluded: Vec::new(),
             });
         };
         let (head, list) = data.split_at_checked(4).ok_or(FAILED)?;
         let flags = u32::from_le_bytes(head.try_into().map_err(|_| FAILED)?);
+        let (storage, list) = if flags & Self::STORAGE != 0 {
+            let (bytes, list) = list.split_at_checked(7).ok_or(FAILED)?;
+            let get = |pos: usize| u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+            let storage = ClipboardStorage {
+                payload_mib: get(0),
+                disk_mib: get(2),
+                thumbnails_mib: get(4),
+                release_ms: *ClipboardStorage::DELAYS
+                    .get(bytes[6] as usize)
+                    .ok_or(FAILED)?,
+            }
+            .validate()
+            .map_err(|_| FAILED)?;
+            (storage, list)
+        } else {
+            (
+                ClipboardStorage {
+                    release_ms: 0,
+                    ..Default::default()
+                },
+                list,
+            )
+        };
         let excluded = Self::exclusions(std::str::from_utf8(list).map_err(|_| FAILED)?)?;
         Ok(Self {
             options: flags & 31,
-            limits: ClipboardLimits::unpack(flags).ok_or(FAILED)?,
+            limits: ClipboardLimits::unpack(flags & !Self::STORAGE).ok_or(FAILED)?,
+            storage,
             excluded,
         })
     }
@@ -104,11 +169,26 @@ impl ClipboardPolicy {
         let bits = self.limits.pack(self.options);
         let list = self.excluded.join("\n");
         if ClipboardLimits::unpack(bits) != Some(self.limits)
+            || self.storage.validate().is_err()
             || Self::exclusions(&list).as_ref().ok() != Some(&self.excluded)
         {
             return false;
         }
-        let mut data = bits.to_le_bytes().to_vec();
+        let mut data = (bits | Self::STORAGE).to_le_bytes().to_vec();
+        for n in [
+            self.storage.payload_mib,
+            self.storage.disk_mib,
+            self.storage.thumbnails_mib,
+        ] {
+            data.extend_from_slice(&(n as u16).to_le_bytes());
+        }
+        let Some(delay) = ClipboardStorage::DELAYS
+            .iter()
+            .position(|&ms| ms == self.storage.release_ms)
+        else {
+            return false;
+        };
+        data.push(delay as u8);
         data.extend_from_slice(list.as_bytes());
         preferences::set_binary(Self::KEY, &data)
     }
