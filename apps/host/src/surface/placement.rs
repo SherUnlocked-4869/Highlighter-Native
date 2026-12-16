@@ -1,4 +1,4 @@
-//! Screen coordinates and DIB dimensions stay in physical pixels. No resampling.
+//! Window bounds stay in physical pixels across DPI changes, even on a zoomed pin.
 use super::*;
 use windows_sys::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -89,7 +89,7 @@ fn relocate(
     if r.right <= r.left || r.bottom <= r.top {
         return None;
     }
-    // The new monitor can be smaller than the DIB. Keep the leading edge
+    // The new monitor can be smaller than the pin. Keep the leading edge
     // accessible and preserve all pixels, including those currently offscreen.
     Some(Area {
         x: a.x.clamp(r.left, r.right.saturating_sub(a.w).max(r.left)),
@@ -168,7 +168,7 @@ fn reachable(a: Area, work: RECT) -> Option<Area> {
 }
 
 fn pin_target(a: Area) -> Option<Area> {
-    // The DPI suggestion can be much larger than the fixed-size bitmap.
+    // The DPI suggestion can be much larger than the current view.
     // Choose a monitor using the actual physical extent after lock_pixels.
     let r = RECT {
         left: a.x,

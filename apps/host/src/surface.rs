@@ -17,6 +17,7 @@ mod precision;
 mod resize;
 mod save;
 mod session;
+mod zoom;
 pub(super) use dib::Snapshot;
 use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
@@ -57,8 +58,9 @@ struct Canvas {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
-    screen: Area,
-    selection: Area,
+    screen: Area,    // Physical window bounds, including any explicit pin zoom.
+    selection: Area, // Source pixels. Pins retain their original flattened crop.
+    zoom: zoom::Zoom,
     anchor: Option<Pt>,
     editor: Editor,
     editing: bool,
@@ -132,6 +134,7 @@ impl Canvas {
                 old,
                 screen,
                 selection: Area::default(),
+                zoom: zoom::Zoom::default(),
                 anchor: None,
                 editor: Editor::default(),
                 editing: false,
@@ -245,6 +248,7 @@ fn cancel_intent(editor: &mut Editor, msg: u32) {
 
 fn interrupt(hwnd: HWND, msg: u32) {
     update(hwnd, |c| {
+        c.zoom.interrupt();
         if c.anchor.take().is_some() {
             c.selection = Area::default();
             unsafe {
@@ -376,6 +380,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         WM_LBUTTONDOWN
             | WM_LBUTTONDBLCLK
             | WM_MOUSEMOVE
+            | WM_MOUSEWHEEL
             | WM_LBUTTONUP
             | WM_KEYDOWN
             | WM_CHAR
@@ -408,7 +413,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let dc = BeginPaint(hwnd, &mut ps);
                 update(hwnd, |c| {
                     c.paints += 1;
-                    if !c.draw(dc, c.pinned) {
+                    if !c.paint_window(dc) {
                         // Do not leave an unmasked base image in the dirty region
                         // if painting any annotation failed.
                         FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
@@ -437,6 +442,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_TIMER if wp == export::TIMER => export::progress(hwnd),
+            WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
+                zoom::wheel(hwnd, p, (wp >> 16) as i16);
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let Some(button) = CANVASES.with_borrow(|all| {
                     let c = all.get(&hwnd)?;
@@ -592,8 +600,20 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_KEYDOWN | WM_KEYUP if wp == VK_CONTROL as usize => {
+                if msg == WM_KEYUP {
+                    update(hwnd, |c| c.zoom.end_wheel());
+                }
                 resize::cursor(hwnd, true);
                 return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            WM_KEYDOWN
+                if matches!(wp as u16, VK_0 | VK_NUMPAD0)
+                    && first_press(lp)
+                    && GetKeyState(VK_CONTROL.into()) < 0
+                    && GetKeyState(VK_SHIFT.into()) >= 0
+                    && GetKeyState(VK_MENU.into()) >= 0 =>
+            {
+                zoom::reset(hwnd);
             }
             WM_KEYDOWN
                 if matches!(wp as u16, VK_C | VK_I | VK_O | VK_S)
@@ -681,11 +701,15 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let Some((a, true)) = placement::current(hwnd) else {
                     return DefWindowProcW(hwnd, msg, wp, lp);
                 };
-                // Native borderless popup. The DIB already defines its pixel size.
+                // Keep the user's physical zoom across DPI transitions.
                 (lp as *mut SIZE).write(SIZE { cx: a.w, cy: a.h });
                 return 1;
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                if msg == WM_DPICHANGED && zoom::sizing(hwnd) {
+                    // The explicit anchored resize already chose physical bounds.
+                    return 0;
+                }
                 session::changed(hwnd);
                 if let Some((a, pinned)) = placement::current(hwnd) {
                     let suggested = if msg == WM_DPICHANGED {
@@ -708,6 +732,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if position.flags & SWP_NOMOVE == 0 {
                     update(hwnd, |c| {
                         if c.pinned {
+                            if (position.x, position.y) != (c.screen.x, c.screen.y) {
+                                c.zoom.interrupt();
+                            }
                             c.screen.x = position.x;
                             c.screen.y = position.y;
                         }
