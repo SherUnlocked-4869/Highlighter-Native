@@ -23,11 +23,58 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     match command {
         STATUS => {}
-        CAPTURE => surface::open(host, false),
+        CAPTURE if !STATE.with_borrow(|s| s.game_mode) => surface::open(host, false),
         CLIPBOARD | SCREENSHOT_KEY | SELECTION_KEY | CLIPBOARD_KEY => {
             tools::action(host, command, None)
         }
         _ => return 0,
     }
-    STATE.with_borrow(|s| s.tools.as_ref().map_or(0, |t| t.bindings(s.hotkey)))
+    STATE.with_borrow(|s| {
+        s.tools.as_ref().map_or(0, |t| {
+            t.bindings(s.hotkey) | if s.game_mode { 128 } else { 0 }
+        })
+    })
+}
+
+// Match the original default without ever hiding another application's window.
+fn owns(window: HWND) -> bool {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+    }
+    STATE.with_borrow(|s| {
+        s.child
+            .as_ref()
+            .is_some_and(|child| child.id() == pid && !child.exited())
+    })
+}
+
+pub(super) fn hide_for_capture() -> Option<HWND> {
+    if STATE.with_borrow(|s| s.include_home || s.child.is_none()) {
+        return None;
+    }
+    unsafe {
+        let mut window = null_mut();
+        loop {
+            window = FindWindowExW(null_mut(), window, null_mut(), w!("Highlighter"));
+            if window.is_null() {
+                return None;
+            }
+            if owns(window) && IsWindowVisible(window) != 0 && IsIconic(window) == 0 {
+                if ShowWindow(window, SW_HIDE) == 0 {
+                    return None;
+                }
+                windows_sys::Win32::Graphics::Dwm::DwmFlush();
+                return Some(window);
+            }
+        }
+    }
+}
+
+pub(super) fn show_after_capture(window: HWND) {
+    if owns(window) {
+        unsafe {
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+    }
 }

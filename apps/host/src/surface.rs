@@ -87,7 +87,7 @@ impl Canvas {
         if w <= 0
             || h <= 0
             || i64::from(w) * i64::from(h) > 33_554_432
-            || (source.is_none() && !placement::on_secondary(screen))
+            || (source.is_none() && !placement::on_display(screen))
         {
             return None;
         }
@@ -819,23 +819,42 @@ pub(super) fn restore_after_failed_reveal(hwnd: HWND) {
 }
 
 pub fn open(owner: HWND, quiet: bool) {
+    capture(owner, quiet, None);
+}
+
+pub(super) fn open_at(owner: HWND, point: Option<POINT>) {
+    capture(owner, false, point);
+}
+
+fn capture(owner: HWND, quiet: bool, point: Option<POINT>) {
     if !quiet && session::resume() {
         return;
     }
     if CANVASES.with_borrow(|m| m.values().any(|c| !c.pinned)) {
         return;
     }
-    let Some(s) = secondary() else { return };
+    let screen = if quiet {
+        secondary()
+    } else {
+        placement::monitor(point)
+    };
+    let Some(s) = screen else { return };
     let a = Area {
         x: s.left,
         y: s.top,
         w: s.right - s.left,
         h: s.bottom - s.top,
     };
-    let Some(c) = Canvas::allocate(a, None) else {
-        return;
-    };
-    show(owner, quiet, c);
+    let hidden = (!quiet).then(crate::home::hide_for_capture).flatten();
+    let canvas = Canvas::allocate(a, None);
+    if let Some(window) = hidden {
+        crate::home::show_after_capture(window);
+    }
+    if let Some(c) = canvas {
+        show(owner, quiet, c);
+    } else {
+        crate::tools::surface_notice("无法截取当前屏幕");
+    }
 }
 fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
     let a = c.screen;

@@ -3,6 +3,7 @@ pub mod home;
 mod isolated_edit;
 mod surface;
 mod tools;
+mod tray;
 #[cfg(feature = "session-probe")]
 pub use isolated_edit::IsolatedEdit;
 #[cfg(feature = "session-probe")]
@@ -129,6 +130,9 @@ fn stale_close_and_late_timer_are_ignored() {
 #[derive(Default)]
 struct Host {
     icon: NOTIFYICONDATAW,
+    click: tray::Click,
+    game_mode: bool,
+    include_home: bool,
     restored: u32,
     hotkey: Option<bool>,
     tools: Option<tools::Tools>,
@@ -220,8 +224,8 @@ fn open_ui(hwnd: HWND) {
     })
 }
 
-fn menu(hwnd: HWND, show: bool) -> isize {
-    let status = STATE.with_borrow(|s| s.hotkey);
+fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
+    let (status, game) = STATE.with_borrow(|s| (s.hotkey, s.game_mode));
     let label = match status {
         None => w!("未注册全局快捷键"),
         Some(true) => w!("快捷键已就绪"),
@@ -235,49 +239,47 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         let capture = if surface::has_suspended() {
             w!("返回截图或贴图")
         } else {
-            w!("副屏截图与贴图")
+            w!("截图")
         };
-        let screen = show.then(secondary).flatten();
-        // The installed shortcut opens this menu directly. Keep Exit available
-        // if a monitor was unplugged, without placing any tools on the primary.
-        let valid = if show && screen.is_none() {
-            AppendMenuW(m, MF_GRAYED, 0, w!("连接扩展副屏后可使用工具")) != 0
-                && AppendMenuW(m, MF_STRING, 3, w!("退出 Highlighter Native")) != 0
-        } else {
-            AppendMenuW(m, MF_STRING, 1, w!("在副屏打开示例列表")) != 0
-                && AppendMenuW(m, MF_STRING, 4, capture) != 0
-                && (!surface::recovery_active(hwnd)
-                    || AppendMenuW(
-                        m,
-                        MF_STRING,
-                        RECOVER_PINS,
-                        w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
-                    ) != 0)
-                && STATE.with_borrow(|s| match &s.tools {
-                    Some(tools) => tools.append(m, status),
-                    None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
-                })
-                && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0
-        };
+        let valid = AppendMenuW(m, MF_STRING, 1, w!("打开主界面")) != 0
+            && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture) != 0
+            && (!surface::recovery_active(hwnd)
+                || AppendMenuW(
+                    m,
+                    MF_STRING,
+                    RECOVER_PINS,
+                    w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
+                ) != 0)
+            && STATE.with_borrow(|s| match &s.tools {
+                Some(tools) => tools.append(m, status, game),
+                None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
+            })
+            && AppendMenuW(
+                m,
+                if STATE.with_borrow(|s| s.include_home) {
+                    MF_STRING
+                } else {
+                    MF_CHECKED
+                },
+                11,
+                w!("截图时隐藏主界面"),
+            ) != 0
+            && AppendMenuW(
+                m,
+                if game { MF_CHECKED } else { MF_STRING },
+                10,
+                w!("游戏模式"),
+            ) != 0
+            && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0;
         let mut action = 0;
         let mut previous = None;
-        if valid && show {
-            let mut point = POINT::default();
-            GetCursorPos(&mut point);
-            if let Some(screen) = screen
-                && (point.x < screen.left
-                    || point.x >= screen.right
-                    || point.y < screen.top
-                    || point.y >= screen.bottom)
-            {
-                point.x = (screen.left + screen.right) / 2;
-                point.y = (screen.top + screen.bottom) / 2;
-            }
+        if let Some(point) = anchor.filter(|_| valid) {
+            let (point, alignment) = tray::menu_position(point);
             previous = tools::Foreground::current();
             SetForegroundWindow(hwnd);
             action = TrackPopupMenu(
                 m,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_WORKAREA | alignment,
                 point.x,
                 point.y,
                 0,
@@ -289,7 +291,9 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         DestroyMenu(m);
         match action as usize {
             1 => open_ui(hwnd),
-            4 => surface::open(hwnd, false),
+            4 => surface::open_at(hwnd, anchor),
+            10 => tools::game_mode(hwnd, !game),
+            11 => STATE.with_borrow_mut(|s| s.include_home = !s.include_home),
             RECOVER_PINS => surface::recover_all(hwnd),
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -312,7 +316,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
-            PROBE => return menu(hwnd, false),
+            PROBE => return menu(hwnd, None),
             home::COMMAND => return home::dispatch(hwnd, wp, lp as HWND),
             UI_PID => {
                 return STATE.with_borrow(|s| {
@@ -323,8 +327,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         .unwrap_or_else(std::process::id) as _
                 });
             }
-            TRAY if lp as u32 == WM_RBUTTONUP => return menu(hwnd, true),
-            TRAY if lp as u32 == WM_LBUTTONDBLCLK => open_ui(hwnd),
+            TRAY => return tray::event(hwnd, wp, lp),
+            WM_TIMER if wp == tray::TIMER => tray::fire(hwnd),
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
             UI_IDLE => STATE.with_borrow_mut(|s| {
                 let now = Instant::now();
@@ -342,6 +346,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
             tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
+            WM_HOTKEY if wp != surface::PIN_RECOVER && STATE.with_borrow(|s| s.game_mode) => {}
             WM_HOTKEY if wp == KEY as usize && tools::matches(lp, 0, VK_F1) => {
                 let (registered, quiet) =
                     STATE.with_borrow(|s| (s.hotkey == Some(true) && s.tools.is_some(), s.layout));
@@ -360,7 +365,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 let icon = STATE.with_borrow(|s| s.icon);
-                Shell_NotifyIconW(NIM_ADD, &icon);
+                tray::install(&icon);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -529,7 +534,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: TRAY,
             hIcon: custom_icon.unwrap_or_else(|| LoadIconW(null_mut(), IDI_APPLICATION)),
             ..Default::default()
@@ -539,12 +544,15 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         } else if soak {
             "Highlighter Native · 托盘长测"
         } else {
-            "Highlighter Native · 右键打开工具"
+            "Highlighter · 单击截图，双击打开主界面"
         });
         icon.szTip[..tip.len()].copy_from_slice(&tip);
         let restored = RegisterWindowMessageW(w!("TaskbarCreated"));
         STATE.set(Host {
             icon,
+            click: tray::Click::default(),
+            game_mode: false,
+            include_home: false,
             restored,
             hotkey,
             tools: real_tray.then(tools::Tools::default),
@@ -565,7 +573,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             retiring: None,
             bench,
         });
-        if Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
+        if !tray::install(&icon) {
             std::process::exit(5)
         }
         if show_home {

@@ -93,6 +93,7 @@ pub(super) struct Tools {
     toolbar: Option<Toolbar>,
     relay: relay::Relay,
     notice: Option<&'static str>,
+    paused_keys: [bool; 3],
 }
 
 fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
@@ -114,16 +115,17 @@ impl Tools {
         64 | code(screenshot) | (code(self.selection) << 2) | (code(self.clipboard_key) << 4)
     }
 
-    pub fn append(&self, menu: HMENU, screenshot: Option<bool>) -> bool {
+    pub fn append(&self, menu: HMENU, screenshot: Option<bool>, game: bool) -> bool {
+        let binding = if game { MF_GRAYED } else { MF_STRING };
         let f1 = label("截图快捷键", "F1", screenshot);
         let selection = label("划词快捷键", "Ctrl+Shift+F8", self.selection);
         let clipboard = label("剪贴板快捷键", "Ctrl+Shift+F9", self.clipboard_key);
         unsafe {
             AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("剪贴板")) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
-                && AppendMenuW(menu, MF_STRING, SCREENSHOT_KEY, f1.as_ptr()) != 0
-                && AppendMenuW(menu, MF_STRING, SELECTION_KEY, selection.as_ptr()) != 0
-                && AppendMenuW(menu, MF_STRING, CLIPBOARD_KEY, clipboard.as_ptr()) != 0
+                && AppendMenuW(menu, binding, SCREENSHOT_KEY, f1.as_ptr()) != 0
+                && AppendMenuW(menu, binding, SELECTION_KEY, selection.as_ptr()) != 0
+                && AppendMenuW(menu, binding, CLIPBOARD_KEY, clipboard.as_ptr()) != 0
                 && self.notice.is_none_or(|message| {
                     AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
                 })
@@ -198,12 +200,44 @@ pub(crate) fn surface_notice(message: &'static str) {
     });
 }
 
+pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
+    let keys = [SCREENSHOT_KEY, SELECTION_KEY, CLIPBOARD_KEY];
+    let paused = STATE.with_borrow_mut(|s| {
+        let tools = s.tools.as_mut()?;
+        if enabled {
+            tools.paused_keys =
+                [s.hotkey, tools.selection, tools.clipboard_key].map(|v| v == Some(true));
+        }
+        s.game_mode = false;
+        Some(tools.paused_keys)
+    });
+    if let Some(paused) = paused {
+        for (command, resume) in keys.into_iter().zip(paused) {
+            let active = STATE.with_borrow(|s| {
+                let t = s.tools.as_ref().unwrap();
+                (match command {
+                    SCREENSHOT_KEY => s.hotkey,
+                    SELECTION_KEY => t.selection,
+                    _ => t.clipboard_key,
+                }) == Some(true)
+            });
+            if resume && active == enabled {
+                action(hwnd, command, None);
+            }
+        }
+        STATE.with_borrow_mut(|s| s.game_mode = enabled);
+    }
+}
+
 pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
     if action == CLIPBOARD {
         open_clipboard(previous);
         return;
     }
     let icon = STATE.with_borrow_mut(|s| {
+        if s.game_mode {
+            return None;
+        }
         let tools = s.tools.as_mut()?;
         tools.notice = match action {
             SCREENSHOT_KEY => toggle(hwnd, KEY, 0, VK_F1, &mut s.hotkey),

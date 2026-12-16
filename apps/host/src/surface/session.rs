@@ -247,7 +247,7 @@ fn show_source(hwnd: HWND, command: SHOW_WINDOW_CMD) {
 }
 
 pub(super) fn restore_after_failed_reveal(hwnd: HWND) {
-    if suspended() != Some(hwnd) || secondary().is_none() {
+    if suspended() != Some(hwnd) {
         return;
     }
     let Some((area, pinned)) = placement::current(hwnd) else {
@@ -272,9 +272,6 @@ pub(super) fn resume() -> bool {
     let Some((area, pinned)) = placement::current(hwnd) else {
         return false;
     };
-    if secondary().is_none() {
-        return true;
-    }
     detach(hwnd);
     unsafe {
         if !pinned && !placement::ready(hwnd, area) {

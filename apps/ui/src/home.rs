@@ -91,6 +91,9 @@ impl Home {
     }
 
     fn send(&mut self, command: usize, w: &Window, cx: &mut Context<Self>) {
+        if self.states & 128 != 0 && !matches!(command, STATUS | CLIPBOARD) {
+            return;
+        }
         let Some(window) = handle(w) else { return };
         let host = unsafe { FindWindowW(platform_win::HOST, std::ptr::null()) };
         let mut states = 0;
@@ -236,6 +239,9 @@ impl Render for Home {
                     .child(note(
                         "快捷键设置在本次运行期间生效。关闭主界面后，双击托盘图标可重新打开。",
                     ))
+                    .when(self.states & 128 != 0, |v| {
+                        v.child("游戏模式已开启，截图和快捷键已暂停。可在托盘菜单中关闭。")
+                    })
                     .when(self.states == 0, |v| {
                         v.child(
                             div()

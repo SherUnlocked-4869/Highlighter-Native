@@ -16,14 +16,46 @@ fn inside(a: Area, screen: RECT) -> bool {
         && a.y.checked_add(a.h).is_some_and(|b| b <= screen.bottom)
 }
 
-pub(super) fn on_secondary(a: Area) -> bool {
-    let physical = unsafe {
+fn physical() -> bool {
+    unsafe {
         AreDpiAwarenessContextsEqual(
             GetThreadDpiAwarenessContext(),
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         ) != 0
+    }
+}
+
+pub(super) fn on_secondary(a: Area) -> bool {
+    physical() && secondary().is_some_and(|screen| inside(a, screen))
+}
+
+pub(super) fn monitor(point: Option<POINT>) -> Option<RECT> {
+    let mut p = POINT::default();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
     };
-    physical && secondary().is_some_and(|screen| inside(a, screen))
+    unsafe {
+        if let Some(point) = point {
+            p = point;
+        } else {
+            GetCursorPos(&mut p);
+        }
+        let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcMonitor)
+    }
+}
+
+pub(super) fn on_display(a: Area) -> bool {
+    physical() && monitor(Some(POINT { x: a.x, y: a.y })).is_some_and(|screen| inside(a, screen))
+}
+
+fn allowed(hwnd: HWND, a: Area) -> bool {
+    if quiet(hwnd) {
+        on_secondary(a)
+    } else {
+        on_display(a)
+    }
 }
 
 pub(super) fn ready(hwnd: HWND, requested: Area) -> bool {
@@ -34,7 +66,7 @@ pub(super) fn ready(hwnd: HWND, requested: Area) -> bool {
         && actual.top == requested.y
         && actual.right.checked_sub(actual.left) == Some(requested.w)
         && actual.bottom.checked_sub(actual.top) == Some(requested.h)
-        && on_secondary(requested)
+        && allowed(hwnd, requested)
 }
 
 fn quiet(hwnd: HWND) -> bool {
@@ -207,7 +239,7 @@ pub(super) fn constrain(hwnd: HWND, a: Area, pinned: bool, pos: &mut WINDOWPOS) 
         }
         return;
     }
-    if !on_secondary(proposed) {
+    if !allowed(hwnd, proposed) {
         // Fail closed without destroying a window in the middle of SetWindowPos.
         pos.flags = (pos.flags & !SWP_SHOWWINDOW) | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
         CANVASES.with_borrow_mut(|all| all.remove(&hwnd));
