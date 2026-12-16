@@ -94,18 +94,29 @@ impl Drop for Canvas {
 }
 thread_local! {static CANVASES: RefCell<HashMap<HWND,Canvas>>=RefCell::new(HashMap::new());}
 
+#[derive(Clone, Copy)]
+enum BitmapSource<'a> {
+    Screen,
+    Blit(HDC),
+    Pixels(&'a [u8], bool),
+    Blank,
+}
+
 impl Canvas {
     fn allocate(screen: Area, source: Option<HDC>) -> Option<Self> {
-        Self::allocate_dib(screen, source, None)
+        Self::allocate_dib(
+            screen,
+            source.map_or(BitmapSource::Screen, BitmapSource::Blit),
+        )
     }
 
-    fn allocate_dib(screen: Area, source: Option<HDC>, pixels: Option<&[u8]>) -> Option<Self> {
+    fn allocate_dib(screen: Area, source: BitmapSource<'_>) -> Option<Self> {
         let Area { x, y, w, h } = screen;
         if w <= 0
             || h <= 0
             || i64::from(w) * i64::from(h) > 33_554_432
-            || (pixels.is_none() && source.is_none() && !placement::on_display(screen))
-            || pixels.is_some_and(|bytes| bytes.len() != (w * h * 4) as usize)
+            || (matches!(source, BitmapSource::Screen) && !placement::on_display(screen))
+            || matches!(source, BitmapSource::Pixels(bytes,_) if bytes.len() != (w * h * 4) as usize)
         {
             return None;
         }
@@ -131,25 +142,23 @@ impl Canvas {
             let old = SelectObject(dc, bmp);
             let ok = !old.is_null()
                 && !bits.is_null()
-                && if let Some(bytes) = pixels {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), bits.cast::<u8>(), bytes.len());
-                    true
-                } else {
-                    BitBlt(
-                        dc,
-                        0,
-                        0,
-                        w,
-                        h,
-                        source.unwrap_or(desktop),
-                        x,
-                        y,
-                        if source.is_some() {
-                            SRCCOPY
-                        } else {
-                            SRCCOPY | CAPTUREBLT
-                        },
-                    ) != 0
+                && match source {
+                    BitmapSource::Pixels(bytes, _) => {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            bits.cast::<u8>(),
+                            bytes.len(),
+                        );
+                        true
+                    }
+                    BitmapSource::Blank => {
+                        bits.cast::<u8>().write_bytes(0, (w * h * 4) as usize);
+                        true
+                    }
+                    BitmapSource::Blit(from) => BitBlt(dc, 0, 0, w, h, from, x, y, SRCCOPY) != 0,
+                    BitmapSource::Screen => {
+                        BitBlt(dc, 0, 0, w, h, desktop, x, y, SRCCOPY | CAPTUREBLT) != 0
+                    }
                 };
             ReleaseDC(null_mut(), desktop);
             let result = Self {
@@ -163,7 +172,7 @@ impl Canvas {
                 anchor: None,
                 editor: Editor::default(),
                 output_panel: None,
-                premultiplied: false,
+                premultiplied: matches!(source, BitmapSource::Pixels(_, true)),
                 editing: false,
                 pinned: false,
                 pass: pin::Mode::default(),
@@ -174,8 +183,10 @@ impl Canvas {
                 return None;
             }
             GdiFlush();
-            for pixel in std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize) {
-                *pixel |= 0xff000000;
+            if !result.premultiplied && !matches!(source, BitmapSource::Blank) {
+                for pixel in std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize) {
+                    *pixel |= 0xff000000;
+                }
             }
             Some(result)
         }
@@ -1352,6 +1363,69 @@ pub(super) fn pin_image(owner: HWND, panel: HWND, width: i32, height: i32, pixel
     pin_pixels(owner, panel, width, height, pixels, None)
 }
 
+// File pins use the monitor under the pointer after the picker closes. The
+// original pixels stay in one DIB; only the initial window is scaled to fit.
+pub(super) fn pin_file(
+    owner: HWND,
+    point: POINT,
+    w: i32,
+    h: i32,
+    pixels: &[u8],
+    alpha: bool,
+) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return false;
+    }
+    let source = Area { x: 0, y: 0, w, h };
+    let Some(mut c) = Canvas::allocate_dib(source, BitmapSource::Pixels(pixels, alpha)) else {
+        return false;
+    };
+    let work = info.rcWork;
+    let width = ((work.right - work.left) * 55 + 50) / 100;
+    let height = ((work.bottom - work.top) * 55 + 50) / 100;
+    let factor = (width as f64 / w as f64)
+        .min(height as f64 / h as f64)
+        .min(1.);
+    c.zoom.fit_image(
+        source,
+        RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        },
+    );
+    let w = ((w as f64 * factor).round() as i32).max(1);
+    let h = ((h as f64 * factor).round() as i32).max(1);
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let (mut dpi_x, mut dpi_y) = (96, 96);
+    unsafe {
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+    }
+    let dpi = dpi_y.max(96) as i32;
+    let screen = Area {
+        x: (point.x - w / 2).clamp(work.left, (work.right - w).max(work.left)),
+        y: (point.y - 30 * dpi / 96).clamp(work.top, (work.bottom - h).max(work.top)),
+        w,
+        h,
+    };
+    c.screen = screen;
+    c.selection = source;
+    c.editing = true;
+    c.pinned = true;
+    let hwnd = show(owner, false, c);
+    if hwnd.is_null() {
+        return false;
+    }
+    pin::change(hwnd, pin::Request::Place(screen));
+    pin::interactive_id(hwnd).is_some()
+}
+
 fn pin_pixels(
     owner: HWND,
     panel: HWND,
@@ -1386,7 +1460,7 @@ fn pin_pixels(
         w: width,
         h: height,
     };
-    let Some(mut canvas) = Canvas::allocate_dib(source, None, Some(pixels)) else {
+    let Some(mut canvas) = Canvas::allocate_dib(source, BitmapSource::Pixels(pixels, false)) else {
         return false;
     };
     canvas.selection = source;

@@ -126,11 +126,7 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
             if !valid() {
                 return;
             }
-            let mut canvas = match Canvas::allocate_dib(
-                rect,
-                None,
-                Some(&vec![0u8; (rect.w * rect.h * 4) as usize]),
-            ) {
+            let mut canvas = match Canvas::allocate_dib(rect, BitmapSource::Blank) {
                 Some(c) => c,
                 None => return,
             };
