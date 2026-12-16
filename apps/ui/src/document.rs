@@ -1,0 +1,699 @@
+//! One isolated document per source. The original remains bottom-up BGRA,
+//! shared with the current operation. Only explicit confirmation sends crops.
+mod export;
+mod formula;
+mod local;
+mod results;
+mod stage;
+use super::*;
+use gpui::{
+    Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    RenderImage, ScrollHandle, Stateful,
+};
+use highlighter_host::ai::vision::{self, Block, Destination, Kind};
+use home::{control, note};
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    io::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+type Rect = [u32; 4];
+const MAX_REGIONS: usize = 12;
+const LINE: u32 = 0xdbe2ea;
+const PRIMARY: u32 = 0x165fa9;
+const PAPER: u32 = 0xf3f5f8;
+
+pub(super) fn launch() {
+    let Ok((width, height, pixels, mut ack)) = platform_win::session::split_source() else {
+        return;
+    };
+    gpui_platform::application().run(move |cx: &mut App| {
+        input::bind(cx);
+        let Some(display) = home::display(cx) else {
+            cx.quit();
+            return;
+        };
+        let area = display.visible_bounds().size;
+        let display_id = Some(display.id());
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let window = cx.open_window(
+            WindowOptions {
+                display_id,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    display_id,
+                    size(px(1120.).min(area.width), px(780.).min(area.height)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(480.).min(area.width), px(440.).min(area.height))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Highlighter 文档识别".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |w, cx| cx.new(|cx| Document::new(width, height, pixels, w, cx)),
+        );
+        cx.spawn(async move |cx| {
+            if window.await.is_ok() {
+                cx.update(|cx| cx.activate(true));
+                let _ = ack.write_all(&[1]);
+            } else {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}
+
+struct Row {
+    id: usize,
+    region: usize,
+    kind: Kind,
+    rect: Option<Rect>,
+    text: String,
+    editor: Option<Entity<input::TextInput>>,
+    picture: Option<Arc<RenderImage>>,
+    expanded: bool,
+}
+struct Document {
+    focus: FocusHandle,
+    divider: FocusHandle,
+    width: u32,
+    height: u32,
+    pixels: Arc<Vec<u8>>,
+    display: Arc<RenderImage>,
+    displayed: Rect,
+    image_bounds: Rc<Cell<Bounds<Pixels>>>,
+    split: f32,
+    show_result: bool,
+    scroll: ScrollHandle,
+    list: ListState,
+    picture_cache: VecDeque<usize>,
+    review: bool,
+    regions: Vec<Rect>,
+    region: usize,
+    selected: Option<usize>,
+    draw: Option<stage::Draw>,
+    drag: Option<stage::Drag>,
+    draft: Option<Rect>,
+    adjusting: Option<usize>,
+    destination: Option<Destination>,
+    rows: Vec<Row>,
+    next_id: usize,
+    queue: VecDeque<usize>,
+    active: Option<usize>,
+    failed: Vec<Option<String>>,
+    cancel: Arc<AtomicBool>,
+    exporting: bool,
+    status: String,
+}
+impl Drop for Document {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+fn button(id: impl Into<gpui::ElementId>, label: &'static str, enabled: bool) -> Stateful<Div> {
+    control(id, label, false)
+        .flex_none()
+        .h(px(24.))
+        .px(px(8.))
+        .rounded_sm()
+        .text_size(px(11.))
+        .when(!enabled, |b| b.opacity(0.4).cursor_default())
+}
+fn horizontal() -> Div {
+    div().flex().items_center().gap(px(6.))
+}
+fn pane_head() -> Div {
+    horizontal()
+        .flex_none()
+        .h(px(36.))
+        .px(px(14.))
+        .bg(rgb(0xffffff))
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .text_color(rgb(0x647487))
+        .text_size(px(11.))
+}
+fn dimensions([x, y, r, b]: Rect) -> (u32, u32) {
+    (r - x, b - y)
+}
+
+impl Document {
+    fn new(
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        let full = [0, 0, width, height];
+        let pixels = Arc::new(pixels);
+        let display = stage::thumbnail(width, height, &pixels, full, 1600);
+        Self {
+            focus,
+            divider: cx.focus_handle().tab_stop(true),
+            width,
+            height,
+            pixels,
+            display,
+            displayed: full,
+            image_bounds: Rc::default(),
+            split: 0.45,
+            show_result: false,
+            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(140.)),
+            picture_cache: VecDeque::new(),
+            review: true,
+            regions: vec![full],
+            region: 0,
+            selected: None,
+            draw: None,
+            drag: None,
+            draft: None,
+            adjusting: None,
+            destination: vision::destination().ok(),
+            rows: vec![],
+            next_id: 0,
+            queue: VecDeque::new(),
+            active: None,
+            failed: vec![],
+            cancel: Arc::new(AtomicBool::new(false)),
+            exporting: false,
+            status: String::new(),
+        }
+    }
+    fn busy(&self) -> bool {
+        self.active.is_some() || self.exporting
+    }
+    fn full(&self) -> Rect {
+        [0, 0, self.width, self.height]
+    }
+    fn summary(&self) -> String {
+        let figures = self
+            .rows
+            .iter()
+            .filter(|row| row.kind == Kind::Figure)
+            .count();
+        format!("{} 个块 · {figures} 张插图", self.rows.len())
+    }
+    fn start(&mut self, single: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.regions.is_empty() {
+            return;
+        }
+        if let Some(index) = single {
+            if !self.failed.get(index).is_some_and(Option::is_some) {
+                return;
+            }
+            self.failed[index] = None;
+            self.queue.push_back(index);
+        } else {
+            if !self.review {
+                return;
+            }
+            self.review = false;
+            self.failed = vec![None; self.regions.len()];
+            self.queue = (0..self.regions.len()).collect();
+            self.scroll = ScrollHandle::new();
+            self.set_region(0, cx);
+        }
+        self.stop_draw();
+        self.show_result = true;
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.next(w, cx);
+    }
+    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Release);
+        for index in self.queue.drain(..) {
+            self.failed[index] = Some("已取消".into());
+        }
+        self.status = "已取消".into();
+        cx.notify();
+    }
+    fn next(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.queue.pop_front() else {
+            self.active = None;
+            self.status = if self.cancel.load(Ordering::Acquire) {
+                "已取消".into()
+            } else if self.failed.iter().any(Option::is_some) {
+                "部分选区失败".into()
+            } else {
+                String::new()
+            };
+            cx.notify();
+            return;
+        };
+        self.active = Some(index);
+        self.status = format!("正在分析版面… 选区 {} / {}", index + 1, self.regions.len());
+        cx.notify();
+        let rect = self.regions[index];
+        let (width, height, buffer) = (self.width, self.height, self.pixels.clone());
+        let dest = self.destination.clone();
+        let cancel = self.cancel.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("已取消".to_owned());
+                    }
+                    if let Some(destination) = dest {
+                        vision::recognize(&destination, width, height, &buffer, rect, &cancel)
+                    } else {
+                        let text =
+                            local::read(width, height, &buffer, rect, &cancel).unwrap_or_default();
+                        Ok(vec![Block {
+                            kind: Kind::Paragraph,
+                            text,
+                            rect: None,
+                        }])
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                if this.active != Some(index) {
+                    return;
+                }
+                if this.cancel.load(Ordering::Acquire) {
+                    this.failed[index] = Some("已取消".into());
+                } else {
+                    match result {
+                        Ok(blocks) if !blocks.is_empty() => {
+                            let at = this
+                                .rows
+                                .iter()
+                                .position(|r| r.region > index)
+                                .unwrap_or(this.rows.len());
+                            let count = blocks.len();
+                            for (offset, block) in blocks.into_iter().enumerate() {
+                                this.insert_block(at + offset, index, block);
+                            }
+                            this.list.splice(at..at, count);
+                        }
+                        Ok(_) => this.failed[index] = Some("没有可显示的块".into()),
+                        Err(error) => this.failed[index] = Some(error),
+                    }
+                }
+                this.next(w, cx);
+            });
+        })
+        .detach();
+    }
+    fn export(&mut self, action: export::Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.review || self.rows.is_empty() {
+            return;
+        }
+        let Some(owner) = home::handle(w).map(|handle| handle as usize) else {
+            return;
+        };
+        let blocks = self
+            .rows
+            .iter()
+            .map(|row| Block {
+                kind: row.kind,
+                text: row.value(cx).to_owned(),
+                rect: row.rect,
+            })
+            .collect::<Vec<_>>();
+        let (width, height, pixels) = (self.width, self.height, self.pixels.clone());
+        self.exporting = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    export::run(action, owner, width, height, &pixels, &blocks)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.exporting = false;
+                this.status = result.unwrap_or_else(|reason| reason);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        match key {
+            "escape" if self.drag.is_some() || self.draw.is_some() || self.adjusting.is_some() => {
+                self.stop_draw()
+            }
+            "escape" if self.active.is_some() => self.cancel_run(cx),
+            "escape" if !self.exporting => w.remove_window(),
+            "enter" if self.adjusting.is_some() => self.commit_adjustment(cx),
+            "left" | "right" if self.divider.is_focused(w) => {
+                self.split =
+                    (self.split + if key == "left" { -0.02 } else { 0.02 }).clamp(0.30, 0.70);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn review_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let destination = self
+            .destination
+            .as_ref()
+            .map(|d| format!("将发送所选区域至 {} · {}", d.name, d.model))
+            .unwrap_or_else(|| "请先配置支持视觉的模型".to_owned());
+        let mut rows = div()
+            .id("review-rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .p(px(14.))
+            .child(div().mb_3().child(destination));
+        let count = self.regions.len();
+        for index in 0..count {
+            let mut row = horizontal()
+                .mb_2()
+                .flex_wrap()
+                .child(home::note(format!("{}.", index + 1)))
+                .child(
+                    div()
+                        .id(("doc-area", index))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(if index == self.region {
+                            0xdcecff
+                        } else {
+                            PAPER
+                        }))
+                        .child(format!("选区 {}", index + 1))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_region(index, cx);
+                            this.show_result = false;
+                        })),
+                );
+            for (key, label, delta) in [("review-up", "上移", -1isize), ("review-down", "下移", 1)]
+            {
+                let other = index.wrapping_add_signed(delta);
+                row = row.child(button((key, index), label, other < count).when(
+                    other < count,
+                    |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            if index >= this.regions.len() || other >= this.regions.len() {
+                                return;
+                            }
+                            this.regions.swap(index, other);
+                            if this.region == index {
+                                this.region = other;
+                            } else if this.region == other {
+                                this.region = index;
+                            }
+                            this.stop_draw();
+                            cx.notify();
+                        }))
+                    },
+                ));
+            }
+            rows =
+                rows.child(
+                    row.child(button(("review-remove", index), "移除", true).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if index >= this.regions.len() {
+                                return;
+                            }
+                            this.regions.remove(index);
+                            this.set_region(
+                                if this.region > index {
+                                    this.region - 1
+                                } else {
+                                    this.region
+                                },
+                                cx,
+                            );
+                        }),
+                    )),
+                );
+        }
+        let add = count < MAX_REGIONS;
+        let submit = if self.destination.is_some() {
+            "确认识别"
+        } else {
+            "在本地编辑"
+        };
+        rows.child(
+            horizontal()
+                .flex_wrap()
+                .mt_2()
+                .child(button("doc-add", "在源图上再框选", add).when(add, |b| {
+                    b.on_click(cx.listener(|this, _, w, cx| {
+                        this.stop_draw();
+                        this.draw = Some(stage::Draw::Region);
+                        this.show_result = false;
+                        w.focus(&this.focus, cx);
+                        cx.notify();
+                    }))
+                }))
+                .child(
+                    button("doc-reset", "恢复预览选区", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.regions = vec![this.full()];
+                            this.set_region(0, cx);
+                        },
+                    )),
+                )
+                .child(
+                    control("doc-start", submit, true)
+                        .h(px(28.))
+                        .when(count == 0, |v| v.opacity(0.4).cursor_default())
+                        .on_click(cx.listener(|this, _, w, cx| this.start(None, w, cx))),
+                ),
+        )
+    }
+    fn result_pane(&self, cx: &Context<Self>) -> Div {
+        let mut pane = div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(PAPER))
+            .child(
+                pane_head()
+                    .child("识别结果")
+                    .child(div().flex_1())
+                    .when(!self.review, |d| d.child(self.summary())),
+            );
+        if self.review {
+            return pane.child(self.review_panel(cx));
+        }
+        let mut notices = div()
+            .id("doc-notices")
+            .max_h(px(120.))
+            .overflow_y_scroll()
+            .flex_none();
+        for (index, reason) in self.failed.iter().enumerate() {
+            let Some(reason) = reason else { continue };
+            notices = notices.child(
+                horizontal()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(0xfff6ee))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .child(format!("选区 {} · 该选区识别失败  {}", index + 1, reason)),
+                    )
+                    .child(
+                        button(("retry", index), "重试该选区", !self.busy()).on_click(
+                            cx.listener(move |this, _, w, cx| this.start(Some(index), w, cx)),
+                        ),
+                    ),
+            );
+        }
+        let owner = cx.entity().downgrade();
+        pane = pane.child(notices);
+        if self.rows.is_empty() {
+            pane.child(
+                note(if self.active.is_some() {
+                    "正在分析版面…"
+                } else {
+                    "没有可显示的块"
+                })
+                .p_4(),
+            )
+        } else {
+            pane.child(
+                div().flex_1().min_h_0().child(
+                    list(self.list.clone(), move |index, w, cx| {
+                        owner
+                            .update(cx, |this, cx| {
+                                this.render_row(index, w, cx).into_any_element()
+                            })
+                            .unwrap_or_else(|_| div().into_any_element())
+                    })
+                    .size_full(),
+                ),
+            )
+        }
+    }
+}
+
+impl Render for Document {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let area = w.viewport_size();
+        let width = f32::from(area.width);
+        let narrow = width < 720.;
+        let height = f32::from(area.height) - 122.;
+        let summary = if !self.status.is_empty() {
+            self.status.clone()
+        } else if self.review {
+            String::new()
+        } else {
+            self.summary()
+        };
+        let badge = if self.cancel.load(Ordering::Acquire) {
+            "已取消"
+        } else if self.failed.iter().any(Option::is_some) {
+            "部分选区失败"
+        } else if self.destination.is_none() && !self.review {
+            "本机识字"
+        } else {
+            "视觉模型"
+        };
+        let head = horizontal()
+            .h(px(64.))
+            .flex_none()
+            .px_4()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(px(16.))
+                            .child("文档识别"),
+                    )
+                    .child(note(summary).text_ellipsis()),
+            )
+            .when(narrow, |mut d| {
+                for (id, name, result) in
+                    [("doc-before", "原图", false), ("doc-after", "结果", true)]
+                {
+                    d = d.child(
+                        control(id, name, self.show_result == result)
+                            .rounded_full()
+                            .h(px(25.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_result = result;
+                                cx.notify();
+                            })),
+                    );
+                }
+                d
+            })
+            .child(
+                div()
+                    .rounded_full()
+                    .px_3()
+                    .py_1()
+                    .text_size(px(11.))
+                    .bg(rgb(0xe9f2fb))
+                    .text_color(rgb(PRIMARY))
+                    .child(badge),
+            )
+            .child(
+                button("doc-close", "×", true)
+                    .size(px(32.))
+                    .text_size(px(19.))
+                    .on_click(cx.listener(|this, _, w, _| {
+                        this.cancel.store(true, Ordering::Release);
+                        w.remove_window();
+                    })),
+            );
+        let mut panes = div().flex_1().min_h_0().flex();
+        if !narrow || !self.show_result {
+            panes = panes.child(self.source_pane(
+                if narrow { width } else { width * self.split },
+                height,
+                cx,
+            ));
+        }
+        if !narrow {
+            panes = panes.child(self.splitter(cx));
+        }
+        if !narrow || self.show_result {
+            panes = panes.child(self.result_pane(cx));
+        }
+        let enabled = !self.busy()
+            && !self.review
+            && !self.rows.is_empty()
+            && self.adjusting.is_none()
+            && self.draw.is_none();
+        let mut actions = horizontal()
+            .flex_none()
+            .h(px(58.))
+            .px_4()
+            .border_t_1()
+            .border_color(rgb(LINE));
+        if self.active.is_some() {
+            actions = actions.child(
+                button("doc-cancel", "取消", !self.cancel.load(Ordering::Acquire))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
+            );
+        }
+        actions = actions.child(div().flex_1());
+        for (key, label, action, primary) in [
+            (
+                "doc-copy",
+                "复制 Markdown",
+                export::Action::CopyMarkdown,
+                false,
+            ),
+            (
+                "doc-save",
+                "导出 Markdown",
+                export::Action::ExportMarkdown,
+                true,
+            ),
+        ] {
+            actions = actions.child(
+                control(key, label, primary)
+                    .h(px(36.))
+                    .when(!enabled, |v| v.opacity(0.4).cursor_default())
+                    .when(enabled, |v| {
+                        v.on_click(cx.listener(move |this, _, w, cx| this.export(action, w, cx)))
+                    }),
+            );
+        }
+        div()
+            .id("document")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0xffffff))
+            .text_size(px(13.5))
+            .text_color(rgb(0x243445))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
+            .child(head)
+            .child(panes)
+            .child(actions)
+    }
+}

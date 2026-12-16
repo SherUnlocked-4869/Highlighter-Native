@@ -1,0 +1,365 @@
+use super::*;
+use stage::Draw;
+
+const KINDS: [Kind; 5] = [
+    Kind::Heading,
+    Kind::Paragraph,
+    Kind::Formula,
+    Kind::Figure,
+    Kind::Caption,
+];
+const LABELS: [&str; 5] = ["标题", "正文", "公式", "插图", "图注"];
+
+impl Row {
+    pub(super) fn value<'a>(&'a self, cx: &'a App) -> &'a str {
+        self.editor
+            .as_ref()
+            .map_or(self.text.as_str(), |f| f.read(cx).query())
+    }
+    fn kind_index(&self) -> usize {
+        KINDS.iter().position(|k| *k == self.kind).unwrap_or(1)
+    }
+}
+impl Document {
+    pub(super) fn insert_block(&mut self, at: usize, region: usize, mut block: Block) {
+        self.next_id += 1;
+        let [x, y, r, b] = self.regions[region];
+        block.rect = block.rect.filter(|[l, t, right, bottom]| {
+            *l >= x && *t >= y && *right <= r && *bottom <= b && right > l && bottom > t
+        });
+        self.rows.insert(
+            at,
+            Row {
+                id: self.next_id,
+                region,
+                kind: block.kind,
+                rect: block.rect,
+                text: block.text,
+                editor: None,
+                picture: None,
+                expanded: false,
+            },
+        );
+    }
+    fn discard_picture(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(picture) = self.rows[index].picture.take() {
+            cx.drop_image(picture, None);
+        }
+        self.picture_cache.retain(|id| *id != self.rows[index].id);
+    }
+    pub(super) fn change_figure(&mut self, id: usize, r: Rect, cx: &mut Context<Self>) {
+        let Some(index) = self.rows.iter().position(|row| row.id == id) else {
+            return;
+        };
+        self.discard_picture(index, cx);
+        let row = &mut self.rows[index];
+        row.kind = Kind::Figure;
+        row.rect = Some(r);
+        row.expanded = false;
+        self.list.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+    fn change_kind(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.rows.iter().position(|row| row.id == id) else {
+            return;
+        };
+        let current = self.rows[index].kind_index();
+        let Some(kind) = home::toolbar::choose(&LABELS, current, w).filter(|k| *k != current)
+        else {
+            return;
+        };
+        self.discard_picture(index, cx);
+        self.stop_draw();
+        let row = &mut self.rows[index];
+        if let Some(editor) = row.editor.take() {
+            row.text = editor.read(cx).query().to_owned();
+        }
+        row.kind = KINDS[kind];
+        row.expanded = false;
+        self.list.remeasure_items(index..index + 1);
+        self.select(id, cx);
+    }
+    fn move_row(&mut self, id: usize, step: isize, cx: &mut Context<Self>) {
+        let Some(i) = self.rows.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let other = i.wrapping_add_signed(step);
+        if other >= self.rows.len() {
+            return;
+        }
+        self.rows.swap(i, other);
+        self.list.remeasure_items(i.min(other)..i.max(other) + 1);
+        self.select(id, cx);
+    }
+    fn ensure_editor(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<input::TextInput> {
+        let row = &mut self.rows[index];
+        if let Some(editor) = &row.editor {
+            return editor.clone();
+        }
+        let label = if row.kind == Kind::Formula {
+            "公式源码"
+        } else {
+            LABELS[row.kind_index()]
+        };
+        let lines = row
+            .text
+            .lines()
+            .count()
+            .clamp(if row.kind == Kind::Formula { 3 } else { 1 }, 10);
+        let editor = input::field(
+            cx,
+            w,
+            label,
+            "",
+            row.id as isize,
+            std::mem::take(&mut row.text),
+        );
+        editor.update(cx, |f, _| f.multiline(lines));
+        let id = row.id;
+        cx.observe(&editor, move |this, field, cx| {
+            let Some(i) = this.rows.iter().position(|r| r.id == id) else {
+                return;
+            };
+            let row = &this.rows[i];
+            let n = field
+                .read(cx)
+                .query()
+                .split('\n')
+                .count()
+                .clamp(if row.kind == Kind::Formula { 3 } else { 1 }, 10);
+            field.update(cx, |f, _| f.set_rows(n));
+            this.list.remeasure_items(i..i + 1);
+            cx.notify();
+        })
+        .detach();
+        row.editor = Some(editor.clone());
+        editor
+    }
+    fn edit(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.rows.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let field = self.ensure_editor(i, w, cx);
+        self.select(id, cx);
+        self.list.remeasure_items(i..i + 1);
+        w.focus(&field.read(cx).focus_handle(cx), cx);
+    }
+
+    fn figure(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let row = &self.rows[index];
+        let id = row.id;
+        let Some(rect) = row.rect else {
+            return horizontal().child(note("插图区域待确认")).child(
+                button(("manual", id), "手动框选", true).on_click(cx.listener(
+                    move |this, _, w, cx| this.draw_figure(id, Some(Draw::Replace(id)), w, cx),
+                )),
+            );
+        };
+        let expanded = row.expanded;
+        let (width, height) = dimensions(rect);
+        if row.picture.is_none() {
+            let edge = if expanded { 2048 } else { 640 };
+            let thumb = stage::thumbnail(self.width, self.height, &self.pixels, rect, edge);
+            self.rows[index].picture = Some(thumb);
+            self.picture_cache.push_back(id);
+            while self.picture_cache.len() > 8 {
+                let Some(old) = self.picture_cache.pop_front() else {
+                    break;
+                };
+                if let Some(picture) = self
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.id == old)
+                    .and_then(|r| r.picture.take())
+                {
+                    cx.drop_image(picture, Some(w));
+                }
+            }
+        }
+        let window_width = f32::from(w.viewport_size().width);
+        let available = if window_width < 720. {
+            window_width - 56.
+        } else {
+            window_width * (1. - self.split) - 62.
+        };
+        let scale = if expanded {
+            1.
+        } else {
+            (available / width as f32)
+                .min(320. / height as f32)
+                .clamp(0.001, 1.)
+        };
+        let (dw, dh) = (width as f32 * scale, height as f32 * scale);
+        let preview = gpui::img(self.rows[index].picture.as_ref().unwrap().clone())
+            .flex_none()
+            .w(px(dw))
+            .h(px(dh));
+        let mut actions = horizontal()
+            .flex_wrap()
+            .child(
+                button(
+                    ("zoom", id),
+                    if expanded {
+                        "适应列宽"
+                    } else {
+                        "查看原尺寸"
+                    },
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(i) = this.rows.iter().position(|r| r.id == id) else {
+                        return;
+                    };
+                    this.discard_picture(i, cx);
+                    this.rows[i].expanded = !expanded;
+                    this.list.remeasure_items(i..i + 1);
+                    this.select(id, cx);
+                })),
+            )
+            .child(
+                button(("adjust", id), "调整范围", true)
+                    .on_click(cx.listener(move |this, _, w, cx| this.draw_figure(id, None, w, cx))),
+            );
+        for (key, label, action) in [
+            ("copy-picture", "复制图片", export::Action::CopyFigure(rect)),
+            ("save-picture", "保存 PNG", export::Action::SaveFigure(rect)),
+        ] {
+            actions = actions.child(
+                button((key, id), label, !self.busy())
+                    .on_click(cx.listener(move |this, _, w, cx| this.export(action, w, cx))),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id(("doc-figure", id))
+                    .w_full()
+                    .h(px(dh.min(360.)))
+                    .overflow_scroll()
+                    .child(preview),
+            )
+            .child(note(format!("{width} × {height} px")))
+            .child(actions)
+    }
+
+    fn controls(&self, index: usize, cx: &Context<Self>) -> Div {
+        let row = &self.rows[index];
+        let id = row.id;
+        let selected = self.selected == Some(id);
+        let mut controls = horizontal()
+            .flex_wrap()
+            .min_w_0()
+            .when(!selected, |d| {
+                d.opacity(0.).group_hover("doc-block", |d| d.opacity(1.))
+            })
+            .child(
+                div()
+                    .id(("block-kind", id))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded_sm()
+                    .py_1()
+                    .px_2()
+                    .text_size(px(11.))
+                    .child(format!("{} ▾", LABELS[row.kind_index()]))
+                    .on_click(cx.listener(move |this, _, w, cx| this.change_kind(id, w, cx))),
+            );
+        for (key, label, step) in [("block-up", "上移", -1isize), ("block-down", "下移", 1)] {
+            let enabled = index.wrapping_add_signed(step) < self.rows.len();
+            controls = controls.child(button((key, id), label, enabled).when(enabled, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| this.move_row(id, step, cx)))
+            }));
+        }
+        if row.kind != Kind::Figure {
+            controls = controls.child(button(("replace", id), "替换为原图插图", true).on_click(
+                cx.listener(move |this, _, w, cx| {
+                    this.draw_figure(id, Some(Draw::Replace(id)), w, cx)
+                }),
+            ));
+        }
+        controls = controls.child(button(("insert", id), "插入插图", true).on_click(
+            cx.listener(move |this, _, w, cx| this.draw_figure(id, Some(Draw::Insert(id)), w, cx)),
+        ));
+        horizontal()
+            .flex_wrap()
+            .mb_1()
+            .child(
+                div()
+                    .rounded_full()
+                    .bg(rgb(PAPER))
+                    .px_2()
+                    .py_1()
+                    .text_size(px(10.))
+                    .child(LABELS[row.kind_index()]),
+            )
+            .child(note(format!("#{}", index + 1)).text_size(px(10.)))
+            .child(div().flex_1())
+            .child(controls)
+    }
+
+    pub(super) fn render_row(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(row) = self.rows.get(index) else {
+            return div();
+        };
+        let id = row.id;
+        let selected = self.selected == Some(id);
+        let body = match row.kind {
+            Kind::Figure => self.figure(index, w, cx),
+            Kind::Formula => {
+                let editor = self.ensure_editor(index, w, cx);
+                self.formula(id, editor, w, cx)
+            }
+            _ if selected && row.editor.is_some() => {
+                div().child(row.editor.as_ref().unwrap().clone())
+            }
+            _ => div()
+                .cursor_text()
+                .min_h(px(26.))
+                .w_full()
+                .px_1()
+                .py(px(2.))
+                .line_height(px(21.))
+                .child(row.value(cx).to_owned())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, w, cx| this.edit(id, w, cx)),
+                ),
+        };
+        div().px(px(12.)).pt(px(8.)).pb(px(2.)).child(
+            div()
+                .id(("doc-block", id))
+                .group("doc-block")
+                .role(Role::ListItem)
+                .p(px(10.))
+                .rounded_sm()
+                .bg(rgb(0xffffff))
+                .border_1()
+                .border_color(rgb(if selected { PRIMARY } else { 0xffffff }))
+                .when(!selected, |d| d.hover(|d| d.border_color(rgb(LINE))))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.selected != Some(id) {
+                            this.select(id, cx);
+                        }
+                    }),
+                )
+                .child(self.controls(index, cx))
+                .child(body),
+        )
+    }
+}
