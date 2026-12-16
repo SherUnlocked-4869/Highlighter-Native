@@ -1,5 +1,6 @@
-//! Synthetic panel > native EDIT receipt during a single real Windows OCR request.
-//! No global input, filesystem media or system clipboard.
+//! Synthetic selection delivered while one Windows OCR request is active.
+//! By default this uses an in-process EDIT. Explicit isolated mode can only
+//! send the fixed fixture to a verified child on a separate window station.
 use super::*;
 use gpui::Keystroke;
 use std::{cell::Cell, ptr::null_mut, time::Instant};
@@ -91,15 +92,25 @@ struct Check {
     file: usize,
     text: usize,
     receipt: Rc<Cell<Option<bool>>>,
+    isolated: Option<highlighter_host::IsolatedEdit>,
 }
 
-pub(super) fn start(view: Entity<Panel>, w: &mut Window, cx: &mut App) {
+pub(super) fn start(
+    view: Entity<Panel>,
+    w: &mut Window,
+    cx: &mut App,
+    isolated: Option<highlighter_host::IsolatedEdit>,
+) {
+    if isolated.is_some() != isolated_mode() {
+        std::process::exit(3);
+    }
     let check = Check {
         start: Instant::now(),
         image: 0,
         file: 0,
         text: 0,
         receipt: Rc::default(),
+        isolated,
     };
     let step = move |w: &mut Window, cx: &mut App| check.run(view, w, cx, 0);
     step(w, cx);
@@ -117,6 +128,14 @@ impl Check {
                 w.on_next_frame(move |w, cx| self.run(view, w, cx, next));
             }
             Ok(None) => {
+                if isolated_mode() {
+                    println!(
+                        "private_edit=confirmed secondary=1 WM_PASTE=1 ocr_overlap=1 control_unchanged=1 helper_exited=1 ms={}",
+                        self.start.elapsed().as_millis()
+                    );
+                    cx.quit();
+                    return;
+                }
                 println!(
                     "media-probe passed secondary=1 ocr_lines=3 receipt=1 unchanged=1 preserved=1 formats=3 ms={}",
                     self.start.elapsed().as_millis()
@@ -125,6 +144,9 @@ impl Check {
             }
             Err(reason) => {
                 eprintln!("media-probe failed step={n} reason={reason}");
+                if isolated_mode() {
+                    std::process::exit(4);
+                }
                 cx.quit();
             }
         }
@@ -147,6 +169,7 @@ impl Check {
             || v.reading
             || v.recording.is_some()
             || v.publishing
+            || (isolated_mode() && w.is_window_active())
         {
             return Err("isolation");
         }
@@ -171,22 +194,59 @@ impl Check {
                 if v.selected != Some(self.text) || v.list.bounds_for_item(1).is_none() {
                     return Err("visible rows");
                 }
-                let mut target = controlled::Target::new()?;
+                let isolated = self.isolated.take();
+                if isolated_mode() && isolated.is_none() {
+                    return Err("isolated EDIT ticket already consumed");
+                }
+                let mut local = if isolated.is_none() {
+                    Some(controlled::Target::new()?)
+                } else {
+                    None
+                };
                 let (tx, rx) = async_channel::bounded::<Request>(1);
-                let id = self.text;
+                let id = v.selected.ok_or("no selection")?;
+                let image = self.image;
                 let receipt = self.receipt.clone();
                 let panel = view.clone();
                 cx.spawn(async move |cx| {
-                    let Ok(request) = rx.recv().await else { return };
+                    let Ok(request) = rx.recv().await else {
+                        receipt.set(Some(false));
+                        return;
+                    };
                     let before = request.Status().ok();
-                    let ack = cx.update(|cx| {
-                        let Some(Content::Text(text)) =
-                            panel.read(cx).history.get(id).map(|v| &v.content)
-                        else {
-                            return false;
-                        };
-                        text == SAMPLE && target.deliver(text).is_ok()
+                    let selected = cx.update(|cx| {
+                        let view = panel.read(cx);
+                        let Content::Text(text) = &view.history.get(id)?.content else {return None};
+                        // Dispatch only the original selected sample, during
+                        // the expected preview. Reject any intervening edit.
+                        (text == SAMPLE && view.preview && view.selected == Some(image)
+                            && view.history.len() == 3 && !view.publishing
+                            && view.recording.is_none() && !view.reading)
+                            .then(|| text.clone())
                     });
+                    let Some(text) = selected else {
+                        receipt.set(Some(false));
+                        return;
+                    };
+                    if let Some(target) = isolated {
+                        if before != Some(AsyncStatus::Started) {
+                            receipt.set(Some(false));
+                            return;
+                        }
+                        // Blocking IPC and process teardown stay off GPUI. Take
+                        // the second OCR timestamp immediately after receipt.
+                        let result = cx.background_spawn(async move { target.deliver(&text) }).await;
+                        let overlap = request.Status().ok() == Some(AsyncStatus::Started);
+                        let Ok(finish) = result else {
+                            receipt.set(Some(false));
+                            return;
+                        };
+                        let exited = cx.background_spawn(async move { finish() }).await;
+                        println!("private_edit_ack=true ocr_started_both_sides={overlap} helper_exited={exited}");
+                        receipt.set(Some(overlap && exited));
+                        return;
+                    }
+                    let ack = local.as_mut().is_some_and(|target| target.deliver(&text).is_ok());
                     let after = request.Status().ok();
                     let overlap =
                         before == Some(AsyncStatus::Started) && after == Some(AsyncStatus::Started);
@@ -211,7 +271,7 @@ impl Check {
                 view.update(cx, |this, cx| this.recognize(self.image, cx));
             }
             3 => {
-                if v.recognition.busy() {
+                if v.recognition.busy() || (isolated_mode() && self.receipt.get().is_none()) {
                     return Ok(Some(3));
                 }
                 let text = v.extracted.as_ref().ok_or("recognition")?;

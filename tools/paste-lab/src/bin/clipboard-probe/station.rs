@@ -96,8 +96,12 @@ fn create(kind: &str, access: i32, original: Option<&str>) -> io::Result<(HWINST
     }
 }
 
+pub(super) fn uuid_only(original: &str) -> io::Result<(HWINSTA, String)> {
+    create("uuid", PASTE, Some(original))
+}
+
 pub fn for_paste(original: &str) -> io::Result<(HWINSTA, String)> {
-    match create("uuid", PASTE, Some(original)) {
+    match uuid_only(original) {
         Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
             eprintln!("uuid station error=5; trying OS-assigned name with CREATE_ONLY");
             create("null", PASTE, Some(original))

@@ -3,6 +3,8 @@
 mod ocr_sample;
 #[path = "clipboard-probe/packet.rs"]
 mod packet;
+#[path = "clipboard-probe/panel_edit.rs"]
+mod panel_edit;
 #[path = "clipboard-probe/receiver.rs"]
 mod receiver;
 #[path = "clipboard-probe/station.rs"]
@@ -97,12 +99,26 @@ impl Lab {
         Ok(())
     }
     fn create() -> io::Result<Self> {
+        Self::with_edits(station::for_paste, WS_POPUP, 40)
+    }
+    fn with_edits(
+        create_station: impl FnOnce(&str) -> io::Result<(HWINSTA, String)>,
+        style: u32,
+        height: i32,
+    ) -> io::Result<Self> {
         unsafe {
             let original = station_name(GetProcessWindowStation())?;
-            let (station, name) = station::for_paste(&original)?;
+            let (station, name) = create_station(&original)?;
             if SetProcessWindowStation(station) == 0 {
                 return Err(failure("bind station"));
             }
+            let mut lab = Lab {
+                desktop: null_mut(),
+                station,
+                name,
+                edit: [null_mut(); 2],
+            };
+            lab.verify()?;
             let desk = CreateDesktopW(
                 w!("Target"),
                 null(),
@@ -117,23 +133,18 @@ impl Lab {
             if SetThreadDesktop(desk) == 0 {
                 return Err(failure("bind desktop"));
             }
-            let mut lab = Lab {
-                desktop: desk,
-                station,
-                name,
-                edit: [null_mut(); 2],
-            };
+            lab.desktop = desk;
             lab.verify()?;
             for field in &mut lab.edit {
                 *field = CreateWindowExW(
                     0,
                     w!("EDIT"),
                     w!(""),
-                    WS_POPUP,
+                    style,
                     0,
                     0,
                     300,
-                    40,
+                    height,
                     null_mut(),
                     null_mut(),
                     null_mut(),
@@ -285,6 +296,11 @@ fn reject_shared_stations() {
 }
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag] = args.as_slice()
+        && flag == "--panel-edit"
+    {
+        return panel_edit::run();
+    }
     if let [flag, index] = args.as_slice()
         && flag == "--station-case"
     {
@@ -304,7 +320,7 @@ fn main() -> io::Result<()> {
         [arg] if arg == "--memory" => receiver::run(receiver::Store::memory()),
         [arg] if arg == "--memory-overlap" => receiver::memory_overlap(),
         _ => Err(io::Error::other(
-            "usage: clipboard-probe [--memory|--memory-overlap|--diagnose]",
+            "usage: clipboard-probe [--memory|--memory-overlap|--diagnose|--panel-edit]",
         )),
     }
 }

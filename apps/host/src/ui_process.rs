@@ -32,6 +32,14 @@ pub(super) struct TimedChild {
     job: Arc<Mutex<Option<OwnedHandle>>>,
 }
 impl TimedChild {
+    #[cfg(feature = "session-probe")]
+    pub(super) fn succeeded(&self) -> bool {
+        let mut code = 1;
+        !self.running()
+            && unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) != 0 }
+            && code == 0
+    }
+
     pub fn running(&self) -> bool {
         // Closing the job requests termination. Only a signalled process
         // handle proves that the old UI has gone away.

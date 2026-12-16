@@ -633,6 +633,17 @@ fn release_idle_graphics(cx: &mut App) -> gpui::Task<()> {
 }
 
 fn main() {
+    if std::env::args_os().any(|arg| arg == "--clipboard-isolated-edit")
+        && (!cfg!(feature = "input-probe")
+            || !std::env::args_os().skip(1).eq([
+                "--secondary",
+                "--clipboard",
+                "--clipboard-isolated-edit",
+            ]))
+    {
+        eprintln!("isolated EDIT requires the input-probe build and exact secondary panel flags");
+        std::process::exit(2);
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("{NAME} Native {VERSION}");
         return;

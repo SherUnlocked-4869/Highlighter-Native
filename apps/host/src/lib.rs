@@ -1,5 +1,9 @@
+#[cfg(feature = "session-probe")]
+mod isolated_edit;
 mod surface;
 mod tools;
+#[cfg(feature = "session-probe")]
+pub use isolated_edit::IsolatedEdit;
 #[cfg(feature = "session-probe")]
 pub use tools::{overlap_probe, session_probe};
 mod ui_process;

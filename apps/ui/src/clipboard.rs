@@ -137,11 +137,27 @@ struct Panel {
 }
 
 pub(super) fn launch() {
-    gpui_platform::application().run(|cx: &mut App| {
+    #[cfg(feature = "input-probe")]
+    let isolated = if isolated_mode() {
+        if platform_win::secondary().is_none() {
+            eprintln!("private EDIT requires a secondary display");
+            std::process::exit(3);
+        }
+        Some(
+            highlighter_host::IsolatedEdit::prepare().unwrap_or_else(|err| {
+                eprintln!("private EDIT unavailable: {err}");
+                std::process::exit(3);
+            }),
+        )
+    } else {
+        None
+    };
+    gpui_platform::application().run(move |cx: &mut App| {
         let probe =
             cfg!(feature = "input-probe") && std::env::args_os().any(|a| a == "--clipboard-probe");
-        let media_probe = cfg!(feature = "input-probe")
-            && std::env::args_os().any(|a| a == "--clipboard-media-probe");
+        let media_probe = isolated_mode()
+            || (cfg!(feature = "input-probe")
+                && std::env::args_os().any(|a| a == "--clipboard-media-probe"));
         let session = !probe && !media_probe && std::env::args_os().any(|a| a == "--session-pipe");
         let passive = session && std::env::args_os().any(|a| a == "--session-passive");
         #[cfg(feature = "input-probe")]
@@ -155,6 +171,9 @@ pub(super) fn launch() {
             .into_iter()
             .find(|d| primary.is_some() && Some(d.id()) != primary)
         else {
+            if isolated_mode() {
+                std::process::exit(3);
+            }
             cx.quit();
             return;
         };
@@ -195,7 +214,7 @@ pub(super) fn launch() {
                     #[cfg(feature = "input-probe")]
                     if media_probe {
                         let view = cx.entity();
-                        w.on_next_frame(move |w, cx| media_probe::start(view, w, cx));
+                        w.on_next_frame(move |w, cx| media_probe::start(view, w, cx, isolated));
                     } else if probe {
                         let view = cx.entity();
                         w.on_next_frame(move |w, cx| probe::step(view, w, cx, 0));
@@ -208,11 +227,19 @@ pub(super) fn launch() {
         );
         cx.spawn(async move |cx| {
             if opening.await.is_err() {
+                if isolated_mode() {
+                    std::process::exit(3);
+                }
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
+}
+
+fn isolated_mode() -> bool {
+    cfg!(feature = "input-probe")
+        && std::env::args_os().any(|arg| arg == "--clipboard-isolated-edit")
 }
 
 async fn read(
@@ -418,7 +445,7 @@ impl Panel {
         cx.notify();
     }
     fn collect(&mut self, cx: &mut Context<Self>) {
-        if self.reading || self.search.read(cx).composing() {
+        if isolated_mode() || self.reading || self.search.read(cx).composing() {
             return;
         }
         if self.recording.is_some() {
@@ -467,7 +494,7 @@ impl Panel {
         cx.notify();
     }
     fn toggle(&mut self, cx: &mut Context<Self>) {
-        if self.search.read(cx).composing() || self.reading {
+        if isolated_mode() || self.search.read(cx).composing() || self.reading {
             return;
         }
         self.invalidate_intent();
@@ -661,7 +688,8 @@ impl Panel {
     fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
         let search = self.search.read(cx);
-        if self.publishing
+        if isolated_mode()
+            || self.publishing
             || !action.valid(self.selected, self.intent, self.visible_preview())
             || search.composing()
             || search.query() != self.query
