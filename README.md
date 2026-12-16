@@ -4,7 +4,7 @@
 
 **0.1.0 · 阶段 A 技术样机，尚未通过整体验收。** 支持独立托盘、GPUI 消息列表、原生副屏截图贴图，以及受控输入与媒体实验。默认不注册热键，不导入旧版数据，不设置自启动。
 
-[开发进度](docs/progress.md) · [首轮报告](docs/benchmarks/stage-a.md) · [第二轮实测与待验收项](docs/benchmarks/stage-a-round2.md)
+[开发进度](docs/progress.md) · [第三轮实测与待验收项](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
 
 [阅读重写方案与分阶段验收标准](docs/rust-rewrite-decision-2026-12-16.md)
 
@@ -44,6 +44,7 @@ cargo build --workspace --release --locked
 | `highlighter-host.exe --surface-recovery` | 预热 5 次、正式 100 次、空闲 600 秒。另用 `--pin-lab` 同屏验证十张贴图和穿透命中 |
 | `hl-bench.exe warm-cycles` | 三轮共 100 次热重开，末轮关窗等待 61 秒。用 `observe PID 秒数 [.tmp-目录]` 只读采样已隔离的进程树和指定测试目录 |
 | `hl-bench.exe soak` | 独立无热键托盘宿主采样 8 小时，在当前工作目录新建 tray-时间戳.csv 和 .txt。请在独立证据目录运行，`soak-smoke` 缩短为 3 秒，不能计为长稳通过 |
+| `hl-bench.exe audit-soak <文件.csv>` | 只读检查相邻同名 .txt 的退出状态、每秒样本完整性及 10 分钟分组。未结束会返回失败。趋势需单独判读 |
 | `paste-lab.exe --smoke` | 双输入目标及并行 Windows OCR。去掉参数可手动选择目标后双击列表或点击示例浮条 |
 | `paste-lab.exe --overlap` | 逐次确认受控编辑框回读后 OCR 请求是否仍在途。独立的 `--selection --smoke` 检查划词浮条，省略 --smoke 可在两个测试框中手动选词 |
 | `clipboard-probe.exe` | 独立非交互窗口站的 WM_PASTE 验证。隔离失败直接退出，本机创建被拒绝 |
