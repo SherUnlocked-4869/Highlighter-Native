@@ -179,7 +179,8 @@ impl Home {
             .child(cell("热键", keys, key_tone, 0.).flex_none())
     }
 
-    fn quick_tabs(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn page_tabs(&self, labels: &[&'static str], cx: &Context<Self>) -> Div {
+        let page = self.page;
         let mut tabs = div()
             .flex()
             .flex_wrap()
@@ -191,7 +192,7 @@ impl Home {
             .border_1()
             .border_color(rgb(LINE))
             .bg(rgb(0xeff3f8));
-        for (i, label) in TABS.into_iter().enumerate() {
+        for (i, &label) in labels.iter().enumerate() {
             let active = self.tab == i;
             let tab = div()
                 .id(("home-tab", i))
@@ -225,7 +226,7 @@ impl Home {
                 })
                 .focus_visible(|d| d.border_color(rgb(INK)))
                 .child(label)
-                .on_click(cx.listener(move |this, _, w, cx| this.navigate(0, i, w, cx)));
+                .on_click(cx.listener(move |this, _, w, cx| this.navigate(page, i, w, cx)));
             tabs = tabs.child(tab);
         }
         div().flex().mb(px(16.)).child(tabs)
@@ -336,7 +337,7 @@ impl Home {
                     .mb(px(20.))
                     .child(description),
             )
-            .child(self.quick_tabs(cx))
+            .child(self.page_tabs(&TABS, cx))
             .child(
                 div()
                     .mb(px(12.))

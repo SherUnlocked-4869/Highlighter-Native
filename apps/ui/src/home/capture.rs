@@ -1,9 +1,14 @@
-use super::toolbar::{entry, group, heading};
+use super::toolbar::{entry, group};
 use super::*;
 use highlighter_host::settings::{self as prefs, watermark::Watermark};
 use windows_sys::Win32::Foundation::POINT;
 
+pub(super) const SECTIONS: [&str; 3] = ["截图与输出", "文本识别", "固定到屏幕"];
+
 pub(super) struct CaptureForm {
+    pub(super) tab: usize,
+    languages: Option<String>,
+    reading_languages: bool,
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
     shutter: bool,
@@ -14,6 +19,40 @@ pub(super) struct CaptureForm {
     pin_step: u32,
 }
 const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
+
+// Enumerate installed packs only when the user opens this section. No
+// recognition engine, image, or resident worker is needed for this row.
+fn installed_languages() -> Option<String> {
+    use windows::{
+        Media::Ocr::OcrEngine,
+        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    };
+    struct Runtime;
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED).ok()?;
+    }
+    let _runtime = Runtime;
+    let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
+    let count = languages.Size().ok()?;
+    if count == 0 {
+        return Some("未安装识别语言，请在 Windows 语言选项中安装光学字符识别组件。".into());
+    }
+    let mut names = Vec::new();
+    for i in 0..count {
+        let language = languages.GetAt(i).ok()?;
+        let name = language
+            .DisplayName()
+            .or_else(|_| language.LanguageTag())
+            .ok()?;
+        names.push(name.to_string_lossy());
+    }
+    Some(format!("已安装的识别语言　{}", names.join("、")))
+}
 
 impl CaptureForm {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
@@ -34,6 +73,9 @@ impl CaptureForm {
             field
         });
         Self {
+            tab: 0,
+            languages: None,
+            reading_languages: false,
             fields,
             date: mark.date,
             shutter: prefs::enabled(prefs::SHUTTER),
@@ -54,6 +96,25 @@ impl CaptureForm {
 }
 
 impl Home {
+    pub(super) fn refresh_ocr_languages(&mut self, cx: &mut Context<Self>) {
+        if !self.general.ocr_enabled() || self.capture_form.reading_languages {
+            return;
+        }
+        self.capture_form.reading_languages = true;
+        cx.spawn(async move |home, cx| {
+            let list = cx.background_spawn(async { installed_languages() }).await;
+            let _ = home.update(cx, |home, cx| {
+                home.capture_form.reading_languages = false;
+                home.capture_form.languages =
+                    Some(list.unwrap_or_else(|| "无法读取 Windows OCR 语言包".into()));
+                if home.page == 3 && home.tab == 1 {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn save_capture_field(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let field = &self.capture_form.fields[i];
         if field.read(cx).composing() {
@@ -120,6 +181,12 @@ impl Home {
     }
 
     pub(super) fn capture_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
+        let container = container.child(self.page_tabs(&SECTIONS, cx));
+        match self.tab {
+            1 => return container.child(self.ocr_settings(cx)),
+            2 => return container.child(self.pin_settings(cx)),
+            _ => {}
+        }
         let toggle = |name: &'static str, detail: &'static str, on: bool, last: bool| {
             self.spot(name, entry(last))
                 .child(general::label(name, detail))
@@ -237,13 +304,7 @@ impl Home {
                 self.states & (1 << 14) != 0,
                 true,
             ));
-        container
-            .child(heading("截图与输出"))
-            .child(form)
-            .child(heading("文本识别"))
-            .child(self.ocr_settings(cx))
-            .child(heading("固定到屏幕"))
-            .child(self.pin_settings(cx))
+        container.child(form)
     }
 
     fn ocr_settings(&self, cx: &Context<Self>) -> Div {
@@ -268,9 +329,28 @@ impl Home {
                 cx.notify();
             }));
         group()
+            .child(
+                self.spot("识别模型", entry(false))
+                    .child(general::label(
+                        "识别模型",
+                        "根据 Windows 首选语言在本机识别。",
+                    ))
+                    .child(note("Windows OCR")),
+            )
+            .when(self.general.ocr_enabled(), |rows| {
+                let languages = self
+                    .capture_form
+                    .languages
+                    .as_deref()
+                    .unwrap_or("正在读取本机识别语言…");
+                rows.child(
+                    self.spot("运行状态", entry(false))
+                        .child(general::label("运行状态", "").child(note(languages.to_owned()))),
+                )
+            })
             .when(!self.general.ocr_enabled(), |rows| {
                 rows.child(
-                    entry(false)
+                    self.spot("运行状态", entry(false))
                         .child(general::label(
                             "文本识别已关闭",
                             "在「通用」中启用后可使用截图识字。",

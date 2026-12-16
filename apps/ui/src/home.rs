@@ -219,7 +219,7 @@ struct Home {
     results_scroll: gpui::ScrollHandle,
     quick_scroll: [gpui::ScrollHandle; TABS.len()],
     clipboard_scroll: gpui::ScrollHandle,
-    capture_scroll: gpui::ScrollHandle,
+    capture_scroll: [gpui::ScrollHandle; capture::SECTIONS.len()],
     highlight: Option<search::Highlight>,
     delay: Option<Entity<input::TextInput>>,
     delay_error: bool,
@@ -483,9 +483,11 @@ impl Home {
                     (3, 0, "长截图默认方向"),
                     (3, 0, "记录截图历史"),
                     (3, 0, "历史数量上限"),
-                    (3, 0, "识别后操作"),
-                    (3, 0, "贴图滚轮缩放步进"),
-                    (3, 0, "滚轮调透明度"),
+                    (3, 1, "识别模型"),
+                    (3, 1, "运行状态"),
+                    (3, 1, "识别后操作"),
+                    (3, 2, "贴图滚轮缩放步进"),
+                    (3, 2, "滚轮调透明度"),
                     (6, 0, "截图标签与搜索"),
                     (6, 0, "批量导出和删除截图"),
                     (6, 0, "导出 PDF"),
@@ -533,6 +535,7 @@ impl Home {
                         "截图带光标" => "鼠标 指针 光标 cursor",
                         "截图时隐藏主界面" => "截图时包含主界面",
                         "文件命名模板" => "文件名 name template",
+                        "识别模型" | "运行状态" => "文本识别 Windows OCR 语言包",
                         "识别后操作" => "截图 文本识别 OCR 复制全部文本 关闭截图",
                         "贴图滚轮缩放步进" => "固定到屏幕 鼠标 zoom pin",
                         "滚轮调透明度" => "贴图 Ctrl 鼠标 透明度 opacity",
@@ -570,7 +573,7 @@ impl Home {
             results_scroll: gpui::ScrollHandle::new(),
             quick_scroll: Default::default(),
             clipboard_scroll: gpui::ScrollHandle::new(),
-            capture_scroll: gpui::ScrollHandle::new(),
+            capture_scroll: Default::default(),
             highlight: None,
             delay: None,
             delay_error: false,
@@ -741,7 +744,12 @@ impl Home {
             self.refresh_counts(w);
         }
         if page == 3 {
-            self.folders[Folder::Export as usize].refresh_destination(w, cx);
+            self.capture_form.tab = tab;
+            if tab == 0 {
+                self.folders[Folder::Export as usize].refresh_destination(w, cx);
+            } else if tab == 1 {
+                self.refresh_ocr_languages(cx);
+            }
         }
         if page == 8 {
             self.system.show();
@@ -810,7 +818,10 @@ impl Home {
                             .shadow_sm()
                     })
                     .hover(|v| v.bg(rgb(0xe0eaf5)))
-                    .on_click(cx.listener(move |this, _, w, cx| this.navigate(page, 0, w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let tab = if page == 3 { this.capture_form.tab } else { 0 };
+                        this.navigate(page, tab, w, cx);
+                    })),
             );
         }
         let narrow = w.viewport_size().width < px(840.);

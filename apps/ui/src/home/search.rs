@@ -15,7 +15,7 @@ impl Home {
             0 => self.quick_scroll.get(self.tab),
             1 => self.prompts.as_ref().map(|p| &p.scroll),
             2 => Some(&self.clipboard_scroll),
-            3 => Some(&self.capture_scroll),
+            3 => self.capture_scroll.get(self.tab),
             7 => Some(&self.general.scroll),
             8 => Some(&self.system.scroll),
             _ => None,
@@ -30,6 +30,11 @@ impl Home {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tab = if page == 3 && name == PAGES[page].0 {
+            self.capture_form.tab
+        } else {
+            tab
+        };
         self.navigate(page, tab, w, cx);
         if self.settings_scroll().is_none()
             || name == PAGES[page].0
