@@ -214,3 +214,9 @@
 
 - [完整日志及独立审计](benchmarks/motion/long-30m.txt)、[逐分钟计数](benchmarks/motion/long-30m.csv)。12:44:00 开始，采集恰好 1,800,000 ms，首秒预热单列。108,000 槽中绘制线程漏 29，另有 63 张未收到，合计 92 个缺槽，0.08519%，连续最多 2 个。合成音画首尾均 +1.062 ms，整段逐帧复核通过。同期有编译及交互测试。该样本达到建议阈值，不能代替 2 小时与真实设备。
 - [帧率实验](benchmarks/motion)每档 10 秒，5 / 16 / 24 / 30 / 60 fps NVENC 及 60 fps libvpx 各一次全部补齐。5 fps 首次审计误把可被 5 整除的预热编号当成闪光，保留失败记录。绘制和检查均显式排除预热编号，新增断言，重跑成功。
+
+## 第三轮 A-05 · 两小时录制启动失败与修正
+
+- 13:15:37 启动的首次两小时测试在第 530 张已写帧后断管。FFmpeg 音频路径报 -28，卷可用空间仍超过 900 GB。[原始进程树记录](benchmarks/motion/unpaced-usage.csv)显示前 7 秒私有提交由 736,710,656 升至 1,397,788,672 字节。8 秒以后的零线程记录属退出残留，不计性能。未证明是物理磁盘已满。
+- 对无限 lavfi 源限制读取速度为实时、初始预读 1.25 秒，并指定输入时长。运行中的旧程序锁定输出 exe，先取本次 Cargo 已生成且确认包含新参数的独立 release 产物，审计结束后工作区重建通过。13:16:39 启动复测，dist/stage-a3-evidence/paced-2h/motion-28436/result.txt，预计 15:16:40 采集结束，之后还须解码。该二进制 SHA256 为 E71B0AC1D82B6B21B8DFB6F9978614BAF8BAAAFCE6E4D77CF86FD411485B729A，两小时尚未验收。
+- [重试起始 60 秒](benchmarks/motion/paced-usage.csv)进程树私有提交范围 570,847,232–572,133,376 字节，未再快速增长。使用工作区 release [三轮](benchmarks/motion/paced-1.txt)[短测](benchmarks/motion/paced-2.txt)[复核](benchmarks/motion/paced-3.txt)，缺 0、1、0 槽，合成首尾均 +1.062 ms。采样和短测并行。

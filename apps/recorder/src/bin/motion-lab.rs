@@ -128,6 +128,15 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
                 &fps.to_string(),
                 "-i",
                 "pipe:0",
+                // lavfi can synthesize hours of samples while WGC delivers
+                // only seconds. Pace this input independently, allowing one
+                // second for the video preroll and a small scheduling margin.
+                "-readrate",
+                "1",
+                "-readrate_initial_burst",
+                "1.25",
+                "-t",
+                &(seconds + 1).to_string(),
                 "-f",
                 "lavfi",
                 "-i",
