@@ -127,6 +127,15 @@ impl Workspace {
             cx.notify()
         })
         .detach();
+        let messages = cx.focus_handle().tab_stop(true).tab_index(7);
+        cx.on_blur(&messages, window, |this, _, _| this.body.cancel())
+            .detach();
+        cx.observe_window_activation(window, |this, w, _| {
+            if !w.is_window_active() {
+                this.body.cancel();
+            }
+        })
+        .detach();
         Self {
             input,
             rows: Rc::new(filtered("")),
@@ -135,7 +144,7 @@ impl Workspace {
             density: cx.focus_handle().tab_stop(true).tab_index(2),
             query: String::new(),
             settings: cx.focus_handle().tab_stop(true).tab_index(3),
-            messages: cx.focus_handle().tab_stop(true).tab_index(7),
+            messages,
             apply: cx.focus_handle().tab_stop(true).tab_index(5),
             cancel: cx.focus_handle().tab_stop(true).tab_index(6),
             font_size: 14,
@@ -214,6 +223,7 @@ impl Render for Workspace {
         let compact = self.compact;
         let selection = self.selection;
         let draw_body = self.body.new_frame();
+        let description = self.body.row_description();
         let font_size = self.font_size;
         let workspace = cx.entity().downgrade();
         let focused = self.input.focus_handle(cx).is_focused(window);
@@ -415,8 +425,12 @@ impl Render for Workspace {
                     .id("messages")
                     .role(Role::List)
                     .aria_label("消息列表")
+                    .aria_description(self.body.description(self.selection))
+                    .aria_keyshortcuts("Control+C Shift+ArrowUp Shift+ArrowDown")
                     .key_context("Messages")
                     .track_focus(&self.messages)
+                    .relative()
+                    .child(self.drag_surface(cx))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
@@ -427,12 +441,6 @@ impl Render for Workspace {
                             cx.notify();
                         }),
                     )
-                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if event.dragging() && this.body.extend(event.position, false) {
-                            this.selection = None;
-                            cx.notify();
-                        }
-                    }))
                     .on_mouse_up(
                         gpui::MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
@@ -484,6 +492,9 @@ impl Render for Workspace {
                                 .id(("message", i))
                                 .role(Role::ListItem)
                                 .aria_label(format!("{title}，{text}"))
+                                .when_some(description(index, text), |row, desc| {
+                                    row.aria_description(desc)
+                                })
                                 .aria_selected(selected)
                                 .aria_size_of_set(rows.len())
                                 .aria_position_in_set(index + 1)

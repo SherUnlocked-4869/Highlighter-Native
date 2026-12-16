@@ -37,6 +37,13 @@ pub(super) fn selection(view: Entity<Workspace>, w: &mut Window, cx: &mut App, n
     let v = view.read(cx);
     let frame = &v.body.frame;
     let count = frame.count();
+    let Some(bounds) = frame.viewport() else {
+        println!("failed,no viewport");
+        cx.quit();
+        return;
+    };
+    let above = gpui::point(bounds.center().x, bounds.top() - px(65.));
+    let below = gpui::point(bounds.center().x, bounds.bottom() + px(65.));
     let first = frame.point(0, "在副屏框选一段文字，".len());
     let emoji = frame.point(1, "固定选区后切换鼠标穿透，检查底图位置。\n".len());
     let last = frame.point(1, "固定选区后切换鼠标穿透，检查底图位置。\n🖼️".len());
@@ -51,6 +58,15 @@ pub(super) fn selection(view: Entity<Workspace>, w: &mut Window, cx: &mut App, n
         14 => v.selection == Some((0, 0)),
         16..=18 => tail_start.is_some() && tail_end.is_some() && first.is_none(),
         19 => v.copied_messages().as_deref() == Some("原先的输入框。\r\n\r\n核对声音"),
+        30 => v.scrolling() && v.body_rows() >= 5,
+        33 => !v.scrolling() && !v.body.dragging() && v.body_rows() >= 5,
+        39 => v.scrolling() && v.body.dragging(),
+        42 => !v.scrolling() && v.body.dragging(),
+        45 => v.scrolling(),
+        47 => !v.scrolling() && !v.body.dragging() && v.input.focus_handle(cx).is_focused(w),
+        51 => tail_end.is_some(),
+        57 => !v.scrolling() && v.body.dragging(),
+        59 => !v.scrolling() && !v.body.dragging(),
         _ => true,
     };
     if !valid
@@ -58,12 +74,35 @@ pub(super) fn selection(view: Entity<Workspace>, w: &mut Window, cx: &mut App, n
         || (n < 15 && (first.is_none() || emoji.is_none() || last.is_none()))
     {
         println!(
-            "failed,step={n},painted={count},rows={:?},text={:?}",
+            "failed,step={n},painted={count},rows={:?},body_rows={},dragging={},scrolling={},top={:?}",
             v.selection,
-            v.copied_messages()
+            v.body_rows(),
+            v.body.dragging(),
+            v.scrolling(),
+            v.list.logical_scroll_top()
         );
         cx.quit();
         return;
+    }
+    if n == 3 && std::env::args_os().any(|arg| arg == "--hold-selection") {
+        let delay = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(6));
+        cx.spawn(async move |cx| {
+            delay.await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        return;
+    }
+    if matches!(n, 19 | 30 | 33 | 39 | 42 | 45 | 47 | 57 | 59) {
+        println!(
+            "step={n},top={},selected={},dragging={},scrolling={}",
+            v.list.logical_scroll_top().item_ix,
+            v.body_rows(),
+            v.body.dragging(),
+            v.scrolling()
+        );
     }
     match n {
         0..=2 => pointer(w, cx, if n == 0 { first } else { last }.unwrap(), n, false),
@@ -98,12 +137,24 @@ pub(super) fn selection(view: Entity<Workspace>, w: &mut Window, cx: &mut App, n
             n - 16,
             false,
         ),
-        19 => {
-            println!("passed,checks=20,rows={COUNT},last_frame_bodies={count}");
+        19 | 51 => pointer(w, cx, tail_end.unwrap(), 0, false),
+        20 | 43 => pointer(w, cx, above, 1, false),
+        30 | 48 => pointer(w, cx, above, 2, false),
+        34 => pointer(w, cx, frame.center().unwrap(), 0, false),
+        35 | 52 => pointer(w, cx, below, 1, false),
+        40 => pointer(w, cx, frame.center().unwrap(), 1, false),
+        45 => w.focus(&v.input.focus_handle(cx), cx),
+        49 => view.update(cx, |this, cx| {
+            this.list.scroll_to_end();
+            cx.notify();
+        }),
+        57 => pointer(w, cx, below, 2, false),
+        59 => {
+            println!("passed,checks=60,rows={COUNT},last_frame_bodies={count}");
             cx.quit();
             return;
         }
-        _ => unreachable!(),
+        _ => {}
     }
     w.refresh();
     w.on_next_frame(move |w, cx| selection(view, w, cx, n + 1));
