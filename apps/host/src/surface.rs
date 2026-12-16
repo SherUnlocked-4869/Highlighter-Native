@@ -482,8 +482,10 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     }
     let skip = CANVASES.with_borrow(|all| all.get(&hwnd).is_none_or(|c| c.editor.skip_history));
     let private_copy = private_copy || skip;
-    let history_edit =
-        matches!(action, Action::Copy | Action::Pin | Action::PinCopy) && reannotate::history(hwnd);
+    let history_edit = matches!(
+        action,
+        Action::Copy | Action::Pin | Action::PinCopy | Action::Ocr
+    ) && reannotate::history(hwnd);
     let source = if history_edit {
         gallery::Source::History
     } else {
@@ -769,7 +771,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     {
                         InvalidateRect(hwnd, null_mut(), 0);
                         UpdateWindow(hwnd);
-                        ocr::run(hwnd, action);
+                        if action == Action::Ocr && !history_edit {
+                            ocr::run_capture(hwnd, prior, private_copy);
+                        } else {
+                            ocr::run(hwnd, action);
+                        }
                     }
                 }
             }

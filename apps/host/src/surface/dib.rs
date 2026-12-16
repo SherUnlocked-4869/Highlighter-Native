@@ -457,12 +457,22 @@ impl Packed {
     }
 
     pub(super) fn text(hwnd: HWND, value: &str) -> Result<(), &'static str> {
+        let prior = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };
+        Self::text_if_current(hwnd, value, prior, false, || session::foreground(hwnd))
+    }
+
+    pub(super) fn text_if_current(
+        hwnd: HWND,
+        value: &str,
+        prior: (u32, HWND),
+        private: bool,
+        valid: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
         if value.is_empty() || value.contains('\0') {
             return Err("没有可复制的文字");
         }
         let text = wide(value);
         unsafe {
-            let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
             let bytes = text.len() * 2;
             let handle = GlobalAlloc(MOVEABLE_ZEROED, bytes);
             if handle.is_null() {
@@ -475,7 +485,12 @@ impl Packed {
             }
             std::ptr::copy_nonoverlapping(text.as_ptr(), ptr, text.len());
             GlobalUnlock(handle);
-            block.publish_format(hwnd, prior, false, 13)
+            block
+                .guarded(hwnd, prior, private, 13, valid)
+                .map_err(|reason| match reason {
+                    "图片已写入，剪贴板关闭失败" => "文字已写入，剪贴板关闭失败",
+                    _ => reason,
+                })
         }
     }
 

@@ -90,6 +90,10 @@ pub(super) struct General {
     dragging: bool,
 }
 impl General {
+    pub(super) fn ocr_enabled(&self) -> bool {
+        self.modules[0]
+    }
+
     pub(super) fn new() -> Self {
         Self {
             appearance: Appearance::load(),

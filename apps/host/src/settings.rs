@@ -37,6 +37,28 @@ pub const SHUTTER: Switch = Switch("ShutterSound", true);
 pub const CAPTURE_CURSOR: Switch = Switch("CaptureCursor", false);
 pub const AUTO_SAVE_COPY: Switch = Switch("AutoSaveOnCopy", false);
 pub const KEEP_SERIAL: Switch = Switch("KeepSerialAcrossCaptures", false);
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum AfterOcr {
+    Show,
+    Copy,
+    CopyClose,
+}
+
+impl AfterOcr {
+    pub const ALL: [Self; 3] = [Self::Show, Self::Copy, Self::CopyClose];
+
+    pub fn load() -> Self {
+        preferences::get("AfterOcr")
+            .and_then(|index| Self::ALL.get(index as usize).copied())
+            .unwrap_or(Self::Show)
+    }
+
+    pub fn save(self) -> bool {
+        preferences::set("AfterOcr", self as u32)
+    }
+}
+
 pub const PIN_ZOOM_STEPS: [u32; 6] = [5, 10, 15, 20, 25, 50];
 
 pub fn pin_zoom_step() -> u32 {

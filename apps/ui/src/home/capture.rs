@@ -10,6 +10,7 @@ pub(super) struct CaptureForm {
     cursor: bool,
     auto_save: bool,
     serial: bool,
+    after_ocr: prefs::AfterOcr,
     pin_step: u32,
 }
 const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
@@ -39,6 +40,7 @@ impl CaptureForm {
             cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
+            after_ocr: prefs::AfterOcr::load(),
             pin_step: prefs::pin_zoom_step(),
         }
     }
@@ -238,8 +240,54 @@ impl Home {
         container
             .child(heading("截图与输出"))
             .child(form)
+            .child(heading("文本识别"))
+            .child(self.ocr_settings(cx))
             .child(heading("固定到屏幕"))
             .child(self.pin_settings(cx))
+    }
+
+    fn ocr_settings(&self, cx: &Context<Self>) -> Div {
+        const LABELS: [&str; 3] = ["显示识别结果", "复制全部文本", "复制文本并关闭截图"];
+        let current = self.capture_form.after_ocr as usize;
+        let select = control("ocr-after-action", LABELS[current], false)
+            .aria_label(format!("识别后操作，{}", LABELS[current]))
+            .w(px(176.))
+            .justify_between()
+            .child(icon("\u{e70d}").text_size(px(11.)))
+            .on_click(cx.listener(move |home, _, w, cx| {
+                let Some(index) = toolbar::choose(&LABELS, current, w) else {
+                    return;
+                };
+                let mode = prefs::AfterOcr::ALL[index];
+                if mode.save() {
+                    home.capture_form.after_ocr = mode;
+                    home.message = None;
+                } else {
+                    home.message = Some("无法保存识别后操作");
+                }
+                cx.notify();
+            }));
+        group()
+            .when(!self.general.ocr_enabled(), |rows| {
+                rows.child(
+                    entry(false)
+                        .child(general::label(
+                            "文本识别已关闭",
+                            "在「通用」中启用后可使用截图识字。",
+                        ))
+                        .child(control("ocr-enable-link", "前往通用", false).on_click(
+                            cx.listener(|home, _, w, cx| home.open_hit(7, 0, "文本识别", w, cx)),
+                        )),
+                )
+            })
+            .child(
+                self.spot("识别后操作", entry(true))
+                    .child(general::label(
+                        "识别后操作",
+                        "仅用于新截图的文本识别。复制失败时保留识别结果。",
+                    ))
+                    .child(select),
+            )
     }
 
     fn pin_settings(&self, cx: &Context<Self>) -> Div {

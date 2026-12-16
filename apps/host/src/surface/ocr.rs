@@ -43,6 +43,11 @@ struct ResultText {
     lines: Vec<(Area, Vec<u16>)>,
 }
 type Answer = Result<ResultText, &'static str>;
+struct AutoCopy {
+    prior: (u32, HWND),
+    private: bool,
+    close: bool,
+}
 struct Job {
     pin: HWND,
     id: u64,
@@ -50,6 +55,7 @@ struct Job {
     translate: bool,
     annotate: bool,
     region: Option<Area>,
+    after: Option<AutoCopy>,
 }
 thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 
@@ -516,7 +522,24 @@ pub(super) fn retry_failed(hwnd: HWND) {
     });
 }
 
+// Only a new capture may request automatic clipboard output. Reopening OCR
+// on an existing pin, rescanning or switching views must never dismiss it.
+pub(super) fn run_capture(hwnd: HWND, prior: (u32, HWND), private: bool) {
+    use crate::settings::AfterOcr;
+    let mode = AfterOcr::load();
+    let after = (mode != AfterOcr::Show).then_some(AutoCopy {
+        prior,
+        private,
+        close: mode == AfterOcr::CopyClose,
+    });
+    start(hwnd, Action::Ocr, after);
+}
+
 pub(super) fn run(hwnd: HWND, action: Action) {
+    start(hwnd, action, None);
+}
+
+fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
     let translate = action == Action::Translate;
     if !permit(hwnd, translate) {
         return;
@@ -561,6 +584,7 @@ pub(super) fn run(hwnd: HWND, action: Action) {
         if same {
             pending.translate = translate;
             pending.annotate = annotate;
+            pending.after = None;
         }
         Some(same)
     }) {
@@ -578,7 +602,7 @@ pub(super) fn run(hwnd: HWND, action: Action) {
     let Some(image) = image else {
         return notice(hwnd, "无法生成识字图片，请将选区缩小到 900 万像素以内");
     };
-    launch(hwnd, id, image, translate, annotate, None);
+    launch(hwnd, id, image, translate, annotate, None, after);
 }
 
 fn launch(
@@ -588,6 +612,7 @@ fn launch(
     translate: bool,
     annotate: bool,
     region: Option<Area>,
+    after: Option<AutoCopy>,
 ) {
     if !permit(hwnd, translate) {
         return;
@@ -615,6 +640,7 @@ fn launch(
         translate,
         annotate,
         region,
+        after,
     }));
     update(hwnd, |c| {
         c.editor.recognition.loading = true;
@@ -682,9 +708,35 @@ pub(crate) fn complete() {
         notice(job.pin, reason);
     } else if job.translate {
         translate::start(job.pin, job.id);
+    } else if let Some(after) = job.after {
+        copy_recognized(job.pin, job.id, after);
+        return;
     }
     unsafe {
         InvalidateRect(job.pin, null_mut(), 0);
+    }
+}
+
+fn copy_recognized(hwnd: HWND, id: u64, after: AutoCopy) {
+    let text = CANVASES.with_borrow(|all| {
+        let view = &all.get(&hwnd)?.editor.recognition;
+        let text = &view.result.as_ref()?.text;
+        (view.visible && !text.trim().is_empty()).then(|| text.clone())
+    });
+    let Some(text) = text else {
+        return notice(hwnd, "没有可复制的文字");
+    };
+    let current = || session::foreground(hwnd) && pin::interactive_id(hwnd) == Some(id);
+    let result = allowed(false).and_then(|_| {
+        dib::Packed::text_if_current(hwnd, &text, after.prior, after.private, current)
+    });
+    if pin::interactive_id(hwnd) != Some(id) {
+        return;
+    }
+    match result {
+        Err(reason) => notice(hwnd, reason),
+        Ok(()) if after.close && current() && unsafe { DestroyWindow(hwnd) } != 0 => {}
+        Ok(()) => notice(hwnd, "已复制全部文本"),
     }
 }
 
@@ -877,6 +929,19 @@ pub(super) fn paint_marked(dc: HDC, c: &Canvas) -> bool {
 
 pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: Pt) -> bool {
     const LEAVE: u32 = 0x02a3;
+    // Once the user starts working with the pin, keep it on screen.
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KEYDOWN
+    ) {
+        JOB.with_borrow_mut(|slot| {
+            if let Some(job) = slot.as_mut().filter(|j| j.pin == hwnd)
+                && let Some(after) = job.after.as_mut()
+            {
+                after.close = false;
+            }
+        });
+    }
     if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | LEAVE) {
         let changed = CANVASES.with(|all| {
             let mut all = all.try_borrow_mut().ok()?;
