@@ -9,37 +9,110 @@ use std::sync::{
 const FAILED: &str = "翻译失败，已保留原文";
 const UNCONFIGURED: &str = "请先配置翻译模型，已保留原文";
 const MAX_JOBS: usize = 2;
-type Translated = Result<paragraphs::Translation, &'static str>;
-
+type Fault = &'static str;
+enum Event {
+    Begin(paragraphs::Translation),
+    Blocks(usize, Vec<(usize, String)>),
+    Finish(Result<(), Fault>),
+    Retry(Result<String, Fault>),
+}
 struct Pending {
     hwnd: HWND,
     id: u64,
     cancelled: Arc<AtomicBool>,
-    reply: Receiver<Translated>,
+    reply: Receiver<Event>,
+    retry: Option<usize>,
 }
 thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 
-fn translate(source: Vec<(Area, Vec<u16>)>, cancelled: &AtomicBool) -> Translated {
+fn reason(message: String) -> Fault {
+    if message.contains("配置") || message.contains("禁用") {
+        UNCONFIGURED
+    } else if message.contains("目标语言") {
+        "目标语言已更改，请重新翻译"
+    } else {
+        FAILED
+    }
+}
+
+fn translate(
+    source: Vec<(Area, Vec<u16>)>,
+    cancelled: &AtomicBool,
+    emit: &impl Fn(Event),
+) -> Result<(), Fault> {
     if cancelled.load(Ordering::Acquire) {
         return Err(FAILED);
     }
-    let plan = paragraphs::Plan::new(source);
+    let target = crate::ai::defaults().map_err(reason)?.target_language;
+    let (plan, initial) = paragraphs::Plan::new(source, target.clone());
+    emit(Event::Begin(initial));
     if plan.segments.is_empty() {
         return Err(FAILED);
     }
-    let values = crate::ai::translate_ocr(&plan.segments, cancelled).map_err(|reason| {
-        if reason.contains("配置") || reason.contains("禁用") {
-            UNCONFIGURED
-        } else {
-            FAILED
+    let mut next = 0;
+    crate::ai::translate_ocr(&plan.segments, &target, cancelled, |through, parts| {
+        let start = next;
+        let mut changes = Vec::new();
+        while let Some(range) = plan.ranges.get(next).filter(|r| r.end <= through) {
+            if let Some(text) = parts.get(range.clone()).and_then(paragraphs::joined) {
+                changes.push((next, text));
+            }
+            next += 1;
         }
-    })?;
-    if cancelled.load(Ordering::Acquire) || values.len() != plan.segments.len() {
-        return Err(FAILED);
+        if next > start && !cancelled.load(Ordering::Acquire) {
+            emit(Event::Blocks(next, changes));
+        }
+    })
+    .map_err(reason)?;
+    Ok(())
+}
+
+fn submit(
+    hwnd: HWND,
+    id: u64,
+    retry: Option<usize>,
+    work: impl FnOnce(&AtomicBool, &dyn Fn(Event)) -> Event + Send + 'static,
+) -> Result<(), Fault> {
+    // Even a cancelled request owns a slot until its transport exits.
+    if PENDING.with_borrow(|jobs| jobs.len() >= MAX_JOBS) {
+        return Err("正在翻译其他贴图，请稍后再试");
     }
-    plan.finish(&values).ok_or(FAILED)
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
+    let (send, reply) = mpsc::sync_channel(4);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = cancelled.clone();
+    std::thread::Builder::new()
+        .name("pin-translation".into())
+        .spawn(move || {
+            let emit = |event| {
+                if send.send(event).is_ok() {
+                    unsafe { PostMessageW(owner as HWND, READY, 0, 0) };
+                }
+            };
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&stop, &emit)))
+                    .unwrap_or_else(|_| {
+                        if retry.is_some() {
+                            Event::Retry(Err(FAILED))
+                        } else {
+                            Event::Finish(Err(FAILED))
+                        }
+                    });
+            emit(result);
+        })
+        .map_err(|_| "无法启动翻译，已保留原文")?;
+    PENDING.with_borrow_mut(|jobs| {
+        jobs.push(Pending {
+            hwnd,
+            id,
+            cancelled,
+            reply,
+            retry,
+        })
+    });
+    Ok(())
 }
 
 pub(super) fn start(hwnd: HWND, id: u64) {
@@ -58,40 +131,58 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     }) else {
         return;
     };
-    // A cancelled request still owns a slot until its transport exits.
-    if PENDING.with_borrow(|jobs| jobs.len() >= MAX_JOBS) {
-        return notice(hwnd, "正在翻译其他贴图，请稍后再试");
+    if let Err(message) = submit(hwnd, id, None, move |cancelled, emit| {
+        Event::Finish(translate(source, cancelled, &emit))
+    }) {
+        return notice(hwnd, message);
     }
-    let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
-    let (send, reply) = mpsc::sync_channel(1);
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let stop = cancelled.clone();
-    if std::thread::Builder::new()
-        .name("pin-translation".into())
-        .spawn(move || {
-            let answer =
-                std::panic::catch_unwind(|| translate(source, &stop)).unwrap_or(Err(FAILED));
-            if send.send(answer).is_ok() {
-                unsafe { PostMessageW(owner as HWND, READY, 0, 0) };
-            }
-        })
-        .is_err()
-    {
-        return notice(hwnd, "无法启动翻译，已保留原文");
-    }
-    PENDING.with_borrow_mut(|jobs| {
-        jobs.push(Pending {
-            hwnd,
-            id,
-            cancelled,
-            reply,
-        })
-    });
     update(hwnd, |c| {
-        c.editor.recognition.translating = true;
+        let view = &mut c.editor.recognition;
+        view.translating = true;
+        view.show_translation = true;
+        view.progress = None;
         c.editor.status = None;
     });
     unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+}
+
+pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
+    let (text, target) = CANVASES
+        .with_borrow(|all| {
+            let c = all.get(&hwnd)?;
+            let view = &c.editor.recognition;
+            if !c.pinned || c.editor.pin.id != id || !view.visible || view.translating {
+                return None;
+            }
+            let t = view.translated.as_ref()?;
+            let p = t.paragraphs.get(index)?;
+            (!p.busy && (p.translated.is_empty() || p.edited))
+                .then(|| (p.source.clone(), t.target.clone()))
+        })
+        .ok_or("无法翻译此段")?;
+    let mut segments = Vec::new();
+    if paragraphs::segment(&text, &mut segments).is_empty() {
+        return Err("段落过长，请手动编辑译文");
+    }
+    submit(hwnd, id, Some(index), move |cancelled, _| {
+        Event::Retry(
+            crate::ai::translate_ocr(&segments, &target, cancelled, |_, _| {})
+                .map_err(reason)
+                .and_then(|parts| paragraphs::joined(&parts).ok_or(FAILED)),
+        )
+    })?;
+    update(hwnd, |c| {
+        if let Some(p) = c
+            .editor
+            .recognition
+            .translated
+            .as_mut()
+            .and_then(|t| t.paragraphs.get_mut(index))
+        {
+            p.busy = true;
+        }
+    });
+    Ok(())
 }
 
 pub(super) fn cancel(hwnd: HWND) {
@@ -100,51 +191,115 @@ pub(super) fn cancel(hwnd: HWND) {
             job.cancelled.store(true, Ordering::Release);
         }
     });
-    update(hwnd, |c| c.editor.recognition.translating = false);
+    update(hwnd, |c| {
+        let view = &mut c.editor.recognition;
+        if view.translating {
+            view.translated = None;
+            view.show_translation = false;
+        }
+        if let Some(t) = &mut view.translated {
+            for p in &mut t.paragraphs {
+                p.busy = false;
+            }
+        }
+        view.translating = false;
+        view.progress = None;
+    });
 }
 
 pub(super) fn poll() {
-    // Only the UI thread commits results. Never hold the job list while
-    // notifying a child EDIT, which may synchronously re-enter window code.
-    while let Some((job, result)) = PENDING.with_borrow_mut(|jobs| {
+    // Commit on the window thread only. Release the queue borrow before
+    // notifying an edit control or a reviewer, which can re-enter us.
+    while let Some((hwnd, id, retry, cancelled, event)) = PENDING.with_borrow_mut(|jobs| {
         for index in 0..jobs.len() {
-            let result = match jobs[index].reply.try_recv() {
-                Ok(value) => value,
+            let job = &jobs[index];
+            let event = match job.reply.try_recv() {
+                Ok(event) => event,
                 Err(mpsc::TryRecvError::Empty) => continue,
-                Err(mpsc::TryRecvError::Disconnected) => Err(FAILED),
+                Err(mpsc::TryRecvError::Disconnected) if job.retry.is_some() => {
+                    Event::Retry(Err(FAILED))
+                }
+                Err(mpsc::TryRecvError::Disconnected) => Event::Finish(Err(FAILED)),
             };
-            return Some((jobs.swap_remove(index), result));
+            let terminal = matches!(event, Event::Finish(_) | Event::Retry(_));
+            let item = (
+                job.hwnd,
+                job.id,
+                job.retry,
+                job.cancelled.load(Ordering::Acquire),
+                event,
+            );
+            if terminal {
+                jobs.swap_remove(index);
+            }
+            return Some(item);
         }
         None
     }) {
-        if job.cancelled.load(Ordering::Acquire) {
+        if cancelled {
             continue;
         }
-        let mut applied = false;
-        let mut partial = false;
         let mut failure = None;
-        update(job.hwnd, |c| {
+        let mut applied = false;
+        update(hwnd, |c| {
             let view = &mut c.editor.recognition;
-            if !c.pinned || c.editor.pin.id != job.id || !view.translating {
+            if !c.pinned || c.editor.pin.id != id || (!view.translating && retry.is_none()) {
                 return;
             }
-            view.translating = false;
-            applied = true;
-            match result {
-                Ok(translated) => {
-                    partial = translated.failed != 0;
-                    view.translated = Some(translated);
-                    view.show_translation = true;
+            match event {
+                Event::Begin(initial) => {
+                    view.progress = Some((0, initial.paragraphs.len()));
+                    view.translated = Some(initial);
                 }
-                Err(reason) => failure = Some(reason),
+                Event::Blocks(done, changes) => {
+                    let Some(t) = &mut view.translated else {
+                        return;
+                    };
+                    t.apply(changes);
+                    view.progress = Some((done, t.paragraphs.len()));
+                }
+                Event::Finish(result) => {
+                    view.translating = false;
+                    view.progress = None;
+                    failure = result.err();
+                    if let Some(t) = &view.translated {
+                        if t.failed == t.paragraphs.len() {
+                            failure = Some(failure.unwrap_or(FAILED));
+                        } else if t.failed != 0 {
+                            failure = Some("部分段落未能翻译，已保留原文");
+                        }
+                    } else {
+                        view.show_translation = false;
+                    }
+                }
+                Event::Retry(result) => {
+                    let Some(index) = retry else { return };
+                    let Some(t) = &mut view.translated else {
+                        return;
+                    };
+                    let Some(p) = t.paragraphs.get_mut(index).filter(|p| p.busy) else {
+                        return;
+                    };
+                    p.busy = false;
+                    match result {
+                        Ok(text) => {
+                            if !t.revise(index, &text, false) {
+                                failure = Some("译文过长，已保留原内容");
+                            }
+                        }
+                        Err(message) => failure = Some(message),
+                    }
+                }
             }
+            applied = true;
         });
-        if let Some(reason) = failure {
-            notice(job.hwnd, reason);
-        } else if applied {
-            refresh_text(job.hwnd);
-            if partial {
-                notice(job.hwnd, "部分段落未能翻译，已保留原文");
+        if applied {
+            refresh_text(hwnd);
+            if retry.is_some() {
+                review::notify(hwnd, retry, failure, false);
+            }
+            if let Some(reason) = failure {
+                notice(hwnd, reason);
             }
         }
     }

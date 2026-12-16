@@ -1,9 +1,10 @@
 //! One on-demand Windows OCR job. The host receives only a wake-up message.
-//! Text and geometry stay in the process and are bound to the original pin.
+//! Geometry stays bound to the pin. Its optional review child receives text only.
 use super::*;
 use std::sync::mpsc::{self, Receiver};
 mod overlay;
 mod paragraphs;
+mod review;
 mod translate;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
@@ -33,6 +34,8 @@ pub(super) struct View {
     translated: Option<paragraphs::Translation>,
     show_translation: bool,
     translating: bool,
+    progress: Option<(usize, usize)>,
+    review: Option<review::Session>,
     visible: bool,
     plain: HWND,
     loading: bool,
@@ -100,7 +103,7 @@ impl View {
         };
         let plain = if !self.plain.is_null() {
             "原图"
-        } else if self.show_translation {
+        } else if self.translated.is_some() && !self.translating {
             if compact {
                 "全文"
             } else {
@@ -137,7 +140,7 @@ impl View {
         None
     }
 
-    pub(super) fn paint(&self, dc: HDC, screen: Area, source: Area) {
+    pub(super) fn paint(&self, dc: HDC, screen: Area, source: Area, image: Area) {
         if !self.visible && !self.loading {
             return;
         }
@@ -157,8 +160,7 @@ impl View {
                 if self.plain.is_null() {
                     SetDCBrushColor(dc, 0xfff3e4);
                     SetTextColor(dc, 0x582d15);
-                    let translation = self.translated.as_ref().filter(|_| self.show_translation);
-                    overlay::paint(dc, screen, source, result, translation);
+                    overlay::paint(dc, screen, image, source, result, self);
                 }
                 let mut left = 0;
                 for (_, label, width) in self.buttons(screen.w) {
@@ -182,6 +184,29 @@ impl View {
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
                     left += width;
+                }
+                if let Some((done, total)) = self.progress {
+                    let label = if screen.w < 166 {
+                        format!("{done}/{total} 段")
+                    } else {
+                        format!("正在翻译 · {done}/{total} 段")
+                    };
+                    let mut bounds = RECT {
+                        left: 0,
+                        right: screen.w.min(210),
+                        top: (screen.h - 28).max(0),
+                        bottom: screen.h,
+                    };
+                    SetDCBrushColor(dc, 0x35271c);
+                    SetTextColor(dc, 0xffffff);
+                    FillRect(dc, &bounds, GetStockObject(DC_BRUSH));
+                    DrawTextW(
+                        dc,
+                        wide(&label).as_mut_ptr(),
+                        -1,
+                        &mut bounds,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
                 }
             }
             RestoreDC(dc, saved);
@@ -312,13 +337,12 @@ pub(super) fn start(hwnd: HWND, translate: bool) {
         return;
     };
     if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready())) {
-        if !translate {
-            translate::cancel(hwnd);
-        }
+        // Switching between source and translation changes only the view.
+        // A pending batch and a manual correction must survive the switch.
         update(hwnd, |c| {
             let view = &mut c.editor.recognition;
             view.visible = true;
-            view.show_translation = translate && view.translated.is_some();
+            view.show_translation = translate && (view.translated.is_some() || view.translating);
         });
         refresh_text(hwnd);
         if translate {
@@ -381,6 +405,7 @@ pub(super) fn start(hwnd: HWND, translate: bool) {
 
 pub(crate) fn complete() {
     translate::poll();
+    review::poll();
     let Some((job, result)) = JOB.with_borrow_mut(|slot| {
         let result = match slot.as_ref()?.reply.try_recv() {
             Ok(result) => result,
@@ -420,10 +445,12 @@ pub(crate) fn complete() {
 }
 
 pub(super) fn detach(hwnd: HWND) {
+    review::close(hwnd);
     translate::cancel(hwnd);
 }
 
 pub(super) fn close_text(hwnd: HWND) {
+    review::close(hwnd);
     let mut edit = null_mut();
     update(hwnd, |c| {
         edit = std::mem::take(&mut c.editor.recognition.plain)
@@ -445,6 +472,21 @@ pub(super) fn resize_text(hwnd: HWND) {
             MoveWindow(edit, 0, 30, a.w, (a.h - 30).max(1), 1);
         }
     }
+}
+
+pub(super) fn review_hit(hwnd: HWND, point: Pt, double: bool) -> bool {
+    let Some(index) = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        let view = &c.editor.recognition;
+        if !view.visible || !view.plain.is_null() || view.translating || point.1 < 30 {
+            return None;
+        }
+        overlay::hit(c.screen, c.pin_view(), c.selection, view, point, double)
+    }) else {
+        return false;
+    };
+    review::open(hwnd, Some(index));
+    true
 }
 
 pub(super) fn action(hwnd: HWND, action: Action) {
@@ -478,6 +520,17 @@ pub(super) fn action(hwnd: HWND, action: Action) {
             update(hwnd, |c| c.editor.recognition.visible = false);
         }
         Action::PlainText if !edit.is_null() => close_text(hwnd),
+        Action::PlainText
+            if CANVASES.with_borrow(|all| {
+                all.get(&hwnd).is_some_and(|c| {
+                    let view = &c.editor.recognition;
+                    !view.translating && view.translated.is_some()
+                })
+            }) =>
+        {
+            update(hwnd, |c| c.editor.recognition.visible = true);
+            review::open(hwnd, None);
+        }
         Action::PlainText => unsafe {
             let edit = CreateWindowExW(
                 0,

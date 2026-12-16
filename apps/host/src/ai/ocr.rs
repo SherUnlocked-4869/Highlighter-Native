@@ -201,7 +201,14 @@ impl Translation<'_> {
     }
 }
 
-pub fn translate_ocr(lines: &[String], cancel: &AtomicBool) -> Result<Vec<String>, String> {
+/// Report only settled prefixes. A paragraph split across batches must
+/// keep its original text until every one of its segments has arrived.
+pub fn translate_ocr(
+    lines: &[String],
+    target: &str,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize, &[String]),
+) -> Result<Vec<String>, String> {
     if lines.len() > 2048
         || lines
             .iter()
@@ -214,6 +221,9 @@ pub fn translate_ocr(lines: &[String], cancel: &AtomicBool) -> Result<Vec<String
     let saved = Secrets::load()?;
     let (provider, model) = saved.0.selected("ocr-translate").ok_or(NO_MODEL)?;
     let options = defaults()?;
+    if options.target_language != target {
+        return Err("目标语言已更改，请重新翻译".into());
+    }
     let translation = Translation {
         provider,
         model,
@@ -265,6 +275,7 @@ pub fn translate_ocr(lines: &[String], cancel: &AtomicBool) -> Result<Vec<String
                 && repairs_left > 0
                 && translation.started.elapsed() < TIME_LIMIT
             {
+                progress(index, &out);
                 repairs_left -= 1;
                 match translation.repair(&lines[index]) {
                     Ok(value) => out[index] = value,
@@ -283,6 +294,7 @@ pub fn translate_ocr(lines: &[String], cancel: &AtomicBool) -> Result<Vec<String
                 units_left -= units;
             }
         }
+        progress(cursor, &out);
     }
     if cancel.load(Ordering::Acquire) {
         return Err("已取消翻译".into());

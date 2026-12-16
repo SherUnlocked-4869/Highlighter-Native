@@ -12,13 +12,19 @@ pub(super) struct Paragraph {
     pub lines: Vec<usize>,
     pub bounds: Area,
     pub vertical: bool,
+    pub source: String,
     pub translated: Vec<u16>,
+    pub manual: Option<String>,
+    pub edited: bool,
+    pub busy: bool,
 }
 pub(super) struct Translation {
     pub paragraphs: Vec<Paragraph>,
     pub original: String,
     pub text: String,
     pub failed: usize,
+    pub target: String,
+    pub active: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -125,7 +131,11 @@ fn groups(lines: &[Line]) -> Vec<Paragraph> {
         lines: vec![i],
         bounds: lines[i].area,
         vertical: lines[i].vertical(),
+        source: String::new(),
         translated: Vec::new(),
+        manual: None,
+        edited: false,
+        busy: false,
     };
     for vertical in [false, true] {
         let order = lines
@@ -208,7 +218,7 @@ fn combine(group: &Paragraph, lines: &[Line]) -> String {
     text
 }
 
-fn segment(text: &str, out: &mut Vec<String>) -> Range<usize> {
+pub(super) fn segment(text: &str, out: &mut Vec<String>) -> Range<usize> {
     let start = out.len();
     let mut pending = String::new();
     let mut units = 0;
@@ -235,14 +245,12 @@ fn segment(text: &str, out: &mut Vec<String>) -> Range<usize> {
 }
 
 pub(super) struct Plan {
-    groups: Vec<Paragraph>,
-    lines: Vec<Line>,
-    ranges: Vec<Range<usize>>,
+    pub ranges: Vec<Range<usize>>,
     pub segments: Vec<String>,
 }
 
 impl Plan {
-    pub fn new(source: Vec<(Area, Vec<u16>)>) -> Self {
+    pub fn new(source: Vec<(Area, Vec<u16>)>, target: String) -> (Self, Translation) {
         let lines = source
             .into_iter()
             .map(|(area, text)| Line {
@@ -250,80 +258,135 @@ impl Plan {
                 text: String::from_utf16_lossy(&text),
             })
             .collect::<Vec<_>>();
-        let groups = groups(&lines);
-        let mut segments = Vec::new();
-        let ranges = groups
-            .iter()
-            .enumerate()
-            .map(|(i, g)| {
-                if i >= MAX_PARAGRAPHS || g.lines[0] >= MAX_BLOCKS {
-                    0..0
-                } else {
-                    segment(&combine(g, &lines), &mut segments)
-                }
-            })
-            .collect();
-        Self {
-            lines,
-            groups,
-            ranges,
-            segments,
-        }
-    }
-
-    pub fn finish(mut self, values: &[String]) -> Option<Translation> {
-        let mut text = String::new();
+        let mut paragraphs = groups(&lines);
         let mut original = String::new();
-        let mut failed = 0;
-        // Reserve the source and paragraph separators up front, so a long
-        // translation cannot crowd out the original of a later failed block.
-        let reserve = self
-            .lines
-            .iter()
-            .map(|line| line.text.encode_utf16().count() + 4)
-            .sum::<usize>();
-        let mut extra = (96 * 1024usize).saturating_sub(reserve);
-        for (i, (group, range)) in self.groups.iter_mut().zip(self.ranges).enumerate() {
-            if i > 0 {
-                text.push_str("\r\n\r\n");
+        let mut segments = Vec::new();
+        let mut ranges = Vec::with_capacity(paragraphs.len());
+        for (i, group) in paragraphs.iter_mut().enumerate() {
+            if i != 0 {
                 original.push_str("\r\n\r\n");
             }
-            for (index, &line) in group.lines.iter().enumerate() {
-                if index > 0 {
+            for (j, &line) in group.lines.iter().enumerate() {
+                if j != 0 {
                     original.push_str("\r\n");
                 }
-                original.push_str(&self.lines[line].text);
+                original.push_str(&lines[line].text);
             }
-            let fallback = combine(group, &self.lines);
-            let pieces = values.get(range).filter(|parts| {
-                !parts.is_empty()
-                    && parts
-                        .iter()
-                        .all(|p| !p.trim().is_empty() && !p.contains('\0'))
+            group.source = combine(group, &lines);
+            ranges.push(if i < MAX_PARAGRAPHS && group.lines[0] < MAX_BLOCKS {
+                segment(&group.source, &mut segments)
+            } else {
+                segments.len()..segments.len()
             });
-            if let Some(pieces) = pieces {
-                let rendered = pieces
-                    .join(" ")
-                    .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
-                let units = rendered
-                    .encode_utf16()
-                    .count()
-                    .saturating_sub(fallback.encode_utf16().count());
-                if units <= extra {
-                    extra -= units;
-                    group.translated = rendered.encode_utf16().collect();
-                    text.push_str(&rendered);
-                    continue;
-                }
-            }
-            failed += 1;
-            text.push_str(&fallback);
         }
-        (failed < self.groups.len()).then_some(Translation {
-            paragraphs: self.groups,
+        let mut result = Translation {
+            paragraphs,
             original,
-            text,
-            failed,
-        })
+            text: String::new(),
+            failed: 0,
+            target,
+            active: None,
+        };
+        result.rebuild();
+        (Self { ranges, segments }, result)
+    }
+}
+
+pub(super) fn joined(pieces: &[String]) -> Option<String> {
+    if pieces.is_empty()
+        || pieces
+            .iter()
+            .any(|v| v.trim().is_empty() || v.contains('\0'))
+    {
+        return None;
+    }
+    Some(
+        pieces
+            .join(" ")
+            .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " "),
+    )
+}
+
+impl Translation {
+    const MAX: usize = 96 * 1024;
+
+    // Each failed block keeps its space. Edits cannot crowd another
+    // paragraph or the copyable text of a later untranslated block out.
+    pub fn revise(&mut self, index: usize, value: &str, manual: bool) -> bool {
+        if value.trim().is_empty() || value.contains('\0') || index >= self.paragraphs.len() {
+            return false;
+        }
+        let units = value.encode_utf16().count();
+        if manual && units > 24_000 {
+            return false;
+        }
+        let mut total = self.paragraphs.len().saturating_sub(1) * 4;
+        for (i, p) in self.paragraphs.iter().enumerate() {
+            let size = if i == index {
+                units
+            } else {
+                p.translated.len()
+            };
+            // Re-translating an edit must always leave enough space to
+            // restore it, even if another card is edited in the meantime.
+            let reserved = if manual && i == index {
+                units
+            } else {
+                p.manual.as_ref().map_or(0, |s| s.encode_utf16().count())
+            };
+            total += size.max(p.source.encode_utf16().count()).max(reserved);
+        }
+        if total > Self::MAX {
+            return false;
+        }
+        let p = &mut self.paragraphs[index];
+        if manual {
+            p.manual = Some(value.to_owned());
+        }
+        p.edited = manual;
+        p.translated = value.encode_utf16().collect();
+        self.rebuild();
+        true
+    }
+
+    pub fn apply(&mut self, changes: Vec<(usize, String)>) {
+        // Batch output is ordered. Reserve the source fallback for every
+        // remaining paragraph even if a provider returns a very long answer.
+        let used = self
+            .paragraphs
+            .iter()
+            .map(|p| p.source.encode_utf16().count().max(p.translated.len()) + 4)
+            .sum::<usize>();
+        let mut free = Self::MAX.saturating_sub(used);
+        for (i, text) in changes {
+            let Some(p) = self.paragraphs.get_mut(i) else {
+                continue;
+            };
+            let extra = text
+                .encode_utf16()
+                .count()
+                .saturating_sub(p.source.encode_utf16().count());
+            if extra <= free && p.translated.is_empty() {
+                free -= extra;
+                p.translated = text.encode_utf16().collect();
+            }
+        }
+        self.rebuild();
+    }
+
+    fn rebuild(&mut self) {
+        self.text.clear();
+        self.failed = 0;
+        for (i, p) in self.paragraphs.iter().enumerate() {
+            if i != 0 {
+                self.text.push_str("\r\n\r\n");
+            }
+            if p.translated.is_empty() {
+                self.text.push_str(&p.source);
+                self.failed += 1;
+            } else {
+                self.text.push_str(&String::from_utf16_lossy(&p.translated));
+            }
+        }
     }
 }

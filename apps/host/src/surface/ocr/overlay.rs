@@ -1,7 +1,7 @@
 //! Fit complete translated paragraphs before covering any original pixels.
 //! The source line rectangles are immutable and are also used at pin zoom.
 use super::*;
-use paragraphs::{Paragraph, Translation};
+use paragraphs::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 
 const SIZES: [i32; 3] = [15, 14, 13];
@@ -129,40 +129,155 @@ fn translated(dc: HDC, r: RECT, p: &Paragraph, fonts: &Fonts) -> bool {
     false
 }
 
-pub(super) fn paint(
-    dc: HDC,
-    screen: Area,
-    source: Area,
-    result: &ResultText,
-    output: Option<&Translation>,
-) {
-    let x = |n: i32| (i64::from(n) * i64::from(screen.w) / i64::from(source.w.max(1))) as i32;
-    let y = |n: i32| (i64::from(n) * i64::from(screen.h) / i64::from(source.h.max(1))) as i32;
-    let bounds = |a: Area| RECT {
+fn bounds(image: Area, source: Area, a: Area) -> RECT {
+    let x =
+        |n: i32| image.x + (i64::from(n) * i64::from(image.w) / i64::from(source.w.max(1))) as i32;
+    let y =
+        |n: i32| image.y + (i64::from(n) * i64::from(image.h) / i64::from(source.h.max(1))) as i32;
+    RECT {
         left: x(a.x),
         top: y(a.y),
         right: x(a.x + a.w),
         bottom: y(a.y + a.h),
+    }
+}
+
+fn visible(screen: Area, r: RECT) -> bool {
+    r.right > 0
+        && r.bottom > 0
+        && r.left < screen.w
+        && r.top < screen.h
+        && r.right > r.left
+        && r.bottom > r.top
+}
+
+fn marker(screen: Area, r: RECT, index: usize) -> Option<RECT> {
+    let width = if index >= 999 {
+        38
+    } else if index >= 99 {
+        30
+    } else {
+        24
     };
-    if let Some(output) = output {
-        // Draw fallback lines last so a neighbouring paragraph's union box
-        // can never cover an untranslated original line in another column.
+    if !visible(screen, r) || screen.h < 56 || screen.w < width {
+        return None;
+    }
+    let left = (r.left - width - 2).clamp(0, screen.w - width);
+    let top = r.top.clamp(32, screen.h - 24);
+    Some(RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + 24,
+    })
+}
+
+pub(super) fn hit(
+    screen: Area,
+    image: Area,
+    source: Area,
+    view: &View,
+    (x, y): Pt,
+    double: bool,
+) -> Option<usize> {
+    let result = view.result.as_ref()?;
+    let translation = view.translated.as_ref()?;
+    let contains = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
+    for (i, p) in translation.paragraphs.iter().enumerate().rev() {
+        let r = bounds(image, source, p.bounds);
+        if marker(screen, r, i).is_some_and(contains) {
+            return Some(i);
+        }
+    }
+    if double {
+        for (i, p) in translation.paragraphs.iter().enumerate().rev() {
+            if view.show_translation
+                && !p.translated.is_empty()
+                && contains(bounds(image, source, p.bounds))
+                || p.lines
+                    .iter()
+                    .any(|&n| contains(bounds(image, source, result.lines[n].0)))
+            {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn decorate(dc: HDC, screen: Area, r: RECT, i: usize, active: bool) {
+    let Some(mut tag) = marker(screen, r, i) else {
+        return;
+    };
+    unsafe {
+        if active {
+            SetDCBrushColor(dc, 0xe58616);
+            let brush = GetStockObject(DC_BRUSH);
+            FrameRect(dc, &r, brush);
+            let inner = RECT {
+                left: r.left + 1,
+                top: r.top + 1,
+                right: r.right - 1,
+                bottom: r.bottom - 1,
+            };
+            FrameRect(dc, &inner, brush);
+        }
+        SetDCPenColor(dc, 0x9e5d14);
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, if active { 0xa95a14 } else { 0xfff3e9 });
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        RoundRect(dc, tag.left, tag.top, tag.right, tag.bottom, 10, 10);
+        SetTextColor(dc, if active { 0xffffff } else { 0x583614 });
+        DrawTextW(
+            dc,
+            wide(&(i + 1).to_string()).as_mut_ptr(),
+            -1,
+            &mut tag,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+}
+
+pub(super) fn paint(
+    dc: HDC,
+    screen: Area,
+    image: Area,
+    source: Area,
+    result: &ResultText,
+    view: &View,
+) {
+    let rect = |a| bounds(image, source, a);
+    let line = |i: usize| {
+        let (area, text) = &result.lines[i];
+        let r = rect(*area);
+        if visible(screen, r) {
+            original(dc, r, text);
+        }
+    };
+    if let Some(output) = view.translated.as_ref().filter(|_| view.show_translation) {
+        // Fallback lines are last: a neighbouring paragraph's union box
+        // must never cover an untranslated line in another column.
         let mut fallback = Vec::new();
         FONTS.with(|fonts| {
             for p in &output.paragraphs {
-                if !translated(dc, bounds(p.bounds), p, fonts) {
+                let r = rect(p.bounds);
+                if visible(screen, r) && !translated(dc, r, p, fonts) {
                     fallback.extend_from_slice(&p.lines);
                 }
             }
         });
         dib::select_caption_font(dc);
         for i in fallback {
-            let (area, text) = &result.lines[i];
-            original(dc, bounds(*area), text);
+            line(i);
         }
     } else {
-        for (area, text) in &result.lines {
-            original(dc, bounds(*area), text);
+        for i in 0..result.lines.len() {
+            line(i);
+        }
+    }
+    if let Some(t) = view.translated.as_ref().filter(|_| !view.translating) {
+        for (i, p) in t.paragraphs.iter().enumerate() {
+            decorate(dc, screen, rect(p.bounds), i, t.active == Some(i));
         }
     }
 }
