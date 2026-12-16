@@ -119,7 +119,11 @@ impl Plan {
                 } else {
                     name.chars().take(120).collect()
                 };
-                Some(Model { id, name })
+                Some(Model {
+                    id,
+                    name,
+                    capabilities: model.capabilities,
+                })
             })
             .take(limit)
             .collect()

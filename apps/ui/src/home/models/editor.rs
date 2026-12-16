@@ -76,6 +76,8 @@ impl Card {
 struct ModelRow {
     id: Field,
     name: Field,
+    capabilities: ai::ModelCapabilities,
+    vision: FocusHandle,
     details: bool,
 }
 impl ModelRow {
@@ -88,6 +90,8 @@ impl ModelRow {
         Self {
             id,
             name,
+            capabilities: model.capabilities.clone(),
+            vision: cx.focus_handle().tab_stop(true),
             details: false,
         }
     }
@@ -97,6 +101,7 @@ impl ModelRow {
         Model {
             id: id.to_owned(),
             name: if name.is_empty() { id } else { name }.to_owned(),
+            capabilities: self.capabilities.clone(),
         }
     }
 }
@@ -316,7 +321,40 @@ impl Editor {
                                 .min_w_0()
                                 .text_ellipsis(),
                         )
-                    })),
+                    }))
+                    .child(
+                        line()
+                            .child(note("支持图像输入").w(px(92.)))
+                            .child(
+                                switch("model-vision", "支持图像输入", row.capabilities.vision)
+                                    .flex_none()
+                                    .track_focus(&row.vision)
+                                    .focus_visible(|s| s.border_1().border_color(rgb(0x155fb0)))
+                                    .on_key_down(cx.listener(
+                                        move |this, event: &KeyDownEvent, _, cx| {
+                                            if matches!(
+                                                event.keystroke.key.as_str(),
+                                                "space" | "enter"
+                                            ) && !event.keystroke.modifiers.modified()
+                                                && !event.is_held
+                                            {
+                                                this.toggle_vision(i, j, cx);
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_vision(i, j, cx);
+                                    })),
+                            )
+                            .child(
+                                note(
+                                    "勾选后可用「图片转 Markdown / HTML」，需供应商支持多模态输入",
+                                )
+                                .flex_1()
+                                .min_w_0(),
+                            ),
+                    ),
             );
         }
         view
@@ -481,6 +519,7 @@ impl Editor {
                                     restore.iter().map(|&(id, name)| Model {
                                         id: id.into(),
                                         name: name.into(),
+                                        ..Default::default()
                                     }),
                                     w,
                                     cx,
@@ -550,6 +589,12 @@ fn setting(label: &'static str, hint: &'static str, content: impl IntoElement) -
 }
 
 impl Models {
+    fn toggle_vision(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
+        let row = &mut self.editor(i).models[j];
+        row.capabilities.vision = !row.capabilities.vision;
+        cx.notify();
+    }
+
     fn editor(&mut self, index: usize) -> &mut Editor {
         self.cards[index].editor.as_mut().expect("open editor")
     }

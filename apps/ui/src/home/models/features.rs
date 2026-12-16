@@ -15,13 +15,7 @@ pub(super) struct Features {
 }
 
 pub(super) fn available(model: &Model, feature: &str) -> bool {
-    if matches!(
-        feature,
-        "translation" | "ocr-translate" | "toolbar:translate"
-    ) {
-        return true;
-    }
-    !model.translation_only()
+    model.supports(feature)
 }
 
 fn provider_label(p: &Provider) -> String {

@@ -246,6 +246,7 @@ impl Models {
                     .map(|&(id, name)| Model {
                         id: id.into(),
                         name: name.into(),
+                        ..Default::default()
                     })
                     .collect();
             }

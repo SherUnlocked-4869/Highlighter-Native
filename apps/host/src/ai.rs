@@ -6,6 +6,7 @@ pub(crate) use ocr::translate_ocr;
 mod store;
 mod stream;
 pub mod transcript;
+pub mod vision;
 use platform_win::selection::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +38,25 @@ pub struct Provider {
 pub struct Model {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "ModelCapabilities::empty")]
+    pub capabilities: ModelCapabilities,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelCapabilities {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vision: bool,
+}
+
+impl ModelCapabilities {
+    fn empty(&self) -> bool {
+        self.tasks.is_empty() && self.reasoning.is_empty() && !self.vision
+    }
 }
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
@@ -69,6 +89,7 @@ impl Default for ModelSettings {
                 models: vec![Model {
                     id: model.into(),
                     name: "DeepSeek V4 Flash".into(),
+                    ..Default::default()
                 }],
                 ..Default::default()
             }],
@@ -492,6 +513,7 @@ pub fn fetch_models(p: &Provider) -> Result<Vec<Model>, String> {
             Some(Model {
                 id: id.into(),
                 name: name.chars().filter(|c| !c.is_control()).take(256).collect(),
+                ..Default::default()
             })
         })
         .take(2000)
@@ -597,6 +619,19 @@ pub fn conversation(tool: Tool) -> Option<Conversation> {
 }
 
 impl ModelSettings {
+    // No separate vision route. A disabled or text-only chat assignment is
+    // a deliberate choice, not permission to send an image to another model.
+    fn vision_model(&self) -> Option<(&Provider, &Model)> {
+        let (provider, model) = self
+            .selected("chat")
+            .or_else(|| self.selected("translation"))?;
+        (provider.enabled
+            && !provider.base_url.trim().is_empty()
+            && model.supports("chat")
+            && model.capabilities.vision)
+            .then_some((provider, model))
+    }
+
     fn selected(&self, feature: &str) -> Option<(&Provider, &Model)> {
         let item = self
             .assignments
@@ -617,6 +652,24 @@ impl ModelSettings {
     }
 }
 impl Model {
+    pub fn supports(&self, feature: &str) -> bool {
+        let task = match feature {
+            "translation" | "ocr-translate" | "toolbar:translate" => "translation",
+            "toolbar:explain" => "explain",
+            name if name.starts_with("custom:") => "explain",
+            _ => "chat",
+        };
+        let tasks = &self.capabilities.tasks;
+        if tasks
+            .iter()
+            .any(|t| matches!(t.as_str(), "chat" | "translation" | "explain"))
+        {
+            tasks.iter().any(|t| t == task)
+        } else {
+            task == "translation" || !self.translation_only()
+        }
+    }
+
     pub fn translation_only(&self) -> bool {
         let identity = format!("{} {}", self.id, self.name).to_ascii_lowercase();
         ["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
