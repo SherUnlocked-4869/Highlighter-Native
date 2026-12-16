@@ -1,6 +1,6 @@
 # Highlighter Native 新会话交接
 
-2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。三项工具第四版代码截至 `b229ec8`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[复制保护与多图恢复](benchmarks/tool-gestures.md)和[操作说明](tools-guide.txt)。
+2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。最新代码截至 `58b059e`，本地入口 `target/release/highlighter-host.exe`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[三项工具同屏与后续优化](benchmarks/tool-overlap.md)和[操作说明](tools-guide.txt)。
 
 ## 用户最新要求，优先执行
 
@@ -15,6 +15,8 @@
 - **保持验收标准。** 短测不能代替长稳或物理设备证据。缺失项标为未验收，已有失败保留为失败。继续处理阶段 A 其他独立缺口，全部验收通过后再进 B。
 
 ## 接续优先级
+
+[本轮](benchmarks/tool-overlap.md)已在副屏完成一次三张合成贴图、浮条、面板同屏验证。穿透命中、关闭首张后恢复第二张、第三张图片回执和 OCR 请求派发通过。用自有窗口消息和模拟恢复键注册。其后优化了直接收图和 PNG 的整图复制、划词返回后焦点及非密码复核、面板重绘时的误操作保护、后台预览和识字排队。最终三个 release 目标编译通过，新增 7 项无窗口测试最终通过。严格 Clippy 仅覆盖前段改动。**勿重跑 `--tools-overlap-probe`、`session_pixels_`、`tool_batch_` 或因补文档重打包。** 同屏观测早于上述优化，不能当优化后实测。后续聚焦三个工具的实际使用问题，保留原有实机与隔离条件。
 
 [第四版](benchmarks/tool-gestures.md)修复截图按压中断、划词热键到取词或转发期间换输入框、面板准备复制期间换焦点或剪贴板所有者等问题。多张贴图共用恢复热键及托盘菜单。划词启动参数已更新，不混用旧宿主或浮条。6 项新增无窗口用例和三个 release 目标通过，勿重跑 `intent_guard_` 或 `pin_group_`。真实多图恢复、前台切换、物理按键与系统发布未实测。严格 Clippy 结果仅对应共用恢复键以前的复制保护代码。
 
@@ -57,5 +59,5 @@
 
 - 先核对当前路径、Git 状态和最新提交。只读 [AGENTS.md](../AGENTS.md)、[进度顶部](progress.md)、[第三轮报告](benchmarks/stage-a-round3.md)及[重写方案第 7–9 节](rust-rewrite-decision-2026-12-16.md#7-怎样证明性能和交互真的改善)中与当前任务有关的部分。旧报告记录当时状态，长测结果以本交接和最新日志为准。
 - 仅 Windows 11 x64，Rust、GPUI 0.3.0 和 Windows 原生 API。默认独立 UI 关窗即退。原版 `F:\workspace\Highlighter` 仅供只读核对源码与测试，不改安装、用户数据和自启动，不参考其他分支、废弃方案或 Highlighter-rust。
-- 可见窗口只放副屏，找不到副屏先征得同意。使用脱敏样本与仓库内独立 `.tmp*/`，清理本次临时文件。保留已有 `dist/` 证据和样机，不提交本机数据。当前三项工具为 `dist/Highlighter-Native-0.1.0-tools4-win-x64.zip`。旧版 `tools3`、`tools2`、`tools` 和 `stage-a5` 保留，不覆盖。
+- 可见窗口只放副屏，找不到副屏先征得同意。使用脱敏样本与仓库内独立 `.tmp*/`，清理本次临时文件。保留已有 `dist/` 证据和样机，不提交本机数据。最新三项工具均在 `target/release/`。最近便携包 `dist/Highlighter-Native-0.1.0-tools4-win-x64.zip` 截至 `b229ec8`，不含后续改动。旧版 `tools3`、`tools2`、`tools` 和 `stage-a5` 保留，不覆盖。
 - 自主实施，按独立功能小粒度本地提交，不推送。更新进度时分开写明代码完成、编译、自动化通过、实机通过、失败及未测。不要只输出计划或再次要求用户选择框架。

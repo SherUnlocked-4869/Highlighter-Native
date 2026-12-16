@@ -4,13 +4,15 @@
 
 **0.1.0 · 阶段 A 技术样机，尚未通过整体验收。** 支持独立托盘、GPUI 消息列表、原生副屏截图贴图，以及受控输入与媒体实验。默认不注册热键，不导入旧版数据，不设置自启动。
 
-[开发进度](docs/progress.md) · [截图、划词与剪贴板](docs/benchmarks/tool-gestures.md) · [直接收录](docs/benchmarks/session-transfer.md) · [第五轮](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
+[开发进度](docs/progress.md) · [三项工具同屏与最新改进](docs/benchmarks/tool-overlap.md) · [复制保护与贴图恢复](docs/benchmarks/tool-gestures.md) · [直接收录](docs/benchmarks/session-transfer.md) · [第五轮](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
 
 [阅读重写方案与分阶段验收标准](docs/rust-rewrite-decision-2026-12-16.md)
 
 ## 先试用三项工具
 
-本地便携包 `dist/Highlighter-Native-0.1.0-tools4-win-x64.zip`。完整解压到可写的独立文件夹，三个程序配套使用。连接副屏，运行 `highlighter-host.exe`。**右键托盘图标**，菜单显示在副屏。快捷键默认关闭，可逐项启用，只在本次运行生效。保留 `--f1` 启动选项。退出时从托盘菜单选择「退出」。
+最新本机构建入口为 `target/release/highlighter-host.exe`。请配套使用同目录的 `highlighter-native.exe` 和 `selection-toolbar.exe`。第四版便携包 `dist/Highlighter-Native-0.1.0-tools4-win-x64.zip` 仍保留，不含最新的图片内存、划词复核和面板修正。
+
+连接副屏，运行 `highlighter-host.exe`。**右键托盘图标**，菜单显示在副屏。快捷键默认关闭，可逐项启用，只在本次运行生效。保留 `--f1` 启动选项。退出时从托盘菜单选择「退出」。
 
 | 入口 | 用法 |
 |---|---|
@@ -21,6 +23,8 @@
 **贴图穿透**。左键拖动，右键开启当前贴图的鼠标穿透。可为多张贴图分别开启。按 Ctrl+Shift+F10 或点托盘「恢复贴图鼠标操作」一起恢复。恢复键冲突时不会开启穿透。
 
 **识别截图文字**。点「收录识字」或在截图和可交互贴图中按 Ctrl+Shift+O，面板会预览带标注的选区并启动本机识字。点「收录识别文字」另存文字，原图保留。若原窗口已隐藏，点托盘「返回截图或贴图」或按已启用的 F1 恢复。
+
+**切换预览**。在最新构建中，按 ↑↓ 翻看图片时先显示缩略图。上一张仍在识别时，当前图也能点「本机识字」。显示「等待识别…」表示请求已排队，切到别处就取消排队。置顶当前图会保留预览和识别结果。
 
 **直接收录**。划词原文和截图共用托盘启动的面板，无须启用监听或图片模式，不改系统剪贴板。面板忙、当前搜索不匹配或容量不足时会拒收，旧条目保留。若未收到回执请先查看面板。文件列表仍只记录路径，不访问文件。
 
