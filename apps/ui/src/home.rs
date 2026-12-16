@@ -71,7 +71,9 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 }
 
 mod recorder;
+mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
+use platform_win::selection::ToolbarSettings;
 const PAGES: [(&str, &str); 5] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
@@ -128,6 +130,7 @@ const COMMANDS: [(usize, &str, &str, &str); 9] = [
 ];
 struct Home {
     states: usize,
+    toolbar: ToolbarSettings,
     draft: Option<u32>,
     page: usize,
     tab: usize,
@@ -172,6 +175,24 @@ fn control(id: impl Into<gpui::ElementId>, text: &'static str, enabled: bool) ->
         .border_color(rgb(if enabled { 0x155fb0 } else { 0xd7e1ec }))
         .hover(move |v| v.bg(rgb(if enabled { 0x104f95 } else { 0xe3edf7 })))
         .child(text)
+}
+fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .w(px(36.))
+        .h(px(21.))
+        .px(px(3.))
+        .when(on, |v| v.justify_end())
+        .bg(rgb(if on { 0x155fb0 } else { 0xb7c3d2 }))
+        .child(div().size(px(15.)).rounded_full().bg(rgb(0xffffff)))
+        .flex_none()
 }
 fn row() -> Div {
     div()
@@ -242,7 +263,8 @@ impl Home {
                 for (page, tab, name) in [
                     (0, 2, "快捷键"),
                     (1, 0, "搜索引擎"),
-                    (1, 0, "打开链接"),
+                    (1, 0, "功能与顺序"),
+                    (1, 0, "跳转 · 打开链接"),
                     (1, 0, "单行复制、查历史和收录"),
                     (2, 0, "启用剪贴板历史"),
                     (2, 0, "暂停记录"),
@@ -264,6 +286,7 @@ impl Home {
         .detach();
         let mut home = Self {
             states: 0,
+            toolbar: ToolbarSettings::default(),
             draft: None,
             page: 0,
             tab: 0,
@@ -310,6 +333,9 @@ impl Home {
     fn refresh(&mut self, w: &Window) {
         self.states = Self::request(w, STATUS);
         if self.states != 0 && self.recording.is_none() {
+            if let Some(toolbar) = ToolbarSettings::decode(Self::request(w, TOOLBAR_GET) as u32) {
+                self.toolbar = toolbar;
+            }
             for (i, value) in self.keys.iter_mut().enumerate() {
                 let answer = Self::request(w, SHORTCUT_GET | i);
                 if answer == 0 {
@@ -512,32 +538,17 @@ impl Home {
                     .child(name)
                     .child(note(detail)),
             )
-            .child(
-                div()
-                    .id(("option", cmd))
-                    .role(Role::Button)
-                    .aria_label(name)
-                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .w(px(36.))
-                    .h(px(21.))
-                    .px(px(3.))
-                    .when(on, |v| v.justify_end())
-                    .bg(rgb(if on { 0x155fb0 } else { 0xb7c3d2 }))
-                    .child(div().size(px(15.)).rounded_full().bg(rgb(0xffffff)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if cmd & CLIP_SETTINGS != 0 {
-                            this.draft = Some(this.clipboard_draft() ^ (cmd as u32 & 31));
-                            this.message = None;
-                            cx.notify();
-                        } else {
-                            this.send(cmd, w, cx);
-                        }
-                    })),
-            )
+            .child(switch(("option", cmd), name, on).on_click(cx.listener(
+                move |this, _, w, cx| {
+                    if cmd & CLIP_SETTINGS != 0 {
+                        this.draft = Some(this.clipboard_draft() ^ (cmd as u32 & 31));
+                        this.message = None;
+                        cx.notify();
+                    } else {
+                        this.send(cmd, w, cx);
+                    }
+                },
+            )))
     }
     fn clipboard_draft(&self) -> u32 {
         self.draft.unwrap_or((self.states >> 16) as u32 & 31)
@@ -561,44 +572,7 @@ impl Home {
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let box_ = div().flex().flex_col().gap(px(8.));
         match self.page {
-            1 => box_
-                .child(title("划词工具栏"))
-                .child(self.setting(
-                    AUTO_SELECTION,
-                    "启用划词工具栏",
-                    "拖选或双击选中文字后显示。",
-                    8,
-                    cx,
-                ))
-                .child(
-                    row().child(div().flex_1().child("搜索引擎")).child(
-                        control(
-                            "engine",
-                            match (self.states >> 9) & 3 {
-                                1 => "百度",
-                                2 => "Google",
-                                _ => "Bing",
-                            },
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.send(SEARCH_ENGINE, w, cx))),
-                    ),
-                )
-                .child(title("工具栏按钮"))
-                .child(self.setting(
-                    OPEN_LINK,
-                    "打开链接",
-                    "使用默认浏览器打开所选网址。",
-                    11,
-                    cx,
-                ))
-                .child(self.setting(
-                    SELECTION_EXTRAS,
-                    "单行复制、查历史和收录",
-                    "在浮条中显示本地处理按钮。",
-                    12,
-                    cx,
-                )),
+            1 => self.toolbar_page(box_, cx),
             2 => {
                 let mut view = box_.child(title("剪贴板历史"));
                 for (flag, label, detail) in [

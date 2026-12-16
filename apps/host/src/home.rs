@@ -35,9 +35,8 @@ pub const REGION_COPY: usize = 11;
 pub const REGION_FAST: usize = 12;
 pub const REGION_SAVE_AS: usize = 13;
 pub const AUTO_SELECTION: usize = 14;
-pub const SEARCH_ENGINE: usize = 15;
-pub const OPEN_LINK: usize = 16;
-pub const SELECTION_EXTRAS: usize = 17;
+pub const TOOLBAR_GET: usize = 1 << 34;
+pub const TOOLBAR_SET: usize = 2 << 34;
 pub const REGION_TABLE: usize = 18;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
@@ -141,6 +140,10 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             }
             tools::sync_clipboard();
         }
+        TOOLBAR_GET => return tools::toolbar_settings(host, None),
+        c if c & !0xffff_ffff == TOOLBAR_SET => {
+            return tools::toolbar_settings(host, Some(c as u32));
+        }
         c if c >= SHORTCUT_GET => return tools::shortcut_request(host, c),
         INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
         CAPTURE | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE
@@ -148,11 +151,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         {
             surface::region(host, command);
         }
-        CLIPBOARD
-        | SCREENSHOT_KEY
-        | SELECTION_KEY
-        | CLIPBOARD_KEY
-        | AUTO_SELECTION..=SELECTION_EXTRAS => tools::action(host, command, None),
+        CLIPBOARD | SCREENSHOT_KEY | SELECTION_KEY | CLIPBOARD_KEY | AUTO_SELECTION => {
+            tools::action(host, command, None)
+        }
         _ => return 0,
     }
     STATE.with_borrow(|s| {

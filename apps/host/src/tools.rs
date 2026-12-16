@@ -1,6 +1,6 @@
 //! Tray actions and per-user hotkeys. The benchmark and layout instances have no Tools.
 use super::*;
-use platform_win::selection::Target;
+use platform_win::selection::{Target, Tool, ToolbarSettings};
 use ui_process::TimedChild;
 mod focus;
 mod keys;
@@ -14,10 +14,7 @@ pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_im
 #[cfg(feature = "session-probe")]
 pub use relay::{overlap_probe, session_probe};
 
-use crate::home::{
-    AUTO_SELECTION, CLIPBOARD, CLIPBOARD_KEY, OPEN_LINK, SCREENSHOT_KEY, SEARCH_ENGINE,
-    SELECTION_EXTRAS, SELECTION_KEY,
-};
+use crate::home::{AUTO_SELECTION, CLIPBOARD, CLIPBOARD_KEY, SCREENSHOT_KEY, SELECTION_KEY};
 pub(super) const SELECTION_ID: i32 = 2;
 pub(super) const CLIPBOARD_ID: i32 = 3;
 const MODS: u32 = MOD_CONTROL | MOD_SHIFT;
@@ -104,9 +101,7 @@ pub(super) struct Tools {
     keys: keys::Keys,
     automatic: Option<gesture::Monitor>,
     resume_automatic: bool,
-    engine: u8,
-    open_link: bool,
-    extras: bool,
+    actions: ToolbarSettings,
 }
 
 fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
@@ -120,7 +115,7 @@ fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
 
 impl Tools {
     fn selection_enabled(&self) -> bool {
-        self.automatic.is_some() || self.selection == Some(true)
+        !self.actions.empty() && (self.automatic.is_some() || self.selection == Some(true))
     }
 
     fn dismiss(&mut self, hwnd: HWND) {
@@ -144,9 +139,9 @@ impl Tools {
             | (code(self.selection) << 2)
             | (code(self.clipboard_key) << 4)
             | ((self.automatic.is_some() as isize) << 8)
-            | ((self.engine as isize) << 9)
-            | ((self.open_link as isize) << 11)
-            | ((self.extras as isize) << 12)
+            | ((self.actions.engine as isize) << 9)
+            | ((self.actions.enabled(Tool::Open) as isize) << 11)
+            | ((self.actions.enabled(Tool::SingleLine) as isize) << 12)
     }
 
     pub fn append(&self, menu: HMENU, screenshot: Option<bool>, game: bool) -> bool {
@@ -237,6 +232,25 @@ pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
     });
 }
 
+pub(super) fn toolbar_settings(hwnd: HWND, value: Option<u32>) -> isize {
+    STATE.with_borrow_mut(|s| {
+        let Some(tools) = &mut s.tools else { return 0 };
+        if let Some(value) = value {
+            let Some(settings) = ToolbarSettings::decode(value) else {
+                return 0;
+            };
+            if settings != tools.actions {
+                if !preferences::set("ToolbarLayout", value) {
+                    return 0;
+                }
+                tools.dismiss(hwnd);
+                tools.actions = settings;
+            }
+        }
+        tools.actions.encode() as isize
+    })
+}
+
 pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
     if action == CLIPBOARD {
         open_clipboard(previous);
@@ -260,20 +274,6 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
                     tools.automatic.is_none().then_some("无法开启自动划词")
                 }
             }
-            SEARCH_ENGINE => {
-                tools.engine = (tools.engine + 1) % 3;
-                None
-            }
-            OPEN_LINK => {
-                tools.open_link = !tools.open_link;
-                tools.dismiss(hwnd);
-                None
-            }
-            SELECTION_EXTRAS => {
-                tools.extras = !tools.extras;
-                tools.dismiss(hwnd);
-                None
-            }
             _ => return None,
         };
         let status = |binding| match binding {
@@ -296,7 +296,7 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
         Some(s.icon)
     });
     if let Some(icon) = icon {
-        if matches!(action, AUTO_SELECTION..=SELECTION_EXTRAS) {
+        if action == AUTO_SELECTION {
             preferences::save();
         }
         unsafe {
@@ -423,10 +423,7 @@ impl Tools {
             return;
         };
         let until = Instant::now() + TOOLBAR_LIMIT;
-        let options = format!(
-            "--toolbar-actions:{}",
-            (self.open_link as u8) | ((self.extras as u8) << 1)
-        );
+        let options = format!("--toolbar-actions:{}", self.actions.encode());
         let snapshot = target.session_args();
         let mut args = snapshot.iter().map(String::as_str).collect::<Vec<_>>();
         args.push(&options);

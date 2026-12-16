@@ -136,9 +136,15 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
         }
         t.keys.resume(hwnd);
         t.sync(&mut s.hotkey);
-        t.engine = ((options >> 9) & 3).min(2) as u8;
-        t.open_link = options & 2048 != 0;
-        t.extras = options & 4096 != 0;
+        t.actions = preferences::get("ToolbarLayout")
+            .and_then(ToolbarSettings::decode)
+            .unwrap_or_else(|| {
+                ToolbarSettings::from_legacy(
+                    options & 2048 != 0,
+                    options & 4096 != 0,
+                    ((options >> 9) & 3) as u8,
+                )
+            });
         if options & 256 != 0 {
             t.automatic = gesture::Monitor::start(hwnd);
             if t.automatic.is_none() {

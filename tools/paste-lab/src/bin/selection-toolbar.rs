@@ -190,7 +190,11 @@ fn run() -> Option<()> {
                 .parse::<usize>()
                 .ok()?;
             if flags > 3 {
-                return None;
+                let settings =
+                    platform_win::selection::ToolbarSettings::decode(u32::try_from(flags).ok()?)?;
+                if settings.empty() {
+                    return None;
+                }
             }
             (args, flags)
         }
@@ -223,6 +227,9 @@ fn run() -> Option<()> {
     } else {
         screen()?
     };
+    if hosted && pipe.is_none() {
+        return None;
+    }
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
     let selection = uia::Selection::read(&client, target, desktop)?;

@@ -135,3 +135,118 @@ fn intent_guard_after_clear_keeps_control_and_requires_publisher() {
     assert!(!old.accepts_after_clear(Some(Target { focus: 7, ..active }), 11));
     assert!(!old.accepts_after_clear(None, 11));
 }
+
+/// The launcher, preferences window and toolbar share one compact snapshot.
+/// Only button identities and settings cross the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Tool {
+    Copy,
+    Search,
+    Open,
+    SingleLine,
+    Lookup,
+    Collect,
+}
+impl Tool {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Copy => "复制",
+            Self::Search => "搜索",
+            Self::Open => "跳转",
+            Self::SingleLine => "单行复制",
+            Self::Lookup => "查历史",
+            Self::Collect => "收录",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolbarSettings {
+    pub order: [Tool; 6],
+    visible: u8,
+    pub engine: u8,
+}
+
+impl Default for ToolbarSettings {
+    fn default() -> Self {
+        Self::from_legacy(false, false, 0)
+    }
+}
+
+impl ToolbarSettings {
+    const VERSION: u32 = 1 << 28;
+    const TOOLS: [Tool; 6] = [
+        Tool::Copy,
+        Tool::Search,
+        Tool::Open,
+        Tool::SingleLine,
+        Tool::Lookup,
+        Tool::Collect,
+    ];
+    pub fn from_legacy(open: bool, extras: bool, engine: u8) -> Self {
+        let mut result = Self {
+            order: Self::TOOLS,
+            visible: 3 | ((open as u8) << 2) | if extras { 56 } else { 0 },
+            engine: engine.min(2),
+        };
+        if !open {
+            result.order[2..].rotate_left(1);
+        }
+        result
+    }
+    pub fn enabled(self, action: Tool) -> bool {
+        self.visible & (1 << action as u8) != 0
+    }
+    pub fn empty(self) -> bool {
+        self.visible == 0
+    }
+    pub fn toggle(&mut self, action: Tool) {
+        self.visible ^= 1 << action as u8;
+        // The optional URL action leaves the order when disabled and rejoins at the end.
+        if action == Tool::Open {
+            self.move_to(action, self.order.len() - 1);
+        }
+    }
+    pub fn move_to(&mut self, action: Tool, target: usize) {
+        let Some(index) = self.order.iter().position(|a| *a == action) else {
+            return;
+        };
+        let last =
+            self.order.len() - 1 - usize::from(action != Tool::Open && !self.enabled(Tool::Open));
+        let target = target.min(last);
+        if index < target {
+            self.order[index..=target].rotate_left(1)
+        } else {
+            self.order[target..=index].rotate_right(1)
+        }
+    }
+    pub fn encode(self) -> u32 {
+        let mut bits = Self::VERSION | self.visible as u32 | ((self.engine as u32) << 24);
+        for (i, action) in self.order.into_iter().enumerate() {
+            bits |= (action as u32) << (6 + 3 * i);
+        }
+        bits
+    }
+    pub fn decode(bits: u32) -> Option<Self> {
+        if bits & 0xfc00_0000 != Self::VERSION || (bits >> 24) & 3 > 2 {
+            return None;
+        }
+        let mut order = Self::TOOLS;
+        let mut seen = 0u8;
+        for (i, slot) in order.iter_mut().enumerate() {
+            let id = ((bits >> (6 + 3 * i)) & 7) as usize;
+            *slot = *Self::TOOLS.get(id)?;
+            if seen & (1 << id) != 0 {
+                return None;
+            }
+            seen |= 1 << id;
+        }
+        let result = Self {
+            order,
+            visible: bits as u8 & 63,
+            engine: ((bits >> 24) & 3) as u8,
+        };
+        (result.enabled(Tool::Open) || result.order.last() == Some(&Tool::Open)).then_some(result)
+    }
+}

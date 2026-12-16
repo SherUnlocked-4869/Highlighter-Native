@@ -161,30 +161,41 @@ impl Layout {
     }
 
     pub fn buttons(self) -> impl Iterator<Item = (Action, Area, &'static str)> {
-        let open = self.connected && self.options & 1 != 0;
-        let extras = self.connected && self.options & 2 != 0;
+        use platform_win::selection::{Tool, ToolbarSettings};
+        let settings = ToolbarSettings::decode(self.options as u32).unwrap_or_else(|| {
+            ToolbarSettings::from_legacy(self.options & 1 != 0, self.options & 2 != 0, 0)
+        });
         let mut x = 23;
         let mut y = 5;
-        [
-            (Action::Copy, "复制", true),
-            (Action::Search, "搜索", self.connected),
-            (Action::Open, "打开", open),
-            (Action::SingleLine, "单行复制", extras || !self.connected),
-            (Action::Lookup, "查历史", extras),
-            (Action::Collect, "收录", extras),
-        ]
-        .into_iter()
-        .filter(|(_, _, visible)| *visible)
-        .map(move |(action, label, _)| {
-            let width = (46 + label.chars().count() as i32 * 14).clamp(70, 126);
-            if self.compact && x + width > 222 {
-                x = 23;
-                y += 34
-            }
-            let area = Area(self.px(x), self.px(y), self.px(x + width), self.px(y + 30));
-            x += width + 11;
-            (action, area, label)
-        })
+        settings
+            .order
+            .into_iter()
+            .filter(move |tool| {
+                if self.connected {
+                    settings.enabled(*tool)
+                } else {
+                    matches!(tool, Tool::Copy | Tool::SingleLine)
+                }
+            })
+            .map(move |tool| {
+                let label = tool.label();
+                let action = match tool {
+                    Tool::Copy => Action::Copy,
+                    Tool::Search => Action::Search,
+                    Tool::Open => Action::Open,
+                    Tool::SingleLine => Action::SingleLine,
+                    Tool::Lookup => Action::Lookup,
+                    Tool::Collect => Action::Collect,
+                };
+                let width = (46 + label.chars().count() as i32 * 14).clamp(70, 126);
+                if self.compact && x + width > 222 {
+                    x = 23;
+                    y += 34
+                }
+                let area = Area(self.px(x), self.px(y), self.px(x + width), self.px(y + 30));
+                x += width + 11;
+                (action, area, label)
+            })
     }
 }
 

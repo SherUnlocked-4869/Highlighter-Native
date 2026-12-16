@@ -443,37 +443,45 @@ pub(crate) fn incoming(host: HWND) {
             return;
         };
         tools.relay.cancel_toolbar();
-        if !tools.selection_enabled() || !item.valid(Target::current(), Instant::now()) {
+        let requested = match &item.action {
+            SelectionAction::Collect => Tool::Collect,
+            SelectionAction::Lookup => Tool::Lookup,
+            SelectionAction::Browse(true) => Tool::Open,
+            SelectionAction::Browse(false) => Tool::Search,
+        };
+        if !tools.selection_enabled()
+            || !tools.actions.enabled(requested)
+            || !item.valid(Target::current(), Instant::now())
+        {
             let _ = item.reply.try_send(Ack::Rejected);
             return;
         }
         let reply = item.reply.clone();
-        let lookup = match item.action {
-            SelectionAction::Collect => None,
-            SelectionAction::Browse(open) => {
-                if (open && !tools.open_link)
-                    || !tools.toolbar.as_ref().is_some_and(|bar| {
+        let lookup =
+            match item.action {
+                SelectionAction::Collect => None,
+                SelectionAction::Browse(open) => {
+                    if !tools.toolbar.as_ref().is_some_and(|bar| {
                         bar.child.running() && matches!(bar.next, NextToolbar::Idle)
-                    })
-                {
-                    let _ = reply.try_send(Ack::Rejected);
-                } else {
-                    browse(item, open, tools.engine);
-                }
-                return;
-            }
-            SelectionAction::Lookup => {
-                let Some(bar) = tools
-                    .toolbar
-                    .as_ref()
-                    .filter(|bar| bar.child.running() && matches!(bar.next, NextToolbar::Idle))
-                else {
-                    let _ = reply.try_send(Ack::Rejected);
+                    }) {
+                        let _ = reply.try_send(Ack::Rejected);
+                    } else {
+                        browse(item, open, tools.actions.engine);
+                    }
                     return;
-                };
-                Some((bar.child.pid, item.target))
-            }
-        };
+                }
+                SelectionAction::Lookup => {
+                    let Some(bar) = tools
+                        .toolbar
+                        .as_ref()
+                        .filter(|bar| bar.child.running() && matches!(bar.next, NextToolbar::Idle))
+                    else {
+                        let _ = reply.try_send(Ack::Rejected);
+                        return;
+                    };
+                    Some((bar.child.pid, item.target))
+                }
+            };
         if let Err(reason) = tools.submit(
             host,
             Source::Toolbar {
