@@ -1,6 +1,7 @@
 //! The editor owns one immutable bitmap. Undo stores only drawing commands
 //! and short text revisions. Pins flatten the visible strokes once, on commit.
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 #[path = "labels.rs"]
 mod labels;
 
@@ -195,9 +196,15 @@ impl Editor {
                 if high.is_some() || next.is_empty() {
                     return;
                 }
-                if matches!(next.pop(), Some(0xdc00..=0xdfff)) {
-                    next.pop();
-                }
+                // WM_CHAR delivers UTF-16 units. Delete the entire final
+                // grapheme as one revision, preserving its exact spelling.
+                let Ok(text) = String::from_utf16(&next) else {
+                    return;
+                };
+                let Some(last) = text.graphemes(true).next_back() else {
+                    return;
+                };
+                next.truncate(next.len() - last.encode_utf16().count());
             }
             0xd800..=0xdbff => {
                 self.pending = Some(unit);
@@ -286,6 +293,26 @@ impl Editor {
             }
             ok && restored
         }
+    }
+}
+
+#[test]
+fn keyboard_a_caption_backspace() {
+    let mut editor = Editor::default();
+    let mut caption = vec!['中' as u16];
+    for cluster in ["e\u{301}", "禰\u{e0100}", "✈\u{fe0f}", "👩🏽\u{200d}💻"] {
+        for unit in cluster.encode_utf16() {
+            editor.text(&mut caption, unit.into());
+        }
+        let before = caption.clone();
+        let revisions = editor.cursor;
+        editor.text(&mut caption, 8);
+        assert_eq!(caption, ['中' as u16]);
+        assert_eq!(editor.cursor, revisions + 1);
+        editor.revise(false, &mut caption);
+        assert_eq!(caption, before);
+        editor.revise(true, &mut caption);
+        assert_eq!(caption, ['中' as u16]);
     }
 }
 
