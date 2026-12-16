@@ -8,10 +8,10 @@
 
 [第三轮报告和判定](benchmarks/stage-a-round3.md) · 本地未签名样机 `dist/Highlighter-Native-0.1.0-stage-a3-win-x64.zip`。工作区 66 项自动化测试、格式、全特性全目标严格 Clippy、debug 和 release 编译通过。
 
-**长测接续**（2026-12-16，香港时间）
+**新会话先读 [交接文档](handoff.md)**（2026-12-16 14:04，香港时间）。用户要求最大限度减少测试步骤，禁止重复测试，单项测试最多 5 分钟。下方历史长测命令不再执行。下一项直接分析已有 WGC 断流证据。
 
-1. 副屏两小时采集预计 15:16:40 结束，之后还要等解码。13:22 已记录 19,200 槽，缺 2 槽。只在 `dist/stage-a3-evidence/paced-2h/motion-28436/result.txt` 末尾出现成功终态后运行 `motion-lab.exe --audit dist/stage-a3-evidence/paced-2h/motion-28436`。首次失败保留在 long-2h，不要混用。
-2. 第二轮纯宿主八小时采样预计 19:54:25 结束，运行 `hl-bench.exe audit-soak dist/stage-a2-evidence/tray/tray-1797393265.csv`。复核 28,801 行、末尾退出记录、每组资源趋势及子进程残留。终态前只记进度。若文件未完整，保留失败原因，勿将冒烟当成长测。
+1. 副屏两小时复测已失败。13:59:24 记录 `WGC missing verified frame, rejected=7`。证据在 `dist/stage-a3-evidence/paced-2h/motion-28436/`，最后一条 CSV 记录约为 42 分 41 秒。首次音频管道故障在 long-2h，分开分析。不重录。
+2. 第二轮纯宿主八小时采样在交接时尚未结束。仅查看已有 `dist/stage-a2-evidence/tray/tray-1797393265.txt` 和同名 CSV，不等待或重启。未取得完整 28,801 行、成功退出及资源趋势证据前不计通过。
 
 | 阶段 | 代码和证据 | 尚需完成 |
 |---|---|---|
