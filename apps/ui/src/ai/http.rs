@@ -119,7 +119,7 @@ pub(super) fn request(
     };
     let session =
         Handle::new(unsafe { WinHttpOpen(w!("Highlighter-Native"), access, null(), null(), 0) })?;
-    if unsafe { WinHttpSetTimeouts(session.0, 6000, 10000, 15000, 45000) } == 0 {
+    if unsafe { WinHttpSetTimeouts(session.0, 6000, 10000, 15000, 30000) } == 0 {
         return Err(network_error());
     }
     let host = wide(base.host_str().ok_or("无效的 API 地址")?);

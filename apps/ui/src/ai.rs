@@ -1,6 +1,8 @@
 //! Providers are read only on settings edits and explicit AI actions.
 //! No selected passage or conversation is included in persisted settings.
 mod http;
+mod ocr;
+pub use ocr::translate_ocr;
 mod store;
 mod stream;
 use highlighter_host::home::AiPreference;
@@ -467,5 +469,25 @@ pub fn open_models_if_missing(tool: platform_win::selection::Tool) -> bool {
             highlighter_host::home::OPEN_MODELS,
             0,
         ) != 0
+    }
+}
+
+impl ModelSettings {
+    fn selected(&self, feature: &str) -> Option<(&Provider, &Model)> {
+        let item = self
+            .assignments
+            .iter()
+            .find(|item| item.feature == feature)?;
+        let provider = self.providers.iter().find(|p| p.id == item.provider_id)?;
+        let model = provider.models.iter().find(|m| m.id == item.model)?;
+        Some((provider, model))
+    }
+}
+impl Model {
+    pub(crate) fn translation_only(&self) -> bool {
+        let identity = format!("{} {}", self.id, self.name).to_ascii_lowercase();
+        ["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
+            .into_iter()
+            .any(|name| identity.contains(name))
     }
 }

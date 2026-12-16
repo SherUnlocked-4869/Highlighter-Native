@@ -3,7 +3,7 @@ use platform_win::selection::Tool;
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
-fn source_code(text: &str) -> &'static str {
+pub(super) fn source_code(text: &str) -> &'static str {
     if text.chars().any(|c| {
         matches!(c, '\u{3040}'..='\u{30ff}')
             || "々気駅円図楽売読発変経続広転芸県黒験権観関戦単価帰済歩".contains(c)
@@ -84,7 +84,13 @@ fn messages(
     Ok(messages)
 }
 
-fn payload(p: &Provider, model: &str, messages: &[Value], responses: bool, level: usize) -> Value {
+pub(super) fn payload(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    responses: bool,
+    level: usize,
+) -> Value {
     let thinking = LEVELS[level];
     if responses {
         let mut body = json!({"model":model,"input":messages,"stream":true});
@@ -140,27 +146,8 @@ pub fn answer(
     };
     let saved = Secrets::load()?;
     let missing = "请在“模型 → 功能模型”中为划词功能选择可用模型";
-    let assignment = saved
-        .0
-        .assignments
-        .iter()
-        .find(|a| a.feature == feature)
-        .ok_or(missing)?;
-    let provider = saved
-        .0
-        .providers
-        .iter()
-        .find(|p| p.id == assignment.provider_id)
-        .ok_or(missing)?;
-    let model = provider
-        .models
-        .iter()
-        .find(|m| m.id == assignment.model)
-        .ok_or(missing)?;
-    let identity = format!("{} {}", model.id, model.name).to_ascii_lowercase();
-    let mt = ["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
-        .into_iter()
-        .any(|name| identity.contains(name));
+    let (provider, model) = saved.0.selected(feature).ok_or(missing)?;
+    let mt = model.translation_only();
     let messages = messages(&settings, tool, original, turns, question, mt)?;
     let mut stream = Stream {
         pending: Vec::new(),
