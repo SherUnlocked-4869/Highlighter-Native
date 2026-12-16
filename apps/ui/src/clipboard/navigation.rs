@@ -6,21 +6,24 @@ use gpui::{Pixels, ScrollHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stop {
-    Recent,
-    Collect,
     Listen,
+    Close,
+    Refresh,
     Search,
     Category,
-    Media,
-    Clear,
+    Pinned,
+    Recent,
     History,
     Recognize,
     KeepText,
     CopyText,
+    More,
+    Copy,
+    Paste,
     Preview,
     Pin,
     Remove,
-    Copy,
+    Clear,
 }
 
 pub(super) struct Navigation {
@@ -32,8 +35,8 @@ impl Navigation {
     pub(super) fn new(search: FocusHandle, cx: &mut Context<Panel>) -> Self {
         use Stop::*;
         let handles = [
-            Recent, Collect, Listen, Search, Category, Media, Clear, History, Recognize, KeepText,
-            CopyText, Preview, Pin, Remove, Copy,
+            Listen, Close, Refresh, Search, Category, Pinned, Recent, History, Recognize, KeepText,
+            CopyText, More, Copy, Paste, Preview, Pin, Remove, Clear,
         ]
         .into_iter()
         .enumerate()
@@ -179,6 +182,17 @@ impl Panel {
         let Some(stop) = self.nav.focused(w) else {
             return true;
         };
+        if stop == Stop::History && matches!(key, "delete" | "space" | "left" | "right") {
+            cx.stop_propagation();
+            match key {
+                "delete" if !event.is_held => self.remove(cx),
+                "space" if !event.is_held => self.toggle_preview(cx),
+                "left" => self.move_by(-1, cx),
+                "right" => self.move_by(1, cx),
+                _ => {}
+            }
+            return true;
+        }
         if matches!(key, "enter" | "space") {
             let target = activation(stop, key);
             if target != Destination::Native {

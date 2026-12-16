@@ -1,4 +1,5 @@
 //! An independent opt-in session. No listener exists at startup.
+mod chrome;
 #[cfg(feature = "input-probe")]
 mod controlled;
 mod formats;
@@ -118,6 +119,7 @@ struct Panel {
     nav: Navigation,
     query: String,
     category: Category,
+    pinned_only: bool,
     counts: [usize; Category::TABS.len()],
     history: History,
     rows: Rc<Vec<usize>>,
@@ -197,19 +199,19 @@ pub(super) fn launch() {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let display_id = Some(display.id());
         let area = display.visible_bounds().size;
-        let bounds = Bounds::centered(
-            display_id,
-            size(px(640.).min(area.width), px(700.).min(area.height)),
-            cx,
-        );
+        let panel_size = size(px(480.).min(area.width), px(640.).min(area.height));
+        let mut bounds = Bounds::centered(display_id, panel_size, cx);
+        bounds.origin.y =
+            display.visible_bounds().origin.y + (area.height - panel_size.height) / 3.;
         let opening = cx.open_window(
             WindowOptions {
                 display_id,
                 focus: !probe && !media_probe && !passive,
-                window_min_size: Some(size(px(520.).min(area.width), px(440.).min(area.height))),
+                window_min_size: Some(size(px(380.).min(area.width), px(420.).min(area.height))),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Highlighter · 剪贴板".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -275,11 +277,12 @@ impl Panel {
         let search = input::field(
             cx,
             w,
-            "搜索本次收录",
-            "搜索文字、图片识字结果、尺寸或路径…  Ctrl+F",
+            "搜索剪贴板历史",
+            "搜索剪贴板历史",
             Stop::Search as isize + 1,
             String::new(),
         );
+        search.update(cx, |input, _| input.compact = true);
         let nav = Navigation::new(search.focus_handle(cx), cx);
         // Dynamic controls disappear after actions such as OCR completion,
         // removing the last row or leaving a preview. Restore a reachable stop.
@@ -336,17 +339,18 @@ impl Panel {
             nav,
             query: String::new(),
             category: Category::All,
+            pinned_only: false,
             counts: [0; Category::TABS.len()],
             history: History::default(),
             rows: Rc::default(),
             list: ListState::new(0, ListAlignment::Top, px(128.)),
             selected: None,
             recent: None,
-            status: "仅保存在内存中，关窗即清空",
+            status: "历史记录未开启",
             recording: None,
             _inbox: None,
             reading: false,
-            media: false,
+            media: true,
             intent: 0,
             publishing: false,
             pending_copy: None,
@@ -418,6 +422,7 @@ impl Panel {
         }
         self.query = text;
         self.category = Category::All;
+        self.pinned_only = false;
         self.status = "已查找会话历史，未收录划词";
         self.refresh(None, cx);
         true
@@ -531,7 +536,7 @@ impl Panel {
         self.confirming = false;
         if self.recording.is_some() {
             self.stop_reads();
-            self.status = "已停止记录，现有条目保留到关窗";
+            self.status = "记录已暂停";
         } else {
             let (tx, rx) = async_channel::bounded(1);
             match native::listen(tx) {
@@ -682,8 +687,15 @@ impl Panel {
         };
         Some(CopyAction { row, recognized })
     }
-    fn copy_button(&self, action: CopyAction, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (key, label, hint) = if action.recognized.is_some() {
+    fn copy_button(
+        &self,
+        action: CopyAction,
+        paste: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (key, label, hint) = if paste {
+            ("paste", "粘贴", "粘贴到原窗口，Ctrl+Enter")
+        } else if action.recognized.is_some() {
             (
                 "copy-ocr",
                 "复制文字",
@@ -696,18 +708,27 @@ impl Panel {
                 "复制原条目，按住 Shift 点击以标记跳过历史，Ctrl+Enter 粘贴",
             )
         };
-        let stop = if action.recognized.is_some() {
+        let mode = move |shift| {
+            if paste {
+                CopyMode::Minimize
+            } else {
+                CopyMode::with_shift(shift)
+            }
+        };
+        let stop = if paste {
+            Stop::Paste
+        } else if action.recognized.is_some() {
             Stop::CopyText
         } else {
             Stop::Copy
         };
         self.nav
-            .button(stop, action.row.key(key), label, true)
+            .button(stop, action.row.key(key), label, !paste)
             .aria_label(hint)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
-                    this.arm_copy(action, CopyMode::with_shift(event.modifiers.shift), w, cx)
+                    this.arm_copy(action, mode(event.modifiers.shift), w, cx)
                 }),
             )
             .on_mouse_up_out(
@@ -725,14 +746,11 @@ impl Panel {
             )
             .on_click(cx.listener(move |this, event, w, cx| match event {
                 gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_) => {
-                    this.copy_now(action, CopyMode::Standard, w, cx)
+                    this.copy_now(action, mode(false), w, cx)
                 }
-                gpui::ClickEvent::Mouse(mouse) => this.release_copy(
-                    action,
-                    CopyMode::with_shift(mouse.up.modifiers.shift),
-                    w,
-                    cx,
-                ),
+                gpui::ClickEvent::Mouse(mouse) => {
+                    this.release_copy(action, mode(mouse.up.modifiers.shift), w, cx)
+                }
             }))
     }
     fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
@@ -898,11 +916,17 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> 
         .role(Role::Button)
         .aria_label(label)
         .cursor_pointer()
-        .px_3()
-        .py_2()
+        .h(px(28.))
+        .px(px(9.))
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded_md()
-        .text_sm()
-        .flex_none()
+        .text_size(px(11.5))
         .bg(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
         .text_color(rgb(if active { 0xffffff } else { 0x234260 }))
         .hover(move |v| v.bg(rgb(if active { 0x104a94 } else { 0xd8e5f4 })))
@@ -922,210 +946,20 @@ impl Render for Panel {
         let preview = selected
             .filter(|_| self.preview)
             .and_then(|id| self.history.get(id));
-        let hint = match self.nav.focused(window) {
-            Some(Stop::Recent) => "Enter 或 Ctrl+J 查看新项，不会复制或改动剪贴板",
-            Some(Stop::Category) => "← → 切换分类    Home / End 首尾分类    ↓ 前往列表",
-            Some(Stop::History | Stop::Search) if self.extracted.is_some() => {
-                "Enter 复制原图    Ctrl+T 复制识别文字    Ctrl+Shift+T 文字跳过历史"
-            }
-            Some(Stop::History | Stop::Search) | None => {
-                "Enter 复制    Ctrl+Enter 粘贴    Ctrl+Shift+C 跳过历史"
-            }
-            Some(Stop::CopyText) => "Enter 或空格复制文字    Ctrl+Shift+T 文字跳过历史",
-            _ => "Enter 或空格操作当前按钮    Shift+Tab 返回上一处",
-        };
-        let status = if self.confirming {
-            "再次清空以确认，置顶条目会保留"
-        } else {
-            self.status
-        };
         div()
             .id("clipboard")
             .role(Role::Application)
-            .aria_label("会话剪贴板")
+            .aria_label("剪贴板历史")
             .key_context("ClipboardPanel")
             .size_full()
             .flex()
             .flex_col()
-            .p_4()
-            .gap_2()
             .bg(rgb(0xf6f8fb))
             .text_color(rgb(0x152d47))
             .on_action(cx.listener(|this, _: &Older, w, cx| this.move_from_key(1, w, cx)))
             .on_action(cx.listener(|this, _: &Newer, w, cx| this.move_from_key(-1, w, cx)))
             .capture_key_down(cx.listener(Self::shortcut))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(22.)).h(px(6.)).rounded_full().bg(rgb(0xffc847)))
-                    .child(div().text_xl().child("剪贴板"))
-                    .child(div().flex_1())
-                    .when_some(self.recent, |row, id| {
-                        row.child(
-                            self.nav
-                                .button(Stop::Recent, ("recent", revision), "查看新项", true)
-                                .aria_label("跳到当前筛选中新收到的条目，Ctrl+J")
-                                .aria_keyshortcuts("Control+J")
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    if this.intent == revision && this.recent == Some(id) {
-                                        this.jump_to_recent(w, cx);
-                                    }
-                                })),
-                        )
-                    })
-                    .child(
-                        self.nav
-                            .button(
-                                Stop::Collect,
-                                "collect",
-                                if self.media {
-                                    "收录当前内容"
-                                } else {
-                                    "收录当前文字"
-                                },
-                                false,
-                            )
-                            .aria_keyshortcuts("Control+I")
-                            .on_click(cx.listener(|this, _, _, cx| this.collect(cx))),
-                    )
-                    .child(
-                        self.nav
-                            .button(
-                                Stop::Listen,
-                                "listen",
-                                if recording {
-                                    "停止记录"
-                                } else {
-                                    "记录新复制"
-                                },
-                                !recording,
-                            )
-                            .aria_keyshortcuts("Control+Shift+H")
-                            .aria_toggled(if recording {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .border_1()
-                    .border_color(rgb(if self.nav.handle(Stop::Search).is_focused(window) {
-                        0x1759ae
-                    } else {
-                        0x92afd3
-                    }))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .child(self.search.clone()),
-            )
-            .child(
-                div()
-                    .id("clip-categories")
-                    .role(Role::TabList)
-                    .aria_label("按类型筛选会话历史")
-                    .flex()
-                    .gap_1()
-                    .flex_none()
-                    .children(
-                        Category::TABS
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, category)| {
-                                let name = category.name();
-                                let active = self.category == category;
-                                let count = self.counts[category as usize];
-                                div()
-                                    .id((name, revision))
-                                    .role(Role::Tab)
-                                    .aria_selected(active)
-                                    .aria_position_in_set(index + 1)
-                                    .aria_size_of_set(Category::TABS.len())
-                                    .aria_label(format!("{name}，{count} 条，Ctrl+{}", index + 1))
-                                    .flex()
-                                    .flex_1()
-                                    .justify_center()
-                                    .py_1()
-                                    .rounded_md()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .bg(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
-                                    .border_1()
-                                    .border_color(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
-                                    .when(active, |tab| self.nav.track(Stop::Category, tab))
-                                    .text_color(rgb(if active { 0xffffff } else { 0x234260 }))
-                                    .hover(move |v| {
-                                        v.bg(rgb(if active { 0x104a94 } else { 0xd8e5f4 }))
-                                    })
-                                    .child(format!("{name}  {count}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if revision == this.intent {
-                                            this.select_category(category, cx);
-                                        }
-                                    }))
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(rgb(0x536982))
-                    .child(format!("{} / {} 条", rows.len(), self.history.len()))
-                    .child(if recording {
-                        " · 正在记录"
-                    } else {
-                        " · 未监听"
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        self.nav
-                            .button(
-                                Stop::Media,
-                                "media",
-                                if self.media {
-                                    "图片和文件已启用"
-                                } else {
-                                    "启用图片和文件"
-                                },
-                                self.media,
-                            )
-                            .aria_keyshortcuts("Control+Shift+M")
-                            .aria_toggled(if self.media {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_media(cx))),
-                    )
-                    .when(self.history.len() > 0, |row| {
-                        row.child(
-                            self.nav
-                                .button(
-                                    Stop::Clear,
-                                    ("clear", revision),
-                                    if self.confirming {
-                                        "确认清空"
-                                    } else {
-                                        "清空未置顶"
-                                    },
-                                    false,
-                                )
-                                .aria_keyshortcuts("Control+Shift+Delete")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if revision == this.intent {
-                                        this.clear(cx)
-                                    }
-                                })),
-                        )
-                    }),
-            )
+            .child(self.header(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1164,7 +998,7 @@ impl Render for Panel {
                                 if self.history.len() > 0 {
                                     "试试其他分类或关键词"
                                 } else {
-                                    "收录一条，或开启记录后到其他应用复制"
+                                    "开启记录后，在其他应用中复制内容"
                                 },
                             ))
                     })
@@ -1237,7 +1071,7 @@ impl Render for Panel {
                                                         },
                                                     )),
                                             )
-                                            .child(self.copy_button(action, cx))
+                                            .child(self.copy_button(action, false, cx))
                                         }),
                                 )
                                 .when_some(self.ocr_note, |v, note| {
@@ -1344,7 +1178,7 @@ impl Render for Panel {
                                                 ),
                                             ),
                                     )
-                                    .on_click(move |_, w, cx| {
+                                    .on_click(move |event, w, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             if this.rows.get(index) == Some(&id)
                                                 && this.search_ready(cx)
@@ -1356,7 +1190,18 @@ impl Render for Panel {
                                                     this.recent = None;
                                                 }
                                                 this.confirming = false;
-                                                w.focus(&this.search.focus_handle(cx), cx);
+                                                w.focus(this.nav.handle(Stop::History), cx);
+                                                if event.click_count() == 2
+                                                    && current
+                                                    && let Some(action) = this.copy_action(false)
+                                                {
+                                                    this.copy_now(
+                                                        action,
+                                                        CopyMode::Standard,
+                                                        w,
+                                                        cx,
+                                                    );
+                                                }
                                                 cx.notify();
                                             }
                                         });
@@ -1367,84 +1212,7 @@ impl Render for Panel {
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("clipboard-status")
-                            .role(Role::Status)
-                            .aria_label(status)
-                            .flex_1()
-                            .text_sm()
-                            .text_color(rgb(0x536982))
-                            .child(status),
-                    )
-                    .when_some(selected, |v, id| {
-                        let action = RowAction { id, revision };
-                        v.child(
-                            self.nav
-                                .button(
-                                    Stop::Preview,
-                                    action.key("preview"),
-                                    if self.preview { "列表" } else { "预览" },
-                                    false,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if action.valid(this.selected, this.intent) {
-                                        this.toggle_preview(cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            self.nav
-                                .button(
-                                    Stop::Pin,
-                                    action.key("pin"),
-                                    if pinned { "取消置顶" } else { "置顶" },
-                                    false,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if action.valid(this.selected, this.intent) {
-                                        this.pin(cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            self.nav
-                                .button(Stop::Remove, action.key("delete"), "移除", false)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if action.valid(this.selected, this.intent) {
-                                        this.remove(cx);
-                                    }
-                                })),
-                        )
-                        .child(self.copy_button(
-                            CopyAction {
-                                row: action,
-                                recognized: None,
-                            },
-                            cx,
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .text_sm()
-                    .text_color(rgb(0x526880))
-                    .child(hint)
-                    .child(if self.recent.is_some() {
-                        "Ctrl+J 查看新项    ↑↓ 切换条目    Ctrl+F 搜索    Ctrl+P 切换预览"
-                    } else if self.preview {
-                        "Tab 切换焦点    ↑↓ 切换条目    PgUp/PgDn 翻页    Esc 返回列表"
-                    } else {
-                        "Tab 切换焦点    Ctrl+1–5 分类    Ctrl+F 搜索    Ctrl+P 预览    Esc 关闭"
-                    }),
-            )
+            .child(self.footer(pinned, revision, cx))
     }
 }
 

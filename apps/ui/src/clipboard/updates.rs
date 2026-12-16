@@ -89,7 +89,9 @@ impl Panel {
     pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
-        let (rows, counts) = self.history.filter(&self.query, self.category);
+        let (rows, counts) = self
+            .history
+            .filter_view(&self.query, self.category, self.pinned_only);
         self.counts = counts;
         let update = change.reconcile(
             &self.rows,

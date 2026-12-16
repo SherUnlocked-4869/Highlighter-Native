@@ -3,7 +3,7 @@ use super::formats::{Bitmap, Content};
 use gpui::RenderImage;
 use std::sync::Arc;
 
-const MAX_ITEMS: usize = 80;
+const MAX_ITEMS: usize = 150;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_PIXELS: usize = 64 * 1024 * 1024;
 const MAX_OCR_BYTES: usize = 256 * 1024;
@@ -12,25 +12,23 @@ const MAX_OCR_BYTES: usize = 256 * 1024;
 pub(super) enum Category {
     All,
     Text,
+    Link,
     Image,
     Files,
+    #[cfg(test)]
     Pinned,
 }
 impl Category {
-    pub const TABS: [Self; 5] = [
-        Self::All,
-        Self::Text,
-        Self::Image,
-        Self::Files,
-        Self::Pinned,
-    ];
+    pub const TABS: [Self; 5] = [Self::All, Self::Text, Self::Link, Self::Image, Self::Files];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::All => "全部",
-            Self::Text => "文字",
+            Self::Text => "文本",
+            Self::Link => "链接",
             Self::Image => "图片",
             Self::Files => "文件",
+            #[cfg(test)]
             Self::Pinned => "置顶",
         }
     }
@@ -45,6 +43,7 @@ impl Category {
     fn matches(self, item: &Item) -> bool {
         match self {
             Self::All => true,
+            #[cfg(test)]
             Self::Pinned => item.pinned,
             kind => item.kind() == kind,
         }
@@ -134,9 +133,29 @@ pub(super) struct Item {
     pub ocr: Option<Arc<str>>,
     cost: usize,
 }
+fn link(value: &str) -> bool {
+    let Some((scheme, rest)) = value.trim().split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !host.is_empty()
+        && !rest.contains(char::is_whitespace)
+        && !rest.contains(char::is_control)
+}
+
 impl Item {
-    fn kind(&self) -> Category {
-        match self.content {
+    pub fn stamp(&self) -> &'static str {
+        match self.kind() {
+            Category::Image => "IMG",
+            Category::Files => "FIL",
+            Category::Link => "URL",
+            _ => "TXT",
+        }
+    }
+    pub fn kind(&self) -> Category {
+        match &self.content {
+            Content::Text(t) if link(t) => Category::Link,
             Content::Text(_) => Category::Text,
             Content::Image(_) => Category::Image,
             Content::Files(_) => Category::Files,
@@ -151,7 +170,11 @@ impl Item {
                 (
                     text.len(),
                     title(text),
-                    format!("文字  ·  {} 字符", text.chars().count()),
+                    format!(
+                        "{}  ·  {} 字符",
+                        if link(text) { "链接" } else { "文本" },
+                        text.chars().count()
+                    ),
                     None,
                 )
             }
@@ -246,20 +269,30 @@ impl History {
     pub fn filtered(&self, query: &str) -> Vec<usize> {
         self.filter(query, Category::All).0
     }
+    #[cfg(any(test, feature = "input-probe"))]
     pub fn filter(
         &self,
         query: &str,
         category: Category,
     ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
+        self.filter_view(query, category, false)
+    }
+    pub fn filter_view(
+        &self,
+        query: &str,
+        category: Category,
+        pinned_only: bool,
+    ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
         let mut search = Search::new(query);
         let mut counts = [0; Category::TABS.len()];
         let mut rows = Vec::with_capacity(self.len());
-        // Search the full content just once, even for pinned items that count
-        // towards three tabs. The order still comes from the session history.
-        for item in self.items.iter().filter(|item| item.matches(&mut search)) {
+        for item in self
+            .items
+            .iter()
+            .filter(|item| (!pinned_only || item.pinned) && item.matches(&mut search))
+        {
             counts[Category::All as usize] += 1;
             counts[item.kind() as usize] += 1;
-            counts[Category::Pinned as usize] += usize::from(item.pinned);
             if category.matches(item) {
                 rows.push(item.id);
             }
@@ -341,6 +374,18 @@ impl History {
     }
     // A direct offer must be immediately visible and must never evict data
     // the user already has in the panel, even if it is not pinned.
+    pub(super) fn insert_visible(
+        &mut self,
+        incoming: Item,
+        query: &str,
+        category: Category,
+        pinned_only: bool,
+    ) -> Result<usize, &'static str> {
+        if pinned_only && !self.duplicate(&incoming).is_some_and(|item| item.pinned) {
+            return Err("请先关闭置顶筛选");
+        }
+        self.insert_direct_in(incoming, query, category)
+    }
     pub(super) fn insert_direct_in(
         &mut self,
         incoming: Item,

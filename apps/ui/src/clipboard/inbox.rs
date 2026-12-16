@@ -160,7 +160,7 @@ impl Panel {
             }
             Ok(Arrival::Collect(item, open)) => self
                 .history
-                .insert_direct_in(item, &self.query, self.category)
+                .insert_visible(item, &self.query, self.category, self.pinned_only)
                 .map(|id| (id, open)),
             Err(reason) => Err(reason),
         };

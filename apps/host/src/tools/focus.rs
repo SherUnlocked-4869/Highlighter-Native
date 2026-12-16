@@ -206,7 +206,7 @@ impl Request {
             }
             let work = info.rcWork;
             let x = work.left + ((work.right - work.left - (r.right - r.left)) / 2).max(0);
-            let y = work.top + ((work.bottom - work.top - (r.bottom - r.top)) / 2).max(0);
+            let y = work.top + ((work.bottom - work.top - (r.bottom - r.top)) / 3).max(0);
             SetWindowPos(
                 window,
                 null_mut(),

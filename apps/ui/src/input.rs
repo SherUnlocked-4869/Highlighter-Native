@@ -39,6 +39,7 @@ actions!(
 
 pub(crate) struct TextInput {
     label: &'static str,
+    pub(crate) compact: bool,
     focus_handle: FocusHandle,
     value: Value,
     placeholder: SharedString,
@@ -731,11 +732,11 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .bg(rgb(0xffffff))
-            .line_height(px(30.))
-            .text_size(px(16.))
+            .line_height(px(if self.compact { 24. } else { 30. }))
+            .text_size(px(if self.compact { 13. } else { 16. }))
             .child(
                 div()
-                    .h(px(30. + 4. * 2.))
+                    .h(px(if self.compact { 32. } else { 38. }))
                     .w_full()
                     .p(px(4.))
                     .bg(white())
@@ -798,6 +799,7 @@ pub fn field(
                 selection_reversed: false,
             },
             placeholder: placeholder.into(),
+            compact: false,
             composition: None,
             frame: None,
             is_selecting: false,
