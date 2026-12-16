@@ -28,6 +28,18 @@ impl Drop for Apartment {
     }
 }
 
+fn automation() -> Option<(Apartment, IUIAutomation2)> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let apartment = Apartment;
+        let client: IUIAutomation2 =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        client.SetConnectionTimeout(500).ok()?;
+        client.SetTransactionTimeout(500).ok()?;
+        Some((apartment, client))
+    }
+}
+
 fn matches_target(args: &[String], target: Target) -> bool {
     match args {
         [secondary] => secondary == "--secondary",
@@ -91,17 +103,7 @@ fn run() -> Option<()> {
     {
         return None;
     }
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
-    }
-    let _apartment = Apartment;
-    let client: IUIAutomation2 = unsafe {
-        let client: IUIAutomation2 =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        client.SetConnectionTimeout(500).ok()?;
-        client.SetTransactionTimeout(500).ok()?;
-        client
-    };
+    let (_apartment, client) = automation()?;
     let selection = uia::Selection::read(&client, target, monitor)?;
     if Instant::now() >= until {
         return None;

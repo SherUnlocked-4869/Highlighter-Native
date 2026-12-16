@@ -204,6 +204,25 @@ impl Drop for Bar {
 }
 impl Bar {
     pub fn show(monitor: Area, bounds: Area, count: usize, target: Target) -> Option<Self> {
+        let bar = Self::prepare(monitor, bounds, count)?;
+        target.accepts(Target::current()).then(|| bar.reveal())
+    }
+
+    #[cfg(test)]
+    pub(super) fn show_owned(monitor: Area, bounds: Area, count: usize) -> Option<Self> {
+        let bar = Self::prepare(monitor, bounds, count)?;
+        unsafe { GetActiveWindow() }.is_null().then(|| bar.reveal())
+    }
+
+    fn reveal(self) -> Self {
+        unsafe {
+            ShowWindow(self.0, SW_SHOWNOACTIVATE);
+            UpdateWindow(self.0);
+        }
+        self
+    }
+
+    fn prepare(monitor: Area, bounds: Area, count: usize) -> Option<Self> {
         unsafe {
             let handle = MonitorFromPoint(
                 POINT {
@@ -279,14 +298,11 @@ impl Bar {
             if GetWindowRect(hwnd, &mut r) == 0
                 || area != Area(r.left, r.top, r.right, r.bottom)
                 || screen() != Some(monitor)
-                || !target.accepts(Target::current())
                 || SetTimer(hwnd, 1, 80, None) == 0
                 || VIEW.get().result.is_some()
             {
                 return None;
             }
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            UpdateWindow(hwnd);
             Some(bar)
         }
     }

@@ -14,6 +14,10 @@ use windows_sys::Win32::{
     UI::{Controls::EM_GETPASSWORDCHAR, WindowsAndMessaging::*},
 };
 
+#[cfg(test)]
+#[path = "owned_edit.rs"]
+mod owned_edit;
+
 impl Target {
     pub fn current() -> Option<Self> {
         unsafe {
@@ -142,10 +146,62 @@ fn rectangles(range: &IUIAutomationTextRange) -> Option<Vec<[f64; 4]>> {
     }
 }
 
-pub(super) struct Selection {
-    element: IUIAutomationElement,
+struct Span {
     range: IUIAutomationTextRange,
     lines: Vec<[f64; 4]>,
+}
+
+impl Span {
+    fn inspect(
+        client: &IUIAutomation2,
+        element: &IUIAutomationElement,
+        target: Target,
+        screen: Area,
+    ) -> Option<(Self, Area)> {
+        unsafe {
+            confirmed(element, target)?;
+            let pattern: IUIAutomationTextPattern =
+                element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+            let selection = pattern.GetSelection().ok()?;
+            if selection.Length().ok()? != 1 {
+                return None;
+            }
+            let range = selection.GetElement(0).ok()?;
+            if range
+                .CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &range,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()?
+                >= 0
+            {
+                return None;
+            }
+            let container = range.GetEnclosingElement().ok()?;
+            if !client.CompareElements(element, &container).ok()?.as_bool() {
+                confirmed(&container, target)?;
+            }
+            let lines = rectangles(&range)?;
+            let bounds = screen.selection(&lines)?;
+            Some((Self { range, lines }, bounds))
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.lines == other.lines
+            && unsafe { self.range.Compare(&other.range).is_ok_and(|b| b.as_bool()) }
+    }
+
+    fn text(&self) -> Option<String> {
+        let units = unsafe { self.range.GetText(4097).ok()? };
+        selected(&units)
+    }
+}
+
+pub(super) struct Selection {
+    element: IUIAutomationElement,
+    span: Span,
     pub bounds: Area,
     pub text: String,
 }
@@ -172,38 +228,15 @@ impl Selection {
             // Virtual controls can share one Win32 focus HWND. Do not read a
             // different control's selection just to discover the mismatch.
             if let Some(old) = previous
-                && !client.CompareElements(&old.element, &element).ok()?.as_bool()
+                && !client
+                    .CompareElements(&old.element, &element)
+                    .ok()?
+                    .as_bool()
             {
                 return None;
             }
-            confirmed(&element, target)?;
-            let pattern: IUIAutomationTextPattern =
-                element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-            let selection = pattern.GetSelection().ok()?;
-            if selection.Length().ok()? != 1 {
-                return None;
-            }
-            let range = selection.GetElement(0).ok()?;
-            if range
-                .CompareEndpoints(
-                    TextPatternRangeEndpoint_Start,
-                    &range,
-                    TextPatternRangeEndpoint_End,
-                )
-                .ok()?
-                >= 0
-            {
-                return None;
-            }
-            let container = range.GetEnclosingElement().ok()?;
-            if !client.CompareElements(&element, &container).ok()?.as_bool() {
-                confirmed(&container, target)?;
-            }
-            let lines = rectangles(&range)?;
-            let bounds = screen.selection(&lines)?;
-            if let Some(old) = previous
-                && (old.lines != lines || !old.range.Compare(&range).ok()?.as_bool())
-            {
+            let (span, bounds) = Span::inspect(client, &element, target, screen)?;
+            if previous.is_some_and(|old| !old.span.matches(&span)) {
                 return None;
             }
             if !element.CurrentHasKeyboardFocus().ok()?.as_bool()
@@ -211,12 +244,10 @@ impl Selection {
             {
                 return None;
             }
-            let units = range.GetText(4097).ok()?;
-            let text = selected(&units)?;
+            let text = span.text()?;
             target.accepts(Target::current()).then_some(Self {
                 element,
-                range,
-                lines,
+                span,
                 bounds,
                 text,
             })
