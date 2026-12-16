@@ -195,6 +195,52 @@ impl Canvas {
             Some(result)
         }
     }
+    // Keep the display layers together. A buffered repaint presents them only
+    // after the source, dimming, redactions and controls have all been drawn.
+    fn paint_layers(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) -> Option<&'static str> {
+        unsafe {
+            if !long_view::paint(self, dc) {
+                // Do not leave an unmasked base image in the dirty region
+                // if painting any annotation failed.
+                FillRect(dc, &dirty, GetStockObject(BLACK_BRUSH));
+                self.editor.status = Some("标注绘制失败，已隐藏画面");
+            }
+            self.toolbar(dc);
+            if let Some(panel) = &self.output_panel {
+                panel.paint(dc, self);
+            }
+            if self.pinned && self.pass.interactive() {
+                self.editor
+                    .recognition
+                    .paint(dc, self.screen, self.selection, self.pin_view());
+            }
+            if self.pinned {
+                pin::paint_frame(hwnd, dc, self.screen);
+                live::paint(hwnd, dc, self);
+            }
+            if self.editor.reedit.is_some() {
+                // The transparent area outside this editor's image is
+                // not part of the window region. Anchor notices inside.
+                let view = self.image_view();
+                let saved = SaveDC(dc);
+                if saved != 0 {
+                    OffsetViewportOrgEx(dc, view.x, view.y, null_mut());
+                    let notice = self.notices.paint(dc, view, 4, self.editor.status);
+                    RestoreDC(dc, saved);
+                    return notice;
+                }
+            } else {
+                return self.notices.paint(
+                    dc,
+                    self.screen,
+                    if self.pinned { 4 } else { 48 },
+                    self.editor.status,
+                );
+            }
+            None
+        }
+    }
+
     fn draw(&self, dc: HDC, crop: bool) -> bool {
         let a = if crop { self.selection } else { self.preview() };
         unsafe {
@@ -800,49 +846,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let display = BeginPaint(hwnd, &mut ps);
                 let mut notice = None;
                 update(hwnd, |c| {
-                    let dc = c.paint_target(display, ps.rcPaint);
                     c.paints += 1;
                     if c.editing && !c.pinned && !c.editor.busy() {
                         output_style::enforce_budget(c);
                     }
-                    if !long_view::paint(c, dc) {
-                        // Do not leave an unmasked base image in the dirty region
-                        // if painting any annotation failed.
-                        FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
-                        c.editor.status = Some("标注绘制失败，已隐藏画面");
-                    }
-                    c.toolbar(dc);
-                    if let Some(panel) = &c.output_panel {
-                        panel.paint(dc, c);
-                    }
-                    if c.pinned && c.pass.interactive() {
-                        c.editor
-                            .recognition
-                            .paint(dc, c.screen, c.selection, c.pin_view());
-                    }
-                    if c.pinned {
-                        pin::paint_frame(hwnd, dc, c.screen);
-                        live::paint(hwnd, dc, c);
-                    }
-                    if c.editor.reedit.is_some() {
-                        // The transparent area outside this editor's image is
-                        // not part of the window region. Anchor notices inside.
-                        let view = c.image_view();
-                        let saved = SaveDC(dc);
-                        if saved != 0 {
-                            OffsetViewportOrgEx(dc, view.x, view.y, null_mut());
-                            notice = c.notices.paint(dc, view, 4, c.editor.status);
-                            RestoreDC(dc, saved);
-                        }
-                    } else {
-                        notice = c.notices.paint(
-                            dc,
-                            c.screen,
-                            if c.pinned { 4 } else { 48 },
-                            c.editor.status,
-                        );
-                    }
-                    c.present(display, dc, ps.rcPaint);
+                    notice = c.paint_region(hwnd, display, ps.rcPaint);
                 });
                 EndPaint(hwnd, &ps);
                 if let Some(message) = notice {

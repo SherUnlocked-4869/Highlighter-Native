@@ -1,8 +1,13 @@
-//! Compose the dirty strip and its tooltip offscreen. Screen-sized repaints
-//! keep their existing path and never allocate a second desktop bitmap.
+//! Compose all screenshot editor layers offscreen, including active strokes.
+//! One reusable bitmap serves small updates and tiles of a large repaint.
 use super::*;
 
-const LIMIT: i64 = 1024 * 1024;
+const TILE: i32 = 1024;
+const LIMIT: i64 = TILE as i64 * TILE as i64;
+
+fn rounded(width: i32, height: i32) -> (i32, i32) {
+    ((width + 63) & !63, (height + 31) & !31)
+}
 
 pub(super) struct Buffer {
     dc: HDC,
@@ -54,27 +59,63 @@ impl Buffer {
 }
 
 impl Canvas {
-    pub(in crate::surface) fn paint_target(&mut self, display: HDC, dirty: RECT) -> HDC {
-        if display.is_null()
-            || self.pinned
-            || !self.editing
-            || self.editor.hide_tools
-            || self.editor.adjusting.is_some()
-            || self.editor.busy()
-        {
-            return display;
-        }
+    pub(in crate::surface) fn paint_region(
+        &mut self,
+        hwnd: HWND,
+        display: HDC,
+        dirty: RECT,
+    ) -> Option<&'static str> {
         let width = dirty.right - dirty.left;
         let height = dirty.bottom - dirty.top;
-        if width <= 0 || height <= 0 || (width >= self.screen.w && height >= self.screen.h) {
-            return display;
+        if display.is_null() || width <= 0 || height <= 0 {
+            return None;
         }
-        // Grow in small steps. A change in tooltip length usually costs no
-        // new bitmap, and closing this editor releases all backing storage.
-        let (mut width, mut height) = ((width + 63) & !63, (height + 31) & !31);
-        if i64::from(width) * i64::from(height) > LIMIT {
-            return display;
+        if self.pinned || !self.editing {
+            return self.paint_layers(hwnd, display, dirty);
         }
+        // Keep narrow strips in one transfer. A large selection or a full
+        // refresh must not fall back to drawing intermediate layers onscreen.
+        let (w, h) = rounded(width, height);
+        let (dx, dy) = if i64::from(w) * i64::from(h) <= LIMIT {
+            (width, height)
+        } else {
+            (TILE, TILE)
+        };
+        let mut notice = None;
+        for top in (dirty.top..dirty.bottom).step_by(dy as usize) {
+            for left in (dirty.left..dirty.right).step_by(dx as usize) {
+                let tile = RECT {
+                    left,
+                    top,
+                    right: (left + dx).min(dirty.right),
+                    bottom: (top + dy).min(dirty.bottom),
+                };
+                // A pair of disjoint invalidations can have a very large
+                // bounding box. Skip the empty space between them.
+                if unsafe { RectVisible(display, &tile) } == 0 {
+                    continue;
+                }
+                let Some(dc) = self.paint_target(display, tile) else {
+                    // No scratch bitmap. Preserve the previous direct path
+                    // for an unmarked image, but never show raw redactions.
+                    if !self.editor.marked() {
+                        return self.paint_layers(hwnd, display, dirty);
+                    }
+                    unsafe {
+                        FillRect(display, &tile, GetStockObject(BLACK_BRUSH));
+                    }
+                    self.editor.status = Some("标注缓冲区不可用，已隐藏画面");
+                    continue;
+                };
+                notice = self.paint_layers(hwnd, dc, tile).or(notice);
+                self.present(display, dc, tile);
+            }
+        }
+        notice
+    }
+
+    fn paint_target(&mut self, display: HDC, dirty: RECT) -> Option<HDC> {
+        let (mut width, mut height) = rounded(dirty.right - dirty.left, dirty.bottom - dirty.top);
         let slot = &mut self.editor.patch;
         if let Some(old) = slot.as_ref() {
             let w = old.width.max(width);
@@ -90,14 +131,12 @@ impl Canvas {
         {
             *slot = Buffer::allocate(display, width, height);
         }
-        let Some(buffer) = slot.as_mut() else {
-            return display;
-        };
+        let buffer = slot.as_mut()?;
         unsafe {
             let dc = buffer.dc;
             let saved = SaveDC(dc);
             if saved == 0 {
-                return display;
+                return None;
             }
             // The painter, selection, glyphs and tooltip all keep their
             // normal client coordinates, including GetClipBox in the mask.
@@ -108,23 +147,19 @@ impl Canvas {
                 if RestoreDC(dc, saved) == 0 {
                     *slot = None;
                 }
-                return display;
+                return None;
             }
             buffer.saved = saved;
-            dc
+            Some(dc)
         }
     }
 
-    pub(in crate::surface) fn present(&mut self, display: HDC, dc: HDC, dirty: RECT) {
-        if display == dc {
-            return;
-        }
+    fn present(&mut self, display: HDC, dc: HDC, dirty: RECT) {
         let Some(buffer) = self.editor.patch.as_ref() else {
             return;
         };
         unsafe {
-            // BeginPaint's update region clips this single transfer to the
-            // two buttons and tooltip even if their bounding box is wider.
+            // BeginPaint clips the finished tile to the exact update region.
             if RestoreDC(dc, buffer.saved) == 0
                 || BitBlt(
                     display,

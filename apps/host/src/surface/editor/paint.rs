@@ -411,6 +411,16 @@ impl Editor {
                 return RestoreDC(dc, saved) != 0;
             }
             let mut ok = mapped && clip > 1;
+            // A tile normally contains only a small part of the selection.
+            // Avoid replaying unrelated paths (especially widened strokes and
+            // mosaic resampling). Unclipped text has no reliable small bound.
+            let mut visible = RECT::default();
+            let visible = (!crop && GetClipBox(dc, &mut visible) > 1).then_some(Area {
+                x: visible.left,
+                y: visible.top,
+                w: visible.right - visible.left,
+                h: visible.bottom - visible.top,
+            });
             // Solid redactions always have the final say, irrespective of z-order.
             for mask in [false, true] {
                 for item in (0..self.items.len())
@@ -418,9 +428,16 @@ impl Editor {
                     .chain(self.draft.iter())
                     .chain(self.watermark.iter())
                 {
-                    if (item.tool == Tool::Mask) == mask {
-                        ok = ok && self.render_item(item, dc, source, a);
+                    if (item.tool == Tool::Mask) != mask {
+                        continue;
                     }
+                    if let Some(tile) = visible
+                        && let Some(bounds) = item.paint_bounds(a, false)
+                        && !overlap(tile, bounds)
+                    {
+                        continue;
+                    }
+                    ok = ok && self.render_item(item, dc, source, a);
                 }
             }
             if !crop && !self.hide_tools {

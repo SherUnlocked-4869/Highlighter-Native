@@ -20,6 +20,39 @@ fn include_lens(mut damage: Area, lens: &Shape, crop: Area) -> Area {
     objects::include(damage, (r.x + r.w - 1, r.y + r.h - 1))
 }
 
+impl Shape {
+    // Only a draft's moving tip can use the short bound. Replaying the
+    // scene after a different object moves always needs the whole stroke.
+    pub(super) fn paint_bounds(&self, crop: Area, drawing: bool) -> Option<Area> {
+        let width = self.style.thickness(self.tool);
+        // Include both the selected object's 9 px grips and round pen caps.
+        let mut pad = (width / 2 + 3).max(5);
+        let r = match self.tool {
+            Tool::Select | Tool::Text | Tool::Serial => return None,
+            Tool::Watermark => return Some(self.rect),
+            Tool::Pen | Tool::Highlight if drawing => {
+                // Extending a freehand path leaves all earlier points fixed.
+                let [.., a, b] = self.path.as_slice() else {
+                    return None;
+                };
+                objects::include(objects::dot(self.point(*a)), self.point(*b))
+            }
+            Tool::Arrow => {
+                pad = (width * 3).max(10) + 2;
+                self.rect
+            }
+            // Moving or resizing transforms the whole stroke. Mosaic also
+            // reanchors its sampling grid whenever the stroke bounds change.
+            _ => self.rect,
+        };
+        let mut damage = padded(r, pad);
+        if self.tool == Tool::Lens {
+            damage = include_lens(damage, self, crop);
+        }
+        Some(damage)
+    }
+}
+
 impl Editor {
     pub(in crate::surface) fn annotation_damage(&self, crop: Area) -> Option<Area> {
         let (item, drawing) = match (&self.draft, &self.drag) {
@@ -27,30 +60,8 @@ impl Editor {
             (None, Some(drag)) => (&drag.preview, false),
             _ => return None,
         };
-        let width = item.style.thickness(item.tool);
-        // Include both the selected object's 9 px grips and round pen caps.
-        let mut pad = (width / 2 + 3).max(5);
-        let r = match item.tool {
-            Tool::Select | Tool::Text | Tool::Serial | Tool::Watermark => return None,
-            Tool::Pen | Tool::Highlight if drawing => {
-                // Extending a freehand path leaves all earlier points fixed.
-                let [.., a, b] = item.path.as_slice() else {
-                    return None;
-                };
-                objects::include(objects::dot(item.point(*a)), item.point(*b))
-            }
-            Tool::Arrow => {
-                pad = (width * 3).max(10) + 2;
-                item.rect
-            }
-            // Moving or resizing transforms the whole stroke. Mosaic also
-            // reanchors its sampling grid whenever the stroke bounds change.
-            _ => item.rect,
-        };
-        let mut damage = padded(r, pad);
-        if item.tool == Tool::Lens {
-            damage = include_lens(damage, item, crop);
-        } else if matches!(item.tool, Tool::Mask | Tool::Mosaic) {
+        let mut damage = item.paint_bounds(crop, drawing)?;
+        if matches!(item.tool, Tool::Mask | Tool::Mosaic) {
             // A redaction covering even part of a lens source switches the
             // entire remote image to black, independently of drawing order.
             let mask = damage;

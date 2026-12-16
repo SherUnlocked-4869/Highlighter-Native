@@ -213,8 +213,11 @@ impl Panel {
             return;
         }
         unsafe {
-            IntersectClipRect(dc, self.x, self.y, self.x + W, self.y + self.h);
-            SetViewportOrgEx(dc, self.x, self.y - self.scroll, null_mut());
+            if IntersectClipRect(dc, self.x, self.y, self.x + W, self.y + self.h) <= 1 {
+                RestoreDC(dc, saved);
+                return;
+            }
+            OffsetViewportOrgEx(dc, self.x, self.y - self.scroll, null_mut());
             SetBkMode(dc, TRANSPARENT as _);
             SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
         }
