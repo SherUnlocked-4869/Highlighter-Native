@@ -89,6 +89,9 @@ impl Panel {
     pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
+        if let Some((writer, _)) = &mut self.archive {
+            writer.queue(&self.history);
+        }
         let (mut rows, counts) =
             self.history
                 .filter_view(&self.query, self.category, self.pinned_only);

@@ -47,14 +47,14 @@ impl Arrival {
 }
 
 enum Event {
-    Ready,
+    Ready(Option<io::Result<history::archive::Loaded>>),
     Offer(Result<Arrival, &'static str>),
     Unavailable,
 }
 
-fn receive(events: &Sender<Event>, replies: Receiver<Ack>) -> io::Result<()> {
+fn receive(events: &Sender<Event>, replies: Receiver<Ack>, persistent: bool) -> io::Result<()> {
     let mut pipe = Pipe::panel(|| {
-        let _ = events.try_send(Event::Ready);
+        let _ = events.try_send(Event::Ready(persistent.then(history::archive::load)));
     })?;
     while !replies.is_closed() {
         let offer = pipe.receive()?;
@@ -92,13 +92,13 @@ impl Drop for Worker {
     }
 }
 
-pub(super) fn start(cx: &mut Context<Panel>) -> io::Result<Task<()>> {
+pub(super) fn start(cx: &mut Context<Panel>, persistent: bool) -> io::Result<Task<()>> {
     let (events, inbox) = bounded(2);
     let (replies, acknowledgments) = bounded(1);
     let thread = thread::Builder::new()
         .name("panel-inbox".into())
         .spawn(move || {
-            if let Err(err) = receive(&events, acknowledgments)
+            if let Err(err) = receive(&events, acknowledgments, persistent)
                 && !matches!(
                     err.kind(),
                     io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
@@ -112,12 +112,36 @@ pub(super) fn start(cx: &mut Context<Panel>) -> io::Result<Task<()>> {
     // it releases the worker without keeping the panel alive for the next offer.
     Ok(cx.spawn(async move |panel, cx| {
         while let Ok(event) = inbox.recv().await {
-            if matches!(&event, Event::Ready) {
-                let _ = panel.update(cx, |this, cx| {
-                    if this.session {
-                        this.watch_options(cx);
-                    }
-                });
+            if let Event::Ready(archive) = event {
+                let _ =
+                    panel.update(cx, |this, cx| {
+                        if this.session {
+                            let failed = matches!(archive, Some(Err(_)));
+                            if let Some(Ok(history::archive::Loaded(history, writer, failures))) =
+                                archive
+                            {
+                                if this.history.len() == 0 {
+                                    this.history = history;
+                                    let observer =
+                                        cx.spawn(async move |panel, cx| {
+                                            while failures.recv().await.is_ok() {
+                                                if panel.update(cx,|panel,cx|{
+                                            panel.status="本地历史写入失败，当前更改仅保留在内存中";
+                                            cx.notify();
+                                        }).is_err(){break}
+                                            }
+                                        });
+                                    this.archive = Some((writer, observer));
+                                    this.refresh(None, cx);
+                                }
+                            }
+                            this.watch_options(cx);
+                            if failed {
+                                this.status = "无法读取已保存的历史，保留原文件，仅在内存中记录";
+                                cx.notify();
+                            }
+                        }
+                    });
                 continue;
             }
             let Event::Offer(incoming) = event else {

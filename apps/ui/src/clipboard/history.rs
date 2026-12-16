@@ -1,4 +1,5 @@
-//! Volatile session history. Never persist content, source apps or queries.
+//! Only entries collected by the opted-in listener are eligible for storage.
+pub(super) mod archive;
 use super::formats::{Bitmap, Content};
 use gpui::RenderImage;
 use std::sync::Arc;
@@ -127,6 +128,7 @@ pub(super) struct Item {
     pub id: usize,
     pub content: Content,
     pub pinned: bool,
+    recorded: u64,
     pub preview: String,
     pub detail: String,
     pub thumbnail: Option<Arc<RenderImage>>,
@@ -206,6 +208,7 @@ impl Item {
             id: 0,
             content,
             pinned: false,
+            recorded: 0,
             preview,
             detail,
             thumbnail,
@@ -237,6 +240,11 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn recorded(&mut self, id: usize) {
+        if let Some(item) = self.items.iter_mut().find(|v| v.id == id) {
+            item.recorded = archive::now();
+        }
+    }
     // The searchable result belongs to the exact bitmap. Removing an item
     // frees its budget. Never evict a user item just to cache OCR output.
     pub fn remember_ocr(&mut self, id: usize, text: Arc<str>) -> bool {

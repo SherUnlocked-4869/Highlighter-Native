@@ -125,6 +125,7 @@ struct Panel {
     pinned_only: bool,
     counts: [usize; Category::TABS.len()],
     history: History,
+    archive: Option<(history::archive::Writer, Task<()>)>,
     rows: Rc<Vec<usize>>,
     list: ListState,
     grid: grid::Grid,
@@ -233,7 +234,7 @@ pub(super) fn launch() {
                     let mut panel = Panel::new(w, cx);
                     panel.session = passive;
                     if session {
-                        match inbox::start(cx) {
+                        match inbox::start(cx, passive && !cfg!(feature = "input-probe")) {
                             Ok(task) => panel._inbox = Some(task),
                             Err(_) => panel.status = "无法启动托盘收录，仍可手动收录",
                         }
@@ -357,6 +358,7 @@ impl Panel {
             pinned_only: false,
             counts: [0; Category::TABS.len()],
             history: History::default(),
+            archive: None,
             rows: Rc::default(),
             list: Self::history_list(cx),
             grid: grid::Grid::new(w),
@@ -482,6 +484,9 @@ impl Panel {
             let keep = self.selected.filter(|_| background);
             match result.and_then(|item| self.history.insert_preserving(item, keep)) {
                 Ok(id) => {
+                    if matches!(origin, ReadOrigin::Listener) && self.archive.is_some() {
+                        self.history.recorded(id);
+                    }
                     let interrupted = self.publishing || self.pending_copy.is_some();
                     let change = if background {
                         Change::Background(id)
@@ -492,7 +497,7 @@ impl Panel {
                     self.status = if interrupted {
                         "已收录新内容，旧复制已取消"
                     } else if self.rows.contains(&id) {
-                        "已收录到本次会话"
+                        "已收录"
                     } else {
                         "已收录，当前筛选未显示"
                     };
@@ -983,7 +988,7 @@ impl Panel {
                 self.stop_reads();
             }
             self.history.remove(id);
-            self.status = "已从本次会话移除";
+            self.status = "已删除";
             self.rebuild(Change::Remove(id), cx);
         }
     }
