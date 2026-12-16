@@ -26,6 +26,7 @@ pub(in crate::tools) struct Answers {
     opening: Option<Opening>,
     windows: Vec<UiChild>,
     pub(in crate::tools) restore_failed: bool,
+    pub(in crate::tools) explain_failed: bool,
 }
 
 // Accept only the marked top-level result of one of our live jobs. A GPUI
@@ -203,6 +204,7 @@ impl Answers {
             self.windows.push(start.child);
         }
         self.restore_failed = start.restoring && ack != Ack::Stored;
+        self.explain_failed = !start.restoring && start.reply.is_none() && ack != Ack::Stored;
         if let Some(reply) = start.reply {
             let _ = reply.try_send(ack);
         }

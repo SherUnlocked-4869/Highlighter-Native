@@ -234,6 +234,12 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
             home::picture_action(hwnd, command)
         }
         Some(home::EXPLAIN_CLIPBOARD) => {
+            // This action can send text to the configured provider. Ignore a
+            // stale or posted shortcut when the trigger key is no longer down.
+            let key = ((lp as u32) >> 16) as i32;
+            if unsafe { GetAsyncKeyState(key) } >= 0 {
+                return;
+            }
             let sequence =
                 unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
             relay::explain_clipboard(hwnd, sequence);

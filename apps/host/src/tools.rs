@@ -182,6 +182,12 @@ impl Tools {
                             .restore_failed
                             .then_some("最近对话无法读取，请重新划词")
                     })
+                    .or_else(|| {
+                        self.relay
+                            .answers
+                            .explain_failed
+                            .then_some("无法解释剪贴板，请重新复制非敏感文本（最多 10000 字符）")
+                    })
                     .is_none_or(|message| {
                         AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
                     })
