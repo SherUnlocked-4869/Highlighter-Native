@@ -1,5 +1,7 @@
 # 阶段 A · 剪贴板图片和文件列表
 
+> **历史报告，旧命令和后续安排停用。** 本报告仅覆盖当时的剪贴板流程，不再重试隔离窗口站或操作用户剪贴板。 以[新会话交接](../handoff.md)和用户实机反馈为准，不再运行测试。
+
 2026-12-16 · Windows 11 x64。[面板](../../apps/ui/src/clipboard.rs)沿用临时会话。[原生接口](../../apps/ui/src/clipboard/native.rs)负责系统格式、所有权和序号，[格式模块](../../apps/ui/src/clipboard/formats.rs)只处理内存字节。此前的[纯文本接口记录](clipboard-native.md)保留为历史证据。
 
 ## 收录边界

@@ -1,5 +1,7 @@
 # A-04 剪贴板投递检查 · 2026-12-16
 
+> **历史报告，旧命令和后续安排停用。** 本报告仅覆盖当时的剪贴板流程，不再重试隔离窗口站或操作用户剪贴板。 以[新会话交接](../handoff.md)和用户实机反馈为准，不再运行测试。
+
 **真实系统剪贴板链路未通过验收。** 当前 Windows 11 x64 会话中，显式站名创建返回错误 5，系统命名且要求仅新建时返回 183。无参数运行以状态码 1 退出，未调用 EmptyClipboard 或 SetClipboardData。依据 [CreateWindowStationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowstationw) 和 [GetClipboardSequenceNumber](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber) 的约定，现有窗口站内再建桌面无法提供独立的剪贴板。保留两条创建路径的 CWF_CREATE_ONLY，并检查站名、站句柄、非交互标志及发布窗口所属进程和桌面。没有提权或创建账户。
 
 ## 两种运行方式

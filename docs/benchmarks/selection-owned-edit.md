@@ -1,5 +1,7 @@
 # A-03 · 副屏自有 EDIT 的真实 UI Automation 取词
 
+> **历史报告，旧命令和后续安排停用。** 当时的观测仅供追溯，不能据此判定安装版的输入或识别体验。 以[新会话交接](../handoff.md)和用户实机反馈为准，不再运行测试。
+
 2026-12-16，Windows 11 x64。一次定向实验通过。[实验用例](../../tools/paste-lab/src/bin/selection-toolbar/owned_edit.rs)默认忽略，运行前已确认副屏存在。复用[正式浮条入口](../../tools/paste-lab/src/bin/selection-toolbar.rs)的 COM 客户端配置、[取词与拒旧逻辑](../../tools/paste-lab/src/bin/selection-toolbar/uia.rs)和[窗口创建与定位](../../tools/paste-lab/src/bin/selection-toolbar/bar.rs)。此前的跨进程计时和四项纯逻辑用例均未重跑。
 
 | 检查 | 本次证据 |
