@@ -32,6 +32,8 @@ pub enum Offer {
     Dib(Dib),
     // A transient, explicit query. Never insert it into clipboard history.
     Lookup(String),
+    Search(String),
+    OpenLink(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +65,8 @@ const TEXT: u8 = 1;
 const DIB: u8 = 2;
 const LOOKUP: u8 = 3;
 const COLLECT_DIB: u8 = 4;
+const SEARCH: u8 = 5;
+const OPEN_LINK: u8 = 6;
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
 const HEADER: usize = 40;
@@ -255,6 +259,17 @@ impl Pipe {
         self.write_frame(LOOKUP, &[], text.as_bytes())?.read()
     }
 
+    pub fn browse(&mut self, text: &str, open_link: bool) -> io::Result<Ack> {
+        if self.kind != Kind::Text || !valid_text(text) {
+            return Err(invalid());
+        }
+        self.write_frame(
+            if open_link { OPEN_LINK } else { SEARCH },
+            &[],
+            text.as_bytes(),
+        )?
+        .read()
+    }
     pub fn offer_dib(&mut self, bytes: &[u8]) -> io::Result<Ack> {
         let (header, pixels) = bytes.split_first_chunk::<HEADER>().ok_or_else(invalid)?;
         self.write_dib(ImageAction::Recognize, header, pixels)?
@@ -322,7 +337,7 @@ impl Pipe {
         }
         let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
         let offer = match header[4] {
-            tag @ (TEXT | LOOKUP) => {
+            tag @ (TEXT | LOOKUP | SEARCH | OPEN_LINK) => {
                 let units = if tag == LOOKUP { QUERY_UNITS } else { UNITS };
                 if !(1..=units * 3).contains(&len) {
                     return Err(invalid());
@@ -333,6 +348,10 @@ impl Pipe {
                 match tag {
                     LOOKUP if valid_lookup(&text) => Offer::Lookup(text),
                     TEXT if valid_text(&text) => Offer::Text(text),
+                    SEARCH if self.kind == Kind::Text && valid_text(&text) => Offer::Search(text),
+                    OPEN_LINK if self.kind == Kind::Text && valid_text(&text) => {
+                        Offer::OpenLink(text)
+                    }
                     _ => return Err(invalid()),
                 }
             }

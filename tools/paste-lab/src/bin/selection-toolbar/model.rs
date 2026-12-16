@@ -38,6 +38,8 @@ impl Area {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
     Copy,
+    Search,
+    Open,
     SingleLine,
     Lookup,
     Collect,
@@ -54,7 +56,10 @@ pub(super) fn selected(units: &[u16]) -> Option<String> {
 
 impl Action {
     pub fn uses_panel(self) -> bool {
-        matches!(self, Self::Lookup | Self::Collect)
+        matches!(
+            self,
+            Self::Search | Self::Open | Self::Lookup | Self::Collect
+        )
     }
 
     pub fn text(self, selection: &str) -> Option<String> {
@@ -69,7 +74,7 @@ impl Action {
                     .join(" "),
             ),
             // Panel actions never fall through to a clipboard operation.
-            Self::Lookup | Self::Collect | Self::Close => None,
+            Self::Search | Self::Open | Self::Lookup | Self::Collect | Self::Close => None,
         }
     }
 }
@@ -79,6 +84,7 @@ pub(super) struct Layout {
     dpi: i32,
     connected: bool,
     compact: bool,
+    options: usize,
 }
 impl Layout {
     pub const fn new(dpi: i32, connected: bool) -> Self {
@@ -86,6 +92,7 @@ impl Layout {
             dpi,
             connected,
             compact: false,
+            options: 0,
         }
     }
 
@@ -93,22 +100,15 @@ impl Layout {
         (dip * self.dpi + 48) / 96
     }
 
-    fn close_left(self) -> i32 {
-        if self.compact {
-            170
-        } else if self.connected {
-            308
-        } else {
-            246
-        }
+    pub fn with_options(self, options: usize) -> Self {
+        Self { options, ..self }
     }
 
     pub fn width(self) -> i32 {
-        self.px(self.close_left() + 36)
+        self.buttons().map(|(_, area, _)| area.2).max().unwrap_or(0) + self.px(7)
     }
-
     pub fn height(self) -> i32 {
-        self.px(if self.compact { 78 } else { 42 })
+        self.buttons().map(|(_, area, _)| area.3).max().unwrap_or(0) + self.px(5)
     }
 
     pub fn fit(self, work: Area, selection: Area) -> Option<(Self, Area)> {
@@ -160,38 +160,31 @@ impl Layout {
         })
     }
 
-    fn button(self, action: Action) -> Area {
-        let (left, top, right) = match (self.compact, action) {
-            (_, Action::Close) => (self.close_left(), 5, self.close_left() + 31),
-            (false, Action::Copy) => (86, 5, if self.connected { 126 } else { 144 }),
-            (false, Action::SingleLine) if self.connected => (130, 5, 200),
-            (false, Action::SingleLine) => (148, 5, 242),
-            (false, Action::Lookup) => (204, 5, 260),
-            (false, Action::Collect) => (264, 5, 304),
-            (true, Action::Copy) => (86, 5, 166),
-            (true, Action::SingleLine) => (5, 41, if self.connected { 83 } else { 201 }),
-            (true, Action::Lookup) => (87, 41, 147),
-            (true, Action::Collect) => (151, 41, 201),
-        };
-        Area(
-            self.px(left),
-            self.px(top),
-            self.px(right),
-            self.px(top + 32),
-        )
-    }
-
     pub fn buttons(self) -> impl Iterator<Item = (Action, Area, &'static str)> {
+        let open = self.connected && self.options & 1 != 0;
+        let extras = self.connected && self.options & 2 != 0;
+        let mut x = 23;
+        let mut y = 5;
         [
-            (Action::Copy, "复制"),
-            (Action::SingleLine, "单行复制"),
-            (Action::Lookup, "查历史"),
-            (Action::Collect, "收录"),
-            (Action::Close, "×"),
+            (Action::Copy, "复制", true),
+            (Action::Search, "搜索", self.connected),
+            (Action::Open, "打开", open),
+            (Action::SingleLine, "单行复制", extras || !self.connected),
+            (Action::Lookup, "查历史", extras),
+            (Action::Collect, "收录", extras),
         ]
         .into_iter()
-        .filter(move |(action, _)| self.connected || !action.uses_panel())
-        .map(move |(action, text)| (action, self.button(action), text))
+        .filter(|(_, _, visible)| *visible)
+        .map(move |(action, label, _)| {
+            let width = (46 + label.chars().count() as i32 * 14).clamp(70, 126);
+            if self.compact && x + width > 222 {
+                x = 23;
+                y += 34
+            }
+            let area = Area(self.px(x), self.px(y), self.px(x + width), self.px(y + 30));
+            x += width + 11;
+            (action, area, label)
+        })
     }
 }
 

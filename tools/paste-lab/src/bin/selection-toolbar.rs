@@ -183,7 +183,20 @@ fn run() -> Option<()> {
     }
     platform_win::initialize().ok()?;
     let target = Target::current()?;
-    let hosted = launch(&args, target)? == Launch::Session;
+    let (args, actions) = match args.split_last() {
+        Some((last, args)) if args.len() == 14 && last.starts_with("--toolbar-actions=") => {
+            let flags = last
+                .strip_prefix("--toolbar-actions=")?
+                .parse::<usize>()
+                .ok()?;
+            if flags > 3 {
+                return None;
+            }
+            (args, flags)
+        }
+        _ => (args.as_slice(), 0),
+    };
+    let hosted = launch(args, target)? == Launch::Session;
     let mut pipe = if hosted {
         Pipe::connect(Kind::Text).ok()
     } else {
@@ -223,7 +236,7 @@ fn run() -> Option<()> {
     let bar = Bar::show(
         monitor,
         selection.bounds,
-        selection.text.chars().count(),
+        actions,
         target,
         pipe.is_some(),
         &source,
@@ -260,6 +273,11 @@ fn run() -> Option<()> {
             || Instant::now() >= until
         {
             "目标已变化或超时，已取消"
+        } else if matches!(choice.action, Action::Search | Action::Open) {
+            match pipe.browse(&selection.text, choice.action == Action::Open) {
+                Ok(Ack::Stored) => return Some(()),
+                _ => "未能打开浏览器",
+            }
         } else if choice.action == Action::Lookup {
             lookup_history(&selection.text, |query| pipe.lookup(query))
         } else {
@@ -270,7 +288,7 @@ fn run() -> Option<()> {
         let text = choice.action.text(&selection.text)?;
         match publish(&bar, target, &text, choice.private, until) {
             Ok(()) if choice.private => "已复制并标记跳过历史",
-            Ok(()) => "已复制",
+            Ok(()) => return Some(()),
             Err(message) => message,
         }
     };

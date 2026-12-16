@@ -69,6 +69,7 @@ impl Link {
                     match item.action {
                         SelectionAction::Collect => pipe.offer_text(text),
                         SelectionAction::Lookup => pipe.lookup(text),
+                        SelectionAction::Browse(_) => Ok(Ack::Rejected),
                     }
                 })?
             }
@@ -109,6 +110,7 @@ struct Pending {
 enum SelectionAction {
     Collect,
     Lookup,
+    Browse(bool),
 }
 
 struct Selection {
@@ -242,6 +244,8 @@ impl Relay {
                 let (action, text) = match link.receive() {
                     Ok(Offer::Text(text)) => (SelectionAction::Collect, text),
                     Ok(Offer::Lookup(text)) => (SelectionAction::Lookup, text),
+                    Ok(Offer::Search(text)) => (SelectionAction::Browse(false), text),
+                    Ok(Offer::OpenLink(text)) => (SelectionAction::Browse(true), text),
                     _ => return,
                 };
                 let (reply, receipt) = sync_channel(1);
@@ -355,6 +359,76 @@ pub(crate) fn send_image(
     })
 }
 
+// Shell activation runs outside the short-lived toolbar job. Only HTTP(S)
+// URLs leave the process and only on an explicit Search or Open click.
+fn web_url(text: &str, open: bool, engine: u8) -> Option<String> {
+    use std::fmt::Write;
+    if open {
+        let value = text.trim();
+        if value.is_empty() || value.contains(char::is_control) || value.contains(['\\', '"']) {
+            return None;
+        }
+        let (scheme, rest) = value.split_once("://").unwrap_or(("http", value));
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+            return None;
+        }
+        let host = rest.split(['/', '?', '#']).next()?;
+        if host.is_empty() || host.contains(char::is_whitespace) || host.contains('@') {
+            return None;
+        }
+        if !host.starts_with('[')
+            && let Some((_, port)) = host.split_once(':')
+        {
+            port.parse::<u16>().ok()?;
+        }
+        return Some(format!("{scheme}://{}", rest.replace(' ', "%20")));
+    }
+    let mut url = String::from(match engine {
+        1 => "https://www.baidu.com/s?wd=",
+        2 => "https://www.google.com/search?q=",
+        _ => "https://www.bing.com/search?q=",
+    });
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            url.push(b as char);
+        } else {
+            write!(&mut url, "%{b:02X}").ok()?;
+        }
+    }
+    Some(url)
+}
+
+fn browse(item: Selection, open: bool, engine: u8) {
+    let Some(url) = web_url(&item.text, open, engine) else {
+        let _ = item.reply.try_send(Ack::Rejected);
+        return;
+    };
+    let url = wide(&url);
+    let fallback = item.reply.clone();
+    let job = thread::Builder::new()
+        .name("selection-url".into())
+        .spawn(move || {
+            let ok = item.valid(Target::current(), Instant::now())
+                && unsafe {
+                    ShellExecuteW(
+                        null_mut(),
+                        w!("open"),
+                        url.as_ptr(),
+                        null_mut(),
+                        null_mut(),
+                        SW_SHOWNORMAL,
+                    ) as isize
+                        > 32
+                };
+            let _ = item
+                .reply
+                .try_send(if ok { Ack::Stored } else { Ack::Rejected });
+        });
+    if job.is_err() {
+        let _ = fallback.try_send(Ack::Busy);
+    }
+}
+
 pub(crate) fn incoming(host: HWND) {
     STATE.with_borrow_mut(|s| {
         let Some(tools) = s.tools.as_mut() else {
@@ -376,6 +450,18 @@ pub(crate) fn incoming(host: HWND) {
         let reply = item.reply.clone();
         let lookup = match item.action {
             SelectionAction::Collect => None,
+            SelectionAction::Browse(open) => {
+                if (open && !tools.open_link)
+                    || !tools.toolbar.as_ref().is_some_and(|bar| {
+                        bar.child.running() && matches!(bar.next, NextToolbar::Idle)
+                    })
+                {
+                    let _ = reply.try_send(Ack::Rejected);
+                } else {
+                    browse(item, open, tools.engine);
+                }
+                return;
+            }
             SelectionAction::Lookup => {
                 let Some(bar) = tools
                     .toolbar

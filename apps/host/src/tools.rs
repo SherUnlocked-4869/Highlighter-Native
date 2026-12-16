@@ -448,9 +448,15 @@ impl Tools {
             return;
         };
         let until = Instant::now() + TOOLBAR_LIMIT;
-        let args = target.session_args();
+        let options = format!(
+            "--toolbar-actions={}",
+            (self.open_link as u8) | ((self.extras as u8) << 1)
+        );
+        let snapshot = target.session_args();
+        let mut args = snapshot.iter().map(String::as_str).collect::<Vec<_>>();
+        args.push(&options);
         let launched = child_path("selection-toolbar.exe")
-            .and_then(|exe| UiChild::spawn(&exe, &args.each_ref().map(String::as_str), true))
+            .and_then(|exe| UiChild::spawn(&exe, &args, true))
             .and_then(|child| self.relay.toolbar(host, child, until, target));
         self.notice = launched.is_err().then_some("无法启动划词工具栏");
         self.toolbar = launched.ok().map(|child| Toolbar {

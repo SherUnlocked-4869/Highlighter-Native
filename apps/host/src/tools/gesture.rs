@@ -131,6 +131,7 @@ pub(crate) fn handle(hwnd: HWND) {
         let Ok(mut s) = state.try_borrow_mut() else {
             return;
         };
+        let s = &mut *s;
         if s.game_mode {
             return;
         }

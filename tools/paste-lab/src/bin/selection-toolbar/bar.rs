@@ -76,7 +76,6 @@ impl Choice {
 #[derive(Clone, Copy)]
 struct View {
     layout: Layout,
-    count: usize,
     hover: Option<Action>,
     pressed: Option<Choice>,
     result: Option<Choice>,
@@ -108,7 +107,6 @@ impl View {
 thread_local! {
     static VIEW: Cell<View> = const { Cell::new(View {
         layout: Layout::new(96, false),
-        count: 0,
         hover: None,
         pressed: None,
         result: None,
@@ -120,6 +118,65 @@ thread_local! {
 fn color(rgb: u32) -> u32 {
     rgb.swap_bytes() >> 8
 }
+// Draw the same 16-unit paths as the copy, search and open buttons.
+fn icon(dc: HDC, action: Action, layout: Layout, area: Area, ink: u32) {
+    let px = |n| layout.px(n);
+    let x = |n: i32| area.0 + px(12) + (px(15) * n + 8) / 16;
+    let y = |n: i32| (area.1 + area.3 - px(15)) / 2 + (px(15) * n + 8) / 16;
+    unsafe {
+        let pen = CreatePen(PS_SOLID, px(1).max(1), color(ink));
+        let previous = SelectObject(dc, pen);
+        let brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        let stroke = |coords: &[(i32, i32)]| {
+            MoveToEx(dc, x(coords[0].0), y(coords[0].1), null_mut());
+            for &(a, b) in &coords[1..] {
+                LineTo(dc, x(a), y(b));
+            }
+        };
+        match action {
+            Action::Copy => {
+                RoundRect(dc, x(4), y(0), x(16), y(12), px(4), px(4));
+                stroke(&[
+                    (3, 4),
+                    (1, 4),
+                    (0, 5),
+                    (0, 14),
+                    (1, 15),
+                    (10, 15),
+                    (11, 14),
+                    (11, 13),
+                ]);
+            }
+            Action::Search => {
+                Ellipse(dc, x(0), y(0), x(13), y(13));
+                stroke(&[(10, 10), (15, 15), (15, 14), (11, 10)]);
+            }
+            Action::Open => {
+                stroke(&[(7, 3), (1, 3), (1, 15), (13, 15), (13, 9)]);
+                stroke(&[(8, 1), (15, 1), (15, 8)]);
+                stroke(&[(15, 1), (6, 10)]);
+            }
+            Action::SingleLine => {
+                stroke(&[(1, 5), (14, 5), (14, 11), (3, 11)]);
+                stroke(&[(6, 8), (3, 11), (6, 14)]);
+            }
+            Action::Lookup => {
+                Ellipse(dc, x(0), y(0), x(16), y(16));
+                stroke(&[(8, 3), (8, 8), (12, 10)]);
+            }
+            Action::Collect => {
+                RoundRect(dc, x(1), y(2), x(15), y(15), px(3), px(3));
+                stroke(&[(5, 8), (11, 8)]);
+                stroke(&[(8, 5), (8, 11)]);
+            }
+            Action::Close => {}
+        }
+        SelectObject(dc, brush);
+        SelectObject(dc, previous);
+        DeleteObject(pen);
+    }
+}
+
 fn draw(hwnd: HWND) -> bool {
     let view = VIEW.get();
     let px = |n| view.layout.px(n);
@@ -133,7 +190,7 @@ fn draw(hwnd: HWND) -> bool {
         let old_brush = SelectObject(dc, brush);
         let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
         let font = CreateFontW(
-            -px(14),
+            -px(12),
             0,
             0,
             0,
@@ -189,12 +246,27 @@ fn draw(hwnd: HWND) -> bool {
                 0xf3f6fb,
             );
         } else {
-            drawn &= label(
-                &format!("{} 字符", view.count),
-                Area(px(3), 0, px(83), px(42)),
-                0xc3ccd7,
-            );
+            SetDCBrushColor(dc, color(0x304946));
+            RoundRect(dc, px(6), px(14), px(18), px(26), px(7), px(7));
+            SetDCBrushColor(dc, color(0x79dfd0));
+            RoundRect(dc, px(9), px(17), px(15), px(23), px(3), px(3));
+            let mut previous = None;
             for (action, area, text) in view.layout.buttons() {
+                if previous == Some(area.1) {
+                    SetDCBrushColor(dc, color(0x465060));
+                    let middle = (area.1 + area.3) / 2;
+                    FillRect(
+                        dc,
+                        &RECT {
+                            left: area.0 - px(6),
+                            right: area.0 - px(5),
+                            top: middle - px(7),
+                            bottom: middle + px(7),
+                        },
+                        brush,
+                    );
+                }
+                previous = Some(area.1);
                 let hover = view.hover == Some(action);
                 let primary = action == Action::Copy;
                 let pressed = view.pressed.is_some_and(|p| p.action == action);
@@ -208,7 +280,13 @@ fn draw(hwnd: HWND) -> bool {
                 };
                 SetDCBrushColor(dc, color(fill));
                 drawn &= RoundRect(dc, area.0, area.1, area.2, area.3, px(12), px(12)) != 0;
-                drawn &= label(text, area, if primary { 0x102832 } else { 0xf3f6fb });
+                let ink = if primary { 0x102832 } else { 0xf3f6fb };
+                icon(dc, action, view.layout, area, ink);
+                drawn &= label(
+                    text,
+                    Area(area.0 + px(32), area.1, area.2 - px(10), area.3),
+                    ink,
+                );
             }
         }
         SelectObject(dc, old_font);
@@ -382,12 +460,12 @@ impl Bar {
     pub fn show(
         monitor: Area,
         bounds: Area,
-        count: usize,
+        options: usize,
         target: Target,
         connected: bool,
         source: &Source,
     ) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, count, connected, Some(proc))?;
+        let bar = Self::prepare(monitor, bounds, options, connected, Some(proc))?;
         (!bar.cancelled() && source.anchored() && target.accepts(Target::current()))
             .then(|| bar.reveal())
     }
@@ -409,7 +487,7 @@ impl Bar {
     fn prepare(
         monitor: Area,
         bounds: Area,
-        count: usize,
+        options: usize,
         connected: bool,
         procedure: WNDPROC,
     ) -> Option<Self> {
@@ -435,6 +513,7 @@ impl Bar {
             }
             let w = info.rcWork;
             let (layout, area) = Layout::new(dx as i32, connected)
+                .with_options(options)
                 .fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;
             if !monitor.contains(area) {
                 return None;
@@ -451,7 +530,6 @@ impl Bar {
             }
             VIEW.set(View {
                 layout,
-                count,
                 ..VIEW.get()
             });
             let hwnd = CreateWindowExW(
@@ -513,7 +591,8 @@ impl Bar {
             if Instant::now() >= until
                 || !source.live()
                 || !target.accepts(Target::current())
-                || (message == WM_TIMER && !source.anchored())
+                || (message == WM_TIMER
+                    && (!source.anchored() || unsafe { GetAsyncKeyState(VK_ESCAPE as i32) < 0 }))
             {
                 return None;
             }

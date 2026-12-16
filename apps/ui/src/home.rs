@@ -244,25 +244,64 @@ impl Render for Home {
                     )
                     .child(div().mt_2().text_lg().child("划词工具"))
                     .child(
-                        card().child(
-                            row()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .child("划词工具栏")
-                                        .child(note("拖选或双击选中文字后显示工具栏")),
-                                )
-                                .child(self.button(
-                                    AUTO_SELECTION,
-                                    if self.states & 256 != 0 {
+                        card()
+                            .child(
+                                row()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child("划词工具栏")
+                                            .child(note("拖选或双击选中文字后显示工具栏")),
+                                    )
+                                    .child(self.button(
+                                        AUTO_SELECTION,
+                                        if self.states & 256 != 0 {
+                                            "停用"
+                                        } else {
+                                            "启用"
+                                        },
+                                        self.states & 256 != 0,
+                                        cx,
+                                    )),
+                            )
+                            .child(row().child(div().flex_1().child("搜索引擎")).child(
+                                self.button(
+                                    SEARCH_ENGINE,
+                                    match (self.states >> 9) & 3 {
+                                        1 => "百度",
+                                        2 => "Google",
+                                        _ => "Bing",
+                                    },
+                                    false,
+                                    cx,
+                                ),
+                            ))
+                            .child(row().child(div().flex_1().child("打开链接")).child(
+                                self.button(
+                                    OPEN_LINK,
+                                    if self.states & 2048 != 0 {
                                         "停用"
                                     } else {
                                         "启用"
                                     },
-                                    self.states & 256 != 0,
+                                    self.states & 2048 != 0,
                                     cx,
-                                )),
-                        ),
+                                ),
+                            ))
+                            .child(
+                                row()
+                                    .child(div().flex_1().child("单行复制、查历史和收录"))
+                                    .child(self.button(
+                                        SELECTION_EXTRAS,
+                                        if self.states & 4096 != 0 {
+                                            "停用"
+                                        } else {
+                                            "启用"
+                                        },
+                                        self.states & 4096 != 0,
+                                        cx,
+                                    )),
+                            ),
                     )
                     .child(div().mt_2().text_lg().child("快捷键"))
                     .child(bindings)
