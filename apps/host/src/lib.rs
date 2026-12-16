@@ -254,6 +254,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         let pins = surface::through_pins(hwnd);
         let valid = AppendMenuW(m, MF_STRING, 1, w!("打开主界面")) != 0
             && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture) != 0
+            && surface::modes::append(m, game)
             && pins.iter().enumerate().all(|(index, (id, _, w, h))| {
                 let label = wide(&format!("贴图 #{id}  ·  {w} × {h}    退出穿透"));
                 AppendMenuW(m, MF_STRING, 1000 + index, label.as_ptr()) != 0
@@ -314,6 +315,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         }
         let mut action = 0;
         let mut previous = None;
+        let target = GetForegroundWindow();
         if let Some(point) = anchor.filter(|_| valid) {
             let (point, alignment) = tray::menu_position(point);
             previous = tools::Foreground::current();
@@ -333,6 +335,11 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         match action as usize {
             1 => open_ui(hwnd),
             4 => surface::open_at(hwnd, anchor),
+            home::REGION_FULL | home::REGION_FOCUS | home::REGION_LONG | home::REGION_DELAY
+                if !game =>
+            {
+                surface::modes::run(hwnd, action as usize, anchor, target);
+            }
             10 => tools::game_mode(hwnd, !game),
             11 => preferences::capture_option(home::INCLUDE_HOME),
             12 => preferences::capture_option(home::SHOW_PICKER),

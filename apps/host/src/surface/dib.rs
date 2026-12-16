@@ -423,14 +423,34 @@ impl Packed {
     }
 
     fn publish_format(
-        mut self,
+        self,
         hwnd: HWND,
         prior: (u32, HWND),
         private: bool,
         format: u32,
     ) -> Result<(), &'static str> {
+        self.guarded(hwnd, prior, private, format, || session::foreground(hwnd))
+    }
+
+    pub(super) fn copy_capture(
+        self,
+        host: HWND,
+        prior: (u32, HWND),
+        valid: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        self.guarded(host, prior, false, CF_DIB, valid)
+    }
+
+    fn guarded(
+        mut self,
+        hwnd: HWND,
+        prior: (u32, HWND),
+        private: bool,
+        format: u32,
+        valid: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
         unsafe {
-            if hwnd.is_null() || !session::foreground(hwnd) {
+            if hwnd.is_null() || !valid() {
                 return Err("窗口已切换，未复制");
             }
             let policy = platform_win::ClipboardPolicy::prepare(private)?;
@@ -441,11 +461,11 @@ impl Packed {
                 &mut self.handle,
                 GetOpenClipboardWindow() == hwnd
                     && prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
-                    && session::foreground(hwnd),
+                    && valid(),
                 || EmptyClipboard() != 0,
                 |handle| {
                     policy.publish(hwnd, || {
-                        session::foreground(hwnd) && !SetClipboardData(format, handle).is_null()
+                        valid() && !SetClipboardData(format, handle).is_null()
                     })
                 },
                 || CloseClipboard() != 0,

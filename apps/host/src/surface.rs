@@ -8,6 +8,7 @@ pub(crate) mod export;
 mod ime;
 mod live;
 pub(super) mod long;
+pub(super) mod modes;
 mod ocr;
 mod output_style;
 #[cfg(feature = "session-probe")]
@@ -1260,7 +1261,7 @@ pub(super) fn open_at(owner: HWND, point: Option<POINT>) {
 }
 
 pub(super) fn region(owner: HWND, command: usize) {
-    capture(owner, false, None, command);
+    modes::run(owner, command, None, unsafe { GetForegroundWindow() });
 }
 
 fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {

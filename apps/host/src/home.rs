@@ -232,12 +232,16 @@ pub const REGION_TABLE: usize = 18;
 pub const REGION_TRANSLATE: usize = 26;
 pub const REGION_QR: usize = 31;
 pub const REGION_LONG: usize = 32;
+pub const REGION_FULL: usize = 33;
+pub const REGION_FOCUS: usize = 34;
+pub const REGION_DELAY: usize = 35;
+pub const LONG_DIRECTION: usize = 36;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 12] = [
+pub const KEY_COMMANDS: [usize; 15] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -250,6 +254,9 @@ pub const KEY_COMMANDS: [usize; 12] = [
     REGION_TRANSLATE,
     REGION_QR,
     REGION_LONG,
+    REGION_FULL,
+    REGION_FOCUS,
+    REGION_DELAY,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -306,13 +313,16 @@ pub fn chord(code: u32) -> String {
     }
     label
 }
-pub const REGION_ACTIONS: [(usize, &str); 9] = [
+pub const REGION_ACTIONS: [(usize, &str); 12] = [
     (REGION_PIN, "截图贴图"),
     (REGION_OCR, "截图识字"),
     (REGION_TRANSLATE, "截图翻译"),
     (REGION_TABLE, "截图表格识别"),
     (REGION_QR, "二维码识别"),
     (REGION_LONG, "长截图"),
+    (REGION_FULL, "截取全屏"),
+    (REGION_FOCUS, "当前焦点窗口"),
+    (REGION_DELAY, "延迟截图"),
     (REGION_COPY, "截图复制"),
     (REGION_FAST, "快速保存"),
     (REGION_SAVE_AS, "另存为"),
@@ -352,6 +362,18 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 }
             });
         }
+        LONG_DIRECTION => {
+            let horizontal = preferences::get("LongCaptureHorizontal") == Some(1);
+            if !preferences::set("LongCaptureHorizontal", (!horizontal) as u32) {
+                return 0;
+            }
+        }
+        cmd if cmd & 255 == REGION_DELAY
+            && cmd >> 8 <= 65535
+            && !STATE.with_borrow(|s| s.game_mode) =>
+        {
+            surface::region(host, cmd);
+        }
         TOOLBAR_GET => return tools::toolbar_settings(host, None),
         c if c & !0xffff_ffff == TOOLBAR_SET => {
             return tools::toolbar_settings(host, Some(c as u32));
@@ -364,6 +386,8 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         | REGION_TRANSLATE
         | REGION_QR
         | REGION_LONG
+        | REGION_FULL
+        | REGION_FOCUS
             if !STATE.with_borrow(|s| s.game_mode) =>
         {
             surface::region(host, command);
@@ -382,6 +406,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 | ((s.fast_save as isize) << 15)
                 | ((clipboard_options() as isize) << 16)
                 | ((clipboard_fallback() as isize) << 21)
+                | (((preferences::get("LongCaptureHorizontal") == Some(1)) as isize) << 22)
         })
     })
 }
