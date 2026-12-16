@@ -1,0 +1,393 @@
+use super::*;
+use crate::ai::{self, Assignment, Model, ModelSettings, Provider};
+use std::collections::{BTreeMap, HashSet};
+use zeroize::Zeroize;
+
+mod defaults;
+mod dialog;
+mod editor;
+mod features;
+
+type Field = Entity<input::TextInput>;
+const MAX_MODELS: usize = 100;
+const FULL: &str = "每个供应商最多可保存 100 个模型";
+const PROTOCOLS: [(&str, &str); 2] = [
+    ("openai-chat", "OpenAI Chat Completions"),
+    ("openai-responses", "OpenAI Responses"),
+];
+
+pub(super) struct Models {
+    saved: ModelSettings,
+    cards: Vec<Card>,
+    features: Option<features::Features>,
+    parameters: Option<defaults::Parameters>,
+    assignments: Option<Vec<Assignment>>,
+    dialog: Option<dialog::Dialog>,
+    notice: String,
+    load_error: Option<String>,
+}
+
+pub(super) struct OpenToolbar;
+impl gpui::EventEmitter<OpenToolbar> for Models {}
+
+struct Card {
+    base: Provider,
+    expanded: bool,
+    editor: Option<editor::Editor>,
+}
+
+impl Card {
+    fn new(base: Provider) -> Self {
+        Self {
+            base,
+            expanded: false,
+            editor: None,
+        }
+    }
+
+    fn open(&mut self, w: &mut Window, cx: &mut Context<Models>) -> &mut editor::Editor {
+        self.expanded = true;
+        self.editor
+            .get_or_insert_with(|| editor::Editor::new(&self.base, w, cx))
+    }
+
+    fn read(&self, cx: &App) -> Result<Provider, String> {
+        match &self.editor {
+            Some(editor) => editor.read(&self.base, cx),
+            None => Ok(self.base.clone()),
+        }
+    }
+}
+
+fn line() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_w_0()
+        .flex_none()
+}
+fn stack() -> Div {
+    div().flex().flex_col().gap(px(9.)).min_w_0().flex_none()
+}
+fn panel() -> Div {
+    stack()
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgb(0xdce4ef))
+        .rounded_lg()
+}
+fn bold(text: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(Into::<gpui::SharedString>::into(text))
+}
+fn select(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    value: impl Into<gpui::SharedString>,
+) -> Stateful<Div> {
+    line()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .h(px(32.))
+        .rounded_md()
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgb(0xd3dfec))
+        .px(px(10.))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(0xf2f7ff)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .child(Into::<gpui::SharedString>::into(value)),
+        )
+        .child(icon("\u{e70d}").text_size(px(10.)))
+}
+fn field(
+    label: &'static str,
+    placeholder: &'static str,
+    initial: &str,
+    w: &mut Window,
+    cx: &mut Context<Models>,
+) -> Field {
+    let input = input::field(cx, w, label, placeholder, 10, initial.to_owned());
+    input.update(cx, |f, _| f.compact = true);
+    input
+}
+fn textbox(field: &Field) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .rounded_md()
+        .border_1()
+        .px(px(5.))
+        .bg(rgb(0xffffff))
+        .border_color(rgb(0xd3dfec))
+        .child(field.clone())
+}
+fn value<'a>(field: &'a Field, cx: &'a App) -> &'a str {
+    field.read(cx).query().trim()
+}
+
+impl Models {
+    pub(super) fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+        let (saved, load_error) = match ai::models() {
+            Ok(settings) => (settings, None),
+            Err(error) => (ModelSettings::default(), Some(error)),
+        };
+        Self {
+            cards: saved.providers.iter().cloned().map(Card::new).collect(),
+            saved,
+            load_error,
+            features: None,
+            parameters: None,
+            assignments: None,
+            dialog: None,
+            notice: String::new(),
+        }
+    }
+
+    fn providers(&self, cx: &App) -> Result<Vec<Provider>, String> {
+        self.cards.iter().map(|card| card.read(cx)).collect()
+    }
+
+    fn save_providers(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let providers = self.providers(cx)?;
+        let mut assignments = self.saved.assignments.clone();
+        features::repair(&providers, &mut assignments);
+        let mut request = ModelSettings {
+            providers,
+            assignments,
+        };
+        for (provider, card) in request.providers.iter_mut().zip(&self.cards) {
+            if let Some(editor) = &card.editor {
+                provider.api_key = value(&editor.key, cx).to_owned();
+            }
+        }
+        let result = ai::save_models(&request);
+        for p in &mut request.providers {
+            p.api_key.zeroize();
+        }
+        self.saved = result?;
+        // Rebuild only open editors. Do not retain the replacement key or its undo state.
+        self.cards = self
+            .saved
+            .providers
+            .iter()
+            .map(|base| {
+                let mut next = Card::new(base.clone());
+                if self
+                    .cards
+                    .iter()
+                    .any(|card| card.base.id == base.id && card.expanded)
+                {
+                    next.open(w, cx);
+                }
+                next
+            })
+            .collect();
+        Ok(())
+    }
+
+    fn delete(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cards.len() < 2 {
+            self.notice = "至少保留一个供应商".into();
+            cx.notify();
+            return;
+        }
+        let card = &self.cards[i];
+        let id = card.base.id.clone();
+        let name = card
+            .editor
+            .as_ref()
+            .map_or(card.base.name.as_str(), |e| value(&e.name, cx));
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("确定删除供应商“{name}”？"),
+            None,
+            &["删除", "取消"],
+            cx,
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(0) = answer.await {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    if this.cards.len() > 1 {
+                        this.cards.retain(|c| c.base.id != id);
+                        this.assignments = None;
+                        this.notice = "供应商已删除，请保存以生效".into();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn provider_tab(&self, cx: &mut Context<Self>) -> Div {
+        let editing = self.cards.iter().any(|c| c.editor.is_some())
+            || self.cards.len() != self.saved.providers.len();
+        let mut view = stack()
+            .child(
+                line().justify_between().child(bold("供应商")).child(
+                    control("add-provider", "＋ 添加供应商", !editing)
+                        .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
+                ),
+            )
+            .child(note(
+                "列表默认只显示名称，点击展开后配置显示名称、API 地址、API 协议、密钥和模型目录。",
+            ));
+        for (i, card) in self.cards.iter().enumerate() {
+            let (status, color) = card.status(cx);
+            let name = card
+                .editor
+                .as_ref()
+                .map_or(card.base.name.as_str(), |e| value(&e.name, cx));
+            let head = line()
+                .id(("provider-head", i))
+                .role(Role::Button)
+                .aria_label(name.to_owned())
+                .cursor_pointer()
+                .h(px(46.))
+                .px(px(14.))
+                .rounded_lg()
+                .hover(|d| d.bg(rgb(0xf2f7ff)))
+                .child(
+                    icon(if card.expanded {
+                        "\u{e70d}"
+                    } else {
+                        "\u{e76c}"
+                    })
+                    .text_size(px(11.)),
+                )
+                .child(
+                    bold(
+                        (if name.is_empty() {
+                            "新供应商"
+                        } else {
+                            name
+                        })
+                        .to_owned(),
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis(),
+                )
+                .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                .child(note(status))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    let card = &mut this.cards[i];
+                    if card.expanded {
+                        card.expanded = false;
+                    } else {
+                        card.open(w, cx);
+                    }
+                    cx.notify();
+                }));
+            let mut item = panel().gap(px(0.)).id(("provider", i)).child(head);
+            if card.expanded
+                && let Some(editor) = &card.editor
+            {
+                item = item.child(editor.view(i, cx));
+            }
+            view = view.child(item);
+        }
+        view.child(line().justify_end().child(
+            control("save-providers", "保存供应商配置", editing).on_click(cx.listener(
+                |this, _, w, cx| {
+                    this.notice = this
+                        .save_providers(w, cx)
+                        .err()
+                        .unwrap_or_else(|| "供应商配置已保存".into());
+                    cx.notify();
+                },
+            )),
+        ))
+    }
+}
+
+impl Render for Models {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(error) = &self.load_error {
+            return row().child(note(error.clone()).flex_1()).child(
+                control("reload-models", "重新加载", false).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        *this = Self::new(w, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let features = self.features.is_some();
+        let defaults = self.parameters.is_some();
+        let tabs = line()
+            .my(px(8.))
+            .child(
+                control("models-providers", "供应商", !features && !defaults).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.parameters = None;
+                        this.features = None;
+                        this.notice.clear();
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                control("models-features", "功能模型", features).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.parameters = None;
+                        if !this.cards.is_empty() && this.features.is_none() {
+                            this.notice = this.open_features(cx).err().unwrap_or_default();
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                control("models-defaults", "默认参数", defaults).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        if this.parameters.is_none() {
+                            this.notice = this.open_defaults(w, cx).err().unwrap_or_default();
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+        let content = if let Some(parameters) = &self.parameters {
+            parameters.view(cx)
+        } else if self.cards.is_empty() {
+            panel()
+                .p_4()
+                .items_center()
+                .child(note("暂无供应商，请点击“添加供应商”创建。"))
+                .child(
+                    control("first-provider", "添加供应商", true)
+                        .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
+                )
+        } else if let Some(features) = &self.features {
+            features.view(self.assignments.is_some(), cx)
+        } else {
+            self.provider_tab(cx)
+        };
+        stack()
+            .w_full()
+            .child(note(
+                "管理 AI 供应商，并为对话、翻译和划词功能分别指定模型。",
+            ))
+            .child(tabs)
+            .child(content)
+            .when(!self.notice.is_empty(), |v| {
+                v.child(
+                    note(self.notice.clone())
+                        .p_2()
+                        .bg(rgb(0xe3edf9))
+                        .rounded_md(),
+                )
+            })
+            .when_some(self.dialog.as_ref(), |v, d| v.child(d.view(w, cx)))
+    }
+}

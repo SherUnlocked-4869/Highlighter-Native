@@ -1,0 +1,266 @@
+use super::*;
+
+const FEATURES: [(&str, &str, &str); 5] = [
+    ("chat", "AI 对话", "主界面的多轮 AI 对话"),
+    ("translation", "翻译工具", "翻译窗口与选中文本快速翻译"),
+    ("ocr-translate", "截图 OCR 翻译", "截图识别文字后调用翻译"),
+    ("toolbar:translate", "划词翻译", "划词工具栏“翻译”按钮"),
+    ("toolbar:explain", "划词解释", "划词工具栏“解释”按钮"),
+];
+
+pub(super) struct Features {
+    providers: Vec<Provider>,
+    rows: Vec<Assignment>,
+}
+
+fn available(model: &Model, feature: &str) -> bool {
+    if matches!(
+        feature,
+        "translation" | "ocr-translate" | "toolbar:translate"
+    ) {
+        return true;
+    }
+    let name = format!("{} {}", model.id, model.name).to_ascii_lowercase();
+    !["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
+        .iter()
+        .any(|&part| name.contains(part))
+}
+
+fn provider_label(p: &Provider) -> String {
+    if p.enabled {
+        p.name.clone()
+    } else {
+        format!("{}（已停用）", p.name)
+    }
+}
+pub(super) fn picker(names: &[String], current: usize, w: &Window) -> Option<usize> {
+    if names.is_empty() {
+        return None;
+    }
+    let labels: Vec<_> = names.iter().map(|name| name.replace('&', "&&")).collect();
+    toolbar::choose(
+        &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        current,
+        w,
+    )
+}
+
+// Repair only existing assignments when a provider or model is deleted.
+// New choices stay in the feature draft until that tab's own save button is used.
+pub(super) fn repair(providers: &[Provider], assignments: &mut Vec<Assignment>) {
+    assignments.retain_mut(|assignment| {
+        let current = providers.iter().find(|p| p.id == assignment.provider_id);
+        if current.is_some_and(|p| {
+            p.models
+                .iter()
+                .any(|m| m.id == assignment.model && available(m, &assignment.feature))
+        }) {
+            return true;
+        }
+        for provider in current.into_iter().chain(providers) {
+            if let Some(model) = provider
+                .models
+                .iter()
+                .find(|m| available(m, &assignment.feature))
+            {
+                assignment.provider_id.clone_from(&provider.id);
+                assignment.model.clone_from(&model.id);
+                return true;
+            }
+        }
+        false
+    });
+}
+
+impl Models {
+    pub(super) fn open_features(&mut self, cx: &App) -> Result<(), String> {
+        let providers = self.providers(cx)?;
+        let previous = self.assignments.as_ref().unwrap_or(&self.saved.assignments);
+        let rows = FEATURES
+            .iter()
+            .map(|&(feature, _, _)| {
+                let selected = previous.iter().find(|a| a.feature == feature);
+                let provider = selected
+                    .and_then(|a| providers.iter().find(|p| p.id == a.provider_id))
+                    .unwrap_or(&providers[0]);
+                let mut options = provider.models.iter().filter(|m| available(m, feature));
+                let model = options
+                    .clone()
+                    .find(|m| selected.is_some_and(|a| a.model == m.id))
+                    .or_else(|| options.next());
+                Assignment {
+                    feature: feature.to_owned(),
+                    provider_id: provider.id.clone(),
+                    model: model.map(|m| m.id.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        self.features = Some(Features { providers, rows });
+        Ok(())
+    }
+
+    fn choose_feature(
+        &mut self,
+        i: usize,
+        provider_menu: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(features) = &mut self.features else {
+            return;
+        };
+        let row = &mut features.rows[i];
+        let Some(current) = features
+            .providers
+            .iter()
+            .position(|p| p.id == row.provider_id)
+        else {
+            return;
+        };
+        if provider_menu {
+            let names = features
+                .providers
+                .iter()
+                .map(provider_label)
+                .collect::<Vec<_>>();
+            let Some(index) = picker(&names, current, w) else {
+                return;
+            };
+            if index == current {
+                return;
+            }
+            let provider = &features.providers[index];
+            row.provider_id.clone_from(&provider.id);
+            row.model = provider
+                .models
+                .iter()
+                .find(|m| available(m, &row.feature))
+                .map(|m| m.id.clone())
+                .unwrap_or_default();
+        } else {
+            let options: Vec<_> = features.providers[current]
+                .models
+                .iter()
+                .filter(|m| available(m, &row.feature))
+                .collect();
+            let names: Vec<_> = options.iter().map(|model| model.name.clone()).collect();
+            let selected = options.iter().position(|m| m.id == row.model).unwrap_or(0);
+            let Some(index) = picker(&names, selected, w) else {
+                return;
+            };
+            row.model.clone_from(&options[index].id);
+        }
+        self.assignments = Some(features.rows.clone());
+        self.notice.clear();
+        cx.notify();
+    }
+
+    fn save_features(&mut self) -> Result<(), String> {
+        let Some(features) = &self.features else {
+            return Ok(());
+        };
+        let mut next = self.saved.clone();
+        for (i, row) in features.rows.iter().enumerate() {
+            if row.model.is_empty() {
+                return Err(format!("“{}”没有可用模型，请更换供应商", FEATURES[i].1));
+            }
+            let committed = next.providers.iter().find(|p| p.id == row.provider_id);
+            let draft = features.providers.iter().find(|p| p.id == row.provider_id);
+            if !committed.zip(draft).is_some_and(|(p, d)| {
+                p.base_url == d.base_url
+                    && p.protocol == d.protocol
+                    && p.models.iter().any(|m| m.id == row.model)
+            }) {
+                return Err("请先保存供应商配置，再保存功能模型".into());
+            }
+            if let Some(old) = next
+                .assignments
+                .iter_mut()
+                .find(|a| a.feature == row.feature)
+            {
+                old.clone_from(row);
+            } else {
+                next.assignments.push(row.clone());
+            }
+        }
+        self.saved = ai::save_models(&next)?;
+        self.assignments = None;
+        Ok(())
+    }
+}
+
+impl Features {
+    pub(super) fn view(&self, dirty: bool, cx: &mut Context<Models>) -> Div {
+        let mut table = panel()
+            .p_3()
+            .child(bold("AI 功能列表"))
+            .child(note("划词功能包含内置功能与自定义划词功能"));
+        for (i, row) in self.rows.iter().enumerate() {
+            let (_, name, description) = FEATURES[i];
+            let Some(provider) = self.providers.iter().find(|p| p.id == row.provider_id) else {
+                continue;
+            };
+            let model = provider
+                .models
+                .iter()
+                .find(|m| m.id == row.model)
+                .map(|m| {
+                    if m.name.is_empty() {
+                        m.id.clone()
+                    } else {
+                        m.name.clone()
+                    }
+                })
+                .unwrap_or_else(|| "该供应商无适用模型".into());
+            table = table.child(
+                line()
+                    .border_t_1()
+                    .border_color(rgb(0xe7ecf2))
+                    .pt(px(10.))
+                    .child(
+                        stack()
+                            .w(gpui::relative(0.36))
+                            .gap(px(2.))
+                            .child(bold(name))
+                            .child(note(description)),
+                    )
+                    .child(
+                        select(("provider", i), "供应商", provider_label(provider))
+                            .flex_1()
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.choose_feature(i, true, w, cx)
+                            })),
+                    )
+                    .child(select(("model", i), "模型", model).flex_1().on_click(
+                        cx.listener(move |this, _, w, cx| this.choose_feature(i, false, w, cx)),
+                    )),
+            );
+        }
+        stack()
+            .child(bold("功能模型"))
+            .child(note(
+                "为每个 AI 功能单独指定供应商，模型选项来自该供应商的模型目录。",
+            ))
+            .child(table)
+            .child(
+                line().justify_end().child(
+                    control(
+                        "save-features",
+                        if dirty {
+                            "保存功能模型（有未保存更改）"
+                        } else {
+                            "保存功能模型"
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notice = this
+                            .save_features()
+                            .err()
+                            .unwrap_or_else(|| "功能模型已保存".into());
+                        cx.notify();
+                    })),
+                ),
+            )
+    }
+}
