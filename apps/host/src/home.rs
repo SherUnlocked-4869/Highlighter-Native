@@ -12,11 +12,43 @@ pub const TEXT: u32 = 4;
 pub const IMAGES: u32 = 8;
 pub const FILES: u32 = 16;
 pub const FORMATS: u32 = TEXT | IMAGES | FILES;
+pub const CLIP_SAVE: usize = 1 << 33;
+pub const CLIP_COUNTS: usize = 22;
+pub const CLIP_STATS: u32 = WM_APP + 54;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardLimits {
+    pub ordinary: usize,
+    pub days: u64,
+}
+impl Default for ClipboardLimits {
+    fn default() -> Self {
+        Self {
+            ordinary: 500,
+            days: 30,
+        }
+    }
+}
+impl ClipboardLimits {
+    pub fn pack(self, options: u32) -> u32 {
+        (options & 31) | ((self.ordinary as u32) << 5) | ((self.days as u32) << 18)
+    }
+    fn unpack(value: u32) -> Option<Self> {
+        let ordinary = (value >> 5 & 8191) as usize;
+        let days = (value >> 18) as u64;
+        ((100..=5000).contains(&ordinary) && (1..=365).contains(&days))
+            .then_some(Self { ordinary, days })
+    }
+    pub fn load() -> Self {
+        preferences::get("Clipboard")
+            .and_then(Self::unpack)
+            .unwrap_or_default()
+    }
+}
 pub fn clipboard_options() -> u32 {
     preferences::get("Clipboard").unwrap_or(FORMATS) & 31
 }
 pub fn set_clipboard_options(options: u32) -> bool {
-    preferences::set("Clipboard", options & 31)
+    preferences::set("Clipboard", ClipboardLimits::load().pack(options))
 }
 pub fn listening(options: u32) -> bool {
     options & (ENABLED | PAUSED) == ENABLED && options & FORMATS != 0
@@ -133,6 +165,17 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     match command {
         STATUS => {}
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
+        CLIP_COUNTS => return tools::clipboard_counts(),
+        c if c & !0xffff_ffff == CLIP_SAVE => {
+            let value = c as u32;
+            if ClipboardLimits::unpack(value).is_none()
+                || (value & ENABLED != 0 && value & FORMATS == 0)
+                || !preferences::set("Clipboard", value)
+            {
+                return 0;
+            }
+            tools::sync_clipboard();
+        }
         c if c & !31 == CLIP_SETTINGS => {
             let options = (c & 31) as u32;
             if !set_clipboard_options(options) {

@@ -15,7 +15,6 @@ use std::{
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
 const MAGIC: &[u8; 8] = b"HLNCLP01";
-const RETAIN: u64 = 30 * 86400;
 const INDEX: &str = "records.bin";
 pub(super) fn now() -> u64 {
     SystemTime::now()
@@ -245,7 +244,11 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(bad)?)
         .join("Highlighter-Native")
         .join("History-v1");
-    let mut h = History::default();
+    let limits = ClipboardLimits::load();
+    let mut h = History {
+        limits,
+        ..History::default()
+    };
     let mut archive = Archive {
         root: root.clone(),
         files: HashSet::new(),
@@ -253,7 +256,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let mut last = Vec::new();
     let path = root.join(INDEX);
     if path.try_exists()? {
-        let blob = read(&path, 16 + MAX_ITEMS * 17)?;
+        let blob = read(&path, 16 + MAX_INDEX * 17)?;
         let data = blob.data();
         if data.len() < 16 || data[..8] != *MAGIC || (data.len() - 16) % 17 != 0 {
             return Err(bad());
@@ -263,6 +266,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             return Err(bad());
         }
         let now = now();
+        let mut ordinary = 0;
         for row in data[16..].chunks_exact(17) {
             let id = usize::from_le_bytes(row[..8].try_into().unwrap());
             let stamp = u64::from_le_bytes(row[8..16].try_into().unwrap());
@@ -275,8 +279,11 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
                 pinned: row[16] == 1,
             };
             last.push(meta);
-            if !meta.pinned && now.saturating_sub(stamp) > RETAIN {
-                continue;
+            if !meta.pinned {
+                if now.saturating_sub(stamp) >= limits.days * 86400 || ordinary >= limits.ordinary {
+                    continue;
+                }
+                ordinary += 1;
             }
             let item = meta.load(&root)?;
             let image = item.thumbnail.is_some();

@@ -1,0 +1,294 @@
+use super::*;
+use gpui::{Pixels, relative};
+use std::cell::Cell;
+
+pub(super) struct Controls {
+    limit: Entity<input::TextInput>,
+    days: Entity<input::TextInput>,
+    counts: Option<(usize, usize)>,
+    rail: Rc<Cell<Bounds<Pixels>>>,
+    dragging: bool,
+}
+impl Controls {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let limits = ClipboardLimits::load();
+        let limit = input::field(
+            cx,
+            w,
+            "普通记录数量上限",
+            "100–5000",
+            2,
+            limits.ordinary.to_string(),
+        );
+        let days = input::field(
+            cx,
+            w,
+            "普通记录保留天数",
+            "1–365",
+            3,
+            limits.days.to_string(),
+        );
+        for field in [&limit, &days] {
+            field.update(cx, |input, _| input.compact = true);
+            cx.observe(field, |home, _, cx| {
+                home.message = None;
+                cx.notify();
+            })
+            .detach();
+        }
+        Self {
+            limit,
+            days,
+            counts: None,
+            rail: Rc::default(),
+            dragging: false,
+        }
+    }
+    fn limits(&self, cx: &App) -> Result<ClipboardLimits, &'static str> {
+        let ordinary = self
+            .limit
+            .read(cx)
+            .query()
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (100..=5000).contains(n))
+            .ok_or("普通记录数量上限应为 100 到 5000 之间的整数")?;
+        let days = self
+            .days
+            .read(cx)
+            .query()
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=365).contains(n))
+            .ok_or("普通记录保留天数应为 1 到 365 之间的整数")?;
+        Ok(ClipboardLimits { ordinary, days })
+    }
+}
+
+fn numeric(name: &'static str, range: &'static str, field: &Entity<input::TextInput>) -> Div {
+    row()
+        .child(div().flex_1().child(name))
+        .child(note(range))
+        .child(
+            div()
+                .w(px(108.))
+                .border_1()
+                .rounded_md()
+                .border_color(rgb(0xd7e1ec))
+                .overflow_hidden()
+                .child(field.clone()),
+        )
+}
+
+impl Home {
+    pub(super) fn refresh_counts(&mut self, w: &Window) {
+        let counts = Self::request(w, CLIP_COUNTS);
+        self.clips.counts = (counts >> 32 == 1).then_some((counts & 65535, (counts >> 16) & 65535));
+    }
+    fn save_clipboard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let value = self.clipboard_draft();
+        if value & ENABLED != 0 && value & FORMATS == 0 {
+            self.message = Some("请至少选择一种记录类型");
+            cx.notify();
+            return;
+        }
+        let next = match self.clips.limits(cx) {
+            Ok(limits) => limits,
+            Err(e) => {
+                self.message = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let previous = ClipboardLimits::load();
+        if next.ordinary < previous.ordinary || next.days < previous.days {
+            let answer = w.prompt(
+                gpui::PromptLevel::Warning,
+                "降低上限可能清理普通记录。置顶记录不会自动删除。继续保存？",
+                None,
+                &["保存设置", "取消"],
+                cx,
+            );
+            cx.spawn_in(w, async move |home, cx| {
+                if let Ok(0) = answer.await {
+                    let _ = home.update_in(cx, |this, w, cx| {
+                        if this.clips.limits(cx) == Ok(next) && this.clipboard_draft() == value {
+                            this.commit_clipboard(next, value, w, cx)
+                        }
+                    });
+                }
+            })
+            .detach();
+        } else {
+            self.commit_clipboard(next, value, w, cx);
+        }
+    }
+    fn commit_clipboard(
+        &mut self,
+        limits: ClipboardLimits,
+        options: u32,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let status = Self::request(w, CLIP_SAVE | limits.pack(options) as usize);
+        if status == 0 {
+            self.message = Some("剪贴板设置未保存");
+        } else {
+            self.states = status;
+            self.draft = None;
+            self.message = Some("已保存剪贴板设置");
+            self.refresh_counts(w);
+        }
+        cx.notify();
+    }
+    fn drag_limit(&mut self, x: Pixels, w: &mut Window, cx: &mut Context<Self>) {
+        let rail = self.clips.rail.get();
+        if rail.size.width <= px(0.) {
+            return;
+        }
+        let t = ((x - rail.left()) / rail.size.width).clamp(0., 1.);
+        let text = (100 + (4900. * t).round() as usize).to_string();
+        self.clips.limit.update(cx, |field, cx| {
+            if field.query() != text && !field.composing() {
+                let n = field.query().encode_utf16().count();
+                field.replace_text_in_range(Some(0..n), &text, w, cx);
+            }
+        });
+    }
+    fn preview_limit(&self, cx: &mut Context<Self>) -> Div {
+        let Some((ordinary, pins)) = self.clips.counts else {
+            return row().child(note("启用剪贴板历史后可按当前记录数预览。"));
+        };
+        let value = self
+            .clips
+            .limit
+            .read(cx)
+            .query()
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(100)
+            .clamp(100, 5000);
+        let ratio = (value - 100) as f32 / 4900.;
+        let rail = self.clips.rail.clone();
+        let amount = ordinary.saturating_sub(value);
+        let effect = if amount == 0 {
+            "不会淘汰普通记录".to_string()
+        } else {
+            format!("将淘汰 {amount} 条普通记录")
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child("降低数量上限预览")
+                            .child(note("预计值，并发复制与保留天数也会影响最终数量。")),
+                    )
+                    .child(
+                        div()
+                            .id("limit-slider")
+                            .flex_1()
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .px(px(8.))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, e, w, cx| {
+                                    this.clips.dragging = true;
+                                    this.drag_limit(e.position.x, w, cx);
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|this, e, w, cx| {
+                                if this.clips.dragging
+                                    && e.pressed_button == Some(MouseButton::Left)
+                                {
+                                    this.drag_limit(e.position.x, w, cx)
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.clips.dragging = false),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.clips.dragging = false),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(rgb(0xd8e4f2))
+                                    .child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| rail.set(bounds),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .h_full()
+                                            .w(relative(ratio))
+                                            .rounded_full()
+                                            .bg(rgb(0x155fb0)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(relative(ratio))
+                                            .ml(px(-7.))
+                                            .top(px(-5.))
+                                            .size(px(14.))
+                                            .rounded_full()
+                                            .bg(rgb(0x155fb0)),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(note(format!(
+                "上限 {value}，{effect}，置顶 {pins} 条保留。"
+            )))
+    }
+    pub(super) fn clipboard_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
+        let mut view = container.child(note(
+            "本地加密保存文本、链接、静态图片和复制的文件路径。关闭后停止采集并保留历史。",
+        ));
+        for (flag, label, detail) in [
+            (ENABLED, "启用剪贴板历史", "复制敏感内容前请暂停记录。"),
+            (PAUSED, "暂停记录", "暂停期间保留已有记录。"),
+            (TEXT, "记录文本与链接", "包括多行文本和网页地址。"),
+            (IMAGES, "记录静态图片", "保存静态图片。"),
+            (FILES, "记录复制的文件（仅保存路径）", "不读取文件内容。"),
+        ] {
+            view = view.child(self.setting(CLIP_SETTINGS | flag as usize, label, detail, 0, cx));
+        }
+        let summary = match self.clips.counts {
+            Some((ordinary, pins)) => format!("普通记录 {ordinary} 条，置顶记录 {pins} 条"),
+            None => "启用后管理已保存记录。".into(),
+        };
+        view.child(numeric("普通记录数量上限","100–5000",&self.clips.limit))
+            .child(numeric("普通记录保留天数","1–365",&self.clips.days))
+            .child(div().flex().justify_end().child(control("save-clips","保存设置",true)
+                .on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
+            .child(row().child(div().flex_1().child("剪贴板历史").child(note(summary)))
+                .child(control("open-clips","打开历史面板",false).on_click(cx.listener(|this,_,w,cx|this.send(CLIPBOARD,w,cx))))
+                .child(control("refresh-clips","刷新",false).on_click(cx.listener(|this,_,w,cx|{this.refresh_counts(w);cx.notify()}))))
+            .child(row().child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx)))
+            .child(title("容量与保留"))
+            .child(note("置顶记录不占普通上限，不会自动淘汰。文本与路径共用 1 MiB，图片像素数据共用 64 MiB。"))
+            .child(self.preview_limit(cx))
+    }
+}

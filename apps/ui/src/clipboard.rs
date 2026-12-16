@@ -481,6 +481,9 @@ impl Panel {
             self.status = "内容已更新，跳过旧请求";
         } else {
             let background = origin.background(self.intent, self.preview);
+            if self.session && self.history.expire() {
+                self.refresh(self.selected, cx);
+            }
             let keep = self.selected.filter(|_| background);
             match result.and_then(|item| self.history.insert_preserving(item, keep)) {
                 Ok(id) => {
@@ -632,6 +635,12 @@ impl Panel {
         self.invalidate_intent();
         self.confirming = false;
         self.stop_reads();
+        if self.session {
+            if self.history.apply_limits(prefs::ClipboardLimits::load()) {
+                self.refresh(self.selected, cx);
+            }
+            native::publish_counts(self.history.counts());
+        }
         self.options = options;
         self.media = options & (prefs::IMAGES | prefs::FILES) != 0;
         if !prefs::listening(options) {

@@ -70,6 +70,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
     })
 }
 
+mod history;
 mod recorder;
 mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
@@ -131,6 +132,7 @@ const COMMANDS: [(usize, &str, &str, &str); 9] = [
 struct Home {
     states: usize,
     toolbar: ToolbarSettings,
+    clips: history::Controls,
     draft: Option<u32>,
     page: usize,
     tab: usize,
@@ -271,6 +273,9 @@ impl Home {
                     (2, 0, "记录文本和链接"),
                     (2, 0, "记录图片"),
                     (2, 0, "记录文件"),
+                    (2, 0, "普通记录数量上限"),
+                    (2, 0, "普通记录保留天数"),
+                    (2, 0, "容量与保留"),
                     (3, 0, "截图时包含主界面"),
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
@@ -287,6 +292,7 @@ impl Home {
         let mut home = Self {
             states: 0,
             toolbar: ToolbarSettings::default(),
+            clips: history::Controls::new(w, cx),
             draft: None,
             page: 0,
             tab: 0,
@@ -332,6 +338,9 @@ impl Home {
     }
     fn refresh(&mut self, w: &Window) {
         self.states = Self::request(w, STATUS);
+        if self.page == 2 {
+            self.refresh_counts(w);
+        }
         if self.states != 0 && self.recording.is_none() {
             if let Some(toolbar) = ToolbarSettings::decode(Self::request(w, TOOLBAR_GET) as u32) {
                 self.toolbar = toolbar;
@@ -363,6 +372,9 @@ impl Home {
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.page = page;
+        if page == 2 {
+            self.refresh_counts(w);
+        }
         self.tab = tab;
         self.message = None;
         self.hits.clear();
@@ -553,73 +565,11 @@ impl Home {
     fn clipboard_draft(&self) -> u32 {
         self.draft.unwrap_or((self.states >> 16) as u32 & 31)
     }
-    fn save_clipboard(&mut self, w: &Window, cx: &mut Context<Self>) {
-        let value = self.clipboard_draft();
-        if value & ENABLED != 0 && value & FORMATS == 0 {
-            self.message = Some("请至少选择一种记录类型");
-        } else {
-            let status = Self::request(w, CLIP_SETTINGS | value as usize);
-            if status == 0 {
-                self.message = Some("剪贴板设置未保存");
-            } else {
-                self.states = status;
-                self.draft = None;
-                self.message = Some("已保存剪贴板设置");
-            }
-        }
-        cx.notify();
-    }
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let box_ = div().flex().flex_col().gap(px(8.));
         match self.page {
             1 => self.toolbar_page(box_, cx),
-            2 => {
-                let mut view = box_.child(title("剪贴板历史"));
-                for (flag, label, detail) in [
-                    (
-                        ENABLED,
-                        "启用剪贴板历史",
-                        "启用后在本机加密保存新复制的内容。复制敏感内容前请暂停。",
-                    ),
-                    (PAUSED, "暂停记录", "暂停期间保留已有记录。"),
-                    (TEXT, "记录文本和链接", "包括多行文本和网页地址。"),
-                    (IMAGES, "记录图片", "保存静态图片。"),
-                    (FILES, "记录文件", "仅记录文件路径。"),
-                ] {
-                    view = view.child(self.setting(
-                        CLIP_SETTINGS | flag as usize,
-                        label,
-                        detail,
-                        0,
-                        cx,
-                    ));
-                }
-                view.child(
-                    div().flex().justify_end().child(
-                        control("save-clips", "保存", true)
-                            .on_click(cx.listener(|this, _, w, cx| this.save_clipboard(w, cx))),
-                    ),
-                )
-                .child(
-                    row()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child("剪贴板面板")
-                                .child(note("本地加密保存，启动时清理超过 30 天的普通记录。")),
-                        )
-                        .child(
-                            control("clipboard", "打开面板", true).on_click(
-                                cx.listener(|this, _, w, cx| this.send(CLIPBOARD, w, cx)),
-                            ),
-                        ),
-                )
-                .child(
-                    row()
-                        .child(div().flex_1().child("打开剪贴板历史"))
-                        .child(self.shortcut(CLIPBOARD, cx)),
-                )
-            }
+            2 => self.clipboard_page(box_, cx),
             3 => box_
                 .child(title("截图"))
                 .child(self.setting(

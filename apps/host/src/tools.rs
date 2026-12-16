@@ -327,7 +327,32 @@ pub(super) fn sync_clipboard() {
                 .map(UiChild::id)
         }
     });
-    let Some(pid) = pid else { return };
+    if let Some(hwnd) = pid.and_then(panel_control) {
+        unsafe {
+            PostMessageW(hwnd, home::CLIP_UPDATE, 0, 0);
+        }
+    }
+}
+pub(super) fn clipboard_counts() -> isize {
+    let pid = STATE.with_borrow(|s| s.tools.as_ref()?.clipboard.as_ref().map(UiChild::id));
+    let Some(window) = pid.and_then(panel_control) else {
+        return 0;
+    };
+    let mut counts = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            window,
+            home::CLIP_STATS,
+            0,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            120,
+            &mut counts,
+        );
+    }
+    counts as isize
+}
+fn panel_control(pid: u32) -> Option<HWND> {
     let mut window = null_mut();
     unsafe {
         loop {
@@ -338,13 +363,12 @@ pub(super) fn sync_clipboard() {
                 home::CLIP_CONTROL,
             );
             if window.is_null() {
-                break;
+                return None;
             }
             let mut actual = 0;
             GetWindowThreadProcessId(window, &mut actual);
             if actual == pid {
-                PostMessageW(window, home::CLIP_UPDATE, 0, 0);
-                break;
+                return Some(window);
             }
         }
     }

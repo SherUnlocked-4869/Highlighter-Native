@@ -4,7 +4,11 @@ use super::formats::{Bitmap, Content};
 use gpui::RenderImage;
 use std::sync::Arc;
 
-const MAX_ITEMS: usize = 150;
+use highlighter_host::home::ClipboardLimits;
+#[cfg(test)]
+const MAX_ITEMS: usize = 500;
+// Bound index size independently of the user-selected limit on ordinary rows.
+const MAX_INDEX: usize = 65_535;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_PIXELS: usize = 64 * 1024 * 1024;
 const MAX_OCR_BYTES: usize = 256 * 1024;
@@ -233,6 +237,8 @@ impl Item {
 #[derive(Default)]
 pub(super) struct History {
     items: Vec<Item>,
+    limits: ClipboardLimits,
+    next_expiration: u64,
     next: usize,
     bytes: usize,
     pixels: usize,
@@ -240,9 +246,51 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn counts(&self) -> usize {
+        let pins = self.items.partition_point(|item| item.pinned);
+        (1usize << 32) | (pins << 16) | (self.items.len() - pins)
+    }
+    pub(super) fn apply_limits(&mut self, limits: ClipboardLimits) -> bool {
+        self.limits = limits;
+        let now = archive::now();
+        let age = limits.days * 86400;
+        let mut ordinary = 0;
+        let mut next = u64::MAX;
+        let before = self.items.len();
+        self.items.retain_mut(|item| {
+            if item.pinned {
+                return true;
+            }
+            let expires = if item.recorded == 0 {
+                u64::MAX
+            } else {
+                item.recorded.saturating_add(age)
+            };
+            if now < expires && ordinary < limits.ordinary {
+                ordinary += 1;
+                next = next.min(expires);
+                return true;
+            }
+            if let Some(image) = item.thumbnail.take() {
+                self.pixels -= item.cost;
+                self.retired.push(image);
+            } else {
+                self.bytes -= item.cost;
+            }
+            false
+        });
+        self.next_expiration = next;
+        self.items.len() != before
+    }
+    pub(super) fn expire(&mut self) -> bool {
+        self.next_expiration <= archive::now() && self.apply_limits(self.limits)
+    }
     pub(super) fn recorded(&mut self, id: usize) {
         if let Some(item) = self.items.iter_mut().find(|v| v.id == id) {
             item.recorded = archive::now();
+            self.next_expiration = self
+                .next_expiration
+                .min(item.recorded.saturating_add(self.limits.days * 86400));
         }
     }
     // The searchable result belongs to the exact bitmap. Removing an item
@@ -348,7 +396,11 @@ impl History {
     pub fn pin(&mut self, id: usize) {
         if let Some(mut item) = self.take(id) {
             item.pinned = !item.pinned;
+            if !item.pinned && item.recorded != 0 {
+                item.recorded = archive::now();
+            }
             self.place(item);
+            self.apply_limits(self.limits);
         }
     }
     pub fn clear_unpinned(&mut self) {
@@ -441,7 +493,9 @@ impl History {
             .filter(|v| kept(v) && v.thumbnail.is_some() == image)
             .map(|v| v.cost)
             .sum();
-        if self.items.len() >= MAX_ITEMS && self.items.iter().all(&kept)
+        let max_items =
+            MAX_INDEX.min(self.limits.ordinary + self.items.partition_point(|item| item.pinned));
+        if self.items.len() >= max_items && self.items.iter().all(&kept)
             || incoming.cost > limit - reserved
         {
             return Err(full);
@@ -456,7 +510,7 @@ impl History {
                 .id;
             self.remove(old);
         }
-        if self.items.len() >= MAX_ITEMS {
+        if self.items.len() >= max_items {
             self.remove(self.items.iter().rev().find(|v| !kept(v)).unwrap().id);
         }
         self.next += 1;
