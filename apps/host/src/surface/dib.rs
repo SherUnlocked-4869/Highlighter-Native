@@ -53,7 +53,7 @@ impl Drop for Locked {
         }
     }
 }
-pub(super) struct Packed {
+pub(crate) struct Packed {
     handle: HGLOBAL,
     bytes: usize,
 }
@@ -131,7 +131,7 @@ impl Packed {
             Some(packed)
         }
     }
-    pub(super) fn inspect<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    pub(crate) fn inspect<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
         unsafe {
             let ptr = GlobalLock(self.handle);
             if ptr.is_null() {

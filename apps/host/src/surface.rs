@@ -8,6 +8,8 @@ mod export;
 mod pin;
 mod precision;
 mod save;
+mod session;
+pub(super) use dib::Packed;
 use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
 mod placement;
@@ -162,12 +164,12 @@ impl Canvas {
             if !crop && !self.editor.hide_tools {
                 let label = if self.editing {
                     wide(&format!(
-                        "{} × {}    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    直接输入文字    Ctrl+S 保存    Esc 退出",
+                        "{} × {}    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    直接输入文字    Ctrl+S 保存    Esc 退出",
                         a.w, a.h
                     ))
                 } else {
                     wide(
-                        "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车贴图    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出",
+                        "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车贴图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出",
                     )
                 };
                 dib::select_caption_font(dc);
@@ -219,11 +221,14 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 && c.pass.interactive()
                 && !c.editor.composing
                 && !c.editor.busy()
-                && (!c.pinned || matches!(action, Action::Copy | Action::Save))
+                && (!c.pinned || matches!(action, Action::Copy | Action::Save | Action::Recognize))
         })
     });
     if !ready {
         return;
+    }
+    if action != Action::Recognize {
+        session::changed(hwnd);
     }
     unsafe {
         match action {
@@ -231,6 +236,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             Action::Undo | Action::Redo => update(hwnd, |c| {
                 c.editor.revise(action == Action::Redo, &mut c.caption)
             }),
+            Action::Recognize => session::start(hwnd),
             Action::Save | Action::Copy => {
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0
                     || GetForegroundWindow() != hwnd
@@ -302,6 +308,19 @@ fn update(hwnd: HWND, f: impl FnOnce(&mut Canvas)) {
     })
 }
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN
+            | WM_MOUSEMOVE
+            | WM_LBUTTONUP
+            | WM_KEYDOWN
+            | WM_CHAR
+            | WM_RBUTTONUP
+            | WM_HOTKEY
+    ) && session::hidden(hwnd)
+    {
+        return 0;
+    }
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
     unsafe {
         match msg {
@@ -342,15 +361,30 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_TIMER if wp == export::TIMER => export::progress(hwnd),
             WM_LBUTTONDOWN => {
-                if !CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pass.interactive()))
-                {
+                let Some(button) = CANVASES.with_borrow(|all| {
+                    let c = all.get(&hwnd)?;
+                    let button = c.button(p);
+                    if !c.pass.interactive()
+                        || (button == Some(Action::Recognize)
+                            && (c.editor.composing
+                                || c.editor.busy()
+                                || session::waiting()
+                                || !session::foreground(hwnd)))
+                    {
+                        return None;
+                    }
+                    Some(button)
+                }) else {
                     return 0;
+                };
+                if button != Some(Action::Recognize) {
+                    session::changed(hwnd);
                 }
                 let mut drag = false;
                 update(hwnd, |c| {
                     if c.pinned {
                         drag = true
-                    } else if let Some(action) = c.button(p) {
+                    } else if let Some(action) = button {
                         c.editor.pressed = Some(action);
                         c.editor.copy_start = None;
                         if action == Action::Copy
@@ -426,7 +460,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }),
             WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
                 update(hwnd, |c| {
-                    c.editor.composing = msg == WM_IME_STARTCOMPOSITION
+                    c.editor.composing = msg == WM_IME_STARTCOMPOSITION;
+                    if c.editor.composing || msg == WM_KILLFOCUS {
+                        session::changed(hwnd);
+                    }
+                    if c.editor.pressed == Some(Action::Recognize) {
+                        c.editor.pressed = None;
+                    }
                 });
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
@@ -438,6 +478,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_KEYDOWN if wp == VK_ESCAPE as usize => {
                 DestroyWindow(hwnd);
+            }
+            WM_KEYDOWN
+                if wp == VK_O as usize
+                    && GetKeyState(VK_CONTROL.into()) < 0
+                    && GetKeyState(VK_SHIFT.into()) < 0
+                    && GetKeyState(VK_MENU.into()) >= 0 =>
+            {
+                if lp & (1 << 30) == 0 {
+                    execute(hwnd, Action::Recognize);
+                }
             }
             WM_KEYDOWN
                 if wp == VK_C as usize
@@ -461,6 +511,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 ) =>
             {
                 if wp != VK_F7 as usize || lp & (1 << 30) == 0 {
+                    session::changed(hwnd);
                     update(hwnd, |c| {
                         c.reframe(wp as u16, GetKeyState(VK_SHIFT.into()) < 0)
                     });
@@ -468,11 +519,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_CHAR if wp == 1 && GetKeyState(VK_CONTROL.into()) < 0 => {
+                session::changed(hwnd);
                 update(hwnd, |c| c.reframe(VK_A, false));
                 InvalidateRect(hwnd, null_mut(), 0);
             }
-            // Both copy shortcuts can produce ETX. Shift may already be up when it arrives.
-            WM_CHAR if wp == 3 => {}
+            // Copy and OCR are handled at key down. Ignore their translated controls.
+            WM_CHAR if matches!(wp, 3 | 15) => {}
             WM_CHAR if matches!(wp, 19 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
                 if wp == 19 && lp & (1 << 30) != 0 {
                     return 0;
@@ -489,6 +541,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_CHAR => {
                 update(hwnd, |c| {
                     if c.editing && !c.pinned {
+                        session::changed(hwnd);
                         c.editor.text(&mut c.caption, wp);
                     }
                 });
@@ -496,6 +549,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_RBUTTONUP | WM_HOTKEY => {
                 if let Some(request) = pin::request(msg, wp, lp) {
+                    session::changed(hwnd);
                     pin::change(hwnd, request);
                 }
             }
@@ -508,6 +562,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 1;
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                session::changed(hwnd);
                 if let Some((a, pinned)) = placement::current(hwnd) {
                     let suggested = if msg == WM_DPICHANGED {
                         (lp as *const RECT).as_ref().copied()
@@ -537,6 +592,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
+                session::detach(hwnd);
                 export::detach(hwnd);
                 UnregisterHotKey(hwnd, pin::RECOVER as i32);
                 CANVASES.with_borrow_mut(|m| m.remove(&hwnd));
@@ -546,7 +602,18 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     }
     0
 }
+pub(super) fn has_suspended() -> bool {
+    session::suspended().is_some()
+}
+
+pub(super) fn recognized(hwnd: HWND, token: usize, result: Result<(), &'static str>) -> bool {
+    session::complete(hwnd, token, result)
+}
+
 pub fn open(owner: HWND, quiet: bool) {
+    if !quiet && session::resume() {
+        return;
+    }
     if CANVASES.with_borrow(|m| m.values().any(|c| !c.pinned)) {
         return;
     }

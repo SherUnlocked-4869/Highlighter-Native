@@ -642,6 +642,17 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1)
     };
+    #[cfg(feature = "input-probe")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--session-link-probe")
+    {
+        if let Err(e) = highlighter_host::session_probe() {
+            eprintln!("session probe: {e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if std::env::args_os().any(|arg| arg == "--clipboard") {
         clipboard::launch();
         return;

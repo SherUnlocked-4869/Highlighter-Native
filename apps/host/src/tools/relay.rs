@@ -1,0 +1,309 @@
+//! Only UI-thread state decides which child receives an item. No HWND message
+//! carries an offer, a pointer, or permission to read the system clipboard.
+use super::*;
+use platform_win::session::{Ack, Kind, Offer, Pipe};
+use std::{
+    io::{self, PipeReader, PipeWriter},
+    os::windows::io::AsRawHandle,
+    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    thread,
+};
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
+
+pub(crate) const ARRIVAL: u32 = WM_APP + 44;
+pub(crate) const RECEIPT: u32 = WM_APP + 45;
+pub(crate) const TRANSFER_TIMER: usize = 44;
+const LIMIT: Duration = Duration::from_secs(7);
+const BUSY: &str = "剪贴板正在处理其他操作，请稍后再试";
+const UNKNOWN: &str = "未收到回执，请查看剪贴板面板";
+
+#[cfg(feature = "session-probe")]
+mod probe;
+#[cfg(feature = "session-probe")]
+pub use probe::session_probe;
+
+struct Handles(PipeReader, PipeWriter);
+impl Handles {
+    fn take(child: &mut UiChild) -> io::Result<Self> {
+        Ok(Self(
+            child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
+            child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?,
+        ))
+    }
+    fn connect(self, kind: Kind) -> io::Result<Pipe> {
+        Pipe::host(self.0, self.1, kind)
+    }
+}
+
+enum Link {
+    Fresh(Handles),
+    Ready(Pipe),
+}
+
+enum Payload {
+    Text(String),
+    Screenshot(surface::Packed),
+}
+
+impl Link {
+    fn send(self, payload: Payload) -> io::Result<(Pipe, Ack)> {
+        let mut pipe = match self {
+            Self::Fresh(handles) => handles.connect(Kind::Panel)?,
+            Self::Ready(pipe) => pipe,
+        };
+        let result = match payload {
+            Payload::Text(text) => pipe.offer_text(&text)?,
+            Payload::Screenshot(image) => image
+                .inspect(|bytes| pipe.offer_dib(bytes))
+                .ok_or(io::ErrorKind::InvalidData)??,
+        };
+        Ok((pipe, result))
+    }
+}
+
+enum Source {
+    Toolbar(SyncSender<Ack>),
+    Editor { hwnd: HWND, token: usize },
+}
+
+struct Pending {
+    source: Source,
+    pid: u32,
+    until: Instant,
+    result: Receiver<(Pipe, Ack)>,
+    worker: thread::JoinHandle<()>,
+}
+
+struct Selection {
+    text: String,
+    reply: SyncSender<Ack>,
+    until: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Relay {
+    incoming: Option<Receiver<Selection>>,
+    panel: Option<Link>,
+    pending: Option<Pending>,
+}
+
+impl Relay {
+    pub(super) fn stop(&mut self, hwnd: HWND) {
+        self.cancel_toolbar();
+        if let Some(pending) = self.pending.take() {
+            unsafe {
+                KillTimer(hwnd, TRANSFER_TIMER);
+                CancelSynchronousIo(pending.worker.as_raw_handle());
+            }
+        }
+        self.panel.take();
+    }
+
+    pub(super) fn cancel_toolbar(&mut self) {
+        self.incoming.take();
+    }
+
+    pub(super) fn toolbar(
+        &mut self,
+        host: HWND,
+        mut child: UiChild,
+        until: Instant,
+    ) -> io::Result<TimedChild> {
+        let handles = Handles::take(&mut child)?;
+        let owner = child.expire_at(until)?;
+        let (tx, rx) = sync_channel(1);
+        let host = host as usize;
+        thread::Builder::new()
+            .name("selection-receipt".into())
+            .spawn(move || {
+                let Ok(mut link) = handles.connect(Kind::Text) else {
+                    return;
+                };
+                let Ok(Offer::Text(text)) = link.receive() else {
+                    return;
+                };
+                let (reply, receipt) = sync_channel(1);
+                if tx.try_send(Selection { text, reply, until }).is_ok()
+                    && unsafe { PostMessageW(host as HWND, ARRIVAL, 0, 0) } != 0
+                    && let Ok(ack) =
+                        receipt.recv_timeout(until.saturating_duration_since(Instant::now()))
+                {
+                    let _ = link.respond(ack);
+                }
+            })?;
+        self.incoming = Some(rx);
+        Ok(owner)
+    }
+}
+
+impl Tools {
+    pub(super) fn ensure_panel(&mut self, passive: bool) -> Result<(u32, bool), &'static str> {
+        secondary().ok_or("没有可用副屏")?;
+        if let Some(child) = self.clipboard.as_ref().filter(|c| !c.exited()) {
+            return Ok((child.id(), false));
+        }
+        if self.relay.pending.is_some() {
+            return Err(BUSY);
+        }
+        let mut args = vec!["--secondary", "--clipboard", "--session-pipe"];
+        if passive {
+            args.push("--session-passive");
+        }
+        let mut child = child_path("highlighter-native.exe")
+            .and_then(|exe| UiChild::spawn(&exe, &args, true))
+            .map_err(|_| "无法启动剪贴板")?;
+        let handles = Handles::take(&mut child).map_err(|_| "无法连接剪贴板")?;
+        let pid = child.id();
+        self.relay.panel = Some(Link::Fresh(handles));
+        self.clipboard = Some(child);
+        Ok((pid, true))
+    }
+
+    fn submit(&mut self, host: HWND, source: Source, payload: Payload) -> Result<(), &'static str> {
+        if self.relay.pending.is_some() {
+            return Err(BUSY);
+        }
+        let (pid, _) = self.ensure_panel(true)?;
+        let link = self
+            .relay
+            .panel
+            .take()
+            .ok_or("连接已断开，请先查看面板并保留所需内容")?;
+        // Completion is event driven. Keep a slow fallback only while an
+        // exchange is active in case the worker exits or the queue is full.
+        let until = Instant::now() + LIMIT;
+        if unsafe { SetTimer(host, TRANSFER_TIMER, 1000, None) } == 0 {
+            self.relay.panel = Some(link);
+            return Err("无法设置收录时限");
+        }
+        let (tx, result) = sync_channel(1);
+        let window = host as usize;
+        let worker = thread::Builder::new()
+            .name("panel-offer".into())
+            .spawn(move || {
+                if let Ok(response) = link.send(payload) {
+                    let _ = tx.try_send(response);
+                }
+                drop(tx);
+                unsafe {
+                    PostMessageW(window as HWND, RECEIPT, 0, 0);
+                }
+            })
+            .map_err(|_| {
+                unsafe {
+                    KillTimer(host, TRANSFER_TIMER);
+                }
+                "无法启动收录任务"
+            })?;
+        self.relay.pending = Some(Pending {
+            source,
+            pid,
+            until,
+            result,
+            worker,
+        });
+        Ok(())
+    }
+}
+
+pub(crate) fn recognize(
+    hwnd: HWND,
+    token: usize,
+    image: surface::Packed,
+) -> Result<(), &'static str> {
+    STATE.with_borrow_mut(|s| {
+        let tools = s.tools.as_mut().ok_or("仅托盘模式支持收录识字")?;
+        tools.submit(
+            s.icon.hWnd,
+            Source::Editor { hwnd, token },
+            Payload::Screenshot(image),
+        )
+    })
+}
+
+pub(crate) fn incoming(host: HWND) {
+    STATE.with_borrow_mut(|s| {
+        let Some(tools) = s.tools.as_mut() else {
+            return;
+        };
+        let Some(item) = tools
+            .relay
+            .incoming
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        else {
+            return;
+        };
+        tools.relay.cancel_toolbar();
+        if tools.selection != Some(true)
+            || !tools.toolbar.as_ref().is_some_and(TimedChild::running)
+            || Instant::now() >= item.until
+        {
+            return;
+        }
+        if let Err(reason) = tools.submit(
+            host,
+            Source::Toolbar(item.reply.clone()),
+            Payload::Text(item.text),
+        ) {
+            tools.notice = Some(reason);
+            let _ = item.reply.try_send(if reason == BUSY {
+                Ack::Busy
+            } else {
+                Ack::Rejected
+            });
+        }
+    });
+}
+
+pub(crate) fn poll(host: HWND) {
+    let completed = STATE.with_borrow_mut(|s| {
+        let relay = &mut s.tools.as_mut()?.relay;
+        let pending = relay.pending.as_ref()?;
+        let ack = match pending.result.try_recv() {
+            Ok((pipe, ack)) => {
+                relay.panel = Some(Link::Ready(pipe));
+                Some(ack)
+            }
+            Err(TryRecvError::Empty) if Instant::now() < pending.until => return None,
+            Err(_) => {
+                // Keep the session (and existing entries) alive even when the
+                // channel breaks. An unanswered request is never retried.
+                unsafe {
+                    CancelSynchronousIo(pending.worker.as_raw_handle());
+                }
+                None
+            }
+        };
+        unsafe {
+            KillTimer(host, TRANSFER_TIMER);
+        }
+        Some((relay.pending.take()?, ack))
+    });
+    let Some((pending, ack)) = completed else {
+        return;
+    };
+    match pending.source {
+        Source::Toolbar(reply) => {
+            if let Some(ack) = ack {
+                let _ = reply.try_send(ack);
+            }
+        }
+        Source::Editor { hwnd, token } => {
+            let result = match ack {
+                Some(Ack::Stored) => Ok(()),
+                Some(Ack::Busy) => Err(BUSY),
+                Some(Ack::Rejected) => Err("请查看剪贴板的搜索条件或剩余容量"),
+                None => Err(UNKNOWN),
+            };
+            if surface::recognized(hwnd, token, result) {
+                let notice = reveal(pending.pid).err();
+                STATE.with_borrow_mut(|s| {
+                    if let Some(tools) = &mut s.tools {
+                        tools.notice = notice;
+                    }
+                });
+            }
+        }
+    }
+}

@@ -1,5 +1,7 @@
 mod surface;
 mod tools;
+#[cfg(feature = "session-probe")]
+pub use tools::session_probe;
 mod ui_process;
 use platform_win::*;
 use std::{
@@ -214,8 +216,13 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         if m.is_null() {
             return 0;
         }
+        let capture = if surface::has_suspended() {
+            w!("返回截图或贴图")
+        } else {
+            w!("副屏截图与贴图")
+        };
         let valid = AppendMenuW(m, MF_STRING, 1, w!("在副屏打开 Highlighter")) != 0
-            && AppendMenuW(m, MF_STRING, 4, w!("副屏截图与贴图")) != 0
+            && AppendMenuW(m, MF_STRING, 4, capture) != 0
             && STATE.with_borrow(|s| match &s.tools {
                 Some(tools) => tools.append(m, status),
                 None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
@@ -297,6 +304,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_TIMER if wp == REAP_TIMER => {
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
             }
+            tools::ARRIVAL => tools::incoming(hwnd),
+            tools::RECEIPT => tools::poll(hwnd),
+            WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
             WM_HOTKEY if wp == KEY as usize && tools::matches(lp, 0, VK_F1) => {
                 let (registered, quiet) =
                     STATE.with_borrow(|s| (s.hotkey == Some(true) && s.tools.is_some(), s.layout));

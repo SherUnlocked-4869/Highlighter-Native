@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 frame-probe = ["gpui/profiler"]
-input-probe = ["windows-sys/Win32_UI_Controls", "dep:windows-future"]
+input-probe = ["windows-sys/Win32_UI_Controls", "dep:windows-future", "highlighter-host/session-probe"]
 
 [dependencies]
 gpui.workspace = true

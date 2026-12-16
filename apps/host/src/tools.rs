@@ -1,6 +1,10 @@
 //! Session-only tray tools. The benchmark and layout instances have no Tools.
 use super::*;
 use ui_process::TimedChild;
+mod relay;
+#[cfg(feature = "session-probe")]
+pub use relay::session_probe;
+pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, recognize};
 
 const CLIPBOARD: usize = 5;
 const SCREENSHOT_KEY: usize = 6;
@@ -17,6 +21,7 @@ pub(super) struct Tools {
     clipboard_key: Option<bool>,
     selection: Option<bool>,
     toolbar: Option<TimedChild>,
+    relay: relay::Relay,
     notice: Option<&'static str>,
 }
 
@@ -59,6 +64,7 @@ impl Tools {
             }
         }
         self.toolbar.take();
+        self.relay.stop(hwnd);
     }
 
     pub fn close(self) {
@@ -111,6 +117,7 @@ pub(super) fn action(hwnd: HWND, action: usize) {
             SCREENSHOT_KEY => toggle(hwnd, KEY, 0, VK_F1, &mut s.hotkey),
             SELECTION_KEY => {
                 tools.toolbar.take();
+                tools.relay.cancel_toolbar();
                 toggle(hwnd, SELECTION_ID, MODS, VK_F8, &mut tools.selection)
             }
             CLIPBOARD_KEY => toggle(hwnd, CLIPBOARD_ID, MODS, VK_F9, &mut tools.clipboard_key),
@@ -164,20 +171,17 @@ fn open_clipboard() {
 }
 
 fn clipboard() -> Result<(), &'static str> {
-    secondary().ok_or("没有可用副屏")?;
-    let existing = STATE.with_borrow_mut(|s| -> Result<Option<u32>, &'static str> {
+    let (pid, fresh) = STATE.with_borrow_mut(|s| {
         let tools = s.tools.as_mut().ok_or("当前模式不可用")?;
-        if let Some(child) = tools.clipboard.as_ref().filter(|child| !child.exited()) {
-            return Ok(Some(child.id()));
-        }
-        tools.clipboard = Some(
-            child_path("highlighter-native.exe")
-                .and_then(|exe| UiChild::spawn(&exe, &["--secondary", "--clipboard"], false))
-                .map_err(|_| "无法启动剪贴板")?,
-        );
-        Ok(None)
+        tools.ensure_panel(false)
     })?;
-    let Some(pid) = existing else { return Ok(()) };
+    if fresh {
+        return Ok(());
+    }
+    reveal(pid)
+}
+
+fn reveal(pid: u32) -> Result<(), &'static str> {
     // Never activate an identically titled window belonging to another PID.
     // Keep the state borrow out of focus/restore operations.
     let mut window = null_mut();
@@ -249,16 +253,18 @@ pub(super) fn select(lp: isize) {
             tools.notice = Some("副屏不可用或前台已切换");
             return;
         }
-        let args: [&str; 5] = [
+        let args = [
             "--secondary",
             "--target-hwnd",
             &handle,
             "--target-pid",
             &process,
+            "--session-pipe",
         ];
+        tools.relay.cancel_toolbar();
         let launched = child_path("selection-toolbar.exe")
-            .and_then(|exe| UiChild::spawn(&exe, &args, false))
-            .and_then(|child| child.expire_at(until));
+            .and_then(|exe| UiChild::spawn(&exe, &args, true))
+            .and_then(|child| tools.relay.toolbar(s.icon.hWnd, child, until));
         tools.notice = launched.is_err().then_some("无法启动划词工具栏");
         tools.toolbar = launched.ok();
     });

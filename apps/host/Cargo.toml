@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+session-probe = []
+
 [dependencies]
 platform-win.workspace = true
 png = "=0.18.1"

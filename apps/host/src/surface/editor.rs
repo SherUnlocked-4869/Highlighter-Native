@@ -27,8 +27,9 @@ pub(super) enum Action {
     Copy,
     Save,
     Pin,
+    Recognize,
 }
-const BUTTONS: [(Action, &str); 9] = [
+const BUTTONS: [(Action, &str); 10] = [
     (Action::Pick(Tool::Pen), "画笔"),
     (Action::Pick(Tool::Box), "矩形"),
     (Action::Pick(Tool::Arrow), "箭头"),
@@ -38,6 +39,7 @@ const BUTTONS: [(Action, &str); 9] = [
     (Action::Copy, "复制"),
     (Action::Save, "保存"),
     (Action::Pin, "贴图"),
+    (Action::Recognize, "收录识字"),
 ];
 enum Edit {
     Ink(Tool, Vec<POINT>),
@@ -242,8 +244,10 @@ impl Editor {
 // Use the same physical bounds for painting and hit testing. Reserve no
 // part of the saved bitmap for controls, even on a full-screen selection.
 pub(super) fn buttons(a: Area, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
-    let w = 66.min((screen.w - 16).max(0) / BUTTONS.len() as i32);
-    let width = w * BUTTONS.len() as i32;
+    // Keep the original 594px envelope. The four-character label gets two slots.
+    let slots = BUTTONS.len() as i32 + 1;
+    let w = 54.min((screen.w - 16).max(0) / slots);
+    let width = w * slots;
     let x = (a.x + a.w - width).clamp(8, (screen.w - width - 8).max(8));
     let y = if a.y + a.h + 56 <= screen.h {
         a.y + a.h + 8
@@ -252,22 +256,22 @@ pub(super) fn buttons(a: Area, screen: Area) -> impl Iterator<Item = (Action, &'
     } else {
         (screen.h - 48).max(0)
     };
-    BUTTONS
-        .into_iter()
-        .enumerate()
-        .map(move |(i, (action, label))| {
-            let left = x + w * i as i32;
-            (
-                action,
-                label,
-                RECT {
-                    left,
-                    top: y,
-                    right: left + w,
-                    bottom: y + 40,
-                },
-            )
-        })
+    BUTTONS.into_iter().scan(x, move |left, (action, label)| {
+        let right = *left
+            + if action == Action::Recognize {
+                2 * w
+            } else {
+                w
+            };
+        let rect = RECT {
+            left: *left,
+            top: y,
+            right,
+            bottom: y + 40,
+        };
+        *left = right;
+        Some((action, label, rect))
+    })
 }
 impl Canvas {
     pub(super) fn button(&self, (x, y): Pt) -> Option<Action> {
