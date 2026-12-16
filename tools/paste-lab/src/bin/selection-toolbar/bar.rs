@@ -28,6 +28,9 @@ pub(super) fn screen() -> Option<Area> {
     Some(Area(r.left, r.top, r.right, r.bottom))
 }
 
+const MK_LBUTTON: WPARAM = 0x0001;
+const MK_SHIFT: WPARAM = 0x0004;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Choice {
     pub action: Action,
@@ -56,6 +59,28 @@ struct View {
     result: Option<Choice>,
     status: Option<&'static str>,
 }
+impl View {
+    fn check_press(&mut self, captured: bool, down: bool, private: bool) {
+        self.pressed = self.pressed.filter(|choice| {
+            captured && down && self.hover == Some(choice.action) && choice.private == private
+        });
+    }
+
+    fn update(self, hwnd: HWND) {
+        // ReleaseCapture can synchronously send WM_CAPTURECHANGED. Commit the
+        // cleared press first so a nested message cannot complete it twice.
+        let old = VIEW.replace(self);
+        unsafe {
+            if old.pressed.is_some() && self.pressed.is_none() && GetCapture() == hwnd {
+                ReleaseCapture();
+            }
+            if old.hover != self.hover || old.pressed != self.pressed {
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+    }
+}
+
 thread_local! {
     static VIEW: Cell<View> = const { Cell::new(View {
         layout: Layout::new(96, false),
@@ -184,8 +209,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 // Ignore a refresh during a committed click, including any
                 // reentrant delivery while the clipboard is open. Feedback
                 // is safe to dismiss once the action has finished.
-                let view = VIEW.get();
+                let mut view = VIEW.get();
                 if view.result.is_none() || view.status.is_some() {
+                    view.pressed = None;
+                    view.update(hwnd);
                     ShowWindow(hwnd, SW_HIDE);
                 }
             }
@@ -193,49 +220,79 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             | WM_DPICHANGED => {
                 let mut view = VIEW.get();
                 view.result = Some(Choice::CANCEL);
-                VIEW.set(view);
+                view.pressed = None;
+                view.update(hwnd);
                 ShowWindow(hwnd, SW_HIDE);
             }
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE => {
+            WM_CAPTURECHANGED
+            | WM_POINTERCAPTURECHANGED
+            | WM_MOUSELEAVE
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_XBUTTONDOWN => {
                 let mut view = VIEW.get();
-                if view.status.is_some() {
+                view.hover = None;
+                view.pressed = None;
+                view.update(hwnd);
+            }
+            WM_TIMER if wp == 1 && VIEW.get().pressed.is_some() => {
+                // Reuse the existing expiry timer only while a gesture is
+                // active. Async state is physical, including swapped buttons.
+                let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                    VK_RBUTTON
+                } else {
+                    VK_LBUTTON
+                };
+                let mut view = VIEW.get();
+                view.check_press(
+                    GetCapture() == hwnd,
+                    GetAsyncKeyState(button as i32) < 0,
+                    GetAsyncKeyState(VK_SHIFT as i32) < 0,
+                );
+                view.update(hwnd);
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                let mut view = VIEW.get();
+                if view.status.is_some() || view.result.is_some() {
                     return 0;
                 }
                 let hit = view.layout.hit(lp as i16 as i32, (lp >> 16) as i16 as i32);
-                if msg == WM_MOUSELEAVE {
-                    view.hover = None;
-                    view.pressed = None;
-                } else {
-                    view.hover = hit;
-                    // Bind the modifier to the hardware messages, not a later
-                    // async key state sampled after UIA calls.
-                    const MK_SHIFT: WPARAM = 0x0004;
-                    let private = wp & MK_SHIFT != 0;
-                    match msg {
-                        WM_MOUSEMOVE => {
-                            let mut tracking = TRACKMOUSEEVENT {
-                                cbSize: size_of::<TRACKMOUSEEVENT>() as _,
-                                dwFlags: TME_LEAVE,
-                                hwndTrack: hwnd,
-                                ..Default::default()
-                            };
-                            TrackMouseEvent(&mut tracking);
+                view.hover = hit;
+                let private = wp & MK_SHIFT != 0;
+                let down = wp & MK_LBUTTON != 0;
+                let track_leave = || {
+                    let mut tracking = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        ..Default::default()
+                    };
+                    TrackMouseEvent(&mut tracking) != 0
+                };
+                match msg {
+                    WM_MOUSEMOVE => {
+                        if !track_leave() {
+                            view.pressed = None;
+                        } else if view.pressed.is_some() {
+                            view.check_press(GetCapture() == hwnd, down, private);
                         }
-                        WM_LBUTTONDOWN if hardware_click() => {
-                            view.pressed = hit.map(|action| Choice { action, private });
-                        }
-                        WM_LBUTTONUP if hardware_click() => {
-                            if let Some(press) = view.pressed.take() {
-                                view.result = press.released(hit, private);
-                            }
-                        }
-                        _ => view.pressed = None,
                     }
+                    WM_LBUTTONDOWN
+                        if down && hit.is_some() && hardware_click() && track_leave() =>
+                    {
+                        SetCapture(hwnd);
+                        view.pressed = hit
+                            .filter(|_| GetCapture() == hwnd)
+                            .map(|action| Choice { action, private });
+                    }
+                    WM_LBUTTONUP if !down && GetCapture() == hwnd && hardware_click() => {
+                        if let Some(press) = view.pressed.take() {
+                            view.result = press.released(hit, private);
+                        }
+                    }
+                    _ => view.pressed = None,
                 }
-                let old = VIEW.replace(view);
-                if old.hover != view.hover || old.pressed != view.pressed {
-                    InvalidateRect(hwnd, null(), 0);
-                }
+                view.update(hwnd);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -248,8 +305,40 @@ impl Drop for Bar {
     fn drop(&mut self) {
         unsafe {
             KillTimer(self.0, 1);
+            if VIEW.get().pressed.is_some() && GetCapture() == self.0 {
+                ReleaseCapture();
+            }
             DestroyWindow(self.0);
         }
+    }
+}
+
+#[test]
+fn interaction_a_interrupted_toolbar_press_cannot_be_rearmed_by_returning() {
+    let choice = Choice {
+        action: Action::Copy,
+        private: true,
+    };
+    let button = Some(choice.action);
+    let mut held = View {
+        hover: button,
+        pressed: Some(choice),
+        ..VIEW.get()
+    };
+    held.check_press(true, true, true);
+    assert!(held.pressed == Some(choice));
+    for (hover, captured, down, shift) in [
+        (None, true, true, true),
+        (Some(Action::Lookup), true, true, true),
+        (button, false, true, true),
+        (button, true, false, true),
+        (button, true, true, false),
+    ] {
+        let mut view = View { hover, ..held };
+        view.check_press(captured, down, shift);
+        view.hover = button;
+        view.check_press(true, true, true);
+        assert!(view.pressed.is_none());
     }
 }
 impl Bar {
