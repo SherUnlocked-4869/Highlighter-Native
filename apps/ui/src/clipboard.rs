@@ -1296,6 +1296,7 @@ impl Render for Panel {
             cx.drop_image(old, Some(&mut *window));
         }
         self.prepare_sheet(cx);
+        self.prepare_sheet_drag(window, cx);
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
         let pinned = selected
@@ -1321,6 +1322,7 @@ impl Render for Panel {
             .on_action(cx.listener(|this, _: &Older, w, cx| this.move_from_key(1, w, cx)))
             .on_action(cx.listener(|this, _: &Newer, w, cx| this.move_from_key(-1, w, cx)))
             .capture_key_down(cx.listener(Self::shortcut))
+            .on_mouse_move(cx.listener(Self::move_sheet_drag))
             .child(self.header(window, cx))
             .child(
                 div()

@@ -1,5 +1,6 @@
 use super::*;
 use gpui::{HighlightStyle, SharedString, StyledText};
+mod selection;
 
 #[derive(Default)]
 pub(super) struct Sheet {
@@ -14,7 +15,7 @@ pub(super) struct Sheet {
     truncated: bool,
     anchor: usize,
     caret: usize,
-    dragging: bool,
+    drag: Option<selection::Drag>,
     fixed_width: Option<gpui::Pixels>,
 }
 
@@ -137,7 +138,9 @@ impl Panel {
             )]);
         }
         let layout = styled.layout().clone();
-        let start = layout.clone();
+        if let Some(drag) = &self.sheet.drag {
+            drag.layout.set(Some(layout.clone()));
+        }
         div()
             .w_full()
             .when_some(self.sheet.fixed_width, |d, width| d.w(width).flex_none())
@@ -152,35 +155,12 @@ impl Panel {
                     w.prevent_default();
                     w.focus(this.nav.handle(Stop::History), cx);
                     this.invalidate_intent();
-                    let idx = start.index_for_position(e.position).unwrap_or_else(|i| i);
-                    let idx = this.sheet.text.floor_char_boundary(idx);
-                    if !e.modifiers.shift {
-                        this.sheet.anchor = idx;
-                    }
-                    this.sheet.caret = idx;
-                    this.sheet.dragging = true;
+                    this.sheet.start_drag(e, layout.clone());
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
-                if !this.sheet.dragging || this.preview_revision != revision || !e.dragging() {
-                    return;
-                }
-                let idx = layout.index_for_position(e.position).unwrap_or_else(|i| i);
-                let idx = this.sheet.text.floor_char_boundary(idx);
-                if idx != this.sheet.caret {
-                    this.sheet.caret = idx;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.sheet.dragging = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.sheet.dragging = false),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_sheet_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sheet_drag))
     }
 
     pub(super) fn detail(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -422,6 +402,7 @@ impl Panel {
             .bg(rgb(0xf6f8fb))
             .text_color(rgb(0x152d47))
             .capture_key_down(cx.listener(Self::shortcut))
+            .on_mouse_move(cx.listener(Self::move_sheet_drag))
             .child(head)
             .child(body)
             .when(!ocr, |v| v.child(self.image_actions(item.id, revision, cx)))
@@ -452,6 +433,7 @@ impl Panel {
             cx.stop_propagation();
             if key == "a" {
                 self.invalidate_intent();
+                self.sheet.drag = None;
                 self.sheet.anchor = 0;
                 self.sheet.caret = self.sheet.text.len();
                 cx.notify();
