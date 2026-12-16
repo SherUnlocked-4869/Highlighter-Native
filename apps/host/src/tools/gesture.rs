@@ -148,6 +148,7 @@ pub(crate) fn handle(hwnd: HWND) {
         if tools.toolbar.as_ref().is_some_and(|bar| bar.owns(window)) {
             return;
         }
+        tools.relay.answers.cancel(hwnd);
         if matches!(event, Event::Select(_))
             && let Some(target) = Target::current()
             && target.window == window as usize
@@ -156,6 +157,7 @@ pub(crate) fn handle(hwnd: HWND) {
                 .as_ref()
                 .is_some_and(|p| p.id() == target.pid)
             && !s.child.as_ref().is_some_and(|p| p.id() == target.pid)
+            && !tools.relay.answers.owns(target.pid)
             && unsafe { SetTimer(hwnd, TIMER, 65, Some(finish)) } != 0
         {
             monitor.selection = Some((target, Instant::now()));

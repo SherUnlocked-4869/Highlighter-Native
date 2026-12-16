@@ -17,6 +17,9 @@ const LIMIT: Duration = Duration::from_secs(7);
 const BUSY: &str = "剪贴板正在处理其他操作，请稍后再试";
 const UNKNOWN: &str = "未收到回执，请查看剪贴板面板";
 
+mod answers;
+pub(crate) use answers::{has_answer, restore_answer};
+
 #[cfg(feature = "session-probe")]
 mod overlap;
 #[cfg(feature = "session-probe")]
@@ -69,7 +72,9 @@ impl Link {
                     match item.action {
                         SelectionAction::Collect => pipe.offer_text(text),
                         SelectionAction::Lookup => pipe.lookup(text),
-                        SelectionAction::Browse(_) => Ok(Ack::Rejected),
+                        SelectionAction::Browse(_) | SelectionAction::Answer(..) => {
+                            Ok(Ack::Rejected)
+                        }
                     }
                 })?
             }
@@ -111,6 +116,7 @@ enum SelectionAction {
     Collect,
     Lookup,
     Browse(bool),
+    Answer(Tool, [i32; 4]),
 }
 
 struct Selection {
@@ -201,6 +207,7 @@ fn intent_guard_cold_panel_drops_changed_expired_and_cancelled_selections() {
 #[derive(Default)]
 pub(super) struct Relay {
     incoming: Option<Receiver<Selection>>,
+    pub(super) answers: answers::Answers,
     panel: Option<Link>,
     pending: Option<Pending>,
 }
@@ -208,6 +215,8 @@ pub(super) struct Relay {
 impl Relay {
     pub(super) fn stop(&mut self, hwnd: HWND) {
         self.cancel_toolbar();
+        self.answers.cancel(hwnd);
+        self.answers = answers::Answers::default();
         if let Some(pending) = self.pending.take() {
             unsafe {
                 KillTimer(hwnd, TRANSFER_TIMER);
@@ -246,6 +255,9 @@ impl Relay {
                     Ok(Offer::Lookup(text)) => (SelectionAction::Lookup, text),
                     Ok(Offer::Search(text)) => (SelectionAction::Browse(false), text),
                     Ok(Offer::OpenLink(text)) => (SelectionAction::Browse(true), text),
+                    Ok(Offer::Answer(tool, text, bounds)) => {
+                        (SelectionAction::Answer(tool, bounds), text)
+                    }
                     _ => return,
                 };
                 let (reply, receipt) = sync_channel(1);
@@ -448,6 +460,7 @@ pub(crate) fn incoming(host: HWND) {
             SelectionAction::Lookup => Tool::Lookup,
             SelectionAction::Browse(true) => Tool::Open,
             SelectionAction::Browse(false) => Tool::Search,
+            SelectionAction::Answer(tool, _) => *tool,
         };
         if !tools.selection_enabled()
             || !tools.actions.enabled(requested)
@@ -457,31 +470,28 @@ pub(crate) fn incoming(host: HWND) {
             return;
         }
         let reply = item.reply.clone();
-        let lookup =
-            match item.action {
-                SelectionAction::Collect => None,
-                SelectionAction::Browse(open) => {
-                    if !tools.toolbar.as_ref().is_some_and(|bar| {
-                        bar.child.running() && matches!(bar.next, NextToolbar::Idle)
-                    }) {
-                        let _ = reply.try_send(Ack::Rejected);
-                    } else {
-                        browse(item, open, tools.actions.engine);
-                    }
-                    return;
+        let Some(bar) = tools
+            .toolbar
+            .as_ref()
+            .filter(|bar| bar.child.running() && matches!(bar.next, NextToolbar::Idle))
+        else {
+            let _ = reply.try_send(Ack::Rejected);
+            return;
+        };
+        let lookup = match item.action {
+            SelectionAction::Collect => None,
+            SelectionAction::Browse(open) => {
+                browse(item, open, tools.actions.engine);
+                return;
+            }
+            SelectionAction::Answer(tool, bounds) => {
+                if let Err(ack) = tools.relay.answers.open(host, item, tool, bounds) {
+                    let _ = reply.try_send(ack);
                 }
-                SelectionAction::Lookup => {
-                    let Some(bar) = tools
-                        .toolbar
-                        .as_ref()
-                        .filter(|bar| bar.child.running() && matches!(bar.next, NextToolbar::Idle))
-                    else {
-                        let _ = reply.try_send(Ack::Rejected);
-                        return;
-                    };
-                    Some((bar.child.pid, item.target))
-                }
-            };
+                return;
+            }
+            SelectionAction::Lookup => Some((bar.child.pid, item.target)),
+        };
         if let Err(reason) = tools.submit(
             host,
             Source::Toolbar {
@@ -503,6 +513,7 @@ pub(crate) fn incoming(host: HWND) {
 pub(crate) fn poll(host: HWND) {
     let completed = STATE.with_borrow_mut(|s| {
         let relay = &mut s.tools.as_mut()?.relay;
+        relay.answers.poll(host);
         let pending = relay.pending.as_ref()?;
         let ack = match pending.result.try_recv() {
             Ok((pipe, ack)) => {

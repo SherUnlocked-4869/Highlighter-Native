@@ -11,6 +11,7 @@ pub(super) use focus::Foreground;
 pub(super) use gesture::{EVENT as GESTURE, handle as gesture_event};
 mod relay;
 pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_image};
+pub(crate) use relay::{has_answer, restore_answer};
 #[cfg(feature = "session-probe")]
 pub use relay::{overlap_probe, session_probe};
 
@@ -120,6 +121,7 @@ impl Tools {
 
     fn dismiss(&mut self, hwnd: HWND) {
         focus::cancel_lookup(self, hwnd);
+        self.relay.answers.cancel(hwnd);
         if let Some(bar) = &mut self.toolbar {
             bar.next = NextToolbar::Dismiss;
             bar.dismiss_if_ready();
@@ -404,6 +406,7 @@ fn show_selection(target: Option<Target>) {
             return;
         };
         focus::cancel_lookup(tools, s.icon.hWnd);
+        tools.relay.answers.cancel(s.icon.hWnd);
         if let Some(bar) = tools.toolbar.as_mut().filter(|bar| bar.child.running()) {
             bar.next = request;
             bar.dismiss_if_ready();
