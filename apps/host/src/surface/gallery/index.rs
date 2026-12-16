@@ -142,7 +142,7 @@ impl Item {
         let stamp = self.stamp(&path).ok_or(GONE)?;
         let result = self.recognize();
         index_access()?;
-        if self.stamp(&path) != Some(stamp) {
+        if self.original().as_ref() != Some(&path) || self.stamp(&path) != Some(stamp) {
             return Err(GONE);
         }
         let side = path.with_extension("ocr");

@@ -3,14 +3,17 @@
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
 mod index;
+mod location;
 mod rows;
 pub use index::{Ocr, index_access, matches_text};
+use location::{Folder, directory};
+pub use location::{history_directory, set_history_directory};
 use std::{
     fs,
     io::{self, Read, Write},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -77,25 +80,6 @@ impl Source {
     }
 }
 
-fn directory(create: bool) -> io::Result<PathBuf> {
-    let mut path = crate::settings::data_root()?;
-    for root in [true, false] {
-        if !root {
-            path.push("Captures-v1");
-        }
-        if create
-            && let Err(e) = fs::create_dir(&path)
-            && e.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(e);
-        }
-        let m = fs::symlink_metadata(&path)?;
-        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-    }
-    Ok(path)
-}
 fn regular(path: &Path) -> io::Result<u64> {
     let m = fs::symlink_metadata(path)?;
     if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -118,6 +102,7 @@ fn bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
 }
 #[derive(Clone, Debug)]
 pub struct Item {
+    folder: Arc<Folder>,
     id: String,
     pub source: Source,
     pub width: u32,
@@ -131,9 +116,9 @@ impl Item {
     pub fn id(&self) -> &str {
         &self.id
     }
-    fn parse(name: &str, bytes: u64) -> Option<Self> {
+    fn parse(folder: &Arc<Folder>, name: &str, bytes: u64) -> Option<Self> {
         let id = name.strip_suffix(".png")?;
-        let mut parts = id.strip_prefix("HN1-")?.split('-');
+        let mut parts = id.strip_prefix(folder.prefix.as_str())?.split('-');
         let timestamp = parts.next()?;
         let local = parts.next()?;
         let source = parts.next()?;
@@ -163,6 +148,7 @@ impl Item {
             &local[12..]
         );
         Some(Self {
+            folder: Arc::clone(folder),
             id: id.into(),
             date,
             width,
@@ -174,7 +160,10 @@ impl Item {
         })
     }
     fn path(&self, ext: &str) -> io::Result<PathBuf> {
-        Ok(directory(false)?.join(&self.id).with_extension(ext))
+        if directory(false)? != *self.folder {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(self.folder.path.join(&self.id).with_extension(ext))
     }
     pub fn original(&self) -> Option<PathBuf> {
         let path = self.path("png").ok()?;
@@ -228,20 +217,21 @@ impl Item {
         })
     }
 }
-fn scan(dir: &Path, tags: bool) -> io::Result<Vec<Item>> {
+fn scan(dir: Folder, tags: bool) -> io::Result<Vec<Item>> {
+    let dir = Arc::new(dir);
     let mut items = Vec::new();
-    for entry in fs::read_dir(dir)?.flatten() {
+    for entry in fs::read_dir(&dir.path)?.flatten() {
         let name = entry.file_name();
         let Some(name) = name
             .to_str()
-            .filter(|v| v.starts_with("HN1-") && v.ends_with(".png"))
+            .filter(|v| v.starts_with(dir.prefix.as_str()) && v.ends_with(".png"))
         else {
             continue;
         };
         let Ok(bytes) = regular(&entry.path()) else {
             continue;
         };
-        let Some(mut item) = Item::parse(name, bytes) else {
+        let Some(mut item) = Item::parse(&dir, name, bytes) else {
             continue;
         };
         if tags {
@@ -261,12 +251,16 @@ fn scan(dir: &Path, tags: bool) -> io::Result<Vec<Item>> {
         items.push(item);
     }
     items.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+    if tags && directory(false)? != *dir {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     Ok(items)
 }
 pub fn list() -> Result<Vec<Item>, &'static str> {
-    match directory(false).and_then(|dir| scan(&dir, true)) {
+    match directory(false).and_then(|dir| scan(dir, true)) {
         Ok(items) => Ok(items),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("截图历史目录已切换，请刷新"),
         Err(_) => Err("无法读取截图历史目录"),
     }
 }
@@ -326,6 +320,26 @@ fn persist(
     })
 }
 
+// Save-as can replace a confirmed destination. History cannot: keep the PNG
+// invisible until fully written and never replace an existing file on commit.
+fn write_new(
+    path: &Path,
+    encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
+) -> Result<(), &'static str> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let temp = path.with_extension("writing");
+    let file = fs::File::create_new(&temp).map_err(|_| "无法写入截图历史")?;
+    let result = encode(io::BufWriter::with_capacity(65536, &file)).and_then(|_| file.sync_all());
+    drop(file);
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    if result.is_err() || unsafe { MoveFileW(wide(&temp).as_ptr(), wide(path).as_ptr()) } == 0 {
+        let _ = fs::remove_file(temp);
+        return Err("无法保存截图历史，请检查目录权限和同名文件");
+    }
+    Ok(())
+}
+
 fn publish(
     source: Source,
     w: usize,
@@ -339,8 +353,14 @@ fn publish(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    if !enabled() {
+        return Ok(());
+    }
+    let dir = directory(true).map_err(|_| "无法写入截图历史")?;
     let name = format!(
-        "HN1-{stamp:020}-{:04}{:02}{:02}{:02}{:02}{:02}-{}-{w}-{h}.png",
+        "{}{stamp:020}-{:04}{:02}{:02}{:02}{:02}{:02}-{}-{w}-{h}.png",
+        dir.prefix,
         time.wYear,
         time.wMonth,
         time.wDay,
@@ -349,27 +369,24 @@ fn publish(
         time.wSecond,
         source.code()
     );
-    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    if !enabled() {
-        return Ok(());
-    }
-    let dir = directory(true).map_err(|_| "无法写入截图历史")?;
-    let path = dir.join(name);
+    let path = dir.path.join(name);
     let thumb = path.with_extension("thumb");
-    if path.exists() || thumb.exists() {
+    if ["png","thumb","tags","ocr"].iter().any(|ext| {
+        !matches!(fs::symlink_metadata(path.with_extension(ext)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }) {
         return Err("历史名称冲突");
     }
-    let side = export::file::write_to(thumb.clone(), |mut out| {
+    let side = write_new(&thumb, |mut out| {
         out.write_all(small)?;
         out.flush()
     });
-    if let Err(e) = export::file::write_to(path, encode) {
+    if let Err(e) = write_new(&path, encode) {
         if side.is_ok() {
             let _ = fs::remove_file(thumb);
         }
         return Err(e);
     }
-    let items = scan(&dir, false).map_err(|_| "无法读取截图历史")?;
+    let items = scan(dir, false).map_err(|_| "无法读取截图历史")?;
     for item in items.into_iter().skip(limit() as usize) {
         item.remove();
     }
