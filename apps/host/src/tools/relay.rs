@@ -236,6 +236,7 @@ impl Relay {
         mut child: UiChild,
         until: Instant,
         target: Target,
+        custom: Vec<(Tool, String, usize)>,
     ) -> io::Result<TimedChild> {
         let handles = Handles::take(&mut child)?;
         let host = host as usize;
@@ -250,6 +251,9 @@ impl Relay {
                 let Ok(mut link) = handles.connect(Kind::Text) else {
                     return;
                 };
+                if link.send_buttons(&custom).is_err() {
+                    return;
+                }
                 let (action, text) = match link.receive() {
                     Ok(Offer::Text(text)) => (SelectionAction::Collect, text),
                     Ok(Offer::Lookup(text)) => (SelectionAction::Lookup, text),
@@ -463,7 +467,7 @@ pub(crate) fn incoming(host: HWND) {
             SelectionAction::Answer(tool, _) => *tool,
         };
         if !tools.selection_enabled()
-            || !tools.actions.enabled(requested)
+            || !tools.tool_enabled(requested)
             || !item.valid(Target::current(), Instant::now())
         {
             let _ = item.reply.try_send(Ack::Rejected);

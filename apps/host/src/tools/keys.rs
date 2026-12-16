@@ -136,6 +136,7 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
         }
         t.keys.resume(hwnd);
         t.sync(&mut s.hotkey);
+        t.custom = crate::ai::custom_buttons();
         t.actions = preferences::get("ToolbarLayout")
             .and_then(ToolbarSettings::decode)
             .unwrap_or_else(|| {

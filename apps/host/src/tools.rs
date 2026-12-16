@@ -103,6 +103,7 @@ pub(super) struct Tools {
     automatic: Option<gesture::Monitor>,
     resume_automatic: bool,
     actions: ToolbarSettings,
+    custom: Vec<(Tool, String, usize)>,
 }
 
 fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
@@ -116,7 +117,12 @@ fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
 
 impl Tools {
     fn selection_enabled(&self) -> bool {
-        !self.actions.empty() && (self.automatic.is_some() || self.selection == Some(true))
+        (!self.actions.empty() || !self.custom.is_empty())
+            && (self.automatic.is_some() || self.selection == Some(true))
+    }
+
+    fn tool_enabled(&self, tool: Tool) -> bool {
+        self.actions.enabled(tool) || self.custom.iter().any(|(id, _, _)| *id == tool)
     }
 
     fn dismiss(&mut self, hwnd: HWND) {
@@ -232,6 +238,20 @@ pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
         tools.sync(&mut s.hotkey);
         s.game_mode = enabled;
     });
+}
+
+pub(super) fn reload_custom(hwnd: HWND) -> bool {
+    let buttons = crate::ai::custom_buttons();
+    STATE.with_borrow_mut(|s| {
+        let Some(tools) = s.tools.as_mut() else {
+            return false;
+        };
+        // A slot can be reused or its prompt changed without a label change.
+        // Withdraw the old click authority even when the layout looks identical.
+        tools.dismiss(hwnd);
+        tools.custom = buttons;
+        true
+    })
 }
 
 pub(super) fn toolbar_settings(hwnd: HWND, value: Option<u32>) -> isize {
@@ -460,7 +480,10 @@ impl Tools {
         args.push(&options);
         let launched = child_path("selection-toolbar.exe")
             .and_then(|exe| UiChild::spawn(&exe, &args, true))
-            .and_then(|child| self.relay.toolbar(host, child, until, target));
+            .and_then(|child| {
+                self.relay
+                    .toolbar(host, child, until, target, self.custom.clone())
+            });
         self.notice = launched.is_err().then_some("无法启动划词工具栏");
         self.toolbar = launched.ok().map(|child| Toolbar {
             child,

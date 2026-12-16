@@ -189,20 +189,23 @@ fn run() -> Option<()> {
                 .strip_prefix("--toolbar-actions:")?
                 .parse::<usize>()
                 .ok()?;
-            if flags > 3 {
-                let settings =
-                    platform_win::selection::ToolbarSettings::decode(u32::try_from(flags).ok()?)?;
-                if settings.empty() {
-                    return None;
-                }
-            }
             (args, flags)
         }
         _ => (args.as_slice(), 0),
     };
     let hosted = launch(args, target)? == Launch::Session;
     let mut pipe = if hosted {
-        Pipe::connect(Kind::Text).ok()
+        let mut pipe = Pipe::connect(Kind::Text).ok()?;
+        let custom = pipe.read_buttons().ok()?;
+        if actions > 3 {
+            let settings =
+                platform_win::selection::ToolbarSettings::decode(u32::try_from(actions).ok()?)?;
+            if settings.empty() && custom.is_empty() {
+                return None;
+            }
+        }
+        model::install_custom(custom)?;
+        Some(pipe)
     } else {
         None
     };
@@ -227,9 +230,6 @@ fn run() -> Option<()> {
     } else {
         screen()?
     };
-    if hosted && pipe.is_none() {
-        return None;
-    }
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
     let selection = uia::Selection::read(&client, target, desktop)?;
@@ -285,19 +285,15 @@ fn run() -> Option<()> {
                 Ok(Ack::Stored) => return Some(()),
                 _ => "未能打开浏览器",
             }
-        } else if matches!(choice.action, Action::Translate | Action::Explain) {
+        } else if let Some(tool) = choice.action.answer() {
             use platform_win::selection::Tool;
-            let tool = if choice.action == Action::Translate {
-                Tool::Translate
-            } else {
-                Tool::Explain
-            };
             let Area(l, t, r, b) = selection.bounds;
             match pipe.answer(tool, &selection.text, [l, t, r, b]) {
                 Ok(Ack::Stored) => return Some(()),
                 Ok(Ack::Busy) => "请先关闭一个对话窗口",
                 _ if tool == Tool::Translate => "未能打开翻译窗口",
-                _ => "未能打开解释窗口",
+                _ if tool == Tool::Explain => "未能打开解释窗口",
+                _ => "未能打开自定义功能",
             }
         } else if choice.action == Action::Lookup {
             lookup_history(&selection.text, |query| pipe.lookup(query))

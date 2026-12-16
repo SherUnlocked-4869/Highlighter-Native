@@ -1,4 +1,14 @@
 pub(super) use platform_win::selection::Target;
+use platform_win::selection::{Tool, ToolbarSettings};
+use std::sync::OnceLock;
+
+// A toolbar process handles a single selection. Labels stay bound to its
+// validated snapshot for both hit testing and painting.
+static CUSTOM: OnceLock<Vec<(Tool, String, usize)>> = OnceLock::new();
+
+pub(super) fn install_custom(buttons: Vec<(Tool, String, usize)>) -> Option<()> {
+    CUSTOM.set(buttons).ok()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Area(pub i32, pub i32, pub i32, pub i32);
@@ -41,6 +51,7 @@ pub(super) enum Action {
     Search,
     Translate,
     Explain,
+    Custom(Tool),
     Open,
     SingleLine,
     Lookup,
@@ -57,12 +68,22 @@ pub(super) fn selected(units: &[u16]) -> Option<String> {
 }
 
 impl Action {
+    pub fn answer(self) -> Option<Tool> {
+        match self {
+            Self::Translate => Some(Tool::Translate),
+            Self::Explain => Some(Tool::Explain),
+            Self::Custom(tool) => Some(tool),
+            _ => None,
+        }
+    }
+
     pub fn uses_panel(self) -> bool {
         matches!(
             self,
             Self::Search
                 | Self::Translate
                 | Self::Explain
+                | Self::Custom(_)
                 | Self::Open
                 | Self::Lookup
                 | Self::Collect
@@ -84,6 +105,7 @@ impl Action {
             Self::Search
             | Self::Translate
             | Self::Explain
+            | Self::Custom(_)
             | Self::Open
             | Self::Lookup
             | Self::Collect
@@ -96,7 +118,7 @@ impl Action {
 pub(super) struct Layout {
     dpi: i32,
     connected: bool,
-    compact: bool,
+    wrap_at: i32,
     options: usize,
 }
 impl Layout {
@@ -104,7 +126,7 @@ impl Layout {
         Self {
             dpi,
             connected,
-            compact: false,
+            wrap_at: i32::MAX,
             options: 0,
         }
     }
@@ -125,15 +147,21 @@ impl Layout {
     }
 
     pub fn fit(self, work: Area, selection: Area) -> Option<(Self, Area)> {
-        [
-            self,
-            Self {
-                compact: true,
-                ..self
-            },
-        ]
-        .into_iter()
-        .find_map(|layout| layout.position(work, selection).map(|area| (layout, area)))
+        // Preserve the single strip where possible. For longer custom lists,
+        // try wrapping across the work area and beside the selected text
+        // before falling back to the original narrow two-button layout.
+        let available = |left: i32, right: i32| {
+            (((i64::from(right) - i64::from(left)) * 96 / i64::from(self.dpi)) - 25)
+                .clamp(0, i64::from(i32::MAX)) as i32
+        };
+        let across = available(work.0, work.2);
+        let side = available(work.0, selection.0).max(available(selection.2, work.2));
+        [i32::MAX, across.min(880), across, side, 222]
+            .into_iter()
+            .find_map(|wrap_at| {
+                let layout = Self { wrap_at, ..self };
+                layout.position(work, selection).map(|area| (layout, area))
+            })
     }
 
     pub fn position(self, work: Area, selection: Area) -> Option<Area> {
@@ -174,24 +202,37 @@ impl Layout {
     }
 
     pub fn buttons(self) -> impl Iterator<Item = (Action, Area, &'static str)> {
-        use platform_win::selection::{Tool, ToolbarSettings};
         let settings = ToolbarSettings::decode(self.options as u32).unwrap_or_else(|| {
             ToolbarSettings::from_legacy(self.options & 1 != 0, self.options & 2 != 0, 0)
         });
+        let custom = CUSTOM
+            .get()
+            .filter(|_| self.connected)
+            .map_or(&[][..], Vec::as_slice);
         let mut x = 23;
         let mut y = 5;
-        settings
-            .order
-            .into_iter()
-            .filter(move |tool| {
-                if self.connected {
-                    settings.enabled(*tool)
-                } else {
-                    matches!(tool, Tool::Copy | Tool::SingleLine)
-                }
+        // Gaps refer to all eight built-in positions, including hidden ones.
+        (0..=settings.order.len())
+            .flat_map(move |gap| {
+                let before = custom
+                    .iter()
+                    .filter(move |(_, _, index)| *index == gap)
+                    .map(|(tool, label, _)| (*tool, label.as_str()));
+                let builtin = settings
+                    .order
+                    .get(gap)
+                    .copied()
+                    .filter(|tool| {
+                        if self.connected {
+                            settings.enabled(*tool)
+                        } else {
+                            matches!(tool, Tool::Copy | Tool::SingleLine)
+                        }
+                    })
+                    .map(|tool| (tool, tool.label()));
+                before.chain(builtin)
             })
-            .map(move |tool| {
-                let label = tool.label();
+            .map(move |(tool, label)| {
                 let action = match tool {
                     Tool::Copy => Action::Copy,
                     Tool::Search => Action::Search,
@@ -201,9 +242,10 @@ impl Layout {
                     Tool::SingleLine => Action::SingleLine,
                     Tool::Lookup => Action::Lookup,
                     Tool::Collect => Action::Collect,
+                    _ => Action::Custom(tool),
                 };
-                let width = (46 + label.chars().count() as i32 * 14).clamp(70, 126);
-                if self.compact && x + width > 222 {
+                let width = (46 + label.chars().count() as i32 * 14).max(70);
+                if x > 23 && x + width > self.wrap_at {
                     x = 23;
                     y += 34
                 }
