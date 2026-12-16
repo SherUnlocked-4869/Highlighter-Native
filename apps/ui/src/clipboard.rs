@@ -32,6 +32,21 @@ struct CopyIntent {
     focus: FocusHandle,
     target: native::CopyTarget,
 }
+// GPUI carries pending mouse-down state across frames by element ID. Bind
+// footer controls to the whole interaction, including an A -> B -> A change.
+#[derive(Clone, Copy)]
+struct RowAction {
+    id: usize,
+    revision: u64,
+}
+impl RowAction {
+    fn key(self, name: &'static str) -> gpui::ElementId {
+        (name, self.revision).into()
+    }
+    fn valid(self, selected: Option<usize>, revision: u64) -> bool {
+        selected == Some(self.id) && self.revision == revision
+    }
+}
 struct Panel {
     search: Entity<input::TextInput>,
     query: String,
@@ -158,14 +173,16 @@ impl Panel {
             String::new(),
         );
         w.focus(&search.focus_handle(cx), cx);
-        cx.on_blur(&search.focus_handle(cx), w, |this, _, _| {
-            this.invalidate_copy()
+        cx.on_blur(&search.focus_handle(cx), w, |this, _, cx| {
+            this.invalidate_intent();
+            cx.notify();
         })
         .detach();
-        cx.observe_window_activation(w, |this, w, _| {
+        cx.observe_window_activation(w, |this, w, cx| {
             if !w.is_window_active() {
-                this.invalidate_copy();
+                this.invalidate_intent();
                 this.confirming = false;
+                cx.notify();
             }
         })
         .detach();
@@ -173,7 +190,8 @@ impl Panel {
             let input = field.read(cx);
             if input.composing() {
                 // A cancelled composition can restore the exact previous query.
-                this.invalidate_copy();
+                this.invalidate_intent();
+                cx.notify();
             } else if input.query() != this.query {
                 this.query = input.query().to_owned();
                 this.refresh(None, cx);
@@ -206,7 +224,7 @@ impl Panel {
             generation: 0,
         }
     }
-    fn invalidate_copy(&mut self) {
+    fn invalidate_intent(&mut self) {
         self.intent += 1;
         self.pending_copy = None;
     }
@@ -227,7 +245,7 @@ impl Panel {
         self.rebuild(prefer, false, cx)
     }
     fn rebuild(&mut self, prefer: Option<usize>, retain_preview: bool, cx: &mut Context<Self>) {
-        self.invalidate_copy();
+        self.invalidate_intent();
         self.confirming = false;
         if !retain_preview {
             self.preview = false;
@@ -272,7 +290,7 @@ impl Panel {
             cx.notify();
             return;
         }
-        self.invalidate_copy();
+        self.invalidate_intent();
         self.reading = true;
         self.confirming = false;
         let generation = self.generation;
@@ -296,7 +314,7 @@ impl Panel {
         if self.search.read(cx).composing() {
             return;
         }
-        self.invalidate_copy();
+        self.invalidate_intent();
         self.generation += 1;
         self.recording.take();
         self.media = !self.media;
@@ -312,7 +330,7 @@ impl Panel {
         if self.search.read(cx).composing() || self.reading {
             return;
         }
-        self.invalidate_copy();
+        self.invalidate_intent();
         self.generation += 1;
         self.confirming = false;
         if self.recording.take().is_some() {
@@ -407,7 +425,7 @@ impl Panel {
             .saturating_add_signed(step)
             .min(self.rows.len() - 1);
         if self.selected != Some(self.rows[index]) {
-            self.invalidate_copy();
+            self.invalidate_intent();
             self.selected = Some(self.rows[index]);
             self.sync_preview(cx);
         }
@@ -515,7 +533,7 @@ impl Panel {
     }
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_some() && !self.search.read(cx).composing() {
-            self.invalidate_copy();
+            self.invalidate_intent();
             self.preview = !self.preview;
             self.sync_preview(cx);
             self.confirming = false;
@@ -536,7 +554,7 @@ impl Panel {
             return;
         }
         if !self.confirming {
-            self.invalidate_copy();
+            self.invalidate_intent();
             self.confirming = true;
             cx.notify();
             return;
@@ -550,7 +568,7 @@ impl Panel {
     }
 }
 
-fn button(id: &'static str, label: &'static str, active: bool) -> Stateful<Div> {
+fn button(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -571,6 +589,7 @@ impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recording = self.recording.is_some();
         let selected = self.selected;
+        let revision = self.intent;
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
         let pinned = selected
@@ -664,7 +683,7 @@ impl Render for Panel {
                     .when(self.history.len() > 0, |row| {
                         row.child(
                             button(
-                                "clear",
+                                ("clear", revision),
                                 if self.confirming {
                                     "确认清空"
                                 } else {
@@ -672,7 +691,13 @@ impl Render for Panel {
                                 },
                                 false,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if revision == this.intent {
+                                        this.clear(cx)
+                                    }
+                                },
+                            )),
                         )
                     }),
             )
@@ -849,7 +874,7 @@ impl Render for Panel {
                                     .on_click(move |_, w, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             if this.rows.get(index) == Some(&id) {
-                                                this.invalidate_copy();
+                                                this.invalidate_intent();
                                                 this.selected = Some(id);
                                                 this.confirming = false;
                                                 w.focus(&this.search.focus_handle(cx), cx);
@@ -876,29 +901,44 @@ impl Render for Panel {
                         },
                     ))
                     .when_some(selected, |v, id| {
+                        let action = RowAction { id, revision };
                         v.child(
-                            button("preview", if self.preview { "列表" } else { "预览" }, false)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.selected == Some(id) {
+                            button(
+                                action.key("preview"),
+                                if self.preview { "列表" } else { "预览" },
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if action.valid(this.selected, this.intent) {
                                         this.toggle_preview(cx);
                                     }
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            button("pin", if pinned { "取消置顶" } else { "置顶" }, false)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.selected == Some(id) {
+                            button(
+                                action.key("pin"),
+                                if pinned { "取消置顶" } else { "置顶" },
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if action.valid(this.selected, this.intent) {
                                         this.pin(cx);
                                     }
-                                })),
+                                },
+                            )),
                         )
-                        .child(button("delete", "移除", false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if this.selected == Some(id) {
-                                    this.remove(cx);
-                                }
-                            },
-                        )))
+                        .child(
+                            button(action.key("delete"), "移除", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if action.valid(this.selected, this.intent) {
+                                        this.remove(cx);
+                                    }
+                                },
+                            )),
+                        )
                         .child(
                             button("copy", "复制", true)
                                 .aria_label("复制，按住 Shift 点击以标记跳过历史")
@@ -936,4 +976,27 @@ impl Render for Panel {
                     }),
             )
     }
+}
+
+#[test]
+fn tool_batch_footer_press_expires_across_history_updates() {
+    let press = RowAction {
+        id: 3,
+        revision: 15,
+    };
+    let replacement = RowAction {
+        id: 4,
+        revision: 16,
+    };
+    let restored = RowAction {
+        id: 3,
+        revision: 17,
+    };
+    for next in [replacement, restored] {
+        assert_ne!(press.key("delete"), next.key("delete"));
+        assert!(!press.valid(Some(next.id), next.revision));
+    }
+    assert_ne!(press.key("delete"), press.key("pin"));
+    assert!(!press.valid(None, press.revision));
+    assert!(press.valid(Some(3), press.revision));
 }
