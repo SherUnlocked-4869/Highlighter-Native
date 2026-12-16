@@ -903,9 +903,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| {
                     let at = c.source_point(p);
                     let color = GetPixel(c.dc, at.0, at.1);
-                    c.editor.sample = (color != CLR_INVALID).then_some((p, color));
+                    c.set_sample(hwnd, (color != CLR_INVALID).then_some((p, color)));
                 });
-                InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_MOUSEWHEEL if wp & 0xffff == 0 && GetKeyState(VK_MENU.into()) >= 0 => {
                 let delta = (wp >> 16) as i16;

@@ -586,22 +586,33 @@ impl Canvas {
         }
     }
 
+    fn sample_bounds(&self, (x, y): Pt) -> RECT {
+        let left = (x + 18).min(self.screen.w - 370).max(0);
+        let top = if y > 50 { y - 34 } else { y + 24 };
+        RECT {
+            left,
+            top,
+            right: left + 520,
+            bottom: top + 32,
+        }
+    }
+
+    pub(in crate::surface) fn set_sample(&mut self, hwnd: HWND, next: Option<(Pt, u32)>) {
+        if self.editor.sample == next {
+            return;
+        }
+        for (point, _) in [self.editor.sample, next].into_iter().flatten() {
+            unsafe {
+                InvalidateRect(hwnd, &self.sample_bounds(point), 0);
+            }
+        }
+        self.editor.sample = next;
+    }
+
     pub(in crate::surface) fn hover_button(&mut self, hwnd: HWND, p: Pt) {
         if self.editor.sample.is_some() && (p.0 < 0 || p.1 < 0 || self.control_cursor(p).is_some())
         {
-            if let Some(((x, y), _)) = self.editor.sample.take() {
-                let left = (x + 18).min(self.screen.w - 370).max(0);
-                let top = if y > 50 { y - 34 } else { y + 24 };
-                let bounds = RECT {
-                    left,
-                    top,
-                    right: left + 520,
-                    bottom: top + 32,
-                };
-                unsafe {
-                    InvalidateRect(hwnd, &bounds, 0);
-                }
-            }
+            self.set_sample(hwnd, None);
         }
         if self.pinned || !self.editing || self.editor.busy() || self.editor.adjusting.is_some() {
             return;
@@ -730,10 +741,11 @@ impl Canvas {
                 SetBkMode(dc, OPAQUE as _);
                 SetBkColor(dc, 0x302118);
                 SetTextColor(dc, 0xffffff);
+                let area = self.sample_bounds((x, y));
                 TextOutW(
                     dc,
-                    (x + 18).min(self.screen.w - 370).max(0),
-                    if y > 50 { y - 34 } else { y + 24 },
+                    area.left,
+                    area.top,
                     label.as_ptr(),
                     label.len() as i32 - 1,
                 );
