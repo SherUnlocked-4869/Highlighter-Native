@@ -60,7 +60,7 @@ fn frame_id(row: &[u8; 480]) -> io::Result<u32> {
 
 // Decode a narrow strip without any frame-rate conversion. Check the frame
 // number in the pixels so timestamps alone cannot hide a duplicate or a gap.
-pub fn sequence(path: &str, count: u32) -> io::Result<()> {
+pub fn verified_prefix(path: &str) -> io::Result<u32> {
     let mut decoder = ffmpeg()
         .args([
             "-xerror",
@@ -80,25 +80,37 @@ pub fn sequence(path: &str, count: u32) -> io::Result<()> {
     let mut pipe = decoder.stdout.take().unwrap();
     let result = (|| {
         let mut rows = [[0; 480]; 2];
-        for n in 0..count {
-            pipe.read_exact(rows.as_flattened_mut())?;
+        let mut n = 0;
+        while pipe.read(&mut rows[0][..1])? != 0 {
+            pipe.read_exact(&mut rows.as_flattened_mut()[1..])?;
             if frame_id(&rows[0])? != n || frame_id(&rows[1])? != n {
                 return Err(io::Error::other(format!("unexpected frame at {n}")));
             }
+            n += 1;
         }
-        if pipe.read(&mut [0])? != 0 {
-            return Err(io::Error::other("extra decoded frames"));
+        if n == 0 {
+            return Err(io::Error::other("no decoded frames"));
         }
-        Ok(())
+        Ok(n)
     })();
     drop(pipe);
     if result.is_err() {
         let _ = decoder.kill();
     }
     let status = decoder.wait()?;
-    result?;
+    let n = result?;
     if !status.success() {
         return Err(io::Error::other("sequence decode failed"));
+    }
+    Ok(n)
+}
+
+pub fn sequence(path: &str, count: u32) -> io::Result<()> {
+    let n = verified_prefix(path)?;
+    if n != count {
+        return Err(io::Error::other(format!(
+            "expected {count} frames, found {n}"
+        )));
     }
     println!("verified_ids={count}");
     Ok(())

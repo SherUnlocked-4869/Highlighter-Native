@@ -267,8 +267,10 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
             "15",
             "-c:a",
             "libopus",
+            // Limit the span of one unflushed cluster. Encoder and pipe queues
+            // can still lose frames, so measure the decoded prefix after repair.
             "-cluster_time_limit",
-            "1000",
+            "50",
             "-flush_packets",
             "1",
             "-shortest",
@@ -341,7 +343,17 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
         {
             return Err(io::Error::other("repair failed"));
         }
-        verify(&restored)
+        verify(&restored)?;
+        let recovered = playback::verified_prefix(&restored)?;
+        let submitted = seconds * FPS;
+        let missing = submitted
+            .checked_sub(recovered)
+            .ok_or(io::Error::other("unexpected extra frames"))?;
+        println!(
+            "submitted={submitted} verified_ids={recovered} missing={missing} video_tail_ms={:.3}",
+            scheduled(missing).as_secs_f64() * 1000.
+        );
+        Ok(())
     } else if status.success() {
         verify(&path)?;
         playback::sequence(&path, seconds * FPS)
@@ -356,12 +368,13 @@ fn main() -> io::Result<()> {
         Some("--sync") => playback::sync(),
         Some("--short") => run(4, false, None),
         Some("--interrupt") => run(7, true, None),
+        Some("--wgc-interrupt") => run(7, true, Some(false)),
         Some("--ten-minutes") => run(600, false, None),
         Some("--wgc-window") => run(4, false, Some(false)),
         Some("--wgc-region") => run(4, false, Some(true)),
         Some("--wgc-ten-minutes") => run(600, false, Some(false)),
         _ => Err(io::Error::other(
-            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes",
+            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes | --wgc-interrupt",
         )),
     }
 }
