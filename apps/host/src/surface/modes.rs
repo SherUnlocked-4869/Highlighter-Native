@@ -16,6 +16,7 @@ pub(crate) fn failed(code: usize) {
         2 => "窗口或剪贴板已变，未复制",
         3 => "无法写入剪贴板，未复制",
         4 => "图片已写入，剪贴板关闭失败",
+        5 => "图片已复制，自动保存失败。请检查截图导出目录或稍后重试。",
         _ => "无法捕获焦点窗口",
     });
 }
@@ -103,10 +104,11 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
         match result {
             None => crate::tools::surface_notice("截取全屏失败"),
             Some((data, frame)) => {
+                let plan = gallery::Writes::for_copy(host, gallery::Source::Region);
                 if let Err(e) = data.copy_capture(host, prior, || unsafe { IsWindow(host) != 0 }) {
                     crate::tools::surface_notice(e);
                 } else {
-                    gallery::Frame::Image(frame).submit(gallery::Source::Region);
+                    plan.submit(gallery::Frame::Image(frame));
                 }
             }
         }
@@ -164,11 +166,17 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
             } else if !unchanged() {
                 2
             } else if let Some(image) = picture {
-                let history = gallery::Frame::packed(&image);
+                let plan = gallery::Writes::for_copy(host, gallery::Source::Focus);
+                let history = plan
+                    .needed()
+                    .then(|| gallery::Frame::packed(&image))
+                    .flatten();
                 match image.copy_capture(host, prior, valid) {
                     Ok(()) => {
                         if let Some(frame) = history {
-                            frame.submit(gallery::Source::Focus);
+                            plan.submit(frame);
+                        } else if plan.needed() {
+                            plan.missed();
                         }
                         return;
                     }

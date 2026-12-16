@@ -2,6 +2,8 @@
 //! The file name is the index. A missing thumbnail never invalidates an original.
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
+mod copy;
+pub(super) use copy::Writes;
 mod index;
 mod location;
 mod rows;
@@ -444,9 +446,6 @@ pub(super) enum Frame {
 }
 impl Frame {
     pub(super) fn packed(data: &dib::Packed) -> Option<Self> {
-        if !enabled() {
-            return None;
-        }
         data.inspect(|bytes| {
             let n = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
             let w = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
@@ -464,33 +463,8 @@ impl Frame {
         })?
     }
     pub(super) fn submit(self, source: Source) {
-        if !enabled() {
-            return;
-        }
-        let bytes = match &self {
-            Self::Image(image) => image.frame().2.len(),
-            Self::Bytes(_, _, p, _) => p.len(),
-        };
-        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        pending.retain(|(_, job)| !job.is_finished());
-        if pending.len() >= 2
-            || pending.iter().map(|p| p.0).sum::<usize>() + bytes > 128 * 1024 * 1024
-        {
-            failure();
-            return;
-        }
-        match thread::Builder::new()
-            .name("capture-history".into())
-            .spawn(move || match self {
-                Self::Image(image) => saved(&image, source),
-                Self::Bytes(w, h, b, top) => {
-                    if persist(source, (w, h, &b), false, top).is_err() {
-                        failure()
-                    }
-                }
-            }) {
-            Ok(job) => pending.push((bytes, job)),
-            Err(_) => failure(),
+        if enabled() {
+            Writes::history(source).submit(self);
         }
     }
 }

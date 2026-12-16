@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_SHARING_VIOLATION, GENERIC_WRITE},
+    Foundation::{ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE},
     Storage::FileSystem::{
         DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
     },
@@ -94,13 +94,13 @@ impl<W: Write> Write for CheckedOutput<W> {
     }
 }
 
-fn reserve(directory: &Path, long: bool) -> Result<(PathBuf, File), &'static str> {
+fn reserve(directory: &Path, long: bool, reuse: bool) -> Result<(PathBuf, File), &'static str> {
     let name = crate::settings::output::file_stem(long);
     let mut options = OpenOptions::new();
     options
         .write(true)
         .create_new(true)
-        .access_mode(GENERIC_WRITE | DELETE)
+        .access_mode(GENERIC_WRITE | DELETE | if reuse { GENERIC_READ } else { 0 })
         .share_mode(0);
     for n in 0..1000 {
         let path = directory.join(if n == 0 {
@@ -151,10 +151,21 @@ pub(super) fn quick_png(
     long: bool,
     encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
 ) -> Result<PathBuf, &'static str> {
-    let (path, file) = reserve(directory, long)?;
+    write_new_png(directory, long, false, encode).map(|(path, _)| path)
+}
+
+// Keep the just-written handle exclusively open until the history writer
+// finishes. This avoids another compression pass and never reopens by name.
+pub(super) fn write_new_png(
+    directory: &Path,
+    long: bool,
+    reuse: bool,
+    encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
+) -> Result<(PathBuf, File), &'static str> {
+    let (path, file) = reserve(directory, long, reuse)?;
     let encoded = encode(BufWriter::with_capacity(64 * 1024, &file));
     if encoded.is_ok() && file.sync_all().is_ok() {
-        return Ok(path);
+        return Ok((path, file));
     }
     // Mark only our exclusive, newly created file for deletion on close.
     let discard = FILE_DISPOSITION_INFO { DeleteFile: true };

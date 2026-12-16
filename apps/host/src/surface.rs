@@ -594,19 +594,23 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 }
                 let prior = copy_start
                     .unwrap_or_else(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
-                let mut history = None;
+                let mut write = None;
                 let packed = if prior.0 == 0 {
                     Err("无法核对剪贴板，未复制")
                 } else {
                     CANVASES
                         .with_borrow(|all| {
                             let c = all.get(&hwnd)?;
-                            if private_copy || c.pinned || !gallery::enabled() {
+                            if private_copy || c.pinned {
+                                return long_view::pack(c);
+                            }
+                            let plan = gallery::Writes::for_copy(GetWindow(hwnd, GW_OWNER), source);
+                            if !plan.needed() {
                                 return long_view::pack(c);
                             }
                             let image = Snapshot::finished(c)?;
                             let packed = dib::Packed::pack_ref(&image)?;
-                            history = Some(gallery::Frame::Image(image));
+                            write = Some((plan, gallery::Frame::Image(image)));
                             Some(packed)
                         })
                         .ok_or("未复制，无法生成图片")
@@ -614,9 +618,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 // EmptyClipboard may dispatch more messages; release the canvas borrow first.
                 let result = packed.and_then(|dib| dib.publish(hwnd, prior, private_copy));
                 if result.is_ok()
-                    && let Some(frame) = history
+                    && let Some((plan, frame)) = write
                 {
-                    frame.submit(source);
+                    plan.submit(frame);
                 }
                 if result.is_ok() && placement::current(hwnd).is_some_and(|(_, pinned)| !pinned) {
                     DestroyWindow(hwnd);

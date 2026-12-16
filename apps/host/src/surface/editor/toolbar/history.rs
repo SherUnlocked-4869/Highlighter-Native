@@ -49,7 +49,7 @@ impl Canvas {
             return [Some(toggle), None];
         }
         let w = px(520).min((self.screen.w - 12).max(1));
-        let lines = if hovered && e.skip_history_locked {
+        let lines = if hovered && e.skip_history_locked && !e.skip_history {
             1
         } else if e.skip_history {
             3
@@ -94,8 +94,8 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
             DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
         );
         if let Some(body) = hint {
-            let label = if hovered && e.skip_history_locked {
-                "截图历史已在设置中关闭"
+            let label = if hovered && e.skip_history_locked && !e.skip_history {
+                "历史已关闭，勾选可跳过复制后自动保存"
             } else if e.skip_history {
                 SCOPE
             } else {

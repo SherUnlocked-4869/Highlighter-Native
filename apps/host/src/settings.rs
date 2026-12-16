@@ -33,6 +33,7 @@ pub const OCR: Switch = Switch("EnableOcr", true);
 pub const TRANSLATION: Switch = Switch("EnableTranslation", true);
 pub const AI: Switch = Switch("EnableAi", true);
 pub const DOUBLE_COPY: Switch = Switch("DoubleClickCopy", true);
+pub const AUTO_SAVE_COPY: Switch = Switch("AutoSaveOnCopy", false);
 pub const KEEP_SERIAL: Switch = Switch("KeepSerialAcrossCaptures", false);
 pub const PIN_ZOOM_STEPS: [u32; 6] = [5, 10, 15, 20, 25, 50];
 

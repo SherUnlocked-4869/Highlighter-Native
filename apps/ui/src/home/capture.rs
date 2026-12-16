@@ -6,6 +6,7 @@ use windows_sys::Win32::Foundation::POINT;
 pub(super) struct CaptureForm {
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
+    auto_save: bool,
     serial: bool,
     pin_step: u32,
 }
@@ -32,6 +33,7 @@ impl CaptureForm {
         Self {
             fields,
             date: mark.date,
+            auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
             pin_step: prefs::pin_zoom_step(),
         }
@@ -119,6 +121,8 @@ impl Home {
                     switch(name, name, on).on_click(cx.listener(move |home, _, w, cx| {
                         let next = !on;
                         let saved = match name {
+                            "复制后自动保存" => prefs::set(prefs::AUTO_SAVE_COPY, next)
+                                .then(|| home.capture_form.auto_save = next),
                             "一键快速保存" => return home.send(FAST_SAVE, w, cx),
                             "截图时隐藏主界面" => return home.send(INCLUDE_HOME, w, cx),
                             "截图工具栏显示取色" => return home.send(SHOW_PICKER, w, cx),
@@ -146,8 +150,14 @@ impl Home {
         };
         let form = group()
             .child(toggle(
+                "复制后自动保存",
+                "复制截图后另存一份 PNG。需先选定保存目录。勾选「本次不存历史」会跳过自动保存。",
+                self.capture_form.auto_save,
+                false,
+            ))
+            .child(toggle(
                 "一键快速保存",
-                "保存时直接写入截图导出目录。",
+                "保存时直接写入上次使用的目录，首次保存时选择位置。",
                 self.states & (1 << 15) != 0,
                 false,
             ))
