@@ -14,7 +14,7 @@ use std::{
     io::{self, Write},
     os::windows::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 const WIDTH: i32 = 1080;
@@ -111,7 +111,8 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         producer.hwnd,
         false,
         (fps >= 60).then_some(Duration::from_millis(4)),
-    )?;
+    )
+    .map_err(|e| capture_error(e, producer.finish()))?;
     let path = dir.join("capture.webm");
     let mut times = io::BufWriter::new(File::create_new(dir.join("frames.csv"))?);
     writeln!(times, "slot,source_us,ready_us,write_us,missed_before")?;
@@ -165,6 +166,8 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
     )?;
     let mut pipe = enc.stdin.take().unwrap();
     let mut received = 0;
+    let mut last_valid = None;
+    let mut slot = 0;
     let result = (|| -> io::Result<()> {
         let (_, warm) = take(&mut src, 0, true, count)?;
         let mut previous = warm.to_vec();
@@ -174,9 +177,9 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         let start = Instant::now() + Duration::from_millis(50);
         producer.begin(start)?;
         let mut origin = None;
-        let mut slot = 0;
         while slot < count {
             let ((id, stamp), frame) = take(&mut src, slot, false, count)?;
+            last_valid = Some(id);
             let ready = start.elapsed().as_micros();
             let write = Instant::now();
             let gap = id - slot;
@@ -207,7 +210,6 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
             }
         }
         std::thread::sleep(Duration::from_secs(seconds as u64).saturating_sub(start.elapsed()));
-        times.flush()?;
         writeln!(
             log,
             "capture_ms={} rejected={}",
@@ -216,18 +218,97 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         )?;
         Ok(())
     })();
-    if result.is_err() {
-        let _ = enc.kill();
-    }
+    // EOF first gives FFmpeg a chance to finalize the WebM prefix. A capture
+    // failure is still terminal, even when the encoder exits successfully.
     drop(pipe);
+    let last_drawn = producer.last_drawn();
+    let flush = times.flush();
+    if let Err(error) = result.as_ref().and(flush.as_ref()) {
+        let _ = writeln!(
+            log,
+            "capture_failed last_valid={last_valid:?} next_slot={slot} received={received} missing={} last_drawn={last_drawn:?} rejected_total={} cause={error}",
+            slot - received,
+            src.rejected
+        );
+    }
     drop(src);
     let drawn = producer.finish();
-    let status = enc.wait()?;
-    result?;
-    if !status.success() {
-        return Err(io::Error::other("encoding failed"));
+    let status = if result.is_err() || flush.is_err() || drawn.is_err() {
+        let status = drain_prefix(&mut enc, Duration::from_secs(2));
+        let _ = writeln!(
+            log,
+            "prefix last_valid={last_valid:?} last_drawn={last_drawn:?} csv_flush={flush:?} chart={drawn:?} encoder={status:?}"
+        );
+        status
+    } else {
+        enc.wait()
+    };
+    if let Err(e) = result.and(flush) {
+        return Err(capture_error(e, drawn));
     }
-    audit::check(&guard, dir, log, fps, Some((count, drawn?, received)))
+    let drawn = drawn?;
+    let status = status?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "encoding failed {status} last_valid={last_valid:?}"
+        )));
+    }
+    audit::check(&guard, dir, log, fps, Some((count, drawn, received)))
+}
+
+fn capture_error(cause: io::Error, chart: io::Result<u32>) -> io::Error {
+    match chart {
+        Ok(_) => cause,
+        Err(e) => io::Error::new(cause.kind(), format!("{cause}, chart exited: {e}")),
+    }
+}
+
+fn drain_prefix(child: &mut Child, grace: Duration) -> io::Result<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            other => {
+                let _ = child.kill();
+                child.wait()?;
+                other?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "encoder prefix drain timed out",
+                ));
+            }
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+struct MarkerFailures {
+    bad_layout: usize,
+    unreadable: usize,
+    unexpected_id: usize,
+    last_unexpected: Option<u32>,
+}
+impl MarkerFailures {
+    fn checked(&mut self, n: Option<u32>, slot: u32, warm: bool, count: u32) -> Option<u32> {
+        let allowed = if warm {
+            WARMUP..WARMUP + 1
+        } else {
+            slot..count
+        };
+        match n {
+            Some(id) if allowed.contains(&id) => Some(id),
+            Some(id) => {
+                self.unexpected_id += 1;
+                self.last_unexpected = Some(id);
+                None
+            }
+            None => {
+                self.unreadable += 1;
+                None
+            }
+        }
+    }
 }
 
 fn take(
@@ -237,23 +318,30 @@ fn take(
     count: u32,
 ) -> io::Result<((u32, i64), &[u8])> {
     let mut id = 0;
-    let (out, stamp) = src.next_checked(|bytes, pitch, out| {
-        let width = WIDTH as usize * 4;
-        if pitch < width || bytes.len() != pitch * HEIGHT as usize {
-            return false;
-        }
-        let Some(n) = marker(|x| bytes[(HEIGHT as usize - 1 - x) * pitch + 64 * 4]) else {
-            return false;
-        };
-        if (warm && n != WARMUP) || (!warm && !(slot..count).contains(&n)) {
-            return false;
-        }
-        id = n;
-        for (dest, row) in out.chunks_exact_mut(width).zip(bytes.chunks_exact(pitch)) {
-            dest.copy_from_slice(&row[..width]);
-        }
-        true
-    })?;
+    let mut failures = MarkerFailures::default();
+    let (out, stamp) = src
+        .next_checked(|bytes, pitch, out| {
+            let width = WIDTH as usize * 4;
+            if pitch < width || bytes.len() != pitch * HEIGHT as usize {
+                failures.bad_layout += 1;
+                return false;
+            }
+            let decoded = marker(|x| bytes[(HEIGHT as usize - 1 - x) * pitch + 64 * 4]);
+            let Some(n) = failures.checked(decoded, slot, warm, count) else {
+                return false;
+            };
+            id = n;
+            for (dest, row) in out.chunks_exact_mut(width).zip(bytes.chunks_exact(pitch)) {
+                dest.copy_from_slice(&row[..width]);
+            }
+            true
+        })
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("{e} warm={warm} expected={slot} {failures:?}"),
+            )
+        })?;
     Ok(((id, stamp), out))
 }
 
@@ -296,6 +384,71 @@ fn main() -> io::Result<()> {
     writeln!(log, "result={result:?}")?;
     result
 }
+#[test]
+fn stream_fault_marker_and_chart_exit() {
+    let mut failures = MarkerFailures::default();
+    assert_eq!(failures.checked(None, 0, true, 600), None);
+    assert_eq!(failures.checked(Some(WARMUP), 0, true, 600), Some(WARMUP));
+    assert_eq!(failures.checked(Some(153646), 153647, false, 432000), None);
+    assert_eq!(
+        failures.checked(Some(153652), 153647, false, 432000),
+        Some(153652)
+    );
+    assert_eq!(failures.last_unexpected, Some(153646));
+    assert_eq!((failures.unreadable, failures.unexpected_id), (1, 1));
+    let error = capture_error(
+        io::Error::new(io::ErrorKind::TimedOut, "notification_timeout"),
+        Err(io::Error::other("chart display changed")),
+    );
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(
+        error
+            .to_string()
+            .contains("notification_timeout, chart exited: chart display changed")
+    );
+}
+
+#[test]
+fn stream_fault_encoder_eof_and_stall() {
+    use std::io::Read;
+    const FIXTURE: &str = "MOTION_PREFIX_CHILD";
+    if std::env::var_os(FIXTURE).is_some() {
+        let mut bytes = Vec::new();
+        std::io::stdin().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"prefix");
+        return;
+    }
+    let guard = Guard::start(None).unwrap();
+    let spawn = || {
+        guard
+            .spawn(
+                Command::new(std::env::current_exe().unwrap())
+                    .creation_flags(0x08000000)
+                    .args(["--exact", "stream_fault_encoder_eof_and_stall"])
+                    .env(FIXTURE, "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null()),
+            )
+            .unwrap()
+    };
+    let mut child = spawn();
+    child.stdin.take().unwrap().write_all(b"prefix").unwrap();
+    assert!(
+        drain_prefix(&mut child, Duration::from_secs(2))
+            .unwrap()
+            .success()
+    );
+    let mut stalled = spawn();
+    let _keep_open = stalled.stdin.take().unwrap();
+    assert_eq!(
+        drain_prefix(&mut stalled, Duration::from_millis(50))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::TimedOut
+    );
+    assert!(!stalled.try_wait().unwrap().unwrap().success());
+}
+
 #[test]
 fn detect_bad_marker() {
     for id in [0, 1, 150000, 432000, WARMUP] {

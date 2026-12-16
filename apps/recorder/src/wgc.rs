@@ -5,6 +5,7 @@ use std::{
     io,
     marker::PhantomData,
     rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
     sync::{Arc, Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -91,9 +92,72 @@ impl Drop for Callback<'_> {
     }
 }
 
+// Per request, never reset the two-second budget when a wake is coalesced
+// or a frame fails validation. A notification is not proof of a new frame.
+#[derive(Default)]
+struct FrameWait {
+    wakes: usize,
+    invalid: usize,
+    repeated: usize,
+    backwards: usize,
+    last_bad_stamp: Option<i64>,
+}
+impl FrameWait {
+    fn notified(
+        &mut self,
+        rx: &mpsc::Receiver<()>,
+        closed: &AtomicBool,
+        until: Instant,
+        last: Option<i64>,
+        total: usize,
+    ) -> io::Result<()> {
+        use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        let wait = until.saturating_duration_since(Instant::now());
+        let event = if wait.is_zero() || closed.load(Ordering::Acquire) {
+            Err(Timeout)
+        } else {
+            rx.recv_timeout(wait)
+        };
+        let (kind, reason) = match event {
+            _ if closed.load(Ordering::Acquire) => (io::ErrorKind::UnexpectedEof, "item_closed"),
+            Err(Disconnected) => (io::ErrorKind::BrokenPipe, "channel_disconnected"),
+            Err(Timeout) => (io::ErrorKind::TimedOut, "notification_timeout"),
+            Ok(()) => {
+                self.wakes += 1;
+                return Ok(());
+            }
+        };
+        Err(io::Error::new(
+            kind,
+            format!(
+                "WGC {reason} wakes={} invalid={} repeated_stamp={} backwards_stamp={} last_bad_100ns={:?} last_valid_100ns={last:?} rejected_total={total}",
+                self.wakes, self.invalid, self.repeated, self.backwards, self.last_bad_stamp
+            ),
+        ))
+    }
+
+    fn accept(&mut self, valid: bool, stamp: i64, last: Option<i64>) -> bool {
+        if !valid {
+            self.invalid += 1;
+        }
+        if let Some(previous) = last
+            && stamp <= previous
+        {
+            self.repeated += usize::from(stamp == previous);
+            self.backwards += usize::from(stamp < previous);
+            self.last_bad_stamp = Some(stamp);
+            return false;
+        }
+        valid
+    }
+}
+
 pub struct Source {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
+    item: GraphicsCaptureItem,
+    closed: Arc<AtomicBool>,
+    closed_token: Option<i64>,
     token: i64,
     callbacks: Arc<CallbackGate>,
     rx: mpsc::Receiver<()>,
@@ -231,6 +295,9 @@ impl Source {
             }
         }
         let (tx, rx) = mpsc::sync_channel(1);
+        // The item handler must not keep a lost FrameArrived channel alive.
+        let tx = Arc::new(tx);
+        let wake = Arc::downgrade(&tx);
         // Drain the pool even during pauses. A coalesced notification alone can
         // leave the latest frame waiting behind a stale one until the next tick.
         let pending = Arc::new(Mutex::new(None));
@@ -242,7 +309,7 @@ impl Source {
                 let Some(_callback) = gate.enter() else {
                     return Ok(());
                 };
-                let frame = sender.ok()?.TryGetNextFrame();
+                let frame = sender.ok().and_then(|pool| pool.TryGetNextFrame());
                 let previous = slot
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -254,8 +321,11 @@ impl Source {
                 Ok(())
             },
         ))?;
-        let source = Self {
+        let mut source = Self {
             pool,
+            item,
+            closed_token: None,
+            closed: Arc::new(AtomicBool::new(false)),
             token,
             callbacks,
             session,
@@ -277,6 +347,20 @@ impl Source {
             rejected: 0,
             _runtime: runtime,
         };
+        let closed = source.closed.clone();
+        let gate = source.callbacks.clone();
+        source.closed_token = Some(source.item.Closed(&TypedEventHandler::<
+            GraphicsCaptureItem,
+            _,
+        >::new(move |_, _| {
+            if let Some(_callback) = gate.enter() {
+                closed.store(true, Ordering::Release);
+                if let Some(tx) = wake.upgrade() {
+                    let _ = tx.try_send(());
+                }
+            }
+            Ok(())
+        }))?);
         source.session.StartCapture()?;
         Ok(source)
     }
@@ -311,14 +395,9 @@ impl Source {
         mut verify: impl FnMut(&[u8], usize, &mut [u8]) -> bool,
     ) -> io::Result<(&[u8], i64)> {
         let until = Instant::now() + Duration::from_secs(2);
+        let mut request = FrameWait::default();
         loop {
-            let wait = until.saturating_duration_since(Instant::now());
-            if wait.is_zero() || self.rx.recv_timeout(wait).is_err() {
-                return Err(io::Error::other(format!(
-                    "WGC missing verified frame, rejected={}",
-                    self.rejected
-                )));
-            }
+            request.notified(&self.rx, &self.closed, until, self.last, self.rejected)?;
             let Some(frame) = self
                 .pending
                 .lock()
@@ -349,7 +428,7 @@ impl Source {
                 self.context.Unmap(&self.staging, 0);
                 ok
             };
-            if verified && self.last.is_none_or(|last| stamp > last) {
+            if request.accept(verified, stamp, self.last) {
                 self.last = Some(stamp);
                 return Ok((&self.output, stamp));
             }
@@ -361,6 +440,9 @@ impl Drop for Source {
     fn drop(&mut self) {
         self.callbacks.shutdown(|| {
             let _ = self.pool.RemoveFrameArrived(self.token);
+            if let Some(token) = self.closed_token {
+                let _ = self.item.RemoveClosed(token);
+            }
         });
         let last = self
             .pending
@@ -373,6 +455,47 @@ impl Drop for Source {
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
+}
+
+#[test]
+fn stream_fault_notification_and_rejection_history() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let closed = AtomicBool::new(false);
+    let mut wait = FrameWait::default();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let last = Some(800);
+    tx.send(()).unwrap();
+    wait.notified(&rx, &closed, deadline, last, 7).unwrap();
+    assert!(!wait.accept(false, 810, last));
+    assert!(!wait.accept(true, 800, last));
+    assert!(!wait.accept(true, 799, last));
+    let error = wait
+        .notified(&rx, &closed, Instant::now(), last, 10)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    for field in [
+        "notification_timeout",
+        "wakes=1",
+        "invalid=1",
+        "repeated_stamp=1",
+        "backwards_stamp=1",
+        "rejected_total=10",
+        "last_valid_100ns=Some(800)",
+    ] {
+        assert!(error.to_string().contains(field));
+    }
+    drop(tx);
+    let mut next = FrameWait::default();
+    let error = next.notified(&rx, &closed, deadline, last, 10).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert!(error.to_string().contains("invalid=0"));
+    closed.store(true, Ordering::Release);
+    assert_eq!(
+        next.notified(&rx, &closed, deadline, last, 10)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[test]

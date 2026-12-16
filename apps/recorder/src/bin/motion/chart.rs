@@ -5,7 +5,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -25,6 +25,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
         match msg {
             WM_DISPLAYCHANGE => {
                 DestroyWindow(hwnd);
+                PostQuitMessage(WM_DISPLAYCHANGE as i32);
                 0
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as _,
@@ -159,9 +160,9 @@ impl Canvas {
                 return Err(io::Error::other("window closed"));
             }
             let ok = BitBlt(screen, 0, 0, WIDTH, HEIGHT, dc, 0, 0, SRCCOPY);
-            GdiFlush();
+            let flushed = GdiFlush();
             ReleaseDC(self.hwnd, screen);
-            if ok == 0 {
+            if ok == 0 || flushed == 0 {
                 return Err(io::Error::other("chart paint failed"));
             }
         }
@@ -173,6 +174,7 @@ pub struct Producer {
     pub hwnd: HWND,
     start: mpsc::SyncSender<Instant>,
     stop: Arc<AtomicBool>,
+    last_drawn: Arc<AtomicU32>,
     worker: Option<JoinHandle<io::Result<u32>>>,
 }
 impl Producer {
@@ -181,6 +183,8 @@ impl Producer {
         let (start, go) = mpsc::sync_channel::<Instant>(1);
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
+        let last_drawn = Arc::new(AtomicU32::new(WARMUP));
+        let progress = last_drawn.clone();
         let worker = thread::spawn(move || {
             let mut canvas = match Canvas::open() {
                 Ok(view) => view,
@@ -199,6 +203,15 @@ impl Producer {
                 unsafe {
                     let mut msg = MSG::default();
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.message == WM_QUIT {
+                            return Err(io::Error::other(
+                                if msg.wParam == WM_DISPLAYCHANGE as usize {
+                                    "chart display changed"
+                                } else {
+                                    "chart quit"
+                                },
+                            ));
+                        }
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
@@ -219,6 +232,7 @@ impl Producer {
                     let id = ((dt.as_nanos() * fps as u128 / 1_000_000_000) as u32).min(count - 1);
                     if last != Some(id) {
                         canvas.draw(id, fps)?;
+                        progress.store(id, Ordering::Relaxed);
                         drawn += 1;
                         last = Some(id);
                     }
@@ -239,11 +253,16 @@ impl Producer {
             hwnd,
             start,
             stop,
+            last_drawn,
             worker: Some(worker),
         })
     }
     pub fn begin(&self, t: Instant) -> io::Result<()> {
         self.start.send(t).map_err(io::Error::other)
+    }
+    pub fn last_drawn(&self) -> Option<u32> {
+        let id = self.last_drawn.load(Ordering::Relaxed);
+        (id != WARMUP).then_some(id)
     }
     pub fn finish(&mut self) -> io::Result<u32> {
         self.stop.store(true, Ordering::Relaxed);
