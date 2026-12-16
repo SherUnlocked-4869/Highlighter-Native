@@ -113,7 +113,7 @@ fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
             100,
         )?;
         let normal = engine.RecognizeAsync(&sample)?.join()?.Text()?;
-        if normal.to_string() != "012345" || digits.as_deref() != Some("012345") {
+        if normal != "012345" || digits.as_deref() != Some("012345") {
             return Err(windows::core::Error::new(
                 windows::core::HRESULT(0x80004005u32 as i32),
                 "initial printed or seven-segment OCR mismatch",
@@ -129,7 +129,7 @@ fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
                     break;
                 }
                 let text = request.join()?.Text()?;
-                if text.to_string() != "012345" {
+                if text != "012345" {
                     return Err(windows::core::Error::new(
                         windows::core::HRESULT(0x80004005u32 as i32),
                         "plain OCR mismatch",
