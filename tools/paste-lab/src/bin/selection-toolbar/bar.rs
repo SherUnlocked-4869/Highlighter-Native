@@ -1,0 +1,336 @@
+use super::model::{Action, Area, Layout, Target};
+use std::{
+    cell::Cell,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Controls::WM_MOUSELEAVE,
+            HiDpi::*,
+            Input::{KeyboardAndMouse::*, *},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+pub(super) fn screen() -> Option<Area> {
+    let r = platform_win::secondary()?;
+    Some(Area(r.left, r.top, r.right, r.bottom))
+}
+
+#[derive(Clone, Copy)]
+struct View {
+    layout: Layout,
+    count: usize,
+    hover: Option<Action>,
+    pressed: Option<Action>,
+    result: Option<Action>,
+    status: Option<&'static str>,
+}
+thread_local! {
+    static VIEW: Cell<View> = const { Cell::new(View { layout:Layout(96),count:0,
+        hover:None,pressed:None,result:None,status:None }) };
+}
+
+fn color(rgb: u32) -> u32 {
+    rgb.swap_bytes() >> 8
+}
+fn draw(hwnd: HWND) {
+    let view = VIEW.get();
+    let px = |n| view.layout.px(n);
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut paint);
+        if dc.is_null() {
+            return;
+        }
+        let brush = GetStockObject(DC_BRUSH);
+        let old_brush = SelectObject(dc, brush);
+        let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        let font = CreateFontW(
+            -px(14),
+            0,
+            0,
+            0,
+            FW_MEDIUM as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            w!("Microsoft YaHei UI"),
+        );
+        let old_font = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as _);
+        let label = |s: &str, left, right, ink| {
+            let text = platform_win::wide(s);
+            let mut rect = RECT {
+                left,
+                top: 0,
+                right,
+                bottom: px(42),
+            };
+            SetTextColor(dc, color(ink));
+            DrawTextW(
+                dc,
+                text.as_ptr(),
+                -1,
+                &mut rect,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+        };
+        SetDCBrushColor(dc, color(0x202632));
+        FillRect(
+            dc,
+            &RECT {
+                left: 0,
+                top: 0,
+                right: px(282),
+                bottom: px(42),
+            },
+            brush,
+        );
+        if let Some(status) = view.status {
+            label(status, 0, px(282), 0xf3f6fb);
+        } else {
+            label(&format!("{} 字符", view.count), px(3), px(83), 0xc3ccd7);
+            for (action, l, r, text) in view.layout.buttons() {
+                let hover = view.hover == Some(action);
+                let primary = action == Action::Copy;
+                let fill = match (primary, hover, view.pressed == Some(action)) {
+                    (true, true, true) => 0x58b2ab,
+                    (true, true, false) => 0x9eece1,
+                    (true, _, _) => 0x79dfd0,
+                    (false, true, true) => 0x49566a,
+                    (false, true, false) => 0x394559,
+                    _ => 0x202632,
+                };
+                SetDCBrushColor(dc, color(fill));
+                RoundRect(dc, l, px(5), r, px(37), px(12), px(12));
+                label(text, l, r, if primary { 0x102832 } else { 0xf3f6fb });
+            }
+        }
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        EndPaint(hwnd, &paint);
+    }
+}
+
+// No posted commands, key injection or automatic copy. Both halves of the
+// press must originate from a physical pointing device on the same control.
+fn hardware_click() -> bool {
+    let mut source = INPUT_MESSAGE_SOURCE::default();
+    (unsafe { GetCurrentInputMessageSource(&mut source) != 0 })
+        && source.originId == IMO_HARDWARE
+        && matches!(
+            source.deviceType,
+            IMDT_MOUSE | IMDT_TOUCH | IMDT_PEN | IMDT_TOUCHPAD
+        )
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as _,
+            WM_ERASEBKGND => return 1,
+            WM_PAINT => draw(hwnd),
+            WM_CLOSE | WM_CANCELMODE | WM_RBUTTONUP | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
+            | WM_DPICHANGED => {
+                let mut view = VIEW.get();
+                view.result = Some(Action::Close);
+                VIEW.set(view);
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE => {
+                let mut view = VIEW.get();
+                if view.status.is_some() {
+                    return 0;
+                }
+                let hit = view.layout.hit(lp as i16 as i32, (lp >> 16) as i16 as i32);
+                if msg == WM_MOUSELEAVE {
+                    view.hover = None;
+                    view.pressed = None;
+                } else {
+                    view.hover = hit;
+                    match msg {
+                        WM_MOUSEMOVE => {
+                            let mut tracking = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                ..Default::default()
+                            };
+                            TrackMouseEvent(&mut tracking);
+                        }
+                        WM_LBUTTONDOWN if hardware_click() => view.pressed = hit,
+                        WM_LBUTTONUP => {
+                            if view.pressed.take() == hit && hardware_click() {
+                                view.result = hit;
+                            }
+                        }
+                        _ => view.pressed = None,
+                    }
+                }
+                let old = VIEW.replace(view);
+                if old.hover != view.hover || old.pressed != view.pressed {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        }
+        0
+    }
+}
+
+pub(super) struct Bar(pub HWND);
+impl Drop for Bar {
+    fn drop(&mut self) {
+        unsafe {
+            KillTimer(self.0, 1);
+            DestroyWindow(self.0);
+        }
+    }
+}
+impl Bar {
+    pub fn show(monitor: Area, bounds: Area, count: usize, target: Target) -> Option<Self> {
+        unsafe {
+            let handle = MonitorFromPoint(
+                POINT {
+                    x: bounds.0,
+                    y: bounds.1,
+                },
+                MONITOR_DEFAULTTONULL,
+            );
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as _,
+                ..Default::default()
+            };
+            let (mut dx, mut dy) = (0, 0);
+            if handle.is_null()
+                || GetMonitorInfoW(handle, &mut info) == 0
+                || info.dwFlags & MONITORINFOF_PRIMARY != 0
+                || GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0
+                || !(72..=768).contains(&dx)
+            {
+                return None;
+            }
+            let layout = Layout(dx as i32);
+            let w = info.rcWork;
+            let area = layout.position(Area(w.left, w.top, w.right, w.bottom), bounds)?;
+            if !monitor.contains(area) {
+                return None;
+            }
+            let class = WNDCLASSW {
+                hInstance: GetModuleHandleW(null()),
+                hCursor: LoadCursorW(null_mut(), IDC_HAND),
+                lpszClassName: w!("Highlighter.Native.SelectionToolbar"),
+                lpfnWndProc: Some(proc),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return None;
+            }
+            VIEW.set(View {
+                layout,
+                count,
+                ..VIEW.get()
+            });
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                class.lpszClassName,
+                w!("划词工具"),
+                WS_POPUP,
+                area.0,
+                area.1,
+                area.2 - area.0,
+                area.3 - area.1,
+                null_mut(),
+                null_mut(),
+                class.hInstance,
+                null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            let bar = Self(hwnd);
+            let region = CreateRoundRectRgn(
+                0,
+                0,
+                layout.px(282) + 1,
+                layout.px(42) + 1,
+                layout.px(18),
+                layout.px(18),
+            );
+            if !region.is_null() && SetWindowRgn(hwnd, region, 0) == 0 {
+                DeleteObject(region);
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r) == 0
+                || area != Area(r.left, r.top, r.right, r.bottom)
+                || screen() != Some(monitor)
+                || !target.accepts(Target::current())
+                || SetTimer(hwnd, 1, 80, None) == 0
+                || VIEW.get().result.is_some()
+            {
+                return None;
+            }
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd);
+            Some(bar)
+        }
+    }
+
+    fn pump(&self) -> bool {
+        unsafe {
+            let mut msg = MSG::default();
+            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                return false;
+            }
+            DispatchMessageW(&msg);
+            IsWindowVisible(self.0) != 0 && GetAsyncKeyState(VK_ESCAPE as i32) >= 0
+        }
+    }
+
+    pub fn choose(&self, target: Target, until: Instant) -> Option<Action> {
+        while self.pump() && Instant::now() < until && target.accepts(Target::current()) {
+            if let Some(action) = VIEW.get().result {
+                return Some(action);
+            }
+        }
+        None
+    }
+
+    pub fn feedback(&self, success: bool, target: Target) {
+        if unsafe { GetForegroundWindow() } as usize != target.window {
+            return;
+        }
+        let status = if success {
+            "已复制"
+        } else {
+            "复制失败，请重新选择"
+        };
+        VIEW.set(View {
+            status: Some(status),
+            ..VIEW.get()
+        });
+        unsafe {
+            InvalidateRect(self.0, null(), 0);
+        }
+        let until = Instant::now() + Duration::from_millis(650);
+        while Instant::now() < until
+            && unsafe { GetForegroundWindow() } as usize == target.window
+            && self.pump()
+        {}
+    }
+}
