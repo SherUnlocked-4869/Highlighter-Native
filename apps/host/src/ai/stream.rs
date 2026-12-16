@@ -156,9 +156,10 @@ pub(super) fn payload(
     body
 }
 
-/// Only provider-published stream fields are displayed. Supplemental text
-/// never becomes a chat message or a part of the copied answer.
+/// Accepted is local turn metadata. Neither it nor supplemental reasoning
+/// is part of the copied answer or subsequent model messages.
 pub enum Fragment<'a> {
+    Accepted(usize),
     Answer(&'a str),
     Detail(&'a str),
 }
@@ -169,7 +170,7 @@ pub fn answer(
     turns: &[(String, String)],
     question: Option<&str>,
     cancel: &AtomicBool,
-    on_delta: impl FnMut(Fragment<'_>),
+    mut on_delta: impl FnMut(Fragment<'_>),
 ) -> Result<String, String> {
     let tool = route.tool;
     let settings = toolbar()?;
@@ -197,6 +198,12 @@ pub fn answer(
     }
     let mt = model.translation_only();
     let messages = messages(&settings, tool, original, turns, question, mt)?;
+    if question.is_some() {
+        // The system instruction and new question enclose complete pairs.
+        // Only now is it safe for the renderer to discard a retry's old pair.
+        let included = messages.len().saturating_sub(2) / 2;
+        on_delta(Fragment::Accepted(turns.len().saturating_sub(included)));
+    }
     let mut stream = Stream {
         pending: Vec::new(),
         json: Vec::new(),

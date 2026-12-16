@@ -178,6 +178,18 @@ impl Answer {
                 .w_full()
                 .line_height(px(23.8))
                 .mb(px(if i + 1 == self.turns.len() { 4. } else { 18. }));
+            if turn.omitted > 0 {
+                reply = reply.child(
+                    div()
+                        .mb(px(6.))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "已省略更早的 {} 轮对话以控制上下文长度",
+                            turn.omitted
+                        )),
+                );
+            }
             if !turn.detail.is_empty() {
                 let expanded = turn.expanded;
                 let header = div()
@@ -308,7 +320,7 @@ impl Answer {
         let can_quote = can_type && self.selected_answer().is_some();
         let can_retry = !busy && self.turns.len() > 1 && self.route.disabled.is_none();
         let can_copy = self.turns.iter().any(|turn| !turn.raw.is_empty());
-        let hint = self.notice.map(str::to_owned).or(reason);
+        let hint = self.notice.clone().or(reason);
         let mut edit = div()
             .flex_1()
             .min_w_0()
@@ -333,19 +345,20 @@ impl Answer {
                 }),
             );
         } else {
-            edit = edit.h(px(34.)).opacity(0.6);
-        }
-        if !can_type && self.input.read(cx).query().is_empty() {
-            edit = edit.child(
+            let draft = self.input.read(cx).query();
+            edit = edit.h(px(24. * self.rows as f32 + 10.)).opacity(0.6).child(
                 div()
                     .absolute()
                     .left(px(9.))
                     .top(px(6.))
                     .text_size(px(13.))
                     .line_height(px(20.))
-                    .text_color(rgb(0x8a97a7))
-                    .cursor_text()
-                    .child(PLACEHOLDER),
+                    .text_color(rgb(if draft.is_empty() { 0x8a97a7 } else { 0x223344 }))
+                    .child(if draft.is_empty() {
+                        PLACEHOLDER.to_owned()
+                    } else {
+                        draft.to_owned()
+                    }),
             );
         }
         let send = button(

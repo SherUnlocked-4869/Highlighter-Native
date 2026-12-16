@@ -99,6 +99,7 @@ enum Status {
 
 struct Turn {
     question: Option<Document>,
+    omitted: usize,
     raw: String,
     answer: Document,
     detail: String,
@@ -119,6 +120,7 @@ impl Turn {
     fn new(question: Option<String>) -> Self {
         Self {
             question: question.map(Document::plain),
+            omitted: 0,
             raw: String::new(),
             answer: Document::default(),
             detail: String::new(),
@@ -130,9 +132,15 @@ impl Turn {
 }
 
 enum Update {
+    Accepted(usize),
     Delta(String),
     Detail(String),
     Finished(Result<String, String>, Ack),
+}
+
+struct Pending {
+    question: String,
+    retry: bool,
 }
 
 struct Answer {
@@ -149,7 +157,8 @@ struct Answer {
     focus: FocusHandle,
     input: Entity<input::TextInput>,
     rows: usize,
-    notice: Option<&'static str>,
+    pending: Option<Pending>,
+    notice: Option<String>,
     copy_label: &'static str,
     reset_copy: Option<Task<()>>,
     selection: Option<Selection>,
@@ -242,6 +251,7 @@ impl Answer {
             focus,
             input,
             rows: 1,
+            pending: None,
             notice: None,
             copy_label: COPY,
             reset_copy: None,
@@ -335,6 +345,7 @@ impl Answer {
                             return;
                         }
                         let message = match delta {
+                            crate::ai::Fragment::Accepted(n) => Update::Accepted(n),
                             crate::ai::Fragment::Answer(v) => Update::Delta(v.to_owned()),
                             crate::ai::Fragment::Detail(v) => Update::Detail(v.to_owned()),
                         };
@@ -367,26 +378,25 @@ impl Answer {
                 self.turns.push(first);
             } else {
                 self.notice = Some(if retry {
-                    "重新生成失败，请重试"
+                    "重新生成失败，请重试".into()
                 } else {
-                    "追问发送失败，请重试"
+                    "追问发送失败，请重试".into()
                 });
             }
             self.mark(w);
             cx.notify();
             return;
         }
-        self.turns.truncate(count);
-        self.turns.push(Turn::new(question));
-        self.selection = None;
+        if let Some(question) = question {
+            self.pending = Some(Pending { question, retry });
+        } else {
+            self.turns.push(Turn::new(None));
+        }
         self.notice = None;
-        self.follow_stream = true;
         self.cancel = Some(cancel);
         self.mark(w);
-        self.replace_input("", w, cx);
         w.focus(&self.focus, cx);
         self.arm_timeout(w, cx);
-        self.scroll.scroll_to_bottom();
         cx.notify();
         // Coalesce deltas into a single layout per frame. No polling is
         // scheduled while waiting on the provider or after a round ends.
@@ -395,12 +405,14 @@ impl Answer {
             while let Ok(first) = receiver.recv().await {
                 let mut chunk = String::new();
                 let mut detail = String::new();
+                let mut accepted = None;
                 let mut done = None;
                 for item in std::iter::once(first)
                     .chain(std::iter::from_fn(|| receiver.try_recv().ok()))
                     .take(32)
                 {
                     match item {
+                        Update::Accepted(n) => accepted = Some(n),
                         Update::Delta(delta) => chunk.push_str(&delta),
                         Update::Detail(value) => detail.push_str(&value),
                         Update::Finished(result, receipt) => {
@@ -413,6 +425,31 @@ impl Answer {
                 if view
                     .update_in(cx, |this, w, cx| {
                         if flag.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(omitted) = accepted
+                            && let Some(pending) = this.pending.take()
+                        {
+                            if pending.retry {
+                                this.turns.pop();
+                            }
+                            this.turns.push(Turn {
+                                omitted,
+                                ..Turn::new(Some(pending.question))
+                            });
+                            this.selection = None;
+                            this.follow_stream = true;
+                            this.replace_input("", w, cx);
+                        }
+                        if this.pending.is_some() {
+                            // Rejected before the round started. Preserve both
+                            // the draft and the last completed answer.
+                            if let Some((result, _)) = done {
+                                this.pending = None;
+                                this.notice = result.err();
+                                this.finish(w, cx);
+                                cx.notify();
+                            }
                             return;
                         }
                         let turn = this.turns.last_mut().unwrap();
@@ -429,8 +466,10 @@ impl Answer {
                                 this.recoverable = receipt != Ack::Rejected;
                                 this.notice = match receipt {
                                     Ack::Stored => None,
-                                    Ack::Busy => Some("本地保存失败，仅在本次运行中保留"),
-                                    Ack::Rejected => Some("对话暂时无法保存，已保留当前窗口"),
+                                    Ack::Busy => Some("本地保存失败，仅在本次运行中保留".into()),
+                                    Ack::Rejected => {
+                                        Some("对话暂时无法保存，已保留当前窗口".into())
+                                    }
                                 };
                                 Status::Done
                             }
@@ -488,7 +527,13 @@ impl Answer {
         };
         flag.store(true, Ordering::Release);
         self.stream = None;
-        if let Some(turn) = self.turns.last_mut() {
+        if self.pending.take().is_some() {
+            self.notice = Some(if reason == "已停止生成" {
+                "已取消本次追问".into()
+            } else {
+                reason.into()
+            });
+        } else if let Some(turn) = self.turns.last_mut() {
             turn.status = Status::Stopped(reason);
             turn.answer = Document::markdown(&turn.raw, false);
         }
@@ -539,7 +584,7 @@ impl Answer {
         let available = MAX_QUESTION.saturating_sub(existing.encode_utf16().count() + 2);
         let clipped = clip(&block, available);
         if clipped.len() <= 2 {
-            self.notice = Some("追问最多 2000 字，请缩短后再引用");
+            self.notice = Some("追问最多 2000 字，请缩短后再引用".into());
             cx.notify();
             return;
         }
@@ -548,9 +593,9 @@ impl Answer {
         w.focus(&self.input.focus_handle(cx), cx);
         self.selection = None;
         self.notice = if clipped.len() < block.len() {
-            Some("引用已截断，追问最多 2000 字")
+            Some("引用已截断，追问最多 2000 字".into())
         } else {
-            truncated.then_some("引用已截断到 300 字")
+            truncated.then(|| "引用已截断到 300 字".into())
         };
         cx.notify();
     }
