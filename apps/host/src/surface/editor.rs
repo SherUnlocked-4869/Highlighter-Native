@@ -5,6 +5,9 @@ use unicode_segmentation::UnicodeSegmentation;
 #[path = "labels.rs"]
 mod labels;
 
+// The original carries numbering only within the running session. A new
+// capture starts at one when the preference is off, including after restart.
+thread_local! { static SERIAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 const MAX_EDITS: usize = 2048;
 const MAX_POINTS: usize = 65_536;
 const MAX_TEXT: usize = 256;
@@ -340,7 +343,12 @@ impl Editor {
         }
         let mut item = Shape::new(self.tool, self.drawing_style(), p);
         if self.tool == Tool::Serial {
-            self.next_serial += 1;
+            if crate::settings::enabled(crate::settings::KEEP_SERIAL) {
+                self.next_serial = SERIAL.get().max(self.next_serial).saturating_add(1);
+                SERIAL.set(self.next_serial);
+            } else {
+                self.next_serial = self.next_serial.saturating_add(1);
+            }
             item.text = self.next_serial.to_string().encode_utf16().collect();
             let radius = item.style.serial_radius();
             item.rect = Area {

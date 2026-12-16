@@ -11,6 +11,13 @@ pub(super) fn choose(hwnd: HWND, pdf: bool) -> Result<Option<PathBuf>, &'static 
     choose_format(hwnd, if pdf { "pdf" } else { "png" })
 }
 pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'static str> {
+    choose_named(hwnd, ext, false)
+}
+pub(in crate::surface) fn choose_named(
+    hwnd: HWND,
+    ext: &str,
+    long: bool,
+) -> Result<Option<PathBuf>, &'static str> {
     let mut path = vec![0u16; 32768];
     let mut local = SYSTEMTIME::default();
     unsafe {
@@ -25,8 +32,8 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
         wide(&format!("Highlighter_convert.{ext}"))
     } else {
         wide(&format!(
-            "Highlighter-{:04}{:02}{:02}-{:02}{:02}{:02}.{ext}",
-            local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+            "{}.{ext}",
+            crate::settings::output::file_stem(long)
         ))
     };
     path[..name.len()].copy_from_slice(&name);

@@ -33,6 +33,7 @@ pub const OCR: Switch = Switch("EnableOcr", true);
 pub const TRANSLATION: Switch = Switch("EnableTranslation", true);
 pub const AI: Switch = Switch("EnableAi", true);
 pub const DOUBLE_COPY: Switch = Switch("DoubleClickCopy", true);
+pub const KEEP_SERIAL: Switch = Switch("KeepSerialAcrossCaptures", false);
 pub const COMPACT: Switch = Switch("Compact", false);
 pub fn enabled(key: Switch) -> bool {
     preferences::get(key.0).map_or(key.1, |value| value != 0)

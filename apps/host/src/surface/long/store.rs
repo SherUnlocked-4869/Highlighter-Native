@@ -336,7 +336,7 @@ impl Roll {
             };
             match path {
                 Some(path) => export::file::write_to(path, encode),
-                None => save::quick_png(&export::directory()?, encode).map(|_| ()),
+                None => save::quick_png(&export::directory()?, true, encode).map(|_| ()),
             }?;
             if gallery::enabled() {
                 let p = self.preview();

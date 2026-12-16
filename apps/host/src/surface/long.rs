@@ -244,7 +244,7 @@ fn act(hwnd: HWND, b: Button) {
             });
             refresh(hwnd);
             let path = if b == Button::Save {
-                match export::file::choose_format(hwnd, "png") {
+                match export::file::choose_named(hwnd, "png", true) {
                     Ok(Some(path)) => Some(path),
                     other => {
                         change(hwnd, |s| {

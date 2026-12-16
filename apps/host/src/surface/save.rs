@@ -8,11 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_SHARING_VIOLATION, GENERIC_WRITE, SYSTEMTIME},
+    Foundation::{ERROR_SHARING_VIOLATION, GENERIC_WRITE},
     Storage::FileSystem::{
         DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
     },
-    System::SystemInformation::GetLocalTime,
 };
 
 struct Image<'a> {
@@ -95,13 +94,8 @@ impl<W: Write> Write for CheckedOutput<W> {
     }
 }
 
-fn reserve(directory: &Path) -> Result<(PathBuf, File), &'static str> {
-    let mut t = SYSTEMTIME::default();
-    unsafe { GetLocalTime(&mut t) };
-    let name = format!(
-        "Highlighter-{:04}{:02}{:02}-{:02}{:02}{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-    );
+fn reserve(directory: &Path, long: bool) -> Result<(PathBuf, File), &'static str> {
+    let name = crate::settings::output::file_stem(long);
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -147,16 +141,17 @@ pub(super) fn encode_frame(
 pub(super) fn png(snapshot: &Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
     let mut image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
     image.alpha = snapshot.alpha;
-    quick_png(directory, |output| {
+    quick_png(directory, false, |output| {
         image.encode(output).map_err(io::Error::other)
     })
 }
 
 pub(super) fn quick_png(
     directory: &Path,
+    long: bool,
     encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
 ) -> Result<PathBuf, &'static str> {
-    let (path, file) = reserve(directory)?;
+    let (path, file) = reserve(directory, long)?;
     let encoded = encode(BufWriter::with_capacity(64 * 1024, &file));
     if encoded.is_ok() && file.sync_all().is_ok() {
         return Ok(path);
