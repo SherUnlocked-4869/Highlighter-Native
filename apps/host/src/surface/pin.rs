@@ -1,6 +1,157 @@
 //! Keep the recovery shortcut until the window accepts pointer input again.
 use super::*;
+mod badge;
 pub(super) mod recovery;
+pub(super) use badge::move_badge;
+
+#[derive(Default)]
+pub(super) struct Info {
+    id: u64,
+    opacity: u8,
+    wheel: i32,
+    badge: HWND,
+}
+
+fn new_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    SERIAL.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) fn interactive_id(hwnd: HWND) -> Option<u64> {
+    CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        (c.pinned && c.pass.interactive() && c.editor.pin.id != 0).then_some(c.editor.pin.id)
+    })
+}
+
+fn opacity(hwnd: HWND) -> u8 {
+    CANVASES.with_borrow(|all| all.get(&hwnd).map_or(100, |c| c.editor.pin.opacity.max(10)))
+}
+
+fn apply_opacity(hwnd: HWND, value: u8, through: bool) -> bool {
+    let alpha = ((value as u32 * 255 + 50) / 100) as u8;
+    if !through && value == 100 {
+        return style(hwnd, false);
+    }
+    unsafe {
+        let flags = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if !through && flags & WS_EX_TRANSPARENT != 0 {
+            return false;
+        }
+        if flags & WS_EX_LAYERED == 0 {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (flags | WS_EX_LAYERED) as i32);
+        }
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA) != 0
+    }
+}
+
+fn set_opacity(hwnd: HWND, value: u8) {
+    if interactive_id(hwnd).is_some() && apply_opacity(hwnd, value, false) {
+        update(hwnd, |c| c.editor.pin.opacity = value);
+        unsafe {
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    }
+}
+
+pub(super) fn opacity_wheel(hwnd: HWND, (x, y): Pt, delta: i16) {
+    if unsafe { WindowFromPoint(POINT { x, y }) != hwnd } {
+        return;
+    }
+    let mut steps = 0;
+    update(hwnd, |c| {
+        if c.pinned && c.pass.interactive() && !c.editor.busy() {
+            c.editor.pin.wheel += i32::from(delta);
+            steps = c.editor.pin.wheel / WHEEL_DELTA as i32;
+            c.editor.pin.wheel %= WHEEL_DELTA as i32;
+        }
+    });
+    if steps != 0 {
+        set_opacity(
+            hwnd,
+            (opacity(hwnd) as i32 + steps * 10).clamp(10, 100) as u8,
+        );
+    }
+}
+
+pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
+    let current = || interactive_id(hwnd) == Some(id) && focused(hwnd) && !session::hidden(hwnd);
+    if !current() {
+        return;
+    }
+    unsafe {
+        let mut p = POINT { x, y };
+        if ClientToScreen(hwnd, &mut p) == 0 {
+            return;
+        }
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        AppendMenuW(menu, MF_STRING, 1, w!("复制图片\tCtrl+C"));
+        AppendMenuW(menu, MF_STRING, 2, w!("保存图片\tCtrl+S"));
+        AppendMenuW(menu, MF_STRING, 3, w!("收录识字\tCtrl+Shift+O"));
+        AppendMenuW(menu, MF_STRING, 4, w!("恢复原始大小\tCtrl+0"));
+        let opacity_menu = CreatePopupMenu();
+        if !opacity_menu.is_null() {
+            for n in [100, 75, 50, 25] {
+                let flags = if opacity(hwnd) == n {
+                    MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                AppendMenuW(
+                    opacity_menu,
+                    flags,
+                    n as usize,
+                    wide(&format!("{n}%")).as_ptr(),
+                );
+            }
+            if AppendMenuW(menu, MF_POPUP, opacity_menu as usize, w!("透明度")) == 0 {
+                DestroyMenu(opacity_menu);
+            }
+        }
+        let pass = CreatePopupMenu();
+        if !pass.is_null()
+            && (AppendMenuW(pass, MF_STRING, 5, w!("开启")) == 0
+                || AppendMenuW(pass, MF_CHECKED, 6, w!("关闭")) == 0
+                || AppendMenuW(menu, MF_POPUP, pass as usize, w!("点击穿透")) == 0)
+        {
+            DestroyMenu(pass);
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(menu, MF_STRING, 7, w!("关闭贴图\tEsc"));
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_WORKAREA,
+            p.x,
+            p.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        // The menu ran a nested message loop. Neither a recycled HWND nor a
+        // background pin can accept an old command.
+        if !current() || !GetCapture().is_null() {
+            return;
+        }
+        match command {
+            1 => execute(hwnd, Action::Copy),
+            2 => execute(hwnd, Action::Save),
+            3 => execute(hwnd, Action::Recognize),
+            4 => zoom::reset(hwnd),
+            5 => change(hwnd, Request::Enable),
+            6 => change(hwnd, Request::Recover),
+            7 => {
+                DestroyWindow(hwnd);
+            }
+            25 | 50 | 75 | 100 => set_opacity(hwnd, command as u8),
+            _ => {}
+        }
+    }
+}
 
 pub(crate) const RECOVER: usize = 4;
 const MODIFIERS: u32 = MOD_CONTROL | MOD_SHIFT;
@@ -73,7 +224,6 @@ pub(super) enum Request {
 }
 pub(super) fn request(msg: u32, wp: usize, lp: isize) -> Option<Request> {
     match msg {
-        WM_RBUTTONUP => Some(Request::Enable),
         WM_HOTKEY if wp == RECOVER && (lp & !(MOD_NOREPEAT as isize)) == RECOVER_KEYS => {
             Some(Request::Recover)
         }
@@ -161,13 +311,31 @@ pub(super) fn change(hwnd: HWND, request: Request) {
             .then(|| std::mem::replace(&mut pin.pass, Mode::Changing))
     });
     let Some(before) = before else { return };
+    if matches!(request, Request::Place(_)) {
+        update(hwnd, |c| {
+            c.editor.pin = Info {
+                id: new_id(),
+                opacity: 100,
+                ..Default::default()
+            }
+        });
+    }
     // Position/style setters can synchronously send more window messages.
     // Do not hold the canvas borrow across any call into User32.
     let mut conflict = false;
     let result = transition(before, request, |step| unsafe {
         match step {
             Step::Position(a) => {
-                SetWindowPos(hwnd, HWND_TOPMOST, a.x, a.y, a.w, a.h, SWP_NOACTIVATE) != 0
+                style(hwnd, false)
+                    && SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        a.x,
+                        a.y,
+                        a.w,
+                        a.h,
+                        SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    ) != 0
                     && placement::ready(hwnd, a)
             }
             Step::Register => {
@@ -175,7 +343,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
                 !conflict
             }
             Step::Transparent => style(hwnd, true),
-            Step::Alpha => SetLayeredWindowAttributes(hwnd, 0, 205, LWA_ALPHA) != 0,
+            Step::Alpha => apply_opacity(hwnd, opacity(hwnd), true),
             Step::Opaque => style(hwnd, false),
             Step::Unregister => recovery::release(hwnd, false),
         }
@@ -183,6 +351,14 @@ pub(super) fn change(hwnd: HWND, request: Request) {
     unsafe {
         if let Some(mode) = result {
             update(hwnd, |c| c.pass = mode);
+            if mode == Mode::Through {
+                badge::show(hwnd);
+            } else {
+                badge::hide(hwnd);
+                if mode.interactive() && opacity(hwnd) < 100 {
+                    apply_opacity(hwnd, opacity(hwnd), false);
+                }
+            }
             let message = match (request, mode) {
                 (Request::Enable, Mode::Interactive) if conflict => Some("恢复键不可用，未穿透"),
                 (Request::Enable, Mode::Interactive) => Some("未能开启穿透"),

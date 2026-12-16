@@ -11,7 +11,7 @@ pub(crate) mod overlap;
 mod pin;
 pub(super) use pin::{
     RECOVER as PIN_RECOVER,
-    recovery::{active as recovery_active, recover_all},
+    recovery::{active as recovery_active, recover_all, recover_one, through_pins},
 };
 mod precision;
 mod resize;
@@ -407,6 +407,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     *c = pin;
                 });
                 if let Some(area) = target {
+                    interrupt(hwnd, WM_CANCELMODE);
                     pin::change(hwnd, pin::Request::Place(area));
                 }
             }
@@ -490,8 +491,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_TIMER if wp == export::TIMER => export::progress(hwnd),
-            WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
+            WM_MOUSEWHEEL if wp & 0xffff == 0 && GetKeyState(VK_MENU.into()) >= 0 => {
                 zoom::wheel(hwnd, p, (wp >> 16) as i16);
+            }
+            WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
+                pin::opacity_wheel(hwnd, p, (wp >> 16) as i16);
+            }
+            WM_LBUTTONDBLCLK if pin::interactive_id(hwnd).is_some() => {
+                DestroyWindow(hwnd);
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let Some(button) = CANVASES.with_borrow(|all| {
@@ -730,19 +737,22 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     }
                 }
             }
-            WM_RBUTTONUP | WM_HOTKEY => {
-                if msg == WM_HOTKEY && !pin::recovery::active(hwnd) {
-                    return 0;
+            WM_RBUTTONUP => {
+                if pin::release_pass(hwnd, p) {
+                    let id = pin::interactive_id(hwnd);
+                    interrupt(hwnd, msg);
+                    if let Some(id) = id {
+                        pin::menu(hwnd, id, p);
+                    }
+                } else {
+                    interrupt(hwnd, msg);
                 }
+            }
+            WM_HOTKEY if pin::recovery::active(hwnd) => {
                 if let Some(request) = pin::request(msg, wp, lp) {
-                    let enable = request == pin::Request::Enable;
-                    let accepted = !enable || pin::release_pass(hwnd, p);
                     session::changed(hwnd);
                     interrupt(hwnd, msg);
-                    // Releasing capture can synchronously change focus.
-                    if accepted && (!enable || pin::focused(hwnd)) {
-                        pin::change(hwnd, request);
-                    }
+                    pin::change(hwnd, request);
                 }
             }
             WM_GETDPISCALEDSIZE if lp != 0 => {
@@ -787,6 +797,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             c.screen.y = position.y;
                         }
                     });
+                }
+                if position.flags & SWP_NOMOVE == 0 {
+                    pin::move_badge(hwnd);
                 }
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }

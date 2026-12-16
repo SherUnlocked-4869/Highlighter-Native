@@ -114,6 +114,44 @@ pub(crate) fn active(receiver: HWND) -> bool {
     GROUP.with_borrow(|group| group.receiver == Some(receiver))
 }
 
+pub(crate) fn through_pins(receiver: HWND) -> Vec<(u64, HWND, i32, i32)> {
+    let mut pins = GROUP.with_borrow(|group| {
+        if group.receiver != Some(receiver) {
+            return Vec::new();
+        }
+        CANVASES.with_borrow(|all| {
+            group
+                .members
+                .iter()
+                .filter_map(|&hwnd| {
+                    let c = all.get(&hwnd)?;
+                    (c.pinned && c.pass == Mode::Through).then_some((
+                        c.editor.pin.id,
+                        hwnd,
+                        c.selection.w,
+                        c.selection.h,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    pins.sort_unstable_by_key(|entry| entry.0);
+    pins
+}
+
+pub(crate) fn recover_one(receiver: HWND, pin: HWND, id: u64) {
+    if GROUP.with_borrow(|group| group.receiver == Some(receiver) && group.members.contains(&pin))
+        && CANVASES.with_borrow(|all| {
+            all.get(&pin)
+                .is_some_and(|c| c.pinned && c.pass == Mode::Through && c.editor.pin.id == id)
+        })
+    {
+        session::changed(pin);
+        interrupt(pin, WM_HOTKEY);
+        change(pin, Request::Recover);
+    }
+}
+
 pub(crate) fn recover_all(receiver: HWND) {
     let members = GROUP.with_borrow_mut(|group| {
         if group.receiver != Some(receiver) {

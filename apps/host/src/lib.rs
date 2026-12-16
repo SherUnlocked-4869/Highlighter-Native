@@ -241,8 +241,13 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         } else {
             w!("截图")
         };
+        let pins = surface::through_pins(hwnd);
         let valid = AppendMenuW(m, MF_STRING, 1, w!("打开主界面")) != 0
             && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture) != 0
+            && pins.iter().enumerate().all(|(index, (id, _, w, h))| {
+                let label = wide(&format!("贴图 #{id}  ·  {w} × {h}    退出穿透"));
+                AppendMenuW(m, MF_STRING, 1000 + index, label.as_ptr()) != 0
+            })
             && (!surface::recovery_active(hwnd)
                 || AppendMenuW(
                     m,
@@ -295,6 +300,11 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             10 => tools::game_mode(hwnd, !game),
             11 => STATE.with_borrow_mut(|s| s.include_home = !s.include_home),
             RECOVER_PINS => surface::recover_all(hwnd),
+            n if n >= 1000 => {
+                if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
+                    surface::recover_one(hwnd, pin, id);
+                }
+            }
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }

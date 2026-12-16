@@ -75,6 +75,7 @@ pub(super) struct Editor {
     pub pressed: Option<Action>,
     pub adjusting: Option<resize::Drag>,
     pub pin_gesture: Option<pin::Gesture>,
+    pub pin: pin::Info,
     pub copy_start: Option<CopyPress>,
     pub hide_tools: bool,
     pub composing: bool,
