@@ -466,6 +466,7 @@ pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)
             failure("无法调整贴图位置，原图已保留");
             return true;
         }
+        live::remove(target.hwnd);
         ocr::detach(target.hwnd);
         update(hwnd, |c| c.editor.reedit = None);
         DestroyWindow(hwnd);

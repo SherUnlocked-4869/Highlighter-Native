@@ -6,7 +6,8 @@ mod edges;
 mod editor;
 pub(crate) mod export;
 mod ime;
-mod long;
+mod live;
+pub(super) mod long;
 mod ocr;
 mod output_style;
 #[cfg(feature = "session-probe")]
@@ -18,7 +19,7 @@ pub(super) use pin::{
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
 };
 mod precision;
-mod qr;
+pub(super) mod qr;
 mod reannotate;
 mod resize;
 mod save;
@@ -313,6 +314,7 @@ fn output(action: Action) -> bool {
             | Action::Save
             | Action::Pin
             | Action::PinCopy
+            | Action::LivePin
             | Action::Split
             | Action::Qr
             | Action::Long
@@ -405,6 +407,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     }
     if output(action) {
         update(hwnd, output_style::enforce_budget);
+    }
+    if (output(action) || transfer(action)) && !live::allow(hwnd, action) {
+        return;
     }
     if matches!(action, Action::Pin | Action::PinCopy | Action::Copy)
         && reannotate::confirm(hwnd, action, copy_start)
@@ -513,13 +518,21 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 ocr::start(hwnd, action == Action::Translate);
             }
             Action::CopyText | Action::PlainText | Action::HideText => ocr::action(hwnd, action),
-            Action::Pin | Action::PinCopy | Action::Ocr | Action::Translate => {
+            Action::Pin | Action::PinCopy | Action::Ocr | Action::Translate | Action::LivePin => {
                 // Non-activating lab windows use Enter to exercise in-memory pinning.
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                     && !session::foreground(hwnd)
                 {
                     return;
                 }
+                let binding = if action == Action::LivePin {
+                    let Some(source) = live::prepare(hwnd) else {
+                        return;
+                    };
+                    Some(source)
+                } else {
+                    None
+                };
                 let mut target = None;
                 let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
                 update(hwnd, |c| {
@@ -585,6 +598,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     }
                     pin::change(hwnd, pin::Request::Place(area));
+                    if let Some(source) = binding
+                        && let Some(id) = pin::interactive_id(hwnd)
+                    {
+                        live::start(hwnd, id, source);
+                    }
                     if matches!(action, Action::Ocr | Action::Translate)
                         && pin::interactive_id(hwnd).is_some()
                     {
@@ -624,6 +642,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         return 0;
     }
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    if live::event(hwnd, msg, wp, lp, p) {
+        return 0;
+    }
     if output_style::event(hwnd, msg, wp, p) {
         return 0;
     }
@@ -672,6 +693,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     }
                     if c.pinned && c.pass.interactive() {
                         c.editor.recognition.paint(dc, c.screen, c.selection);
+                    }
+                    if c.pinned {
+                        live::paint(hwnd, dc, c);
                     }
                     if c.editor.reedit.is_some() {
                         // The transparent area outside this editor's image is
@@ -1198,6 +1222,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
+                live::remove(hwnd);
                 ocr::detach(hwnd);
                 session::detach(hwnd);
                 export::detach(hwnd);
@@ -1239,6 +1264,9 @@ pub(super) fn region(owner: HWND, command: usize) {
 }
 
 fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
+    if !quiet && long::activate() {
+        return;
+    }
     if !quiet && session::resume() {
         return;
     }

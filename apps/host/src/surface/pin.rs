@@ -105,6 +105,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         AppendMenuW(menu, MF_STRING, 12, w!("表格识别"));
         AppendMenuW(menu, MF_STRING, 18, w!("二维码识别"));
         AppendMenuW(menu, MF_STRING, 13, w!("拆图…"));
+        live::menu(hwnd, menu);
         if let Some(switch) = CANVASES.with_borrow(|all| {
             let view = &all.get(&hwnd)?.editor.recognition;
             view.ready().then(|| view.switch_label())
@@ -168,7 +169,8 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             return;
         }
         match command {
-            17 => reannotate::open(hwnd),
+            17 if live::freeze(hwnd) => reannotate::open(hwnd),
+            200..=207 => live::command(hwnd, command as usize),
             1 => execute(hwnd, Action::Copy),
             2 => execute(hwnd, Action::Save),
             3 => execute(hwnd, Action::Recognize),
