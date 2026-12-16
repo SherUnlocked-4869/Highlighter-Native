@@ -192,10 +192,31 @@ fn run() -> Option<()> {
     if Instant::now() >= until || !target.accepts(Target::current()) {
         return None;
     }
-    let monitor = screen()?;
-    let source = watch::Source::start(target, monitor)?;
+    // A window can span monitors. Select by the actual text rectangles,
+    // independent of the cursor and of the monitor containing most of the window.
+    let desktop = if hosted {
+        unsafe {
+            let (x, y) = (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+            );
+            Area(
+                x,
+                y,
+                x + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                y + GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        }
+    } else {
+        screen()?
+    };
+    let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
-    let selection = uia::Selection::read(&client, target, monitor)?;
+    let selection = uia::Selection::read(&client, target, desktop)?;
+    let monitor = bar::selection_screen(selection.bounds)?;
+    if !hosted && monitor != desktop {
+        return None;
+    }
     if Instant::now() >= until {
         return None;
     }
@@ -225,7 +246,9 @@ fn run() -> Option<()> {
         return None;
     }
     let unchanged = selection.unchanged(&client, target, monitor);
-    if screen() != Some(monitor) || !bar.confirm(target, until, &source) {
+    if bar::selection_screen(selection.bounds) != Some(monitor)
+        || !bar.confirm(target, until, &source)
+    {
         return None;
     }
     let status = if !unchanged {

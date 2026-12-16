@@ -1,6 +1,7 @@
 //! The panel starts passively. A user request may wait briefly for its HWND
 //! or an asynchronous restore. Only the host can activate it, at most once.
 use super::*;
+use windows_sys::Win32::Graphics::Gdi::*;
 
 const TIMER: usize = 45;
 const LIMIT: Duration = Duration::from_secs(2);
@@ -172,6 +173,52 @@ impl Request {
         }
     }
 
+    // Keep a manually placed panel where it is on this display. A request
+    // from a different display should not leave it behind on the old one.
+    fn follow(&self, window: HWND) {
+        unsafe {
+            let monitor = match self.intent {
+                Intent::Open => {
+                    let mut point = POINT::default();
+                    if GetCursorPos(&mut point) == 0 {
+                        return;
+                    }
+                    MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+                }
+                Intent::Lookup(target) => {
+                    MonitorFromWindow(target.focus as HWND, MONITOR_DEFAULTTONEAREST)
+                }
+                Intent::Recognize(source, _) => MonitorFromWindow(source, MONITOR_DEFAULTTONEAREST),
+            };
+            if monitor.is_null()
+                || MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == monitor
+                || IsZoomed(window) != 0
+            {
+                return;
+            }
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as _,
+                ..Default::default()
+            };
+            let mut r = RECT::default();
+            if GetMonitorInfoW(monitor, &mut info) == 0 || GetWindowRect(window, &mut r) == 0 {
+                return;
+            }
+            let work = info.rcWork;
+            let x = work.left + ((work.right - work.left - (r.right - r.left)) / 2).max(0);
+            let y = work.top + ((work.bottom - work.top - (r.bottom - r.top)) / 2).max(0);
+            SetWindowPos(
+                window,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+
     fn activate(&self, window: HWND) {
         let ready =
             || panel(self.pid).is_some_and(|p| p.window == window && !p.iconic) && owns(self.pid);
@@ -179,6 +226,7 @@ impl Request {
             self.retain();
             return;
         }
+        self.follow(window);
         let hidden = if let Intent::Recognize(hwnd, token) = self.intent {
             if !surface::recognized(hwnd, token, Ok(()), true) {
                 return;

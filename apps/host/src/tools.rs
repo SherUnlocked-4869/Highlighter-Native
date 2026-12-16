@@ -374,10 +374,6 @@ impl Tools {
         ) else {
             return;
         };
-        if secondary().is_none() {
-            self.notice = Some("副屏不可用");
-            return;
-        }
         let until = Instant::now() + TOOLBAR_LIMIT;
         let args = target.session_args();
         let launched = child_path("selection-toolbar.exe")

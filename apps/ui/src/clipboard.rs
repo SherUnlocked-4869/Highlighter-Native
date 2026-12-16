@@ -172,11 +172,14 @@ pub(super) fn launch() {
                 .into_iter()
                 .all(|flag| std::env::args_os().any(|arg| arg == flag));
         let primary = cx.primary_display().map(|d| d.id());
-        let Some(display) = cx
-            .displays()
-            .into_iter()
-            .find(|d| primary.is_some() && Some(d.id()) != primary)
-        else {
+        let display = if probe || media_probe || std::env::args_os().any(|a| a == "--secondary") {
+            cx.displays()
+                .into_iter()
+                .find(|d| primary.is_some() && Some(d.id()) != primary)
+        } else {
+            home::display(cx)
+        };
+        let Some(display) = display else {
             if isolated_mode() {
                 std::process::exit(3);
             }
@@ -190,7 +193,7 @@ pub(super) fn launch() {
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let display_id = Some(display.id());
-        let area = display.bounds().size;
+        let area = display.visible_bounds().size;
         let bounds = Bounds::centered(
             display_id,
             size(px(640.).min(area.width), px(700.).min(area.height)),

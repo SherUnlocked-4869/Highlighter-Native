@@ -269,7 +269,6 @@ impl Relay {
 
 impl Tools {
     pub(super) fn ensure_panel(&mut self) -> Result<u32, &'static str> {
-        secondary().ok_or("没有可用副屏")?;
         if let Some(child) = self.clipboard.as_ref().filter(|c| !c.exited()) {
             return Ok(child.id());
         }
@@ -278,12 +277,7 @@ impl Tools {
         }
         // The child must never activate itself after slow initialization.
         // Only a still-current host request may bring its panel forward.
-        let args = [
-            "--secondary",
-            "--clipboard",
-            "--session-pipe",
-            "--session-passive",
-        ];
+        let args = ["--clipboard", "--session-pipe", "--session-passive"];
         let mut child = child_path("highlighter-native.exe")
             .and_then(|exe| UiChild::spawn(&exe, &args, true))
             .map_err(|_| "无法启动剪贴板")?;

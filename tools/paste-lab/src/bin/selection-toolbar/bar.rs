@@ -29,6 +29,28 @@ pub(super) fn screen() -> Option<Area> {
     Some(Area(r.left, r.top, r.right, r.bottom))
 }
 
+pub(super) fn selection_screen(bounds: Area) -> Option<Area> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    unsafe {
+        let display = MonitorFromPoint(
+            POINT {
+                x: bounds.0,
+                y: bounds.1,
+            },
+            MONITOR_DEFAULTTONULL,
+        );
+        if GetMonitorInfoW(display, &mut info) == 0 {
+            return None;
+        }
+    }
+    let r = info.rcMonitor;
+    let monitor = Area(r.left, r.top, r.right, r.bottom);
+    monitor.contains(bounds).then_some(monitor)
+}
+
 const MK_LBUTTON: WPARAM = 0x0001;
 const MK_SHIFT: WPARAM = 0x0004;
 
@@ -406,7 +428,6 @@ impl Bar {
             let (mut dx, mut dy) = (0, 0);
             if handle.is_null()
                 || GetMonitorInfoW(handle, &mut info) == 0
-                || info.dwFlags & MONITORINFOF_PRIMARY != 0
                 || GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0
                 || !(72..=768).contains(&dx)
             {
@@ -465,7 +486,7 @@ impl Bar {
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r) == 0
                 || area != Area(r.left, r.top, r.right, r.bottom)
-                || screen() != Some(monitor)
+                || selection_screen(bounds) != Some(monitor)
                 || SetTimer(hwnd, 1, 80, None) == 0
                 || VIEW.get().result.is_some()
             {

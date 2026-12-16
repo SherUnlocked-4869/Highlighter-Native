@@ -96,7 +96,7 @@ impl Target {
     // observation. A partially updated pair of executables cannot opt in.
     pub fn session_args(self) -> [String; 14] {
         [
-            "--secondary".into(),
+            "--selection-display".into(),
             "--target-hwnd".into(),
             self.window.to_string(),
             "--target-pid".into(),
