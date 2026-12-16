@@ -29,6 +29,7 @@ use windows_sys::{
 };
 
 const TRAY: u32 = WM_APP + 1;
+const SHOW_TOOLS: u32 = WM_APP + 2;
 const UI_IDLE: u32 = WM_APP + 20;
 const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
@@ -226,31 +227,37 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         } else {
             w!("副屏截图与贴图")
         };
-        let valid = AppendMenuW(m, MF_STRING, 1, w!("在副屏打开 Highlighter")) != 0
-            && AppendMenuW(m, MF_STRING, 4, capture) != 0
-            && (!surface::recovery_active(hwnd)
-                || AppendMenuW(
-                    m,
-                    MF_STRING,
-                    RECOVER_PINS,
-                    w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
-                ) != 0)
-            && STATE.with_borrow(|s| match &s.tools {
-                Some(tools) => tools.append(m, status),
-                None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
-            })
-            && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0;
+        let screen = show.then(secondary).flatten();
+        // The installed shortcut opens this menu directly. Keep Exit available
+        // if a monitor was unplugged, without placing any tools on the primary.
+        let valid = if show && screen.is_none() {
+            AppendMenuW(m, MF_GRAYED, 0, w!("连接扩展副屏后可使用工具")) != 0
+                && AppendMenuW(m, MF_STRING, 3, w!("退出 Highlighter Native")) != 0
+        } else {
+            AppendMenuW(m, MF_STRING, 1, w!("在副屏打开示例列表")) != 0
+                && AppendMenuW(m, MF_STRING, 4, capture) != 0
+                && (!surface::recovery_active(hwnd)
+                    || AppendMenuW(
+                        m,
+                        MF_STRING,
+                        RECOVER_PINS,
+                        w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
+                    ) != 0)
+                && STATE.with_borrow(|s| match &s.tools {
+                    Some(tools) => tools.append(m, status),
+                    None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
+                })
+                && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0
+        };
         let mut action = 0;
-        if valid
-            && show
-            && let Some(screen) = secondary()
-        {
+        if valid && show {
             let mut point = POINT::default();
             GetCursorPos(&mut point);
-            if point.x < screen.left
-                || point.x >= screen.right
-                || point.y < screen.top
-                || point.y >= screen.bottom
+            if let Some(screen) = screen
+                && (point.x < screen.left
+                    || point.x >= screen.right
+                    || point.y < screen.top
+                    || point.y >= screen.bottom)
             {
                 point.x = (screen.left + screen.right) / 2;
                 point.y = (screen.top + screen.bottom) / 2;
@@ -294,6 +301,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     unsafe {
         match msg {
             PROBE => return menu(hwnd, false),
+            SHOW_TOOLS if STATE.with_borrow(|s| s.tools.is_some()) => return menu(hwnd, true),
             UI_PID => {
                 return STATE.with_borrow(|s| {
                     s.child
@@ -375,6 +383,25 @@ fn close_child(child: UiChild) {
     // Only the owned disposable lab window has no persistent edits.
     child.terminate();
 }
+fn installed_icon() -> Option<HICON> {
+    use std::os::windows::ffi::OsStrExt;
+    let path = std::env::current_exe()
+        .ok()?
+        .with_file_name("Highlighter-Native.ico");
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let icon = LoadImageW(
+            null_mut(),
+            name.as_ptr(),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_LOADFROMFILE,
+        );
+        (!icon.is_null()).then_some(icon)
+    }
+}
+
 pub fn run(embedded: Option<async_channel::Sender<()>>) {
     if initialize().is_err() {
         std::process::exit(1)
@@ -403,6 +430,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         return;
     }
     let layout = flag("--layout-probe");
+    let show_tools = !bench && !layout && flag("--show-tools");
     let class = if layout {
         LAYOUT_HOST
     } else if bench {
@@ -433,7 +461,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let first = FindWindowW(class, null_mut());
             if !bench && !layout && !first.is_null() {
-                PostMessageW(first, REOPEN, 0, 0);
+                PostMessageW(first, if show_tools { SHOW_TOOLS } else { REOPEN }, 0, 0);
             }
             CloseHandle(lock);
             return;
@@ -475,13 +503,14 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         };
         let hotkey =
             key.map(|(mods, key)| RegisterHotKey(hwnd, KEY, mods | MOD_NOREPEAT, key.into()) != 0);
+        let custom_icon = real_tray.then(installed_icon).flatten();
         let mut icon = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: TRAY,
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: custom_icon.unwrap_or_else(|| LoadIconW(null_mut(), IDI_APPLICATION)),
             ..Default::default()
         };
         let tip = wide(if hotkey == Some(false) {
@@ -489,7 +518,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         } else if soak {
             "Highlighter Native · 托盘长测"
         } else {
-            "Highlighter Native · A"
+            "Highlighter Native · 右键打开工具"
         });
         icon.szTip[..tip.len()].copy_from_slice(&tip);
         let restored = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -516,6 +545,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
             std::process::exit(5)
         }
+        if show_tools {
+            PostMessageW(hwnd, SHOW_TOOLS, 0, 0);
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -529,6 +561,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             tools.stop(hwnd);
         }
         Shell_NotifyIconW(NIM_DELETE, &state.icon);
+        if let Some(icon) = custom_icon {
+            DestroyIcon(icon);
+        }
         DestroyWindow(hwnd);
         state.warm_signal.take();
         if let Some(tools) = state.tools.take() {
