@@ -12,7 +12,7 @@ struct Job {
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
-fn write(image: dib::Packed) -> Outcome {
+fn write(image: Snapshot) -> Outcome {
     #[cfg(not(test))]
     let directory = std::env::current_exe()
         .map_err(|_| "无法确定截图目录")?
@@ -47,7 +47,7 @@ fn begin(hwnd: HWND) -> Outcome {
         return Err("正在保存上一张截图");
     }
     let image = CANVASES
-        .with_borrow(|all| all.get(&hwnd).and_then(dib::Packed::render))
+        .with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render))
         .ok_or("未保存，无法生成图片")?;
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪保存结果，未保存");

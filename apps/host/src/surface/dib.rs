@@ -1,5 +1,5 @@
-//! Render one cropped bottom-up 32-bit DIB section. Only clipboard and PNG
-//! paths require a packed header and explicitly opaque high bytes.
+//! Render one cropped bottom-up 32-bit DIB section. Only the clipboard
+//! needs a separate packed block with its own header and opaque pixels.
 use super::*;
 
 const CF_DIB: u32 = 8;
@@ -51,13 +51,10 @@ impl Drop for Locked {
         }
     }
 }
-pub(crate) struct Packed {
+pub(super) struct Packed {
     handle: HGLOBAL,
     bytes: usize,
 }
-// An owned, unlocked GlobalAlloc block with no retained DC or pixel
-// pointers. Moving it transfers exclusive ownership to the PNG worker.
-unsafe impl Send for Packed {}
 impl Drop for Packed {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -182,7 +179,7 @@ impl Packed {
             Some(packed)
         }
     }
-    pub(crate) fn inspect<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    pub(super) fn inspect<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
         unsafe {
             let ptr = GlobalLock(self.handle);
             if ptr.is_null() {
