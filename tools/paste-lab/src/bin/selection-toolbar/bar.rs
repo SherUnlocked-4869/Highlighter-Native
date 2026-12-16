@@ -34,6 +34,13 @@ impl Choice {
         action: Action::Close,
         private: false,
     };
+
+    pub(super) fn released(self, hit: Option<Action>, private: bool) -> Option<Self> {
+        if self.private != private || (private && self.action == Action::Collect) {
+            return Some(Self::CANCEL);
+        }
+        (hit == Some(self.action)).then_some(self)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,8 +53,14 @@ struct View {
     status: Option<&'static str>,
 }
 thread_local! {
-    static VIEW: Cell<View> = const { Cell::new(View { layout:Layout(96),count:0,
-        hover:None,pressed:None,result:None,status:None }) };
+    static VIEW: Cell<View> = const { Cell::new(View {
+        layout: Layout::new(96, false),
+        count: 0,
+        hover: None,
+        pressed: None,
+        result: None,
+        status: None,
+    }) };
 }
 
 fn color(rgb: u32) -> u32 {
@@ -106,13 +119,13 @@ fn draw(hwnd: HWND) {
             &RECT {
                 left: 0,
                 top: 0,
-                right: px(282),
+                right: view.layout.width(),
                 bottom: px(42),
             },
             brush,
         );
         if let Some(status) = view.status {
-            label(status, 0, px(282), 0xf3f6fb);
+            label(status, 0, view.layout.width(), 0xf3f6fb);
         } else {
             label(&format!("{} 字符", view.count), px(3), px(83), 0xc3ccd7);
             for (action, l, r, text) in view.layout.buttons() {
@@ -195,11 +208,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         }
                         WM_LBUTTONUP if hardware_click() => {
                             if let Some(press) = view.pressed.take() {
-                                if press.private != private {
-                                    view.result = Some(Choice::CANCEL);
-                                } else if hit == Some(press.action) {
-                                    view.result = Some(press);
-                                }
+                                view.result = press.released(hit, private);
                             }
                         }
                         _ => view.pressed = None,
@@ -226,14 +235,20 @@ impl Drop for Bar {
     }
 }
 impl Bar {
-    pub fn show(monitor: Area, bounds: Area, count: usize, target: Target) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, count)?;
+    pub fn show(
+        monitor: Area,
+        bounds: Area,
+        count: usize,
+        target: Target,
+        collect: bool,
+    ) -> Option<Self> {
+        let bar = Self::prepare(monitor, bounds, count, collect)?;
         target.accepts(Target::current()).then(|| bar.reveal())
     }
 
     #[cfg(test)]
     pub(super) fn show_owned(monitor: Area, bounds: Area, count: usize) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, count)?;
+        let bar = Self::prepare(monitor, bounds, count, false)?;
         unsafe { GetActiveWindow() }.is_null().then(|| bar.reveal())
     }
 
@@ -245,7 +260,7 @@ impl Bar {
         self
     }
 
-    fn prepare(monitor: Area, bounds: Area, count: usize) -> Option<Self> {
+    fn prepare(monitor: Area, bounds: Area, count: usize, collect: bool) -> Option<Self> {
         unsafe {
             let handle = MonitorFromPoint(
                 POINT {
@@ -267,7 +282,7 @@ impl Bar {
             {
                 return None;
             }
-            let layout = Layout(dx as i32);
+            let layout = Layout::new(dx as i32, collect);
             let w = info.rcWork;
             let area = layout.position(Area(w.left, w.top, w.right, w.bottom), bounds)?;
             if !monitor.contains(area) {
@@ -309,7 +324,7 @@ impl Bar {
             let region = CreateRoundRectRgn(
                 0,
                 0,
-                layout.px(282) + 1,
+                layout.width() + 1,
                 layout.px(42) + 1,
                 layout.px(18),
                 layout.px(18),

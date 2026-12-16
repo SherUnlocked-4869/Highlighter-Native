@@ -53,6 +53,7 @@ impl Area {
 pub(super) enum Action {
     Copy,
     SingleLine,
+    Collect,
     Close,
 }
 
@@ -76,20 +77,36 @@ impl Action {
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
-            Self::Close => None,
+            // Session collection is never a clipboard operation.
+            Self::Collect | Self::Close => None,
         }
     }
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Layout(pub i32);
+pub(super) struct Layout {
+    dpi: i32,
+    collect: bool,
+}
 impl Layout {
+    pub const fn new(dpi: i32, collect: bool) -> Self {
+        Self { dpi, collect }
+    }
+
     pub fn px(self, dip: i32) -> i32 {
-        (dip * self.0 + 48) / 96
+        (dip * self.dpi + 48) / 96
+    }
+
+    fn close_left(self) -> i32 {
+        if self.collect { 308 } else { 246 }
+    }
+
+    pub fn width(self) -> i32 {
+        self.px(self.close_left() + 36)
     }
 
     pub fn position(self, work: Area, selection: Area) -> Option<Area> {
-        let (w, h, gap) = (self.px(282), self.px(42), self.px(8));
+        let (w, h, gap) = (self.width(), self.px(42), self.px(8));
         let left = work.0 + gap;
         let right = work.2 - w - gap;
         if right < left {
@@ -107,15 +124,19 @@ impl Layout {
             return None;
         }
         self.buttons()
-            .into_iter()
             .find_map(|(action, left, right, _)| (left..right).contains(&x).then_some(action))
     }
-    pub fn buttons(self) -> [(Action, i32, i32, &'static str); 3] {
+    pub fn buttons(self) -> impl Iterator<Item = (Action, i32, i32, &'static str)> {
+        let close = self.close_left();
         [
-            (Action::Copy, self.px(86), self.px(144), "复制"),
-            (Action::SingleLine, self.px(148), self.px(242), "单行复制"),
-            (Action::Close, self.px(246), self.px(277), "×"),
+            Some((Action::Copy, 86, 144, "复制")),
+            Some((Action::SingleLine, 148, 242, "单行复制")),
+            self.collect.then_some((Action::Collect, 246, 304, "收录")),
+            Some((Action::Close, close, close + 31, "×")),
         ]
+        .into_iter()
+        .flatten()
+        .map(move |(action, l, r, text)| (action, self.px(l), self.px(r), text))
     }
 }
 
@@ -165,7 +186,7 @@ mod tests {
     fn toolbar_guard_all_lines_on_secondary_and_scaled_hit_zones() {
         let screen = Area(-1440, -300, 0, 2260);
         let work = Area(-1440, -300, 0, 2200);
-        let layout = Layout(120);
+        let layout = Layout::new(120, false);
         assert!(screen.selection(&[]).is_none());
         assert!(
             screen

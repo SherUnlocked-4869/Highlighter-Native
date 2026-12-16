@@ -1,5 +1,5 @@
-//! Explicit, short-lived selection tool. No hooks, export, input injection or
-//! clipboard reads. UI Automation failures are deliberately silent and local.
+//! Explicit, short-lived selection tool. Only a verified hardware click can
+//! publish to the clipboard or send selected text to a connected session.
 #![windows_subsystem = "windows"]
 
 #[path = "selection-toolbar/bar.rs"]
@@ -9,7 +9,8 @@ mod model;
 #[path = "selection-toolbar/uia.rs"]
 mod uia;
 use bar::{Bar, screen};
-use model::{Area, Target};
+use model::{Action, Area, Target};
+use platform_win::session::{Ack, Kind, Pipe};
 use std::time::{Duration, Instant};
 use windows::Win32::{
     System::Com::*,
@@ -51,6 +52,30 @@ fn matches_target(args: &[String], target: Target) -> bool {
                 && pid.parse::<u32>().ok() == Some(target.pid)
         }
         _ => false,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    Plain,
+    Session,
+}
+
+fn launch(args: &[String], target: Target) -> Option<Launch> {
+    match args {
+        [base @ .., flag] if flag == "--session-pipe" && base.len() == 5 => {
+            matches_target(base, target).then_some(Launch::Session)
+        }
+        _ => matches_target(args, target).then_some(Launch::Plain),
+    }
+}
+
+fn collection_status(result: std::io::Result<Ack>) -> &'static str {
+    match result {
+        Ok(Ack::Stored) => "已收录到面板",
+        Ok(Ack::Rejected) => "面板拒绝收录",
+        Ok(Ack::Busy) => "面板忙，未收录",
+        Err(_) => "收录结果未确认，未重发",
     }
 }
 
@@ -117,7 +142,11 @@ fn run() -> Option<()> {
     platform_win::initialize().ok()?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let target = Target::current()?;
-    if !matches_target(&args, target) {
+    let mut pipe = match launch(&args, target)? {
+        Launch::Plain => None,
+        Launch::Session => Pipe::connect(Kind::Text).ok(),
+    };
+    if Instant::now() >= until {
         return None;
     }
     let monitor = screen()?;
@@ -137,12 +166,26 @@ fn run() -> Option<()> {
         selection.bounds,
         selection.text.chars().count(),
         target,
+        pipe.is_some(),
     )?;
     let choice = bar.choose(target, until)?;
-    let text = choice.action.text(&selection.text)?;
+    if choice.action == Action::Close || (choice.action == Action::Collect && choice.private) {
+        return None;
+    }
     let status = if !selection.unchanged(&client, target, monitor) || screen() != Some(monitor) {
         "复核未通过，请重新选择"
+    } else if choice.action == Action::Collect {
+        if unsafe { IsWindowVisible(bar.0) } == 0
+            || !target.accepts(Target::current())
+            || Instant::now() >= until
+        {
+            "目标已变化或超时，未收录"
+        } else {
+            // Send the original once. An interrupted reply may follow a commit.
+            collection_status(pipe.as_mut()?.offer_text(&selection.text))
+        }
     } else {
+        let text = choice.action.text(&selection.text)?;
         match publish(&bar, target, &text, choice.private, until) {
             Ok(()) if choice.private => "已复制并标记跳过历史",
             Ok(()) => "已复制",
@@ -158,6 +201,72 @@ fn intersects(a: Area, b: Area) -> bool {
 }
 fn main() {
     let _ = run();
+}
+
+#[test]
+fn session_pipe_toolbar_requires_host_click_and_ack() {
+    use bar::Choice;
+    use model::Layout;
+    let target = Target {
+        window: 41,
+        pid: 8,
+        thread: 1,
+        focus: 2,
+        sequence: 3,
+        owner: 4,
+    };
+    let mode = |input: &str| {
+        let args = input
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        launch(&args, target)
+    };
+    let host = "--secondary --target-hwnd 41 --target-pid 8";
+    assert_eq!(mode("--secondary"), Some(Launch::Plain));
+    assert_eq!(mode(host), Some(Launch::Plain));
+    assert_eq!(
+        mode(&format!("{host} --session-pipe")),
+        Some(Launch::Session)
+    );
+    assert_eq!(mode("--secondary --session-pipe"), None);
+    assert_eq!(
+        mode("--secondary --target-hwnd 41 --target-pid 9 --session-pipe"),
+        None
+    );
+    assert_eq!(mode(&format!("{host} --session-pipe --session-pipe")), None);
+
+    let plain = Layout::new(120, false);
+    let session = Layout::new(120, true);
+    let hit = |layout: Layout, x| layout.hit(layout.px(x), layout.px(20));
+    assert_eq!(hit(plain, 260), Some(Action::Close));
+    assert_eq!(hit(plain, 290), None);
+    assert_eq!(hit(session, 290), Some(Action::Collect));
+    assert_eq!(hit(session, 320), Some(Action::Close));
+    assert!(session.width() > plain.width());
+    let collect = Choice {
+        action: Action::Collect,
+        private: false,
+    };
+    let shifted = Choice {
+        private: true,
+        ..collect
+    };
+    let release =
+        |choice: Choice, private| choice.released(hit(session, 290), private).unwrap().action;
+    assert_eq!(release(collect, false), Action::Collect);
+    assert_eq!(release(shifted, true), Action::Close);
+    assert_eq!(release(shifted, false), Action::Close);
+    assert_eq!(release(collect, true), Action::Close);
+    assert!(collect.released(Some(Action::Copy), false).is_none());
+    assert!(Action::Collect.text("sample").is_none());
+    assert_eq!(collection_status(Ok(Ack::Stored)), "已收录到面板");
+    assert_eq!(collection_status(Ok(Ack::Rejected)), "面板拒绝收录");
+    assert_eq!(collection_status(Ok(Ack::Busy)), "面板忙，未收录");
+    assert_eq!(
+        collection_status(Err(std::io::ErrorKind::BrokenPipe.into())),
+        "收录结果未确认，未重发"
+    );
 }
 
 #[test]
