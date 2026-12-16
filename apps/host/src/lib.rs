@@ -289,7 +289,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_TIMER if wp == REAP_TIMER => {
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
             }
-            WM_HOTKEY if !STATE.with_borrow(|s| s.bench) => surface::open(hwnd, false),
+            WM_HOTKEY if wp == KEY as usize && (lp as u32 >> 16) == VK_F1 as u32 => {
+                let (registered, quiet) =
+                    STATE.with_borrow(|s| (s.hotkey == Some(true) && !s.bench, s.layout));
+                if registered || quiet {
+                    surface::open(hwnd, quiet);
+                }
+            }
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 let icon = STATE.with_borrow(|s| s.icon);

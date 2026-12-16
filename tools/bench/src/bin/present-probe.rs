@@ -85,21 +85,29 @@ impl Drop for Buffer {
         }
     }
 }
+#[path = "present/flow.rs"]
+mod flow;
 struct Probe {
     child: Child,
+    host: HWND,
+    ui_pid: u32,
     window: HWND,
     screen: RECT,
     scratch: Buffer,
 }
 impl Drop for Probe {
     fn drop(&mut self) {
-        if self.owned() {
+        if !self.host.is_null() && flow::belongs(self.host, self.child.id()) {
+            unsafe {
+                PostMessageW(self.host, WM_CLOSE, 0, 0);
+            }
+        } else if self.owned() {
             unsafe {
                 PostMessageW(self.window, WM_CLOSE, 0, 0);
             }
         }
         let start = Instant::now();
-        while matches!(self.child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(2)
+        while matches!(self.child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(4)
         {
             sleep(Duration::from_millis(10));
         }
@@ -115,20 +123,34 @@ impl Probe {
         unsafe {
             !self.window.is_null()
                 && GetWindowThreadProcessId(self.window, &mut pid) != 0
-                && pid == self.child.id()
+                && pid == self.ui_pid
         }
     }
-    fn start() -> io::Result<Self> {
+    fn start(hosted: bool) -> io::Result<Self> {
+        use std::os::windows::process::CommandExt;
         let screen = platform_win::secondary().ok_or(io::Error::other("no secondary"))?;
         let scratch = Buffer::new(W, H)?;
-        let exe = std::env::current_exe()?.with_file_name("highlighter-native.exe");
-        let child = Command::new(exe).arg("--secondary").spawn()?;
+        let (name, flag) = if hosted {
+            ("highlighter-host.exe", "--layout-probe")
+        } else {
+            ("highlighter-native.exe", "--secondary")
+        };
+        let exe = std::env::current_exe()?.with_file_name(name);
+        let child = Command::new(exe)
+            .arg(flag)
+            .creation_flags(0x08000000)
+            .spawn()?;
         let mut p = Self {
+            ui_pid: child.id(),
+            host: null_mut(),
             child,
             window: null_mut(),
             screen,
             scratch,
         };
+        if hosted {
+            flow::reopen(&mut p)?;
+        }
         let until = Instant::now() + LIMIT;
         let title = platform_win::wide("Highlighter");
         unsafe {
@@ -234,8 +256,11 @@ impl Probe {
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let full = std::env::args_os().nth(1).is_some_and(|s| s == "--series");
+    let flow = std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--surface-series");
     let (empty, filtered) = {
-        let p = Probe::start()?;
+        let p = Probe::start(false)?;
         sleep(Duration::from_millis(500));
         let empty = p.reference()?;
         p.wait(&empty)?;
@@ -252,6 +277,9 @@ fn main() -> io::Result<()> {
         p.wait(&empty)?;
         (empty, filtered)
     };
+    if flow {
+        return flow::series(&empty, &filtered);
+    }
     println!("round,launch,action,elapsed_us,status");
     let mut failures = 0;
     for round in 0..if full { 3 } else { 1 } {
@@ -259,7 +287,7 @@ fn main() -> io::Result<()> {
             let mut action = "initial";
             let mut start = Instant::now();
             let result = (|| -> io::Result<()> {
-                let p = Probe::start()?;
+                let p = Probe::start(false)?;
                 p.wait(&empty)?;
                 println!("{round},{n},initial,{},ok", start.elapsed().as_micros());
                 action = "interactive";
