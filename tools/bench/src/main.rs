@@ -1,4 +1,6 @@
 use platform_win::probe;
+mod disk;
+mod gpu;
 mod layout;
 use std::{
     io::{self, Write},
@@ -13,6 +15,7 @@ use windows_sys::Win32::{
 
 #[derive(Default)]
 struct Totals {
+    identities: Vec<(u32, u64)>,
     private: usize,
     working: usize,
     handles: u32,
@@ -81,32 +84,68 @@ fn snapshot(root: u32) -> io::Result<Totals> {
                 return Err(err);
             }
             total.processes += 1;
+            total.identities.push((id, ticks(times[0])));
             total.cpu += ticks(times[2]) + ticks(times[3]);
             total.handles += n;
             total.private += mem.PrivateUsage;
             total.working += mem.PrivateWorkingSetSize;
         }
     }
+    total.identities.sort_unstable();
     Ok(total)
 }
 
-fn idle(pid: u32, seconds: u64) -> io::Result<()> {
+fn idle(pid: u32, seconds: u64, temp: Option<&std::path::Path>) -> io::Result<()> {
+    if let Some(path) = temp {
+        disk::validate(path)?;
+    }
+    let mut gpu = gpu::Query::new()
+        .map_err(|code| eprintln!("GPU unavailable 0x{code:08x}"))
+        .ok();
     let start = Instant::now();
     let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as f64;
     let mut previous = None;
-    println!("elapsed_ms,private_bytes,private_ws,cpu_pct,threads,handles,processes,cpu_ticks");
+    let mut root = None;
+    println!(
+        "elapsed_ms,private_bytes,private_ws,cpu_pct,threads,handles,processes,cpu_ticks,gpu_dedicated_bytes,gpu_shared_bytes,gpu_busiest_pct,temp_file_bytes"
+    );
     for i in 0..=seconds {
         sleep(Duration::from_secs(i).saturating_sub(start.elapsed()));
         let t = snapshot(pid)?;
+        let identity = t.identities.iter().find(|p| p.0 == pid).copied();
+        if i > 0 && root != identity {
+            return Err(io::Error::other("root process changed"));
+        }
+        root = identity;
         let now = start.elapsed().as_secs_f64();
+        let ids: Vec<_> = t.identities.iter().map(|p| p.0).collect();
+        let [dedicated, shared, mut engine] = gpu
+            .as_mut()
+            .and_then(|g| {
+                g.collect(&ids)
+                    .map_err(|code| eprintln!("GPU sample {i} 0x{code:08x}"))
+                    .ok()
+            })
+            .unwrap_or([f64::NAN; 3]);
+        let bytes = temp.map_or(f64::NAN, |p| {
+            disk::usage(p).map(|n| n as f64).unwrap_or_else(|e| {
+                eprintln!("disk sample {i}: {e}");
+                f64::NAN
+            })
+        });
         let cpu = match previous {
-            Some((old, time, count)) if count == t.processes && t.cpu >= old => {
+            Some((old, time, identities))
+                if identities == t.identities && t.cpu >= old && now > time =>
+            {
                 (t.cpu - old) as f64 / 100000.0 / (now - time) / cores
             }
-            _ => f64::NAN,
+            _ => {
+                engine = f64::NAN;
+                f64::NAN
+            }
         };
         println!(
-            "{:.2},{},{},{:.6},{},{},{},{}",
+            "{:.2},{},{},{:.6},{},{},{},{},{dedicated:.0},{shared:.0},{engine:.6},{bytes:.0}",
             now * 1000.,
             t.private,
             t.working,
@@ -116,7 +155,7 @@ fn idle(pid: u32, seconds: u64) -> io::Result<()> {
             t.processes,
             t.cpu
         );
-        previous = Some((t.cpu, now, t.processes));
+        previous = Some((t.cpu, now, t.identities));
         io::stdout().flush()?;
     }
     Ok(())
@@ -148,7 +187,7 @@ fn runs(duration: Option<u64>) -> io::Result<()> {
                 if ready != 1 {
                     return Err(io::Error::other("host unavailable"));
                 }
-                idle(pid, seconds)?;
+                idle(pid, seconds, None)?;
             } else {
                 let round = i / 10 + 1;
                 println!(
@@ -200,9 +239,15 @@ fn main() -> io::Result<()> {
         [v, pid, s] if v == "observe" => idle(
             pid.parse().map_err(io::Error::other)?,
             s.parse().map_err(io::Error::other)?,
+            None,
+        ),
+        [v, pid, s, path] if v == "observe" => idle(
+            pid.parse().map_err(io::Error::other)?,
+            s.parse().map_err(io::Error::other)?,
+            Some(std::path::Path::new(path)),
         ),
         _ => Err(io::Error::other(
-            "launch | idle SECONDS | observe PID SECONDS",
+            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm",
         )),
     }
 }
