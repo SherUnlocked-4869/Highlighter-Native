@@ -243,6 +243,7 @@ impl Panel {
                         if this.rows.get(index) == Some(&id)
                             && this.search_ready(cx)
                             && !this.image_busy
+                            && !this.recognition.busy()
                         {
                             if this.preview {
                                 this.toggle_preview(cx);

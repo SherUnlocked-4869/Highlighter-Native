@@ -232,11 +232,11 @@ impl Panel {
                     self.request_preview(request, cx);
                 }
                 self.status = "图片已收录。如原窗口已隐藏，可从托盘或 F1 恢复";
-                if !self.restore_ocr(id) {
-                    self.recognize(id, cx);
-                    if !self.recognition.current(Some(id), self.preview_revision) {
-                        self.status = "图片已收录，本机识字未启动";
-                    }
+                self.recognize(id, cx);
+                if self.sheet.ocr.is_none()
+                    && !self.recognition.current(Some(id), self.preview_revision)
+                {
+                    self.status = "图片已收录，本机识字未启动";
                 }
             }
         }

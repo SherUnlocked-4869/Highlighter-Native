@@ -101,6 +101,9 @@ impl Panel {
     pub(super) fn image_actions(&self, id: usize, revision: u64, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
+            .when(self.image_busy || self.recognition.busy(), |row| {
+                row.opacity(0.5)
+            })
             .flex_wrap()
             .items_center()
             .flex_none()
@@ -108,6 +111,8 @@ impl Panel {
             .child(
                 self.nav
                     .button(Stop::Recognize, ("ocr", revision), "提取文字", false)
+                    .h(px(26.))
+                    .text_size(px(11.))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.preview_revision == revision {
                             this.run_image(id, Action::Ocr, w, cx);
@@ -117,6 +122,8 @@ impl Panel {
             .child(
                 self.nav
                     .button(Stop::Table, ("table", revision), "识别为表格", false)
+                    .h(px(26.))
+                    .text_size(px(11.))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.preview_revision == revision {
                             this.run_image(id, Action::Table, w, cx);
@@ -132,6 +139,8 @@ impl Panel {
                             "固定为贴图",
                             false,
                         )
+                        .h(px(26.))
+                        .text_size(px(11.))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if this.preview_revision == revision {
                                 this.run_image(id, Action::Pin, w, cx);
@@ -213,6 +222,7 @@ impl Panel {
         self.menu = None;
         cx.notify();
         if self.image_busy
+            || self.recognition.busy()
             || self.publishing
             || self.selected != Some(id)
             || !self.search_ready(cx)
@@ -223,24 +233,14 @@ impl Panel {
         let Some(Content::Image(image)) = self.history.get(id).map(|v| &v.content) else {
             return;
         };
+        self.ocr_note = None;
         match action {
             Action::Ocr => {
-                let from_preview = self.preview;
-                if !self.preview {
-                    self.toggle_preview(cx);
-                }
-                self.sheet.ocr = Some(from_preview);
-                self.sheet.clear_selection();
                 self.invalidate_intent();
-                self.nav.scroll = gpui::ScrollHandle::new();
                 w.focus(self.nav.handle(Stop::History), cx);
                 self.recognize(id, cx);
             }
             Action::Table => {
-                if self.recognition.busy() {
-                    self.status = "请等待图片识字完成";
-                    return;
-                }
                 self.export_table(id, image.clone(), w, cx);
             }
             Action::Pin => {

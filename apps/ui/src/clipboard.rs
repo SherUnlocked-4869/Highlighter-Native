@@ -352,13 +352,25 @@ impl Panel {
                     // A direct lookup or screenshot can arrive before the
                     // host brings this window forward. Keep its selection.
                     if let Some(request) = this.visible_preview() {
-                        this.request_preview(request, cx);
+                        if this.sheet.ocr.is_none() {
+                            this.request_preview(request, cx);
+                        }
                     } else {
                         this.refresh(None, cx);
                     }
                     cx.notify();
                 }
-                w.focus(&this.search.focus_handle(cx), cx);
+                let stop = if this.preview
+                    && this
+                        .selected
+                        .and_then(|id| this.history.get(id))
+                        .is_some_and(|item| matches!(item.content, Content::Image(_)))
+                {
+                    Stop::History
+                } else {
+                    Stop::Search
+                };
+                w.focus(this.nav.handle(stop), cx);
             }
         })
         .detach();
@@ -442,7 +454,6 @@ impl Panel {
             cx.drop_image(large, None);
         }
         if let Some(request) = self.visible_preview() {
-            self.restore_ocr(request.id);
             self.request_preview(request, cx);
         }
     }
@@ -958,6 +969,15 @@ impl Panel {
                 }
             }))
     }
+    fn copy_notice(&mut self, action: CopyAction, message: &'static str) {
+        if action.recognized.is_some() {
+            if self.sheet.ocr.is_some() && action.recognized == self.visible_preview() {
+                self.ocr_note = Some(message);
+            }
+        } else {
+            self.status = message;
+        }
+    }
     fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
         if isolated_mode()
@@ -979,7 +999,7 @@ impl Panel {
                 })
             }
             Err(reason) => {
-                self.status = reason;
+                self.copy_notice(action, reason);
                 cx.notify();
             }
         }
@@ -1013,12 +1033,12 @@ impl Panel {
             return;
         }
         if request.mode != mode {
-            self.status = "Shift 状态已变，未复制";
+            self.copy_notice(action, "Shift 状态已变，未复制");
             cx.notify();
             return;
         }
         if let Err(reason) = request.target.verify(w) {
-            self.status = reason;
+            self.copy_notice(action, reason);
             cx.notify();
             return;
         }
@@ -1031,7 +1051,7 @@ impl Panel {
         };
         if let Some(content) = content {
             self.publishing = true;
-            self.status = "正在准备复制…";
+            self.copy_notice(action, "正在准备复制…");
             self.confirming = false;
             cx.notify();
             cx.spawn_in(w, async move |this, cx| {
@@ -1052,16 +1072,17 @@ impl Panel {
                         );
                         match published {
                             Ok(receipt) if paste => this.paste(receipt, request.origin, w, cx),
-                            Ok(_) if private => this.status = "已复制并标记跳过历史",
+                            Ok(_) if private => this.copy_notice(action, "已复制并标记跳过历史"),
                             Ok(_) if action.recognized.is_some() => {
-                                this.ocr_note = Some("已复制文字");
-                                this.status = "已复制识别文字，未新增条目"
+                                this.copy_notice(action, "已复制文字");
                             }
                             Ok(_) => this.status = "已复制到系统剪贴板",
-                            Err(message) => this.status = message,
+                            Err(message) => this.copy_notice(action, message),
                         }
-                    } else if this.status == "正在准备复制…" {
-                        this.status = "操作已变化，未复制";
+                    } else if this.status == "正在准备复制…"
+                        || this.ocr_note == Some("正在准备复制…")
+                    {
+                        this.copy_notice(action, "操作已变化，未复制");
                     }
                     cx.notify();
                 });

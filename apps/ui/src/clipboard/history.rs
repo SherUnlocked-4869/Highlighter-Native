@@ -190,6 +190,35 @@ fn link(value: &str) -> bool {
 }
 
 impl Item {
+    pub(super) fn image_label(&self, preview: bool) -> String {
+        let mut parts = vec![self.preview.clone()];
+        if let Some(time) = super::native::recorded_time(self.recorded) {
+            parts.push(if preview {
+                format!("创建于 {time}")
+            } else {
+                time
+            });
+        }
+        if self.pinned {
+            parts.push("已置顶".into());
+        }
+        parts.join(" · ")
+    }
+    pub(super) fn detail_label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.pinned {
+            parts.push("已置顶".into());
+        }
+        if let Some(time) = super::native::recorded_time(self.recorded) {
+            parts.push(time);
+        }
+        parts.push(if self.cost >= 1024 {
+            format!("{:.1} KiB", self.cost as f64 / 1024.)
+        } else {
+            format!("{} B", self.cost)
+        });
+        parts.join(" · ")
+    }
     pub fn stamp(&self) -> &'static str {
         match self.kind() {
             Category::Image => "IMG",

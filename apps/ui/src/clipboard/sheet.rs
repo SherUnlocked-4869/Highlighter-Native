@@ -7,6 +7,7 @@ pub(super) struct Sheet {
     pub(super) ocr: Option<bool>,
     pub(super) initial_status: &'static str,
     text: SharedString,
+    lines: usize,
     truncated: bool,
     anchor: usize,
     caret: usize,
@@ -14,11 +15,6 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    pub(super) fn clear_selection(&mut self) {
-        self.anchor = 0;
-        self.caret = 0;
-        self.dragging = false;
-    }
     fn range(&self) -> std::ops::Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
@@ -53,6 +49,9 @@ impl Panel {
         };
         self.sheet.truncated = end < text.len();
         self.sheet.text = text[..end].replace("\r\n", "\n").replace('\r', "\n").into();
+        if self.sheet.ocr.is_some() {
+            self.sheet.lines = self.sheet.text.lines().count();
+        }
     }
 
     pub(super) fn selected_text(&self) -> Option<String> {
@@ -143,7 +142,7 @@ impl Panel {
                     .flex_none()
                     .text_size(px(11.))
                     .child(item.stamp())
-                    .child(div().text_ellipsis().child(item.detail.clone())),
+                    .child(div().text_ellipsis().child(item.detail_label())),
             )
             .child(
                 div()
@@ -163,8 +162,15 @@ impl Panel {
         if self.sheet.ocr == Some(true) {
             self.invalidate_intent();
             self.sheet = Sheet::default();
+            self.sheet.initial_status = self.status;
             self.nav.scroll = gpui::ScrollHandle::new();
+            self.extracted = None;
             self.ocr_note = None;
+            if self.large.is_none()
+                && let Some(request) = self.visible_preview()
+            {
+                self.request_preview(request, cx);
+            }
         } else {
             self.toggle_preview(cx);
         }
@@ -185,7 +191,13 @@ impl Panel {
         );
         if ocr {
             if let Some(action) = self.copy_action(true) {
-                head = head.child(self.copy_button(action, false, cx));
+                head = head.child(
+                    self.copy_button(action, false, cx)
+                        .bg(rgb(0xe9eff6))
+                        .text_color(rgb(0x234260))
+                        .hover(|s| s.bg(rgb(0xd8e5f4)))
+                        .when(self.publishing, |d| d.opacity(0.5).cursor_default()),
+                );
                 if item.ocr.is_none() {
                     head = head.child(
                         self.nav
@@ -212,7 +224,12 @@ impl Panel {
         }
         let head = head.child(
             self.nav
-                .button(Stop::History, ("sheet-close", revision), "×", false)
+                .button(
+                    Stop::History,
+                    (if ocr { "ocr-close" } else { "preview-close" }, revision),
+                    "×",
+                    false,
+                )
                 .aria_label(if ocr {
                     "关闭提取结果"
                 } else {
@@ -225,7 +242,7 @@ impl Panel {
                 })),
         );
         let body = div()
-            .id(("sheet-body", revision))
+            .id((if ocr { "ocr-body" } else { "preview-body" }, revision))
             .flex_1()
             .min_h_0()
             .rounded_md()
@@ -233,31 +250,70 @@ impl Panel {
             .border_1()
             .border_color(rgb(0xdce4ee));
         let body = if ocr {
-            body.p_3()
+            body.px(px(12.))
+                .py(px(10.))
                 .overflow_y_scroll()
                 .track_scroll(&self.nav.scroll)
-                .text_size(px(12.))
+                .font_family("Consolas")
+                .text_size(px(11.5))
+                .line_height(px(17.25))
                 .when(!self.sheet.text.is_empty(), |d| {
                     d.child(self.selectable(cx))
                 })
-                .when(self.recognition.current(Some(item.id), revision), |d| {
-                    d.child(home::note(self.recognition.ocr_label(item.id, revision)))
-                })
+                .when(self.sheet.text.is_empty(), |d| d.child("未识别到文字"))
         } else {
-            body.overflow_hidden().when_some(
-                self.large
-                    .clone()
-                    .or_else(|| item.thumbnail.as_ref().cloned()),
-                |d, image| {
-                    d.child(
-                        gpui::img(image)
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Contain),
-                    )
-                },
-            )
+            body.flex()
+                .items_center()
+                .justify_center()
+                .p(px(10.))
+                .overflow_hidden()
+                .when_some(
+                    self.large
+                        .clone()
+                        .or_else(|| item.thumbnail.as_ref().cloned()),
+                    |d, image| {
+                        let size = image.size(0);
+                        d.child(
+                            gpui::img(image)
+                                .size_full()
+                                .max_w(px(2. * size.width.0 as f32))
+                                .max_h(px(2. * size.height.0 as f32))
+                                .object_fit(gpui::ObjectFit::Contain),
+                        )
+                    },
+                )
         };
-        let mut sheet = div()
+        let mut meta = item.image_label(!ocr);
+        if ocr && self.sheet.lines > 0 {
+            meta.push_str(&format!(" · 识别到 {} 行文字", self.sheet.lines));
+        }
+        let message = if !ocr && self.recognition.current(Some(item.id), revision) {
+            Some(self.recognition.ocr_label(item.id, revision))
+        } else if let Some(note) = self.ocr_note {
+            Some(note)
+        } else if !ocr && (self.image_busy || self.status != self.sheet.initial_status) {
+            Some(self.status)
+        } else {
+            None
+        };
+        let foot = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(home::note(meta).text_size(px(10.)).text_ellipsis())
+            .when_some(message, |d, text| {
+                d.child(home::note(text).text_size(px(9.5)).text_ellipsis())
+            })
+            .child(
+                home::note(if ocr {
+                    "Esc 关闭，文字可选中复制"
+                } else {
+                    "Space 预览，Space 或 Esc 关闭"
+                })
+                .text_size(px(9.)),
+            );
+        div()
             .id("clipboard")
             .key_context("ClipboardPanel")
             .role(Role::Dialog)
@@ -266,26 +322,16 @@ impl Panel {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .p_3()
+            .px(px(14.))
+            .pt(px(12.))
+            .pb(px(14.))
             .bg(rgb(0xf6f8fb))
             .text_color(rgb(0x152d47))
             .capture_key_down(cx.listener(Self::shortcut))
             .child(head)
             .child(body)
             .when(!ocr, |v| v.child(self.image_actions(item.id, revision, cx)))
-            .child(home::note(item.preview.clone()).text_ellipsis().flex_none());
-        if ocr {
-            if let Some(message) = self.ocr_note {
-                sheet = sheet.child(home::note(message));
-            }
-        } else if self.image_busy || self.status != self.sheet.initial_status {
-            sheet = sheet.child(home::note(self.status).text_ellipsis());
-        }
-        sheet.child(home::note(if ocr {
-            "Esc 关闭，文字可选中复制"
-        } else {
-            "Space 预览，Space 或 Esc 关闭"
-        }))
+            .child(foot)
     }
 
     pub(super) fn sheet_key(
@@ -331,11 +377,13 @@ impl Panel {
         if key == "tab" {
             let mut controls = vec![Stop::History];
             if ocr && self.extracted.is_some() {
-                controls.push(Stop::CopyText);
+                if !self.publishing {
+                    controls.push(Stop::CopyText);
+                }
                 if item.ocr.is_none() {
                     controls.push(Stop::KeepText);
                 }
-            } else if !ocr {
+            } else if !ocr && !self.image_busy && !self.recognition.busy() {
                 controls.extend([Stop::Recognize, Stop::Table]);
                 if self.session {
                     controls.push(Stop::DesktopPin);
@@ -357,7 +405,10 @@ impl Panel {
             return false;
         } else if ocr && matches!(key, "pageup" | "pagedown" | "home" | "end") {
             return false;
-        } else if ocr && mods == Modifiers::control() && key == "t" {
+        } else if ocr
+            && (mods == Modifiers::control() || mods == Modifiers::control_shift())
+            && key == "t"
+        {
             return false;
         }
         cx.stop_propagation();

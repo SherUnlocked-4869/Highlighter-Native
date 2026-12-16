@@ -69,7 +69,7 @@ fn recognize_bitmap(
         }
     }
     if text.trim().is_empty() {
-        return Err("没有识别到文字，原图已保留");
+        return Ok(String::new());
     }
     if text.contains('\0') || text.encode_utf16().count() > 32768 {
         return Err("文字超长或格式异常，原图已保留");
@@ -78,25 +78,37 @@ fn recognize_bitmap(
 }
 
 impl Panel {
-    pub(super) fn restore_ocr(&mut self, id: usize) -> bool {
-        let Some(text) = self.history.get(id).and_then(|item| item.ocr.clone()) else {
-            return false;
-        };
-        self.extracted = Some(text);
+    fn show_result(&mut self, text: Option<Arc<str>>, cx: &mut Context<Self>) {
+        let from_preview = self.preview;
+        self.invalidate_intent();
+        if !from_preview {
+            // Direct tile actions have no picture preview underneath. Give the
+            // result its own revision without starting a second image decode.
+            self.preview_revision += 1;
+            self.preview = true;
+        }
+        self.sheet = sheet::Sheet::default();
+        self.sheet.initial_status = self.status;
+        self.sheet.ocr = Some(from_preview);
+        self.nav.scroll = gpui::ScrollHandle::new();
+        self.extracted = text;
         self.ocr_note = None;
-        true
+        cx.notify();
     }
 
     pub(super) fn recognize(&mut self, id: usize, cx: &mut Context<Self>) {
-        if !self.preview
-            || self.selected != Some(id)
-            || self.extracted.is_some()
+        if self.selected != Some(id)
+            || self.sheet.ocr.is_some()
             || self.recognition.current(Some(id), self.preview_revision)
         {
             return;
         }
         self.confirming = false;
         self.ocr_note = None;
+        if let Some(text) = self.history.get(id).and_then(|item| item.ocr.clone()) {
+            self.show_result(Some(text), cx);
+            return;
+        }
         self.run_ocr(
             Request {
                 id,
@@ -115,6 +127,7 @@ impl Panel {
         if !start {
             return;
         }
+        let list_intent = (!self.preview).then_some(self.intent);
         let image = image.clone();
         #[cfg(feature = "input-probe")]
         let on_ocr = self.on_ocr.take();
@@ -129,25 +142,41 @@ impl Panel {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let visible = this.visible_preview();
+                // Keep the list usable during recognition. Never replace a new
+                // selection, a later query or a new window session with old text.
+                let same_tile = list_intent == Some(this.intent)
+                    && !this.parked
+                    && !this.preview
+                    && this.selected == Some(request.id)
+                    && this.preview_revision == request.revision
+                    && !this.publishing
+                    && this.pending_copy.is_none()
+                    && this.search_ready(cx);
+                let visible = if same_tile {
+                    Some(request)
+                } else {
+                    this.visible_preview()
+                };
+                cx.notify();
                 match this.recognition.finish_ocr(request, visible) {
                     Completion::Ignore => return,
                     Completion::Start(next) => return this.run_ocr(next, cx),
                     Completion::Display => match result {
                         Ok(text) => {
-                            let text = Arc::<str>::from(text);
-                            this.ocr_note =
-                                Some(if this.history.remember_ocr(request.id, text.clone()) {
-                                    "已识别，可按文字搜索此图"
-                                } else {
-                                    "识字缓存已满，离开预览前可点「收录识别文字」"
-                                });
-                            this.extracted = Some(text);
+                            let text = (!text.is_empty()).then(|| Arc::<str>::from(text));
+                            if let Some(text) = &text {
+                                this.history.remember_ocr(request.id, text.clone());
+                            }
+                            this.show_result(text, cx);
+                            if !this.parked {
+                                let focus = this.nav.handle(Stop::History).clone();
+                                let _ = this.window.update(cx, |_, w, cx| w.focus(&focus, cx));
+                            }
                         }
-                        Err(reason) => this.ocr_note = Some(reason),
+                        Err(reason) if this.preview => this.ocr_note = Some(reason),
+                        Err(reason) => this.status = reason,
                     },
                 }
-                cx.notify();
             });
         })
         .detach();
