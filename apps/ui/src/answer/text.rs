@@ -204,9 +204,35 @@ pub(super) struct Selection {
     anchor: usize,
     end_part: Part,
     end: usize,
+    unit: Unit,
     click: bool,
     layout: Option<Rc<[Region]>>,
     edge: Option<Edge>,
+}
+
+#[derive(Clone, Copy)]
+enum Unit {
+    Character,
+    Word,
+    Paragraph,
+}
+
+impl Unit {
+    fn span(self, text: &str, at: usize) -> Range<usize> {
+        if matches!(self, Self::Character) {
+            return at..at;
+        }
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        if matches!(self, Self::Paragraph) || start == end {
+            return start..end;
+        }
+        let offset = (at - start).min(end - start - 1);
+        text[start..end]
+            .split_word_bound_indices()
+            .find(|(i, word)| i + word.len() > offset)
+            .map_or(at..at, |(i, word)| start + i..start + i + word.len())
+    }
 }
 
 struct Edge {
@@ -243,9 +269,19 @@ impl Selection {
         } else {
             text.len()
         };
-        let range = start..end;
-        text.get(range.clone()).filter(|s| !s.is_empty())?;
-        Some(range)
+        // Keep both mouse offsets raw while dragging. Rounding only the
+        // displayed endpoints also handles reversing direction across turns.
+        text.get(start..end)?;
+        if start == 0 && end == text.len() {
+            return Some(start..end);
+        }
+        let first_span = self.unit.span(text, start);
+        let last_end = if start == end {
+            first_span.end
+        } else {
+            self.unit.span(text, end).end
+        };
+        (first_span.start < last_end).then_some(first_span.start..last_end)
     }
 }
 
@@ -287,6 +323,7 @@ impl Answer {
             anchor: 0,
             end_part: Part::All,
             end: 0,
+            unit: Unit::Character,
             click: false,
             layout: None,
             edge: None,
@@ -395,32 +432,31 @@ impl Answer {
                     };
                     let mut start = part;
                     let mut anchor = hit;
-                    let mut end = hit;
-                    if e.click_count >= 3 {
-                        anchor = text[..hit].rfind('\n').map_or(0, |i| i + 1);
-                        end = text[hit..].find('\n').map_or(text.len(), |i| hit + i);
-                    } else if e.click_count == 2 {
-                        if let Some((start, word)) = text
-                            .split_word_bound_indices()
-                            .find(|(start, s)| *start + s.len() > hit)
-                        {
-                            anchor = start;
-                            end = start + word.len();
-                        }
-                    } else if e.modifiers.shift
+                    let mut unit = match e.click_count {
+                        3.. => Unit::Paragraph,
+                        2 => Unit::Word,
+                        _ => Unit::Character,
+                    };
+                    if e.modifiers.shift
+                        && e.click_count == 1
                         && let Some(s) = &this.selection
                         && s.part != Part::All
                     {
                         start = s.part;
                         anchor = s.anchor;
+                        unit = s.unit;
+                    }
+                    if !matches!(unit, Unit::Character) {
+                        this.follow_stream = false;
                     }
                     this.selection = Some(Selection {
                         part: start,
                         anchor,
                         end_part: part,
-                        end,
+                        end: hit,
+                        unit,
                         click: inside && !e.modifiers.shift && e.click_count == 1,
-                        layout: (e.click_count == 1).then(|| layout.clone()),
+                        layout: Some(layout.clone()),
                         edge: None,
                     });
                     w.focus(&this.focus, cx);
