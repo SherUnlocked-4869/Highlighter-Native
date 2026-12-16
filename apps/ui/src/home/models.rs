@@ -137,6 +137,12 @@ fn value<'a>(field: &'a Field, cx: &'a App) -> &'a str {
 }
 
 impl Models {
+    pub(super) fn rail_model(&self) -> Option<String> {
+        self.load_error
+            .is_none()
+            .then(|| super::chrome::assigned_model(&self.saved))
+    }
+
     pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.load_error.is_some() {
             return;
