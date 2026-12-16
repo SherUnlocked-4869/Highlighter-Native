@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/ui", "apps/host", "crates/platform-win"]
+members = ["apps/ui", "apps/host", "crates/platform-win", "tools/bench"]
 default-members = ["apps/ui"]
 resolver = "3"
 
