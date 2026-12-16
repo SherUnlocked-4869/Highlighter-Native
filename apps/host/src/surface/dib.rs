@@ -199,18 +199,25 @@ impl Packed {
     }
 
     pub(super) fn color(hwnd: HWND, color: u32) -> Result<(), &'static str> {
-        let text = wide(&editor::hex(color));
+        Self::text(hwnd, &editor::hex(color))
+    }
+
+    pub(super) fn text(hwnd: HWND, value: &str) -> Result<(), &'static str> {
+        if value.is_empty() || value.contains('\0') {
+            return Err("没有可复制的文字");
+        }
+        let text = wide(value);
         unsafe {
             let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
             let bytes = text.len() * 2;
             let handle = GlobalAlloc(MOVEABLE_ZEROED, bytes);
             if handle.is_null() {
-                return Err("无法分配取色内容");
+                return Err("无法分配剪贴板内存");
             }
             let block = Self { handle, bytes };
             let ptr = GlobalLock(handle).cast::<u16>();
             if ptr.is_null() {
-                return Err("无法准备取色内容");
+                return Err("无法准备剪贴板内容");
             }
             std::ptr::copy_nonoverlapping(text.as_ptr(), ptr, text.len());
             GlobalUnlock(handle);

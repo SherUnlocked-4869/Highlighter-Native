@@ -14,6 +14,7 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Serial), "序号"),
     (Action::Pick(Tool::Watermark), "水印"),
     (Action::Pick(Tool::Lens), "放大镜"),
+    (Action::Ocr, "识字"),
     (Action::Sample, "取色"),
     (Action::Palette, "颜色"),
     (Action::Width(2), "2"),
@@ -215,7 +216,10 @@ pub(in crate::surface) fn pin_menu(hwnd: HWND) {
 
 impl Canvas {
     pub(in crate::surface) fn button(&self, (x, y): Pt) -> Option<Action> {
-        if self.pinned || !self.editing || self.editor.hide_tools {
+        if self.pinned {
+            return self.editor.recognition.button(self.screen, (x, y));
+        }
+        if !self.editing || self.editor.hide_tools {
             return None;
         }
         layout(self.selection, self.screen, self.editor.show_picker).find_map(|(action, _, r)| {

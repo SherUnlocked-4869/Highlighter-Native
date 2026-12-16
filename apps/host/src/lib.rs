@@ -379,6 +379,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_TIMER if wp == REAP_TIMER => {
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
             }
+            surface::OCR_READY => surface::complete_ocr(),
             tools::ARRIVAL => tools::incoming(hwnd),
             tools::RECEIPT => tools::poll(hwnd),
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),

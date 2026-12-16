@@ -6,7 +6,7 @@ pub(super) use badge::move_badge;
 
 #[derive(Default)]
 pub(super) struct Info {
-    id: u64,
+    pub(super) id: u64,
     opacity: u8,
     wheel: i32,
     badge: HWND,
@@ -91,6 +91,13 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }
         AppendMenuW(menu, MF_STRING, 1, w!("复制图片\tCtrl+C"));
         AppendMenuW(menu, MF_STRING, 2, w!("保存图片\tCtrl+S"));
+        AppendMenuW(menu, MF_STRING, 8, w!("识字"));
+        if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready()))
+        {
+            AppendMenuW(menu, MF_STRING, 9, w!("复制全部文字"));
+            AppendMenuW(menu, MF_STRING, 10, w!("纯文本"));
+            AppendMenuW(menu, MF_STRING, 11, w!("隐藏识别结果"));
+        }
         AppendMenuW(menu, MF_STRING, 3, w!("收录识字\tCtrl+Shift+O"));
         AppendMenuW(menu, MF_STRING, 4, w!("恢复原始大小\tCtrl+0"));
         let opacity_menu = CreatePopupMenu();
@@ -147,6 +154,10 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             7 => {
                 DestroyWindow(hwnd);
             }
+            8 => execute(hwnd, Action::Ocr),
+            9 => execute(hwnd, Action::CopyText),
+            10 => execute(hwnd, Action::PlainText),
+            11 => execute(hwnd, Action::HideText),
             25 | 50 | 75 | 100 => set_opacity(hwnd, command as u8),
             _ => {}
         }
@@ -352,6 +363,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
         if let Some(mode) = result {
             update(hwnd, |c| c.pass = mode);
             if mode == Mode::Through {
+                ocr::close_text(hwnd);
                 badge::show(hwnd);
             } else {
                 badge::hide(hwnd);

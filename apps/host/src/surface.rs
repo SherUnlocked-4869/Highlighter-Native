@@ -6,9 +6,11 @@ mod edges;
 mod editor;
 mod export;
 mod ime;
+mod ocr;
 #[cfg(feature = "session-probe")]
 pub(crate) mod overlap;
 mod pin;
+pub(super) use ocr::{READY as OCR_READY, complete as complete_ocr};
 pub(super) use pin::{
     RECOVER as PIN_RECOVER,
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
@@ -274,7 +276,14 @@ fn transfer(action: Action) -> bool {
 fn output(action: Action) -> bool {
     matches!(
         action,
-        Action::Copy | Action::Save | Action::Pin | Action::PinCopy | Action::Pdf | Action::Close
+        Action::Copy
+            | Action::Save
+            | Action::Pin
+            | Action::PinCopy
+            | Action::Ocr
+            | Action::CopyText
+            | Action::Pdf
+            | Action::Close
     ) || transfer(action)
 }
 
@@ -336,7 +345,17 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 && c.pass.interactive()
                 && !c.editor.composing
                 && !c.editor.busy()
-                && (!c.pinned || matches!(action, Action::Copy | Action::Save) || transfer(action))
+                && (!c.pinned
+                    || matches!(
+                        action,
+                        Action::Copy
+                            | Action::Save
+                            | Action::Ocr
+                            | Action::CopyText
+                            | Action::PlainText
+                            | Action::HideText
+                    )
+                    || transfer(action))
         })
     });
     if !ready {
@@ -405,7 +424,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 });
                 SetTimer(hwnd, FEEDBACK, 2200, None);
             }
-            Action::Pin | Action::PinCopy => {
+            Action::Ocr if pin::interactive_id(hwnd).is_some() => ocr::start(hwnd),
+            Action::CopyText | Action::PlainText | Action::HideText => ocr::action(hwnd, action),
+            Action::Pin | Action::PinCopy | Action::Ocr => {
                 // Non-activating lab windows use Enter to exercise in-memory pinning.
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                     && !session::foreground(hwnd)
@@ -466,6 +487,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     }
                     pin::change(hwnd, pin::Request::Place(area));
+                    if action == Action::Ocr && pin::interactive_id(hwnd).is_some() {
+                        InvalidateRect(hwnd, null_mut(), 0);
+                        UpdateWindow(hwnd);
+                        ocr::start(hwnd);
+                    }
                 }
             }
         }
@@ -527,6 +553,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         c.editor.status = Some("标注绘制失败，已隐藏画面");
                     }
                     c.toolbar(dc);
+                    if c.pinned && c.pass.interactive() {
+                        c.editor.recognition.paint(dc, c.screen, c.selection);
+                    }
                     notice = c.notices.paint(
                         dc,
                         c.screen,
@@ -634,7 +663,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let mut drag = false;
                 let mut adjusting = false;
                 update(hwnd, |c| {
-                    if c.pinned {
+                    if c.pinned && button.is_none() {
                         drag = true
                     } else if let Some(action) = button {
                         c.editor.pressed = Some(action);
@@ -1012,6 +1041,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if position.flags & SWP_NOMOVE == 0 {
                     pin::move_badge(hwnd);
                 }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            WM_SIZE => {
+                ocr::resize_text(hwnd);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
