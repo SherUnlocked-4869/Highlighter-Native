@@ -63,9 +63,20 @@ pub(super) fn encode(rows: &[Vec<(usize, String)>]) -> Vec<u8> {
         ),
         ("xl/worksheets/sheet1.xml", sheet.as_str()),
     ];
-    let mut out = Vec::with_capacity(sheet.len() + 2400);
+    zip(&parts)
+}
+
+// ZIP32, stored UTF-8 documents with fixed ASCII entry names. Both the
+// single-sheet workbook and the diagnostics bundle bound their input sizes.
+pub(crate) fn zip(parts: &[(&'static str, &str)]) -> Vec<u8> {
+    let capacity = 22
+        + parts
+            .iter()
+            .map(|(name, text)| 76 + 2 * name.len() + text.len())
+            .sum::<usize>();
+    let mut out = Vec::with_capacity(capacity);
     let mut directory = Vec::new();
-    for (name, text) in parts {
+    for &(name, text) in parts {
         let mut crc = flate2::Crc::new();
         crc.update(text.as_bytes());
         let size = text.len() as u32;

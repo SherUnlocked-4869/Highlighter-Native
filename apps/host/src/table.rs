@@ -1,6 +1,7 @@
 //! Bounded, local table extraction. The workbook uses inline strings so
 //! leading zeroes, long IDs and formula-like text are always preserved as text.
 mod xlsx;
+pub(crate) use xlsx::zip;
 use crate::surface::export::file;
 use std::path::PathBuf;
 use windows::{

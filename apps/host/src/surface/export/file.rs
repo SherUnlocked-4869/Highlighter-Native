@@ -11,7 +11,12 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
     unsafe {
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local);
     }
-    let name = if matches!(ext, "md" | "html") {
+    let name = if ext == "zip" {
+        wide(&format!(
+            "Highlighter-Diagnostics-{:04}-{:02}-{:02}.zip",
+            local.wYear, local.wMonth, local.wDay
+        ))
+    } else if matches!(ext, "md" | "html") {
         wide(&format!("Highlighter_convert.{ext}"))
     } else {
         wide(&format!(
@@ -23,18 +28,38 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
     let (kind, title) = match ext {
         "pdf" => ("PDF 文档", w!("导出 PDF")),
         "xlsx" => ("Excel 工作簿", w!("保存表格")),
+        "zip" => ("ZIP 诊断包", w!("导出 Highlighter 诊断包")),
         "md" => ("Markdown", w!("保存转换结果")),
         "html" => ("HTML", w!("保存转换结果")),
         _ => ("PNG 图片", w!("保存截图")),
     };
     let suffix = wide(ext);
     let filter = wide(&format!("{kind} (*.{ext})\0*.{ext}\0"));
+    let mut documents = [0u16; 260];
+    let initial = if ext == "zip" {
+        use windows_sys::Win32::UI::Shell::{
+            CSIDL_FLAG_DONT_VERIFY, CSIDL_PERSONAL, SHGFP_TYPE_CURRENT, SHGetFolderPathW,
+        };
+        let code = unsafe {
+            SHGetFolderPathW(
+                hwnd,
+                (CSIDL_PERSONAL | CSIDL_FLAG_DONT_VERIFY) as i32,
+                null_mut(),
+                SHGFP_TYPE_CURRENT as u32,
+                documents.as_mut_ptr(),
+            )
+        };
+        (code == 0).then_some(documents.as_ptr())
+    } else {
+        None
+    };
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as _,
         hwndOwner: hwnd,
         lpstrFilter: filter.as_ptr(),
         lpstrDefExt: suffix.as_ptr(),
         lpstrTitle: title,
+        lpstrInitialDir: initial.unwrap_or(std::ptr::null()),
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as _,
         Flags: OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_EXPLORER,
@@ -58,6 +83,7 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
         return Err(match ext {
             "pdf" => "请使用 .pdf 扩展名",
             "xlsx" => "请使用 .xlsx 扩展名",
+            "zip" => "请使用 .zip 扩展名",
             "md" => "请使用 .md 扩展名",
             "html" => "请使用 .html 扩展名",
             _ => "请使用 .png 扩展名",
