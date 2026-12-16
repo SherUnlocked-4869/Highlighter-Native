@@ -16,7 +16,9 @@ use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
 const MAGIC: &[u8; 8] = b"HLNCLP01";
 const INDEX: &str = "records.bin";
+mod photos;
 mod sources;
+pub(crate) use photos::Photo;
 pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,7 +142,8 @@ impl Meta {
                 record.push(2);
                 record.extend_from_slice(&formats::write_files(paths).map_err(|_| bad())?);
             }
-            Content::Image(img) => {
+            Content::Image(_) | Content::Archived(_) => {
+                let img = payload.original().map_err(|_| bad())?;
                 record.push(3);
                 record.resize(9 + img.dib_size(), 0);
                 img.write_dib(&mut record[9..]);
@@ -165,27 +168,37 @@ impl Meta {
             3 => Content::Image(Bitmap::from_dib(bytes).map_err(|_| bad())?),
             _ => return Err(bad()),
         };
+        Ok((self.item(content)?, bytes_on_disk))
+    }
+    fn item(&self, content: Content) -> io::Result<Item> {
         let mut item = Item::new(content).map_err(|_| bad())?;
         item.id = self.id;
         item.pinned = self.pinned;
         item.recorded = self.stamp;
         item.source = self.source.clone();
-        Ok((item, bytes_on_disk))
+        Ok(item)
     }
 }
 
 struct Batch {
     receipt: Option<Sender<bool>>,
     next: usize,
+    tile_budget: usize,
     items: Vec<(Meta, Content)>,
 }
 struct Archive {
     root: PathBuf,
     files: HashMap<usize, usize>,
+    cache: photos::Cache,
 }
 impl Archive {
     fn save(&mut self, batch: Batch) -> io::Result<usize> {
         fs::create_dir_all(&self.root)?;
+        self.cache.trim(
+            &self.root,
+            batch.tile_budget,
+            batch.items.iter().rev().map(|(meta, _)| meta.id),
+        );
         let mut index = MAGIC.to_vec();
         let mut sources = sources::Names::default();
         index.extend_from_slice(&batch.next.to_le_bytes());
@@ -194,6 +207,10 @@ impl Archive {
             if !self.files.contains_key(&meta.id) {
                 let bytes = meta.save(&self.root, &payload)?;
                 self.files.insert(meta.id, bytes);
+                if let Content::Archived(photo) = &payload {
+                    self.cache
+                        .store(meta.path(&self.root), photo, bytes, batch.tile_budget);
+                }
             }
             index.extend_from_slice(&meta.id.to_le_bytes());
             index.extend_from_slice(&meta.stamp.to_le_bytes());
@@ -208,26 +225,34 @@ impl Archive {
             if current.contains(id) {
                 return true;
             }
+            let tile_failed = self.cache.remove(&self.root, *id).is_err();
+            failed |= tile_failed;
             let path = self.root.join(format!("{id:016x}.dat"));
             match fs::remove_file(path) {
-                Ok(()) => false,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Ok(()) => tile_failed,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => tile_failed,
                 Err(_) => {
                     failed = true;
                     true
                 }
             }
         });
+        let table = self.cache.save(&self.root, committed.data(), &current);
         if failed {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(committed.data().len() + source_bytes? + self.files.values().sum::<usize>())
+        Ok(committed.data().len()
+            + source_bytes?
+            + self.files.values().sum::<usize>()
+            + table
+            + self.cache.size())
     }
 }
 
 pub(in crate::clipboard) struct Writer {
     tx: Sender<Batch>,
     last: Vec<Meta>,
+    tile_budget: usize,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Writer {
@@ -249,9 +274,14 @@ impl Writer {
     }
     fn enqueue(&mut self, h: &History, receipt: Option<Sender<bool>>) {
         let entries = || h.items.iter().filter(|item| item.recorded != 0);
-        if receipt.is_none() && entries().map(Meta::of).eq(self.last.iter().cloned()) {
+        let tile_budget = h.storage.thumbnails_mib << 20;
+        if receipt.is_none()
+            && self.tile_budget == tile_budget
+            && entries().map(Meta::of).eq(self.last.iter().cloned())
+        {
             return;
         }
+        self.tile_budget = tile_budget;
         self.last = entries().map(Meta::of).collect();
         let items = entries()
             .map(|item| (Meta::of(item), item.content.clone()))
@@ -259,6 +289,7 @@ impl Writer {
         let _ = self.tx.force_send(Batch {
             receipt,
             next: h.next,
+            tile_budget,
             items,
         });
     }
@@ -278,6 +309,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let mut archive = Archive {
         root: root.clone(),
         files: HashMap::new(),
+        cache: photos::Cache::default(),
     };
     let mut last = Vec::new();
     let path = root.join(INDEX);
@@ -293,6 +325,10 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
         }
         let now = now();
         let (mut names, source_bytes) = sources::load(&root, &encrypted).unwrap_or_default();
+        let (cache, mut table) = photos::Cache::load(&root, &encrypted).unwrap_or_default();
+        archive.cache = cache;
+        let mut migrated = false;
+        let mut resident = 0;
         let mut ordinary = 0;
         for row in data[16..].chunks_exact(17) {
             let id = usize::from_le_bytes(row[..8].try_into().unwrap());
@@ -314,20 +350,61 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
                 }
                 ordinary += 1;
             }
-            let (item, bytes) = meta.load(&root)?;
+            let (mut item, bytes) = match archive.cache.get(&root, meta) {
+                Some((content, bytes)) => (meta.item(content)?, bytes),
+                None => meta.load(&root)?,
+            };
+            // A pre-cache V1 archive is migrated one image at a time on the
+            // inbox worker. Neither records.bin nor its originals are rewritten.
+            if let Content::Image(image) = &item.content
+                && let Some(photo) = Photo::new(id, image)
+            {
+                archive.cache.store(
+                    meta.path(&root),
+                    &photo,
+                    bytes,
+                    h.storage.thumbnails_mib << 20,
+                );
+                item = meta.item(Content::Archived(photo))?;
+                migrated = true;
+            }
             archive.files.insert(id, bytes);
             let image = item.thumbnail.is_some();
+            if item.resident() {
+                resident += item.cost;
+                if resident > MAX_PIXELS {
+                    return Err(bad());
+                }
+            }
             let used = h.used(image);
             *used += item.cost;
-            if *used > if image { MAX_PIXELS } else { MAX_BYTES } {
+            if !image && *used > MAX_BYTES {
                 return Err(bad());
             }
             h.items.push(item);
         }
+        if table == 0 && (migrated || root.join("pictures.bin").exists()) {
+            archive.cache.discard_orphans(&root);
+        }
+        migrated |= archive.cache.trim(
+            &root,
+            h.storage.thumbnails_mib << 20,
+            last.iter().rev().map(|meta| meta.id),
+        );
+        if migrated {
+            let keep = archive.files.keys().copied().collect();
+            table = archive.cache.save(&root, &encrypted, &keep);
+        }
         h.disk.store(
-            encrypted.len() + source_bytes + archive.files.values().sum::<usize>(),
+            encrypted.len()
+                + source_bytes
+                + archive.files.values().sum::<usize>()
+                + table
+                + archive.cache.size(),
             Ordering::Relaxed,
         );
+    } else if root.join("pictures.bin").exists() {
+        archive.cache.discard_orphans(&root);
     }
     // Rollback builds write only records.bin. A missing or stale source file
     // must not prevent loading the verified originals or their pin state.
@@ -357,6 +434,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let mut writer = Writer {
         tx,
         last,
+        tile_budget: h.storage.thumbnails_mib << 20,
         worker: Some(worker),
     };
     writer.queue(&h);

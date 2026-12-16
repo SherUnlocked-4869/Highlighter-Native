@@ -95,16 +95,20 @@ impl Panel {
     }
 
     pub(super) fn request_preview(&mut self, request: Request, cx: &mut Context<Self>) {
-        let Some(Content::Image(image)) = self.history.get(request.id).map(|v| &v.content) else {
+        let Some(item) = self.history.get(request.id).filter(|v| v.content.image()) else {
             return;
         };
         if !self.scaling.start_or_queue(request) {
             return;
         }
-        let image = image.clone();
+        let image = item.content.clone();
         cx.spawn(async move |this, cx| {
             let large = cx
-                .background_spawn(async move { history::scaled(&image, PREVIEW_EDGE) })
+                .background_spawn(async move {
+                    image
+                        .original()
+                        .map(|image| history::scaled(&image, PREVIEW_EDGE))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let visible = this.visible_preview();
@@ -112,7 +116,10 @@ impl Panel {
                     Completion::Ignore => {}
                     Completion::Start(next) => this.request_preview(next, cx),
                     Completion::Display => {
-                        this.large = Some(large);
+                        match large {
+                            Ok(image) => this.large = Some(image),
+                            Err(reason) => this.status = reason,
+                        }
                         cx.notify();
                     }
                 }

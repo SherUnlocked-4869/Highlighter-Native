@@ -7,6 +7,12 @@ use std::ops::Range;
 pub(super) const PAGE: usize = 50;
 pub(super) const VIEW: usize = 3 * PAGE;
 
+#[derive(Default)]
+pub(super) struct TileJobs {
+    waiting: std::collections::VecDeque<usize>,
+    busy: bool,
+}
+
 struct PreviewHint;
 impl Render for PreviewHint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -60,6 +66,83 @@ impl Grid {
 }
 
 impl Panel {
+    pub(super) fn line_tiles(&self, line: usize) -> Vec<usize> {
+        let Some(range) = self.grid.lines.get(line) else {
+            return Vec::new();
+        };
+        range
+            .clone()
+            .filter_map(|index| {
+                let id = *self.rows.get(index)?;
+                self.history.get(id)?.tile_request().map(|_| id)
+            })
+            .collect()
+    }
+
+    // The virtual list requests only lines it actually draws. A single job
+    // reads up to four tiles in order. Never queue originals or pin a view.
+    pub(super) fn request_tiles(&mut self, ids: Vec<usize>, cx: &mut Context<Self>) {
+        if self.parked
+            || self.preview
+                && self
+                    .selected
+                    .and_then(|id| self.history.get(id))
+                    .is_some_and(|v| v.content.image())
+        {
+            self.tile_jobs.waiting.clear();
+            return;
+        }
+        for id in ids {
+            if self.rows.contains(&id)
+                && !self.tile_jobs.waiting.contains(&id)
+                && self.tile_jobs.waiting.len() < VIEW
+            {
+                self.tile_jobs.waiting.push_back(id);
+            }
+        }
+        if self.tile_jobs.busy {
+            return;
+        }
+        let mut batch = Vec::new();
+        while batch.len() < 4 {
+            let Some(id) = self.tile_jobs.waiting.pop_front() else {
+                break;
+            };
+            if self.rows.contains(&id)
+                && let Some((photo, edge)) = self.history.get(id).and_then(Item::tile_request)
+            {
+                batch.push((id, photo, edge));
+            }
+        }
+        if batch.is_empty() {
+            return;
+        }
+        self.tile_jobs.busy = true;
+        cx.spawn(async move |this, cx| {
+            let images = cx
+                .background_spawn(async move {
+                    batch
+                        .into_iter()
+                        .map(|(id, photo, edge)| (id, edge, photo.tile(edge)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.tile_jobs.busy = false;
+                if !this.parked {
+                    for (id, edge, image) in images {
+                        if this.rows.contains(&id) {
+                            this.history.accept_tile(id, edge, image);
+                        }
+                    }
+                    cx.notify();
+                }
+                this.request_tiles(Vec::new(), cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn history_list(cx: &Context<Self>) -> ListState {
         let list = ListState::new(0, ListAlignment::Top, px(128.));
         let panel = cx.entity().downgrade();
@@ -167,6 +250,7 @@ impl Panel {
         }
     }
     pub(super) fn reset_grid(&mut self) {
+        self.tile_jobs.waiting.clear();
         self.history.trim_grid(&self.rows);
         self.grid.lines.clear();
         self.grid.line.clear();
@@ -254,7 +338,8 @@ impl Panel {
                     cx.notify();
                 });
             });
-        if let Some(thumb) = item.thumbnail.as_ref().cloned() {
+        if image {
+            let thumb = item.thumbnail.as_ref().cloned();
             let weak = owner.clone();
             return row
                 .on_mouse_down(MouseButton::Right, move |event, w, cx| {
@@ -293,7 +378,17 @@ impl Panel {
                 .tooltip(|_, cx| cx.new(|_| PreviewHint).into())
                 .border_2()
                 .border_color(rgb(if current { 0x1759ae } else { 0xdce4ee }))
-                .child(gpui::img(thumb).size_full())
+                .justify_center()
+                .when(thumb.is_none(), |d| {
+                    d.text_size(px(11.)).text_color(rgb(0x718195)).child(
+                        if item.tile_request().is_some() {
+                            "…"
+                        } else {
+                            "无法读取图片"
+                        },
+                    )
+                })
+                .when_some(thumb, |r, thumb| r.child(gpui::img(thumb).size_full()))
                 .when(item.pinned, |r| {
                     r.child(
                         div()

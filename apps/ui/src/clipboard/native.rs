@@ -865,6 +865,10 @@ pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
             })
         }
         Content::Image(image) => prepare_block(DIB, image.dib_size(), |out| image.write_dib(out)),
+        Content::Archived(photo) => {
+            let image = photo.original()?;
+            prepare_block(DIB, image.dib_size(), |out| image.write_dib(out))
+        }
         Content::Files(files) => {
             let bytes = formats::write_files(files)?;
             prepare_block(FILES, bytes.len(), |out| out.copy_from_slice(&bytes))

@@ -30,11 +30,11 @@ impl Panel {
         };
         let files;
         let text: &str = match &item.content {
-            Content::Image(_) if self.sheet.ocr.is_some() => {
+            Content::Image(_) | Content::Archived(_) if self.sheet.ocr.is_some() => {
                 let Some(text) = &self.extracted else { return };
                 text
             }
-            Content::Image(_) => return,
+            Content::Image(_) | Content::Archived(_) => return,
             Content::Text(text) => text,
             Content::Files(paths) => {
                 files = paths.join("\n");
@@ -371,7 +371,7 @@ impl Panel {
         let Some(item) = self.selected.and_then(|id| self.history.get(id)) else {
             return false;
         };
-        let image = matches!(item.content, Content::Image(_));
+        let image = item.content.image();
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let text = !self.sheet.text.is_empty();

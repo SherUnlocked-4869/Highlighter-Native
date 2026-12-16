@@ -105,7 +105,7 @@ impl CopyAction {
         }
         match self.recognized {
             None => Some(item.content.clone()),
-            Some(source) if source.id == item.id && matches!(item.content, Content::Image(_)) => {
+            Some(source) if source.id == item.id && item.content.image() => {
                 Some(Content::Text(text?.to_owned()))
             }
             _ => None,
@@ -156,6 +156,7 @@ struct Panel {
     sheet: sheet::Sheet,
     menu: Option<images::Menu>,
     image_busy: bool,
+    tile_jobs: grid::TileJobs,
     file_dialog: bool,
     large: Option<Arc<gpui::RenderImage>>,
     scaling: preview::PreviewWork,
@@ -281,20 +282,24 @@ fn isolated_mode() -> bool {
 }
 
 async fn read(
+    panel: &gpui::WeakEntity<Panel>,
     request: native::ReadRequest,
     options: u32,
-    cx: &gpui::AsyncApp,
+    cx: &mut gpui::AsyncApp,
 ) -> Result<Item, &'static str> {
-    cx.background_spawn(async move {
-        let (content, source) = native::collect(&request, options)?;
-        if !request.active() {
-            return Err("已取消收录");
-        }
-        let mut item = Item::new(content)?;
-        item.source = source;
-        Ok(item)
-    })
-    .await
+    let mut item = cx
+        .background_spawn(async move {
+            let (content, source) = native::collect(&request, options)?;
+            if !request.active() {
+                return Err("已取消收录");
+            }
+            let mut item = Item::new(content)?;
+            item.source = source;
+            Ok::<_, &'static str>(item)
+        })
+        .await?;
+    item.verify_duplicate(panel, cx).await;
+    Ok(item)
 }
 
 impl Panel {
@@ -366,7 +371,7 @@ impl Panel {
                     && this
                         .selected
                         .and_then(|id| this.history.get(id))
-                        .is_some_and(|item| matches!(item.content, Content::Image(_)))
+                        .is_some_and(|item| item.content.image())
                 {
                     Stop::History
                 } else {
@@ -426,6 +431,7 @@ impl Panel {
             sheet: sheet::Sheet::default(),
             menu: None,
             image_busy: false,
+            tile_jobs: grid::TileJobs::default(),
             file_dialog: false,
             large: None,
             scaling: preview::PreviewWork::default(),
@@ -599,7 +605,7 @@ impl Panel {
         self.status = "正在读取剪贴板…";
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = read(request.clone(), formats, cx).await;
+            let result = read(&this, request.clone(), formats, cx).await;
             let _ = this.update(cx, |this, cx| {
                 if request.active() {
                     this.reading = false;
@@ -737,6 +743,10 @@ impl Panel {
             }
             if self.history.apply_limits(policy.limits) {
                 self.refresh(self.selected, cx);
+            } else if old.thumbnails_mib != policy.storage.thumbnails_mib
+                && let Some((writer, _)) = &mut self.archive
+            {
+                writer.queue(&self.history);
             }
         }
         self.options = options;
@@ -763,7 +773,7 @@ impl Panel {
                                 continue;
                             }
                             in_flight.set(true);
-                            let result = read(request.clone(), formats, cx).await;
+                            let result = read(&this, request.clone(), formats, cx).await;
                             in_flight.set(false);
                             if this
                                 .update(cx, |this, cx| {
@@ -1256,7 +1266,7 @@ impl Render for Panel {
         let preview = selected
             .filter(|_| self.preview)
             .and_then(|id| self.history.get(id));
-        if let Some(item) = preview.filter(|item| matches!(item.content, Content::Image(_))) {
+        if let Some(item) = preview.filter(|item| item.content.image()) {
             return self.image_sheet(item, cx);
         }
         div()
@@ -1321,7 +1331,16 @@ impl Render for Panel {
                         v.child(
                             list(self.list.clone(), move |line, _, cx| {
                                 let Some(view)=owner.upgrade() else{return div().into_any_element()};
-                                view.read(cx).render_line(line,&owner)
+                                let panel = view.read(cx);
+                                let element = panel.render_line(line, &owner);
+                                let wanted = panel.line_tiles(line);
+                                if !wanted.is_empty() {
+                                    let weak = owner.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = weak.update(cx, |panel, cx| panel.request_tiles(wanted, cx));
+                                    });
+                                }
+                                element
                             }).size_full()
                         )
                     })

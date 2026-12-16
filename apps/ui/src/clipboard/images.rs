@@ -149,13 +149,7 @@ impl Panel {
                 )
             })
     }
-    fn export_table(
-        &mut self,
-        id: usize,
-        image: formats::Bitmap,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn export_table(&mut self, id: usize, image: Content, w: &mut Window, cx: &mut Context<Self>) {
         use highlighter_host::table::Workbook;
         let revision = self.intent;
         self.image_busy = true;
@@ -163,6 +157,7 @@ impl Panel {
         cx.spawn_in(w, async move |this, cx| {
             let answer = cx
                 .background_spawn(async move {
+                    let image = image.original()?;
                     Workbook::recognize(image.width(), image.height(), image.pixels(), false)
                 })
                 .await;
@@ -230,7 +225,12 @@ impl Panel {
         {
             return;
         }
-        let Some(Content::Image(image)) = self.history.get(id).map(|v| &v.content) else {
+        let Some(image) = self
+            .history
+            .get(id)
+            .map(|v| &v.content)
+            .filter(|c| c.image())
+        else {
             return;
         };
         self.ocr_note = None;
@@ -255,7 +255,9 @@ impl Panel {
                 cx.spawn_in(w, async move |this, cx| {
                     let job = cx
                         .background_spawn(async move {
+                            let image = image.original()?;
                             ImagePin::prepare(image.width(), image.height(), image.pixels())
+                                .ok_or("贴图准备失败")
                         })
                         .await;
                     let _ = this.update_in(cx, |this, w, cx| {
@@ -268,13 +270,15 @@ impl Panel {
                                 this.status = "已取消贴图";
                             }
                         } else {
-                            this.status = if job
-                                .zip(home::handle(w))
-                                .is_some_and(|(job, hwnd)| job.send(hwnd))
-                            {
-                                "已贴图"
-                            } else {
-                                "贴图未确认"
+                            this.status = match job {
+                                Err(reason) => reason,
+                                Ok(job) => {
+                                    if home::handle(w).is_some_and(|hwnd| job.send(hwnd)) {
+                                        "已贴图"
+                                    } else {
+                                        "贴图未确认"
+                                    }
+                                }
                             };
                         }
                         cx.notify();

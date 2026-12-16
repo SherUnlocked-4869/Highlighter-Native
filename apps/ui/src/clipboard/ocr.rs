@@ -119,7 +119,7 @@ impl Panel {
     }
 
     fn run_ocr(&mut self, request: Request, cx: &mut Context<Self>) {
-        let Some(Content::Image(image)) = self.history.get(request.id).map(|v| &v.content) else {
+        let Some(item) = self.history.get(request.id).filter(|v| v.content.image()) else {
             return;
         };
         let start = self.recognition.start_or_queue(request);
@@ -128,14 +128,14 @@ impl Panel {
             return;
         }
         let list_intent = (!self.preview).then_some(self.intent);
-        let image = image.clone();
+        let image = item.content.clone();
         #[cfg(feature = "input-probe")]
         let on_ocr = self.on_ocr.take();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     recognize_bitmap(
-                        image,
+                        image.original()?,
                         #[cfg(feature = "input-probe")]
                         on_ocr,
                     )

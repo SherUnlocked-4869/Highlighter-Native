@@ -144,13 +144,16 @@ pub(super) fn start(cx: &mut Context<Panel>, persistent: bool) -> io::Result<Tas
                     });
                 continue;
             }
-            let Event::Offer(incoming) = event else {
+            let Event::Offer(mut incoming) = event else {
                 let _ = panel.update(cx, |this, cx| {
                     this.status = "托盘收录已断开，仍可手动收录";
                     cx.notify();
                 });
                 break;
             };
+            if let Ok(Arrival::Collect(item, _)) = &mut incoming {
+                item.verify_duplicate(&panel, cx).await;
+            }
             let Ok(ack) = panel.update(cx, |this, cx| this.accept_offer(incoming, cx)) else {
                 break;
             };

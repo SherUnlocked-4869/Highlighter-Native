@@ -1,7 +1,7 @@
 //! Only entries collected by the opted-in listener are eligible for storage.
 pub(super) mod archive;
 use super::formats::{Bitmap, Content};
-use gpui::RenderImage;
+use gpui::{AppContext, RenderImage};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -129,24 +129,25 @@ impl Search {
     }
 }
 
-// The source is a cheap shared reference to the original pixels. Only rows
-// drawn by the virtual list need a GPUI image or an atlas allocation. Keep
-// image membership stable when discarding the disposable display copy.
+// Session-only images share their original pixels. A persisted item has no
+// source here and receives its disposable display copy on demand instead.
 struct ImageTile {
-    source: Bitmap,
+    source: Option<Bitmap>,
     edge: u32,
     rendered: OnceLock<Arc<RenderImage>>,
+    failed: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Thumbnail(Option<Box<ImageTile>>);
 
 impl Thumbnail {
-    fn new(source: &Bitmap) -> Self {
+    fn new(source: Option<Bitmap>) -> Self {
         Self(Some(Box::new(ImageTile {
-            source: source.clone(),
+            source,
             edge: 240,
             rendered: OnceLock::new(),
+            failed: false,
         })))
     }
     pub(super) fn is_some(&self) -> bool {
@@ -154,14 +155,19 @@ impl Thumbnail {
     }
     pub(super) fn as_ref(&self) -> Option<&Arc<RenderImage>> {
         let tile = self.0.as_ref()?;
+        let Some(source) = &tile.source else {
+            return tile.rendered.get();
+        };
         Some(tile.rendered.get_or_init(|| {
-            let image = scaled(&tile.source, tile.edge);
+            let image = scaled(source, tile.edge);
             super::capacity::cache_image(&image, true);
             image
         }))
     }
     fn release(&mut self) -> Option<Arc<RenderImage>> {
-        let image = self.0.as_mut()?.rendered.take()?;
+        let tile = self.0.as_mut()?;
+        tile.failed = false;
+        let image = tile.rendered.take()?;
         super::capacity::cache_image(&image, false);
         Some(image)
     }
@@ -178,6 +184,7 @@ pub(super) struct Item {
     pub thumbnail: Thumbnail,
     pub ocr: Option<Arc<str>>,
     cost: usize,
+    verified: Option<archive::Photo>,
 }
 fn link(value: &str) -> bool {
     let Some((scheme, rest)) = value.trim().split_once("://") else {
@@ -254,7 +261,7 @@ impl Item {
         match &self.content {
             Content::Text(t) if link(t) => Category::Link,
             Content::Text(_) => Category::Text,
-            Content::Image(_) => Category::Image,
+            Content::Image(_) | Content::Archived(_) => Category::Image,
             Content::Files(_) => Category::Files,
         }
     }
@@ -289,13 +296,21 @@ impl Item {
                     Thumbnail::default(),
                 )
             }
-            Content::Image(img) => {
-                let bytes = img.pixels().len();
+            Content::Image(_) | Content::Archived(_) => {
+                let (width, height, source) = match &content {
+                    Content::Image(img) => (img.width(), img.height(), Some(img.clone())),
+                    Content::Archived(photo) => {
+                        let (width, height) = photo.size();
+                        (width, height, None)
+                    }
+                    _ => unreachable!(),
+                };
+                let bytes = width as usize * height as usize * 4;
                 (
                     bytes,
-                    format!("图片  {} × {}", img.width(), img.height()),
+                    format!("图片  {width} × {height}"),
                     format!("位图  ·  {:.1} MiB", bytes as f64 / 1048576.),
-                    Thumbnail::new(img),
+                    Thumbnail::new(source),
                 )
             }
         };
@@ -310,6 +325,7 @@ impl Item {
             thumbnail,
             ocr: None,
             cost,
+            verified: None,
         })
     }
     fn matches(&self, search: &mut Search) -> bool {
@@ -317,12 +333,62 @@ impl Item {
             || search.contains(&self.detail)
             || match &self.content {
                 Content::Text(t) => search.contains(t),
-                Content::Image(_) => {
+                Content::Image(_) | Content::Archived(_) => {
                     self.preview.contains(&search.query)
                         || self.ocr.as_ref().is_some_and(|text| search.contains(text))
                 }
                 Content::Files(paths) => paths.iter().any(|s| search.contains(s)),
             }
+    }
+
+    pub(super) fn tile_request(&self) -> Option<(archive::Photo, u32)> {
+        let tile = self.thumbnail.0.as_ref()?;
+        let Content::Archived(photo) = &self.content else {
+            return None;
+        };
+        (!tile.failed && tile.rendered.get().is_none()).then(|| (photo.clone(), tile.edge))
+    }
+
+    // Digest and dimensions only narrow the candidates. As with resident
+    // images, require equal normalized pixels before keeping pins/OCR/ID.
+    pub(super) async fn verify_duplicate(
+        &mut self,
+        panel: &gpui::WeakEntity<super::Panel>,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        let Content::Image(image) = &self.content else {
+            return;
+        };
+        let Ok(candidates) = panel.update(cx, |view, _| {
+            view.history
+                .items
+                .iter()
+                .filter_map(|item| match &item.content {
+                    Content::Archived(photo) if photo.candidate(image) => Some(photo.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let image = image.clone();
+        self.verified = cx
+            .background_spawn(async move {
+                candidates
+                    .into_iter()
+                    .find(|photo| photo.original().is_ok_and(|data| data == image))
+            })
+            .await;
+    }
+    fn resident(&self) -> bool {
+        match &self.content {
+            Content::Archived(photo) => photo.pending(),
+            Content::Image(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -340,6 +406,25 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn accept_tile(&mut self, id: usize, edge: u32, image: Option<Arc<RenderImage>>) {
+        let Some(tile) = self
+            .items
+            .iter_mut()
+            .find(|i| i.id == id)
+            .and_then(|i| i.thumbnail.0.as_mut())
+        else {
+            return;
+        };
+        if tile.edge != edge || tile.rendered.get().is_some() {
+            return;
+        }
+        if let Some(image) = image {
+            super::capacity::cache_image(&image, true);
+            let _ = tile.rendered.set(image);
+        } else {
+            tile.failed = true;
+        }
+    }
     pub(super) fn has_thumbnails(&self) -> bool {
         self.items.iter().any(|item| {
             item.thumbnail
@@ -433,6 +518,14 @@ impl History {
             if !persistent {
                 return;
             }
+            if let Content::Image(image) = &item.content
+                && let Some(photo) = archive::Photo::new(id, image)
+            {
+                item.content = Content::Archived(photo);
+                if let Some(tile) = item.thumbnail.0.as_mut() {
+                    tile.source = None;
+                }
+            }
             item.recorded = archive::now();
             self.next_expiration = self
                 .next_expiration
@@ -504,7 +597,8 @@ impl History {
     fn duplicate(&self, incoming: &Item) -> Option<&Item> {
         self.items
             .iter()
-            .find(|v| v.cost == incoming.cost && v.content == incoming.content)
+            .find(|v| v.cost == incoming.cost && (v.content == incoming.content ||
+                matches!(&v.content, Content::Archived(photo) if Some(photo) == incoming.verified.as_ref())))
     }
     #[cfg(test)]
     fn accepts(&self, category: Category, incoming: &Item) -> bool {
@@ -654,29 +748,45 @@ impl History {
         let limit = if image { MAX_PIXELS } else { MAX_BYTES };
         let total_limit = self.storage.payload_mib << 20;
         let protected: usize = self.items.iter().filter(|v| kept(v)).map(|v| v.cost).sum();
+        // Pending writes count against RAM until the original has reached the
+        // archive. They must not be evicted merely to free transient RAM.
         let reserved: usize = self
             .items
             .iter()
-            .filter(|v| kept(v) && v.thumbnail.is_some() == image)
+            .filter(|v| {
+                v.thumbnail.is_some() == image
+                    && (kept(v) || matches!(v.content, Content::Archived(_)))
+                    && (!image || v.resident())
+            })
             .map(|v| v.cost)
             .sum();
         let max_items =
             MAX_INDEX.min(self.limits.ordinary + self.items.partition_point(|item| item.pinned));
         if self.items.len() >= max_items && self.items.iter().all(&kept)
-            || incoming.cost > limit - reserved
+            || incoming.cost > limit.saturating_sub(reserved)
             || incoming.cost > total_limit.saturating_sub(protected)
         {
             return Err(full);
         }
-        while *self.used(image) + incoming.cost > limit {
-            let old = self
-                .items
+        let mut resident = if image {
+            self.items
                 .iter()
-                .rev()
-                .find(|v| !kept(v) && v.thumbnail.is_some() == image)
-                .unwrap()
-                .id;
-            self.remove(old);
+                .filter(|v| v.resident())
+                .map(|v| v.cost)
+                .sum()
+        } else {
+            self.bytes
+        };
+        while resident + incoming.cost > limit {
+            let Some(old) = self.items.iter().rev().find(|v| {
+                !kept(v)
+                    && v.thumbnail.is_some() == image
+                    && !matches!(v.content, Content::Archived(_))
+            }) else {
+                break;
+            };
+            resident -= old.cost;
+            self.remove(old.id);
         }
         while self.payload_bytes() + incoming.cost > total_limit {
             let old = self.items.iter().rev().find(|v| !kept(v)).unwrap().id;
@@ -688,6 +798,7 @@ impl History {
         self.next += 1;
         let id = self.next;
         incoming.id = id;
+        incoming.verified = None;
         self.place(incoming);
         Ok(id)
     }

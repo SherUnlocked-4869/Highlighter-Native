@@ -9,7 +9,22 @@ use std::{
 pub(crate) enum Content {
     Text(String),
     Image(Bitmap),
+    Archived(super::history::archive::Photo),
     Files(Vec<String>),
+}
+
+impl Content {
+    pub(super) fn image(&self) -> bool {
+        matches!(self, Self::Image(_) | Self::Archived(_))
+    }
+    // May decrypt the original. Only invoke from an existing background job.
+    pub(super) fn original(&self) -> Result<Bitmap, &'static str> {
+        match self {
+            Self::Image(bitmap) => Ok(bitmap.clone()),
+            Self::Archived(photo) => photo.original(),
+            _ => Err(BAD_IMAGE),
+        }
+    }
 }
 
 impl fmt::Debug for Content {
@@ -17,6 +32,7 @@ impl fmt::Debug for Content {
         match self {
             Self::Text(_) => f.write_str("Text(..)"),
             Self::Image(image) => fmt::Debug::fmt(image, f),
+            Self::Archived(_) => f.write_str("Archived(..)"),
             Self::Files(files) => f.debug_tuple("Files").field(&files.len()).finish(),
         }
     }
@@ -34,6 +50,7 @@ pub(crate) struct Bitmap {
     width: u32,
     height: u32,
     fingerprint: u64,
+    pub(super) digest: Option<[u8; 32]>,
     // Share a single allocation across history, preview and asynchronous copy.
     pixels: Arc<Vec<u8>>,
 }
@@ -59,6 +76,19 @@ impl fmt::Debug for Bitmap {
 
 impl Bitmap {
     fn from_bgra(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+        let mut digest = [0; 32];
+        let status = unsafe {
+            BCryptHash(
+                BCRYPT_SHA256_ALG_HANDLE,
+                std::ptr::null(),
+                0,
+                pixels.as_ptr(),
+                pixels.len() as u32,
+                digest.as_mut_ptr(),
+                32,
+            )
+        };
         // Both intake workers arrive here after normalizing orientation and
         // alpha. Sample at most 64 KiB, including the first and last blocks.
         // Matching samples never prove equality, even for small images.
@@ -78,6 +108,7 @@ impl Bitmap {
             width,
             height,
             fingerprint: hash.finish(),
+            digest: (status >= 0).then_some(digest),
             pixels: Arc::new(pixels),
         }
     }
@@ -90,6 +121,27 @@ impl Bitmap {
     }
     pub(crate) fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    pub(super) fn reduced(&self, edge: u32) -> Self {
+        let divisor = self.width.max(self.height);
+        if divisor <= edge {
+            return self.clone();
+        }
+        let scale = |n: u32| ((u64::from(n) * u64::from(edge) / u64::from(divisor)) as u32).max(1);
+        let (w, h) = (scale(self.width), scale(self.height));
+        let sample = |i: u32, target: u32, full: u32| {
+            ((u64::from(i) * 2 + 1) * u64::from(full) / (u64::from(target) * 2)) as usize
+        };
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let row = sample(y, h, self.height) * self.width as usize;
+            for x in 0..w {
+                let i = 4 * (row + sample(x, w, self.width));
+                pixels.extend_from_slice(&self.pixels[i..i + 4]);
+            }
+        }
+        Self::from_bgra(w, h, pixels)
     }
 
     // The session owns a headerless, tightly packed bottom-up BGRX buffer.
