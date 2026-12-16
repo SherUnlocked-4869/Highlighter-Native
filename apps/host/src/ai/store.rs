@@ -34,9 +34,9 @@ impl AiPreference {
     }
 }
 
-struct Blob(CRYPT_INTEGER_BLOB);
+pub(super) struct Blob(CRYPT_INTEGER_BLOB);
 impl Blob {
-    fn transform(input: &[u8], seal: bool) -> io::Result<Self> {
+    pub(super) fn transform(input: &[u8], seal: bool) -> io::Result<Self> {
         let src = CRYPT_INTEGER_BLOB {
             cbData: input
                 .len()
@@ -73,7 +73,7 @@ impl Blob {
         }
         Ok(dst)
     }
-    fn data(&self) -> &[u8] {
+    pub(super) fn data(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.0.pbData, self.0.cbData as usize) }
     }
 }

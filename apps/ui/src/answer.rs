@@ -1,11 +1,15 @@
 //! The selection assistant runs only while its result window is alive. Text
-//! travels through the session pipe and stays in memory for this conversation.
+//! travels through the private session pipe. Only the host can persist it.
 use super::*;
+use crate::ai::transcript;
 use gpui::{EntityInputHandler, KeyDownEvent, ScrollHandle, Task};
-use platform_win::selection::Tool;
+use platform_win::{
+    selection::Tool,
+    session::{Ack, Kind, Pipe},
+};
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -16,16 +20,57 @@ mod native;
 mod surface;
 mod text;
 
-pub(super) fn launch() {
-    let Ok((tool, source, rect)) = platform_win::session::selection_answer() else {
-        return;
-    };
-    if source.trim().is_empty() {
-        return;
+struct Start {
+    id: String,
+    source: String,
+    route: ai::Conversation,
+    rect: [i32; 4],
+    turns: Vec<Turn>,
+    link: Pipe,
+}
+
+impl Start {
+    fn receive(restore: bool) -> Option<Self> {
+        if !restore {
+            let (tool, source, rect, link) = platform_win::session::selection_answer().ok()?;
+            return Some(Self {
+                id: transcript::new_id(),
+                source,
+                route: ai::conversation(tool)?,
+                rect,
+                turns: Vec::new(),
+                link,
+            });
+        }
+        let mut link = Pipe::connect(Kind::Answer).ok()?;
+        let data = link.read_transcript().ok()?;
+        let Some(saved) = transcript::replay(&data) else {
+            let _ = link.respond(Ack::Rejected);
+            return None;
+        };
+        let mut turns = vec![Turn::completed(None, saved.first)];
+        turns.extend(
+            saved
+                .pairs
+                .into_iter()
+                .map(|(q, a)| Turn::completed(Some(q), a)),
+        );
+        Some(Self {
+            id: saved.id,
+            source: saved.source,
+            route: saved.route,
+            rect: native::restore_anchor(),
+            turns,
+            link,
+        })
     }
-    let Some(route) = crate::ai::conversation(tool) else {
+}
+
+pub(super) fn launch(restore: bool) {
+    let Some(start) = Start::receive(restore) else {
         return;
     };
+    let rect = start.rect;
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
         let Some(options) = native::options(cx, rect) else {
@@ -33,9 +78,7 @@ pub(super) fn launch() {
             return;
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let window = cx.open_window(options, move |w, cx| {
-            cx.new(|cx| Answer::new(route, source, w, cx))
-        });
+        let window = cx.open_window(options, move |w, cx| cx.new(|cx| Answer::new(start, w, cx)));
         cx.spawn(async move |cx| {
             if window.await.is_ok() {
                 cx.update(|cx| cx.activate(true));
@@ -65,6 +108,14 @@ struct Turn {
 }
 
 impl Turn {
+    fn completed(question: Option<String>, raw: String) -> Self {
+        Self {
+            answer: Document::markdown(&raw, false),
+            raw,
+            status: Status::Done,
+            ..Self::new(question)
+        }
+    }
     fn new(question: Option<String>) -> Self {
         Self {
             question: question.map(Document::plain),
@@ -81,10 +132,13 @@ impl Turn {
 enum Update {
     Delta(String),
     Detail(String),
-    Finished(Result<String, String>),
+    Finished(Result<String, String>, Ack),
 }
 
 struct Answer {
+    id: String,
+    link: Arc<Mutex<Pipe>>,
+    recoverable: bool,
     tool: Tool,
     source: Document,
     turns: Vec<Turn>,
@@ -134,12 +188,7 @@ fn clip(text: &str, units: usize) -> &str {
 }
 
 impl Answer {
-    fn new(
-        route: crate::ai::Conversation,
-        source: String,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(start: Start, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 1, String::new());
         input.update(cx, |edit, _| edit.multiline(1));
@@ -167,11 +216,25 @@ impl Answer {
         .detach();
         Self::attach(w, cx);
         w.focus(&focus, cx);
+        let Start {
+            id,
+            source,
+            route,
+            turns,
+            mut link,
+            ..
+        } = start;
         let tool = route.tool;
+        let replay = !turns.is_empty();
+        // Acknowledge restore only once a real result window exists.
+        let recoverable = !replay || link.respond(Ack::Stored).is_ok();
         let mut this = Self {
+            id,
+            link: Arc::new(Mutex::new(link)),
+            recoverable,
             tool,
             source: Document::plain(source),
-            turns: Vec::new(),
+            turns,
             route: Arc::new(route),
             cancel: None,
             stream: None,
@@ -190,7 +253,12 @@ impl Answer {
             window_size: w.bounds().size,
             resized: false,
         };
-        this.request(None, false, w, cx);
+        if replay {
+            this.mark(w);
+            this.scroll.scroll_to_bottom();
+        } else {
+            this.request(None, false, w, cx);
+        }
         this
     }
 
@@ -220,7 +288,10 @@ impl Answer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy() || (retry && self.turns.len() < 2) {
+        if self.busy()
+            || (question.is_some() && self.route.disabled.is_some())
+            || (retry && self.turns.len() < 2)
+        {
             return;
         }
         // Only completed pairs go back to the provider. Failed/stopped turns
@@ -243,6 +314,8 @@ impl Answer {
         let original = self.source.text.to_string();
         let asked = question.clone();
         let route = self.route.clone();
+        let id = self.id.clone();
+        let link = self.link.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let worker_flag = flag.clone();
@@ -270,7 +343,22 @@ impl Answer {
                         }
                     },
                 );
-                let _ = sender.send_blocking(Update::Finished(result));
+                let receipt = result
+                    .as_ref()
+                    .ok()
+                    .filter(|_| !flag.load(Ordering::Acquire))
+                    .and_then(|text| {
+                        transcript::encode(&id, &route, &original, &turns, asked.as_deref(), text)
+                    })
+                    .and_then(|bytes| {
+                        let mut pipe = link.lock().ok()?;
+                        if flag.load(Ordering::Acquire) {
+                            return None;
+                        }
+                        pipe.send_transcript(&bytes).ok()
+                    })
+                    .unwrap_or(Ack::Rejected);
+                let _ = sender.send_blocking(Update::Finished(result, receipt));
             });
         if worker.is_err() {
             if question.is_none() {
@@ -315,8 +403,8 @@ impl Answer {
                     match item {
                         Update::Delta(delta) => chunk.push_str(&delta),
                         Update::Detail(value) => detail.push_str(&value),
-                        Update::Finished(result) => {
-                            done = Some(result);
+                        Update::Finished(result, receipt) => {
+                            done = Some((result, receipt));
                             break;
                         }
                     }
@@ -336,11 +424,17 @@ impl Answer {
                         }
                         turn.raw.push_str(&chunk);
                         turn.status = match done {
-                            Some(Ok(text)) => {
+                            Some((Ok(text), receipt)) => {
                                 turn.raw = text;
+                                this.recoverable = receipt != Ack::Rejected;
+                                this.notice = match receipt {
+                                    Ack::Stored => None,
+                                    Ack::Busy => Some("本地保存失败，仅在本次运行中保留"),
+                                    Ack::Rejected => Some("对话暂时无法保存，已保留当前窗口"),
+                                };
                                 Status::Done
                             }
-                            Some(Err(message)) => Status::Failed(message),
+                            Some((Err(message), _)) => Status::Failed(message),
                             None => Status::Streaming,
                         };
                         if !chunk.is_empty() || finished {

@@ -183,13 +183,13 @@ fn inherited() -> io::Result<(File, File)> {
 
 /// Receive exactly one selection before showing the result window. The
 /// receipt covers delivery only. No answer or selection goes to the panel.
-pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4])> {
+pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4], Pipe)> {
     let mut pipe = Pipe::connect(Kind::Answer)?;
     let Offer::Answer(action, text, bounds) = pipe.receive()? else {
         return Err(invalid());
     };
     pipe.respond(Ack::Stored)?;
-    Ok((action, text, bounds))
+    Ok((action, text, bounds, pipe))
 }
 
 /// One-shot transfer from the tray, independent of clipboard listening.
@@ -209,6 +209,8 @@ pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
     input.read_exact(&mut pixels)?;
     Ok((w, h, pixels, output))
 }
+
+pub const MAX_TRANSCRIPT: usize = 2 * 1024 * 1024;
 
 pub struct Pipe {
     input: Box<dyn Read + Send>,
@@ -393,6 +395,55 @@ impl Pipe {
             bytes.copy_from_slice(&coord.to_le_bytes());
         }
         self.write_frame(tag, &prefix, text.as_bytes())?.read()
+    }
+
+    // After startup only the answer process sends completed turns. An
+    // explicit tray restore reverses the first transfer, on the same private
+    // pair of handles. A zero length marks idle reclamation, never a close.
+    fn transcript_header(&mut self, len: usize) -> io::Result<u32> {
+        if self.kind != Kind::Answer || self.awaiting.is_some() || len > MAX_TRANSCRIPT {
+            return Err(invalid());
+        }
+        let serial = self.serial.ok_or_else(invalid)?;
+        self.output.write_all(&serial.to_le_bytes())?;
+        self.output.write_all(&(len as u32).to_le_bytes())?;
+        Ok(serial)
+    }
+
+    pub fn send_transcript(&mut self, bytes: &[u8]) -> io::Result<Ack> {
+        if bytes.is_empty() {
+            return Err(invalid());
+        }
+        let serial = self.transcript_header(bytes.len())?;
+        self.output.write_all(bytes)?;
+        self.output.flush()?;
+        Receipt { pipe: self, serial }.read()
+    }
+
+    pub fn reclaim_answer(&mut self) -> io::Result<()> {
+        if self.sender {
+            return Err(invalid());
+        }
+        self.transcript_header(0)?;
+        self.output.flush()
+    }
+
+    pub fn read_transcript(&mut self) -> io::Result<Vec<u8>> {
+        if self.kind != Kind::Answer || self.awaiting.is_some() {
+            return Err(invalid());
+        }
+        let serial = self.serial.ok_or_else(invalid)?;
+        let mut header = [0; 8];
+        self.input.read_exact(&mut header)?;
+        let len = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        if header[..4] != serial.to_le_bytes() || len > MAX_TRANSCRIPT || (len == 0 && !self.sender)
+        {
+            return Err(invalid());
+        }
+        let mut data = vec![0; len];
+        self.input.read_exact(&mut data)?;
+        self.awaiting = Some(serial);
+        Ok(data)
     }
 
     pub fn offer_dib(&mut self, bytes: &[u8]) -> io::Result<Ack> {

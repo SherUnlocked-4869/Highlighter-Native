@@ -679,11 +679,10 @@ fn main() {
         }
         return;
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--selection-answer")
+    if let Some(arg) = std::env::args_os().nth(1)
+        && (arg == "--selection-answer" || arg == "--restore-answer")
     {
-        answer::launch();
+        answer::launch(arg == "--restore-answer");
         return;
     }
     if std::env::args_os()

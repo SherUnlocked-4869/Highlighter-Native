@@ -5,6 +5,7 @@ mod ocr;
 pub(crate) use ocr::translate_ocr;
 mod store;
 mod stream;
+pub mod transcript;
 use platform_win::selection::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -539,8 +540,7 @@ pub struct Conversation {
     model: String,
     protocol: String,
 }
-pub fn conversation(tool: Tool) -> Option<Conversation> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+fn configured(tool: Tool) -> Option<Conversation> {
     let settings = toolbar().ok();
     let (feature, label) = match tool {
         Tool::Translate => ("toolbar:translate".to_owned(), tool.label().to_owned()),
@@ -575,6 +575,14 @@ pub fn conversation(tool: Tool) -> Option<Conversation> {
             protocol: p.protocol.clone(),
             model: m.id.clone(),
         });
+    }
+    None
+}
+
+pub fn conversation(tool: Tool) -> Option<Conversation> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if let Some(route) = configured(tool) {
+        return Some(route);
     }
     unsafe {
         let host = FindWindowW(platform_win::HOST, std::ptr::null());

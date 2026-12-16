@@ -37,6 +37,19 @@ fn preferred_size() -> gpui::Size<gpui::Pixels> {
     }
 }
 
+pub(super) fn restore_anchor() -> [i32; 4] {
+    let mut cursor = POINT::default();
+    unsafe {
+        GetCursorPos(&mut cursor);
+    }
+    [
+        cursor.x,
+        cursor.y,
+        cursor.x.saturating_add(1),
+        cursor.y.saturating_add(1),
+    ]
+}
+
 pub(super) fn options(cx: &App, [x0, y0, x1, y1]: [i32; 4]) -> Option<WindowOptions> {
     let anchor = POINT {
         x: x0.midpoint(x1),
@@ -93,7 +106,7 @@ pub(super) fn options(cx: &App, [x0, y0, x1, y1]: [i32; 4]) -> Option<WindowOpti
 impl Answer {
     pub(super) fn mark(&self, w: &Window) {
         if let Some(hwnd) = home::handle(w) {
-            let state = if self.pinned || self.busy() {
+            let state = if self.pinned || self.busy() || !self.recoverable {
                 2usize
             } else {
                 1
@@ -161,7 +174,7 @@ impl Answer {
     }
 
     pub(super) fn arm_reclaim(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pinned || self.busy() || w.is_window_active() {
+        if self.pinned || self.busy() || !self.recoverable || w.is_window_active() {
             return;
         }
         let timer = cx.background_executor().timer(Duration::from_secs(120));
@@ -171,7 +184,12 @@ impl Answer {
                 if !this.pinned
                     && !this.busy()
                     && !w.is_window_active()
+                    && this.recoverable
                     && home::handle(w).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) == 0 })
+                    && this
+                        .link
+                        .try_lock()
+                        .is_ok_and(|mut pipe| pipe.reclaim_answer().is_ok())
                 {
                     w.remove_window();
                 }

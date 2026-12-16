@@ -174,9 +174,17 @@ impl Tools {
                 ) != 0
                 && AppendMenuW(menu, binding, SELECTION_KEY, selection.as_ptr()) != 0
                 && AppendMenuW(menu, binding, CLIPBOARD_KEY, clipboard.as_ptr()) != 0
-                && self.notice.is_none_or(|message| {
-                    AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
-                })
+                && self
+                    .notice
+                    .or_else(|| {
+                        self.relay
+                            .answers
+                            .restore_failed
+                            .then_some("最近对话无法读取，请重新划词")
+                    })
+                    .is_none_or(|message| {
+                        AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
+                    })
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
         }
     }

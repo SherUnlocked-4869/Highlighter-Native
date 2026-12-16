@@ -1,22 +1,29 @@
 //! Result windows have their own jobs. A pinned or streaming conversation
 //! survives a new selection, independently of the clipboard panel.
 use super::*;
+use crate::ai::transcript;
 
 const TIMER: usize = 52;
 const MAX_WINDOWS: usize = 3;
 const PROPERTY: *const u16 = w!("Highlighter.SelectionAnswer");
 
+enum Start {
+    New(Selection, Tool, [i32; 4]),
+    Restore,
+}
+
 struct Opening {
     child: UiChild,
     until: Instant,
     result: Receiver<Ack>,
-    reply: SyncSender<Ack>,
+    reply: Option<SyncSender<Ack>>,
 }
 
 #[derive(Default)]
 pub(in crate::tools) struct Answers {
     opening: Option<Opening>,
     windows: Vec<UiChild>,
+    pub(in crate::tools) restore_failed: bool,
 }
 
 // Accept only the marked top-level result of one of our live jobs. A GPUI
@@ -62,6 +69,10 @@ impl Answers {
         tool: Tool,
         bounds: [i32; 4],
     ) -> Result<(), Ack> {
+        self.begin(host, Start::New(item, tool, bounds))
+    }
+
+    fn begin(&mut self, host: HWND, start: Start) -> Result<(), Ack> {
         self.cancel(host);
         self.windows.retain(|child| !child.exited());
         if self.windows.len() >= MAX_WINDOWS {
@@ -70,13 +81,20 @@ impl Answers {
             };
             self.windows.remove(index);
         }
-        let until = item.until.min(Instant::now() + LIMIT);
+        let limit = Instant::now() + LIMIT;
+        let (arg, until, reply) = match &start {
+            Start::New(item, ..) => (
+                "--selection-answer",
+                item.until.min(limit),
+                Some(item.reply.clone()),
+            ),
+            Start::Restore => ("--restore-answer", limit, None),
+        };
         let mut child = child_path("highlighter-native.exe")
-            .and_then(|exe| UiChild::spawn(&exe, &["--selection-answer"], true))
+            .and_then(|exe| UiChild::spawn(&exe, &[arg], true))
             .map_err(|_| Ack::Rejected)?;
         let handles = Handles::take(&mut child).map_err(|_| Ack::Rejected)?;
         let pid = child.id();
-        let reply = item.reply.clone();
         let (send, result) = sync_channel(1);
         let owner = host as usize;
         // This fallback runs only during startup. Dropping the job on expiry
@@ -87,19 +105,44 @@ impl Answers {
         let worker = thread::Builder::new()
             .name("selection-answer".into())
             .spawn(move || {
-                let response = handles.connect(Kind::Answer).and_then(|mut pipe| {
-                    // The toolbar may have been dismissed, or focus may have
-                    // changed, while the GPUI process was starting.
-                    item.deliver(Target::current(), Instant::now(), |text| {
-                        if Instant::now() >= until {
-                            return Ok(Ack::Rejected);
+                let mut previous = None;
+                let mut link = handles.connect(Kind::Answer).ok();
+                let response = link
+                    .as_mut()
+                    .and_then(|pipe| match start {
+                        Start::New(item, tool, bounds) => {
+                            // The toolbar may have been dismissed or focus changed
+                            // while the child was starting.
+                            item.deliver(Target::current(), Instant::now(), |text| {
+                                if Instant::now() >= until {
+                                    return Ok(Ack::Rejected);
+                                }
+                                unsafe { AllowSetForegroundWindow(pid) };
+                                pipe.answer(tool, text, bounds)
+                            })
+                            .ok()
                         }
-                        unsafe { AllowSetForegroundWindow(pid) };
-                        pipe.answer(tool, text, bounds)
+                        Start::Restore => {
+                            let data = transcript::latest()?;
+                            if Instant::now() >= until {
+                                return None;
+                            }
+                            unsafe { AllowSetForegroundWindow(pid) };
+                            let ack = pipe.send_transcript(&data).ok()?;
+                            previous = Some(data);
+                            Some(ack)
+                        }
                     })
-                });
-                let _ = send.try_send(response.unwrap_or(Ack::Rejected));
+                    .unwrap_or(Ack::Rejected);
+                let _ = send.try_send(response);
                 unsafe { PostMessageW(owner as HWND, RECEIPT, 0, 0) };
+                // Block only on this result's existing private pipe. No timer
+                // or background scan remains active after the startup receipt.
+                if response == Ack::Stored
+                    && let Some(mut pipe) = link
+                {
+                    transcript::receive(&mut pipe, previous);
+                }
             });
         if worker.is_err() {
             unsafe { KillTimer(host, TIMER) };
@@ -138,11 +181,15 @@ impl Answers {
         };
         unsafe { KillTimer(host, TIMER) };
         if ack == Ack::Stored {
+            transcript::clear_recent();
             self.windows
                 .retain(|child| !child.exited() && !reclaimable(child));
             self.windows.push(start.child);
         }
-        let _ = start.reply.try_send(ack);
+        self.restore_failed = start.reply.is_none() && ack != Ack::Stored;
+        if let Some(reply) = start.reply {
+            let _ = reply.try_send(ack);
+        }
     }
 }
 
@@ -172,12 +219,20 @@ fn recent() -> Option<HWND> {
 }
 
 pub(crate) fn has_answer() -> bool {
-    recent().is_some()
+    recent().is_some() || transcript::available()
 }
 
 pub(crate) fn restore_answer() {
     let Some(hwnd) = recent() else {
-        surface_notice("最近的对话已关闭");
+        let opened = STATE.with_borrow_mut(|s| {
+            let host = s.icon.hWnd;
+            s.tools
+                .as_mut()
+                .is_some_and(|tools| tools.relay.answers.begin(host, Start::Restore).is_ok())
+        });
+        if !opened {
+            surface_notice("暂时无法恢复最近对话");
+        }
         return;
     };
     unsafe {
