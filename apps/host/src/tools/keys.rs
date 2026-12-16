@@ -19,11 +19,7 @@ const IDS: [i32; N] = [
     70,
     71,
     72,
-    73,
-    74,
     75,
-    76,
-    77,
     78,
     79,
     80,
@@ -233,13 +229,7 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
     match command {
         Some(SELECTION_KEY) => show_selection(Target::current()),
         Some(CLIPBOARD) => open_clipboard(None),
-        Some(
-            command @ (home::CHAT
-            | home::CHAT_SELECTED
-            | home::TRANSLATION
-            | home::TRANSLATE_SELECTED
-            | home::OPEN_GALLERY),
-        ) => home::open_route(hwnd, command),
+        Some(home::OPEN_GALLERY) => home::open_route(hwnd, home::OPEN_GALLERY),
         Some(command @ (home::PIN_LOCAL | home::OPEN_PICTURES | home::EXIT_THROUGH)) => {
             home::picture_action(hwnd, command)
         }

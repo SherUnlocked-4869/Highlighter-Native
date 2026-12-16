@@ -78,7 +78,6 @@ mod chrome;
 mod shots;
 use highlighter_host::gallery;
 mod custom;
-mod desk;
 mod history;
 mod models;
 mod prompts;
@@ -86,7 +85,7 @@ mod recorder;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 9] = [
+const PAGES: [(&str, &str); 7] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
@@ -94,11 +93,8 @@ const PAGES: [(&str, &str); 9] = [
     ("AI 与模型", "\u{e977}"),
     ("关于", "\u{e946}"),
     ("截图历史", "\u{e81c}"),
-    ("翻译", "\u{e8c1}"),
-    ("AI 对话", "\u{e8bd}"),
 ];
-const TABS: [&str; 5] = ["截图", "AI 对话", "翻译", "其它", "快捷键"];
-const SHORTCUT_TAB: usize = 4;
+const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const COMMANDS: [(usize, &str, &str, &str); KEY_COMMANDS.len()] = [
     (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
     (REGION_DELAY, "延迟截图", "倒计时后开始区域截图", "\u{e916}"),
@@ -142,40 +138,16 @@ const COMMANDS: [(usize, &str, &str, &str); KEY_COMMANDS.len()] = [
     (REGION_FULL, "截取全屏", "捕获鼠标所在显示器", "\u{e740}"),
     (REGION_FOCUS, "当前焦点窗口", "捕获当前活动窗口", "\u{e737}"),
     (
-        CHAT,
-        "打开 AI 对话",
-        "使用配置的 AI 模型进行多轮对话",
-        "\u{e8bd}",
-    ),
-    (
-        CHAT_SELECTED,
-        "对话框填入选中文本",
-        "保留现有划词助手工作流",
-        "\u{e8d2}",
+        CLIPBOARD,
+        "剪贴板历史",
+        "查看、搜索和粘贴本地记录",
+        "\u{e77f}",
     ),
     (
         EXPLAIN_CLIPBOARD,
         "解释剪贴板文本",
         "只读剪贴板并送入解释窗口，不写回剪贴板",
         "\u{e8bd}",
-    ),
-    (
-        TRANSLATION,
-        "打开翻译工具",
-        "支持自动检测与中英互译",
-        "\u{e8c1}",
-    ),
-    (
-        TRANSLATE_SELECTED,
-        "翻译选中的文本",
-        "划词后快速翻译",
-        "\u{e8c1}",
-    ),
-    (
-        CLIPBOARD,
-        "剪贴板历史",
-        "查看、搜索和粘贴本地记录",
-        "\u{e77f}",
     ),
     (
         PIN_LOCAL,
@@ -217,11 +189,9 @@ const COMMANDS: [(usize, &str, &str, &str); KEY_COMMANDS.len()] = [
 ];
 fn command_tab(command: usize) -> usize {
     match command {
-        CHAT | CHAT_SELECTED | EXPLAIN_CLIPBOARD => 1,
-        TRANSLATION | TRANSLATE_SELECTED => 2,
         CLIPBOARD | REGION_FAST | REGION_SAVE_AS | PIN_LOCAL | OPEN_PICTURES | OPEN_GALLERY
-        | EXIT_THROUGH => 3,
-        SELECTION_KEY => SHORTCUT_TAB,
+        | EXIT_THROUGH | EXPLAIN_CLIPBOARD => 1,
+        SELECTION_KEY => 2,
         _ => 0,
     }
 }
@@ -230,7 +200,6 @@ struct Home {
     states: usize,
     rail_model: Option<String>,
     shots: Option<Entity<shots::Gallery>>,
-    desk: Option<Entity<desk::Desk>>,
     keep_shots: bool,
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
@@ -410,7 +379,7 @@ impl Home {
                     add(0, command_tab(cmd), name, desc);
                 }
                 for (page, tab, name) in [
-                    (0, SHORTCUT_TAB, "快捷键"),
+                    (0, 2, "快捷键"),
                     (1, 0, "搜索引擎"),
                     (1, 0, "功能与顺序"),
                     (1, 0, "翻译提示词与语言方向"),
@@ -462,7 +431,6 @@ impl Home {
             states: 0,
             rail_model: Self::rail_model(),
             shots: None,
-            desk: None,
             keep_shots: gallery::enabled(),
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
@@ -591,8 +559,6 @@ impl Home {
         let page = match Self::request(w, TAKE_ROUTE) {
             OPEN_MODELS => 4,
             OPEN_GALLERY => 6,
-            TRANSLATION | TRANSLATE_SELECTED => 7,
-            CHAT | CHAT_SELECTED => 8,
             _ => return,
         };
         self.navigate(page, 0, w, cx);
@@ -644,12 +610,6 @@ impl Home {
             }
         });
         w.focus(&self.focus, cx);
-        if matches!(page, 7 | 8) {
-            let desk = self
-                .desk
-                .get_or_insert_with(|| cx.new(|cx| desk::Desk::new(w, cx)));
-            desk.update(cx, |desk, cx| desk.show(page == 8, None, w, cx));
-        }
         cx.notify();
     }
     fn sidebar(&self, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -660,9 +620,9 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for page in [0, 7, 8, 6, 1, 2, 3, 4, 5] {
+        for page in [0, 6, 1, 2, 3, 4, 5] {
             let (label, mark) = PAGES[page];
-            if matches!(page, 1 | 3 | 7) {
+            if matches!(page, 1 | 3 | 6) {
                 nav = nav.child(
                     div()
                         .pt(px(16.))
@@ -673,7 +633,7 @@ impl Home {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(match page {
                             1 => "工具设置",
-                            7 => "工具箱",
+                            6 => "工具箱",
                             _ => "设置",
                         }),
                 );
@@ -881,14 +841,14 @@ impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let heading = PAGES[self.page].0;
         let mut page = div()
-            .id(("page", self.page * 8 + self.tab))
+            .id(("page", self.page * 3 + self.tab))
             .flex_1()
             .min_h_0()
             .w_full()
             .max_w(px(1028.))
             .mx_auto()
-            .when(self.page < 6, |v| v.overflow_y_scroll())
-            .when(self.page >= 6, |v| v.flex().flex_col())
+            .when(self.page != 6, |v| v.overflow_y_scroll())
+            .when(self.page == 6, |v| v.flex().flex_col())
             .when(self.page == 1, |page| {
                 if let Some(p) = &self.prompts {
                     page.track_scroll(&p.scroll)
@@ -897,15 +857,13 @@ impl Render for Home {
                 }
             })
             .p(px(24.))
-            .when(self.page < 7, |v| {
-                v.child(
-                    div()
-                        .text_size(px(24.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .mb(px(8.))
-                        .child(heading),
-                )
-            });
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .mb(px(8.))
+                    .child(heading),
+            );
         page = page.child(if self.page == 0 {
             self.quick_page(w, cx)
         } else if self.page == 6 {
@@ -915,14 +873,6 @@ impl Render for Home {
                 .flex_1()
                 .min_h_0()
                 .children(self.shots.iter().cloned())
-        } else if matches!(self.page, 7 | 8) {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .children(self.desk.iter().cloned())
         } else {
             self.settings(cx)
         });

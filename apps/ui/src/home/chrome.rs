@@ -235,7 +235,7 @@ impl Home {
         let width = w.viewport_size().width;
         let sidebar = if width < px(840.) { px(188.) } else { px(224.) };
         let narrow = width - sidebar - px(48.) < px(560.);
-        let shortcuts = self.tab == SHORTCUT_TAB;
+        let shortcuts = self.tab == 2;
         let mut list = div().flex().flex_col().gap(px(10.));
         for (cmd, label, detail, mark) in COMMANDS {
             if !shortcuts && self.tab != command_tab(cmd) {
@@ -302,8 +302,6 @@ impl Home {
                     .child(labels)
                     .on_click(cx.listener(move |this, _, w, cx| match cmd {
                         REGION_DELAY => this.ask_delay(w, cx),
-                        CHAT | CHAT_SELECTED => this.navigate(8, 0, w, cx),
-                        TRANSLATION | TRANSLATE_SELECTED => this.navigate(7, 0, w, cx),
                         OPEN_GALLERY => this.navigate(6, 0, w, cx),
                         EXPLAIN_CLIPBOARD => this.explain_clipboard(w, cx),
                         _ => this.send(cmd, w, cx),
@@ -322,7 +320,7 @@ impl Home {
         let description = if shortcuts {
             "点击右侧按键框后录入组合键，右键可清除。红色警告表示快捷键冲突或不可用。"
         } else {
-            "统一管理截图、AI 对话、翻译和其它工具快捷键。"
+            "统一管理截图、剪贴板历史和划词工具快捷键。"
         };
         div()
             .w_full()

@@ -251,11 +251,7 @@ pub const REGION_FULL: usize = 33;
 pub const REGION_FOCUS: usize = 34;
 pub const REGION_DELAY: usize = 35;
 pub const LONG_DIRECTION: usize = 36;
-pub const CHAT: usize = 37;
-pub const CHAT_SELECTED: usize = 38;
 pub const EXPLAIN_CLIPBOARD: usize = 39;
-pub const TRANSLATION: usize = 40;
-pub const TRANSLATE_SELECTED: usize = 41;
 pub const OPEN_GALLERY: usize = 42;
 pub const PIN_LOCAL: usize = 43;
 pub const OPEN_PICTURES: usize = 44;
@@ -267,7 +263,7 @@ pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 24] = [
+pub const KEY_COMMANDS: [usize; 20] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -283,11 +279,7 @@ pub const KEY_COMMANDS: [usize; 24] = [
     REGION_FULL,
     REGION_FOCUS,
     REGION_DELAY,
-    CHAT,
-    CHAT_SELECTED,
     EXPLAIN_CLIPBOARD,
-    TRANSLATION,
-    TRANSLATE_SELECTED,
     OPEN_GALLERY,
     PIN_LOCAL,
     OPEN_PICTURES,
