@@ -156,6 +156,7 @@ struct Answer {
     stream: Option<Task<()>>,
     timeout: Option<Task<()>>,
     focus: FocusHandle,
+    buttons: surface::Buttons,
     input: Entity<input::TextInput>,
     rows: usize,
     pending: Option<Pending>,
@@ -202,7 +203,8 @@ fn clip(text: &str, units: usize) -> &str {
 impl Answer {
     fn new(start: Start, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 1, String::new());
+        let buttons = surface::Buttons::new(cx);
+        let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 2, String::new());
         input.update(cx, |edit, _| edit.multiline(1));
         cx.observe_in(&input, w, |this, edit, w, cx| {
             let field = edit.read(cx);
@@ -252,6 +254,7 @@ impl Answer {
             stream: None,
             timeout: None,
             focus,
+            buttons,
             input,
             rows: 1,
             pending: None,
@@ -649,6 +652,19 @@ impl Answer {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if key == "tab" && !mods.control && !mods.alt && !mods.platform {
+            if self.input.read(cx).composing() {
+                return;
+            }
+            if mods.shift {
+                w.focus_prev(cx);
+            } else {
+                w.focus_next(cx);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.input.focus_handle(cx).is_focused(w) {
             if self.input.read(cx).composing() {
                 return;
@@ -669,10 +685,8 @@ impl Answer {
                 }
             }
             "a" if mods.control => self.select_all(cx),
+            "space" if !self.focus.is_focused(w) => return,
             _ if !mods.alt && !mods.platform && self.scroll_key(key, mods.shift, cx) => (),
-            "tab" if !self.busy() && self.unavailable().is_none() => {
-                w.focus(&self.input.focus_handle(cx), cx);
-            }
             _ => return,
         }
         cx.stop_propagation();

@@ -23,7 +23,36 @@ impl Render for Hint {
     }
 }
 
-fn button(id: &'static str, hint: &'static str, enabled: bool) -> Stateful<Div> {
+pub(super) struct Buttons {
+    pin: FocusHandle,
+    send: FocusHandle,
+    quote: FocusHandle,
+    retry: FocusHandle,
+    copy: FocusHandle,
+}
+
+impl Buttons {
+    pub(super) fn new(cx: &mut Context<Answer>) -> Self {
+        let stop = |index| cx.focus_handle().tab_index(index).tab_stop(true);
+        // The question field occupies tab index 2.
+        Self {
+            pin: stop(1),
+            send: stop(3),
+            quote: stop(4),
+            retry: stop(5),
+            copy: stop(6),
+        }
+    }
+}
+
+fn button(
+    id: &'static str,
+    hint: &'static str,
+    enabled: bool,
+    focus: &FocusHandle,
+    cx: &Context<Answer>,
+    perform: fn(&mut Answer, &mut Window, &mut Context<Answer>),
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -40,6 +69,19 @@ fn button(id: &'static str, hint: &'static str, enabled: bool) -> Stateful<Div> 
         .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
         .when(enabled, |el| {
             el.cursor_pointer()
+                .track_focus(focus)
+                .focus_visible(|s| s.border_color(rgb(PRIMARY)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        if !event.is_held {
+                            perform(this, w, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, w, cx| perform(this, w, cx)))
                 .hover(|s| s.bg(rgb(0xf0f4f8)).text_color(rgb(0x223344)))
         })
         .when(!enabled, |el| el.opacity(0.5))
@@ -103,7 +145,7 @@ impl Answer {
             )
             .child(div().flex_1())
             .child(
-                button("pin", pin_label, true)
+                button("pin", pin_label, true, &self.buttons.pin, cx, Self::pin)
                     .size(px(27.))
                     .border_color(rgb(0xfafcfe))
                     .font_family("Segoe Fluent Icons")
@@ -113,8 +155,7 @@ impl Answer {
                             .border_color(rgb(0xbfd9f5))
                             .text_color(rgb(PRIMARY))
                     })
-                    .child(if self.pinned { "\u{e77a}" } else { "\u{e718}" })
-                    .on_click(cx.listener(|this, _, w, cx| this.pin(w, cx))),
+                    .child(if self.pinned { "\u{e77a}" } else { "\u{e718}" }),
             )
     }
 
@@ -376,6 +417,15 @@ impl Answer {
             "send",
             if busy { "停止生成" } else { "发送" },
             busy || can_type,
+            &self.buttons.send,
+            cx,
+            |this, w, cx| {
+                if this.busy() {
+                    this.stop("已停止生成", w, cx);
+                } else {
+                    this.submit(w, cx);
+                }
+            },
         )
         .size(px(34.))
         .rounded_full()
@@ -387,14 +437,7 @@ impl Answer {
         })
         .when(!busy, |el| {
             el.child(div().text_size(px(13.)).ml(px(2.)).child("▶"))
-        })
-        .on_click(cx.listener(|this, _, w, cx| {
-            if this.busy() {
-                this.stop("已停止生成", w, cx);
-            } else {
-                this.submit(w, cx);
-            }
-        }));
+        });
         let commands = div()
             .flex()
             .items_center()
@@ -412,31 +455,44 @@ impl Answer {
                 )
             })
             .child(
-                button("quote", "引用回答里选中的片段", can_quote)
-                    .px(px(10.))
-                    .py(px(3.))
-                    .child("引用选中")
-                    .when(can_quote, |b| {
-                        b.on_click(cx.listener(|this, _, w, cx| this.quote(w, cx)))
-                    }),
+                button(
+                    "quote",
+                    "引用回答里选中的片段",
+                    can_quote,
+                    &self.buttons.quote,
+                    cx,
+                    Self::quote,
+                )
+                .px(px(10.))
+                .py(px(3.))
+                .child("引用选中")
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default()),
             )
             .child(
-                button("retry", "重新生成最近一轮追问", can_retry)
-                    .px(px(10.))
-                    .py(px(3.))
-                    .child("重新生成")
-                    .when(can_retry, |b| {
-                        b.on_click(cx.listener(|this, _, w, cx| this.retry(w, cx)))
-                    }),
+                button(
+                    "retry",
+                    "重新生成最近一轮追问",
+                    can_retry,
+                    &self.buttons.retry,
+                    cx,
+                    Self::retry,
+                )
+                .px(px(10.))
+                .py(px(3.))
+                .child("重新生成"),
             )
             .child(
-                button("copy", "复制整段对话", can_copy)
-                    .px(px(10.))
-                    .py(px(3.))
-                    .child(self.copy_label)
-                    .when(can_copy, |b| {
-                        b.on_click(cx.listener(|this, _, w, cx| this.copy(w, cx)))
-                    }),
+                button(
+                    "copy",
+                    "复制整段对话",
+                    can_copy,
+                    &self.buttons.copy,
+                    cx,
+                    Self::copy,
+                )
+                .px(px(10.))
+                .py(px(3.))
+                .child(self.copy_label),
             );
         div()
             .flex_none()
