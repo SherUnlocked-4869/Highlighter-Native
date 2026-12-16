@@ -151,6 +151,7 @@ impl Panel {
         }
     }
     pub(super) fn reset_grid(&mut self) {
+        self.history.trim_grid(&self.rows);
         self.grid.lines.clear();
         self.grid.line.clear();
         let mut i = 0;

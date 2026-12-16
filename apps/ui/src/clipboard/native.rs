@@ -186,14 +186,13 @@ pub(crate) fn request_clear(
 }
 thread_local! {
     static REPLIES:RefCell<HashMap<HWND,Sender<usize>>>=RefCell::new(HashMap::new());
-    static COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OPTIONS:RefCell<HashMap<HWND,Sender<ConfigEvent>>>=RefCell::new(HashMap::new());
     static WATCHES: RefCell<HashMap<HWND, Watch>> = RefCell::new(HashMap::new());
 }
 
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
-        highlighter_host::home::CLIP_STATS => COUNTS.try_with(|v| v.get() as isize).unwrap_or(0),
+        highlighter_host::home::CLIP_STATS => super::capacity::word(wp),
         RESULT => {
             let _ = REPLIES.try_with(|all| {
                 if let Ok(replies) = all.try_borrow()
@@ -300,9 +299,6 @@ impl Drop for Window {
 
 // Created and dropped on the GPUI message thread. No polling or worker thread.
 pub(super) struct Options(Window);
-pub(super) fn publish_counts(value: usize) {
-    COUNTS.set(value);
-}
 pub(super) fn options(tx: Sender<ConfigEvent>) -> Result<Options, &'static str> {
     let window = Window::new()?;
     if unsafe { SetWindowTextW(window.0, highlighter_host::home::CLIP_CONTROL) } == 0 {

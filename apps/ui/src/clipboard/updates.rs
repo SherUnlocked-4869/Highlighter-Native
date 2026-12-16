@@ -90,7 +90,7 @@ impl Panel {
         self.invalidate_intent();
         self.confirming = false;
         if self.session {
-            native::publish_counts(self.history.counts());
+            capacity::publish(self);
         }
         if let Some((writer, _)) = &mut self.archive {
             writer.queue(&self.history);

@@ -2,11 +2,22 @@ use super::*;
 use gpui::{Pixels, relative};
 use std::cell::Cell;
 
+const DELAYS: [&str; 3] = ["立即", "1 分钟", "5 分钟"];
+const BUDGETS: [(&str, &str); 3] = [
+    ("原件容量上限（MiB）", "64–1024"),
+    ("磁盘软上限（MiB）", "128–2048"),
+    ("缩略图容量上限（MiB）", "16–256"),
+];
 pub(super) struct Controls {
     limit: Entity<input::TextInput>,
     days: Entity<input::TextInput>,
+    budgets: [Entity<input::TextInput>; 3],
+    release: usize,
     excluded: Entity<input::TextInput>,
     counts: Option<(usize, usize)>,
+    stats: Option<clipboard::Capacity>,
+    saved_storage: ClipboardStorage,
+    saved_limit: usize,
     pending: Option<(clipboard::ReplyWindow, gpui::Task<()>)>,
     rail: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
@@ -15,8 +26,18 @@ impl Controls {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let policy = ClipboardPolicy::load().ok();
         let limits = policy.as_ref().map(|p| p.limits).unwrap_or_default();
+        let storage = policy.as_ref().map(|p| p.storage).unwrap_or_default();
+        let sizes = [
+            storage.payload_mib,
+            storage.disk_mib,
+            storage.thumbnails_mib,
+        ];
+        let budgets = std::array::from_fn(|i| {
+            let (label, range) = BUDGETS[i];
+            input::field(cx, w, label, range, 4 + i as isize, sizes[i].to_string())
+        });
         let names = policy.map(|p| p.excluded.join("\n")).unwrap_or_default();
-        let excluded = input::field(cx, w, "排除应用", "", 4, names);
+        let excluded = input::field(cx, w, "排除应用", "", 7, names);
         excluded.update(cx, |editor, _| editor.multiline(4));
         let limit = input::field(
             cx,
@@ -34,7 +55,7 @@ impl Controls {
             3,
             limits.days.to_string(),
         );
-        for field in [&limit, &days, &excluded] {
+        for field in [&limit, &days, &excluded].into_iter().chain(&budgets) {
             field.update(cx, |input, _| input.compact = true);
             cx.observe(field, |home, _, cx| {
                 home.message = None;
@@ -45,8 +66,16 @@ impl Controls {
         Self {
             limit,
             days,
+            budgets,
+            release: ClipboardStorage::DELAYS
+                .iter()
+                .position(|&ms| ms == storage.release_ms)
+                .unwrap_or(0),
             excluded,
             counts: None,
+            stats: None,
+            saved_storage: storage,
+            saved_limit: limits.ordinary,
             pending: None,
             rail: Rc::default(),
             dragging: false,
@@ -54,12 +83,28 @@ impl Controls {
     }
     fn policy(&self, options: u32, cx: &App) -> Result<ClipboardPolicy, &'static str> {
         let field = self.excluded.read(cx);
-        if field.composing() || self.limit.read(cx).composing() || self.days.read(cx).composing() {
+        if field.composing()
+            || self.limit.read(cx).composing()
+            || self.days.read(cx).composing()
+            || self.budgets.iter().any(|b| b.read(cx).composing())
+        {
             return Err("请先完成输入");
         }
+        let sizes = self
+            .budgets
+            .each_ref()
+            .map(|b| b.read(cx).query().trim().parse().unwrap_or(0));
+        let storage = ClipboardStorage {
+            payload_mib: sizes[0],
+            disk_mib: sizes[1],
+            thumbnails_mib: sizes[2],
+            release_ms: ClipboardStorage::DELAYS[self.release],
+        }
+        .validate()?;
         Ok(ClipboardPolicy {
             options,
             limits: self.limits(cx)?,
+            storage,
             excluded: ClipboardPolicy::exclusions(field.query())?,
         })
     }
@@ -103,8 +148,20 @@ fn numeric(name: &'static str, range: &'static str, field: &Entity<input::TextIn
 
 impl Home {
     pub(super) fn refresh_counts(&mut self, w: &Window) {
-        let counts = Self::request(w, CLIP_COUNTS);
-        self.clips.counts = (counts >> 32 == 1).then_some((counts & 65535, (counts >> 16) & 65535));
+        if let Ok(policy) = ClipboardPolicy::load() {
+            self.clips.saved_storage = policy.storage;
+            self.clips.saved_limit = policy.limits.ordinary;
+            if self.states != 0 {
+                self.states = (self.states & !(31 << 16)) | (policy.options as usize) << 16;
+            }
+        }
+        let enabled = self.states & ((ENABLED as usize) << 16) != 0;
+        self.clips.stats = if enabled {
+            clipboard::read_capacity(Self::request(w, CLIP_MANAGER) as HWND)
+        } else {
+            None
+        };
+        self.clips.counts = self.clips.stats.map(|stats| (stats.ordinary, stats.pinned));
     }
     fn clear_records(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = handle(w) else { return };
@@ -169,6 +226,9 @@ impl Home {
         };
         if next.limits.ordinary < previous.limits.ordinary
             || next.limits.days < previous.limits.days
+            || next.storage.payload_mib < previous.storage.payload_mib
+            || next.storage.disk_mib < previous.storage.disk_mib
+            || next.storage.thumbnails_mib < previous.storage.thumbnails_mib
         {
             let answer = w.prompt(
                 gpui::PromptLevel::Warning,
@@ -340,12 +400,22 @@ impl Home {
         ] {
             view = view.child(self.setting(CLIP_SETTINGS | flag as usize, label, detail, 0, cx));
         }
-        let summary = match self.clips.counts {
-            Some((ordinary, pins)) => format!("普通记录 {ordinary} 条，置顶记录 {pins} 条"),
-            None => "启用后管理已保存记录。".into(),
-        };
+        let enabled = self.states & ((ENABLED as usize) << 16) != 0;
+        let summary = self.clips.summary(enabled);
         view.child(numeric("普通记录数量上限","100–5000",&self.clips.limit))
             .child(numeric("普通记录保留天数","1–365",&self.clips.days))
+            .children(BUDGETS.into_iter().zip(&self.clips.budgets)
+                .map(|((name, range), field)| numeric(name, range, field)))
+            .child(row().child(div().flex_1().child("隐藏后释放面板"))
+                .child(control("release-clips",DELAYS[self.clips.release],false)
+                    .w(px(108.)).justify_between().child(icon("\u{e70d}").text_size(px(10.)))
+                    .on_click(cx.listener(|this,_,w,cx|{
+                        if let Some(index)=toolbar::choose(&DELAYS,this.clips.release,w) {
+                            this.clips.release=index;
+                            this.message=None;
+                            cx.notify();
+                        }
+                    }))))
             .child(row()
                 .child(div().flex_1().child("排除应用").child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
                 .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec)).rounded_md().overflow_hidden()
@@ -353,17 +423,139 @@ impl Home {
             .child(div().flex().justify_end().child(control("save-clips","保存设置",true)
                 .on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
             .child(row().child(div().flex_1().child("剪贴板历史").child(note(summary)))
-                .child(control("open-clips","打开历史面板",false).on_click(cx.listener(|this,_,w,cx|this.send(CLIPBOARD,w,cx))))
+                .child(control("open-clips","打开历史面板",false)
+                    .when(!enabled, |d| d.opacity(0.5).cursor_default())
+                    .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.send(CLIPBOARD,w,cx)))))
                 .child(control("refresh-clips","刷新",false).on_click(cx.listener(|this,_,w,cx|{this.refresh_counts(w);cx.notify()}))))
-            .when(self.states & ((ENABLED as usize)<<16)!=0,|v|v.child(
-                div().flex().gap(px(8.)).justify_end()
+            .child(div().flex().gap(px(8.)).justify_end()
                     .child(control("clear-ordinary","清空普通记录",false)
-                        .on_click(cx.listener(|this,_,w,cx|this.clear_records(false,w,cx))))
+                        .when(!enabled, |d| d.opacity(0.5).cursor_default())
+                        .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.clear_records(false,w,cx)))))
                     .child(control("clear-all","清空全部记录（含置顶）",false).text_color(rgb(0xb42318))
-                        .on_click(cx.listener(|this,_,w,cx|this.clear_records(true,w,cx))))))
+                        .when(!enabled, |d| d.opacity(0.5).cursor_default())
+                        .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.clear_records(true,w,cx))))))
             .child(row().child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx)))
             .child(title("容量与保留"))
-            .child(note("置顶记录不占普通上限，不会自动淘汰。文本与路径共用 1 MiB，图片像素数据共用 64 MiB。"))
+            .child(self.clips.capacity_card(enabled))
             .child(self.preview_limit(cx))
+    }
+}
+
+fn mib(bytes: usize) -> String {
+    format!("{:.1} MiB", bytes as f64 / 1_048_576.)
+}
+
+fn tile(label: &'static str, value: String, info: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .rounded_lg()
+        .p_3()
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgb(0xe0e6ee))
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(value),
+        )
+        .child(note(format!("{label} · {info}")))
+}
+
+impl Controls {
+    fn summary(&self, enabled: bool) -> String {
+        if !enabled {
+            return "启用后管理已保存记录。".into();
+        }
+        let Some(stats) = self.stats else {
+            return "暂时无法读取状态，请刷新后重试。".into();
+        };
+        let state = if stats.listening {
+            "正在记录"
+        } else {
+            "已暂停"
+        };
+        let size = stats
+            .disk
+            .map(mib)
+            .unwrap_or_else(|| "本地文件状态未确认".into());
+        format!("{state} · {} 条 · {size}", stats.ordinary + stats.pinned)
+    }
+
+    fn capacity_card(&self, enabled: bool) -> Div {
+        let Some(stats) = self.stats else {
+            return row().child(note(if enabled {
+                "暂时无法读取容量，请刷新状态后重试。"
+            } else {
+                "启用剪贴板历史后显示容量明细。"
+            }));
+        };
+        let limits = self.saved_storage;
+        let bytes = |n: usize| n << 20;
+        let fraction = |n: usize, limit| format!("{:.1}%", 100. * n as f64 / bytes(limit) as f64);
+        let pair = |first, second| div().flex().gap(px(8.)).child(first).child(second);
+        let mut card = div().flex().flex_col().gap(px(8.)).flex_none()
+            .child(pair(
+                tile("普通记录", format!("{} / {}", stats.ordinary, self.saved_limit),
+                    format!("剩余 {} 条", self.saved_limit.saturating_sub(stats.ordinary))),
+                tile("置顶记录", stats.pinned.to_string(), "不占普通上限，不会自动淘汰".into())))
+            .child(pair(
+                tile("原件占用", format!("{} / {} MiB", mib(stats.payload), limits.payload_mib),
+                    fraction(stats.payload, limits.payload_mib)),
+                tile("缩略图占用", format!("{} / {} MiB", mib(stats.thumbnails), limits.thumbnails_mib),
+                    fraction(stats.thumbnails, limits.thumbnails_mib))))
+            .child(note("原件按普通与置顶合计。文本与路径另有 1 MiB 内存限制，图片像素另有 64 MiB 限制，可能提前淘汰普通记录。缩略图按当前缓存像素统计。"));
+        if let Some(disk) = stats.disk {
+            card = card
+                .child(
+                    row()
+                        .child(div().flex_1().child("磁盘占用（估算）"))
+                        .child(note(format!(
+                            "{} / {} MiB（{}）",
+                            mib(disk),
+                            limits.disk_mib,
+                            fraction(disk, limits.disk_mib)
+                        ))),
+                )
+                .child(note(format!(
+                    "原件剩余 {}，磁盘软上限剩余约 {}。磁盘统计包含最近一次写入的加密原件和索引。",
+                    mib(bytes(limits.payload_mib).saturating_sub(stats.payload)),
+                    mib(bytes(limits.disk_mib).saturating_sub(disk))
+                )));
+        } else {
+            card = card.child(note("无法确认本地加密历史文件的占用。"));
+        }
+        if stats.pinned > 0
+            && (stats.skipped[6] > 0 || stats.payload >= bytes(limits.payload_mib) * 9 / 10)
+        {
+            card = card.child(note(
+                "置顶记录可能占用容量，打开历史面板后可用「仅看置顶」筛选。",
+            ));
+        }
+        let mut reasons = div().flex().flex_col().gap(px(3.)).flex_1().min_w_0();
+        for (reason, n) in clipboard::REASONS.into_iter().zip(stats.skipped) {
+            if n != 0 {
+                reasons = reasons.child(note(format!("{reason} × {n}")));
+            }
+        }
+        reasons = reasons.child(note(match stats.last {
+            Some(i) => format!("最近一次为{} × {}", clipboard::REASONS[i], stats.skipped[i]),
+            None => "本次运行尚未跳过任何复制。".into(),
+        }));
+        card.child(
+            row()
+                .items_start()
+                .child(
+                    div()
+                        .flex_1()
+                        .child("本次运行跳过的复制")
+                        .child(note("只统计面板监听期间的原因和次数，不显示具体内容。")),
+                )
+                .child(reasons),
+        )
     }
 }

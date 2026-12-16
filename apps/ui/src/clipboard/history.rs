@@ -2,9 +2,10 @@
 pub(super) mod archive;
 use super::formats::{Bitmap, Content};
 use gpui::RenderImage;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use highlighter_host::home::ClipboardLimits;
+use highlighter_host::home::{ClipboardLimits, ClipboardStorage};
 #[cfg(test)]
 const MAX_ITEMS: usize = 500;
 // Bound index size independently of the user-selected limit on ordinary rows.
@@ -133,6 +134,7 @@ impl Search {
 // image membership stable when discarding the disposable display copy.
 struct ImageTile {
     source: Bitmap,
+    edge: u32,
     rendered: OnceLock<Arc<RenderImage>>,
 }
 
@@ -143,6 +145,7 @@ impl Thumbnail {
     fn new(source: &Bitmap) -> Self {
         Self(Some(Box::new(ImageTile {
             source: source.clone(),
+            edge: 240,
             rendered: OnceLock::new(),
         })))
     }
@@ -151,10 +154,16 @@ impl Thumbnail {
     }
     pub(super) fn as_ref(&self) -> Option<&Arc<RenderImage>> {
         let tile = self.0.as_ref()?;
-        Some(tile.rendered.get_or_init(|| scaled(&tile.source, 240)))
+        Some(tile.rendered.get_or_init(|| {
+            let image = scaled(&tile.source, tile.edge);
+            super::capacity::cache_image(&image, true);
+            image
+        }))
     }
     fn release(&mut self) -> Option<Arc<RenderImage>> {
-        self.0.as_mut()?.rendered.take()
+        let image = self.0.as_mut()?.rendered.take()?;
+        super::capacity::cache_image(&image, false);
+        Some(image)
     }
 }
 
@@ -268,6 +277,8 @@ impl Item {
 pub(super) struct History {
     items: Vec<Item>,
     limits: ClipboardLimits,
+    pub(super) storage: ClipboardStorage,
+    pub(super) disk: Arc<AtomicUsize>,
     next_expiration: u64,
     next: usize,
     bytes: usize,
@@ -276,6 +287,39 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn has_thumbnails(&self) -> bool {
+        self.items.iter().any(|item| {
+            item.thumbnail
+                .0
+                .as_ref()
+                .is_some_and(|tile| tile.rendered.get().is_some())
+        })
+    }
+    // A grid keeps at most VIEW entries. Size tiles against that bound and
+    // discard textures from retired pages, without decoding offscreen images.
+    pub(super) fn trim_grid(&mut self, rows: &[usize]) {
+        if self.pixels == 0 {
+            return;
+        }
+        let budget = self.storage.thumbnails_mib << 20;
+        let edge = ((budget / super::grid::VIEW / 4) as f64).sqrt().min(240.) as u32;
+        let visible: std::collections::HashSet<usize> = rows.iter().copied().collect();
+        for item in &mut self.items {
+            let Some(tile) = &mut item.thumbnail.0 else {
+                continue;
+            };
+            let resize = tile.edge != edge;
+            tile.edge = edge;
+            if (resize || !visible.contains(&item.id))
+                && let Some(thumb) = item.thumbnail.release()
+            {
+                self.retired.push(thumb);
+            }
+        }
+    }
+    pub(super) fn payload_bytes(&self) -> usize {
+        self.bytes + self.pixels
+    }
     pub(super) fn release_thumbnails(&mut self) {
         self.retired.extend(
             self.items
@@ -293,6 +337,8 @@ impl History {
         let now = archive::now();
         let age = limits.days * 86400;
         let mut ordinary = 0;
+        let mut remaining = (self.storage.payload_mib << 20)
+            .saturating_sub(self.items.iter().filter(|v| v.pinned).map(|v| v.cost).sum());
         let mut next = u64::MAX;
         let before = self.items.len();
         self.items.retain_mut(|item| {
@@ -304,8 +350,9 @@ impl History {
             } else {
                 item.recorded.saturating_add(age)
             };
-            if now < expires && ordinary < limits.ordinary {
+            if now < expires && ordinary < limits.ordinary && item.cost <= remaining {
                 ordinary += 1;
+                remaining -= item.cost;
                 next = next.min(expires);
                 return true;
             }
@@ -540,8 +587,14 @@ impl History {
         }
         // Check pinned capacity before evicting anything. A refused insertion
         // must not partially clear an existing session.
+        let disk = self.disk.load(Ordering::Relaxed);
+        if disk != usize::MAX && disk.saturating_add(incoming.cost) > self.storage.disk_mib << 20 {
+            return Err("磁盘软上限已达到，请清理不需要的记录");
+        }
         let image = incoming.thumbnail.is_some();
         let limit = if image { MAX_PIXELS } else { MAX_BYTES };
+        let total_limit = self.storage.payload_mib << 20;
+        let protected: usize = self.items.iter().filter(|v| kept(v)).map(|v| v.cost).sum();
         let reserved: usize = self
             .items
             .iter()
@@ -552,6 +605,7 @@ impl History {
             MAX_INDEX.min(self.limits.ordinary + self.items.partition_point(|item| item.pinned));
         if self.items.len() >= max_items && self.items.iter().all(&kept)
             || incoming.cost > limit - reserved
+            || incoming.cost > total_limit.saturating_sub(protected)
         {
             return Err(full);
         }
@@ -563,6 +617,10 @@ impl History {
                 .find(|v| !kept(v) && v.thumbnail.is_some() == image)
                 .unwrap()
                 .id;
+            self.remove(old);
+        }
+        while self.payload_bytes() + incoming.cost > total_limit {
+            let old = self.items.iter().rev().find(|v| !kept(v)).unwrap().id;
             self.remove(old);
         }
         if self.items.len() >= max_items {

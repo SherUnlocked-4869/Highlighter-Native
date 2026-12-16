@@ -4,7 +4,7 @@ use super::*;
 use crate::clipboard::formats;
 use async_channel::{Receiver, Sender, bounded};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -73,7 +73,7 @@ impl Drop for Blob {
         }
     }
 }
-fn read(path: &Path, limit: usize) -> io::Result<Blob> {
+fn read(path: &Path, limit: usize) -> io::Result<(Blob, usize)> {
     let mut encrypted = Vec::new();
     fs::File::open(path)?
         .take(limit as u64 + 8193)
@@ -85,9 +85,9 @@ fn read(path: &Path, limit: usize) -> io::Result<Blob> {
     if b.data().len() > limit {
         return Err(bad());
     }
-    Ok(b)
+    Ok((b, encrypted.len()))
 }
-fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+fn write(path: &Path, data: &[u8]) -> io::Result<usize> {
     let blob = Blob::transform(data, true)?;
     let stage = path.with_extension(format!("{}.pending", std::process::id()));
     let mut file = fs::OpenOptions::new()
@@ -100,7 +100,7 @@ fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(stage);
     }
-    result
+    result.map(|_| blob.data().len())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl Meta {
     fn path(self, root: &Path) -> PathBuf {
         root.join(format!("{:016x}.dat", self.id))
     }
-    fn save(self, root: &Path, payload: &Content) -> io::Result<()> {
+    fn save(self, root: &Path, payload: &Content) -> io::Result<usize> {
         let mut record = Vec::new();
         record.extend_from_slice(&self.id.to_le_bytes());
         match payload {
@@ -140,8 +140,8 @@ impl Meta {
         }
         write(&self.path(root), &record)
     }
-    fn load(self, root: &Path) -> io::Result<Item> {
-        let blob = read(&self.path(root), formats::MAX_DIB_BYTES + 9)?;
+    fn load(self, root: &Path) -> io::Result<(Item, usize)> {
+        let (blob, bytes_on_disk) = read(&self.path(root), formats::MAX_DIB_BYTES + 9)?;
         let data = blob.data();
         if data.len() < 10 || data[..8] != self.id.to_le_bytes() {
             return Err(bad());
@@ -159,7 +159,7 @@ impl Meta {
         item.id = self.id;
         item.pinned = self.pinned;
         item.recorded = self.stamp;
-        Ok(item)
+        Ok((item, bytes_on_disk))
     }
 }
 
@@ -170,27 +170,27 @@ struct Batch {
 }
 struct Archive {
     root: PathBuf,
-    files: HashSet<usize>,
+    files: HashMap<usize, usize>,
 }
 impl Archive {
-    fn save(&mut self, batch: Batch) -> io::Result<()> {
+    fn save(&mut self, batch: Batch) -> io::Result<usize> {
         fs::create_dir_all(&self.root)?;
         let mut index = MAGIC.to_vec();
         index.extend_from_slice(&batch.next.to_le_bytes());
         let mut current = HashSet::new();
         for (meta, payload) in batch.items {
-            if !self.files.contains(&meta.id) {
-                meta.save(&self.root, &payload)?;
-                self.files.insert(meta.id);
+            if !self.files.contains_key(&meta.id) {
+                let bytes = meta.save(&self.root, &payload)?;
+                self.files.insert(meta.id, bytes);
             }
             index.extend_from_slice(&meta.id.to_le_bytes());
             index.extend_from_slice(&meta.stamp.to_le_bytes());
             index.push(meta.pinned as u8);
             current.insert(meta.id);
         }
-        write(&self.root.join(INDEX), &index)?;
+        let index_bytes = write(&self.root.join(INDEX), &index)?;
         let mut failed = false;
-        self.files.retain(|id| {
+        self.files.retain(|id, _| {
             if current.contains(id) {
                 return true;
             }
@@ -207,7 +207,7 @@ impl Archive {
         if failed {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(())
+        Ok(index_bytes + self.files.values().sum::<usize>())
     }
 }
 
@@ -254,21 +254,21 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(bad)?)
         .join("Highlighter-Native")
         .join("History-v1");
-    let limits = highlighter_host::home::ClipboardPolicy::load()
-        .map_err(|_| bad())?
-        .limits;
+    let policy = highlighter_host::home::ClipboardPolicy::load().map_err(|_| bad())?;
+    let limits = policy.limits;
     let mut h = History {
         limits,
+        storage: policy.storage,
         ..History::default()
     };
     let mut archive = Archive {
         root: root.clone(),
-        files: HashSet::new(),
+        files: HashMap::new(),
     };
     let mut last = Vec::new();
     let path = root.join(INDEX);
     if path.try_exists()? {
-        let blob = read(&path, 16 + MAX_INDEX * 17)?;
+        let (blob, index_bytes) = read(&path, 16 + MAX_INDEX * 17)?;
         let data = blob.data();
         if data.len() < 16 || data[..8] != *MAGIC || (data.len() - 16) % 17 != 0 {
             return Err(bad());
@@ -282,7 +282,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
         for row in data[16..].chunks_exact(17) {
             let id = usize::from_le_bytes(row[..8].try_into().unwrap());
             let stamp = u64::from_le_bytes(row[8..16].try_into().unwrap());
-            if id == 0 || id > h.next || row[16] > 1 || !archive.files.insert(id) {
+            if id == 0 || id > h.next || row[16] > 1 || archive.files.insert(id, 0).is_some() {
                 return Err(bad());
             }
             let meta = Meta {
@@ -297,7 +297,8 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
                 }
                 ordinary += 1;
             }
-            let item = meta.load(&root)?;
+            let (item, bytes) = meta.load(&root)?;
+            archive.files.insert(id, bytes);
             let image = item.thumbnail.is_some();
             let used = h.used(image);
             *used += item.cost;
@@ -306,7 +307,13 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             }
             h.items.push(item);
         }
+        h.disk.store(
+            index_bytes + archive.files.values().sum::<usize>(),
+            Ordering::Relaxed,
+        );
     }
+    h.apply_limits(limits);
+    let disk = h.disk.clone();
     let (tx, rx) = bounded::<Batch>(1);
     let (notify, failures) = bounded(1);
     let worker = thread::Builder::new()
@@ -314,7 +321,9 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
         .spawn(move || {
             while let Ok(mut batch) = rx.recv_blocking() {
                 let receipt = batch.receipt.take();
-                let saved = archive.save(batch).is_ok();
+                let result = archive.save(batch);
+                let saved = result.is_ok();
+                disk.store(result.unwrap_or(usize::MAX), Ordering::Relaxed);
                 if let Some(tx) = receipt {
                     let _ = tx.try_send(saved);
                 }

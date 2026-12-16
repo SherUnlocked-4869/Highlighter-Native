@@ -1,4 +1,5 @@
 //! An independent opt-in session. No listener exists at startup.
+mod capacity;
 mod chrome;
 #[cfg(feature = "input-probe")]
 mod controlled;
@@ -10,6 +11,7 @@ mod inbox;
 #[cfg(feature = "input-probe")]
 mod media_probe;
 mod native;
+pub(crate) use capacity::{Capacity, REASONS, read as read_capacity};
 pub(crate) use native::{ReplyWindow, request_clear};
 mod navigation;
 mod ocr;
@@ -122,6 +124,7 @@ struct Panel {
     window: gpui::AnyWindowHandle,
     session: bool,
     parked: bool,
+    release_task: Option<Task<()>>,
     search: Entity<input::TextInput>,
     nav: Navigation,
     query: String,
@@ -345,6 +348,7 @@ impl Panel {
                 cx.notify();
             } else if this.session {
                 if std::mem::take(&mut this.parked) {
+                    this.release_task.take();
                     // A direct lookup or screenshot can arrive before the
                     // host brings this window forward. Keep its selection.
                     if let Some(request) = this.visible_preview() {
@@ -376,6 +380,7 @@ impl Panel {
             window: w.window_handle(),
             session: false,
             parked: false,
+            release_task: None,
             search,
             nav,
             query: String::new(),
@@ -534,7 +539,12 @@ impl Panel {
                         "已收录，当前筛选未显示"
                     };
                 }
-                Err(reason) => self.status = reason,
+                Err(reason) => {
+                    if matches!(origin, ReadOrigin::Listener) {
+                        capacity::skipped(reason);
+                    }
+                    self.status = reason;
+                }
             }
         }
         cx.notify();
@@ -687,6 +697,7 @@ impl Panel {
                 Err(reason) => {
                     self.options = 0;
                     self.media = false;
+                    capacity::publish(self);
                     self.status = reason;
                     cx.notify();
                     return;
@@ -694,10 +705,21 @@ impl Panel {
             };
             options = policy.options;
             self.read_access = native::ReadAccess::with_exclusions(policy.excluded);
+            let old = self.history.storage;
+            self.history.storage = policy.storage;
+            if old.thumbnails_mib != policy.storage.thumbnails_mib {
+                self.history.release_thumbnails();
+                self.history.trim_grid(&self.rows);
+                for image in self.history.retired.drain(..) {
+                    cx.drop_image(image, None);
+                }
+            }
+            if self.parked && old.release_ms != policy.storage.release_ms {
+                self.schedule_release(cx);
+            }
             if self.history.apply_limits(policy.limits) {
                 self.refresh(self.selected, cx);
             }
-            native::publish_counts(self.history.counts());
         }
         self.options = options;
         self.media = options & (prefs::IMAGES | prefs::FILES) != 0;
@@ -745,6 +767,9 @@ impl Panel {
                     self.status = "正在记录";
                 }
             }
+        }
+        if self.session {
+            capacity::publish(self);
         }
         cx.notify();
     }
@@ -1191,6 +1216,9 @@ impl Render for Panel {
         let selected = self.selected;
         let revision = self.intent;
         self.resize_grid(window);
+        for old in self.history.retired.drain(..) {
+            cx.drop_image(old, Some(&mut *window));
+        }
         self.prepare_sheet();
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();

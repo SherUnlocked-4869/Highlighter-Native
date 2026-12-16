@@ -62,6 +62,32 @@ fn dispatch(destination: Destination, receipt: &native::Published) -> &'static s
 }
 
 impl Panel {
+    // Hide queries and selection immediately. Only reusable image tiles survive
+    // for the configured grace period. The opted-in listener stays attached.
+    pub(super) fn schedule_release(&mut self, cx: &mut Context<Self>) {
+        self.release_task.take();
+        let delay = self.history.storage.release_ms;
+        if delay == 0 {
+            self.release_cache(cx);
+        } else if self.history.has_thumbnails() {
+            self.release_task = Some(cx.spawn(async move |panel, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay.into()))
+                    .await;
+                let _ = panel.update(cx, |this, cx| {
+                    if this.parked {
+                        this.release_cache(cx);
+                    }
+                });
+            }));
+        }
+    }
+    fn release_cache(&mut self, cx: &mut Context<Self>) {
+        self.history.release_thumbnails();
+        for image in self.history.retired.drain(..) {
+            cx.drop_image(image, None);
+        }
+    }
     pub(super) fn hide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
@@ -73,10 +99,7 @@ impl Panel {
             && let Some(hwnd) = home::handle(w)
         {
             if !std::mem::replace(&mut self.parked, true) {
-                self.history.release_thumbnails();
-                for image in self.history.retired.drain(..) {
-                    cx.drop_image(image, Some(&mut *w));
-                }
+                self.schedule_release(cx);
                 // The original panel starts a new search on each opening.
                 // Leave the history, filters, listener and archive intact.
                 self.query = String::new();
