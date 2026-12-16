@@ -312,9 +312,7 @@ impl Writer {
 }
 pub(in crate::clipboard) struct Loaded(pub History, pub Writer, pub Receiver<()>);
 pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(bad)?)
-        .join("Highlighter-Native")
-        .join("History-v1");
+    let root = highlighter_host::settings::data_root()?.join("History-v1");
     let policy = highlighter_host::home::ClipboardPolicy::load().map_err(|_| bad())?;
     let limits = policy.limits;
     let mut h = History {

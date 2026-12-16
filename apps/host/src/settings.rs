@@ -1,4 +1,7 @@
 //! Current-account switches. Read at action boundaries, never in paint loops.
+pub mod data;
+pub mod diagnostics;
+pub mod output;
 use crate::preferences;
 use std::{
     fs,
@@ -133,6 +136,9 @@ pub fn set_auto_start(on: bool) -> bool {
     }
 }
 pub fn data_root() -> io::Result<PathBuf> {
+    if let Some(path) = data::custom_root()? {
+        return Ok(path);
+    }
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?);
     if !root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());

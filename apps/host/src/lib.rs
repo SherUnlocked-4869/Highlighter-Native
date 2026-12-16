@@ -42,6 +42,7 @@ const TRAY: u32 = WM_APP + 1;
 const SHOW_TOOLS: u32 = WM_APP + 2;
 const UI_IDLE: u32 = WM_APP + 20;
 const UI_EXPLAIN: u32 = WM_APP + 55;
+const UI_MAINTENANCE: u32 = WM_APP + 56;
 // Only an event on a live home child's inherited pipe can authorize this
 // read. The posted message has no payload and consumes the event only once.
 static EXPLANATION: std::sync::Mutex<Option<(u32, u32, Instant)>> = std::sync::Mutex::new(None);
@@ -78,7 +79,12 @@ impl Warm {
             let mut data = [0u8; 8];
             while events.read_exact(&mut data).is_ok() {
                 let event = u64::from_le_bytes(data);
-                let message = if event & home::EXPLAIN_SIGNAL == home::EXPLAIN_SIGNAL {
+                let message = if event & home::EXPLAIN_SIGNAL == settings::data::SIGNAL {
+                    if settings::data::receive(pid, event as u32 as usize, &mut events).is_err() {
+                        break;
+                    }
+                    UI_MAINTENANCE
+                } else if event & home::EXPLAIN_SIGNAL == home::EXPLAIN_SIGNAL {
                     let Ok(mut request) = EXPLANATION.lock() else {
                         break;
                     };
@@ -157,6 +163,7 @@ struct Host {
     click: tray::Click,
     game_mode: bool,
     show_tray: bool,
+    change: Option<settings::data::Change>,
     include_home: bool,
     home_route: usize,
     hide_picker: bool,
@@ -318,7 +325,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     MF_STRING
                 },
                 13,
-                w!("快速保存截图到 Screenshots"),
+                w!("快速保存到截图导出目录"),
             );
             InsertMenuW(
                 m,
@@ -423,6 +430,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 home::open_route(hwnd, wp);
             }
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
+            UI_MAINTENANCE => {
+                if let Some(change) = settings::data::take() {
+                    STATE.with_borrow_mut(|s| s.change = Some(change));
+                    PostQuitMessage(0);
+                }
+            }
             UI_EXPLAIN => {
                 let request = EXPLANATION.lock().ok().and_then(|mut event| event.take());
                 if let Some((pid, sequence, time)) = request
@@ -673,6 +686,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             icon,
             click: tray::Click::default(),
             game_mode: false,
+            change: None,
             show_tray: !real_tray || settings::enabled(settings::TRAY),
             include_home: false,
             home_route: 0,
@@ -748,6 +762,28 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         surface::finish_export();
         gallery::finish();
+        let restart = state.change.is_some();
+        if let Some(change) = state.change.take() {
+            settings::data::finish(change);
+        }
         CloseHandle(lock);
+        if restart {
+            use std::os::windows::process::CommandExt;
+            if std::env::current_exe()
+                .and_then(|path| {
+                    std::process::Command::new(path)
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn()
+                })
+                .is_err()
+            {
+                MessageBoxW(
+                    null_mut(),
+                    w!("请从开始菜单重新打开 Highlighter Native。"),
+                    w!("Highlighter Native"),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
     }
 }

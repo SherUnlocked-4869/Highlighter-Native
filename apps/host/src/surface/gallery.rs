@@ -78,12 +78,11 @@ impl Source {
 }
 
 fn directory(create: bool) -> io::Result<PathBuf> {
-    let mut path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?);
-    if !path.is_absolute() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    for name in ["Highlighter-Native", "Captures-v1"] {
-        path.push(name);
+    let mut path = crate::settings::data_root()?;
+    for root in [true, false] {
+        if !root {
+            path.push("Captures-v1");
+        }
         if create
             && let Err(e) = fs::create_dir(&path)
             && e.kind() != io::ErrorKind::AlreadyExists
