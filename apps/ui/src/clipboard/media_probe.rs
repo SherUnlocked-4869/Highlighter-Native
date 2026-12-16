@@ -1,0 +1,245 @@
+//! Synthetic panel > native EDIT receipt during a single real Windows OCR request.
+//! No global input, filesystem media or system clipboard.
+use super::*;
+use gpui::Keystroke;
+use std::{cell::Cell, ptr::null_mut, time::Instant};
+use windows_future::{AsyncStatus, IAsyncOperation};
+use windows_sys::{Win32::Graphics::Gdi::*, core::w};
+
+pub(super) type Request = IAsyncOperation<windows::Media::Ocr::OcrResult>;
+const SAMPLE: &str = "选区 😀\r\n第二行";
+const LINES: [&str; 3] = ["24680", "13579", "54321"];
+
+fn printed() -> Result<formats::Bitmap, &'static str> {
+    const W: i32 = 780;
+    const H: i32 = 480;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: W,
+            biHeight: -H,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return Err("memory dc");
+        }
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let font = CreateFontW(
+            -76,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            ANTIALIASED_QUALITY.into(),
+            0,
+            w!("Arial"),
+        );
+        let ready = !bits.is_null()
+            && !font.is_null()
+            && !bmp.is_null()
+            && !SelectObject(dc, bmp).is_null()
+            && !SelectObject(dc, font).is_null()
+            && PatBlt(dc, 0, 0, W, H, WHITENESS) != 0
+            && LINES.iter().enumerate().all(|(i, line)| {
+                TextOutW(
+                    dc,
+                    74,
+                    32 + 150 * i as i32,
+                    platform_win::wide(line).as_ptr(),
+                    line.len() as i32,
+                ) != 0
+            })
+            && GdiFlush() != 0;
+        let out = if ready {
+            let mut dib = vec![0; 40];
+            dib[0] = 40;
+            dib[4..8].copy_from_slice(&W.to_le_bytes());
+            dib[8..12].copy_from_slice(&(-H).to_le_bytes());
+            dib[12] = 1;
+            dib[14] = 32;
+            dib.extend_from_slice(std::slice::from_raw_parts(
+                bits.cast(),
+                (W * H * 4) as usize,
+            ));
+            formats::Bitmap::from_dib(&dib)
+        } else {
+            Err("printed fixture")
+        };
+        DeleteDC(dc);
+        DeleteObject(bmp);
+        DeleteObject(font);
+        out
+    }
+}
+
+struct Check {
+    start: Instant,
+    image: usize,
+    file: usize,
+    text: usize,
+    receipt: Rc<Cell<Option<bool>>>,
+}
+
+pub(super) fn start(view: Entity<Panel>, w: &mut Window, cx: &mut App) {
+    let check = Check {
+        start: Instant::now(),
+        image: 0,
+        file: 0,
+        text: 0,
+        receipt: Rc::default(),
+    };
+    let step = move |w: &mut Window, cx: &mut App| check.run(view, w, cx, 0);
+    step(w, cx);
+}
+
+fn key(w: &mut Window, cx: &mut App, name: &'static str) {
+    w.dispatch_keystroke(Keystroke::parse(name).unwrap(), cx);
+}
+
+impl Check {
+    fn run(mut self, view: Entity<Panel>, w: &mut Window, cx: &mut App, n: u8) {
+        match self.advance(&view, w, cx, n) {
+            Ok(Some(next)) => {
+                w.refresh();
+                w.on_next_frame(move |w, cx| self.run(view, w, cx, next));
+            }
+            Ok(None) => {
+                println!(
+                    "media-probe passed secondary=1 ocr_lines=3 receipt=1 unchanged=1 preserved=1 formats=3 ms={}",
+                    self.start.elapsed().as_millis()
+                );
+                cx.quit();
+            }
+            Err(reason) => {
+                eprintln!("media-probe failed step={n} reason={reason}");
+                cx.quit();
+            }
+        }
+    }
+    fn advance(
+        &mut self,
+        view: &Entity<Panel>,
+        w: &mut Window,
+        cx: &mut App,
+        n: u8,
+    ) -> Result<Option<u8>, &'static str> {
+        if self.start.elapsed().as_secs() > 12 {
+            return Err("deadline");
+        }
+        let v = view.read(cx);
+        if !w
+            .display(cx)
+            .zip(cx.primary_display())
+            .is_some_and(|(d, p)| d.id() != p.id())
+            || v.reading
+            || v.recording.is_some()
+            || v.publishing
+        {
+            return Err("isolation");
+        }
+        match n {
+            0 => {
+                key(w, cx, "ctrl-shift-m");
+                let bitmap = printed()?;
+                view.update(cx, |this, cx| -> Result<(), &'static str> {
+                    if !this.media {
+                        return Err("media key");
+                    }
+                    self.file = this.history.insert(Item::new(Content::Files(vec![
+                        "Z:\\samples\\虚构样本.txt".into(),
+                    ]))?)?;
+                    self.image = this.history.insert(Item::new(Content::Image(bitmap))?)?;
+                    self.text = this.history.add(SAMPLE.into())?;
+                    this.refresh(Some(self.text), cx);
+                    Ok(())
+                })?;
+            }
+            1 => {
+                if v.selected != Some(self.text) || v.list.bounds_for_item(1).is_none() {
+                    return Err("visible rows");
+                }
+                let mut target = controlled::Target::new()?;
+                let (tx, rx) = async_channel::bounded::<Request>(1);
+                let id = self.text;
+                let receipt = self.receipt.clone();
+                let panel = view.clone();
+                cx.spawn(async move |cx| {
+                    let Ok(request) = rx.recv().await else { return };
+                    let before = request.Status().ok();
+                    let ack = cx.update(|cx| {
+                        let Some(Content::Text(text)) =
+                            panel.read(cx).history.get(id).map(|v| &v.content)
+                        else {
+                            return false;
+                        };
+                        text == SAMPLE && target.deliver(text).is_ok()
+                    });
+                    let after = request.Status().ok();
+                    let overlap =
+                        before == Some(AsyncStatus::Started) && after == Some(AsyncStatus::Started);
+                    println!("owned_edit ack={ack} ocr_started_both_sides={overlap}");
+                    receipt.set(Some(ack && overlap));
+                })
+                .detach();
+                view.update(cx, |this, _| this.on_ocr = Some(tx));
+                key(w, cx, "down");
+                key(w, cx, "ctrl-p");
+            }
+            2 => {
+                if v.selected != Some(self.image) || v.large.is_none() || !v.preview {
+                    return Err("image preview");
+                }
+                view.update(cx, |this, cx| this.recognize(self.image, cx));
+            }
+            3 => {
+                if v.recognizing {
+                    return Ok(Some(3));
+                }
+                let text = v.extracted.as_ref().ok_or("recognition")?;
+                if text.split_whitespace().collect::<String>() != LINES.concat()
+                    || text.lines().count() != 3
+                {
+                    return Err("ocr mismatch");
+                }
+                if self.receipt.get() != Some(true) {
+                    return Err("receipt or concurrency");
+                }
+                view.update(cx, |this, cx| this.keep_text(self.image, cx));
+            }
+            4 => {
+                if v.history.len() != 4 || v.large.is_some() || v.history.get(self.image).is_none()
+                {
+                    return Err("retain source");
+                }
+                for id in [self.file, self.image, self.text] {
+                    let item = v.history.get(id).ok_or("missing format")?;
+                    drop(native::prepare(&item.content)?);
+                }
+                view.update(cx, |this, cx| {
+                    this.refresh(Some(self.file), cx);
+                    this.toggle_preview(cx);
+                });
+            }
+            _ => {
+                if !v.preview || v.selected != Some(self.file) || v.large.is_some() {
+                    return Err("file preview");
+                }
+                return Ok(None);
+            }
+        }
+        Ok(Some(n + 1))
+    }
+}

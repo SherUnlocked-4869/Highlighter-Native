@@ -17,7 +17,10 @@ impl Drop for Runtime {
     }
 }
 
-fn recognize_bitmap(image: Bitmap) -> Result<String, &'static str> {
+fn recognize_bitmap(
+    image: Bitmap,
+    #[cfg(feature = "input-probe")] on_ocr: Option<async_channel::Sender<media_probe::Request>>,
+) -> Result<String, &'static str> {
     const ERROR: &str = "本机识别失败，原图已保留";
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
@@ -46,10 +49,12 @@ fn recognize_bitmap(image: Bitmap) -> Result<String, &'static str> {
         height as i32,
     )
     .map_err(|_| ERROR)?;
-    let result = engine
-        .RecognizeAsync(&bitmap)
-        .and_then(|op| op.join())
-        .map_err(|_| ERROR)?;
+    let request = engine.RecognizeAsync(&bitmap).map_err(|_| ERROR)?;
+    #[cfg(feature = "input-probe")]
+    if let Some(tx) = on_ocr {
+        let _ = tx.try_send(request.clone());
+    }
+    let result = request.join().map_err(|_| ERROR)?;
     let lines = result.Lines().map_err(|_| ERROR)?;
     let mut text = String::new();
     for n in 0..lines.Size().map_err(|_| ERROR)? {
@@ -81,12 +86,20 @@ impl Panel {
         };
         let image = image.clone();
         let revision = self.preview_revision;
+        #[cfg(feature = "input-probe")]
+        let on_ocr = self.on_ocr.take();
         self.recognizing = true;
         self.confirming = false;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { recognize_bitmap(image) })
+                .background_spawn(async move {
+                    recognize_bitmap(
+                        image,
+                        #[cfg(feature = "input-probe")]
+                        on_ocr,
+                    )
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.recognizing = false;

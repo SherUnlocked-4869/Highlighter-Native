@@ -1,6 +1,10 @@
 //! An independent opt-in session. No listener exists at startup.
+#[cfg(feature = "input-probe")]
+mod controlled;
 mod formats;
 mod history;
+#[cfg(feature = "input-probe")]
+mod media_probe;
 mod native;
 mod ocr;
 #[cfg(feature = "input-probe")]
@@ -37,6 +41,8 @@ struct Panel {
     recognizing: bool,
     extracted: Option<String>,
     preview_revision: u64,
+    #[cfg(feature = "input-probe")]
+    on_ocr: Option<async_channel::Sender<media_probe::Request>>,
     generation: u64,
 }
 
@@ -44,6 +50,8 @@ pub(super) fn launch() {
     gpui_platform::application().run(|cx: &mut App| {
         let probe =
             cfg!(feature = "input-probe") && std::env::args_os().any(|a| a == "--clipboard-probe");
+        let media_probe = cfg!(feature = "input-probe")
+            && std::env::args_os().any(|a| a == "--clipboard-media-probe");
         let primary = cx.primary_display().map(|d| d.id());
         let Some(display) = cx
             .displays()
@@ -69,7 +77,7 @@ pub(super) fn launch() {
         let opening = cx.open_window(
             WindowOptions {
                 display_id,
-                focus: !probe,
+                focus: !probe && !media_probe,
                 window_min_size: Some(size(px(520.).min(area.width), px(440.).min(area.height))),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -82,7 +90,10 @@ pub(super) fn launch() {
                 cx.new(|cx| {
                     let panel = Panel::new(w, cx);
                     #[cfg(feature = "input-probe")]
-                    if probe {
+                    if media_probe {
+                        let view = cx.entity();
+                        w.on_next_frame(move |w, cx| media_probe::start(view, w, cx));
+                    } else if probe {
                         let view = cx.entity();
                         w.on_next_frame(move |w, cx| probe::step(view, w, cx, 0));
                     }
@@ -155,6 +166,8 @@ impl Panel {
             recognizing: false,
             extracted: None,
             preview_revision: 0,
+            #[cfg(feature = "input-probe")]
+            on_ocr: None,
             generation: 0,
         }
     }
