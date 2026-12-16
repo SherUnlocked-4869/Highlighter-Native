@@ -1,9 +1,14 @@
 //! Providers are read only on settings edits and explicit AI actions.
 //! No selected passage or conversation is included in persisted settings.
+mod http;
 mod store;
+mod stream;
 use highlighter_host::home::AiPreference;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::AtomicBool;
+pub use stream::answer;
 use url::{Host, Url};
 use zeroize::Zeroize;
 
@@ -165,7 +170,7 @@ pub fn conversation() -> (bool, usize) {
         .unwrap_or((false, 0))
 }
 
-fn local(url: &Url) -> bool {
+pub(crate) fn local(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -173,7 +178,7 @@ fn local(url: &Url) -> bool {
         _ => false,
     }
 }
-fn endpoint(base: &str) -> Result<Url, String> {
+pub(crate) fn endpoint(base: &str) -> Result<Url, String> {
     let url = Url::parse(base.trim()).map_err(|_| "请填写完整的 API 地址")?;
     if base.len() > 2048
         || !url.has_host()
@@ -190,7 +195,7 @@ fn endpoint(base: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn valid_header(name: &str, value: &str) -> bool {
+pub(crate) fn valid_header(name: &str, value: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !name.is_empty()
         && name.len() <= 64
@@ -336,4 +341,89 @@ pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
     }
     store::save(AiPreference::Providers, &next.0)?;
     Ok(next.masked())
+}
+
+fn provider_request(
+    p: &Provider,
+    payload: impl Fn(bool) -> Option<Value>,
+) -> Result<Value, String> {
+    let mut input = Secrets(ModelSettings {
+        providers: vec![p.clone()],
+        assignments: vec![],
+    });
+    let provider = &mut input.0.providers[0];
+    Secrets::load()?.merge(provider)?;
+    let mut data = Vec::new();
+    http::request(provider, &AtomicBool::new(false), payload, |part| {
+        data.extend_from_slice(part);
+        Ok(false)
+    })?;
+    let response: Value =
+        serde_json::from_slice(&data).map_err(|_| "供应商未返回有效 JSON，请检查地址和协议")?;
+    if !response["error"].is_null() {
+        return Err("供应商拒绝了请求，请检查协议和密钥".into());
+    }
+    Ok(response)
+}
+
+pub fn fetch_models(p: &Provider) -> Result<Vec<Model>, String> {
+    let raw = provider_request(p, |_| None)?;
+    let rows = raw["data"]
+        .as_array()
+        .or_else(|| raw["models"].as_array())
+        .or_else(|| raw.as_array())
+        .ok_or("该供应商未返回模型列表，请手动填写模型 ID")?;
+    let mut seen = HashSet::new();
+    let list = rows
+        .iter()
+        .filter_map(|entry| {
+            let id = entry["id"].as_str().or_else(|| entry.as_str())?.trim();
+            if id.is_empty()
+                || id.chars().count() > 256
+                || id.chars().any(char::is_control)
+                || !seen.insert(id)
+            {
+                return None;
+            }
+            let name = entry["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(id);
+            Some(Model {
+                id: id.into(),
+                name: name.chars().filter(|c| !c.is_control()).take(256).collect(),
+            })
+        })
+        .take(2000)
+        .collect();
+    Ok(list)
+}
+
+pub fn connect(p: &Provider) -> Result<(), String> {
+    let fetched;
+    let model = if let Some(model) = p.models.first() {
+        model
+    } else {
+        fetched = fetch_models(p)?;
+        let Some(first) = fetched.first() else {
+            return Ok(());
+        };
+        first
+    };
+    let answer = provider_request(p, |responses| {
+        Some(if responses {
+            json!({"model":model.id,"input":"hi","max_output_tokens":16})
+        } else {
+            json!({"model":model.id,"messages":[{"role":"user","content":"hi"}],"max_tokens":5})
+        })
+    })?;
+    if answer["choices"].is_array()
+        || answer["output"].is_array()
+        || answer["output_text"].is_string()
+    {
+        Ok(())
+    } else {
+        Err("供应商未返回可识别的模型响应".into())
+    }
 }

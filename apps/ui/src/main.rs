@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod ai;
+mod answer;
 mod clipboard;
 #[cfg(feature = "frame-probe")]
 mod frames;
@@ -676,6 +677,13 @@ fn main() {
             eprintln!("session probe: {e}");
             std::process::exit(2);
         }
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--selection-answer")
+    {
+        answer::launch();
         return;
     }
     if std::env::args_os()

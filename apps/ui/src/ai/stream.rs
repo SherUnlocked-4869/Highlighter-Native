@@ -1,0 +1,313 @@
+use super::*;
+use platform_win::selection::Tool;
+use serde_json::{Value, json};
+use std::sync::atomic::AtomicBool;
+
+fn source_code(text: &str) -> &'static str {
+    if text.chars().any(|c| {
+        matches!(c, '\u{3040}'..='\u{30ff}')
+            || "々気駅円図楽売読発変経続広転芸県黒験権観関戦単価帰済歩".contains(c)
+    }) {
+        "ja"
+    } else if text.chars().any(|c| matches!(c, '\u{ac00}'..='\u{d7af}')) {
+        "ko"
+    } else if text.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}')) {
+        "zh"
+    } else if text.is_ascii() {
+        "en"
+    } else {
+        "auto"
+    }
+}
+
+fn messages(
+    settings: &Toolbar,
+    tool: Tool,
+    original: &str,
+    turns: &[(String, String)],
+    question: Option<&str>,
+    mt: bool,
+) -> Result<Vec<Value>, String> {
+    let translation = tool == Tool::Translate;
+    let source = SOURCE[settings.source];
+    let detected = source_code(original);
+    let target = if settings.source == 0 && settings.target == 0 && detected == "zh" {
+        "英文"
+    } else {
+        TARGET[settings.target]
+    };
+    if mt {
+        if !translation || question.is_some() {
+            return Err("该模型仅支持翻译，请在功能模型中选择支持对话的模型".into());
+        }
+        let from = [detected, "zh", "ja", "en", "ko"][settings.source];
+        let to = match target {
+            "英文" => "en",
+            "日文" => "ja",
+            _ => "zh",
+        };
+        return Ok(vec![
+            json!({"role":"user","content":format!("Translate the given text from {from} to {to}.\nReturn only the translated text, with no extra commentary.\n\nText:\n{original}")}),
+        ]);
+    }
+    let system = if question.is_some() {
+        if !settings.follow_up || turns.len() > LIMITS[settings.limit] {
+            return Err("追问已关闭或已达到轮数上限".into());
+        }
+        let task = if translation {
+            format!("划词翻译（{source} → {target}）")
+        } else {
+            "划词解释".to_owned()
+        };
+        format!(
+            "你正在「划词助手」的结果窗口中继续对话。\n用户此前划选了一段文本并执行了「{}」操作，你已回答（见上文助手消息）。\n现在请直接回答用户的追问，可以引用原文或此前的回答，不要重复输出此前的完整回答。\n使用与用户提问相同的语言回答。\n\n【原始任务】{task}",
+            tool.label()
+        )
+    } else if translation {
+        let mut prompt = format!(
+            "你是专业翻译引擎。源语言为{source}，目标语言为{target}。只输出译文，保持段落、列表和表格结构，不添加解释。"
+        );
+        if settings.translate != DEFAULT_TRANSLATE_PROMPT {
+            prompt.push_str("\n\n");
+            prompt.push_str(settings.translate.trim());
+        }
+        prompt
+    } else {
+        settings.explain.clone()
+    };
+    let mut messages = vec![json!({"role":"system","content":system})];
+    for (user, assistant) in turns {
+        messages.push(json!({"role":"user","content":user}));
+        messages.push(json!({"role":"assistant","content":assistant}));
+    }
+    messages.push(json!({"role":"user","content":question.unwrap_or(original)}));
+    Ok(messages)
+}
+
+fn payload(p: &Provider, model: &str, messages: &[Value], responses: bool, level: usize) -> Value {
+    let thinking = LEVELS[level];
+    if responses {
+        let mut body = json!({"model":model,"input":messages,"stream":true});
+        if level != 0 {
+            body["reasoning"] = json!({"effort":if level==3 {"high"}else{thinking}});
+        }
+        return body;
+    }
+    let mut body = json!({"model":model,"messages":messages,"stream":true});
+    let url = p.base_url.to_ascii_lowercase();
+    let id = model.to_ascii_lowercase();
+    let silicon = url.contains("siliconflow.")
+        && [
+            "deepseek-ai/deepseek-v3.1",
+            "deepseek-ai/deepseek-v3.2",
+            "deepseek-ai/deepseek-v4",
+        ]
+        .iter()
+        .any(|v| id.contains(*v));
+    let deepseek = p.id.eq_ignore_ascii_case("deepseek") || url.contains("deepseek");
+    if level == 0 || !(silicon || deepseek) {
+        body["temperature"] = json!(0.3);
+    }
+    if silicon {
+        body["enable_thinking"] = json!(level != 0);
+        if level != 0 {
+            body["thinking_budget"] = json!([0, 1024, 8192, 32768][level]);
+        }
+    } else if deepseek {
+        if level != 0 {
+            body["reasoning_effort"] = json!(thinking);
+        }
+        let mode = if level == 0 { "disabled" } else { "enabled" };
+        body["thinking"] = json!({"type":mode});
+        body["extra_body"] = json!({"thinking":{"type":mode}});
+    }
+    body
+}
+
+pub fn answer(
+    tool: Tool,
+    original: &str,
+    turns: &[(String, String)],
+    question: Option<&str>,
+    cancel: &AtomicBool,
+    on_delta: impl FnMut(&str),
+) -> Result<String, String> {
+    let settings = toolbar()?;
+    let (feature, level) = match tool {
+        Tool::Translate => ("toolbar:translate", settings.translation_thinking),
+        Tool::Explain => ("toolbar:explain", settings.explanation_thinking),
+        _ => return Err("该操作不支持划词对话".into()),
+    };
+    let saved = Secrets::load()?;
+    let missing = "请在“模型 → 功能模型”中为划词功能选择可用模型";
+    let assignment = saved
+        .0
+        .assignments
+        .iter()
+        .find(|a| a.feature == feature)
+        .ok_or(missing)?;
+    let provider = saved
+        .0
+        .providers
+        .iter()
+        .find(|p| p.id == assignment.provider_id)
+        .ok_or(missing)?;
+    let model = provider
+        .models
+        .iter()
+        .find(|m| m.id == assignment.model)
+        .ok_or(missing)?;
+    let identity = format!("{} {}", model.id, model.name).to_ascii_lowercase();
+    let mt = ["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
+        .into_iter()
+        .any(|name| identity.contains(name));
+    let messages = messages(&settings, tool, original, turns, question, mt)?;
+    let mut stream = Stream {
+        pending: Vec::new(),
+        json: Vec::new(),
+        output: String::new(),
+        on_delta,
+        done: false,
+        events: false,
+        finished: false,
+    };
+    http::request(
+        provider,
+        cancel,
+        |responses| Some(payload(provider, &model.id, &messages, responses, level)),
+        |chunk| stream.push(chunk),
+    )?;
+    stream.finish()
+}
+
+// Split at complete SSE lines before decoding UTF-8. JSON-only endpoints may
+// return an indented document even when the request asked for a stream.
+struct Stream<F> {
+    pending: Vec<u8>,
+    json: Vec<u8>,
+    output: String,
+    on_delta: F,
+    done: bool,
+    events: bool,
+    finished: bool,
+}
+impl<F: FnMut(&str)> Stream<F> {
+    fn push(&mut self, chunk: &[u8]) -> Result<bool, String> {
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            self.pending.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                self.line()?;
+                if self.done {
+                    break;
+                }
+            }
+        }
+        Ok(self.done)
+    }
+    fn line(&mut self) -> Result<(), String> {
+        let raw = std::mem::take(&mut self.pending);
+        let line = std::str::from_utf8(&raw)
+            .map_err(|_| "模型响应编码无效")?
+            .trim_start_matches('\u{feff}')
+            .trim();
+        if line.is_empty()
+            || line.starts_with(':')
+            || line.starts_with("event:")
+            || line.starts_with("id:")
+            || line.starts_with("retry:")
+        {
+            return Ok(());
+        }
+        if let Some(data) = line.strip_prefix("data:") {
+            self.events = true;
+            let data = data.trim();
+            if data == "[DONE]" {
+                self.done = true;
+                return Ok(());
+            }
+            if !data.is_empty() {
+                self.decode(data.as_bytes())?;
+            }
+        } else if !self.events {
+            self.json.extend_from_slice(line.as_bytes());
+        }
+        Ok(())
+    }
+    fn append(&mut self, text: &str) -> Result<(), String> {
+        if self.output.len() + text.len() > 1024 * 1024 {
+            return Err("回答过长，请缩短原文后重试".into());
+        }
+        if !text.is_empty() {
+            self.output.push_str(text);
+            (self.on_delta)(text);
+        }
+        Ok(())
+    }
+    fn decode(&mut self, data: &[u8]) -> Result<(), String> {
+        let chunk: Value =
+            serde_json::from_slice(data).map_err(|_| "无法解析模型响应，请检查 API 地址与协议")?;
+        let kind = chunk["type"].as_str().unwrap_or_default();
+        if !chunk["error"].is_null()
+            || matches!(kind, "error" | "response.failed" | "response.incomplete")
+        {
+            return Err("生成未完成，请检查模型、使用额度和上下文长度".into());
+        }
+        let choice = &chunk["choices"][0];
+        if kind == "response.output_text.delta" {
+            if let Some(text) = chunk["delta"].as_str() {
+                self.append(text)?;
+            }
+        } else if let Some(content) = choice["delta"]["content"].as_str() {
+            self.append(content)?;
+        } else if self.output.is_empty() {
+            let full = if kind == "response.completed" {
+                &chunk["response"]
+            } else {
+                &chunk
+            };
+            if let Some(text) = choice["message"]["content"]
+                .as_str()
+                .or_else(|| full["output_text"].as_str())
+            {
+                self.append(text)?;
+            } else if let Some(items) = full["output"].as_array() {
+                for part in items
+                    .iter()
+                    .filter_map(|v| v["content"].as_array())
+                    .flatten()
+                {
+                    if part["type"] == "output_text"
+                        && let Some(text) = part["text"].as_str()
+                    {
+                        self.append(text)?;
+                    }
+                }
+            }
+        }
+        if matches!(
+            choice["finish_reason"].as_str(),
+            Some("length" | "content_filter")
+        ) {
+            return Err("模型提前结束了回答，请缩短原文后重试".into());
+        }
+        self.finished |= !choice["finish_reason"].is_null();
+        self.done = kind == "response.completed";
+        Ok(())
+    }
+    fn finish(mut self) -> Result<String, String> {
+        if !self.pending.is_empty() {
+            self.line()?;
+        }
+        if !self.events && !self.json.is_empty() {
+            let bytes = std::mem::take(&mut self.json);
+            self.decode(&bytes)?;
+        }
+        if self.output.trim().is_empty() {
+            return Err("模型未返回文字内容，请检查功能模型配置".into());
+        }
+        if self.events && !(self.done || self.finished) {
+            return Err("连接中断，回答未完成".into());
+        }
+        Ok(self.output)
+    }
+}

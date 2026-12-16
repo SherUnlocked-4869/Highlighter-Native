@@ -40,6 +40,7 @@ const UI_IDLE: u32 = WM_APP + 20;
 const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
 const RECOVER_PINS: usize = 9;
+const RESTORE_ANSWER: usize = 14;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -261,6 +262,8 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     RECOVER_PINS,
                     w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
                 ) != 0)
+            && (!tools::has_answer()
+                || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, w!("恢复最近对话")) != 0)
             && STATE.with_borrow(|s| match &s.tools {
                 Some(tools) => tools.append(m, status, game),
                 None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
@@ -332,6 +335,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             12 => preferences::capture_option(home::SHOW_PICKER),
             13 => preferences::capture_option(home::FAST_SAVE),
             RECOVER_PINS => surface::recover_all(hwnd),
+            RESTORE_ANSWER => tools::restore_answer(),
             n if n >= 1000 => {
                 if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
                     surface::recover_one(hwnd, pin, id);
