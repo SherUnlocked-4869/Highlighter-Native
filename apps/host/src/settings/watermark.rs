@@ -6,8 +6,27 @@ use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetL
 const KEY: &str = "ScreenshotWatermark";
 pub const MAX_UNITS: usize = 256;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Grid {
+    pub spacing: u8,
+    pub font_size: u8,
+    pub rotation: i16,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            spacing: 30,
+            font_size: 24,
+            rotation: 30,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Watermark {
+    #[serde(default)]
+    pub grid: Grid,
     pub content: String,
     pub opacity: u8,
     pub date: bool,
@@ -17,6 +36,7 @@ pub struct Watermark {
 impl Default for Watermark {
     fn default() -> Self {
         Self {
+            grid: Grid::default(),
             content: String::new(),
             opacity: 80,
             date: false,
@@ -36,7 +56,10 @@ impl Watermark {
     }
 
     fn valid(&self) -> bool {
-        self.opacity <= 100
+        (5..=100).contains(&self.grid.spacing)
+            && (8..=200).contains(&self.grid.font_size)
+            && (-180..=180).contains(&self.grid.rotation)
+            && self.opacity <= 100
             && self.color <= 0xffffff
             && self.content.encode_utf16().count() <= MAX_UNITS
             && !self.content.chars().any(char::is_control)

@@ -266,6 +266,7 @@ impl Editor {
     pub fn start_watermark(&mut self, crop: Area) {
         self.pick(Tool::Watermark);
         let defaults = crate::settings::watermark::Watermark::read();
+        self.style.grid = defaults.grid;
         self.style.alpha = defaults.opacity;
         self.style.color = defaults.color;
         // Freeze the timestamp for this annotation so a repaint, undo or
@@ -295,6 +296,7 @@ impl Editor {
                 .unwrap_or(&item.text);
             let defaults = crate::settings::watermark::Watermark {
                 content: String::from_utf16_lossy(base),
+                grid: item.style.grid,
                 opacity: item.style.alpha,
                 date: !self.watermark_suffix.is_empty(),
                 color: item.style.color,

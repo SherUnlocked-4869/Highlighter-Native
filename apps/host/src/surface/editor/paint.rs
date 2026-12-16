@@ -238,11 +238,15 @@ fn watermark(dc: HDC, item: &Shape) -> bool {
         if width <= 0 || height <= 0 {
             return true;
         }
+        let grid = item.style.grid;
+        let font_size = i32::from(grid.font_size);
+        // GDI's positive angles run counterclockwise in tenths of a degree.
+        let angle = -i32::from(grid.rotation) * 10;
         let font = CreateFontW(
-            -24,
+            -font_size,
             0,
-            -300,
-            -300,
+            angle,
+            angle,
             400,
             0,
             0,
@@ -273,12 +277,20 @@ fn watermark(dc: HDC, item: &Shape) -> bool {
             SetBkMode(tile, TRANSPARENT as _);
             SetTextColor(tile, item.style.color);
             let reach = f64::from(r.w).hypot(f64::from(r.h)) / 2.;
-            let (sx, sy) = (
-                (0.3 * f64::from(r.w)).max(48.),
-                (0.3 * f64::from(r.h)).max(48.),
-            );
-            let (sin, cos) = 30_f64.to_radians().sin_cos();
-            let pad = size.cx / 2 + size.cy + 4;
+            let spacing = f64::from(grid.spacing) / 100.;
+            let step = |extent| (spacing * f64::from(extent)).max(f64::from(2 * font_size));
+            let (sx, sy) = (step(r.w), step(r.h));
+            let (sin, cos) = f64::from(grid.rotation).to_radians().sin_cos();
+            let baseline = f64::from(font_size) / 3.;
+            let cx = f64::from(r.x) + f64::from(r.w) / 2.;
+            let cy = f64::from(r.y) + f64::from(r.h) / 2.;
+            // Project each tile into grid space. Dense patterns on long
+            // images must not traverse the entire document for every tile.
+            let span = |center: f64, radius: f64, step: f64| {
+                let start = ((center - radius + reach) / step).ceil().max(0.) as i32;
+                let end = ((center + radius + reach).min(2. * reach) / step).floor() as i32;
+                start..=end
+            };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
@@ -292,23 +304,27 @@ fn watermark(dc: HDC, item: &Shape) -> bool {
                     if BitBlt(tile, 0, 0, w, h, dc, x, y, SRCCOPY) == 0 {
                         return false;
                     }
-                    for row in 0..=(2. * reach / sy) as i32 {
-                        let v = f64::from(row) * sy - reach;
-                        for col in 0..=(2. * reach / sx) as i32 {
+                    let (hw, hh) = (f64::from(w) / 2., f64::from(h) / 2.);
+                    let (dx, dy) = (f64::from(x) + hw - cx, f64::from(y) + hh - cy);
+                    let pad = f64::from(size.cy.max(font_size) + 4);
+                    let columns = span(
+                        dx * cos + dy * sin,
+                        hw * cos.abs() + hh * sin.abs() + f64::from(size.cx) / 2. + pad,
+                        sx,
+                    );
+                    let rows = span(
+                        dy * cos - dx * sin,
+                        hw * sin.abs() + hh * cos.abs() + pad,
+                        sy,
+                    );
+                    for row in rows {
+                        let v = f64::from(row) * sy - reach + baseline;
+                        for col in columns.clone() {
                             let u = f64::from(col) * sx - reach;
-                            let tx = r.x + r.w / 2 - x + (u * cos - v * sin).round() as i32;
-                            let ty = r.y + r.h / 2 - y + (u * sin + v * cos).round() as i32 + 8;
-                            if tx >= -pad
-                                && tx < w + pad
-                                && ty >= -pad
-                                && ty < h + pad
-                                && TextOutW(
-                                    tile,
-                                    tx,
-                                    ty,
-                                    item.text.as_ptr(),
-                                    item.text.len() as i32,
-                                ) == 0
+                            let tx = (cx + u * cos - v * sin).round() as i32 - x;
+                            let ty = (cy + u * sin + v * cos).round() as i32 - y;
+                            if TextOutW(tile, tx, ty, item.text.as_ptr(), item.text.len() as i32)
+                                == 0
                             {
                                 return false;
                             }

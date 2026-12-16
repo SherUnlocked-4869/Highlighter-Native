@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Style {
+    pub grid: crate::settings::watermark::Grid,
     pub color: u32,
     pub width: i32,
     pub fill: u8,
@@ -16,6 +17,7 @@ pub(super) struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            grid: Default::default(),
             color: 0x303bff,
             width: 4,
             fill: 0,
