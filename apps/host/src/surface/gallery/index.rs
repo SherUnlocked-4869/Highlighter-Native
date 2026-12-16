@@ -1,0 +1,195 @@
+//! One local text index per flattened capture. A pending request exists only
+//! in the page's queue, so a restart cannot leave a permanent "running" badge.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ocr {
+    Missing,
+    Failed,
+    Empty,
+    Done(usize),
+}
+impl Ocr {
+    pub fn missing(self) -> bool {
+        matches!(self, Self::Missing | Self::Failed)
+    }
+}
+
+const HEADER: usize = 24;
+const MAX_BYTES: u64 = HEADER as u64 + 60_000;
+const FAIL: u32 = u32::MAX;
+const OFF: &str = "截图历史已关闭，未识别";
+
+impl Item {
+    fn stamp(&self, path: &Path) -> Option<[u8; 20]> {
+        let m = fs::symlink_metadata(path).ok()?;
+        if !m.is_file()
+            || m.len() != self.bytes
+            || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return None;
+        }
+        let mut stamp = [0u8; 20];
+        stamp[..4].copy_from_slice(b"HTX1");
+        stamp[4..12].copy_from_slice(&self.bytes.to_le_bytes());
+        stamp[12..].copy_from_slice(&m.last_write_time().to_le_bytes());
+        Some(stamp)
+    }
+    fn index_file(&self, path: &Path) -> Option<(fs::File, Ocr)> {
+        let side = path.with_extension("ocr");
+        let bytes = regular(&side).ok()?;
+        if !(HEADER as u64..=MAX_BYTES).contains(&bytes) {
+            return None;
+        }
+        let mut file = fs::File::open(side).ok()?;
+        let mut header = [0; HEADER];
+        file.read_exact(&mut header).ok()?;
+        if header[..20] != self.stamp(path)? {
+            return None;
+        }
+        let count = u32::from_le_bytes(header[20..].try_into().ok()?);
+        let body = bytes - HEADER as u64;
+        let status = match count {
+            0 if body == 0 => Ocr::Empty,
+            FAIL if body == 0 => Ocr::Failed,
+            n @ 1..=20_000 if (n as u64..=n as u64 * 3).contains(&body) => Ocr::Done(n as usize),
+            _ => return None,
+        };
+        Some((file, status))
+    }
+    pub(super) fn index_status(&self, path: &Path) -> Ocr {
+        self.index_file(path)
+            .map_or(Ocr::Missing, |(_, status)| status)
+    }
+    // The grid reads only the 24-byte header. The body is opened on a
+    // background search and discarded after checking this one record.
+    pub fn matches_ocr(&self, query: &str) -> bool {
+        if !matches!(self.ocr, Ocr::Done(_)) || query.is_empty() {
+            return false;
+        }
+        let Ok(path) = self.path("png") else {
+            return false;
+        };
+        let Some((file, Ocr::Done(n))) = self.index_file(&path) else {
+            return false;
+        };
+        let mut text = String::with_capacity(n);
+        if file.take(MAX_BYTES).read_to_string(&mut text).is_err()
+            || text.encode_utf16().count() != n
+        {
+            return false;
+        }
+        matches_text(&text, query)
+    }
+    fn recognize(&self) -> Result<String, &'static str> {
+        const SIDE: u32 = 2048;
+        let long = self.width.max(self.height);
+        let scale =
+            |n: u32| ((u64::from(n) * u64::from(long.min(SIDE))) / u64::from(long)).max(1) as u32;
+        let (w, h) = (scale(self.width), scale(self.height));
+        let mut gray = Vec::with_capacity((w * h) as usize);
+        // Average each source rectangle instead of losing thin glyphs to nearest-neighbour sampling.
+        let mut sums = vec![0u64; w as usize];
+        let mut row_start = 0;
+        let mut row = 0usize;
+        self.rgb_rows(|y, rgb| {
+            if long <= SIDE {
+                gray.extend(rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| {
+                    ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
+                }));
+                return Ok(());
+            }
+            let mut start = 0;
+            for (i, total) in sums.iter_mut().enumerate() {
+                let end = (i + 1) * self.width as usize / w as usize;
+                for &[r, g, b] in rgb[start * 3..end * 3].as_chunks::<3>().0 {
+                    *total +=
+                        (77 * u64::from(r) + 150 * u64::from(g) + 29 * u64::from(b) + 128) >> 8;
+                }
+                start = end;
+            }
+            if y + 1 == ((row + 1) * self.height as usize / h as usize) as u32 {
+                let mut start = 0;
+                for (i, total) in sums.iter_mut().enumerate() {
+                    let end = (i + 1) * self.width as usize / w as usize;
+                    let size = (end - start) as u64 * u64::from(y + 1 - row_start);
+                    gray.push(((*total + size / 2) / size) as u8);
+                    *total = 0;
+                    start = end;
+                }
+                row_start = y + 1;
+                row += 1;
+            }
+            Ok(())
+        })
+        .map_err(|_| "无法读取历史截图")?;
+        if !enabled() {
+            return Err(OFF);
+        }
+        super::super::ocr::history_text(w, h, gray)
+    }
+
+    pub fn index_text(&mut self) -> Result<String, &'static str> {
+        // A just-closed page can still have one Windows OCR call in flight.
+        static ACTIVE: Mutex<()> = Mutex::new(());
+        let _job = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        const GONE: &str = "截图已删除或变更";
+        if !enabled() {
+            return Err(OFF);
+        }
+        let path = self.original().ok_or(GONE)?;
+        let stamp = self.stamp(&path).ok_or(GONE)?;
+        let result = self.recognize();
+        if !enabled() {
+            return Err(OFF);
+        }
+        if self.stamp(&path) != Some(stamp) {
+            return Err(GONE);
+        }
+        let side = path.with_extension("ocr");
+        let count = result
+            .as_ref()
+            .map_or(FAIL, |text| text.encode_utf16().count() as u32);
+        export::file::write_to(side.clone(), |mut out| {
+            out.write_all(&stamp)?;
+            out.write_all(&count.to_le_bytes())?;
+            if let Ok(text) = &result {
+                out.write_all(text.as_bytes())?;
+            }
+            out.flush()
+        })?;
+        // Deletion or normal gallery eviction may race the last rename.
+        if self.stamp(&path) != Some(stamp) {
+            if regular(&side).is_ok() {
+                let _ = fs::remove_file(side);
+            }
+            return Err(GONE);
+        }
+        self.ocr = match count {
+            0 => Ocr::Empty,
+            FAIL => Ocr::Failed,
+            n => Ocr::Done(n as usize),
+        };
+        result
+    }
+}
+
+// Windows OCR can insert spaces between individual Chinese characters.
+pub fn matches_text(text: &str, query: &str) -> bool {
+    !query.is_empty()
+        && (text.to_lowercase().contains(query)
+            || query
+                .chars()
+                .any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch))
+                && text
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_lowercase()
+                    .contains(
+                        &query
+                            .chars()
+                            .filter(|c| !c.is_whitespace())
+                            .collect::<String>(),
+                    ))
+}

@@ -22,8 +22,11 @@ impl Gallery {
         let item = &self.items[i];
         let checked = self.selected.contains(item.id());
         let thumb = self.thumbs.iter().find(|(id, _)| id == item.id());
+        let pending = self.index.queued(item);
+        let failed = item.ocr == gallery::Ocr::Failed && !pending;
         let image = div()
             .id(("capture-preview", i))
+            .relative()
             .role(Role::Button)
             .aria_label("预览原图")
             .h(px(158.))
@@ -42,6 +45,33 @@ impl Gallery {
                 ),
                 None => v.child(note("点击查看原图")),
             })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .bottom(px(8.))
+                    .rounded_full()
+                    .px(px(7.))
+                    .py(px(1.))
+                    .border_1()
+                    .border_color(rgb(if failed {
+                        0xbc3d3d
+                    } else if pending {
+                        0x2772b6
+                    } else {
+                        0xd5dfea
+                    }))
+                    .text_color(rgb(if failed {
+                        0xac3535
+                    } else if pending {
+                        0x225d9b
+                    } else {
+                        0x516074
+                    }))
+                    .text_size(px(10.5))
+                    .bg(rgb(if pending { 0xe2eefe } else { 0xffffff }))
+                    .child(self.index.label(item)),
+            )
             .on_click(handler(owner, item, Action::Preview));
         let mut tags = div()
             .flex()
@@ -116,6 +146,15 @@ impl Gallery {
                     .bg(rgb(0xffffff))
                     .when(act == Action::Delete, |v| v.text_color(rgb(0xad3635)))
                     .on_click(handler(owner, item, act)),
+            );
+        }
+        if self.index.can_request(item) {
+            actions = actions.child(div().flex_1()).child(
+                button(("more-shot", i), "⋯")
+                    .aria_label("更多操作")
+                    .border_0()
+                    .bg(rgb(0xffffff))
+                    .on_click(handler(owner, item, Action::Ocr)),
             );
         }
         div()
@@ -438,6 +477,27 @@ impl Render for Gallery {
             .capture_key_down(cx.listener(Self::key))
             .child(stats)
             .child(filters)
+            .when_some(self.index.progress(&self.items), |v, (label, action)| {
+                v.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded_lg()
+                        .bg(rgb(0xffffff))
+                        .child(div().flex_1().child(note(label)))
+                        .when(action, |bar| {
+                            bar.child(
+                                button("index-missing", "识别未索引项").on_click(
+                                    cx.listener(|this, _, _, cx| this.enqueue_ocr(None, cx)),
+                                ),
+                            )
+                        }),
+                )
+            })
             .child(batch)
             .child(
                 div()
@@ -449,6 +509,8 @@ impl Render for Gallery {
                             .justify_center()
                             .child(note(if self.loading {
                                 "正在读取截图历史…"
+                            } else if self.index.searching {
+                                "正在搜索图中文字…"
                             } else if self.items.is_empty() {
                                 "暂无截图历史"
                             } else {

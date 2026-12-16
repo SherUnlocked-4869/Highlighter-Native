@@ -11,6 +11,7 @@ use std::{
     sync::Arc,
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+mod index;
 mod view;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
@@ -25,6 +26,7 @@ enum Action {
     Delete,
     Tag,
     Remove(usize),
+    Ocr,
 }
 struct Preview {
     item: Item,
@@ -50,6 +52,7 @@ pub(super) struct Gallery {
     reading: bool,
     resizing: bool,
     loading: bool,
+    index: index::State,
     busy: bool,
     focus: FocusHandle,
     preview: Option<Preview>,
@@ -98,7 +101,7 @@ impl Gallery {
             cx,
             w,
             "搜索截图",
-            "搜索来源、文件名或标签",
+            "搜索来源、文件名、图中文字或标签",
             2,
             String::new(),
         );
@@ -111,6 +114,7 @@ impl Gallery {
             let text = field.query().trim().to_lowercase();
             if this.search != text {
                 this.search = text;
+                this.search_ocr(cx);
                 this.filter_items(true);
                 cx.notify();
             }
@@ -123,6 +127,7 @@ impl Gallery {
         })
         .detach();
         cx.on_release(|this, cx| {
+            this.index.cancel_search();
             for (_, t) in this.thumbs.drain(..) {
                 if let Some(t) = t {
                     cx.drop_image(t, None);
@@ -150,6 +155,7 @@ impl Gallery {
             reading: false,
             resizing: false,
             loading: false,
+            index: index::State::default(),
             busy: false,
             focus: cx.focus_handle(),
             preview: None,
@@ -172,11 +178,14 @@ impl Gallery {
                     return;
                 }
             }
-            let (result, missed) = cx
-                .background_spawn(async { (gallery::list(), gallery::missed()) })
+            let (result, missed, enabled) = cx
+                .background_spawn(async {
+                    (gallery::list(), gallery::missed(), gallery::enabled())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                this.index.enabled = enabled;
                 match result {
                     Ok(items) => {
                         let keep: HashSet<_> = items.iter().map(|v| v.id().to_owned()).collect();
@@ -191,6 +200,7 @@ impl Gallery {
                             false
                         });
                         this.items = items;
+                        this.search_ocr(cx);
                         this.filter_items(false);
                         if missed {
                             this.message = "有截图因写入失败、尺寸或内存上限未能记录".into();
@@ -221,6 +231,7 @@ impl Gallery {
                         || item.id().to_lowercase().contains(query)
                         || item.date.contains(query)
                         || item.source.label().contains(query)
+                        || self.index.hits.contains(item.id())
                         || item.tags.iter().any(|t| t.to_lowercase().contains(query)))
             })
             .map(|(i, _)| i)
@@ -397,6 +408,16 @@ impl Gallery {
         let item = self.items[i].clone();
         self.message.clear();
         match action {
+            Action::Ocr => {
+                let label = if item.ocr == gallery::Ocr::Failed {
+                    "重新识别"
+                } else {
+                    "识别文字"
+                };
+                if toolbar::choose(&[label], usize::MAX, w) == Some(0) {
+                    self.enqueue_ocr(Some(id), cx);
+                }
+            }
             Action::Select => {
                 if !self.selected.remove(id) {
                     self.selected.insert(id.to_owned());
@@ -513,7 +534,7 @@ impl Gallery {
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
             &format!("确定删除 {} 条截图历史？", items.len()),
-            Some("历史图片和标签将被删除。手动保存的文件会保留。"),
+            Some("历史图片、文字索引和标签将被删除。手动保存的文件会保留。"),
             &["删除", "取消"],
             cx,
         );

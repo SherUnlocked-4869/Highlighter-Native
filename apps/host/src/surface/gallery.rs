@@ -2,6 +2,9 @@
 //! The file name is the index. A missing thumbnail never invalidates an original.
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
+mod index;
+mod rows;
+pub use index::{Ocr, matches_text};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -123,6 +126,7 @@ pub struct Item {
     pub date: String,
     pub bytes: u64,
     pub tags: Vec<String>,
+    pub ocr: Ocr,
 }
 impl Item {
     pub fn id(&self) -> &str {
@@ -167,6 +171,7 @@ impl Item {
             source,
             bytes,
             tags: vec![],
+            ocr: Ocr::Missing,
         })
     }
     fn path(&self, ext: &str) -> io::Result<PathBuf> {
@@ -196,7 +201,7 @@ impl Item {
         if regular(&path).ok() != Some(self.bytes) || fs::remove_file(&path).is_err() {
             return false;
         }
-        for ext in ["tags", "thumb"] {
+        for ext in ["tags", "thumb", "ocr"] {
             let side = path.with_extension(ext);
             if regular(&side).is_ok() {
                 let _ = fs::remove_file(side);
@@ -240,6 +245,9 @@ fn scan(dir: &Path, tags: bool) -> io::Result<Vec<Item>> {
         let Some(mut item) = Item::parse(name, bytes) else {
             continue;
         };
+        if tags {
+            item.ocr = item.index_status(&entry.path());
+        }
         if tags
             && let Some(data) = bounded(&entry.path().with_extension("tags"), 1024)
             && let Ok(text) = String::from_utf8(data)

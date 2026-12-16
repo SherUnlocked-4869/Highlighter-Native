@@ -280,13 +280,76 @@ impl Drop for Apartment {
     }
 }
 
-fn recognize(image: Snapshot) -> Answer {
+fn engine() -> Result<(Apartment, OcrEngine), &'static str> {
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
     }
-    let _apartment = Apartment;
+    let apartment = Apartment;
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .map_err(|_| "未找到可用的 Windows OCR 语言")?;
+    Ok((apartment, engine))
+}
+
+fn recognize_gray(
+    engine: &OcrEngine,
+    data: DataWriter,
+    w: u32,
+    h: u32,
+) -> Result<windows::Media::Ocr::OcrResult, &'static str> {
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &data.DetachBuffer().map_err(|_| ERROR)?,
+        BitmapPixelFormat::Gray8,
+        w as i32,
+        h as i32,
+    )
+    .map_err(|_| ERROR)?;
+    engine
+        .RecognizeAsync(&bitmap)
+        .and_then(|op| op.join())
+        .map_err(|_| ERROR)
+}
+
+// History has no geometry overlay. Only ask the local engine for searchable text.
+pub(super) fn history_text(w: u32, h: u32, pixels: Vec<u8>) -> Result<String, &'static str> {
+    let (_apartment, engine) = engine()?;
+    if w.max(h) > OcrEngine::MaxImageDimension().map_err(|_| ERROR)?
+        || pixels.len() != w as usize * h as usize
+    {
+        return Err("超过本机识别尺寸限制");
+    }
+    let data = DataWriter::new().map_err(|_| ERROR)?;
+    data.WriteBytes(&pixels).map_err(|_| ERROR)?;
+    drop(pixels);
+    let result = recognize_gray(&engine, data, w, h)?;
+    let lines = result.Lines().map_err(|_| ERROR)?;
+    let mut text = String::new();
+    let mut units = 0;
+    for i in 0..lines.Size().map_err(|_| ERROR)? {
+        let line = lines
+            .GetAt(i)
+            .and_then(|l| l.Text())
+            .map_err(|_| ERROR)?
+            .to_string();
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+            units += 1;
+        }
+        for ch in line.trim().chars().filter(|ch| *ch != '\0') {
+            units += ch.len_utf16();
+            if units > 20_000 {
+                return Ok(text.trim_end().to_owned());
+            }
+            text.push(ch);
+        }
+    }
+    Ok(text)
+}
+
+fn recognize(image: Snapshot) -> Answer {
+    let (_apartment, engine) = engine()?;
     let (w, h, bytes) = image.frame();
     if w.max(h) > OcrEngine::MaxImageDimension().map_err(|_| ERROR)? {
         return Err("图片过大，请缩小识字范围");
@@ -300,17 +363,7 @@ fn recognize(image: Snapshot) -> Answer {
         data.WriteBytes(&row).map_err(|_| ERROR)?;
     }
     drop(image);
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-        &data.DetachBuffer().map_err(|_| ERROR)?,
-        BitmapPixelFormat::Gray8,
-        w as i32,
-        h as i32,
-    )
-    .map_err(|_| ERROR)?;
-    let result = engine
-        .RecognizeAsync(&bitmap)
-        .and_then(|op| op.join())
-        .map_err(|_| ERROR)?;
+    let result = recognize_gray(&engine, data, w, h)?;
     let lines = result.Lines().map_err(|_| ERROR)?;
     let mut out = ResultText {
         text: String::new(),
