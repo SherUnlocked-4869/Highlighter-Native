@@ -39,6 +39,8 @@ impl Area {
 pub(super) enum Action {
     Copy,
     Search,
+    Translate,
+    Explain,
     Open,
     SingleLine,
     Lookup,
@@ -58,7 +60,12 @@ impl Action {
     pub fn uses_panel(self) -> bool {
         matches!(
             self,
-            Self::Search | Self::Open | Self::Lookup | Self::Collect
+            Self::Search
+                | Self::Translate
+                | Self::Explain
+                | Self::Open
+                | Self::Lookup
+                | Self::Collect
         )
     }
 
@@ -74,7 +81,13 @@ impl Action {
                     .join(" "),
             ),
             // Panel actions never fall through to a clipboard operation.
-            Self::Search | Self::Open | Self::Lookup | Self::Collect | Self::Close => None,
+            Self::Search
+            | Self::Translate
+            | Self::Explain
+            | Self::Open
+            | Self::Lookup
+            | Self::Collect
+            | Self::Close => None,
         }
     }
 }
@@ -182,6 +195,8 @@ impl Layout {
                 let action = match tool {
                     Tool::Copy => Action::Copy,
                     Tool::Search => Action::Search,
+                    Tool::Translate => Action::Translate,
+                    Tool::Explain => Action::Explain,
                     Tool::Open => Action::Open,
                     Tool::SingleLine => Action::SingleLine,
                     Tool::Lookup => Action::Lookup,

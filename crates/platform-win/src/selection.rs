@@ -147,6 +147,8 @@ pub enum Tool {
     SingleLine,
     Lookup,
     Collect,
+    Translate,
+    Explain,
 }
 impl Tool {
     pub fn label(self) -> &'static str {
@@ -157,13 +159,15 @@ impl Tool {
             Self::SingleLine => "单行复制",
             Self::Lookup => "查历史",
             Self::Collect => "收录",
+            Self::Translate => "翻译",
+            Self::Explain => "解释",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolbarSettings {
-    pub order: [Tool; 6],
+    pub order: [Tool; 8],
     visible: u8,
     pub engine: u8,
 }
@@ -175,23 +179,28 @@ impl Default for ToolbarSettings {
 }
 
 impl ToolbarSettings {
-    const VERSION: u32 = 1 << 28;
-    const TOOLS: [Tool; 6] = [
+    const VERSION: u32 = 1 << 31;
+    const ANSWERS: u8 = (1 << Tool::Translate as u8) | (1 << Tool::Explain as u8);
+    // Persisted IDs. Existing actions keep their original numbers.
+    const TOOLS: [Tool; 8] = [
         Tool::Copy,
         Tool::Search,
         Tool::Open,
         Tool::SingleLine,
         Tool::Lookup,
         Tool::Collect,
+        Tool::Translate,
+        Tool::Explain,
     ];
     pub fn from_legacy(open: bool, extras: bool, engine: u8) -> Self {
         let mut result = Self {
             order: Self::TOOLS,
-            visible: 3 | ((open as u8) << 2) | if extras { 56 } else { 0 },
+            visible: 3 | Self::ANSWERS | ((open as u8) << 2) | if extras { 56 } else { 0 },
             engine: engine.min(2),
         };
+        result.order[2..].rotate_right(2);
         if !open {
-            result.order[2..].rotate_left(1);
+            result.order[4..].rotate_left(1);
         }
         result
     }
@@ -222,30 +231,52 @@ impl ToolbarSettings {
         }
     }
     pub fn encode(self) -> u32 {
-        let mut bits = Self::VERSION | self.visible as u32 | ((self.engine as u32) << 24);
-        for (i, action) in self.order.into_iter().enumerate() {
-            bits |= (action as u32) << (6 + 3 * i);
+        // Seven 3-bit IDs determine the eighth, leaving room for all eight
+        // visibility bits and the engine in the existing DWORD.
+        let mut bits = Self::VERSION | self.visible as u32 | ((self.engine as u32) << 29);
+        for (i, action) in self.order.into_iter().take(7).enumerate() {
+            bits |= (action as u32) << (8 + 3 * i);
         }
         bits
     }
     pub fn decode(bits: u32) -> Option<Self> {
-        if bits & 0xfc00_0000 != Self::VERSION || (bits >> 24) & 3 > 2 {
+        let legacy = bits & Self::VERSION == 0;
+        let (count, shift, engine, mut visible) = if legacy {
+            if bits & 0xfc00_0000 != 1 << 28 {
+                return None;
+            }
+            (6, 6, (bits >> 24) & 3, bits as u8 & 63)
+        } else {
+            (7, 8, (bits >> 29) & 3, bits as u8)
+        };
+        if engine > 2 {
             return None;
         }
         let mut order = Self::TOOLS;
         let mut seen = 0u8;
-        for (i, slot) in order.iter_mut().enumerate() {
-            let id = ((bits >> (6 + 3 * i)) & 7) as usize;
-            *slot = *Self::TOOLS.get(id)?;
-            if seen & (1 << id) != 0 {
+        for (i, slot) in order.iter_mut().take(count).enumerate() {
+            let id = ((bits >> (shift + 3 * i)) & 7) as usize;
+            if (legacy && id >= 6) || seen & (1 << id) != 0 {
                 return None;
             }
+            *slot = Self::TOOLS[id];
             seen |= 1 << id;
+        }
+        if legacy {
+            // Preserve the relative order of all six original buttons and
+            // an explicitly disabled toolbar.
+            let search = order.iter().position(|tool| *tool == Tool::Search)?;
+            order[search + 1..].rotate_right(2);
+            if visible != 0 {
+                visible |= Self::ANSWERS;
+            }
+        } else {
+            order[7] = Self::TOOLS[(!seen).trailing_zeros() as usize];
         }
         let result = Self {
             order,
-            visible: bits as u8 & 63,
-            engine: ((bits >> 24) & 3) as u8,
+            visible,
+            engine: engine as u8,
         };
         (result.enabled(Tool::Open) || result.order.last() == Some(&Tool::Open)).then_some(result)
     }

@@ -21,7 +21,9 @@ impl Arrival {
     // sizes here, before handing the immutable result to the UI thread.
     fn prepare(offer: Offer) -> Result<Self, &'static str> {
         let (content, open) = match offer {
-            Offer::Search(_) | Offer::OpenLink(_) => return Err("不支持的剪贴板操作"),
+            Offer::Search(_) | Offer::OpenLink(_) | Offer::Answer(..) => {
+                return Err("不支持的剪贴板操作");
+            }
             Offer::Lookup(query) => return Ok(Self::Lookup(query)),
             Offer::Text(text) => {
                 if text.contains('\0') || text.encode_utf16().count() > 32_768 {

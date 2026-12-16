@@ -285,6 +285,20 @@ fn run() -> Option<()> {
                 Ok(Ack::Stored) => return Some(()),
                 _ => "未能打开浏览器",
             }
+        } else if matches!(choice.action, Action::Translate | Action::Explain) {
+            use platform_win::selection::Tool;
+            let tool = if choice.action == Action::Translate {
+                Tool::Translate
+            } else {
+                Tool::Explain
+            };
+            let Area(l, t, r, b) = selection.bounds;
+            match pipe.answer(tool, &selection.text, [l, t, r, b]) {
+                Ok(Ack::Stored) => return Some(()),
+                Ok(Ack::Busy) => "请先关闭一个对话窗口",
+                _ if tool == Tool::Translate => "未能打开翻译窗口",
+                _ => "未能打开解释窗口",
+            }
         } else if choice.action == Action::Lookup {
             lookup_history(&selection.text, |query| pipe.lookup(query))
         } else {

@@ -1,5 +1,6 @@
 //! Single-flight transfers on the two private handles inherited from UiChild.
 //! A broken exchange invalidates the link. Never replay a possibly stored item.
+use crate::selection::Tool;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -17,6 +18,7 @@ use windows_sys::Win32::{
 pub enum Kind {
     Text = 1,
     Panel = 2,
+    Answer = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub enum Offer {
     Lookup(String),
     Search(String),
     OpenLink(String),
+    Answer(Tool, String, [i32; 4]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +70,9 @@ const LOOKUP: u8 = 3;
 const COLLECT_DIB: u8 = 4;
 const SEARCH: u8 = 5;
 const OPEN_LINK: u8 = 6;
+const TRANSLATE: u8 = 7;
+const EXPLAIN: u8 = 8;
+const BOUNDS: usize = 4 * size_of::<i32>();
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
 const HEADER: usize = 40;
@@ -81,6 +87,10 @@ fn valid_text(text: &str) -> bool {
         && !text.trim().is_empty()
         && !text.contains('\0')
         && text.encode_utf16().count() <= UNITS
+}
+
+fn valid_bounds([left, top, right, bottom]: [i32; 4]) -> bool {
+    right.checked_sub(left).is_some_and(|w| w > 0) && bottom.checked_sub(top).is_some_and(|h| h > 0)
 }
 
 /// Both peers require the complete single-line query. Normalizing only at
@@ -159,6 +169,17 @@ fn inherited() -> io::Result<(File, File)> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok((input, output))
+}
+
+/// Receive exactly one selection before showing the result window. The
+/// receipt covers delivery only. No answer or selection goes to the panel.
+pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4])> {
+    let mut pipe = Pipe::connect(Kind::Answer)?;
+    let Offer::Answer(action, text, bounds) = pipe.receive()? else {
+        return Err(invalid());
+    };
+    pipe.respond(Ack::Stored)?;
+    Ok((action, text, bounds))
 }
 
 /// One-shot transfer from the tray, independent of clipboard listening.
@@ -263,14 +284,14 @@ impl Pipe {
             input: Box::new(input),
             output: Box::new(output),
             kind,
-            sender: host == (kind == Kind::Panel),
+            sender: host == (kind != Kind::Text),
             serial: Some(1),
             awaiting: None,
         })
     }
 
     pub fn offer_text(&mut self, text: &str) -> io::Result<Ack> {
-        if !valid_text(text) {
+        if self.kind == Kind::Answer || !valid_text(text) {
             return Err(invalid());
         }
         self.write_frame(TEXT, &[], text.as_bytes())?.read()
@@ -278,7 +299,7 @@ impl Pipe {
 
     /// Stored means the panel applied this query, irrespective of match count.
     pub fn lookup(&mut self, text: &str) -> io::Result<Ack> {
-        if !valid_lookup(text) {
+        if self.kind == Kind::Answer || !valid_lookup(text) {
             return Err(invalid());
         }
         self.write_frame(LOOKUP, &[], text.as_bytes())?.read()
@@ -295,6 +316,23 @@ impl Pipe {
         )?
         .read()
     }
+
+    pub fn answer(&mut self, tool: Tool, text: &str, bounds: [i32; 4]) -> io::Result<Ack> {
+        if self.kind == Kind::Panel || !valid_text(text) || !valid_bounds(bounds) {
+            return Err(invalid());
+        }
+        let tag = match tool {
+            Tool::Translate => TRANSLATE,
+            Tool::Explain => EXPLAIN,
+            _ => return Err(invalid()),
+        };
+        let mut prefix = [0; BOUNDS];
+        for (bytes, coord) in prefix.chunks_exact_mut(4).zip(bounds) {
+            bytes.copy_from_slice(&coord.to_le_bytes());
+        }
+        self.write_frame(tag, &prefix, text.as_bytes())?.read()
+    }
+
     pub fn offer_dib(&mut self, bytes: &[u8]) -> io::Result<Ack> {
         let (header, pixels) = bytes.split_first_chunk::<HEADER>().ok_or_else(invalid)?;
         self.write_dib(ImageAction::Recognize, header, pixels)?
@@ -362,7 +400,29 @@ impl Pipe {
         }
         let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
         let offer = match header[4] {
-            tag @ (TEXT | LOOKUP | SEARCH | OPEN_LINK) => {
+            tag @ (TRANSLATE | EXPLAIN)
+                if self.kind != Kind::Panel && (BOUNDS + 1..=BOUNDS + UNITS * 3).contains(&len) =>
+            {
+                let mut prefix = [0; BOUNDS];
+                self.input.read_exact(&mut prefix)?;
+                let mut bounds = [0; 4];
+                for (coord, bytes) in bounds.iter_mut().zip(prefix.chunks_exact(4)) {
+                    *coord = i32::from_le_bytes(bytes.try_into().unwrap());
+                }
+                let mut bytes = vec![0; len - BOUNDS];
+                self.input.read_exact(&mut bytes)?;
+                let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+                if !valid_bounds(bounds) || !valid_text(&text) {
+                    return Err(invalid());
+                }
+                let tool = if tag == TRANSLATE {
+                    Tool::Translate
+                } else {
+                    Tool::Explain
+                };
+                Offer::Answer(tool, text, bounds)
+            }
+            tag @ (TEXT | LOOKUP | SEARCH | OPEN_LINK) if self.kind != Kind::Answer => {
                 let units = if tag == LOOKUP { QUERY_UNITS } else { UNITS };
                 if !(1..=units * 3).contains(&len) {
                     return Err(invalid());
