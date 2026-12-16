@@ -5,8 +5,9 @@ use super::{ffmpeg, playback, verify};
 use std::{
     fs::{self, File},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 const EBML: u64 = 0x1a45dfa3;
@@ -138,6 +139,40 @@ impl Drop for Candidate {
     }
 }
 
+const COPY_TRACKS: [&str; 6] = ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"];
+
+// One line per stream, independent of clip length. Hash encoded packet
+// payloads, since WebM headers, indexes and interleaving change during remux.
+fn hash_tracks(command: &mut Command) -> &mut Command {
+    command
+        .args(COPY_TRACKS)
+        .args(["-f", "streamhash", "-hash", "sha256", "pipe:1"])
+        .stdout(Stdio::piped())
+}
+
+fn check_tracks(expected: &[u8], actual: &[u8]) -> io::Result<()> {
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let mut lines = std::str::from_utf8(expected)
+        .map_err(io::Error::other)?
+        .lines();
+    for label in ["0,v,SHA256=", "1,a,SHA256="] {
+        let hash = lines.next().and_then(|s| s.strip_prefix(label));
+        if !hash.is_some_and(|h| {
+            h.len() == 64
+                && h.bytes().all(|b| b.is_ascii_hexdigit())
+                && !h.eq_ignore_ascii_case(EMPTY)
+        }) {
+            return Err(io::Error::other(
+                "missing recovery packets or invalid stream hash",
+            ));
+        }
+    }
+    if lines.next().is_some() || actual != expected {
+        return Err(io::Error::other("recovered packet payload mismatch"));
+    }
+    Ok(())
+}
+
 pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
     let input = Path::new(path);
     if input.file_name().and_then(|n| n.to_str()) != Some("capture.webm") {
@@ -147,7 +182,9 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
     if restored.try_exists()? {
         return Err(io::Error::other("restored.webm already exists"));
     }
-    let mut source = File::open(input)?;
+    // A checkpoint may inspect a live recording. Repair must instead keep
+    // the same closed-for-writing source from the first scan to publication.
+    let mut source = File::options().read(true).share_mode(0).open(input)?;
     let size = source.metadata()?.len();
     let mut scan = Scan::default();
     scan.advance(&mut BufReader::new(&mut source), size)?;
@@ -156,7 +193,7 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
     }
     // A gracefully closed muxer may have appended a complete Cue index
     // after the final cluster. Preserve it when the Segment is complete.
-    let prefix = if scan.segment_end == Some(size) {
+    let prefix = if scan.segment_end == Some(size) && scan.offset == size {
         size
     } else {
         scan.complete
@@ -171,7 +208,10 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
         .0
         .to_str()
         .ok_or(io::Error::other("invalid candidate path"))?;
-    let mut remux = ffmpeg()
+    // Fork the demuxed tracks into a hash sink in the same FFmpeg pass.
+    // Only these two fixed-size digests go to stdout while we feed stdin.
+    let mut command = ffmpeg();
+    command
         .args([
             "-protocol_whitelist",
             "pipe",
@@ -179,23 +219,25 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
             "matroska",
             "-i",
             "pipe:0",
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-c",
-            "copy",
-            tmp,
         ])
-        .stdin(Stdio::piped())
-        .spawn()?;
+        .args(COPY_TRACKS)
+        .arg(tmp)
+        .stdin(Stdio::piped());
+    let mut remux = hash_tracks(&mut command).spawn()?;
     let mut pipe = remux.stdin.take().unwrap();
-    let written = io::copy(&mut source.take(prefix), &mut pipe);
+    let written = io::copy(&mut Read::take(&mut source, prefix), &mut pipe);
     drop(pipe);
-    let status = remux.wait()?;
-    if written? != prefix || !status.success() {
+    let original = remux.wait_with_output()?;
+    if written? != prefix || !original.status.success() {
         return Err(io::Error::other("repair failed"));
     }
+    let repaired = hash_tracks(ffmpeg().args(["-xerror", "-i", tmp]))
+        .spawn()?
+        .wait_with_output()?;
+    if !repaired.status.success() {
+        return Err(io::Error::other("cannot read repaired packets"));
+    }
+    check_tracks(&original.stdout, &repaired.stdout)?;
     verify(tmp)?;
     let recovered = playback::verified_prefix(tmp)?;
     if submitted.is_some_and(|n| recovered > n) {
@@ -205,6 +247,7 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
     // another repair races us. An interrupted attempt never replaces input.
     File::options().write(true).open(&candidate.0)?.sync_all()?;
     fs::hard_link(&candidate.0, restored)?;
+    drop(source);
     Ok(recovered)
 }
 
@@ -248,5 +291,76 @@ mod tests {
                 .advance(&mut Cursor::new(b"junk!"), 5)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn guard_rejects_changed_or_empty_audio() {
+        let tracks = format!("0,v,SHA256={}\n1,a,SHA256=", "a".repeat(64));
+        let before = format!("{tracks}{}\n", "b".repeat(64));
+        let changed = format!("{tracks}{}\n", "c".repeat(64));
+        let empty =
+            format!("{tracks}e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n");
+        assert!(check_tracks(before.as_bytes(), changed.as_bytes()).is_err());
+        assert!(check_tracks(empty.as_bytes(), empty.as_bytes()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and ffprobe on PATH"]
+    fn guard_restores_only_closed_recordings() -> io::Result<()> {
+        use crate::{FPS, HEIGHT, WIDTH, encoder};
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                for name in ["capture.webm", "restored.webm"] {
+                    let _ = fs::remove_file(self.0.join(name));
+                }
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../.tmp-record-guard-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let fixture = Fixture(dir);
+        let input = fixture.0.join("capture.webm");
+        let output = fixture.0.join("restored.webm");
+        let path = input.to_str().unwrap();
+
+        // Emit the chart's counter directly in memory. No desktop or sound devices.
+        let mut child = encoder(1).arg(&input).spawn()?;
+        let mut pipe = child.stdin.take().unwrap();
+        let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+        let feed = (0..FPS).try_for_each(|frame| {
+            for bit in 0..24 {
+                for y in 280..296 {
+                    let start = ((y * WIDTH + 40 + bit * 20) * 4) as usize;
+                    pixels[start..start + 64].fill(if frame & (1 << bit) == 0 { 0 } else { 255 });
+                }
+            }
+            pipe.write_all(&pixels)
+        });
+        drop(pipe);
+        let status = child.wait()?;
+        feed?;
+        assert!(status.success());
+
+        let mut bytes = fs::read(&input)?;
+        let mut scan = Scan::default();
+        scan.advance(&mut Cursor::new(&bytes), bytes.len() as u64)?;
+        assert!(scan.clusters > 1);
+        bytes.truncate(scan.complete as usize - 1);
+        let writer = File::options().write(true).open(&input)?;
+        writer.set_len(bytes.len() as u64)?;
+        let locked = restore(path, None).unwrap_err();
+        assert_eq!(locked.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+        assert!(!output.try_exists()?);
+        drop(writer);
+        let frames = restore(path, Some(FPS))?;
+        assert!((1..=FPS).contains(&frames));
+        assert!(output.is_file());
+        assert_eq!(fs::read(input)?, bytes);
+        println!("recovered_frames={frames} original_unchanged=true");
+        Ok(())
     }
 }
