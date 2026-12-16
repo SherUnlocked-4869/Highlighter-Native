@@ -82,7 +82,14 @@ fn selected_text(rows: &[usize], (a, b): (usize, usize)) -> Option<String> {
 }
 impl Workspace {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = input::field(cx, "搜索消息", "搜索 10,000 条消息", 1, String::new());
+        let input = input::field(
+            cx,
+            window,
+            "搜索消息",
+            "搜索 10,000 条消息",
+            1,
+            String::new(),
+        );
         if std::env::args_os().any(|a| a == "--verify-release") {
             type Previous = (
                 gpui::WeakEntity<Workspace>,
@@ -170,6 +177,7 @@ impl Workspace {
         if self.draft.is_none() {
             self.draft = Some(input::field(
                 cx,
+                w,
                 "正文字号",
                 "12 至 22",
                 4,

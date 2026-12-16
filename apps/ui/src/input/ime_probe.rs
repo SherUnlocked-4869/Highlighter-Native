@@ -19,7 +19,7 @@ fn measure(field: &Entity<TextInput>, w: &mut Window, cx: &mut App, n: usize) ->
         return None;
     }
     let bounds = input.frame.as_ref()?.bounds;
-    let end = input.content.encode_utf16().count();
+    let end = input.value.content.encode_utf16().count();
     let mut handler = ElementInputHandler::new(bounds, field.clone());
     let selected = handler.selected_text_range(false, w, cx)?.range;
     let marked = handler.marked_text_range(w, cx);
@@ -94,15 +94,15 @@ fn replay(
     };
     let input = field.read(cx);
     let frame = input.frame.as_ref().unwrap();
-    let x = if input.content.is_empty() {
+    let x = if input.value.content.is_empty() {
         px(0.)
     } else {
         frame.line.x_for_index(input.cursor_offset())
     };
     if before.as_ref().is_some_and(|old| old != &after)
         || (frame.bounds.left() + (x - frame.scroll) - after.caret.left()).abs() > px(0.001)
-        || (!input.content.is_empty()
-            && (frame.line.text != input.content || frame.cursor != input.cursor_offset()))
+        || (!input.value.content.is_empty()
+            && (frame.line.text != input.value.content || frame.cursor != input.cursor_offset()))
         || frame.ime_anchor.map(|a| a.0) != input.composing().then_some(after.candidate.origin)
     {
         println!("failed,step={n},before={before:?},after={after:?}");
@@ -125,7 +125,7 @@ fn replay(
         cx.quit();
         return;
     }
-    let end = input.content.encode_utf16().count();
+    let end = input.value.content.encode_utf16().count();
     let mut handler = ElementInputHandler::new(frame.bounds, field.clone());
     match n {
         0 => handler.replace_text_in_range(None, "中🧪e\u{301}", w, cx),
