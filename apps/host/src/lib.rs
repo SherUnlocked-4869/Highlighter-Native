@@ -1,10 +1,9 @@
 mod surface;
+mod ui_process;
 use platform_win::*;
 use std::{
     cell::RefCell,
     io::{Read, Write},
-    os::windows::process::CommandExt,
-    process::{Child, Command, Stdio},
     ptr::null_mut,
     sync::{
         Arc,
@@ -12,6 +11,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use ui_process::UiChild;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -35,7 +35,7 @@ struct Warm {
     deadline: Option<Instant>,
 }
 impl Warm {
-    fn connect(hwnd: HWND, child: &mut Child) -> Option<Self> {
+    fn connect(hwnd: HWND, child: &mut UiChild) -> Option<Self> {
         let mut pipe = child.stdin.take()?;
         let mut events = child.stdout.take()?;
         let (tx, rx) = async_channel::bounded(1);
@@ -121,7 +121,7 @@ struct Host {
     icon: NOTIFYICONDATAW,
     restored: u32,
     hotkey: Option<bool>,
-    child: Option<Child>,
+    child: Option<UiChild>,
     embedded: Option<async_channel::Sender<()>>,
     warm_signal: Option<Warm>,
     grace_ms: u32,
@@ -164,10 +164,7 @@ fn open_ui(hwnd: HWND) {
         if s.bench {
             return;
         }
-        if s.child
-            .as_mut()
-            .is_some_and(|p| !matches!(p.try_wait(), Ok(Some(_))))
-        {
+        if s.child.as_ref().is_some_and(|p| !p.exited()) {
             if let Some(warm) = &mut s.warm_signal {
                 warm.wake();
                 unsafe {
@@ -181,18 +178,18 @@ fn open_ui(hwnd: HWND) {
             return;
         }
         if let Ok(path) = std::env::current_exe() {
-            let mut cmd = Command::new(path.with_file_name("highlighter-native.exe"));
-            cmd.arg("--secondary").creation_flags(CREATE_NO_WINDOW);
+            let mut args = vec!["--secondary"];
             s.warm_signal = None;
             if s.warm {
-                cmd.arg("--warm-ui")
-                    .args(s.trim_gpu.then_some("--trim-gpu"))
-                    .args(s.no_transitions.then_some("--no-transitions"))
-                    .args(s.layout.then_some("--verify-release"))
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped());
+                args.push("--warm-ui");
+                args.extend(s.trim_gpu.then_some("--trim-gpu"));
+                args.extend(s.no_transitions.then_some("--no-transitions"));
+                args.extend(s.layout.then_some("--verify-release"));
             }
-            s.child = cmd.spawn().ok();
+            let program = path.with_file_name("highlighter-native.exe");
+            s.child = UiChild::spawn(&program, &args, s.warm)
+                .inspect_err(|error| eprintln!("Could not start owned UI: {error}"))
+                .ok();
             if s.warm {
                 s.warm_signal = s
                     .child
@@ -275,7 +272,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return STATE.with_borrow(|s| {
                     s.child
                         .as_ref()
-                        .map(Child::id)
+                        .filter(|child| !child.exited())
+                        .map(UiChild::id)
                         .unwrap_or_else(std::process::id) as _
                 });
             }
@@ -311,7 +309,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     0
 }
 
-fn close_child(mut child: Child) {
+fn close_child(child: UiChild) {
     unsafe extern "system" fn close(hwnd: HWND, id: isize) -> i32 {
         unsafe {
             let mut pid = 0;
@@ -324,20 +322,19 @@ fn close_child(mut child: Child) {
         }
         1
     }
-    for i in 0..40 {
-        if !matches!(child.try_wait(), Ok(None)) {
+    for _ in 0..8 {
+        if child.exited() {
             return;
         }
-        if i % 5 == 0 {
-            unsafe {
-                EnumWindows(Some(close), child.id() as _);
-            }
+        unsafe {
+            EnumWindows(Some(close), child.id() as _);
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        if child.wait_ms(250) {
+            return;
+        }
     }
     // Only the owned disposable lab window has no persistent edits.
-    let _ = child.kill();
-    let _ = child.wait();
+    child.terminate();
 }
 pub fn run(embedded: Option<async_channel::Sender<()>>) {
     if initialize().is_err() {
