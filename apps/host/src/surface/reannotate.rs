@@ -81,7 +81,7 @@ impl Target {
 pub(super) struct Session {
     target: Target,
     view: Area,
-    region: Option<[Option<Area>; 3]>,
+    region: Option<[Option<Area>; 5]>,
 }
 
 fn scaled(value: i32, num: i32, den: i32) -> i32 {
@@ -262,10 +262,13 @@ pub(super) fn shape(hwnd: HWND) -> bool {
     let regions = CANVASES.with_borrow_mut(|all| {
         let c = all.get_mut(&hwnd)?;
         let view = c.editor.reedit.as_ref()?.view;
+        let [skip, hint] = c.history_bounds();
         let next = [
             Some(view),
             c.strip_bounds(),
             c.output_panel.as_ref().map(output_style::Panel::bounds),
+            skip,
+            hint,
         ];
         let session = c.editor.reedit.as_mut()?;
         if session.region == Some(next) {

@@ -32,6 +32,138 @@ fn with_bitmap(dc: HDC, w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> bool 
     }
 }
 
+// Blend through the current path clip. The temporary source is one pixel,
+// even for a translucent shape covering the entire display.
+fn tint(dc: HDC, area: Area, color: u32, percent: u8) -> bool {
+    with_bitmap(dc, 1, 1, |patch| unsafe {
+        SetPixelV(patch, 0, 0, color) != 0
+            && AlphaBlend(
+                dc,
+                area.x,
+                area.y,
+                area.w,
+                area.h,
+                patch,
+                0,
+                0,
+                1,
+                1,
+                BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: ((u16::from(percent) * 255 + 50) / 100) as u8,
+                    AlphaFormat: 0,
+                },
+            ) != 0
+    })
+}
+
+fn shape(dc: HDC, item: &Shape) -> bool {
+    let r = item.rect;
+    let (x, y, right, bottom) = (r.x, r.y, r.x + r.w, r.y + r.h);
+    let diameter = (2 * item.style.scaled(item.style.radius)).min(r.w).min(r.h);
+    unsafe {
+        let outline = || {
+            if item.tool == Tool::Ellipse {
+                Ellipse(dc, x, y, right, bottom) != 0
+            } else if diameter > 1 {
+                RoundRect(dc, x, y, right, bottom, diameter, diameter) != 0
+            } else {
+                Rectangle(dc, x, y, right, bottom) != 0
+            }
+        };
+        match item.style.fill {
+            1 if r.w > 1 && r.h > 1 => {
+                let saved = SaveDC(dc);
+                if saved == 0 {
+                    return false;
+                }
+                let ok = BeginPath(dc) != 0
+                    && outline()
+                    && EndPath(dc) != 0
+                    && SelectClipPath(dc, RGN_AND) != 0
+                    && tint(dc, r, item.style.color, 28);
+                if !ok {
+                    AbortPath(dc);
+                }
+                if RestoreDC(dc, saved) == 0 || !ok {
+                    return false;
+                }
+            }
+            2 => {
+                SetDCBrushColor(dc, item.style.color);
+                if SelectObject(dc, GetStockObject(DC_BRUSH)).is_null() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        outline()
+    }
+}
+
+fn line(dc: HDC, item: &Shape, p: Pt, q: Pt) -> bool {
+    let points = [POINT { x: p.0, y: p.1 }, POINT { x: q.0, y: q.1 }];
+    unsafe {
+        if Polyline(dc, points.as_ptr(), 2) == 0 {
+            return false;
+        }
+        if item.tool == Tool::Line || p == q {
+            return true;
+        }
+        // The shaft can be dashed. Arrowheads are always solid triangles.
+        SetDCBrushColor(dc, item.style.color);
+        if SelectObject(dc, GetStockObject(DC_BRUSH)).is_null()
+            || SelectObject(dc, GetStockObject(NULL_PEN)).is_null()
+        {
+            return false;
+        }
+        let head = |tip: Pt, from: Pt| {
+            let (dx, dy) = ((tip.0 - from.0) as f64, (tip.1 - from.1) as f64);
+            let size = f64::from((item.style.thickness(item.tool) * 3).max(10)) / dx.hypot(dy);
+            let point = |sign: f64| POINT {
+                x: tip.0 - ((dx * 0.8660254 + dy * sign) * size).round() as i32,
+                y: tip.1 - ((dy * 0.8660254 - dx * sign) * size).round() as i32,
+            };
+            let triangle = [POINT { x: tip.0, y: tip.1 }, point(0.5), point(-0.5)];
+            Polygon(dc, triangle.as_ptr(), 3) != 0
+        };
+        (!item.style.start_head || head(p, q)) && (!item.style.end_head || head(q, p))
+    }
+}
+
+fn outline_pen(item: &Shape) -> HPEN {
+    let width = item.style.thickness(item.tool);
+    if item.style.dash == 0
+        || !matches!(
+            item.tool,
+            Tool::Box | Tool::Ellipse | Tool::Line | Tool::Arrow
+        )
+    {
+        return unsafe { CreatePen(PS_SOLID, width, item.style.color) };
+    }
+    let n = width as u32;
+    let dashes = if item.style.dash == 1 {
+        [3 * n, 2 * n]
+    } else {
+        [n, (3 * n + 1) / 2]
+    };
+    let brush = LOGBRUSH {
+        lbStyle: BS_SOLID,
+        lbColor: item.style.color,
+        lbHatch: 0,
+    };
+    unsafe {
+        ExtCreatePen(
+            (PS_GEOMETRIC | PS_USERSTYLE | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
+            n,
+            &brush,
+            2,
+            dashes.as_ptr(),
+        )
+    }
+}
+
 fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
     let mut points: Vec<POINT> = item
         .path
@@ -59,7 +191,7 @@ fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
             return false;
         }
         let r = item.rect;
-        let pad = item.style.width * 2 + 2;
+        let pad = item.style.thickness(item.tool) / 2 + 2;
         let x = (r.x - pad).max(crop.x);
         let y = (r.y - pad).max(crop.y);
         let w = (r.x + r.w + pad).min(crop.x + crop.w) - x;
@@ -68,29 +200,9 @@ fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
             return true;
         }
         if item.tool == Tool::Highlight {
-            return with_bitmap(dc, 1, 1, |patch| {
-                SetPixelV(patch, 0, 0, item.style.color) != 0
-                    && AlphaBlend(
-                        dc,
-                        x,
-                        y,
-                        w,
-                        h,
-                        patch,
-                        0,
-                        0,
-                        1,
-                        1,
-                        BLENDFUNCTION {
-                            BlendOp: AC_SRC_OVER as u8,
-                            BlendFlags: 0,
-                            SourceConstantAlpha: 102,
-                            AlphaFormat: 0,
-                        },
-                    ) != 0
-            });
+            return tint(dc, Area { x, y, w, h }, item.style.color, item.style.alpha);
         }
-        let block = item.style.width * 2;
+        let block = item.style.scaled(12).max(1);
         let (pw, ph) = ((w / block).max(1), (h / block).max(1));
         !source.is_null()
             && with_bitmap(dc, pw, ph, |patch| {
@@ -192,24 +304,9 @@ impl Editor {
         let (p, q) = (item.point(item.path[0]), item.point(item.path[1]));
         unsafe {
             match item.tool {
-                Tool::Box => Rectangle(dc, x, y, right, bottom) != 0,
-                Tool::Ellipse => Ellipse(dc, x, y, right, bottom) != 0,
+                Tool::Box | Tool::Ellipse => shape(dc, item),
                 Tool::Pen | Tool::Highlight | Tool::Mosaic => stroke(dc, item, source, crop),
-                Tool::Line | Tool::Arrow => {
-                    let (dx, dy) = ((q.0 - p.0) as f64, (q.1 - p.1) as f64);
-                    let scale = ((11 + item.style.width) as f64 / dx.hypot(dy).max(1.)).min(0.6);
-                    let wing = |side: f64| POINT {
-                        x: q.0 - ((dx + dy * side) * scale).round() as i32,
-                        y: q.1 - ((dy - dx * side) * scale).round() as i32,
-                    };
-                    let q = POINT { x: q.0, y: q.1 };
-                    let path = [POINT { x: p.0, y: p.1 }, q, wing(0.5), q, wing(-0.5)];
-                    Polyline(
-                        dc,
-                        path.as_ptr(),
-                        if item.tool == Tool::Line { 2 } else { 5 },
-                    ) != 0
-                }
+                Tool::Line | Tool::Arrow => line(dc, item, p, q),
                 Tool::Text | Tool::Serial | Tool::Watermark => label(dc, item),
                 Tool::Lens => {
                     let l = item.lens_rect(crop);
@@ -221,7 +318,7 @@ impl Editor {
                         .any(|v| {
                             let pad = match v.tool {
                                 Tool::Mask => 0,
-                                Tool::Mosaic => v.style.width * 2 + 2,
+                                Tool::Mosaic => v.style.thickness(v.tool) / 2 + 2,
                                 _ => return false,
                             };
                             overlap(
@@ -258,13 +355,8 @@ impl Editor {
             if saved == 0 {
                 return false;
             }
-            let width = item.style.width
-                * if matches!(item.tool, Tool::Highlight | Tool::Mosaic) {
-                    4
-                } else {
-                    1
-                };
-            let pen = CreatePen(PS_SOLID, width, item.style.color);
+            let pen = outline_pen(item);
+            SetBkMode(dc, TRANSPARENT as i32);
             let ok = !pen.is_null()
                 && !SelectObject(dc, pen).is_null()
                 && !SelectObject(dc, GetStockObject(NULL_BRUSH)).is_null()

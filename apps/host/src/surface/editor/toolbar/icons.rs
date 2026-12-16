@@ -187,8 +187,68 @@ impl Drawing {
             }
         }
     }
+    fn parameter(&mut self, p: Parameter) {
+        use Parameter::*;
+        match p {
+            Fill(level) => {
+                self.tool(Tool::Box);
+                if level != 0 {
+                    for x in 2..if level == 1 { 9 } else { 16 } {
+                        self.path(&[(x, 2), (x, 15)]);
+                    }
+                }
+            }
+            Dash(0) => self.bar(1, 16, 8),
+            Dash(1) => {
+                for x in [1, 7, 13] {
+                    self.bar(x, x + 3, 8);
+                }
+            }
+            Dash(_) => {
+                for x in [1, 5, 9, 13, 17] {
+                    self.dot((x, 8), 1.8, 1);
+                }
+            }
+            Radius(0) => self.path(&[(2, 15), (2, 2), (15, 2)]),
+            Radius(4) => self.path(&[(2, 15), (2, 6), (3, 3), (6, 2), (15, 2)]),
+            Radius(_) => self.path(&[(2, 15), (2, 11), (3, 7), (5, 5), (7, 3), (11, 2), (15, 2)]),
+            StartHead | EndHead => {
+                self.bar(2, 15, 8);
+                let sign = if p == StartHead { 1 } else { -1 };
+                for i in 0..5 {
+                    let x = if sign == 1 { 2 + i } else { 15 - i };
+                    self.path(&[(x, 8 - i), (x, 8 + i)]);
+                }
+            }
+            Alpha(value) => {
+                self.tool(Tool::Watermark);
+                if value != 18 {
+                    for y in (if value == 28 { 10 } else { 4 })..=15 {
+                        let edge = if y < 9 {
+                            3 + (9 - y) * 2 / 3
+                        } else {
+                            3 + (y - 12).max(0) / 2
+                        };
+                        self.bar(edge, 17 - edge, y);
+                    }
+                }
+            }
+            Bold => {
+                self.stroke((5, 3), (5, 14), 2.5, 1);
+                for path in [
+                    &[(5, 3), (11, 3), (13, 5), (13, 6), (11, 8), (5, 8)][..],
+                    &[(10, 8), (13, 10), (13, 12), (11, 14), (5, 14)],
+                ] {
+                    for pair in path.windows(2) {
+                        self.stroke(pair[0], pair[1], 2., 1);
+                    }
+                }
+            }
+        }
+    }
     fn draw(&mut self, action: Action) -> bool {
         match action {
+            Action::Param(p) => self.parameter(p),
             Action::Pick(tool) => self.tool(tool),
             Action::Palette | Action::Color(_) => {
                 self.dot((8, 8), 14.5, 1);

@@ -1,4 +1,5 @@
 use super::*;
+mod history;
 mod icons;
 
 const TOOLS: &[(Action, &str)] = &[
@@ -17,6 +18,9 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Lens), "放大镜"),
     (Action::Sample, "取色"),
     (Action::Palette, "颜色"),
+    (Action::Width(2), "细"),
+    (Action::Width(4), "中"),
+    (Action::Width(8), "粗"),
     (Action::Undo, "撤销"),
     (Action::Redo, "重做"),
     (Action::Long, "长截图"),
@@ -50,11 +54,43 @@ const COLORS: &[(Action, &str)] = &[
 const EDGE: i32 = 7;
 const SIDE: i32 = 30;
 const GAP: i32 = 3;
-const WIDTHS: &[(Action, &str)] = &[
-    (Action::Width(2), "线宽 2"),
-    (Action::Width(4), "线宽 4"),
-    (Action::Width(8), "线宽 8"),
+type Group = &'static [(Action, &'static str)];
+const FILL: Group = &[
+    (Action::Param(Parameter::Fill(0)), "空心"),
+    (Action::Param(Parameter::Fill(1)), "半透明"),
+    (Action::Param(Parameter::Fill(2)), "实心"),
 ];
+const DASH: Group = &[
+    (Action::Param(Parameter::Dash(0)), "实线"),
+    (Action::Param(Parameter::Dash(1)), "虚线"),
+    (Action::Param(Parameter::Dash(2)), "点线"),
+];
+const RADIUS: Group = &[
+    (Action::Param(Parameter::Radius(0)), "直角"),
+    (Action::Param(Parameter::Radius(4)), "圆角 4"),
+    (Action::Param(Parameter::Radius(8)), "圆角 8"),
+];
+const HEADS: Group = &[
+    (Action::Param(Parameter::StartHead), "起点"),
+    (Action::Param(Parameter::EndHead), "终点"),
+];
+const ALPHA: Group = &[
+    (Action::Param(Parameter::Alpha(18)), "淡"),
+    (Action::Param(Parameter::Alpha(28)), "中"),
+    (Action::Param(Parameter::Alpha(45)), "浓"),
+];
+const WEIGHT: Group = &[(Action::Param(Parameter::Bold), "粗体")];
+fn groups(tool: Tool) -> &'static [Group] {
+    match tool {
+        Tool::Box => &[FILL, DASH, RADIUS],
+        Tool::Ellipse => &[FILL, DASH],
+        Tool::Line => &[DASH],
+        Tool::Arrow => &[DASH, HEADS],
+        Tool::Highlight => &[ALPHA],
+        Tool::Text => &[WEIGHT],
+        _ => &[],
+    }
+}
 const EXTRA: &[(Action, &str)] = &[
     (Action::Arrange, "层级"),
     (Action::Delete, "删除"),
@@ -71,7 +107,7 @@ fn separator(a: Action) -> bool {
 }
 
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, bool, i32),
+    key: (Area, Area, bool, Tool, i32),
     layout: Rc<Strip>,
 }
 
@@ -82,7 +118,7 @@ struct Strip {
     dividers: Vec<RECT>,
 }
 
-fn strip(area: Area, screen: Area, picker: bool, options: bool) -> Strip {
+fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
     let available = (screen.w - 20 - EDGE * 2).max(SIDE);
     let max_rows = ((screen.h - 12 - 2 * EDGE + GAP) / (SIDE + GAP)).max(1) as usize;
     let mut tools = TOOLS
@@ -91,8 +127,52 @@ fn strip(area: Area, screen: Area, picker: bool, options: bool) -> Strip {
         .filter(|(a, _)| picker || *a != Action::Sample)
         .collect::<Vec<_>>();
     let mut overflow = Vec::new();
-    let show_width = options && max_rows > 1 && available >= SIDE * 3 + GAP * 2;
-    let limit = max_rows - usize::from(show_width);
+    let groups = groups(tool);
+    let mut options = Vec::new();
+    let mut separators = Vec::new();
+    let (mut left, mut y) = (0, 0);
+    let mut options_width = 0;
+    for &group in groups {
+        let group_width = (SIDE + 2) * group.len() as i32 - 2;
+        if left > 0 && left + 12 + group_width > available {
+            left = 0;
+            y += SIDE + GAP;
+        }
+        if left > 0 {
+            separators.push(RECT {
+                left: left + 3,
+                right: left + 4,
+                top: y + 4,
+                bottom: y + SIDE - 4,
+            });
+            left += 10;
+        }
+        for &(action, label) in group {
+            if left + SIDE > available {
+                left = 0;
+                y += SIDE + GAP;
+            }
+            options.push((
+                action,
+                label,
+                RECT {
+                    left,
+                    right: left + SIDE,
+                    top: y,
+                    bottom: y + SIDE,
+                },
+            ));
+            options_width = options_width.max(left + SIDE);
+            left += SIDE + 2;
+        }
+    }
+    let option_rows = if options.is_empty() {
+        0
+    } else {
+        (y / (SIDE + GAP) + 1) as usize
+    };
+    let show_options = option_rows > 0 && option_rows < max_rows;
+    let limit = max_rows - if show_options { option_rows } else { 0 };
     // Keep the same groups and three-pixel gaps, wrapping on a narrow
     // display. Only move tools into More when complete rows cannot fit.
     let mut items = Vec::new();
@@ -138,12 +218,15 @@ fn strip(area: Area, screen: Area, picker: bool, options: bool) -> Strip {
             overflow.insert(0, t);
         }
     };
-    if !show_width {
-        overflow.extend_from_slice(WIDTHS);
+    if !show_options {
+        for &group in groups {
+            overflow.extend_from_slice(group);
+        }
     }
     overflow.extend_from_slice(EXTRA);
-    let h = EDGE * 2 + rows * (SIDE + GAP) - GAP + if show_width { SIDE + 4 } else { 0 };
-    let w = width + EDGE * 2;
+    let extra = if show_options { y + SIDE + 4 } else { 0 };
+    let h = EDGE * 2 + rows * (SIDE + GAP) - GAP + extra;
+    let w = width.max(if show_options { options_width } else { 0 }) + EDGE * 2;
     let x = (area.x + area.w - w).clamp(6, (screen.w - w - 6).max(6));
     let below = area.y + area.h + 10;
     let above = below + h > screen.h - 6 && area.y - 10 - h >= 6;
@@ -155,28 +238,27 @@ fn strip(area: Area, screen: Area, picker: bool, options: bool) -> Strip {
         (area.y + area.h - h - 10).clamp(6, (screen.h - h - 6).max(6))
     };
     // Flip the second row along with the main strip as in capture.css.
-    let dy = y + EDGE + if show_width && above { SIDE + 4 } else { 0 };
+    let dy = y + EDGE + if above { extra } else { 0 };
     for r in items.iter_mut().map(|(_, _, r)| r).chain(&mut dividers) {
         r.left += x + EDGE;
         r.right += x + EDGE;
         r.top += dy;
         r.bottom += dy;
     }
-    if show_width {
-        let top = if above { y + EDGE } else { y + h - EDGE - SIDE };
-        for (i, &(a, label)) in WIDTHS.iter().enumerate() {
-            let left = x + EDGE + i as i32 * (SIDE + GAP);
-            items.push((
-                a,
-                label,
-                RECT {
-                    left,
-                    top,
-                    right: left + SIDE,
-                    bottom: top + SIDE,
-                },
-            ));
+    if show_options {
+        let top = if above {
+            y + EDGE
+        } else {
+            y + h - EDGE - extra + 4
+        };
+        for rect in options.iter_mut().map(|(_, _, r)| r).chain(&mut separators) {
+            rect.left += x + EDGE;
+            rect.right += x + EDGE;
+            rect.top += top;
+            rect.bottom += top;
         }
+        items.extend(options);
+        dividers.extend(separators);
     }
     Strip {
         outer: Area { x, y, w, h },
@@ -191,7 +273,7 @@ pub(in crate::surface) fn buttons(
     a: Area,
     screen: Area,
 ) -> impl Iterator<Item = (Action, &'static str, RECT)> {
-    strip(a, screen, true, false).items.into_iter()
+    strip(a, screen, true, Tool::Select).items.into_iter()
 }
 
 fn round(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
@@ -245,6 +327,8 @@ impl Editor {
             Action::OutputStyle => self.output.enabled,
             Action::Color(c) => style.color == c,
             Action::Width(w) => style.width == w,
+            Action::Param(p) => style.active(p),
+            Action::SkipHistory => self.skip_history,
             _ => false,
         }
     }
@@ -354,23 +438,12 @@ impl Canvas {
             .editor
             .current()
             .map_or(self.editor.tool, |item| item.tool);
-        let options = matches!(
-            tool,
-            Tool::Box
-                | Tool::Ellipse
-                | Tool::Arrow
-                | Tool::Line
-                | Tool::Pen
-                | Tool::Highlight
-                | Tool::Mosaic
-                | Tool::Text
-        );
         let dpi = self.editor.strip_dpi.max(96);
         let key = (
             self.image_view(),
             self.screen,
             self.editor.show_picker,
-            options,
+            tool,
             dpi,
         );
         let mut cache = self.editor.strip_cache.borrow_mut();
@@ -385,7 +458,7 @@ impl Canvas {
             w: r.w * 96 / dpi,
             h: r.h * 96 / dpi,
         };
-        let mut layout = strip(dip(key.0), dip(self.screen), key.2, options);
+        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool);
         let px = |v: i32| (v * dpi + 48) / 96;
         for rect in layout
             .items
@@ -430,6 +503,11 @@ impl Canvas {
         if !self.editing || self.editor.hide_tools {
             return None;
         }
+        if self.history_bounds()[0]
+            .is_some_and(|r| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y))
+        {
+            return Some(Action::SkipHistory);
+        }
         self.strip()
             .items
             .iter()
@@ -464,9 +542,9 @@ impl Canvas {
             if let Some(a) = self.strip_bounds() {
                 let dirty = RECT {
                     left: 0,
-                    top: a.y - 36,
+                    top: a.y - 200,
                     right: self.screen.w,
-                    bottom: a.y + a.h + 36,
+                    bottom: a.y + a.h + 200,
                 };
                 InvalidateRect(hwnd, &dirty, 0);
             }
@@ -551,6 +629,7 @@ impl Canvas {
                     hint = Some((r, label));
                 }
             }
+            history::paint(self, dc);
             if let Some((r, label)) = hint {
                 tooltip(dc, self.screen, a, r, label);
             }
