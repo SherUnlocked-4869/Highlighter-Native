@@ -148,7 +148,7 @@ impl Packed {
         private: bool,
     ) -> Result<(), &'static str> {
         unsafe {
-            if hwnd.is_null() || GetForegroundWindow() != hwnd {
+            if hwnd.is_null() || !session::foreground(hwnd) {
                 return Err("窗口已切换，未复制");
             }
             let policy = platform_win::ClipboardPolicy::prepare(private)?;
@@ -157,10 +157,15 @@ impl Packed {
             }
             publish_locked(
                 &mut self.handle,
-                prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
-                    && GetForegroundWindow() == hwnd,
+                GetOpenClipboardWindow() == hwnd
+                    && prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
+                    && session::foreground(hwnd),
                 || EmptyClipboard() != 0,
-                |handle| policy.publish(hwnd, || !SetClipboardData(CF_DIB, handle).is_null()),
+                |handle| {
+                    policy.publish(hwnd, || {
+                        session::foreground(hwnd) && !SetClipboardData(CF_DIB, handle).is_null()
+                    })
+                },
                 || CloseClipboard() != 0,
             )
         }

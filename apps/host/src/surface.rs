@@ -211,6 +211,53 @@ struct CopyPress {
     snapshot: (u32, HWND),
     private: bool,
 }
+
+fn output(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Copy | Action::Save | Action::Pin | Action::Recognize
+    )
+}
+
+fn allow_press(action: Action, msg: u32, foreground: bool) -> bool {
+    !output(action) || (msg == WM_LBUTTONDOWN && foreground)
+}
+
+fn allow_release(action: Action, captured: bool, foreground: bool) -> bool {
+    !output(action) || (captured && foreground)
+}
+
+fn first_press(lp: isize) -> bool {
+    lp & (1 << 30) == 0
+}
+
+fn cancel_intent(editor: &mut Editor, msg: u32) {
+    match msg {
+        WM_IME_STARTCOMPOSITION => editor.composing = true,
+        WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_INPUTLANGCHANGE => editor.composing = false,
+        _ => {}
+    }
+    editor.cancel();
+}
+
+fn interrupt(hwnd: HWND, msg: u32) {
+    update(hwnd, |c| {
+        if c.anchor.take().is_some() {
+            c.selection = Area::default();
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }
+        cancel_intent(&mut c.editor, msg);
+    });
+    // ReleaseCapture may synchronously deliver WM_CAPTURECHANGED.
+    if msg != WM_CAPTURECHANGED && unsafe { GetCapture() } == hwnd {
+        unsafe {
+            ReleaseCapture();
+        }
+    }
+}
+
 fn execute(hwnd: HWND, action: Action) {
     dispatch(hwnd, action, None, false)
 }
@@ -238,9 +285,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             }),
             Action::Recognize => session::start(hwnd),
             Action::Save | Action::Copy => {
-                if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0
-                    || GetForegroundWindow() != hwnd
-                {
+                if !session::foreground(hwnd) {
                     return;
                 }
                 if action == Action::Save {
@@ -268,6 +313,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 SetTimer(hwnd, FEEDBACK, 2200, None);
             }
             Action::Pin => {
+                // Non-activating lab windows use Enter to exercise in-memory pinning.
+                if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
+                    && !session::foreground(hwnd)
+                {
+                    return;
+                }
                 let mut target = None;
                 update(hwnd, |c| {
                     let a = c.selection;
@@ -311,6 +362,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     if matches!(
         msg,
         WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
             | WM_MOUSEMOVE
             | WM_LBUTTONUP
             | WM_KEYDOWN
@@ -360,16 +412,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_TIMER if wp == export::TIMER => export::progress(hwnd),
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let Some(button) = CANVASES.with_borrow(|all| {
                     let c = all.get(&hwnd)?;
                     let button = c.button(p);
                     if !c.pass.interactive()
-                        || (button == Some(Action::Recognize)
-                            && (c.editor.composing
-                                || c.editor.busy()
-                                || session::waiting()
-                                || !session::foreground(hwnd)))
+                        || c.editor.composing
+                        || c.editor.busy()
+                        || c.anchor.is_some()
+                        || button.is_some_and(|a| !allow_press(a, msg, session::foreground(hwnd)))
+                        || (button == Some(Action::Recognize) && session::waiting())
                     {
                         return None;
                     }
@@ -387,10 +439,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if let Some(action) = button {
                         c.editor.pressed = Some(action);
                         c.editor.copy_start = None;
-                        if action == Action::Copy
-                            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
-                            && GetForegroundWindow() == hwnd
-                        {
+                        if action == Action::Copy {
                             c.editor.copy_start = Some(CopyPress {
                                 snapshot: (GetClipboardSequenceNumber(), GetClipboardOwner()),
                                 private: wp & SHIFT_HELD != 0,
@@ -431,8 +480,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         redraw = true;
                     }
                 });
-                if msg == WM_LBUTTONUP && GetCapture() == hwnd {
-                    ReleaseCapture();
+                if msg == WM_LBUTTONUP {
+                    let captured = GetCapture() == hwnd;
+                    if captured {
+                        ReleaseCapture();
+                    }
+                    if run.is_some_and(|a| !allow_release(a, captured, session::foreground(hwnd))) {
+                        return 0;
+                    }
                 }
                 if run == Some(Action::Copy) {
                     if let Some(press) = copy_start {
@@ -451,23 +506,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
-            WM_CAPTURECHANGED | WM_CANCELMODE => update(hwnd, |c| {
-                if c.anchor.take().is_some() {
-                    c.selection = Area::default();
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
-                c.editor.cancel()
-            }),
-            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
-                update(hwnd, |c| {
-                    c.editor.composing = msg == WM_IME_STARTCOMPOSITION;
-                    if c.editor.composing || msg == WM_KILLFOCUS {
-                        session::changed(hwnd);
-                    }
-                    if c.editor.pressed == Some(Action::Recognize) {
-                        c.editor.pressed = None;
-                    }
-                });
+            WM_CAPTURECHANGED | WM_CANCELMODE => interrupt(hwnd, msg),
+            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_INPUTLANGCHANGE => {
+                session::changed(hwnd);
+                interrupt(hwnd, msg);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_KEYDOWN
@@ -476,30 +518,25 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
-            WM_KEYDOWN if wp == VK_ESCAPE as usize => {
+            WM_KEYDOWN if wp == VK_ESCAPE as usize && first_press(lp) => {
                 DestroyWindow(hwnd);
             }
             WM_KEYDOWN
-                if wp == VK_O as usize
-                    && GetKeyState(VK_CONTROL.into()) < 0
-                    && GetKeyState(VK_SHIFT.into()) < 0
-                    && GetKeyState(VK_MENU.into()) >= 0 =>
-            {
-                if lp & (1 << 30) == 0 {
-                    execute(hwnd, Action::Recognize);
-                }
-            }
-            WM_KEYDOWN
-                if wp == VK_C as usize
+                if matches!(wp as u16, VK_C | VK_O | VK_S)
                     && GetKeyState(VK_CONTROL.into()) < 0
                     && GetKeyState(VK_MENU.into()) >= 0 =>
             {
-                if lp & (1 << 30) == 0 {
-                    let private = GetKeyState(VK_SHIFT.into()) < 0;
-                    dispatch(hwnd, Action::Copy, None, private);
+                if first_press(lp) {
+                    let shift = GetKeyState(VK_SHIFT.into()) < 0;
+                    match wp as u16 {
+                        VK_C => dispatch(hwnd, Action::Copy, None, shift),
+                        VK_S => execute(hwnd, Action::Save),
+                        VK_O if shift => execute(hwnd, Action::Recognize),
+                        _ => {}
+                    }
                 }
             }
-            WM_KEYDOWN if wp == VK_RETURN as usize => execute(hwnd, Action::Pin),
+            WM_KEYDOWN if wp == VK_RETURN as usize && first_press(lp) => execute(hwnd, Action::Pin),
             WM_KEYDOWN if wp == VK_F2 as usize => execute(hwnd, Action::Pick(Tool::Pen)),
             WM_KEYDOWN if wp == VK_F3 as usize => execute(hwnd, Action::Pick(Tool::Box)),
             WM_KEYDOWN if wp == VK_F4 as usize => execute(hwnd, Action::Pick(Tool::Arrow)),
@@ -510,7 +547,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     VK_F6 | VK_F7 | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
                 ) =>
             {
-                if wp != VK_F7 as usize || lp & (1 << 30) == 0 {
+                if wp != VK_F7 as usize || first_press(lp) {
                     session::changed(hwnd);
                     update(hwnd, |c| {
                         c.reframe(wp as u16, GetKeyState(VK_SHIFT.into()) < 0)
@@ -523,20 +560,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| c.reframe(VK_A, false));
                 InvalidateRect(hwnd, null_mut(), 0);
             }
-            // Copy and OCR are handled at key down. Ignore their translated controls.
-            WM_CHAR if matches!(wp, 3 | 15) => {}
-            WM_CHAR if matches!(wp, 19 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
-                if wp == 19 && lp & (1 << 30) != 0 {
-                    return 0;
-                }
-                execute(
-                    hwnd,
-                    match wp {
-                        19 => Action::Save,
-                        25 => Action::Redo,
-                        _ => Action::Undo,
-                    },
-                );
+            // Copy, OCR and save are handled at key down. A translated control can
+            // arrive after the modifier, focus or composition state has changed.
+            WM_CHAR if matches!(wp, 3 | 15 | 19) => {}
+            WM_CHAR if matches!(wp, 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
+                execute(hwnd, if wp == 25 { Action::Redo } else { Action::Undo });
             }
             WM_CHAR => {
                 update(hwnd, |c| {
@@ -550,6 +578,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_RBUTTONUP | WM_HOTKEY => {
                 if let Some(request) = pin::request(msg, wp, lp) {
                     session::changed(hwnd);
+                    interrupt(hwnd, msg);
                     pin::change(hwnd, request);
                 }
             }
@@ -635,6 +664,7 @@ fn show(owner: HWND, quiet: bool, c: Canvas) {
     unsafe {
         let instance = GetModuleHandleW(null_mut());
         let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpszClassName: CLASS,
             hInstance: instance,
             hCursor: LoadCursorW(null_mut(), IDC_CROSS),
@@ -732,6 +762,45 @@ pub fn smoke(index: usize) {
             GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)
         );
     }
+}
+
+#[test]
+fn intent_guard_capture_commands() {
+    let mut editor = Editor::default();
+    for action in [Action::Copy, Action::Save, Action::Recognize, Action::Pin] {
+        assert!(allow_press(action, WM_LBUTTONDOWN, true));
+        assert!(!allow_press(action, WM_LBUTTONDOWN, false));
+        assert!(!allow_press(action, WM_LBUTTONDBLCLK, true));
+        assert!(allow_release(action, true, true));
+        assert!(!allow_release(action, false, true));
+        assert!(!allow_release(action, true, false));
+        for msg in [
+            WM_KILLFOCUS,
+            WM_IME_STARTCOMPOSITION,
+            WM_IME_ENDCOMPOSITION,
+            WM_INPUTLANGCHANGE,
+            WM_CANCELMODE,
+            WM_CAPTURECHANGED,
+            WM_RBUTTONUP,
+            WM_HOTKEY,
+        ] {
+            editor.pressed = Some(action);
+            editor.copy_start = (action == Action::Copy).then_some(CopyPress {
+                snapshot: (41, null_mut()),
+                private: true,
+            });
+            cancel_intent(&mut editor, msg);
+            assert!(!editor.busy() && editor.copy_start.is_none());
+            assert_eq!(editor.composing, msg == WM_IME_STARTCOMPOSITION);
+        }
+    }
+    // Editing probes deliberately use non-activating windows without capture.
+    for action in [Action::Pick(Tool::Mask), Action::Undo, Action::Redo] {
+        assert!(allow_press(action, WM_LBUTTONDBLCLK, false));
+        assert!(allow_release(action, false, false));
+    }
+    assert!(first_press(1));
+    assert!(!first_press((1 << 30) | 1));
 }
 
 #[test]
