@@ -1,6 +1,6 @@
 # Highlighter Native 新会话交接
 
-2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。本地入口 `target/release/highlighter-host.exe` 对应 `d9e9464`，后续受控投递开发构建截至 `da5416c`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[最新操作](../README.md)和[本批进度](progress.md)。
+2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。本地入口 `target/release/highlighter-host.exe` 对应 `494c86c`，受控投递开发构建截至 `da5416c`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[最新操作](../README.md)和[本批进度](progress.md)。
 
 ## 用户最新要求，优先执行
 
@@ -20,7 +20,9 @@
 
 ## 接续优先级
 
-最新 release 已加入贴图拖动边界和右键保护、划词中断取消、识字结果 Ctrl+T 复制与 Ctrl+Shift+T 请求跳过历史。面板按序号排除自己的复制，停止记录时撤销未完成的读取，图片去重保留全像素核对。三程序编译通过，五项新增无窗口用例合并一次通过，勿重跑 `interaction_a_`。未实测物理操作、真实复制、DPI 或性能，未重打包。
+最新 release 支持截图标注整组删除组合字素，划词浮条侧边定位和双排布局，剪贴板 Tab 导航、分类左右切换、结果与长预览翻页、动态焦点恢复。普通 Enter 按当前焦点执行。三程序编译通过，三项新增纯逻辑用例合并一次通过，勿重跑 `keyboard_a_`。未实测读屏、物理输入、输入法和高 DPI，未重打包。
+
+前一批加入贴图拖动边界和右键保护、划词中断取消、识字结果 Ctrl+T 复制与 Ctrl+Shift+T 请求跳过历史。面板按序号排除自己的复制，停止记录时撤销未完成的读取，图片去重保留全像素核对。三程序编译通过，五项新增无窗口用例合并一次通过，勿重跑 `interaction_a_`。未实测物理操作、真实复制、DPI 或性能，未重打包。
 
 A-04 新增 `input-probe` 开发入口 `--secondary --clipboard --clipboard-isolated-edit`，两程序在 `target/debug/` 已编译，**没有运行**。副屏面板可用一次性票据把固定选文送到新建非交互窗口站的自有多行 EDIT，回执要求 WM_PASTE、OCR 同时在途及进程退出成功。旧环境建站失败条件未变，禁止尝试该入口、重复诊断或改用交互站。原 `--clipboard-media-probe` 证据仍仅限 EM_REPLACESEL。见[本批进度](progress.md)。
 
