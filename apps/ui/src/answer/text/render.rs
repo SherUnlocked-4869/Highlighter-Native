@@ -254,7 +254,7 @@ impl Layout<'_> {
         body
     }
 
-    fn table(&mut self, index: usize, widths: &[usize], rows: &[Vec<Range<usize>>]) -> Div {
+    fn table(&mut self, widths: &[usize], rows: &[Vec<Range<usize>>]) -> Div {
         let units = widths.iter().sum::<usize>() as f32;
         let mut table = div()
             .w_full()
@@ -283,13 +283,7 @@ impl Layout<'_> {
             }
             table = table.child(band);
         }
-        div().my(px(10.)).child(
-            div()
-                .id(("table", index))
-                .w_full()
-                .overflow_x_scroll()
-                .child(table),
-        )
+        table
     }
 }
 
@@ -298,6 +292,7 @@ impl Document {
         &self,
         selected: Option<Range<usize>>,
         viewport: &Viewport,
+        cx: &Context<Answer>,
     ) -> (Div, Rc<[Region]>) {
         let retain = self.text.len() >= 256 || self.blocks.len() >= 8;
         let mut previous = None;
@@ -336,6 +331,7 @@ impl Document {
         } else {
             div().w_full().min_w_0()
         };
+        let mut horizontal = self.horizontal.iter();
         for (i, block) in self.blocks.iter().enumerate() {
             layout.row += 1;
             match block {
@@ -367,11 +363,12 @@ impl Document {
                     body = body.child(div().my(px(16.)).h(px(1.)).w_full().bg(rgb(LINE)));
                 }
                 Block::Code(range) => {
-                    body = body.child(
+                    body = body.child(scroll::wide(
+                        horizontal.next().unwrap(),
+                        cx,
                         div()
                             .id(("code", i))
                             .w_full()
-                            .my(px(10.))
                             .px(px(16.))
                             .py(px(14.))
                             .rounded_md()
@@ -382,12 +379,20 @@ impl Document {
                             .text_size(px(12.6))
                             .line_height(px(21.4))
                             .whitespace_nowrap()
-                            .overflow_x_scroll()
                             .flex()
                             .child(layout.piece(range).flex_none()),
-                    );
+                    ));
                 }
-                Block::Table { widths, rows } => body = body.child(layout.table(i, widths, rows)),
+                Block::Table { widths, rows } => {
+                    body = body.child(scroll::wide(
+                        horizontal.next().unwrap(),
+                        cx,
+                        div()
+                            .id(("table", i))
+                            .w_full()
+                            .child(layout.table(widths, rows)),
+                    ));
+                }
             }
         }
         let regions: Rc<[Region]> = layout.regions.into();

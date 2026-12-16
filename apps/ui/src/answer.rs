@@ -481,7 +481,7 @@ impl Answer {
                             None => Status::Streaming,
                         };
                         if !chunk.is_empty() || finished {
-                            turn.answer = Document::markdown(&turn.raw, !finished);
+                            turn.answer.update_markdown(&turn.raw, !finished);
                         }
                         // A new delta invalidates the active Markdown layout.
                         // Coalesce more tokens during a live resize of long text.
@@ -544,7 +544,7 @@ impl Answer {
             });
         } else if let Some(turn) = self.turns.last_mut() {
             turn.status = Status::Stopped(reason);
-            turn.answer = Document::markdown(&turn.raw, false);
+            turn.answer.update_markdown(&turn.raw, false);
         }
         self.finish(w, cx);
         cx.notify();

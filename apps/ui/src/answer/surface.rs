@@ -166,6 +166,7 @@ impl Answer {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .py(px(16.))
             .pl(px(16.))

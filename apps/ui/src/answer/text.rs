@@ -42,6 +42,7 @@ pub(super) struct Document {
     links: Vec<(Range<usize>, String)>,
     blocks: Vec<Block>,
     streaming: bool,
+    pub(super) horizontal: Vec<ScrollHandle>,
     frame: RefCell<Option<render::Frame>>,
 }
 
@@ -166,15 +167,30 @@ impl Document {
     }
 
     pub(super) fn markdown(raw: &str, streaming: bool) -> Self {
+        let mut doc = Self::default();
+        doc.update_markdown(raw, streaming);
+        doc
+    }
+
+    pub(super) fn update_markdown(&mut self, raw: &str, streaming: bool) {
         let md = Markdown::parse(raw);
-        Self {
+        // Keep an in-progress pan on the same code block as the reply grows.
+        let mut horizontal = std::mem::take(&mut self.horizontal);
+        let count = md
+            .blocks
+            .iter()
+            .filter(|block| matches!(block, Block::Code(_) | Block::Table { .. }))
+            .count();
+        horizontal.resize_with(count, ScrollHandle::new);
+        *self = Self {
             text: md.text.into(),
             spans: md.spans,
             links: md.links,
             blocks: md.blocks,
             streaming,
+            horizontal,
             frame: RefCell::default(),
-        }
+        };
     }
 }
 
@@ -367,7 +383,7 @@ impl Answer {
             .selection
             .as_ref()
             .and_then(|s| s.range(part, &doc.text));
-        let (body, layout) = doc.render(selected, &self.flow);
+        let (body, layout) = doc.render(selected, &self.flow, cx);
         let mut body = body;
         if let Some(edge) = self.selection.as_ref().and_then(|s| s.edge.as_ref()) {
             // Only painted text is eligible. Using the content mask excludes

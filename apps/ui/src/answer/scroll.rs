@@ -6,6 +6,39 @@ use gpui::{MouseButton, MouseDownEvent, Pixels, Point, ScrollEvent, canvas, fill
 pub(super) struct Drag {
     scroll: ScrollHandle,
     grab: Pixels,
+    axis: Axis,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Axis {
+    X,
+    Y,
+}
+
+impl Axis {
+    fn at(self, pos: Point<Pixels>) -> Pixels {
+        match self {
+            Self::X => pos.x,
+            Self::Y => pos.y,
+        }
+    }
+
+    fn length(self, bounds: Bounds<Pixels>) -> Pixels {
+        match self {
+            Self::X => bounds.size.width,
+            Self::Y => bounds.size.height,
+        }
+    }
+
+    fn move_to(self, scroll: &ScrollHandle, distance: Pixels) {
+        let next = -distance.clamp(px(0.), self.at(scroll.max_offset()).max(px(0.)));
+        let mut offset = scroll.offset();
+        match self {
+            Self::X => offset.x = next,
+            Self::Y => offset.y = next,
+        }
+        scroll.set_offset(offset);
+    }
 }
 
 struct Track {
@@ -13,45 +46,77 @@ struct Track {
     travel: Pixels,
 }
 
-fn track(scroll: &ScrollHandle) -> Option<Track> {
+fn track(scroll: &ScrollHandle, axis: Axis) -> Option<Track> {
     let bounds = scroll.bounds();
-    let height = bounds.size.height;
-    let max = scroll.max_offset().y;
-    if max <= px(0.) || height <= px(20.) {
+    let extent = axis.length(bounds);
+    let max = axis.at(scroll.max_offset());
+    if max <= px(0.) || extent <= px(20.) {
         return None;
     }
-    let length = (height * (height / (height + max))).max(px(20.));
-    let travel = height - length;
-    let offset = (-scroll.offset().y / max).clamp(0., 1.);
+    let length = (extent * (extent / (extent + max))).max(px(20.));
+    let travel = extent - length;
+    let offset = (-axis.at(scroll.offset()) / max).clamp(0., 1.);
     Some(Track {
-        thumb: Bounds::new(
-            point(bounds.right() - px(7.), bounds.top() + travel * offset),
-            size(px(5.), length),
-        ),
+        thumb: match axis {
+            Axis::Y => Bounds::new(
+                point(bounds.right() - px(7.), bounds.top() + travel * offset),
+                size(px(5.), length),
+            ),
+            Axis::X => Bounds::new(
+                point(bounds.left() + travel * offset, bounds.bottom() + px(2.)),
+                size(length, px(5.)),
+            ),
+        },
         travel,
     })
 }
 
-fn move_to(scroll: &ScrollHandle, top: Pixels) {
-    let y = -top.clamp(px(0.), scroll.max_offset().y.max(px(0.)));
-    scroll.set_offset(point(scroll.offset().x, y));
+pub(super) fn wide(
+    scroll: &ScrollHandle,
+    cx: &Context<Answer>,
+    body: gpui::Stateful<gpui::Div>,
+) -> gpui::Div {
+    let wheel = scroll.clone();
+    div()
+        .relative()
+        .my(px(10.))
+        .child(
+            body.overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(scroll),
+        )
+        .child(rail(scroll, Axis::X, cx))
+        .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+            // Keep a vertical wheel over code scrolling the conversation.
+            // The scroller itself already handles a native horizontal gesture.
+            let delta = e.delta.pixel_delta(px(23.8));
+            if e.modifiers.shift && delta.x == px(0.) && wheel.max_offset().x > px(0.) {
+                Axis::X.move_to(&wheel, -wheel.offset().x - delta.y);
+                this.follow_stream = false;
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
 }
 
 pub(super) fn bar(scroll: &ScrollHandle, cx: &Context<Answer>) -> gpui::Div {
+    rail(scroll, Axis::Y, cx)
+}
+
+fn rail(scroll: &ScrollHandle, axis: Axis, cx: &Context<Answer>) -> gpui::Div {
     let paint = scroll.clone();
     let press = scroll.clone();
     let wheel = scroll.clone();
     div()
         .absolute()
-        .top(px(0.))
         .right(px(0.))
-        .w(px(9.))
-        .h_full()
+        .when(axis == Axis::Y, |d| d.top(px(0.)).w(px(9.)).h_full())
+        .when(axis == Axis::X, |d| d.bottom(px(-9.)).h(px(9.)).w_full())
         .child(
             canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
-                    if let Some(track) = track(&paint) {
+                    if let Some(track) = track(&paint, axis) {
                         let hover = track.thumb.contains(&window.mouse_position());
                         let ink = if hover { 0x53677bd9 } else { 0x6474868c };
                         window.paint_quad(fill(track.thumb, gpui::rgba(ink)).corner_radii(px(2.5)));
@@ -63,34 +128,32 @@ pub(super) fn bar(scroll: &ScrollHandle, cx: &Context<Answer>) -> gpui::Div {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                let Some(track) = track(&press) else {
+                let Some(track) = track(&press, axis) else {
                     return;
                 };
                 this.follow_stream = false;
                 w.focus(&this.focus, cx);
-                if e.position.y >= track.thumb.top() && e.position.y <= track.thumb.bottom() {
+                let grab = axis.at(e.position) - axis.at(track.thumb.origin);
+                if grab >= px(0.) && grab <= axis.length(track.thumb) {
                     this.scrollbar = Some(Drag {
                         scroll: press.clone(),
-                        grab: e.position.y - track.thumb.top(),
+                        grab,
+                        axis,
                     });
                 } else {
-                    let page = press.bounds().size.height;
-                    let delta = if e.position.y < track.thumb.top() {
-                        -page
-                    } else {
-                        page
-                    };
-                    move_to(&press, -press.offset().y + delta);
+                    let page = axis.length(press.bounds());
+                    let delta = if grab < px(0.) { -page } else { page };
+                    axis.move_to(&press, -axis.at(press.offset()) + delta);
                 }
                 cx.stop_propagation();
                 cx.notify();
             }),
         )
         .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-            let dy = e.delta.pixel_delta(px(23.8)).y;
-            let old = wheel.offset().y;
-            move_to(&wheel, -old - dy);
-            if wheel.offset().y != old {
+            let delta = axis.at(e.delta.pixel_delta(px(23.8)));
+            let old = axis.at(wheel.offset());
+            axis.move_to(&wheel, -old - delta);
+            if axis.at(wheel.offset()) != old {
                 this.follow_stream = false;
                 cx.stop_propagation();
                 cx.notify();
@@ -120,7 +183,7 @@ impl Answer {
                 return false;
             };
             let old = scroll.offset().y;
-            move_to(scroll, -old + delta);
+            Axis::Y.move_to(scroll, -old + delta);
             old != scroll.offset().y
         };
         let inner = match part {
@@ -129,6 +192,27 @@ impl Answer {
                 .turns
                 .get(i)
                 .is_some_and(|turn| !turn.expanded && edge(&turn.preview, true)),
+            text::Part::Result(i) => self.turns.get(i).is_some_and(|turn| {
+                turn.answer.horizontal.iter().any(|scroll| {
+                    let bounds = scroll.bounds();
+                    if scroll.max_offset().x <= px(0.)
+                        || pos.y < bounds.top()
+                        || pos.y > bounds.bottom()
+                    {
+                        return false;
+                    }
+                    let delta = if pos.x < bounds.left() + px(12.) {
+                        -step
+                    } else if pos.x > bounds.right() - px(12.) {
+                        step
+                    } else {
+                        return false;
+                    };
+                    let old = scroll.offset().x;
+                    Axis::X.move_to(scroll, -old + delta);
+                    scroll.offset().x != old
+                })
+            }),
             _ => false,
         };
         inner || edge(&self.scroll, false)
@@ -139,10 +223,11 @@ impl Answer {
             self.extend(pos, released, cx);
             return;
         };
-        if let Some(track) = track(&drag.scroll) {
-            let top = pos.y - drag.scroll.bounds().top() - drag.grab;
+        let axis = drag.axis;
+        if let Some(track) = track(&drag.scroll, axis) {
+            let top = axis.at(pos) - axis.at(drag.scroll.bounds().origin) - drag.grab;
             let ratio = (top / track.travel).clamp(0., 1.);
-            move_to(&drag.scroll, drag.scroll.max_offset().y * ratio);
+            axis.move_to(&drag.scroll, axis.at(drag.scroll.max_offset()) * ratio);
         }
         if released {
             self.scrollbar = None;
@@ -166,7 +251,7 @@ impl Answer {
             _ => return false,
         };
         self.follow_stream = false;
-        move_to(scroll, next);
+        Axis::Y.move_to(scroll, next);
         cx.notify();
         true
     }
