@@ -81,6 +81,7 @@ mod custom;
 mod general;
 mod output;
 use general::rgb;
+use output::Folder;
 mod history;
 mod models;
 mod prompts;
@@ -208,7 +209,7 @@ struct Home {
     rail_model: Option<String>,
     general: general::General,
     system: system::System,
-    output: output::Output,
+    folders: [output::Output; 2],
     mask: Entity<input::TextInput>,
     double_copy: bool,
     shots: Option<Entity<shots::Gallery>>,
@@ -431,6 +432,8 @@ impl Home {
                     (1, 0, "启用划词工具栏"),
                     (1, 0, "剪贴板兼容模式"),
                     (1, 0, "搜索引擎"),
+                    (1, 0, "内置功能设置"),
+                    (1, 0, "保存划词工具设置"),
                     (1, 0, "功能与顺序"),
                     (1, 0, "翻译提示词"),
                     (1, 0, "解释提示词"),
@@ -459,6 +462,7 @@ impl Home {
                     (2, 0, "清空普通记录"),
                     (2, 0, "清空全部记录（含置顶）"),
                     (3, 0, "截图导出目录"),
+                    (3, 0, "截图历史存储目录"),
                     (3, 0, "截图选区遮罩"),
                     (3, 0, "双击复制截图"),
                     (3, 0, "截图时包含主界面"),
@@ -509,6 +513,8 @@ impl Home {
                         "打开历史面板" => "刷新",
                         "搜索引擎" => "Bing 百度 Google",
                         "识别图中文字" => "OCR 索引",
+                        "截图导出目录" => "保存目录 save directory",
+                        "截图历史存储目录" => "历史目录 保存路径 history directory",
                         _ => "",
                     };
                     add(page, tab, name, keywords);
@@ -529,7 +535,7 @@ impl Home {
             rail_model: Self::rail_model(),
             general: general::General::new(),
             system: system::System::default(),
-            output: output::Output::new(w, cx),
+            folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
             mask,
             double_copy: highlighter_host::settings::enabled(
                 highlighter_host::settings::DOUBLE_COPY,
@@ -883,7 +889,7 @@ impl Home {
             2 => self.clipboard_page(box_, cx),
             3 => {
                 box_.child(title("截图"))
-                    .child(self.spot("截图导出目录", self.output_row(cx)))
+                    .child(self.spot("截图导出目录", self.output_row(Folder::Export, cx)))
                     .child(
                         self.spot("截图选区遮罩", row())
                             .child(general::label("截图选区遮罩", ""))
@@ -978,6 +984,7 @@ impl Home {
                                     .child(self.shot_limit.clone()),
                             ),
                     )
+                    .child(self.spot("截图历史存储目录", self.output_row(Folder::History, cx)))
             }
             4 => box_.children(self.models.iter().cloned()),
             7 => self.general_page(box_, cx),

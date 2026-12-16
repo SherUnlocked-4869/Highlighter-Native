@@ -2,6 +2,28 @@
 use super::*;
 use highlighter_host::settings::output as directory;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Folder {
+    Export,
+    History,
+}
+
+impl Folder {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Export => "截图导出目录",
+            Self::History => "截图历史存储目录",
+        }
+    }
+
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Export => "选择截图导出目录",
+            Self::History => "选择截图历史存储目录",
+        }
+    }
+}
+
 pub(super) struct Output {
     pub(super) path: Entity<input::TextInput>,
     saved: String,
@@ -10,17 +32,30 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        let (saved, error) = match directory::configured() {
+    pub(super) fn new(kind: Folder, w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let path = match kind {
+            Folder::Export => directory::configured(),
+            Folder::History => gallery::history_directory()
+                .map(Some)
+                .ok_or("无法读取截图历史存储目录"),
+        };
+        let (saved, error) = match path {
             Ok(Some(folder)) => (folder.to_string_lossy().into_owned(), None),
             Ok(None) => (String::new(), None),
             Err(message) => (String::new(), Some(message)),
         };
-        let path = input::field(cx, w, "截图导出目录", "Screenshots", 0, saved.clone());
+        let hint = if kind == Folder::Export {
+            "Screenshots"
+        } else {
+            "请选择本地目录"
+        };
+        let path = input::field(cx, w, kind.title(), hint, 0, saved.clone());
         path.update(cx, |field, _| field.compact = true);
         let focus = path.focus_handle(cx);
-        cx.on_blur(&focus, w, |home, w, cx| home.commit_output(w, cx))
-            .detach();
+        cx.on_blur(&focus, w, move |home, w, cx| {
+            home.commit_output(kind, w, cx)
+        })
+        .detach();
         Self {
             path,
             saved,
@@ -40,37 +75,49 @@ impl Output {
 }
 
 impl Home {
-    fn commit_output(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let field = self.output.path.read(cx);
+    fn commit_output(&mut self, kind: Folder, w: &mut Window, cx: &mut Context<Self>) {
+        let folder = &mut self.folders[kind as usize];
+        let field = folder.path.read(cx);
         if field.composing() {
             return;
         }
         let value = field.query().trim().to_owned();
-        if field.query() == self.output.saved && self.output.error.is_none() {
+        if field.query() == folder.saved && folder.error.is_none() {
             return;
         }
-        match directory::save(&value) {
+        let result = match kind {
+            Folder::Export => directory::save(&value),
+            Folder::History if value.is_empty() => Err("请填写截图历史存储目录"),
+            Folder::History => gallery::set_history_directory(&value),
+        };
+        match result {
             Ok(()) => {
-                self.output.display(&value, w, cx);
-                self.output.saved = value;
-                self.output.error = None;
+                if kind == Folder::History {
+                    // Discard any selection or decoded thumbnails from the old root.
+                    self.shots = (self.page == 6).then(|| cx.new(|cx| shots::Gallery::new(w, cx)));
+                    self.message = Some("已切换截图历史目录，原有文件留在原目录");
+                }
+                folder.display(&value, w, cx);
+                folder.saved = value;
+                folder.error = None;
             }
-            Err(message) => self.output.error = Some(message),
+            Err(message) => folder.error = Some(message),
         }
         cx.notify();
     }
 
-    fn choose_output(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.output.picking {
+    fn choose_output(&mut self, kind: Folder, w: &mut Window, cx: &mut Context<Self>) {
+        let folder = &mut self.folders[kind as usize];
+        if folder.picking {
             return;
         }
         let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择截图导出目录".into()),
+            prompt: Some(kind.prompt().into()),
         });
-        self.output.picking = true;
+        folder.picking = true;
         cx.spawn_in(w, async move |view, cx| {
             let choice = match prompt.await {
                 Ok(Ok(Some(paths))) => paths
@@ -86,14 +133,14 @@ impl Home {
                 _ => Err("无法打开目录选择窗口"),
             };
             let _ = view.update_in(cx, |home, w, cx| {
-                home.output.picking = false;
+                home.folders[kind as usize].picking = false;
                 match choice {
                     Ok(Some(path)) => {
-                        home.output.display(&path, w, cx);
-                        home.commit_output(w, cx);
+                        home.folders[kind as usize].display(&path, w, cx);
+                        home.commit_output(kind, w, cx);
                     }
                     Ok(None) => (),
-                    Err(message) => home.output.error = Some(message),
+                    Err(message) => home.folders[kind as usize].error = Some(message),
                 }
                 cx.notify();
             });
@@ -102,42 +149,46 @@ impl Home {
         cx.notify();
     }
 
-    pub(super) fn output_row(&self, cx: &mut Context<Self>) -> Div {
-        let detail = if self.output.saved.is_empty() {
+    pub(super) fn output_row(&self, kind: Folder, cx: &mut Context<Self>) -> Div {
+        let folder = &self.folders[kind as usize];
+        let detail = if kind == Folder::History {
+            "切换目录后，原有截图留在原目录，切回即可查看。"
+        } else if folder.saved.is_empty() {
             "未自定义时使用程序目录下的 Screenshots 文件夹"
         } else {
             "当前使用自定义目录"
         };
-        let label = general::label("截图导出目录", detail)
-            .when_some(self.output.error, |d, error| {
-                d.child(note(error).text_color(rgb(0xb33137)))
-            });
+        let label = general::label(kind.title(), detail).when_some(folder.error, |d, error| {
+            d.child(note(error).text_color(rgb(0xb33137)))
+        });
         let entry = div()
             .min_w_0()
             .w(gpui::relative(0.45))
             .px(px(5.))
             .border_1()
             .rounded_md()
-            .border_color(rgb(if self.output.error.is_some() {
+            .border_color(rgb(if folder.error.is_some() {
                 0xc95753
             } else {
                 0xd3dfec
             }))
             .bg(rgb(0xffffff))
-            .capture_key_down(cx.listener(|home, event: &KeyDownEvent, w, cx| {
-                if event.keystroke.key == "enter" && !home.output.path.read(cx).composing() {
+            .capture_key_down(cx.listener(move |home, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "enter"
+                    && !home.folders[kind as usize].path.read(cx).composing()
+                {
                     w.focus(&home.focus, cx);
                     cx.stop_propagation();
                 }
             }))
-            .child(self.output.path.clone());
-        let picker = control("choose-output-folder", "选择", false)
-            .aria_label("选择截图导出目录")
+            .child(folder.path.clone());
+        let picker = control(("choose-output-folder", kind as usize), "选择", false)
+            .aria_label(kind.prompt())
             .flex_none()
-            .when(self.output.picking, |b| b.opacity(0.55))
-            .when(!self.output.picking, |b| {
+            .when(folder.picking, |b| b.opacity(0.55))
+            .when(!folder.picking, |b| {
                 b.tab_index(0)
-                    .on_click(cx.listener(|home, _, w, cx| home.choose_output(w, cx)))
+                    .on_click(cx.listener(move |home, _, w, cx| home.choose_output(kind, w, cx)))
             });
         row().child(label).child(entry).child(picker)
     }

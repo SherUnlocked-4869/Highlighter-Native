@@ -50,7 +50,8 @@ impl Home {
             (1, "解释提示词") => self.prompts.as_ref().map(|p| &p.explain),
             (2, _) => self.clips.input_for(label),
             (3, "截图选区遮罩") => Some(&self.mask),
-            (3, "截图导出目录") => Some(&self.output.path),
+            (3, "截图导出目录") => Some(&self.folders[Folder::Export as usize].path),
+            (3, "截图历史存储目录") => Some(&self.folders[Folder::History as usize].path),
             (3, "历史数量上限") => Some(&self.shot_limit),
             _ => None,
         };
