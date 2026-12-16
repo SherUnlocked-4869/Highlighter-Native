@@ -1,4 +1,5 @@
 use platform_win::probe;
+mod layout;
 use std::{
     io::{self, Write},
     process::Command,
@@ -192,6 +193,7 @@ fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [v, n] if v == "layouts" => layout::compare(n.parse().map_err(io::Error::other)?),
         [v] if v == "launch" => runs(None),
         [v, s] if v == "idle" => runs(Some(s.parse().map_err(io::Error::other)?)),
         [v, pid, s] if v == "observe" => idle(

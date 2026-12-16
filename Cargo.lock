@@ -1969,6 +1969,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "highlighter-host"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "platform-win",
  "windows-sys 0.61.2",
 ]
@@ -1977,8 +1978,10 @@ dependencies = [
 name = "highlighter-native"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui",
  "gpui_platform",
+ "highlighter-host",
  "platform-win",
  "unicode-segmentation",
 ]

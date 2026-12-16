@@ -15,6 +15,8 @@ use windows_sys::{
 pub const HOST: *const u16 = w!("Highlighter.Native.StageA.Host");
 pub const PROBE: u32 = WM_APP + 12;
 pub const REOPEN: u32 = WM_APP + 13;
+pub const UI_PID: u32 = WM_APP + 14;
+pub const LAYOUT_HOST: *const u16 = w!("Highlighter.Native.StageA.Layout");
 pub const TEST_HOST: *const u16 = w!("Highlighter.Native.StageA.Bench");
 
 pub fn initialize() -> Result<(), &'static str> {

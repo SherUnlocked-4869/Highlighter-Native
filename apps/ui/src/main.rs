@@ -1,3 +1,4 @@
+#![windows_subsystem = "windows"]
 mod input;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,
@@ -207,7 +208,18 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1)
     };
-    let secondary = std::env::args_os().any(|arg| arg == "--secondary");
+    let inline = std::env::args_os().any(|arg| arg == "--embedded");
+    let secondary = inline || std::env::args_os().any(|arg| arg == "--secondary");
+    let commands = if inline {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || highlighter_host::run(Some(tx)));
+        if rx.recv_blocking().is_err() {
+            return;
+        }
+        Some(rx)
+    } else {
+        None
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
         cx.bind_keys([
@@ -215,47 +227,64 @@ fn main() {
             KeyBinding::new("shift-tab", Previous, None),
             KeyBinding::new("space", Toggle, Some("Density")),
         ]);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        let display_id = if secondary {
-            let primary = cx.primary_display().map(|display| display.id());
-            let other = cx.displays().into_iter().find(|d| Some(d.id()) != primary);
-            let (Some(_), Some(display)) = (primary, other) else {
-                eprintln!("No secondary display available");
-                cx.quit();
-                return;
-            };
-            Some(display.id())
-        } else {
-            None
-        };
-        let bounds = Bounds::centered(display_id, size(px(660.), px(740.)), cx);
-        let opening = cx.open_window(
-            WindowOptions {
-                display_id,
-                focus: !secondary,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(NAME.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Workspace::new(window, cx)),
-        );
-        cx.spawn(async move |cx| {
-            if let Err(error) = opening.await {
-                eprintln!("Could not open Highlighter: {error:#}");
+        if let Some(commands) = commands {
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            cx.spawn(async move |cx| {
+                while commands.recv().await.is_ok() {
+                    cx.update(|cx| {
+                        if cx.windows().is_empty() {
+                            open(cx, true)
+                        }
+                    });
+                }
                 cx.update(|cx| cx.quit());
-            } else if !secondary {
-                cx.update(|cx| cx.activate(true));
-            }
-        })
-        .detach();
+            })
+            .detach();
+        } else {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+        }
+        open(cx, secondary);
     });
+}
+fn open(cx: &mut App, secondary: bool) {
+    let display_id = if secondary {
+        let primary = cx.primary_display().map(|display| display.id());
+        let other = cx.displays().into_iter().find(|d| Some(d.id()) != primary);
+        let (Some(_), Some(display)) = (primary, other) else {
+            eprintln!("No secondary display available");
+            cx.quit();
+            return;
+        };
+        Some(display.id())
+    } else {
+        None
+    };
+    let bounds = Bounds::centered(display_id, size(px(660.), px(740.)), cx);
+    let opening = cx.open_window(
+        WindowOptions {
+            display_id,
+            focus: !secondary,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(NAME.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Workspace::new(window, cx)),
+    );
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            eprintln!("Could not open Highlighter: {error:#}");
+            cx.update(|cx| cx.quit());
+        } else if !secondary {
+            cx.update(|cx| cx.activate(true));
+        }
+    })
+    .detach();
 }

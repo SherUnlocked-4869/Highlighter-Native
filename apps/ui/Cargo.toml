@@ -9,3 +9,5 @@ gpui.workspace = true
 gpui_platform.workspace = true
 unicode-segmentation = "1.14"
 platform-win.workspace = true
+async-channel = "2.5"
+highlighter-host = {path = "../host"}
