@@ -102,3 +102,9 @@
 - 每个窗口独立持有裁剪后的 DIB，贴图完成即释放全屏底图。自动模式不捕获主屏鼠标。加入 --pin-lab、--surface-recovery，原点和画笔断言按裁剪后坐标检查。
 - 宿主测试与严格 Clippy 通过。实机副屏同时打开 10 张不同标注的 500×250 贴图，像素总计 5,000,000 字节。进程 Private Bytes 由 1,265,664 变为 7,249,920，关闭后 2,203,648。5 秒静止期间新增 WM_PAINT 为 0。
 - 首次下层 STATIC 未被命中，诊断显示穿透后已离开贴图。增加 HTTRANSPARENT 并改用可命中的 BUTTON 后，WindowFromPoint 从贴图切换到受控按钮，发送恢复消息后回到贴图。没有移动系统鼠标或注入全局按键，外部窗口真实点击与滚轮待测。
+
+## 第二轮 A-02 · 列表绘制
+
+- 用 cargo build --locked --release -p highlighter-native --features frame-probe 构建，运行 highlighter-native.exe --secondary --frame-probe，另加 --uncapped-probe 仅关闭本次实验的后台限帧。正常构建不启用探针。功能测试、版本测试和严格 Clippy 通过。
+- [原始数据](benchmarks/frames)中每组 3 轮，每轮预热 20 帧后滚动 120 次，每次 72 逻辑像素，1 万条可变高数据。step 为序号、顶部行、回调间隔微秒。draw 等为样本数、p50、p95、最大纳秒。refresh 依次为报告刷新周期、按时、迟到、无法测量、错过刷新计数。
+- 默认未激活窗口绘制 p95 每轮 0.344、0.366、0.313 ms，回调 p95 37.821 ms，最大 38.931 ms。单独取消非活动限帧的诊断组绘制 p95 0.287、0.302、0.296 ms，回调 p95 6.897 ms，最大 7.683 ms。两组各 360 帧，GPUI 报告 6.944444 ms 周期，未报超预算帧。代码审查确认 GPUI 只在活动窗口统计连续呈现，present_interval 样本为 0，不能把后台绘制数据当成 60/120 Hz 前台实测或实际显示零掉帧。

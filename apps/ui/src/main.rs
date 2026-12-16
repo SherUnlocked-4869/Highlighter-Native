@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+#[cfg(feature = "frame-probe")]
+mod frames;
 mod input;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,
@@ -32,6 +34,12 @@ struct Workspace {
 impl Workspace {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = input::field(cx);
+        #[cfg(feature = "frame-probe")]
+        if std::env::args_os().any(|a| a == "--frame-probe") {
+            cx.on_next_frame(window, |this, w, cx| {
+                frames::step(this, w, cx, Default::default())
+            });
+        }
         window.focus(&input.focus_handle(cx), cx);
         cx.observe(&input, |this, input, cx| {
             let field = input.read(cx);
@@ -210,7 +218,8 @@ fn main() {
     };
     let inline = std::env::args_os().any(|arg| arg == "--embedded");
     let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
-    let secondary = inline || std::env::args_os().any(|arg| arg == "--secondary");
+    let secondary =
+        inline || std::env::args_os().any(|arg| arg == "--secondary" || arg == "--frame-probe");
     let commands = if inline {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || highlighter_host::run(Some(tx)));
@@ -300,6 +309,14 @@ fn open(cx: &mut App, secondary: bool) {
     let bounds = Bounds::centered(display_id, size(px(660.), px(740.)), cx);
     let opening = cx.open_window(
         WindowOptions {
+            #[cfg(feature = "frame-probe")]
+            inactive_frame_interval: if std::env::args_os().any(|v| v == "--frame-probe")
+                && std::env::args_os().any(|v| v == "--uncapped-probe")
+            {
+                None
+            } else {
+                WindowOptions::default().inactive_frame_interval
+            },
             display_id,
             focus: !secondary,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
