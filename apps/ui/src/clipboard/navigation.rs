@@ -142,7 +142,13 @@ impl Panel {
             self.move_by(0, cx);
             return;
         }
-        self.move_by(step, cx);
+        if self.nav.focused(w) == Some(Stop::Search) {
+            w.focus(self.nav.handle(Stop::History), cx);
+            self.move_by(step, cx);
+            return;
+        }
+        let delta = self.vertical_step(step);
+        self.move_by(delta, cx);
     }
 
     // Returning true bypasses the panel's global accelerators. A native
@@ -242,7 +248,7 @@ impl Panel {
             cx.notify();
         } else {
             let bounds = self.list.viewport_bounds();
-            let visible = (self.list.logical_scroll_top().item_ix..self.rows.len())
+            let visible = (self.list.logical_scroll_top().item_ix..self.grid.len())
                 .map_while(|i| self.list.bounds_for_item(i))
                 .take_while(|r| r.top() < bounds.bottom())
                 .filter(|r| r.bottom() > bounds.top())
@@ -254,7 +260,11 @@ impl Panel {
                 "pageup" => -page,
                 _ => page,
             };
-            self.move_from_key(delta, w, cx);
+            if matches!(key, "home" | "end") {
+                self.move_by(delta, cx);
+            } else {
+                self.move_from_key(delta, w, cx);
+            }
         }
         true
     }

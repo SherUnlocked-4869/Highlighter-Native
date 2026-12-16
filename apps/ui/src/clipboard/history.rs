@@ -198,7 +198,7 @@ impl Item {
                     bytes,
                     format!("图片  {} × {}", img.width(), img.height()),
                     format!("位图  ·  {:.1} MiB", bytes as f64 / 1048576.),
-                    Some(scaled(img, 116)),
+                    Some(scaled(img, 240)),
                 )
             }
         };

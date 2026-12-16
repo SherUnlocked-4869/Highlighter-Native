@@ -89,16 +89,32 @@ impl Panel {
     pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
-        let (rows, counts) = self
-            .history
-            .filter_view(&self.query, self.category, self.pinned_only);
+        let (mut rows, counts) =
+            self.history
+                .filter_view(&self.query, self.category, self.pinned_only);
         self.counts = counts;
+        // Keep the selection in the loaded range when new arrivals move it across a page boundary.
+        if matches!(change, Change::Select(None)) {
+            self.limit = grid::PAGE;
+        }
+        let keep = match change {
+            Change::Select(id) => id,
+            Change::Remove(_) => None,
+            _ => self.selected,
+        };
+        if let Some(index) = keep.and_then(|id| rows.iter().position(|v| *v == id)) {
+            self.limit = self
+                .limit
+                .max((index + 1).div_ceil(grid::PAGE) * grid::PAGE);
+        }
+        self.more = rows.len() > self.limit;
+        rows.truncate(self.limit);
         let update = change.reconcile(
             &self.rows,
             &rows,
             self.selected,
             self.recent,
-            self.list.logical_scroll_top(),
+            self.item_anchor(),
         );
         self.selected = update.selected;
         self.recent = update.recent;
@@ -110,11 +126,11 @@ impl Panel {
             cx.drop_image(thumb, None);
         }
         if rows != *self.rows {
-            self.list.reset(rows.len());
             self.rows = Rc::new(rows);
+            self.reset_grid();
         }
         if !self.rows.is_empty() {
-            self.list.scroll_to(update.anchor);
+            self.scroll_anchor(update.anchor);
         }
         cx.notify();
     }
@@ -133,7 +149,7 @@ impl Panel {
         self.selected = Some(id);
         self.preview = false;
         self.sync_preview(cx);
-        self.list.scroll_to(ListOffset {
+        self.scroll_anchor(ListOffset {
             item_ix,
             ..Default::default()
         });

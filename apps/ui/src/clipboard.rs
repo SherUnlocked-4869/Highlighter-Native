@@ -3,6 +3,7 @@ mod chrome;
 #[cfg(feature = "input-probe")]
 mod controlled;
 mod formats;
+mod grid;
 mod history;
 mod inbox;
 #[cfg(feature = "input-probe")]
@@ -124,6 +125,9 @@ struct Panel {
     history: History,
     rows: Rc<Vec<usize>>,
     list: ListState,
+    grid: grid::Grid,
+    limit: usize,
+    more: bool,
     selected: Option<usize>,
     recent: Option<usize>,
     status: &'static str,
@@ -207,6 +211,7 @@ pub(super) fn launch() {
             WindowOptions {
                 display_id,
                 focus: !probe && !media_probe && !passive,
+                show: !passive,
                 window_min_size: Some(size(px(380.).min(area.width), px(420.).min(area.height))),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -343,7 +348,10 @@ impl Panel {
             counts: [0; Category::TABS.len()],
             history: History::default(),
             rows: Rc::default(),
-            list: ListState::new(0, ListAlignment::Top, px(128.)),
+            list: Self::history_list(cx),
+            grid: grid::Grid::new(w),
+            limit: grid::PAGE,
+            more: false,
             selected: None,
             recent: None,
             status: "历史记录未开启",
@@ -662,6 +670,7 @@ impl Panel {
             }
             self.sync_preview(cx);
         }
+        let index = self.grid.line_of(index);
         if self.list.bounds_for_item(index).is_some() {
             self.list.scroll_to_reveal_item(index);
         } else {
@@ -938,6 +947,7 @@ impl Render for Panel {
         let recording = self.recording.is_some();
         let selected = self.selected;
         let revision = self.intent;
+        self.resize_grid(window);
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
         let pinned = selected
@@ -971,12 +981,12 @@ impl Render for Panel {
                     .overflow_hidden()
                     .id("clip-list")
                     .role(Role::List)
-                    .aria_label("本次收录")
-                    .aria_keyshortcuts("ArrowUp ArrowDown PageUp PageDown Home End Enter")
+                    .aria_label("剪贴板历史")
+                    .aria_keyshortcuts("ArrowUp ArrowDown ArrowLeft ArrowRight Space Delete Home End Enter Control+Enter")
                     .aria_description(if self.preview {
                         "正在预览，翻页键滚动内容，方向键切换条目"
                     } else {
-                        "方向键选择，回车复制，Ctrl+P 预览"
+                        "方向键选择，回车复制，Ctrl+Enter 粘贴，空格预览"
                     })
                     .track_focus(self.nav.handle(Stop::History))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -1105,113 +1115,17 @@ impl Render for Panel {
                     })
                     .when(!rows.is_empty() && preview.is_none(), |v| {
                         v.child(
-                            list(self.list.clone(), move |index, _, cx| {
-                                let Some(view) = owner.upgrade() else {
-                                    return div().into_any_element();
-                                };
-                                let Some(&id) = rows.get(index) else {
-                                    return div().into_any_element();
-                                };
-                                let Some(item) = view.read(cx).history.get(id) else {
-                                    return div().into_any_element();
-                                };
-                                let current = selected == Some(id);
-                                let weak = owner.clone();
-                                div()
-                                    .id(("clip", id))
-                                    .role(Role::ListItem)
-                                    .aria_label(item.preview.clone())
-                                    .aria_description(if item.pinned {
-                                        format!("已置顶，{}", item.detail)
-                                    } else {
-                                        item.detail.clone()
-                                    })
-                                    .aria_position_in_set(index + 1)
-                                    .aria_size_of_set(rows.len())
-                                    .aria_selected(current)
-                                    .when(current, |row| row.aria_active_descendant())
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .px_4()
-                                    .py_3()
-                                    .cursor_pointer()
-                                    .border_b_1()
-                                    .border_color(rgb(0xe5ebf2))
-                                    .bg(rgb(if current { 0xe3efff } else { 0xffffff }))
-                                    .hover(move |s| {
-                                        s.bg(rgb(if current { 0xdcecff } else { 0xf3f7fb }))
-                                    })
-                                    .when_some(item.thumbnail.clone(), |v, thumb| {
-                                        v.child(
-                                            gpui::img(thumb)
-                                                .w(px(74.))
-                                                .h(px(54.))
-                                                .flex_none()
-                                                .rounded_md(),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .text_ellipsis()
-                                                    .child(item.preview.clone()),
-                                            )
-                                            .child(
-                                                div().text_sm().text_color(rgb(0x576a80)).child(
-                                                    format!(
-                                                        "{}{}",
-                                                        if item.pinned {
-                                                            "已置顶  ·  "
-                                                        } else {
-                                                            ""
-                                                        },
-                                                        item.detail
-                                                    ),
-                                                ),
-                                            ),
-                                    )
-                                    .on_click(move |event, w, cx| {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            if this.rows.get(index) == Some(&id)
-                                                && this.search_ready(cx)
-                                                && !this.preview
-                                            {
-                                                this.invalidate_intent();
-                                                this.selected = Some(id);
-                                                if this.recent == Some(id) {
-                                                    this.recent = None;
-                                                }
-                                                this.confirming = false;
-                                                w.focus(this.nav.handle(Stop::History), cx);
-                                                if event.click_count() == 2
-                                                    && current
-                                                    && let Some(action) = this.copy_action(false)
-                                                {
-                                                    this.copy_now(
-                                                        action,
-                                                        CopyMode::Standard,
-                                                        w,
-                                                        cx,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .into_any_element()
-                            })
-                            .size_full(),
+                            list(self.list.clone(), move |line, _, cx| {
+                                let Some(view)=owner.upgrade() else{return div().into_any_element()};
+                                view.read(cx).render_line(line,&owner)
+                            }).size_full()
                         )
                     }),
             )
+            .when(self.more && !self.preview,|v|v.child(
+                self.nav.button(Stop::More,("more",revision),"加载下一页",false)
+                    .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
+            ))
             .child(self.footer(pinned, revision, cx))
     }
 }
