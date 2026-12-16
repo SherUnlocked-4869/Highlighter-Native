@@ -817,7 +817,7 @@ fn main() {
                     let pending = cx.update(|cx| {
                         if let Some(window) = cx.windows().first() {
                             if home {
-                                let _ = window.update(cx, |_, w, _| home::restore(w));
+                                let _ = window.update(cx, |_, w, cx| home::restore(w, cx));
                             }
                             None
                         } else if home {

@@ -427,3 +427,45 @@ pub fn connect(p: &Provider) -> Result<(), String> {
         Err("供应商未返回可识别的模型响应".into())
     }
 }
+
+/// Preserve the original unconfigured action: show the settings page without
+/// relaying the selection into the main window or making a network request.
+pub fn open_models_if_missing(tool: platform_win::selection::Tool) -> bool {
+    use platform_win::selection::Tool;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let feature = match tool {
+        Tool::Translate => "toolbar:translate",
+        Tool::Explain => "toolbar:explain",
+        _ => return false,
+    };
+    if let Ok(value) = models()
+        && let Some(item) = value
+            .assignments
+            .iter()
+            .find(|item| item.feature == feature)
+        && let Some(p) = value
+            .providers
+            .iter()
+            .find(|p| p.id == item.provider_id && p.enabled)
+        && p.models.iter().any(|m| m.id == item.model)
+        && let Ok(url) = endpoint(&p.base_url)
+        && (p.has_api_key || local(&url))
+    {
+        return false;
+    }
+    unsafe {
+        let host = FindWindowW(platform_win::HOST, std::ptr::null());
+        if host.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(host, &mut pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(
+            host,
+            platform_win::REOPEN,
+            highlighter_host::home::OPEN_MODELS,
+            0,
+        ) != 0
+    }
+}

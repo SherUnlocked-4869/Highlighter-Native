@@ -17,6 +17,8 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
     match tool {
         Tool::Copy => ("\u{e8c8}", "复制划词内容到系统剪贴板"),
         Tool::Search => ("\u{e721}", "使用默认浏览器搜索划词内容"),
+        Tool::Translate => ("\u{e8c1}", "按照语言方向和翻译提示词翻译划词内容"),
+        Tool::Explain => ("\u{ea80}", "使用解释提示词解读划词内容"),
         Tool::Open => ("\u{e8a7}", "在默认浏览器中打开选中的网址"),
         Tool::SingleLine => ("\u{e8e4}", "将选中的多行文字合并为一行复制"),
         Tool::Lookup => ("\u{e81c}", "使用选中的文字查询剪贴板历史"),

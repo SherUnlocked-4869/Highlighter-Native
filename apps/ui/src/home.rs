@@ -22,7 +22,10 @@ pub(super) fn handle(window: &Window) -> Option<HWND> {
     Some(raw.hwnd.get() as HWND)
 }
 
-pub(super) fn restore(window: &Window) {
+pub(super) fn restore(window: &mut Window, cx: &mut App) {
+    if let Some(Some(home)) = window.root::<Home>() {
+        home.update(cx, |this, cx| this.open_requested_page(window, cx));
+    }
     if let Some(hwnd) = handle(window) {
         unsafe {
             if IsIconic(hwnd) != 0 {
@@ -71,15 +74,17 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 }
 
 mod history;
+mod models;
 mod recorder;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 5] = [
+const PAGES: [(&str, &str); 6] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
     ("截图与录制", "\u{e722}"),
+    ("模型", "\u{e977}"),
     ("关于", "\u{e946}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
@@ -132,6 +137,7 @@ const COMMANDS: [(usize, &str, &str, &str); 9] = [
 struct Home {
     states: usize,
     toolbar: ToolbarSettings,
+    models: Option<Entity<models::Models>>,
     clips: history::Controls,
     draft: Option<u32>,
     page: usize,
@@ -284,8 +290,11 @@ impl Home {
                     (3, 0, "截图时包含主界面"),
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
+                    (4, 0, "供应商与 API 密钥"),
+                    (4, 0, "功能模型"),
+                    (4, 0, "默认参数"),
                 ] {
-                    if name.contains(&query) {
+                    if name.to_lowercase().contains(&query) {
                         this.hits.push((page, tab, name));
                     }
                 }
@@ -297,6 +306,7 @@ impl Home {
         let mut home = Self {
             states: 0,
             toolbar: ToolbarSettings::default(),
+            models: None,
             clips: history::Controls::new(w, cx),
             draft: None,
             page: 0,
@@ -310,6 +320,7 @@ impl Home {
             message: None,
         };
         home.refresh(w);
+        home.open_requested_page(w, cx);
         home
     }
     fn request(w: &Window, cmd: usize) -> usize {
@@ -374,9 +385,22 @@ impl Home {
         }
         cx.notify();
     }
+    fn open_requested_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if Self::request(w, OPEN_MODELS) != 0 {
+            self.navigate(4, 0, w, cx);
+        }
+    }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.page = page;
+        if page == 4 && self.models.is_none() {
+            let models = cx.new(|cx| models::Models::new(w, cx));
+            cx.subscribe_in(&models, w, |this, _, _: &models::OpenToolbar, w, cx| {
+                this.navigate(1, 0, w, cx)
+            })
+            .detach();
+            self.models = Some(models);
+        }
         if page == 2 {
             self.refresh_counts(w);
         }
@@ -598,6 +622,7 @@ impl Home {
                     15,
                     cx,
                 )),
+            4 => box_.children(self.models.iter().cloned()),
             _ => box_
                 .child(title("Highlighter"))
                 .child(note(format!("Highlighter Native  {VERSION}"))),

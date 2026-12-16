@@ -138,6 +138,7 @@ struct Host {
     click: tray::Click,
     game_mode: bool,
     include_home: bool,
+    open_models: bool,
     hide_picker: bool,
     fast_save: bool,
     restored: u32,
@@ -380,6 +381,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             TRAY => return tray::event(hwnd, wp, lp),
             WM_TIMER if wp == tray::TIMER => tray::fire(hwnd),
+            REOPEN if wp == home::OPEN_MODELS => {
+                STATE.with_borrow_mut(|s| s.open_models = true);
+                open_ui(hwnd);
+            }
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
             UI_IDLE => {
                 tools::recording(hwnd, false);
@@ -617,6 +622,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             click: tray::Click::default(),
             game_mode: false,
             include_home: false,
+            open_models: false,
             hide_picker: false,
             fast_save: false,
             restored,

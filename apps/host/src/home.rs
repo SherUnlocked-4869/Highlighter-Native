@@ -41,6 +41,7 @@ pub const CLIP_SAVE: usize = 1 << 33;
 pub const CLIP_COUNTS: usize = 22;
 pub const CLIP_MANAGER: usize = 23;
 pub const CLIP_OWNER: usize = 24;
+pub const OPEN_MODELS: usize = 25;
 pub const CLIP_STATS: u32 = WM_APP + 54;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardLimits {
@@ -260,6 +261,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     match command {
         STATUS => {}
+        OPEN_MODELS => {
+            return STATE.with_borrow_mut(|s| std::mem::take(&mut s.open_models) as isize);
+        }
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
         CLIP_COUNTS => return tools::clipboard_counts(),
         CLIP_MANAGER => return tools::clipboard_manager().map_or(0, |w| w as isize),
