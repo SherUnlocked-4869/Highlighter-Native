@@ -146,8 +146,17 @@ fn publish(
 
 fn run() -> Option<()> {
     let until = Instant::now() + Duration::from_secs(12);
-    platform_win::initialize().ok()?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--overlap-bar") {
+        // Never let a missing feature or malformed probe command reach the
+        // foreground, clipboard, session or UIA path.
+        #[cfg(feature = "overlap-probe")]
+        if args == ["--secondary", "--overlap-bar"] {
+            return bar::overlap::run(until);
+        }
+        return None;
+    }
+    platform_win::initialize().ok()?;
     let target = Target::current()?;
     let mut pipe = match launch(&args, target)? {
         Launch::Plain => None,

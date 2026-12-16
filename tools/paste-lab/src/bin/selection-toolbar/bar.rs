@@ -19,6 +19,10 @@ use windows_sys::{
     core::w,
 };
 
+#[cfg(feature = "overlap-probe")]
+#[path = "overlap.rs"]
+pub(super) mod overlap;
+
 pub(super) fn screen() -> Option<Area> {
     let r = platform_win::secondary()?;
     Some(Area(r.left, r.top, r.right, r.bottom))
@@ -66,14 +70,14 @@ thread_local! {
 fn color(rgb: u32) -> u32 {
     rgb.swap_bytes() >> 8
 }
-fn draw(hwnd: HWND) {
+fn draw(hwnd: HWND) -> bool {
     let view = VIEW.get();
     let px = |n| view.layout.px(n);
     unsafe {
         let mut paint = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut paint);
         if dc.is_null() {
-            return;
+            return false;
         }
         let brush = GetStockObject(DC_BRUSH);
         let old_brush = SelectObject(dc, brush);
@@ -111,10 +115,10 @@ fn draw(hwnd: HWND) {
                 -1,
                 &mut rect,
                 DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-            );
+            ) != 0
         };
         SetDCBrushColor(dc, color(0x202632));
-        FillRect(
+        let mut drawn = FillRect(
             dc,
             &RECT {
                 left: 0,
@@ -123,11 +127,11 @@ fn draw(hwnd: HWND) {
                 bottom: px(42),
             },
             brush,
-        );
+        ) != 0;
         if let Some(status) = view.status {
-            label(status, 0, view.layout.width(), 0xf3f6fb);
+            drawn &= label(status, 0, view.layout.width(), 0xf3f6fb);
         } else {
-            label(&format!("{} 字符", view.count), px(3), px(83), 0xc3ccd7);
+            drawn &= label(&format!("{} 字符", view.count), px(3), px(83), 0xc3ccd7);
             for (action, l, r, text) in view.layout.buttons() {
                 let hover = view.hover == Some(action);
                 let primary = action == Action::Copy;
@@ -141,15 +145,18 @@ fn draw(hwnd: HWND) {
                     _ => 0x202632,
                 };
                 SetDCBrushColor(dc, color(fill));
-                RoundRect(dc, l, px(5), r, px(37), px(12), px(12));
-                label(text, l, r, if primary { 0x102832 } else { 0xf3f6fb });
+                drawn &= RoundRect(dc, l, px(5), r, px(37), px(12), px(12)) != 0;
+                drawn &= label(text, l, r, if primary { 0x102832 } else { 0xf3f6fb });
             }
         }
         SelectObject(dc, old_font);
         DeleteObject(font);
         SelectObject(dc, old_pen);
         SelectObject(dc, old_brush);
-        EndPaint(hwnd, &paint);
+        EndPaint(hwnd, &paint) != 0
+            && drawn
+            && paint.rcPaint.left < paint.rcPaint.right
+            && paint.rcPaint.top < paint.rcPaint.bottom
     }
 }
 
@@ -170,7 +177,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as _,
             WM_ERASEBKGND => return 1,
-            WM_PAINT => draw(hwnd),
+            WM_PAINT => {
+                draw(hwnd);
+            }
             WM_CLOSE | WM_CANCELMODE | WM_RBUTTONUP | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
             | WM_DPICHANGED => {
                 let mut view = VIEW.get();
@@ -242,13 +251,13 @@ impl Bar {
         target: Target,
         collect: bool,
     ) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, count, collect)?;
+        let bar = Self::prepare(monitor, bounds, count, collect, Some(proc))?;
         target.accepts(Target::current()).then(|| bar.reveal())
     }
 
     #[cfg(test)]
     pub(super) fn show_owned(monitor: Area, bounds: Area, count: usize) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, count, false)?;
+        let bar = Self::prepare(monitor, bounds, count, false, Some(proc))?;
         unsafe { GetActiveWindow() }.is_null().then(|| bar.reveal())
     }
 
@@ -260,7 +269,13 @@ impl Bar {
         self
     }
 
-    fn prepare(monitor: Area, bounds: Area, count: usize, collect: bool) -> Option<Self> {
+    fn prepare(
+        monitor: Area,
+        bounds: Area,
+        count: usize,
+        collect: bool,
+        procedure: WNDPROC,
+    ) -> Option<Self> {
         unsafe {
             let handle = MonitorFromPoint(
                 POINT {
@@ -292,7 +307,7 @@ impl Bar {
                 hInstance: GetModuleHandleW(null()),
                 hCursor: LoadCursorW(null_mut(), IDC_HAND),
                 lpszClassName: w!("Highlighter.Native.SelectionToolbar"),
-                lpfnWndProc: Some(proc),
+                lpfnWndProc: procedure,
                 ..Default::default()
             };
             if RegisterClassW(&class) == 0 {
