@@ -15,40 +15,71 @@ use windows_sys::{
 
 struct Lab {
     station: HWINSTA,
-    name: Vec<u16>,
+    name: String,
     edit: [HWND; 2],
+}
+fn station_name(station: HWINSTA) -> io::Result<String> {
+    let mut buf = [0u16; 128];
+    unsafe {
+        if station.is_null()
+            || GetUserObjectInformationW(
+                station,
+                UOI_NAME,
+                buf.as_mut_ptr().cast(),
+                size_of_val(&buf) as _,
+                null_mut(),
+            ) == 0
+        {
+            return Err(failure("query station name"));
+        }
+    }
+    let end = buf
+        .iter()
+        .position(|&x| x == 0)
+        .ok_or(io::Error::other("unterminated name"))?;
+    String::from_utf16(&buf[..end]).map_err(io::Error::other)
 }
 impl Lab {
     fn verify(&self) -> io::Result<()> {
-        let mut buf = [0u16; 128];
-        unsafe {
-            let current = GetProcessWindowStation();
-            if current.is_null()
-                || current != self.station
-                || GetUserObjectInformationW(
+        let current = unsafe { GetProcessWindowStation() };
+        let mut flags = USEROBJECTFLAGS::default();
+        if current != self.station
+            || station_name(current)? != self.name
+            || unsafe {
+                GetUserObjectInformationW(
                     current,
-                    UOI_NAME,
-                    buf.as_mut_ptr().cast(),
-                    size_of_val(&buf) as _,
+                    UOI_FLAGS,
+                    (&mut flags as *mut USEROBJECTFLAGS).cast(),
+                    size_of_val(&flags) as _,
                     null_mut(),
-                ) == 0
-                || !buf.starts_with(&self.name)
-            {
-                return Err(io::Error::other("private station not confirmed"));
-            }
+                )
+            } == 0
+            || flags.dwFlags & WSF_VISIBLE as u32 != 0
+        {
+            return Err(io::Error::other("private station not confirmed"));
         }
         Ok(())
     }
     fn create() -> io::Result<Self> {
         unsafe {
-            let name = wide(&format!("HighlighterTest{}", std::process::id()));
+            let original = station_name(GetProcessWindowStation())?;
             let access = WINSTA_CREATEDESKTOP
                 | WINSTA_ACCESSCLIPBOARD
                 | WINSTA_READATTRIBUTES
                 | WINSTA_ENUMDESKTOPS;
-            let station = CreateWindowStationW(name.as_ptr(), CWF_CREATE_ONLY, access as _, null());
+            // Windows restricts caller-supplied names. Keep CREATE_ONLY on both paths.
+            let requested = wide(&format!("HighlighterTest{}", std::process::id()));
+            let mut station =
+                CreateWindowStationW(requested.as_ptr(), CWF_CREATE_ONLY, access as _, null());
+            if station.is_null() && GetLastError() == ERROR_ACCESS_DENIED {
+                station = CreateWindowStationW(null(), CWF_CREATE_ONLY, access as _, null());
+            }
             if station.is_null() {
                 return Err(failure("create station"));
+            }
+            let name = station_name(station)?;
+            if !distinct_station(&name, &original) {
+                return Err(io::Error::other("refusing shared station"));
             }
             if SetProcessWindowStation(station) == 0 {
                 return Err(failure("bind station"));
@@ -167,6 +198,19 @@ impl Lab {
 }
 fn failure(op: &str) -> io::Error {
     io::Error::other(format!("{op}: {}", io::Error::last_os_error()))
+}
+fn distinct_station(name: &str, original: &str) -> bool {
+    !name.is_empty()
+        && !name.eq_ignore_ascii_case(original)
+        && !name.eq_ignore_ascii_case("WinSta0")
+}
+
+#[test]
+fn reject_shared_stations() {
+    for name in ["", "wInStA0", "ORIGINAL"] {
+        assert!(!distinct_station(name, "original"))
+    }
+    assert!(distinct_station("separate", "WinSta0"))
 }
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
