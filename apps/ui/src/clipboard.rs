@@ -19,6 +19,7 @@ mod paste;
 mod preview;
 #[cfg(feature = "input-probe")]
 mod probe;
+mod sheet;
 mod updates;
 use super::*;
 use formats::Content;
@@ -43,6 +44,7 @@ enum CopyMode {
     Standard,
     SkipHistory,
     Minimize,
+    Selection,
 }
 impl CopyMode {
     fn with_shift(shift: bool) -> Self {
@@ -148,6 +150,7 @@ struct Panel {
     confirming: bool,
     managing: bool,
     preview: bool,
+    sheet: sheet::Sheet,
     menu: Option<images::Menu>,
     image_busy: bool,
     file_dialog: bool,
@@ -401,6 +404,7 @@ impl Panel {
             confirming: false,
             managing: false,
             preview: false,
+            sheet: sheet::Sheet::default(),
             menu: None,
             image_busy: false,
             file_dialog: false,
@@ -422,6 +426,8 @@ impl Panel {
     }
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
         self.preview_revision += 1;
+        self.sheet = sheet::Sheet::default();
+        self.sheet.initial_status = self.status;
         self.nav.scroll = gpui::ScrollHandle::new();
         self.scaling.changed();
         self.recognition.changed();
@@ -748,7 +754,10 @@ impl Panel {
         if event.prefer_character_input || self.search.read(cx).composing() {
             return;
         }
-        if self.menu_key(event, w, cx) || self.navigate(event, w, cx) {
+        if self.menu_key(event, w, cx)
+            || self.sheet_key(event, w, cx)
+            || self.navigate(event, w, cx)
+        {
             return;
         }
         let modifiers = event.keystroke.modifiers;
@@ -792,7 +801,10 @@ impl Panel {
             "delete" if modifiers == Modifiers::control() => |this, _, cx| this.remove(cx),
             "delete" if modifiers == Modifiers::control_shift() => |this, _, cx| this.clear(cx),
             "d" if modifiers == Modifiers::control() => |this, _, cx| this.pin(cx),
-            "p" if modifiers == Modifiers::control() => |this, _, cx| this.toggle_preview(cx),
+            "p" if modifiers == Modifiers::control() => |this, w, cx| {
+                this.toggle_preview(cx);
+                w.focus(this.nav.handle(Stop::History), cx);
+            },
             "i" if modifiers == Modifiers::control() => |this, _, cx| this.collect(cx),
             "m" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle_media(cx),
             "h" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle(cx),
@@ -820,6 +832,7 @@ impl Panel {
             if self.selected == self.recent {
                 self.recent = None;
             }
+            self.preview = false;
             self.sync_preview(cx);
         }
         let index = self.grid.line_of(index);
@@ -859,7 +872,7 @@ impl Panel {
         } else if action.recognized.is_some() {
             (
                 "copy-ocr",
-                "复制文字",
+                "复制文本",
                 "复制识别文字，Ctrl+T，按住 Shift 可请求跳过历史",
             )
         } else {
@@ -904,13 +917,9 @@ impl Panel {
                 cx.listener(move |this, _, _, _| {
                     // Copy and Paste share a row action. Only the button that
                     // armed this press may cancel it on an outside release.
-                    if this
-                        .pending_copy
-                        .as_ref()
-                        .is_some_and(|p| {
-                            p.action == action && (p.mode == CopyMode::Minimize) == paste
-                        })
-                    {
+                    if this.pending_copy.as_ref().is_some_and(|p| {
+                        p.action == action && (p.mode == CopyMode::Minimize) == paste
+                    }) {
                         this.pending_copy = None;
                     }
                 }),
@@ -988,11 +997,14 @@ impl Panel {
             cx.notify();
             return;
         }
-        if let Some(content) = self
-            .history
-            .get(action.row.id)
-            .and_then(|item| action.content(item, self.extracted.as_deref()))
-        {
+        let content = if mode == CopyMode::Selection {
+            self.selected_text().map(Content::Text)
+        } else {
+            self.history
+                .get(action.row.id)
+                .and_then(|item| action.content(item, self.extracted.as_deref()))
+        };
+        if let Some(content) = content {
             self.publishing = true;
             self.status = "正在准备复制…";
             self.confirming = false;
@@ -1017,6 +1029,7 @@ impl Panel {
                             Ok(receipt) if paste => this.paste(receipt, request.origin, w, cx),
                             Ok(_) if private => this.status = "已复制并标记跳过历史",
                             Ok(_) if action.recognized.is_some() => {
+                                this.ocr_note = Some("已复制文字");
                                 this.status = "已复制识别文字，未新增条目"
                             }
                             Ok(_) => this.status = "已复制到系统剪贴板",
@@ -1178,6 +1191,7 @@ impl Render for Panel {
         let selected = self.selected;
         let revision = self.intent;
         self.resize_grid(window);
+        self.prepare_sheet();
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
         let pinned = selected
@@ -1186,6 +1200,9 @@ impl Render for Panel {
         let preview = selected
             .filter(|_| self.preview)
             .and_then(|id| self.history.get(id));
+        if let Some(item) = preview.filter(|item| matches!(item.content, Content::Image(_))) {
+            return self.image_sheet(item, cx);
+        }
         div()
             .id("clipboard")
             .relative()
@@ -1205,6 +1222,7 @@ impl Render for Panel {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .rounded_lg()
                     .bg(rgb(0xffffff))
                     .border_1()
@@ -1215,7 +1233,7 @@ impl Render for Panel {
                     .aria_label("剪贴板历史")
                     .aria_keyshortcuts("ArrowUp ArrowDown ArrowLeft ArrowRight Space Delete Home End Enter Control+Enter")
                     .aria_description(if self.preview {
-                        "正在预览，翻页键滚动内容，方向键切换条目"
+                        "正在查看全文，翻页键滚动内容，Esc 收起"
                     } else {
                         "方向键选择，回车复制，Ctrl+Enter 粘贴，空格预览"
                     })
@@ -1243,44 +1261,15 @@ impl Render for Panel {
                                 },
                             ))
                     })
-                    .when_some(preview, |v, item| {
-                        let body = div()
-                            .id(("preview", item.id))
-                            .size_full()
-                            .p_4()
-                            .track_scroll(&self.nav.scroll)
-                            .overflow_y_scroll();
-                        let id = item.id;
-                        let preview_revision = self.preview_revision;
-                        v.child(match &item.content {
-                            Content::Text(t) => {
-                                body.child(t.replace("\r\n", "\n").replace('\r', "\n"))
-                            }
-                            Content::Files(paths) => body
-                                .child(div().text_sm().text_color(rgb(0x536982)).mb_2().child(
-                                    "仅保存路径，未读取文件。复制后粘贴时由目标应用访问文件。",
-                                ))
-                                .child(paths.join("\n")),
-                            Content::Image(_) => body.flex().flex_col().gap_2()
-                                .child(div().flex().items_center().gap_2().child(div().flex_1().text_sm().child("图片预览"))
-                                    .child(button(("preview-close",preview_revision),"×",false).aria_label("关闭预览")
-                                        .on_click(cx.listener(move|this,_,_,cx|if this.preview_revision==preview_revision{this.toggle_preview(cx);}))))
-                                .when_some(self.large.clone().or_else(||item.thumbnail.as_ref().cloned()),|v,image|v.child(
-                                    gpui::img(image).w_full().h(px(if self.extracted.is_some(){145.}else{240.})).flex_none()))
-                                .child(div().text_size(px(11.)).text_color(rgb(0x536982)).child(item.preview.clone()))
-                                .child(self.image_actions(id,preview_revision,cx))
-                                .when_some(self.ocr_note,|v,note|v.child(div().text_size(px(11.)).flex_none().text_color(rgb(0x536982)).child(note)))
-                                .when_some(self.extracted.clone(),|v,text|v.child(div().text_sm().flex_none().child(text.replace("\r\n","\n")))),
-                        })
-                    })
-                    .when(!rows.is_empty() && preview.is_none(), |v| {
+                    .when(!rows.is_empty(), |v| {
                         v.child(
                             list(self.list.clone(), move |line, _, cx| {
                                 let Some(view)=owner.upgrade() else{return div().into_any_element()};
                                 view.read(cx).render_line(line,&owner)
                             }).size_full()
                         )
-                    }),
+                    })
+                    .when_some(preview, |v, item| v.child(self.detail(item, cx))),
             )
             .when(self.more && !self.preview,|v|v.child(
                 self.nav.button(Stop::More,("more",revision),"加载下一页",false)

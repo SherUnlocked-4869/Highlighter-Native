@@ -212,8 +212,11 @@ impl Panel {
             .hover(move |s| s.bg(rgb(if current { 0xdcecff } else { 0xf3f7fb })))
             .on_click(move |event, w, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    if this.rows.get(index) != Some(&id) || !this.search_ready(cx) || this.preview {
+                    if this.rows.get(index) != Some(&id) || !this.search_ready(cx) {
                         return;
+                    }
+                    if this.preview {
+                        this.toggle_preview(cx);
                     }
                     let double = event.click_count() == 2 && current && this.selected == Some(id);
                     this.invalidate_intent();
@@ -239,8 +242,10 @@ impl Panel {
                         if this.rows.get(index) == Some(&id)
                             && this.search_ready(cx)
                             && !this.image_busy
-                            && !this.preview
                         {
+                            if this.preview {
+                                this.toggle_preview(cx);
+                            }
                             w.focus(this.nav.handle(Stop::History), cx);
                             this.invalidate_intent();
                             this.selected = Some(id);

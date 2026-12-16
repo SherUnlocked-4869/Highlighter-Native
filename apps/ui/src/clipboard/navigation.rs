@@ -210,7 +210,9 @@ impl Panel {
         if matches!(key, "enter" | "space") {
             if stop == Stop::Paste {
                 cx.stop_propagation();
-                if !event.is_held && let Some(action) = self.copy_action(false) {
+                if !event.is_held
+                    && let Some(action) = self.copy_action(false)
+                {
                     self.copy_now(action, CopyMode::Minimize, w, cx);
                 }
                 return true;

@@ -17,8 +17,8 @@ enum Action {
 }
 const ACTIONS: [(Action, &str); 3] = [
     (Action::Ocr, "提取文字"),
-    (Action::Table, "表格识别"),
-    (Action::Pin, "贴图"),
+    (Action::Table, "识别为表格"),
+    (Action::Pin, "固定为贴图"),
 ];
 
 impl Panel {
@@ -81,12 +81,10 @@ impl Panel {
             .border_color(rgb(0xd5dfe9))
             .shadow_lg()
             .rounded_lg()
-            .on_mouse_down_out(
-                cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
             .children(ACTIONS.into_iter().enumerate().map(|(i, (action, label))| {
                 button(("menu", i), label, false)
                     .h(px(32.))
@@ -107,41 +105,18 @@ impl Panel {
             .items_center()
             .flex_none()
             .gap(px(6.))
-            .when(self.extracted.is_none(), |row| {
-                row.child(
-                    self.nav
-                        .button(
-                            Stop::Recognize,
-                            ("ocr", revision),
-                            self.recognition.ocr_label(id, revision),
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if this.preview_revision == revision {
-                                this.run_image(id, Action::Ocr, w, cx);
-                            }
-                        })),
-                )
-            })
-            .when_some(self.copy_action(true), |row, action| {
-                row.child(self.copy_button(action, false, cx)).child(
-                    self.nav
-                        .button(
-                            Stop::KeepText,
-                            ("keep-ocr", revision),
-                            "收录识别文字",
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.preview_revision == revision {
-                                this.keep_text(id, cx);
-                            }
-                        })),
-                )
-            })
             .child(
                 self.nav
-                    .button(Stop::Table, ("table", revision), "表格识别", false)
+                    .button(Stop::Recognize, ("ocr", revision), "提取文字", false)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.preview_revision == revision {
+                            this.run_image(id, Action::Ocr, w, cx);
+                        }
+                    })),
+            )
+            .child(
+                self.nav
+                    .button(Stop::Table, ("table", revision), "识别为表格", false)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.preview_revision == revision {
                             this.run_image(id, Action::Table, w, cx);
@@ -151,7 +126,12 @@ impl Panel {
             .when(self.session, |row| {
                 row.child(
                     self.nav
-                        .button(Stop::DesktopPin, ("desktop-pin", revision), "贴图", false)
+                        .button(
+                            Stop::DesktopPin,
+                            ("desktop-pin", revision),
+                            "固定为贴图",
+                            false,
+                        )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if this.preview_revision == revision {
                                 this.run_image(id, Action::Pin, w, cx);
@@ -245,9 +225,15 @@ impl Panel {
         };
         match action {
             Action::Ocr => {
+                let from_preview = self.preview;
                 if !self.preview {
                     self.toggle_preview(cx);
                 }
+                self.sheet.ocr = Some(from_preview);
+                self.sheet.clear_selection();
+                self.invalidate_intent();
+                self.nav.scroll = gpui::ScrollHandle::new();
+                w.focus(self.nav.handle(Stop::History), cx);
                 self.recognize(id, cx);
             }
             Action::Table => {
