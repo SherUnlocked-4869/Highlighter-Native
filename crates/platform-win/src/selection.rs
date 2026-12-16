@@ -149,8 +149,41 @@ pub enum Tool {
     Collect,
     Translate,
     Explain,
+    Custom0,
+    Custom1,
+    Custom2,
+    Custom3,
+    Custom4,
+    Custom5,
+    Custom6,
+    Custom7,
+    Custom8,
+    Custom9,
+    Custom10,
+    Custom11,
 }
 impl Tool {
+    pub fn custom(slot: u8) -> Option<Self> {
+        [
+            Self::Custom0,
+            Self::Custom1,
+            Self::Custom2,
+            Self::Custom3,
+            Self::Custom4,
+            Self::Custom5,
+            Self::Custom6,
+            Self::Custom7,
+            Self::Custom8,
+            Self::Custom9,
+            Self::Custom10,
+            Self::Custom11,
+        ]
+        .get(slot as usize)
+        .copied()
+    }
+    pub fn slot(self) -> Option<u8> {
+        (self as u8).checked_sub(Self::Custom0 as u8)
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Copy => "复制",
@@ -161,6 +194,7 @@ impl Tool {
             Self::Collect => "收录",
             Self::Translate => "翻译",
             Self::Explain => "解释",
+            _ => "自定义功能",
         }
     }
 }
@@ -205,12 +239,15 @@ impl ToolbarSettings {
         result
     }
     pub fn enabled(self, action: Tool) -> bool {
-        self.visible & (1 << action as u8) != 0
+        action.slot().is_none() && self.visible & (1 << action as u8) != 0
     }
     pub fn empty(self) -> bool {
         self.visible == 0
     }
     pub fn toggle(&mut self, action: Tool) {
+        if action.slot().is_some() {
+            return;
+        }
         self.visible ^= 1 << action as u8;
         // The optional URL action leaves the order when disabled and rejoins at the end.
         if action == Tool::Open {

@@ -72,6 +72,8 @@ const SEARCH: u8 = 5;
 const OPEN_LINK: u8 = 6;
 const TRANSLATE: u8 = 7;
 const EXPLAIN: u8 = 8;
+const CUSTOM: u8 = 9;
+const CUSTOM_LAST: u8 = CUSTOM + 11;
 const BOUNDS: usize = 4 * size_of::<i32>();
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
@@ -91,6 +93,14 @@ fn valid_text(text: &str) -> bool {
 
 fn valid_bounds([left, top, right, bottom]: [i32; 4]) -> bool {
     right.checked_sub(left).is_some_and(|w| w > 0) && bottom.checked_sub(top).is_some_and(|h| h > 0)
+}
+
+fn valid_button(label: &str, gap: usize) -> bool {
+    gap <= 8
+        && label.len() <= 64
+        && !label.trim().is_empty()
+        && label.encode_utf16().count() <= 16
+        && !label.chars().any(char::is_control)
 }
 
 /// Both peers require the complete single-line query. Normalizing only at
@@ -290,6 +300,58 @@ impl Pipe {
         })
     }
 
+    // The only reverse-direction payload on a toolbar link. Send display
+    // labels and insertion points before the first offer; never prompts.
+    pub fn send_buttons(&mut self, buttons: &[(Tool, String, usize)]) -> io::Result<()> {
+        if self.kind != Kind::Text || self.sender || self.serial != Some(1) || buttons.len() > 12 {
+            return Err(invalid());
+        }
+        let mut data = vec![buttons.len() as u8];
+        let mut seen = 0u16;
+        for (tool, label, gap) in buttons {
+            let slot = tool.slot().ok_or_else(invalid)?;
+            if !valid_button(label, *gap) || seen & (1 << slot) != 0 {
+                return Err(invalid());
+            }
+            seen |= 1 << slot;
+            data.extend([slot, *gap as u8, label.len() as u8]);
+            data.extend_from_slice(label.as_bytes());
+        }
+        self.output.write_all(&data)?;
+        self.output.flush()
+    }
+
+    pub fn read_buttons(&mut self) -> io::Result<Vec<(Tool, String, usize)>> {
+        if self.kind != Kind::Text || !self.sender || self.serial != Some(1) {
+            return Err(invalid());
+        }
+        let mut count = [0u8];
+        self.input.read_exact(&mut count)?;
+        if count[0] > 12 {
+            return Err(invalid());
+        }
+        let mut buttons = Vec::with_capacity(count[0] as usize);
+        let mut seen = 0u16;
+        for _ in 0..count[0] {
+            let mut header = [0u8; 3];
+            self.input.read_exact(&mut header)?;
+            let [slot, gap, size] = header;
+            let tool = Tool::custom(slot).ok_or_else(invalid)?;
+            if size > 64 || seen & (1 << slot) != 0 {
+                return Err(invalid());
+            }
+            let mut bytes = vec![0; size as usize];
+            self.input.read_exact(&mut bytes)?;
+            let label = String::from_utf8(bytes).map_err(|_| invalid())?;
+            if !valid_button(&label, gap as usize) {
+                return Err(invalid());
+            }
+            seen |= 1 << slot;
+            buttons.push((tool, label, gap as usize));
+        }
+        Ok(buttons)
+    }
+
     pub fn offer_text(&mut self, text: &str) -> io::Result<Ack> {
         if self.kind == Kind::Answer || !valid_text(text) {
             return Err(invalid());
@@ -324,7 +386,7 @@ impl Pipe {
         let tag = match tool {
             Tool::Translate => TRANSLATE,
             Tool::Explain => EXPLAIN,
-            _ => return Err(invalid()),
+            _ => CUSTOM + tool.slot().ok_or_else(invalid)?,
         };
         let mut prefix = [0; BOUNDS];
         for (bytes, coord) in prefix.chunks_exact_mut(4).zip(bounds) {
@@ -400,7 +462,7 @@ impl Pipe {
         }
         let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
         let offer = match header[4] {
-            tag @ (TRANSLATE | EXPLAIN)
+            tag @ (TRANSLATE | EXPLAIN | CUSTOM..=CUSTOM_LAST)
                 if self.kind != Kind::Panel && (BOUNDS + 1..=BOUNDS + UNITS * 3).contains(&len) =>
             {
                 let mut prefix = [0; BOUNDS];
@@ -415,10 +477,10 @@ impl Pipe {
                 if !valid_bounds(bounds) || !valid_text(&text) {
                     return Err(invalid());
                 }
-                let tool = if tag == TRANSLATE {
-                    Tool::Translate
-                } else {
-                    Tool::Explain
+                let tool = match tag {
+                    TRANSLATE => Tool::Translate,
+                    EXPLAIN => Tool::Explain,
+                    _ => Tool::custom(tag - CUSTOM).ok_or_else(invalid)?,
                 };
                 Offer::Answer(tool, text, bounds)
             }
