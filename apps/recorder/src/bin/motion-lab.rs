@@ -54,6 +54,7 @@ fn run(
     seconds: u32,
     soft: bool,
     preview: bool,
+    mut after_frame: impl FnMut(u32, windows_sys::Win32::Foundation::HWND) -> io::Result<()>,
 ) -> io::Result<()> {
     let count = fps * seconds;
     let guard = Guard::start(Some(log.try_clone()?))?;
@@ -160,6 +161,7 @@ fn run(
             )?;
             received += 1;
             slot = id + 1;
+            after_frame(id, producer.hwnd)?;
             if let Some(live) = live.as_mut() {
                 live.submit(id, frame)?;
             }
@@ -205,7 +207,8 @@ fn run(
         let status = wait_bounded(&mut enc, Duration::from_secs(2));
         let _ = writeln!(
             log,
-            "prefix last_valid={last_valid:?} last_drawn={last_drawn:?} csv_flush={flush:?} chart={drawn:?} encoder={status:?}"
+            "prefix last_valid={last_valid:?} last_drawn={last_drawn:?} csv_flush={flush:?} chart={drawn:?} encoder={status:?} encoder_success={}",
+            status.as_ref().is_ok_and(ExitStatus::success)
         );
         status
     } else {
@@ -356,7 +359,15 @@ fn main() -> io::Result<()> {
     let dir = std::path::PathBuf::from(format!("{root}-{}", std::process::id()));
     fs::create_dir(&dir)?;
     let mut log = File::create_new(dir.join("result.txt"))?;
-    let result = run(&dir, &mut log, fps, seconds, soft, args[0] == "--preview");
+    let result = run(
+        &dir,
+        &mut log,
+        fps,
+        seconds,
+        soft,
+        args[0] == "--preview",
+        |_, _| Ok(()),
+    );
     writeln!(log, "result={result:?}")?;
     result
 }

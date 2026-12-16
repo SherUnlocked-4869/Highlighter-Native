@@ -14,6 +14,9 @@ mod coverage;
 pub(super) mod interruption;
 #[path = "rescue.rs"]
 pub(super) mod rescue;
+#[cfg(test)]
+#[path = "source_loss.rs"]
+mod source_loss;
 #[path = "timing.rs"]
 mod timing;
 
