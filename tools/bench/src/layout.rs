@@ -4,8 +4,11 @@ use std::{os::windows::process::CommandExt, ptr::null_mut};
 use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 fn find(pid: u32, host: bool) -> HWND {
+    find_after(pid, host, null_mut())
+}
+
+fn find_after(pid: u32, host: bool, mut hwnd: HWND) -> HWND {
     let title = wide("Highlighter");
-    let mut hwnd = null_mut();
     unsafe {
         loop {
             hwnd = if host {
@@ -37,7 +40,50 @@ fn wait_window(pid: u32, host: bool) -> io::Result<HWND> {
     Err(io::Error::other("visible window timed out"))
 }
 
-fn measure(inline: bool, round: u32, warm: bool, attempts: u32, expire: bool) -> io::Result<()> {
+fn reopen(host: HWND, burst: usize) -> io::Result<u32> {
+    let mut reply = 0;
+    for msg in std::iter::repeat_n(REOPEN, burst).chain([UI_PID]) {
+        if unsafe {
+            SendMessageTimeoutW(
+                host,
+                msg,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                1500,
+                &mut reply,
+            )
+        } == 0
+        {
+            return Err(io::Error::other("host timeout"));
+        }
+    }
+    Ok(reply as u32)
+}
+
+fn in_bounds(window: HWND, screen: &RECT) -> io::Result<()> {
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(window, &mut rect) } == 0
+        || rect.left < screen.left
+        || rect.top < screen.top
+        || rect.right > screen.right
+        || rect.bottom > screen.bottom
+    {
+        return Err(io::Error::other("outside secondary"));
+    }
+    Ok(())
+}
+
+enum Mode {
+    Inline,
+    Split,
+    Warm,
+    Boundary,
+}
+fn measure(mode: Mode, round: u32, attempts: u32, expire: bool) -> io::Result<()> {
+    let inline = matches!(mode, Mode::Inline);
+    let warm = matches!(mode, Mode::Warm | Mode::Boundary);
+    let boundary = matches!(mode, Mode::Boundary);
     let screen = secondary().ok_or(io::Error::other("no secondary"))?;
     let label = if inline {
         "inline"
@@ -56,6 +102,7 @@ fn measure(inline: bool, round: u32, warm: bool, attempts: u32, expire: bool) ->
         .arg("--layout-probe")
         .args(inline.then_some("--embedded"))
         .args(warm.then_some("--warm"))
+        .args(boundary.then_some("--expiry-probe"))
         .spawn()?;
     let pid = child.id();
     let result = unsafe {
@@ -64,41 +111,60 @@ fn measure(inline: bool, round: u32, warm: bool, attempts: u32, expire: bool) ->
             sleep(Duration::from_millis(100));
             let base = snapshot(pid)?;
             let mut previous_ui = None;
+            let mut reused_prior = false;
+            let mut replaced_prior = false;
+            let mut gpu = if warm && !boundary {
+                super::gpu::Query::new().ok()
+            } else {
+                None
+            };
             for attempt in 0..attempts {
+                let delay_ms = if boundary && attempt != 0 {
+                    [5, 270, 335, 345, 349, 350, 351, 356, 370, 440][(attempt as usize - 1) % 10]
+                } else {
+                    0
+                };
+                let before_wait = Instant::now();
+                sleep(Duration::from_millis(delay_ms));
+                let waited = before_wait.elapsed().as_micros();
                 let start = Instant::now();
-                let mut reply = 0;
-                for msg in [REOPEN, UI_PID] {
-                    if SendMessageTimeoutW(
-                        host,
-                        msg,
-                        0,
-                        0,
-                        SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                        1500,
-                        &mut reply,
-                    ) == 0
-                    {
-                        return Err(io::Error::other("host timeout"));
-                    }
-                }
+                let reply = reopen(host, if boundary { 16 } else { 1 })?;
                 if warm
                     && (reply == 0
-                        || reply == pid as usize
-                        || previous_ui.is_some_and(|p| p != reply))
+                        || reply == pid
+                        || (!boundary && previous_ui.is_some_and(|p| p != reply)))
                 {
                     return Err(io::Error::other("unexpected warm process change"));
                 }
-                previous_ui = Some(reply);
-                let window = wait_window(reply as _, false)?;
+                let reused = previous_ui.replace(reply) == Some(reply);
+                let window = wait_window(reply, false)?;
                 let elapsed = start.elapsed().as_micros();
-                let mut rect = RECT::default();
-                if GetWindowRect(window, &mut rect) == 0
-                    || rect.left < screen.left
-                    || rect.top < screen.top
-                    || rect.right > screen.right
-                    || rect.bottom > screen.bottom
-                {
-                    return Err(io::Error::other("outside secondary"));
+                in_bounds(window, &screen)?;
+                if boundary {
+                    if attempt > 0 {
+                        reused_prior |= reused;
+                        replaced_prior |= !reused;
+                    }
+                    // Remain visible beyond the previous expiry on every trial.
+                    sleep(Duration::from_millis(410));
+                    if find(reply, false) != window
+                        || !find_after(reply, false, window).is_null()
+                        || snapshot(pid)?.processes != 2
+                    {
+                        return Err(io::Error::other("lost or duplicate UI"));
+                    }
+                    if PostMessageW(window, WM_CLOSE, 0, 0) == 0 {
+                        return Err(io::Error::other("close failed"));
+                    }
+                    let close = Instant::now();
+                    while IsWindow(window) != 0 {
+                        if close.elapsed() > Duration::from_secs(2) {
+                            return Err(io::Error::other("close timeout"));
+                        }
+                        sleep(Duration::from_millis(1));
+                    }
+                    println!("{round},{attempt},{delay_ms},{waited},{reused},{elapsed}");
+                    continue;
                 }
                 sleep(Duration::from_millis(300));
                 let opened = snapshot(pid)?;
@@ -108,10 +174,30 @@ fn measure(inline: bool, round: u32, warm: bool, attempts: u32, expire: bool) ->
                 if IsWindow(window) != 0 || closed.processes != if warm { 2 } else { 1 } {
                     return Err(io::Error::other("window still present"));
                 }
-                println!(
+                print!(
                     "{label},{round},{attempt},{elapsed},{},{},{},{}",
                     base.private, opened.private, closed.private, opened.processes
                 );
+                if warm {
+                    let [dedicated, shared, _] = gpu
+                        .as_mut()
+                        .and_then(|g| g.collect(&[pid, reply]).ok())
+                        .unwrap_or([f64::NAN; 3]);
+                    print!(
+                        ",{},{},{},{dedicated:.0},{shared:.0}",
+                        closed.working, closed.handles, closed.threads
+                    );
+                }
+                println!();
+            }
+            if boundary {
+                sleep(Duration::from_millis(1000));
+                if snapshot(pid)?.processes != 1 {
+                    return Err(io::Error::other("idle process not retired"));
+                }
+                if !reused_prior || !replaced_prior {
+                    return Err(io::Error::other("both sides of expiry must be exercised"));
+                }
             }
             if expire {
                 sleep(Duration::from_secs(61));
@@ -147,19 +233,33 @@ fn measure(inline: bool, round: u32, warm: bool, attempts: u32, expire: bool) ->
 pub fn compare(rounds: u32) -> io::Result<()> {
     println!("mode,round,attempt,visible_us,before_bytes,opened_bytes,closed_bytes,process_count");
     for round in 0..rounds {
-        let first = round % 2 == 0;
-        measure(first, round, false, 2, false)?;
-        measure(!first, round, false, 2, false)?;
+        let order = if round % 2 == 0 {
+            [Mode::Inline, Mode::Split]
+        } else {
+            [Mode::Split, Mode::Inline]
+        };
+        for mode in order {
+            measure(mode, round, 2, false)?;
+        }
     }
     Ok(())
 }
 pub fn warm() -> io::Result<()> {
-    measure(false, 0, true, 2, true)
+    measure(Mode::Warm, 0, 2, true)
 }
 pub fn warm_cycles() -> io::Result<()> {
-    println!("mode,round,attempt,visible_us,before_bytes,opened_bytes,closed_bytes,process_count");
+    println!(
+        "mode,round,attempt,visible_us,before_bytes,opened_bytes,closed_bytes,process_count,closed_private_ws,closed_handles,closed_threads,gpu_dedicated_bytes,gpu_shared_bytes"
+    );
     for (round, hot) in [33, 33, 34].into_iter().enumerate() {
-        measure(false, round as u32, true, hot + 1, round == 2)?;
+        measure(Mode::Warm, round as u32, hot + 1, round == 2)?;
+    }
+    Ok(())
+}
+pub fn warm_boundary() -> io::Result<()> {
+    println!("round,attempt,requested_ms,waited_us,reused,visible_us");
+    for round in 0..3 {
+        measure(Mode::Boundary, round, 11, false)?;
     }
     Ok(())
 }

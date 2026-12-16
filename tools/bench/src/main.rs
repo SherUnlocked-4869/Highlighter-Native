@@ -254,6 +254,7 @@ fn main() -> io::Result<()> {
         [v] if v == "soak" || v == "soak-smoke" => soak::run(v == "soak-smoke"),
         [v] if v == "warm" => layout::warm(),
         [v] if v == "warm-cycles" => layout::warm_cycles(),
+        [v] if v == "warm-boundary" => layout::warm_boundary(),
         [v, n] if v == "layouts" => layout::compare(n.parse().map_err(io::Error::other)?),
         [v] if v == "launch" => runs(None),
         [v, s] if v == "idle" => runs(Some(s.parse().map_err(io::Error::other)?)),
@@ -272,7 +273,7 @@ fn main() -> io::Result<()> {
             false,
         ),
         _ => Err(io::Error::other(
-            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | soak | soak-smoke",
+            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | warm-boundary | soak | soak-smoke",
         )),
     }
 }

@@ -75,6 +75,20 @@ fn selected_text(rows: &[usize], (a, b): (usize, usize)) -> Option<String> {
 impl Workspace {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = input::field(cx, "搜索消息", "搜索 10,000 条消息", 1, String::new());
+        if std::env::args_os().any(|a| a == "--verify-release") {
+            type Previous = (
+                gpui::WeakEntity<Workspace>,
+                gpui::WeakEntity<input::TextInput>,
+            );
+            thread_local! {static PREVIOUS:std::cell::RefCell<Option<Previous>>=const {std::cell::RefCell::new(None)};}
+            let previous = PREVIOUS.replace(Some((cx.entity().downgrade(), input.downgrade())));
+            if let Some((root, edit)) = previous
+                && (root.upgrade().is_some() || edit.upgrade().is_some())
+            {
+                eprintln!("previous workspace or input still alive on reopen");
+                std::process::exit(9)
+            }
+        }
         #[cfg(feature = "input-probe")]
         if std::env::args_os().any(|a| a == "--input-probe") {
             let view = cx.entity();
@@ -523,6 +537,7 @@ fn main() {
     let inline = std::env::args_os().any(|arg| arg == "--embedded");
     let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
     let secondary = inline
+        || warm
         || std::env::args_os()
             .any(|arg| arg == "--secondary" || arg == "--frame-probe" || arg == "--input-probe");
     let commands = if inline {
@@ -566,32 +581,37 @@ fn main() {
         ]);
         if let Some(commands) = commands {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
+            let generation = Rc::new(std::cell::Cell::new(1_u64));
             if warm {
-                let mut expiry = None;
+                let generation = generation.clone();
                 cx.on_window_closed(move |cx, _| {
                     if cx.windows().is_empty() {
-                        let timer = cx
-                            .background_executor()
-                            .timer(std::time::Duration::from_secs(60));
-                        expiry.replace(cx.spawn(async move |cx| {
-                            timer.await;
-                            cx.update(|cx| {
-                                if cx.windows().is_empty() {
-                                    cx.quit()
-                                }
-                            });
-                        }));
+                        // The private parent pipe carries no text or window contents.
+                        // Only the host can decide whether a later wake is in flight.
+                        use std::io::Write;
+                        let mut out = std::io::stdout().lock();
+                        if out
+                            .write_all(&generation.get().to_le_bytes())
+                            .and_then(|_| out.flush())
+                            .is_err()
+                        {
+                            cx.quit();
+                        }
                     }
                 })
                 .detach();
             }
+            let initial = open(cx, secondary);
             cx.spawn(async move |cx| {
+                // GPUI registers windows only when the returned Task runs. Await
+                // each request before checking windows() for another wake.
+                initial.await;
                 while commands.recv().await.is_ok() {
-                    cx.update(|cx| {
-                        if cx.windows().is_empty() {
-                            open(cx, true)
-                        }
-                    });
+                    generation.set(generation.get().wrapping_add(1));
+                    let pending = cx.update(|cx| cx.windows().is_empty().then(|| open(cx, true)));
+                    if let Some(task) = pending {
+                        task.await;
+                    }
                 }
                 cx.update(|cx| cx.quit());
             })
@@ -603,18 +623,18 @@ fn main() {
                 }
             })
             .detach();
+            open(cx, secondary).detach();
         }
-        open(cx, secondary);
     });
 }
-fn open(cx: &mut App, secondary: bool) {
+fn open(cx: &mut App, secondary: bool) -> gpui::Task<()> {
     let display_id = if secondary {
         let primary = cx.primary_display().map(|display| display.id());
         let other = cx.displays().into_iter().find(|d| Some(d.id()) != primary);
         let (Some(_), Some(display)) = (primary, other) else {
             eprintln!("No secondary display available");
             cx.quit();
-            return;
+            return gpui::Task::ready(());
         };
         Some(display.id())
     } else {
@@ -650,5 +670,4 @@ fn open(cx: &mut App, secondary: bool) {
             cx.update(|cx| cx.activate(true));
         }
     })
-    .detach();
 }

@@ -2,10 +2,15 @@ mod surface;
 use platform_win::*;
 use std::{
     cell::RefCell,
-    io::Write,
+    io::{Read, Write},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -17,7 +22,100 @@ use windows_sys::{
 };
 
 const TRAY: u32 = WM_APP + 1;
+const UI_IDLE: u32 = WM_APP + 20;
+const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
+
+// Host thread is the single arbiter for wake and expiry. Idle reports travel on
+// the inherited pipe only. A posted message merely asks us to inspect it.
+struct Warm {
+    wakes: async_channel::Sender<()>,
+    requested: u64,
+    idle: Arc<AtomicU64>,
+    deadline: Option<Instant>,
+}
+impl Warm {
+    fn connect(hwnd: HWND, child: &mut Child) -> Option<Self> {
+        let mut pipe = child.stdin.take()?;
+        let mut events = child.stdout.take()?;
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            while rx.recv_blocking().is_ok() {
+                if pipe.write_all(b"A1").is_err() {
+                    break;
+                }
+            }
+        });
+        let idle = Arc::new(AtomicU64::new(0));
+        let latest = idle.clone();
+        let target = hwnd as usize;
+        std::thread::spawn(move || {
+            let mut data = [0u8; 8];
+            while events.read_exact(&mut data).is_ok() {
+                latest.store(u64::from_le_bytes(data), Ordering::Release);
+                if unsafe { PostMessageW(target as HWND, UI_IDLE, 0, 0) } == 0 {
+                    break;
+                }
+            }
+        });
+        Some(Self {
+            wakes: tx,
+            requested: 1,
+            idle,
+            deadline: None,
+        })
+    }
+
+    fn wake(&mut self) {
+        // A full queue already has an unprocessed wake. Count delivered
+        // commands rather than click events so the child uses the same id.
+        if self.wakes.try_send(()).is_ok() {
+            self.requested = self.requested.wrapping_add(1);
+            self.deadline = None;
+        }
+    }
+
+    fn arm(&mut self, now: Instant, grace: Duration) -> bool {
+        if self.idle.load(Ordering::Acquire) != self.requested || self.deadline.is_some() {
+            return false;
+        }
+        self.deadline = Some(now + grace);
+        true
+    }
+
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        if self.idle.load(Ordering::Acquire) != self.requested {
+            return None;
+        }
+        self.deadline.map(|d| d.saturating_duration_since(now))
+    }
+}
+
+#[test]
+fn stale_close_and_late_timer_are_ignored() {
+    let (wakes, rx) = async_channel::bounded(1);
+    let mut warm = Warm {
+        wakes,
+        requested: 1,
+        idle: Arc::new(AtomicU64::new(1)),
+        deadline: None,
+    };
+    let t = Instant::now();
+    let grace = Duration::from_secs(60);
+    assert!(warm.arm(t, grace));
+    assert!(!warm.arm(t, grace));
+    warm.wake();
+    warm.wake();
+    assert_eq!(warm.requested, 2);
+    assert_eq!(rx.len(), 1);
+    assert!(!warm.arm(t, grace));
+    assert_eq!(warm.remaining(t + grace), None);
+    warm.idle.store(2, Ordering::Release);
+    assert!(warm.arm(t + grace, grace));
+    assert_eq!(warm.remaining(t + grace), Some(grace));
+    assert_eq!(warm.remaining(t + grace + grace), Some(Duration::ZERO));
+}
+
 #[derive(Default)]
 struct Host {
     icon: NOTIFYICONDATAW,
@@ -25,13 +123,38 @@ struct Host {
     hotkey: Option<bool>,
     child: Option<Child>,
     embedded: Option<async_channel::Sender<()>>,
-    warm_signal: Option<async_channel::Sender<()>>,
+    warm_signal: Option<Warm>,
+    grace_ms: u32,
+    retiring: Option<std::thread::JoinHandle<()>>,
+    layout: bool,
     warm: bool,
     bench: bool,
 }
+impl Host {
+    fn schedule(&mut self, hwnd: HWND, now: Instant) {
+        unsafe {
+            KillTimer(hwnd, REAP_TIMER);
+        }
+        let Some(wait) = self.warm_signal.as_ref().and_then(|w| w.remaining(now)) else {
+            return;
+        };
+        // A queued WM_TIMER can predate the current deadline. Only rearm
+        // for the remainder. If Windows cannot allocate a timer, drop the
+        // optional idle cache instead of keeping it forever.
+        if !wait.is_zero()
+            && unsafe { SetTimer(hwnd, REAP_TIMER, wait.as_millis().max(1) as u32, None) } != 0
+        {
+            return;
+        }
+        self.warm_signal.take();
+        if let Some(child) = self.child.take() {
+            self.retiring = Some(std::thread::spawn(move || close_child(child)));
+        }
+    }
+}
 thread_local! {static STATE:RefCell<Host>=RefCell::new(Host::default());}
 
-fn open_ui() {
+fn open_ui(hwnd: HWND) {
     if secondary().is_none() {
         return;
     }
@@ -43,8 +166,11 @@ fn open_ui() {
             .as_mut()
             .is_some_and(|p| !matches!(p.try_wait(), Ok(Some(_))))
         {
-            if let Some(tx) = &s.warm_signal {
-                let _ = tx.try_send(());
+            if let Some(warm) = &mut s.warm_signal {
+                warm.wake();
+                unsafe {
+                    KillTimer(hwnd, REAP_TIMER);
+                }
             }
             return;
         }
@@ -57,20 +183,17 @@ fn open_ui() {
             cmd.arg("--secondary").creation_flags(CREATE_NO_WINDOW);
             s.warm_signal = None;
             if s.warm {
-                cmd.arg("--warm-ui").stdin(Stdio::piped());
+                cmd.arg("--warm-ui")
+                    .args(s.layout.then_some("--verify-release"))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped());
             }
             s.child = cmd.spawn().ok();
-            if let Some(mut pipe) = s.child.as_mut().and_then(|p| p.stdin.take()) {
-                // Private, inherited, one-way wakeup only. EOF ends the UI along with its owner.
-                let (tx, rx) = async_channel::bounded(1);
-                s.warm_signal = Some(tx);
-                std::thread::spawn(move || {
-                    while rx.recv_blocking().is_ok() {
-                        if pipe.write_all(b"A1").is_err() {
-                            break;
-                        }
-                    }
-                });
+            if s.warm {
+                s.warm_signal = s
+                    .child
+                    .as_mut()
+                    .and_then(|child| Warm::connect(hwnd, child));
             }
         }
     })
@@ -121,7 +244,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         }
         DestroyMenu(m);
         match action {
-            1 => open_ui(),
+            1 => open_ui(hwnd),
             4 => surface::open(hwnd, false),
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -153,8 +276,19 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 });
             }
             TRAY if lp as u32 == WM_RBUTTONUP => return menu(hwnd, true),
-            TRAY if lp as u32 == WM_LBUTTONDBLCLK => open_ui(),
-            REOPEN => open_ui(),
+            TRAY if lp as u32 == WM_LBUTTONDBLCLK => open_ui(hwnd),
+            REOPEN => open_ui(hwnd),
+            UI_IDLE => STATE.with_borrow_mut(|s| {
+                let now = Instant::now();
+                if let Some(warm) = &mut s.warm_signal
+                    && warm.arm(now, Duration::from_millis(s.grace_ms.into()))
+                {
+                    s.schedule(hwnd, now);
+                }
+            }),
+            WM_TIMER if wp == REAP_TIMER => {
+                STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
+            }
             WM_HOTKEY if !STATE.with_borrow(|s| s.bench) => surface::open(hwnd, false),
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
@@ -226,7 +360,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
     } else {
         HOST
     };
-    let name = if layout {
+    let name = if layout && flag("--expiry-probe") {
+        w!("Local\\Highlighter.Native.A.Boundary")
+    } else if layout {
         w!("Local\\Highlighter.Native.A.Layout")
     } else if soak {
         w!("Local\\Highlighter.Native.A.Soak")
@@ -311,7 +447,14 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             child: None,
             embedded,
             warm: flag("--warm"),
+            grace_ms: if layout && flag("--expiry-probe") {
+                350
+            } else {
+                60_000
+            },
             warm_signal: None,
+            layout,
+            retiring: None,
             bench,
         });
         if Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
@@ -331,6 +474,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         state.warm_signal.take();
         if let Some(child) = state.child.take() {
             close_child(child);
+        }
+        if let Some(retiring) = state.retiring.take() {
+            let _ = retiring.join();
         }
         CloseHandle(lock);
     }
