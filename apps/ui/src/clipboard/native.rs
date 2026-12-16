@@ -41,6 +41,41 @@ pub(super) fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+pub(super) fn recorded_time(seconds: u64) -> Option<String> {
+    if seconds == 0 {
+        return None;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const FILETIME, utc: *mut SYSTEMTIME) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            zone: *const std::ffi::c_void,
+            utc: *const SYSTEMTIME,
+            local: *mut SYSTEMTIME,
+        ) -> i32;
+    }
+    let ticks = seconds
+        .checked_add(11_644_473_600)?
+        .checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToSystemTime(&file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some(format!(
+        "{:02}/{:02} {:02}:{:02}",
+        local.wMonth, local.wDay, local.wHour, local.wMinute
+    ))
+}
+
 // Only the panel owns the read permission. A queued worker must not keep
 // permission alive after stop, clear, a change of mode or window destruction.
 #[derive(Default)]
