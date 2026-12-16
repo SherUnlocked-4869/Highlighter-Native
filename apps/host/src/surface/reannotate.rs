@@ -379,7 +379,7 @@ pub(super) fn recognize(hwnd: HWND, translate: bool) -> bool {
     }
     let result = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        let mut result = Snapshot::render(c)?.into_pin(c)?;
+        let mut result = Snapshot::recognition(c)?.into_pin(c)?;
         result.screen = view;
         Some(result)
     });

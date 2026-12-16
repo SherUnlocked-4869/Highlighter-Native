@@ -299,11 +299,15 @@ impl Editor {
             }
             let ok = SetViewportOrgEx(dc, -a.x, -a.y, null_mut()) != 0
                 && IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h) > 1
-                && (0..self.items.len())
-                    .map(|i| self.visible(i))
-                    .chain(self.draft.iter())
-                    .filter(|item| matches!(item.tool, Tool::Mask | Tool::Mosaic))
-                    .all(|item| self.render_item(item, dc, source, a));
+                // Mosaic samples the source. Paint every solid mask last,
+                // even when a later mosaic overlaps a redacted area.
+                && [Tool::Mosaic, Tool::Mask].into_iter().all(|kind| {
+                    (0..self.items.len())
+                        .map(|i| self.visible(i))
+                        .chain(self.draft.iter())
+                        .filter(|item| item.tool == kind)
+                        .all(|item| self.render_item(item, dc, source, a))
+                });
             RestoreDC(dc, saved) != 0 && ok
         }
     }
