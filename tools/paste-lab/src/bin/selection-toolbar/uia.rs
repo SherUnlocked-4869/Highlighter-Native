@@ -50,19 +50,24 @@ fn safe_native(hwnd: HWND, target: Target) -> bool {
     }
 }
 
+fn non_password(element: &IUIAutomationElement) -> bool {
+    // UIA's default IsPassword=false is not positive evidence of support.
+    unsafe {
+        element
+            .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
+            .is_ok_and(|property| {
+                property.vt() == VT_BOOL && property.Anonymous.Anonymous.Anonymous.boolVal.0 == 0
+            })
+    }
+}
+
 fn confirmed(element: &IUIAutomationElement, target: Target) -> Option<()> {
     unsafe {
         if element.CurrentProcessId().ok()? as u32 != target.pid
             || element.CurrentIsOffscreen().ok()?.as_bool()
             || !element.CurrentIsEnabled().ok()?.as_bool()
+            || !non_password(element)
         {
-            return None;
-        }
-        // UIA's default IsPassword=false is not positive evidence of support.
-        let property = element
-            .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
-            .ok()?;
-        if property.vt() != VT_BOOL || property.Anonymous.Anonymous.Anonymous.boolVal.0 != 0 {
             return None;
         }
         let hwnd = element.CurrentNativeWindowHandle().ok()?.0;
@@ -165,6 +170,21 @@ pub(super) struct Selection {
     pub text: String,
 }
 
+// Span::inspect already rejects password controls before requesting a range.
+// GetText may wait on the provider while virtual focus or protection changes
+// without a change to the Win32 HWND. Discard that reply without a second read.
+fn guarded_text(
+    mut focused: impl FnMut() -> bool,
+    read: impl FnOnce() -> Option<String>,
+    still_non_password: impl FnOnce() -> bool,
+) -> Option<String> {
+    if !focused() {
+        return None;
+    }
+    let text = read()?;
+    (still_non_password() && focused()).then_some(text)
+}
+
 impl Selection {
     pub fn read(client: &IUIAutomation2, target: Target, screen: Area) -> Option<Self> {
         Self::read_matching(client, target, screen, None)
@@ -202,13 +222,15 @@ impl Selection {
             if previous.is_some_and(|old| !old.span.matches(&span)) {
                 return None;
             }
-            if !element.CurrentHasKeyboardFocus().ok()?.as_bool()
-                || !target.accepts(Target::current())
-            {
-                return None;
-            }
-            let text = span.text()?;
-            target.accepts(Target::current()).then_some(Self {
+            let text = guarded_text(
+                || {
+                    element.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool())
+                        && target.accepts(Target::current())
+                },
+                || span.text(),
+                || non_password(&element),
+            )?;
+            Some(Self {
                 element,
                 span,
                 bounds,
@@ -221,4 +243,26 @@ impl Selection {
         Self::read_matching(client, target, screen, Some(self))
             .is_some_and(|now| self.text == now.text)
     }
+}
+
+#[test]
+fn tool_batch_discard_provider_reply_on_virtual_focus_or_password_change() {
+    use std::cell::Cell;
+
+    let focus = Cell::new(true);
+    let reply = guarded_text(
+        || focus.get(),
+        || {
+            focus.set(false);
+            Some("sample".into())
+        },
+        || true,
+    );
+    assert!(reply.is_none());
+    assert!(guarded_text(|| false, || panic!("must not read without focus"), || true).is_none());
+    assert!(guarded_text(|| true, || Some("sample".into()), || false).is_none());
+    assert_eq!(
+        guarded_text(|| true, || Some("sample".into()), || true).as_deref(),
+        Some("sample")
+    );
 }
