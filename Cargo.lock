@@ -1978,7 +1978,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "highlighter-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "flate2",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "highlighter-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "gpui",
@@ -2017,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "hl-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "platform-win",
  "png",
@@ -2027,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "hl-recorder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "platform-win",
  "windows 0.62.2",
@@ -3331,7 +3331,7 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "paste-lab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "platform-win",
  "windows 0.62.2",
@@ -3437,7 +3437,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform-win"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]

@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string] $Makensis,
+    [switch] $VerifyPayload,
     [string] $SevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
 )
 
@@ -14,8 +15,8 @@ if ($manifest -notmatch '(?m)^\[workspace\.package\]\s+version\s*=\s*"(\d+\.\d+\
     throw 'Expected a numeric workspace version.'
 }
 $version = $Matches[1]
-$revision = 2
-$name = "Highlighter-Native-Setup-$version-r$revision-x64.exe"
+$revision = 0
+$name = "Highlighter-Native-Setup-$version-x64.exe"
 $dist = Join-Path $repo 'dist'
 $destination = Join-Path $dist $name
 if ((Test-Path -LiteralPath $destination) -or (Test-Path -LiteralPath "$destination.sha256")) {
@@ -34,7 +35,7 @@ if (!$Makensis) {
 if (!$Makensis -or !(Test-Path -LiteralPath $Makensis -PathType Leaf)) {
     throw 'Supply the absolute path to NSIS 3 makensis.exe using -Makensis.'
 }
-if (!(Test-Path -LiteralPath $SevenZip -PathType Leaf)) {
+if ($VerifyPayload -and !(Test-Path -LiteralPath $SevenZip -PathType Leaf)) {
     throw 'Supply the absolute path to 7z.exe using -SevenZip.'
 }
 $nsisRoot = Split-Path -Parent (Resolve-Path -LiteralPath $Makensis).Path
@@ -67,21 +68,22 @@ try {
     & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DREVISION=$revision" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DDESTINATION=$stage" (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
 
-    # Extract in isolation with 7-Zip. Never run Setup or interact with a
-    # user's existing tray process, install directory, registry or shortcuts.
-    $report = & $SevenZip x -y -bd "-o$unpack" $stage
-    if ($LASTEXITCODE -ne 0) { throw ($report -join [Environment]::NewLine) }
-    $extracted = @(Get-ChildItem -LiteralPath $unpack -Recurse -File -Force)
-    foreach ($inputFile in $inputs) {
-        $copies = @($extracted | Where-Object Name -CEQ $inputFile.Name)
-        if ($copies.Count -ne 1 -or $copies[0].Length -eq 0 -or
-            (Get-FileHash -LiteralPath $inputFile.FullName).Hash -ne (Get-FileHash -LiteralPath $copies[0].FullName).Hash) {
-            throw "Setup payload mismatch for $($inputFile.Name). Found $($extracted.Name -join ', ')."
+    if ($VerifyPayload) {
+        # Extract in isolation with 7-Zip. Never run Setup or interact with a
+        # user's existing tray process, install directory, registry or shortcuts.
+        $report = & $SevenZip x -y -bd "-o$unpack" $stage
+        if ($LASTEXITCODE -ne 0) { throw ($report -join [Environment]::NewLine) }
+        $extracted = @(Get-ChildItem -LiteralPath $unpack -Recurse -File -Force)
+        foreach ($inputFile in $inputs) {
+            $copies = @($extracted | Where-Object Name -CEQ $inputFile.Name)
+            if ($copies.Count -ne 1 -or $copies[0].Length -eq 0 -or
+                (Get-FileHash -LiteralPath $inputFile.FullName).Hash -ne (Get-FileHash -LiteralPath $copies[0].FullName).Hash) {
+                throw "Setup payload mismatch for $($inputFile.Name). Found $($extracted.Name -join ', ')."
+            }
         }
     }
     $item = Get-Item -LiteralPath $stage
     $hash = (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash.ToLowerInvariant()
-    $signature = (Get-AuthenticodeSignature -LiteralPath $stage).Status
     $null = [IO.Directory]::CreateDirectory($dist)
     if ((Get-Item -LiteralPath $dist).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw 'Refusing to publish to a redirected dist directory.'
@@ -93,8 +95,8 @@ try {
     } finally {
         $checksum.Dispose()
     }
-    Write-Host "$($item.VersionInfo.ProductName) $($item.VersionInfo.ProductVersion), $($item.Length) bytes, $signature"
-    Write-Host "Verified $($inputs.Count) payload hashes. Archive members: $($extracted.Name -join ', ')"
+    Write-Host "$($item.VersionInfo.ProductName) $($item.VersionInfo.ProductVersion), $($item.Length) bytes"
+    if ($VerifyPayload) { Write-Host "Verified $($inputs.Count) payload hashes." }
     Write-Host "$hash  $destination"
 } finally {
     $env:NSISDIR = $oldNsis

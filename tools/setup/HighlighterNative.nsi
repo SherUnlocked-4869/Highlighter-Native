@@ -25,13 +25,13 @@ VIAddVersionKey "CompanyName" "Highlighter Native"
 VIAddVersionKey "LegalCopyright" "Highlighter Native contributors"
 VIAddVersionKey "FileVersion" "${VERSION}.${REVISION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-r${REVISION}-x64.exe"
+VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-x64.exe"
 
 !define MUI_ICON "${ICONFILE}"
 !define MUI_UNICON "${ICONFILE}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 Highlighter Native"
-!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · 阶段 A 试用版$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n更新前请保存内容，并从托盘退出已运行的 Native 版本。"
+!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · v${VERSION}$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n更新前请保存内容，并从托盘退出已运行的 Native 版本。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
