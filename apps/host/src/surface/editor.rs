@@ -14,15 +14,36 @@ const FULL: &str = "标注已满，可先撤销上一步";
 #[path = "editor_tests.rs"]
 mod tests;
 
+mod objects;
+mod paint;
+mod toolbar;
+use objects::{Drag, Shape, Style};
+use std::rc::Rc;
+pub(super) use toolbar::{hex, menu, pin_menu};
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tool {
     #[default]
+    Select,
     Pen,
     Box,
+    Ellipse,
     Arrow,
+    Line,
+    Highlight,
+    Mosaic,
     Mask,
     Text,
+    Serial,
+    Lens,
+    Watermark,
 }
+impl Tool {
+    fn brush(self) -> bool {
+        matches!(self, Self::Pen | Self::Highlight | Self::Mosaic)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Pick(Tool),
@@ -33,42 +54,62 @@ pub(super) enum Action {
     Pin,
     Collect,
     Recognize,
+    Palette,
+    Color(u32),
+    Width(i32),
+    Delete,
+    Layer(i32),
+    Arrange,
+    More,
+    Close,
+    Sample,
+    PinCopy,
+    Pdf,
 }
-const BUTTONS: [(Action, &str); 12] = [
-    (Action::Pick(Tool::Pen), "画笔"),
-    (Action::Pick(Tool::Box), "矩形"),
-    (Action::Pick(Tool::Arrow), "箭头"),
-    (Action::Pick(Tool::Mask), "遮挡"),
-    (Action::Pick(Tool::Text), "文字"),
-    (Action::Undo, "撤销"),
-    (Action::Redo, "重做"),
-    (Action::Copy, "复制"),
-    (Action::Save, "保存"),
-    (Action::Pin, "贴图"),
-    (Action::Collect, "收图"),
-    (Action::Recognize, "收录识字"),
-];
+
+// A change swaps with its inverse. Moving or styling a stroke shares the
+// original path. Only a new path consumes the point budget.
 enum Edit {
-    Ink(Tool, Vec<POINT>),
-    Caption(Vec<u16>),
-    Move(Option<Pt>),
-    Stamp(Option<Pt>, Vec<u16>),
+    Insert(usize, Shape),
+    Remove(usize),
+    Replace(usize, Shape),
+    Layer(usize, usize),
 }
 impl Edit {
-    fn points(&self) -> usize {
+    fn swap(self, objects: &mut Vec<Shape>) -> (Self, Option<usize>) {
         match self {
-            Self::Ink(_, p) => p.len(),
-            _ => 0,
+            Self::Insert(i, item) => {
+                objects.insert(i, item);
+                (Self::Remove(i), Some(i))
+            }
+            Self::Remove(i) => (Self::Insert(i, objects.remove(i)), None),
+            Self::Replace(i, item) => {
+                let old = std::mem::replace(&mut objects[i], item);
+                (Self::Replace(i, old), Some(i))
+            }
+            Self::Layer(from, to) => {
+                let item = objects.remove(from);
+                objects.insert(to, item);
+                (Self::Layer(to, from), Some(to))
+            }
         }
     }
 }
+
 #[derive(Default)]
 pub(super) struct Editor {
-    changes: Vec<Edit>,
+    items: Vec<Shape>,
+    undo: Vec<Edit>,
     cursor: usize,
+    last_nudge: Option<(usize, std::time::Instant)>,
+    redo: Vec<Edit>,
     points: usize,
+    style: Style,
+    next_serial: u32,
+    selected: Option<usize>,
+    drag: Option<Drag>,
+    draft: Option<Shape>,
     pending: Option<u16>,
-    drawing: bool,
     text_origin: Option<Pt>,
     placing: Option<(Pt, bool)>,
     pub tool: Tool,
@@ -80,220 +121,238 @@ pub(super) struct Editor {
     pub hide_tools: bool,
     pub composing: bool,
     pub status: Option<&'static str>,
+    pub sampling: bool,
+    pub sample: Option<(Pt, u32)>,
+    pub pin_press: Option<std::time::Instant>,
+    pub pin_context: bool,
+    pub show_picker: bool,
 }
+
 impl Editor {
     pub fn new_selection(&mut self) {
         *self = Self {
             tool: self.tool,
+            style: self.style,
+            show_picker: self.show_picker,
             ..Self::default()
         };
     }
 
     pub fn marked(&self) -> bool {
-        self.cursor != 0 || self.pending.is_some()
+        !self.items.is_empty() || self.pending.is_some() || self.draft.is_some()
     }
+
     pub fn busy(&self) -> bool {
-        self.drawing
+        self.draft.is_some()
+            || self.drag.is_some()
             || self.placing.is_some()
             || self.pressed.is_some()
             || self.adjusting.is_some()
             || self.pin_gesture.is_some()
+            || self.pin_context
     }
-    fn push(&mut self, edit: Edit) -> bool {
-        if self.cursor >= MAX_EDITS || self.points + edit.points() > MAX_POINTS {
+
+    fn commit(&mut self, edit: Edit) -> bool {
+        if self.undo.len() >= MAX_EDITS {
             self.status = Some(FULL);
             return false;
         }
-        self.changes.truncate(self.cursor);
-        self.points += edit.points();
-        self.changes.push(edit);
-        self.cursor += 1;
+        self.last_nudge = None;
+        let (inverse, selected) = edit.swap(&mut self.items);
+        self.redo.clear();
+        self.selected = selected;
+        self.undo.push(inverse);
+        self.cursor = self.undo.len();
         self.status = None;
         true
     }
-    pub fn begin(&mut self, p: Pt) {
-        debug_assert!(self.tool != Tool::Text);
+
+    pub fn pick(&mut self, tool: Tool) {
+        self.sampling = false;
+        self.sample = None;
         self.pending = None;
-        let a = POINT { x: p.0, y: p.1 };
-        let b = POINT { x: p.0 + 1, ..a };
-        self.drawing = self.push(Edit::Ink(self.tool, vec![a, b]));
+        self.last_nudge = None;
+        self.selected = None;
+        self.text_origin = None;
+        self.tool = tool;
+        self.status = match tool {
+            Tool::Watermark => Some("输入水印文字，回车完成"),
+            Tool::Lens => Some("拖选需要放大的区域，选择工具可移动放大框"),
+            _ => None,
+        };
     }
-    pub fn extend(&mut self, p: Pt, done: bool) -> bool {
-        if !self.drawing {
-            return false;
+
+    pub fn begin(&mut self, p: Pt) {
+        self.pending = None;
+        if matches!(self.tool, Tool::Select | Tool::Text | Tool::Watermark) {
+            return;
         }
-        self.drawing = !done;
-        let Edit::Ink(tool, path) = &mut self.changes[self.cursor - 1] else {
+        if self.points + 2 > MAX_POINTS || self.undo.len() >= MAX_EDITS {
+            self.status = Some(FULL);
+            return;
+        }
+        let mut item = Shape::new(self.tool, self.style, p);
+        if self.tool == Tool::Highlight && self.style == Style::default() {
+            item.style.color = 0x00ccff;
+        }
+        if self.tool == Tool::Serial {
+            self.next_serial += 1;
+            item.text = self.next_serial.to_string().encode_utf16().collect();
+            item.rect = Area {
+                x: p.0 - 15,
+                y: p.1 - 15,
+                w: 31,
+                h: 31,
+            };
+            self.commit(Edit::Insert(self.items.len(), item));
+            self.selected = None;
+            return;
+        }
+        self.draft = Some(item);
+    }
+
+    pub fn extend(&mut self, p: Pt, done: bool) -> bool {
+        let Some(item) = &mut self.draft else {
             return false;
         };
-        let tip = POINT { x: p.0, y: p.1 };
-        if *tool != Tool::Pen {
-            path[1] = tip;
-        } else if path.last().is_some_and(|last| (last.x, last.y) != p) {
-            if self.points == MAX_POINTS {
-                self.status = Some(FULL);
-                self.drawing = false;
-            } else {
-                path.push(tip);
-                self.points += 1;
+        let path = Rc::make_mut(&mut item.path);
+        if item.tool.brush() {
+            if path.last().copied() != Some(p) && self.points + path.len() < MAX_POINTS {
+                path.push(p);
+                item.base = objects::include(item.base, p);
+            }
+        } else {
+            path[1] = p;
+            item.base = objects::include(objects::dot(path[0]), p);
+        }
+        item.rect = item.base;
+        if done {
+            let item = self.draft.take().unwrap();
+            let n = item.path.len();
+            if self.commit(Edit::Insert(self.items.len(), item)) {
+                self.points += n;
+                self.selected = None;
             }
         }
         true
     }
+
+    pub fn edit_text(&mut self, p: Pt, crop: Area) -> bool {
+        if self.tool != Tool::Select || self.busy() || self.composing {
+            return false;
+        }
+        self.select(p, crop);
+        self.drag = None;
+        if self.current().is_some_and(|s| s.tool == Tool::Text) {
+            self.tool = Tool::Text;
+            self.pending = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn nudge(&mut self, key: u16, fast: bool, crop: Area) -> bool {
+        if self.busy() || self.tool != Tool::Select {
+            return false;
+        }
+        let Some(i) = self.selected else {
+            return false;
+        };
+        let step = if fast { 10 } else { 1 };
+        let (dx, dy) = match key {
+            VK_LEFT => (-step, 0),
+            VK_RIGHT => (step, 0),
+            VK_UP => (0, -step),
+            VK_DOWN => (0, step),
+            _ => return false,
+        };
+        let mut item = self.items[i].clone();
+        let r = &mut item.rect;
+        r.x = (r.x + dx).clamp(crop.x, crop.x + (crop.w - r.w).max(0));
+        r.y = (r.y + dy).clamp(crop.y, crop.y + (crop.h - r.h).max(0));
+        if *r != self.items[i].rect {
+            if self
+                .last_nudge
+                .is_some_and(|(index, when)| index == i && when.elapsed().as_millis() < 500)
+            {
+                self.items[i] = item;
+            } else if !self.commit(Edit::Replace(i, item)) {
+                return true;
+            }
+            self.last_nudge = Some((i, std::time::Instant::now()));
+        }
+        true
+    }
+
+    pub fn escape(&mut self) -> bool {
+        if self.sampling {
+            self.sampling = false;
+            self.sample = None;
+        } else if self.busy() {
+            self.cancel();
+        } else if self.tool == Tool::Watermark {
+            self.pick(Tool::Select);
+        } else if self.selected.take().is_none() {
+            return false;
+        }
+        true
+    }
+
     pub fn cancel(&mut self) {
         self.pressed = None;
         self.copy_start = None;
         self.pending = None;
-        self.drawing = false;
+        self.draft = None;
+        self.drag = None;
         self.placing = None;
         self.adjusting = None;
-        // The native move loop owns its guard until WM_NCLBUTTONDOWN returns.
+        self.pin_press = None;
+        self.pin_context = false;
         if self.pin_gesture == Some(pin::Gesture::Pass) {
             self.pin_gesture = None;
         }
     }
+
     pub fn revise(&mut self, redo: bool, caption: &mut Vec<u16>) {
         if self.busy() {
             return;
         }
+        self.last_nudge = None;
         self.pending = None;
-        let index = if redo {
-            self.cursor
-        } else if let Some(i) = self.cursor.checked_sub(1) {
-            i
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
         } else {
-            return;
+            (&mut self.undo, &mut self.redo)
         };
-        let Some(change) = self.changes.get_mut(index) else {
-            return;
-        };
-        if redo {
-            self.cursor += 1;
-            self.points += change.points();
-        } else {
-            self.cursor -= 1;
-            self.points -= change.points();
-        }
-        match change {
-            Edit::Caption(saved) => std::mem::swap(caption, saved),
-            Edit::Move(origin) => std::mem::swap(&mut self.text_origin, origin),
-            Edit::Stamp(origin, saved) => {
-                std::mem::swap(&mut self.text_origin, origin);
-                std::mem::swap(caption, saved);
+        let Some(edit) = from.pop() else { return };
+        match &edit {
+            Edit::Insert(_, item)
+                if item.tool != Tool::Text
+                    && item.tool != Tool::Serial
+                    && item.tool != Tool::Watermark =>
+            {
+                self.points += item.path.len()
             }
-            Edit::Ink(..) => {}
+            Edit::Remove(i)
+                if !matches!(
+                    self.items[*i].tool,
+                    Tool::Text | Tool::Serial | Tool::Watermark
+                ) =>
+            {
+                self.points = self.points.saturating_sub(self.items[*i].path.len())
+            }
+            _ => {}
+        }
+        let (inverse, selected) = edit.swap(&mut self.items);
+        to.push(inverse);
+        self.cursor = self.undo.len();
+        self.selected = selected;
+        self.text_origin = None;
+        caption.clear();
+        if let Some(item) = self.current() {
+            caption.extend_from_slice(&item.text);
         }
         self.status = None;
-    }
-    pub fn text(&mut self, caption: &mut Vec<u16>, key: usize) {
-        if self.busy() {
-            return;
-        }
-        let high = self.pending.take();
-        let Ok(unit) = u16::try_from(key) else { return };
-        let mut next = caption.clone();
-        match unit {
-            8 => {
-                if high.is_some() || next.is_empty() {
-                    return;
-                }
-                // WM_CHAR delivers UTF-16 units. Delete the entire final
-                // grapheme as one revision, preserving its exact spelling.
-                let Ok(text) = String::from_utf16(&next) else {
-                    return;
-                };
-                let Some(last) = text.graphemes(true).next_back() else {
-                    return;
-                };
-                next.truncate(next.len() - last.encode_utf16().count());
-            }
-            0xd800..=0xdbff => {
-                self.pending = Some(unit);
-                return;
-            }
-            0xdc00..=0xdfff => {
-                let Some(high) = high else { return };
-                next.extend([high, unit]);
-            }
-            0..=31 | 127 => return,
-            _ => next.push(unit),
-        }
-        if next.len() > MAX_TEXT {
-            self.status = Some("文字已满，无法继续输入");
-        } else if self.push(Edit::Caption(caption.clone())) {
-            *caption = next;
-        }
-    }
-    pub fn paint(&self, dc: HDC, a: Area, crop: bool, caption: &[u16]) -> bool {
-        let caret = !crop && !self.hide_tools && self.tool == Tool::Text;
-        if self.cursor == 0 && caption.is_empty() && !caret {
-            return true;
-        }
-        unsafe {
-            let saved = SaveDC(dc);
-            if saved == 0 {
-                return false;
-            }
-            let pen = if self.points == 0 {
-                null_mut()
-            } else {
-                CreatePen(PS_SOLID, 4, 0x1644cd)
-            };
-            let active = &self.changes[..self.cursor];
-            let ok = (self.points == 0 || (!pen.is_null()
-                && !SelectObject(dc, pen).is_null()
-                && !SelectObject(dc, GetStockObject(NULL_BRUSH)).is_null()))
-                && (!crop || SetViewportOrgEx(dc, -a.x, -a.y, null_mut()) != 0)
-                && IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h) > 1
-                && active.iter().all(|op| match op {
-                    Edit::Ink(Tool::Mask, _) => true,
-                    Edit::Ink(tool, path) => {
-                        let (p, q) = (path[0], path[1]);
-                        match tool {
-                            Tool::Mask | Tool::Text => false,
-                            Tool::Pen => Polyline(dc, path.as_ptr(), path.len() as i32) != 0,
-                            Tool::Box => {
-                                Rectangle(
-                                    dc,
-                                    p.x.min(q.x),
-                                    p.y.min(q.y),
-                                    p.x.max(q.x) + 1,
-                                    p.y.max(q.y) + 1,
-                                ) != 0
-                            }
-                            Tool::Arrow => {
-                                let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
-                                let scale = (15. / dx.hypot(dy).max(1.)).min(0.6);
-                                let wing = |side: f64| POINT {
-                                    x: q.x - ((dx + side * dy) * scale).round() as i32,
-                                    y: q.y - ((dy - side * dx) * scale).round() as i32,
-                                };
-                                let arrow = [p, q, wing(0.5), q, wing(-0.5)];
-                                Polyline(dc, arrow.as_ptr(), arrow.len() as i32) != 0
-                            }
-                        }
-                    },
-                    _ => true,
-                })
-                && self.paint_labels(dc, a, caption, caret)
-                // A mask must cover *all* annotations, even later text and ink.
-                && active.iter().all(|op| {
-                    let Edit::Ink(Tool::Mask, path) = op else { return true };
-                    let (p, q) = (path[0], path[1]);
-                    let mask = RECT {
-                        left: p.x.min(q.x),
-                        top: p.y.min(q.y),
-                        right: p.x.max(q.x) + 1,
-                        bottom: p.y.max(q.y) + 1,
-                    };
-                    FillRect(dc, &mask, GetStockObject(BLACK_BRUSH)) != 0
-                });
-            let restored = RestoreDC(dc, saved) != 0;
-            if !pen.is_null() {
-                DeleteObject(pen);
-            }
-            ok && restored
-        }
     }
 }
 
@@ -317,96 +376,5 @@ fn keyboard_a_caption_backspace() {
     }
 }
 
-// Use the same physical bounds for painting and hit testing. Reserve no
-// part of the saved bitmap for controls, even on a full-screen selection.
-pub(super) fn buttons(a: Area, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
-    // The four-character label gets two slots. Fit small screens as a unit.
-    let slots = BUTTONS.len() as i32 + 1;
-    let w = 54.min((screen.w - 16).max(0) / slots);
-    let width = w * slots;
-    let x = (a.x + a.w - width).clamp(8, (screen.w - width - 8).max(8));
-    let y = if a.y + a.h + 56 <= screen.h {
-        a.y + a.h + 8
-    } else if a.y >= 56 {
-        a.y - 48
-    } else {
-        (screen.h - 48).max(0)
-    };
-    BUTTONS.into_iter().scan(x, move |left, (action, label)| {
-        let right = *left
-            + if action == Action::Recognize {
-                2 * w
-            } else {
-                w
-            };
-        let rect = RECT {
-            left: *left,
-            top: y,
-            right,
-            bottom: y + 40,
-        };
-        *left = right;
-        Some((action, label, rect))
-    })
-}
-impl Canvas {
-    pub(super) fn button(&self, (x, y): Pt) -> Option<Action> {
-        if self.pinned || !self.editing || self.editor.hide_tools {
-            return None;
-        }
-        buttons(self.selection, self.screen).find_map(|(action, _, r)| {
-            ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
-        })
-    }
-    pub(super) fn toolbar(&self, dc: HDC) {
-        if self.pinned || !self.editing || self.editor.hide_tools || self.editor.adjusting.is_some()
-        {
-            return;
-        }
-        unsafe {
-            let saved = SaveDC(dc);
-            if saved == 0 {
-                return;
-            }
-            dib::select_caption_font(dc);
-            SetBkMode(dc, TRANSPARENT as _);
-            for (action, label, mut r) in buttons(self.selection, self.screen) {
-                let selected = action == Action::Pick(self.editor.tool);
-                let disabled = matches!(action, Action::Undo) && self.editor.cursor == 0
-                    || matches!(action, Action::Redo)
-                        && self.editor.cursor == self.editor.changes.len()
-                    || transfer(action) && session::waiting();
-                SetDCBrushColor(
-                    dc,
-                    if selected {
-                        0x47c8ff
-                    } else if action == Action::Pin {
-                        0xbc5619
-                    } else {
-                        0x35271c
-                    },
-                );
-                FillRect(dc, &r, GetStockObject(DC_BRUSH));
-                SetTextColor(
-                    dc,
-                    if selected {
-                        0x35271c
-                    } else if disabled {
-                        0x978674
-                    } else {
-                        0xffffff
-                    },
-                );
-                let mut label = wide(label);
-                DrawTextW(
-                    dc,
-                    label.as_mut_ptr(),
-                    -1,
-                    &mut r,
-                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-                );
-            }
-            RestoreDC(dc, saved);
-        }
-    }
-}
+#[cfg(test)]
+pub(super) use toolbar::buttons;

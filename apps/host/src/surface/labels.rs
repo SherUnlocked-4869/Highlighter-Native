@@ -1,55 +1,25 @@
-//! Label origins are physical pixels relative to the selection. Committing a
-//! placement costs one undo step regardless of the number of mouse moves.
+//! Text and watermarks share the object history and the same UTF-16 input path.
 use super::*;
 
-const DEFAULT: Pt = (6, 6);
-
 fn local(a: Area, p: Pt) -> Pt {
-    ((p.0 - a.x).clamp(0, a.w - 1), (p.1 - a.y).clamp(0, a.h - 1))
-}
-
-fn bounds(dc: HDC, a: Area, origin: Option<Pt>, text: &[u16]) -> Option<RECT> {
-    let mut extent = SIZE::default();
-    let sample = if text.is_empty() { &[0x4e2d][..] } else { text };
-    if unsafe { GetTextExtentPoint32W(dc, sample.as_ptr(), sample.len() as _, &mut extent) } == 0 {
-        return None;
-    }
-    let (x, y) = origin.unwrap_or(DEFAULT);
-    let left = a.x + x.min((a.w - extent.cx).max(0));
-    let top = a.y + y.min((a.h - extent.cy).max(0));
-    Some(RECT {
-        left,
-        top,
-        right: left + if text.is_empty() { 0 } else { extent.cx },
-        bottom: top + extent.cy,
-    })
-}
-
-fn caret(a: Area, label: RECT) -> RECT {
-    let left = label.right.min(a.x + a.w - 2);
-    RECT {
-        left,
-        top: label.top,
-        right: left + 2,
-        bottom: label.bottom.min(a.y + a.h),
-    }
-}
-
-fn write(dc: HDC, a: Area, at: Option<Pt>, text: &[u16]) -> Option<RECT> {
-    let r = bounds(dc, a, at, text)?;
-    if text.is_empty()
-        || unsafe { TextOutW(dc, r.left, r.top, text.as_ptr(), text.len() as _) } != 0
-    {
-        Some(r)
-    } else {
-        None
-    }
+    (p.0.clamp(a.x, a.x + a.w - 1), p.1.clamp(a.y, a.y + a.h - 1))
 }
 
 impl Editor {
     pub(in crate::surface) fn begin_text(&mut self, a: Area, p: Pt, another: bool) {
         self.pending = None;
-        self.placing = Some((local(a, p), another));
+        let p = local(a, p);
+        if !another {
+            self.selected = self.items.iter().rposition(|item| {
+                let r = item.rect;
+                item.tool == Tool::Text
+                    && (r.x..r.x + r.w).contains(&p.0)
+                    && (r.y..r.y + r.h).contains(&p.1)
+            });
+        } else {
+            self.selected = None;
+        }
+        self.placing = Some((p, another));
     }
 
     pub(in crate::surface) fn place_text(
@@ -59,112 +29,167 @@ impl Editor {
         done: bool,
         caption: &mut Vec<u16>,
     ) -> bool {
-        let Some((_, another)) = self.placing else {
+        let Some((press, _)) = self.placing else {
             return false;
         };
-        let origin = local(a, p);
-        if !done {
-            self.placing = Some((origin, another));
-            return true;
-        }
-        self.placing = None;
-        if another && !caption.is_empty() {
-            if self.push(Edit::Stamp(self.text_origin, caption.clone())) {
-                self.text_origin = Some(origin);
-                caption.clear();
-            }
-        } else if origin != self.text_origin.unwrap_or(DEFAULT)
-            && self.push(Edit::Move(self.text_origin))
-        {
+        if done {
+            self.placing = None;
+            caption.clear();
+            let origin = local(a, p);
             self.text_origin = Some(origin);
+            if let Some(i) = self.selected {
+                let mut item = self.items[i].clone();
+                caption.extend_from_slice(&item.text);
+                if origin != press {
+                    item.rect.x = origin.0;
+                    item.rect.y = origin.1;
+                    self.commit(Edit::Replace(i, item));
+                }
+            }
         }
         true
     }
 
-    pub(super) fn paint_labels(&self, dc: HDC, a: Area, caption: &[u16], show_caret: bool) -> bool {
-        let active = &self.changes[..self.cursor];
-        if !show_caret
-            && caption.is_empty()
-            && !active.iter().any(|op| matches!(op, Edit::Stamp(..)))
-        {
-            return true;
+    pub(in crate::surface) fn text(&mut self, caption: &mut Vec<u16>, key: usize) {
+        if self.busy() {
+            return;
         }
-        dib::select_caption_font(dc);
-        unsafe {
-            if SetBkMode(dc, OPAQUE as _) == 0
-                || SetBkColor(dc, 0x1644cd) == CLR_INVALID
-                || SetTextColor(dc, 0xffffff) == CLR_INVALID
-            {
-                return false;
-            }
-        }
-        for op in active {
-            if let Edit::Stamp(at, text) = op
-                && write(dc, a, *at, text).is_none()
-            {
-                return false;
-            }
-        }
-        let (origin, text) = match self.placing {
-            Some((p, true)) => {
-                if write(dc, a, self.text_origin, caption).is_none() {
-                    return false;
+        let Ok(unit) = u16::try_from(key) else { return };
+        let high = self.pending.take();
+        let tool = if self.tool == Tool::Watermark {
+            Tool::Watermark
+        } else {
+            Tool::Text
+        };
+        let editing = self.selected.filter(|&i| self.items[i].tool == tool);
+        let mut next = editing.map_or_else(|| caption.clone(), |i| self.items[i].text.clone());
+        match unit {
+            8 => {
+                if high.is_some() || next.is_empty() {
+                    return;
                 }
-                (Some(p), &[][..])
+                let text = String::from_utf16_lossy(&next);
+                let Some(last) = text.graphemes(true).next_back() else {
+                    return;
+                };
+                next.truncate(next.len() - last.encode_utf16().count());
             }
-            Some((p, false)) => (Some(p), caption),
-            None => (self.text_origin, caption),
-        };
-        let Some(r) = write(dc, a, origin, text) else {
-            return false;
-        };
-        if show_caret {
-            unsafe {
-                SetDCBrushColor(dc, 0x47c8ff);
-                FillRect(dc, &caret(a, r), GetStockObject(DC_BRUSH));
+            0xd800..=0xdbff => {
+                self.pending = Some(unit);
+                return;
             }
+            0xdc00..=0xdfff => {
+                let Some(high) = high else { return };
+                next.extend([high, unit]);
+            }
+            0..=31 | 127 => return,
+            _ => next.push(unit),
         }
-        true
+        if next.len() > MAX_TEXT {
+            self.status = Some("文字已满，无法继续输入");
+            return;
+        }
+        let mut item = editing.map(|i| self.items[i].clone()).unwrap_or_else(|| {
+            let mut shape = Shape::new(tool, self.style, self.text_origin.unwrap_or((6, 6)));
+            shape.rect.h = 22;
+            if tool == Tool::Watermark && self.style == Style::default() {
+                shape.style.color = 0xffffff;
+            }
+            shape
+        });
+        item.text = next.clone();
+        let edit = match editing {
+            Some(i) if next.is_empty() => {
+                self.text_origin = Some((item.rect.x, item.rect.y));
+                Edit::Remove(i)
+            }
+            Some(i) => Edit::Replace(i, item),
+            None => Edit::Insert(self.items.len(), item),
+        };
+        if self.commit(edit) {
+            *caption = next;
+        }
+    }
+
+    pub(super) fn caret(&self, a: Area) -> RECT {
+        let (mut x, mut y) = self.text_origin.unwrap_or((a.x + 6, a.y + 6));
+        if let Some(item) = self.current().filter(|s| s.tool == Tool::Text) {
+            x = item.rect.x + item.rect.w;
+            y = item.rect.y;
+        }
+        x = x.min(a.x + a.w - 2);
+        y = y.min(a.y + (a.h - 22).max(0));
+        RECT {
+            left: x,
+            top: y,
+            right: x + 2,
+            bottom: y + 22,
+        }
     }
 }
 
 impl Canvas {
-    fn active_label(&self) -> Option<RECT> {
-        if !self.editing || self.pinned || self.selection.w < 8 || self.selection.h < 8 {
-            return None;
-        }
-        unsafe {
-            let saved = SaveDC(self.dc);
-            if saved == 0 {
-                return None;
-            }
-            dib::select_caption_font(self.dc);
-            let r = bounds(
-                self.dc,
-                self.selection,
-                self.editor.text_origin,
-                &self.caption,
-            );
-            RestoreDC(self.dc, saved);
-            r
-        }
-    }
-
     pub(in crate::surface) fn text_caret(&self) -> Option<RECT> {
-        self.active_label().map(|r| caret(self.selection, r))
+        (self.editing && !self.pinned).then(|| self.editor.caret(self.selection))
     }
 
     pub(in crate::surface) fn type_label(&mut self, key: usize) {
-        self.editor.text(&mut self.caption, key);
+        if self.editor.busy() || self.editor.sampling {
+            return;
+        }
         let a = self.selection;
-        if !self.caption.is_empty()
-            && self.editor.status.is_none()
-            && self
-                .active_label()
-                .is_some_and(|r| r.right > a.x + a.w || r.bottom > a.y + a.h)
-        {
-            self.editor.status =
-                Some("文字超出选区，超出部分不会保存。可用 F8 和 Shift+单击另起一行");
+        if !matches!(self.editor.tool, Tool::Watermark | Tool::Text) {
+            if key == 8 {
+                return;
+            }
+            if self.editor.current().is_some_and(|s| s.tool == Tool::Text) {
+                self.editor.tool = Tool::Text;
+            } else {
+                self.editor.pick(Tool::Text);
+            }
+        }
+        if self.editor.selected.is_none() {
+            self.caption.clear();
+        }
+        self.editor.text_origin.get_or_insert((a.x + 6, a.y + 6));
+        self.editor.text(&mut self.caption, key);
+        let Some(index) = self.editor.selected else {
+            return;
+        };
+        let item = &mut self.editor.items[index];
+        if item.tool == Tool::Watermark {
+            item.rect = a;
+            self.editor.status = Some("输入水印文字，回车完成");
+            return;
+        }
+        if item.tool != Tool::Text {
+            return;
+        }
+        let mut extent = SIZE::default();
+        unsafe {
+            let saved = SaveDC(self.dc);
+            if saved == 0 {
+                return;
+            }
+            dib::select_caption_font(self.dc);
+            let ok = GetTextExtentPoint32W(
+                self.dc,
+                item.text.as_ptr(),
+                item.text.len() as i32,
+                &mut extent,
+            ) != 0;
+            RestoreDC(self.dc, saved);
+            if !ok {
+                return;
+            }
+        }
+        let r = &mut item.rect;
+        r.w = extent.cx.max(1);
+        r.h = extent.cy.max(1);
+        r.x = r.x.clamp(a.x, a.x + (a.w - r.w).max(0));
+        r.y = r.y.clamp(a.y, a.y + (a.h - r.h).max(0));
+        if r.w > a.w || r.h > a.h {
+            self.editor.status = Some("超出选区的文字不会保存");
         }
     }
 }

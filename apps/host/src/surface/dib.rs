@@ -190,10 +190,40 @@ impl Packed {
         }
     }
     pub(super) fn publish(
+        self,
+        hwnd: HWND,
+        prior: (u32, HWND),
+        private: bool,
+    ) -> Result<(), &'static str> {
+        self.publish_format(hwnd, prior, private, CF_DIB)
+    }
+
+    pub(super) fn color(hwnd: HWND, color: u32) -> Result<(), &'static str> {
+        let text = wide(&editor::hex(color));
+        unsafe {
+            let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
+            let bytes = text.len() * 2;
+            let handle = GlobalAlloc(MOVEABLE_ZEROED, bytes);
+            if handle.is_null() {
+                return Err("无法分配取色内容");
+            }
+            let block = Self { handle, bytes };
+            let ptr = GlobalLock(handle).cast::<u16>();
+            if ptr.is_null() {
+                return Err("无法准备取色内容");
+            }
+            std::ptr::copy_nonoverlapping(text.as_ptr(), ptr, text.len());
+            GlobalUnlock(handle);
+            block.publish_format(hwnd, prior, false, 13)
+        }
+    }
+
+    fn publish_format(
         mut self,
         hwnd: HWND,
         prior: (u32, HWND),
         private: bool,
+        format: u32,
     ) -> Result<(), &'static str> {
         unsafe {
             if hwnd.is_null() || !session::foreground(hwnd) {
@@ -211,7 +241,7 @@ impl Packed {
                 || EmptyClipboard() != 0,
                 |handle| {
                     policy.publish(hwnd, || {
-                        session::foreground(hwnd) && !SetClipboardData(CF_DIB, handle).is_null()
+                        session::foreground(hwnd) && !SetClipboardData(format, handle).is_null()
                     })
                 },
                 || CloseClipboard() != 0,

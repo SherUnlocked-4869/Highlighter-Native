@@ -133,6 +133,7 @@ struct Host {
     click: tray::Click,
     game_mode: bool,
     include_home: bool,
+    hide_picker: bool,
     restored: u32,
     hotkey: Option<bool>,
     tools: Option<tools::Tools>,
@@ -276,6 +277,19 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 w!("游戏模式"),
             ) != 0
             && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0;
+        if valid {
+            InsertMenuW(
+                m,
+                11,
+                if STATE.with_borrow(|s| s.hide_picker) {
+                    MF_STRING
+                } else {
+                    MF_CHECKED
+                },
+                12,
+                w!("截图工具栏显示取色"),
+            );
+        }
         let mut action = 0;
         let mut previous = None;
         if let Some(point) = anchor.filter(|_| valid) {
@@ -299,6 +313,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             4 => surface::open_at(hwnd, anchor),
             10 => tools::game_mode(hwnd, !game),
             11 => STATE.with_borrow_mut(|s| s.include_home = !s.include_home),
+            12 => STATE.with_borrow_mut(|s| s.hide_picker = !s.hide_picker),
             RECOVER_PINS => surface::recover_all(hwnd),
             n if n >= 1000 => {
                 if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
@@ -563,6 +578,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             click: tray::Click::default(),
             game_mode: false,
             include_home: false,
+            hide_picker: false,
             restored,
             hotkey,
             tools: real_tray.then(tools::Tools::default),
