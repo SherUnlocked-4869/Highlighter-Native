@@ -73,6 +73,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
     })
 }
 
+mod custom;
 mod history;
 mod models;
 mod prompts;
@@ -287,6 +288,7 @@ impl Home {
                     (1, 0, "翻译提示词与语言方向"),
                     (1, 0, "解释提示词与思考强度"),
                     (1, 0, "划词追问"),
+                    (1, 0, "自定义 AI 功能"),
                     (1, 0, "跳转 · 打开链接"),
                     (1, 0, "单行复制、查历史和收录"),
                     (2, 0, "启用剪贴板历史"),
@@ -658,6 +660,13 @@ impl Render for Home {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .when(self.page == 1, |page| {
+                if let Some(p) = &self.prompts {
+                    page.track_scroll(&p.scroll)
+                } else {
+                    page
+                }
+            })
             .p(px(24.))
             .child(
                 div()

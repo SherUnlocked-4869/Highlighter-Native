@@ -3,10 +3,12 @@ use crate::ai;
 use toolbar::choose;
 
 pub(super) struct Prompts {
-    settings: Result<ai::Toolbar, String>,
-    translate: Entity<input::TextInput>,
-    explain: Entity<input::TextInput>,
-    notice: Option<Result<&'static str, String>>,
+    pub(super) settings: Result<ai::Toolbar, String>,
+    pub(super) custom: Vec<custom::Editor>,
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) translate: Entity<input::TextInput>,
+    pub(super) explain: Entity<input::TextInput>,
+    pub(super) notice: Option<Result<&'static str, String>>,
 }
 impl Prompts {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
@@ -40,7 +42,18 @@ impl Prompts {
                 .map(|s| s.explain.clone())
                 .unwrap_or_default(),
         );
+        let custom = settings
+            .as_ref()
+            .map(|s| {
+                s.custom
+                    .iter()
+                    .map(|a| custom::Editor::new(a, w, cx))
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
+            custom,
+            scroll: gpui::ScrollHandle::new(),
             settings,
             translate,
             explain,
@@ -48,7 +61,7 @@ impl Prompts {
         }
     }
 }
-const THINKING: [&str; 4] = ["关", "低", "高", "最高"];
+pub(super) const THINKING: [&str; 4] = ["关", "低", "高", "最高"];
 const ENGINES: [&str; 3] = ["Bing", "百度", "Google"];
 const TURNS: [&str; 4] = ["3 轮", "5 轮", "10 轮", "20 轮"];
 
@@ -77,7 +90,7 @@ impl Home {
         cx.notify();
     }
 
-    fn prompt_settings(&self, mut page: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn prompt_settings(&self, mut page: Div, cx: &mut Context<Self>) -> Div {
         let Some(p) = &self.prompts else {
             return page;
         };
@@ -218,7 +231,7 @@ impl Home {
                     .child(button),
             );
         }
-        page.child(
+        self.custom_cards(page, cx).child(
             div()
                 .flex()
                 .items_center()
@@ -231,20 +244,8 @@ impl Home {
                 }))
                 .child(
                     control("save-selection", "保存划词工具设置", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            let Some(p) = this.prompts.as_ref() else {
-                                return;
-                            };
-                            let translate = p.translate.read(cx).query().trim().to_owned();
-                            let explain = p.explain.read(cx).query().trim().to_owned();
-                            this.edit_prompts(
-                                cx,
-                                |v| {
-                                    v.translate = translate;
-                                    v.explain = explain;
-                                },
-                                "划词工具设置已保存",
-                            );
+                        |this, _, w, cx| {
+                            this.change_custom(custom::Change::Save, w, cx);
                         },
                     )),
                 ),
