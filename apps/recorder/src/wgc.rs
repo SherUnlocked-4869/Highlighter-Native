@@ -21,12 +21,12 @@ use windows::{
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
-            Dxgi::{Common::*, IDXGIDevice},
+            Dxgi::{Common::*, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
             Gdi::HMONITOR,
         },
         System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop, *},
     },
-    core::{Interface, factory},
+    core::{HRESULT, Interface, factory},
 };
 use windows_sys::Win32::{
     Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::GetWindowRect,
@@ -89,6 +89,102 @@ impl Drop for Callback<'_> {
         if state.closing && state.running == 0 {
             self.0.idle.notify_all();
         }
+    }
+}
+
+fn failure(stage: &str, code: HRESULT) -> io::Error {
+    io::Error::other(format!("WGC {stage} HRESULT=0x{:08X}", code.0))
+}
+
+// Frame notifications may coalesce. The first actual failure must survive
+// replacement, and any displaced frame has to be closed outside the mutex.
+struct Pending<T> {
+    latest: Option<T>,
+    fault: Option<(&'static str, HRESULT)>,
+    empty: usize,
+}
+impl<T> Pending<T> {
+    fn new() -> Self {
+        Self {
+            latest: None,
+            fault: None,
+            empty: 0,
+        }
+    }
+
+    fn arrive(&mut self, frame: Result<T, HRESULT>) -> Option<T> {
+        match frame {
+            // windows-core maps a successful null interface to Error::empty().
+            Err(HRESULT(0)) => {
+                self.empty += 1;
+                None
+            }
+            Err(code) => {
+                self.fault.get_or_insert(("TryGetNextFrame", code));
+                self.latest.take()
+            }
+            Ok(frame) if self.fault.is_some() => Some(frame),
+            Ok(frame) => self.latest.replace(frame),
+        }
+    }
+
+    fn check(&self) -> io::Result<()> {
+        match self.fault {
+            Some((stage, code)) => Err(failure(stage, code)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn after_close<T>(copy: io::Result<T>, close: windows::core::Result<()>) -> io::Result<T> {
+    match (copy, close) {
+        (copy, Ok(())) => copy,
+        (Ok(_), Err(e)) => Err(failure("Frame.Close", e.code())),
+        (Err(cause), Err(e)) => Err(io::Error::new(
+            cause.kind(),
+            format!("{cause}, Frame.Close HRESULT=0x{:08X}", e.code().0),
+        )),
+    }
+}
+
+fn time_left(until: Instant, stage: &str) -> io::Result<Duration> {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("WGC {stage}_timeout"),
+        ));
+    }
+    Ok(left)
+}
+
+// Submit the copy once on a busy staging texture. Poll only STILL_DRAWING,
+// with a bounded sleep and the original notification deadline.
+fn map_ready(
+    until: Instant,
+    mut map: impl FnMut() -> windows::core::Result<()>,
+    flush: impl FnOnce(),
+) -> io::Result<()> {
+    let mut flush = Some(flush);
+    loop {
+        time_left(until, "gpu_map")?;
+        match map() {
+            Ok(()) => return Ok(()),
+            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                if let Some(submit) = flush.take() {
+                    submit();
+                }
+                std::thread::sleep(time_left(until, "gpu_map")?.min(Duration::from_micros(200)));
+            }
+            Err(e) => return Err(failure("Map", e.code())),
+        }
+    }
+}
+
+struct Mapping<'a>(&'a ID3D11DeviceContext, &'a ID3D11Texture2D);
+impl Drop for Mapping<'_> {
+    fn drop(&mut self) {
+        unsafe { self.0.Unmap(self.1, 0) }
     }
 }
 
@@ -161,9 +257,10 @@ pub struct Source {
     token: i64,
     callbacks: Arc<CallbackGate>,
     rx: mpsc::Receiver<()>,
-    pending: Arc<Mutex<Option<windows::core::Result<Direct3D11CaptureFrame>>>>,
+    pending: Arc<Mutex<Pending<Direct3D11CaptureFrame>>>,
     context: ID3D11DeviceContext,
     staging: ID3D11Texture2D,
+    device: ID3D11Device,
     region: D3D11_BOX,
     size: SizeInt32,
     output: Vec<u8>,
@@ -300,7 +397,7 @@ impl Source {
         let wake = Arc::downgrade(&tx);
         // Drain the pool even during pauses. A coalesced notification alone can
         // leave the latest frame waiting behind a stale one until the next tick.
-        let pending = Arc::new(Mutex::new(None));
+        let pending = Arc::new(Mutex::new(Pending::new()));
         let slot = pending.clone();
         let callbacks = Arc::new(CallbackGate::default());
         let gate = callbacks.clone();
@@ -309,13 +406,18 @@ impl Source {
                 let Some(_callback) = gate.enter() else {
                     return Ok(());
                 };
-                let frame = sender.ok().and_then(|pool| pool.TryGetNextFrame());
-                let previous = slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .replace(frame);
-                if let Some(Ok(old)) = previous {
-                    let _ = old.Close();
+                let frame = sender
+                    .ok()
+                    .and_then(|pool| pool.TryGetNextFrame())
+                    .map_err(|e| e.code());
+                let previous = slot.lock().unwrap_or_else(|e| e.into_inner()).arrive(frame);
+                if let Some(old) = previous
+                    && let Err(error) = old.Close()
+                {
+                    slot.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .fault
+                        .get_or_insert(("retired_frame.Close", error.code()));
                 }
                 let _ = tx.try_send(());
                 Ok(())
@@ -333,6 +435,7 @@ impl Source {
             pending,
             context,
             staging,
+            device,
             size,
             region: D3D11_BOX {
                 left: x as _,
@@ -368,14 +471,24 @@ impl Source {
     // Keep all references derived from Surface inside this scope. Even on
     // failure, the caller returns the frame only after these are released.
     fn copy_frame(&self, frame: &Direct3D11CaptureFrame) -> io::Result<i64> {
-        let size = frame.ContentSize()?;
+        let size = frame
+            .ContentSize()
+            .map_err(|e| failure("ContentSize", e.code()))?;
         if size.Width != self.size.Width || size.Height != self.size.Height {
             return Err(io::Error::other("WGC size changed"));
         }
-        let stamp = frame.SystemRelativeTime()?.Duration;
-        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        let stamp = frame
+            .SystemRelativeTime()
+            .map_err(|e| failure("SystemRelativeTime", e.code()))?
+            .Duration;
+        let access: IDirect3DDxgiInterfaceAccess = frame
+            .Surface()
+            .and_then(|s| s.cast())
+            .map_err(|e| failure("Surface", e.code()))?;
         unsafe {
-            let tex: ID3D11Texture2D = access.GetInterface()?;
+            let tex: ID3D11Texture2D = access
+                .GetInterface()
+                .map_err(|e| failure("GetInterface", e.code()))?;
             self.context.CopySubresourceRegion(
                 &self.staging,
                 0,
@@ -392,45 +505,83 @@ impl Source {
 
     pub(super) fn next_checked(
         &mut self,
-        mut verify: impl FnMut(&[u8], usize, &mut [u8]) -> bool,
+        verify: impl FnMut(&[u8], usize, &mut [u8]) -> bool,
     ) -> io::Result<(&[u8], i64)> {
+        let stamp = self.read_checked(verify).map_err(|cause| {
+            let empty = self.pending.lock().unwrap_or_else(|e| e.into_inner()).empty;
+            let removed = unsafe { self.device.GetDeviceRemovedReason() }
+                .err()
+                .map_or(0, |e| e.code().0);
+            io::Error::new(
+                cause.kind(),
+                format!("{cause} empty_total={empty} device_removed_reason=0x{removed:08X}"),
+            )
+        })?;
+        Ok((&self.output, stamp))
+    }
+
+    fn read_checked(
+        &mut self,
+        mut verify: impl FnMut(&[u8], usize, &mut [u8]) -> bool,
+    ) -> io::Result<i64> {
         let until = Instant::now() + Duration::from_secs(2);
         let mut request = FrameWait::default();
         loop {
-            request.notified(&self.rx, &self.closed, until, self.last, self.rejected)?;
-            let Some(frame) = self
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            else {
-                continue;
+            let event = request.notified(&self.rx, &self.closed, until, self.last, self.rejected);
+            let frame = {
+                let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                slot.check()?;
+                event?;
+                let Some(frame) = slot.latest.take() else {
+                    continue;
+                };
+                frame
             };
-            let frame = frame?;
             let copied = self.copy_frame(&frame);
-            frame.Close()?;
+            let stamp = after_close(copied, frame.Close())?;
             drop(frame);
-            let stamp = copied?;
+            time_left(until, "copy")?;
             let verified = unsafe {
                 let mut data = D3D11_MAPPED_SUBRESOURCE::default();
-                self.context
-                    .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
+                map_ready(
+                    until,
+                    || {
+                        self.context.Map(
+                            &self.staging,
+                            0,
+                            D3D11_MAP_READ,
+                            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                            Some(&mut data),
+                        )
+                    },
+                    || self.context.Flush(),
+                )?;
+                let _mapping = Mapping(&self.context, &self.staging);
+                time_left(until, "gpu_map")?;
                 let pitch = data.RowPitch as usize;
                 let height = (self.region.bottom - self.region.top) as usize;
                 if data.pData.is_null()
                     || pitch < (self.region.right - self.region.left) as usize * 4
                 {
-                    self.context.Unmap(&self.staging, 0);
                     return Err(io::Error::other("invalid mapped WGC texture"));
                 }
                 let bytes = std::slice::from_raw_parts(data.pData.cast::<u8>(), pitch * height);
-                let ok = verify(bytes, pitch, &mut self.output);
-                self.context.Unmap(&self.staging, 0);
-                ok
+                verify(bytes, pitch, &mut self.output)
             };
+            time_left(until, "verify")?;
             if request.accept(verified, stamp, self.last) {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .check()?;
+                if self.closed.load(Ordering::Acquire) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "WGC item_closed",
+                    ));
+                }
                 self.last = Some(stamp);
-                return Ok((&self.output, stamp));
+                return Ok(stamp);
             }
             self.rejected += 1;
         }
@@ -438,23 +589,102 @@ impl Source {
 }
 impl Drop for Source {
     fn drop(&mut self) {
+        // Keep cleaning up on a secondary error, including during unwinding.
+        fn cleanup(stage: &str, result: windows::core::Result<()>) {
+            use std::io::Write;
+            if let Err(e) = result {
+                let _ = writeln!(io::stderr(), "cleanup {}", failure(stage, e.code()));
+            }
+        }
         self.callbacks.shutdown(|| {
-            let _ = self.pool.RemoveFrameArrived(self.token);
+            cleanup(
+                "RemoveFrameArrived",
+                self.pool.RemoveFrameArrived(self.token),
+            );
             if let Some(token) = self.closed_token {
-                let _ = self.item.RemoveClosed(token);
+                cleanup("RemoveClosed", self.item.RemoveClosed(token));
             }
         });
         let last = self
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .latest
             .take();
-        if let Some(Ok(frame)) = last {
-            let _ = frame.Close();
+        if let Some(frame) = last {
+            cleanup("last_frame.Close", frame.Close());
         }
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        cleanup("Session.Close", self.session.Close());
+        cleanup("Pool.Close", self.pool.Close());
     }
+}
+
+#[test]
+fn pool_fault_coalescing_keeps_the_first_error_and_empty_keeps_the_frame() {
+    let mut slot = Pending::new();
+    assert_eq!(slot.arrive(Ok(10)), None);
+    assert_eq!(slot.arrive(Ok(20)), Some(10));
+    assert_eq!(slot.arrive(Err(windows::core::Error::empty().code())), None);
+    assert_eq!((slot.latest, slot.empty), (Some(20), 1));
+    slot.check().unwrap();
+    let rpc_disconnected = HRESULT(0x80010108u32 as i32);
+    assert_eq!(slot.arrive(Err(rpc_disconnected)), Some(20));
+    assert_eq!(slot.arrive(Ok(30)), Some(30));
+    assert_eq!(slot.arrive(Err(HRESULT(-1))), None);
+    assert!(slot.latest.is_none());
+    assert_eq!(
+        slot.check().unwrap_err().to_string(),
+        "WGC TryGetNextFrame HRESULT=0x80010108"
+    );
+}
+
+#[test]
+fn pool_fault_close_keeps_the_original_copy_error() {
+    let copied: io::Result<()> = Err(io::Error::other("source resized"));
+    let closed = Err(windows::core::Error::from_hresult(HRESULT(
+        0x80000013u32 as i32,
+    )));
+    let error = after_close(copied, closed).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "source resized, Frame.Close HRESULT=0x80000013"
+    );
+}
+
+#[test]
+fn pool_fault_gpu_busy_then_removed_or_out_of_time() {
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+    let mut tries = 0;
+    let mut flushes = 0;
+    let error = map_ready(
+        Instant::now() + Duration::from_secs(1),
+        || {
+            tries += 1;
+            Err(windows::core::Error::from_hresult(if tries <= 2 {
+                DXGI_ERROR_WAS_STILL_DRAWING
+            } else {
+                DXGI_ERROR_DEVICE_REMOVED
+            }))
+        },
+        || flushes += 1,
+    )
+    .unwrap_err();
+    assert_eq!((tries, flushes), (3, 1));
+    assert_eq!(error.to_string(), "WGC Map HRESULT=0x887A0005");
+    let expired = map_ready(
+        Instant::now() + Duration::from_millis(3),
+        || {
+            Err(windows::core::Error::from_hresult(
+                DXGI_ERROR_WAS_STILL_DRAWING,
+            ))
+        },
+        || {},
+    );
+    assert_eq!(expired.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(
+        time_left(Instant::now(), "verify").unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
 }
 
 #[test]
