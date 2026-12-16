@@ -1,5 +1,10 @@
 use super::*;
-use std::{fs::OpenOptions, io::BufWriter, os::windows::ffi::OsStringExt, path::PathBuf};
+use std::{
+    fs::OpenOptions,
+    io::BufWriter,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::PathBuf,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
 pub(super) fn choose(hwnd: HWND, pdf: bool) -> Result<Option<PathBuf>, &'static str> {
@@ -36,6 +41,21 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
     let suffix = wide(ext);
     let filter = wide(&format!("{kind} (*.{ext})\0*.{ext}\0"));
     let mut documents = [0u16; 260];
+    // This only seeds the PNG picker. The user's final choice still wins,
+    // and cancelling the dialog neither creates a folder nor changes settings.
+    let capture_dir = if ext == "png" {
+        crate::settings::output::configured()
+            .ok()
+            .flatten()
+            .map(|path| {
+                path.as_os_str()
+                    .encode_wide()
+                    .chain([0])
+                    .collect::<Vec<_>>()
+            })
+    } else {
+        None
+    };
     let initial = if ext == "zip" {
         use windows_sys::Win32::UI::Shell::{
             CSIDL_FLAG_DONT_VERIFY, CSIDL_PERSONAL, SHGFP_TYPE_CURRENT, SHGetFolderPathW,
@@ -51,7 +71,7 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
         };
         (code == 0).then_some(documents.as_ptr())
     } else {
-        None
+        capture_dir.as_ref().map(|path| path.as_ptr())
     };
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as _,

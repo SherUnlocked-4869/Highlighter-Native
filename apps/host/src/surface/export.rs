@@ -23,19 +23,20 @@ fn write(image: &Snapshot) -> Outcome {
 
 pub(crate) fn directory() -> Result<std::path::PathBuf, &'static str> {
     #[cfg(not(test))]
-    let directory = std::env::current_exe()
-        .map_err(|_| "无法确定截图目录")?
-        .with_file_name("Screenshots");
+    let directory = match crate::settings::output::configured()? {
+        Some(path) => path,
+        None => std::env::current_exe()
+            .map_err(|_| "无法确定截图目录")?
+            .with_file_name("Screenshots"),
+    };
     #[cfg(test)]
     let directory = super::capture_probe::staging().join("Screenshots");
-    if let Err(error) = fs::create_dir(&directory)
-        && error.kind() != std::io::ErrorKind::AlreadyExists
-    {
-        return Err("无法创建 Screenshots，请检查目录权限");
-    }
-    let meta = fs::symlink_metadata(&directory).map_err(|_| "无法读取截图目录")?;
+    // A typed folder can have missing parents. Never silently save to a
+    // different location when the configured destination is unavailable.
+    fs::create_dir_all(&directory).map_err(|_| "无法创建截图导出目录，请检查路径和权限")?;
+    let meta = fs::symlink_metadata(&directory).map_err(|_| "无法读取截图导出目录")?;
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("Screenshots 必须是普通文件夹");
+        return Err("截图导出目录必须是普通文件夹");
     }
     Ok(directory)
 }
