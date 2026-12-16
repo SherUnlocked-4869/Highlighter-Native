@@ -72,7 +72,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 
 mod history;
 mod recorder;
-mod toolbar;
+pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
 const PAGES: [(&str, &str); 5] = [
@@ -152,13 +152,17 @@ fn icon(text: &'static str) -> Div {
         .text_color(rgb(0x486783))
         .child(text)
 }
-fn note(text: impl Into<gpui::SharedString>) -> Div {
+pub(crate) fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .text_color(rgb(0x637486))
         .child(Into::<gpui::SharedString>::into(text))
 }
-fn control(id: impl Into<gpui::ElementId>, text: &'static str, enabled: bool) -> Stateful<Div> {
+pub(crate) fn control(
+    id: impl Into<gpui::ElementId>,
+    text: &'static str,
+    enabled: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -210,7 +214,7 @@ fn row() -> Div {
         .border_1()
         .border_color(rgb(0xe0e6ee))
 }
-fn title(text: &'static str) -> Div {
+pub(crate) fn title(text: &'static str) -> Div {
     div()
         .mt(px(12.))
         .mb(px(6.))

@@ -5,6 +5,7 @@ mod isolated_edit;
 mod preferences;
 mod surface;
 pub mod table;
+pub use surface::split::write_block;
 mod tools;
 mod tray;
 #[cfg(feature = "session-probe")]
@@ -361,6 +362,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             image_pin::REQUEST => {
                 return image_pin::receive(hwnd, wp as HWND, lp as usize) as isize;
             }
+            surface::split::READY => surface::split::ready(hwnd, wp as u32, false),
+            WM_TIMER if wp == surface::split::DEADLINE => surface::split::expired(hwnd),
             home::COMMAND => return home::dispatch(hwnd, wp, lp as HWND),
             UI_PID => {
                 return STATE.with_borrow(|s| {

@@ -19,6 +19,7 @@ mod precision;
 mod resize;
 mod save;
 mod session;
+pub(super) mod split;
 mod zoom;
 pub(super) use dib::Snapshot;
 use editor::{Action, Editor, Tool};
@@ -300,6 +301,7 @@ fn output(action: Action) -> bool {
             | Action::Save
             | Action::Pin
             | Action::PinCopy
+            | Action::Split
             | Action::Ocr
             | Action::CopyText
             | Action::Pdf
@@ -373,6 +375,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             | Action::Save
                             | Action::Ocr
                             | Action::Table
+                            | Action::Split
                             | Action::CopyText
                             | Action::PlainText
                             | Action::HideText
@@ -403,6 +406,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 c.editor.sampling = !c.editor.sampling;
                 c.editor.sample = None;
             }),
+            Action::Split => {
+                if session::foreground(hwnd) {
+                    split::start(hwnd);
+                }
+                return;
+            }
             Action::Table => {
                 if session::foreground(hwnd) {
                     export::table(hwnd);

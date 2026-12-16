@@ -161,6 +161,24 @@ fn inherited() -> io::Result<(File, File)> {
     Ok((input, output))
 }
 
+/// One-shot transfer from the tray, independent of clipboard listening.
+pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
+    let (mut input, output) = inherited()?;
+    let mut header = [0u8; 12];
+    input.read_exact(&mut header)?;
+    if &header[..4] != b"HLS1" {
+        return Err(invalid());
+    }
+    let w = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let h = u32::from_le_bytes(header[8..].try_into().unwrap());
+    if w == 0 || h == 0 || w.max(h) > 65535 || u64::from(w) * u64::from(h) > 33_554_432 {
+        return Err(invalid());
+    }
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    input.read_exact(&mut pixels)?;
+    Ok((w, h, pixels, output))
+}
+
 pub struct Pipe {
     input: Box<dyn Read + Send>,
     output: Box<dyn Write + Send>,

@@ -27,6 +27,18 @@ impl Drop for Runtime {
 pub struct Workbook(Vec<u8>);
 impl Workbook {
     pub fn recognize(w: u32, h: u32, pixels: &[u8], bottom_up: bool) -> Result<Self> {
+        let rows = grid(Self::words(w, h, pixels, bottom_up)?)?;
+        Ok(Self(xlsx::encode(&rows)))
+    }
+    pub fn word_boxes(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<[f32; 4]>> {
+        Self::words(w, h, bgra, false).map(|cells| {
+            cells
+                .into_iter()
+                .map(|c| [c.x, c.mid - c.height * 0.5, c.end, c.mid + c.height * 0.5])
+                .collect()
+        })
+    }
+    fn words(w: u32, h: u32, pixels: &[u8], bottom_up: bool) -> Result<Vec<Cell>> {
         if w == 0
             || h == 0
             || u64::from(w) * u64::from(h) > 9_000_000
@@ -95,8 +107,7 @@ impl Workbook {
                 });
             }
         }
-        let rows = grid(cells)?;
-        Ok(Self(xlsx::encode(&rows)))
+        Ok(cells)
     }
     pub fn choose(hwnd: HWND) -> Result<Option<PathBuf>> {
         file::choose_format(hwnd, "xlsx")

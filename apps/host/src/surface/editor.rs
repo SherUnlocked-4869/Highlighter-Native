@@ -68,6 +68,7 @@ pub(super) enum Action {
     Close,
     Sample,
     PinCopy,
+    Split,
     Pdf,
     Table,
 }

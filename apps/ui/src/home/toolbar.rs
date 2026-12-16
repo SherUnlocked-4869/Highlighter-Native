@@ -26,7 +26,7 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
 
 const ENGINES: [&str; 3] = ["Bing", "百度", "Google"];
 
-pub(super) fn choose(names: &[&str], current: usize, w: &Window) -> Option<usize> {
+pub(crate) fn choose(names: &[&str], current: usize, w: &Window) -> Option<usize> {
     let hwnd = handle(w)?;
     let mut point = Default::default();
     unsafe {

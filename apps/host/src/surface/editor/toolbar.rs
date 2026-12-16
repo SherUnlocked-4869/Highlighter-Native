@@ -61,9 +61,9 @@ fn strip(screen: Area, picker: bool) -> (Vec<(Action, &'static str)>, Vec<(Actio
         .filter(|(a, _)| picker || *a != Action::Sample)
         .collect();
     let mut remaining = screen.w - 16 - OUTPUT.iter().map(|(_, s)| width(s)).sum::<i32>();
+    remaining -= width("更多");
     let mut overflow = Vec::new();
     if tools.iter().map(|(_, s)| width(s)).sum::<i32>() > remaining {
-        remaining -= width("更多");
         let split = tools
             .iter()
             .take_while(|(_, s)| {
@@ -72,8 +72,9 @@ fn strip(screen: Area, picker: bool) -> (Vec<(Action, &'static str)>, Vec<(Actio
             })
             .count();
         overflow = tools.split_off(split);
-        tools.push((Action::More, "更多"));
     }
+    overflow.push((Action::Split, "拆图…"));
+    tools.push((Action::More, "更多"));
     tools.extend_from_slice(OUTPUT);
     (tools, overflow)
 }

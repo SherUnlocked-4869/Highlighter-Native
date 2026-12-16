@@ -7,6 +7,7 @@ mod input;
 #[cfg(feature = "input-probe")]
 mod input_probe;
 mod selection;
+mod split;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,
     Role, TitlebarOptions, Toggled, Window, WindowBounds, WindowOptions, actions, div, list,
@@ -674,6 +675,13 @@ fn main() {
             eprintln!("session probe: {e}");
             std::process::exit(2);
         }
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--split-ui")
+    {
+        split::launch();
         return;
     }
     if std::env::args_os().any(|arg| arg == "--clipboard") {

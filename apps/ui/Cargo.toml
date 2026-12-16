@@ -12,7 +12,7 @@ input-probe = ["windows-sys/Win32_UI_Controls", "dep:windows-future", "highlight
 gpui.workspace = true
 gpui_platform.workspace = true
 raw-window-handle = "=0.6.2"
-image = { version = "=0.25.10", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["png","jpeg","webp","bmp"] }
 windows = { version = "=0.62.2", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT"] }
 windows-future = { version = "=0.3.2", optional = true }
 unicode-segmentation = "1.14"
