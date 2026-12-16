@@ -255,6 +255,12 @@ impl CopyTarget {
             unsafe { GetClipboardOwner() } as isize,
         )
     }
+
+    // After EmptyClipboard the original sequence and owner are no longer valid.
+    // The same foreground panel and focused control must still own the action.
+    pub(super) fn panel_active(&self, window: &gpui::Window) -> bool {
+        Site::current(window) == Some(self.site)
+    }
 }
 
 fn with_bytes<T>(
@@ -557,8 +563,7 @@ pub(super) fn publish(
         // EmptyClipboard changes the sequence and owner. The policy checks our
         // new ownership on every transfer. Recheck focus before the payload.
         policy.publish(window.0, || {
-            Site::current(panel) == Some(expected.site)
-                && !SetClipboardData(format, block.0).is_null()
+            expected.panel_active(panel) && !SetClipboardData(format, block.0).is_null()
         })?;
         std::mem::forget(block); // The OS owns it only after SetClipboardData succeeds.
         opened.finish()

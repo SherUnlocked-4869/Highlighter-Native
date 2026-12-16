@@ -26,10 +26,32 @@ struct Recording {
     _listener: native::Listener,
     _events: Task<()>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyMode {
+    Standard,
+    SkipHistory,
+    Minimize,
+}
+impl CopyMode {
+    fn mouse(shift: bool) -> Self {
+        if shift {
+            Self::SkipHistory
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn should_minimize(
+        self,
+        published: Result<(), &'static str>,
+        still_current: impl FnOnce() -> bool,
+    ) -> bool {
+        self == Self::Minimize && published.is_ok() && still_current()
+    }
+}
 struct CopyIntent {
-    id: usize,
-    revision: u64,
-    private: bool,
+    row: RowAction,
+    mode: CopyMode,
     focus: FocusHandle,
     target: native::CopyTarget,
 }
@@ -387,12 +409,17 @@ impl Panel {
             match event.keystroke.key.as_str() {
                 "c" if modifiers == Modifiers::control_shift() => |this, w, cx| {
                     if let Some(id) = this.selected {
-                        this.copy_now(id, true, w, cx);
+                        this.copy_now(id, CopyMode::SkipHistory, w, cx);
+                    }
+                },
+                "enter" if modifiers == Modifiers::control() => |this, w, cx| {
+                    if let Some(id) = this.selected {
+                        this.copy_now(id, CopyMode::Minimize, w, cx);
                     }
                 },
                 "enter" if !modifiers.modified() => |this, w, cx| {
                     if let Some(id) = this.selected {
-                        this.copy_now(id, false, w, cx);
+                        this.copy_now(id, CopyMode::Standard, w, cx);
                     }
                 },
                 "escape" if !modifiers.modified() => |this, w, cx| {
@@ -438,7 +465,7 @@ impl Panel {
         self.confirming = false;
         cx.notify();
     }
-    fn arm_copy(&mut self, id: usize, private: bool, w: &Window, cx: &mut Context<Self>) {
+    fn arm_copy(&mut self, id: usize, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
         let search = self.search.read(cx);
         if self.publishing
@@ -452,9 +479,11 @@ impl Panel {
         match native::CopyTarget::capture(w) {
             Ok(target) => {
                 self.pending_copy = Some(CopyIntent {
-                    id,
-                    revision: self.intent,
-                    private,
+                    row: RowAction {
+                        id,
+                        revision: self.intent,
+                    },
+                    mode,
                     focus,
                     target,
                 })
@@ -467,28 +496,27 @@ impl Panel {
     }
     fn copy_current(&self, request: &CopyIntent, w: &Window, cx: &App) -> bool {
         let search = self.search.read(cx);
-        self.intent == request.revision
-            && self.selected == Some(request.id)
+        request.row.valid(self.selected, self.intent)
             && request.focus.is_focused(w)
             && !search.composing()
             && search.query() == self.query
     }
-    fn copy_now(&mut self, id: usize, private: bool, w: &Window, cx: &mut Context<Self>) {
+    fn copy_now(&mut self, id: usize, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         if self.pending_copy.is_none() {
-            self.arm_copy(id, private, w, cx);
-            self.release_copy(id, private, w, cx);
+            self.arm_copy(id, mode, w, cx);
+            self.release_copy(id, mode, w, cx);
         }
     }
-    fn release_copy(&mut self, id: usize, private: bool, w: &Window, cx: &mut Context<Self>) {
+    fn release_copy(&mut self, id: usize, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         // Never re-arm on mouse-up. A changed selection, focus or composition
         // may have invalidated the original press even if it now looks identical.
         let Some(request) = self.pending_copy.take() else {
             return;
         };
-        if request.id != id || !self.copy_current(&request, w, cx) {
+        if request.row.id != id || !self.copy_current(&request, w, cx) {
             return;
         }
-        if request.private != private {
+        if request.mode != mode {
             self.status = "Shift 状态已变，未复制";
             cx.notify();
             return;
@@ -511,14 +539,19 @@ impl Panel {
                 let _ = this.update_in(cx, |this, w, cx| {
                     this.publishing = false;
                     if this.copy_current(&request, w, cx) {
-                        this.status = prepared
-                            .and_then(|p| native::publish(p, &request.target, w, request.private))
-                            .err()
-                            .unwrap_or(if request.private {
-                                "已复制并标记跳过历史"
-                            } else {
-                                "已复制到系统剪贴板"
-                            });
+                        let private = request.mode == CopyMode::SkipHistory;
+                        let published =
+                            prepared.and_then(|p| native::publish(p, &request.target, w, private));
+                        if request.mode.should_minimize(published, || {
+                            this.copy_current(&request, w, cx) && request.target.panel_active(w)
+                        }) {
+                            w.minimize_window();
+                        }
+                        this.status = published.err().unwrap_or(if private {
+                            "已复制并标记跳过历史"
+                        } else {
+                            "已复制到系统剪贴板"
+                        });
                     } else if this.status == "正在准备复制…" {
                         this.status = "操作已变化，未复制";
                     }
@@ -964,12 +997,19 @@ impl Render for Panel {
                         )
                         .child(
                             button("copy", "复制", true)
-                                .aria_label("复制，按住 Shift 点击以标记跳过历史")
+                                .aria_label(
+                                    "复制，按住 Shift 点击以标记跳过历史，Ctrl+Enter 复制并最小化",
+                                )
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(
                                         move |this, event: &gpui::MouseDownEvent, w, cx| {
-                                            this.arm_copy(id, event.modifiers.shift, w, cx)
+                                            this.arm_copy(
+                                                id,
+                                                CopyMode::mouse(event.modifiers.shift),
+                                                w,
+                                                cx,
+                                            )
                                         },
                                     ),
                                 )
@@ -979,25 +1019,49 @@ impl Render for Panel {
                                 )
                                 .on_click(cx.listener(move |this, event, w, cx| match event {
                                     gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_) => {
-                                        this.copy_now(id, false, w, cx)
+                                        this.copy_now(id, CopyMode::Standard, w, cx)
                                     }
-                                    gpui::ClickEvent::Mouse(mouse) => {
-                                        this.release_copy(id, mouse.up.modifiers.shift, w, cx)
-                                    }
+                                    gpui::ClickEvent::Mouse(mouse) => this.release_copy(
+                                        id,
+                                        CopyMode::mouse(mouse.up.modifiers.shift),
+                                        w,
+                                        cx,
+                                    ),
                                 })),
                         )
                     }),
             )
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .text_sm()
                     .text_color(rgb(0x526880))
+                    .child("Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史")
                     .child(if self.preview {
-                        "↑↓ 切换    Enter 复制    Ctrl+Shift+C 跳过历史    Esc 返回列表"
+                        "↑↓ 切换    Esc 返回列表"
                     } else {
-                        "↑↓ 选择    Ctrl+P 预览    Enter 复制    Ctrl+Shift+C 跳过历史    Esc 关闭"
+                        "↑↓ 选择    Ctrl+P 预览    Esc 关闭"
                     }),
             )
+    }
+}
+
+#[test]
+fn live_tools_ctrl_enter_requires_confirmed_copy_and_same_foreground_panel() {
+    let row = RowAction { id: 7, revision: 3 };
+    let minimize = |mode: CopyMode, result, selected, revision, active: bool| {
+        mode.should_minimize(result, || row.valid(selected, revision) && active)
+    };
+    let mode = CopyMode::Minimize;
+    assert!(minimize(mode, Ok(()), Some(7), 3, true));
+    assert!(!minimize(mode, Err("写入失败"), Some(7), 3, true));
+    assert!(!minimize(mode, Err("结果未知"), Some(7), 3, true));
+    assert!(!minimize(mode, Ok(()), Some(8), 3, true));
+    assert!(!minimize(mode, Ok(()), Some(7), 4, true));
+    assert!(!minimize(mode, Ok(()), Some(7), 3, false));
+    for mode in [CopyMode::Standard, CopyMode::SkipHistory] {
+        assert!(!minimize(mode, Ok(()), Some(7), 3, true));
     }
 }
 
