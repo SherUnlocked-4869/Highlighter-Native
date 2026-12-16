@@ -497,7 +497,7 @@ thread_local! {
 pub(super) fn paint(dc: HDC, rect: RECT, action: Action, color: u32, accent: u32) -> bool {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let size = (SIDE as i32).min(width).min(height);
+    let size = (width.min(height) * SIDE as i32 + 15) / 30;
     if size < 12 || dc.is_null() {
         return false;
     }
