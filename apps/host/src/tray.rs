@@ -2,6 +2,7 @@ use super::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 pub(super) const TIMER: usize = 21;
+const KEY_SELECT: u32 = WM_USER + 1; // NIN_KEYSELECT
 
 #[derive(Default)]
 pub(super) struct Click {
@@ -108,12 +109,15 @@ pub(super) fn event(hwnd: HWND, wp: usize, lp: isize) -> isize {
                 surface::open_at(hwnd, Some(point));
             }
         }
-        WM_CONTEXTMENU | WM_RBUTTONUP if message == WM_CONTEXTMENU || !v4 => {
+        KEY_SELECT | WM_CONTEXTMENU | WM_RBUTTONUP if message != WM_RBUTTONUP || !v4 => {
             unsafe {
                 KillTimer(hwnd, TIMER);
             }
             STATE.with_borrow_mut(|s| s.click = Click::default());
-            return menu(hwnd, Some(anchor(hwnd, v4.then_some(wp))));
+            return menu(
+                hwnd,
+                Some(anchor(hwnd, (v4 && message != KEY_SELECT).then_some(wp))),
+            );
         }
         _ => {}
     }
