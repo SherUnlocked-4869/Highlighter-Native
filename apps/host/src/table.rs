@@ -39,6 +39,9 @@ impl Workbook {
         })
     }
     fn words(w: u32, h: u32, pixels: &[u8], bottom_up: bool) -> Result<Vec<Cell>> {
+        if !crate::settings::enabled(crate::settings::OCR) {
+            return Err("请在「通用 → 功能模块」启用文本识别");
+        }
         if w == 0
             || h == 0
             || u64::from(w) * u64::from(h) > 9_000_000

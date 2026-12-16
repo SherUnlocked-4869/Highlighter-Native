@@ -172,7 +172,14 @@ pub fn answer(
     cancel: &AtomicBool,
     mut on_delta: impl FnMut(Fragment<'_>),
 ) -> Result<String, String> {
+    use crate::settings::{AI, TRANSLATION, enabled};
     let tool = route.tool;
+    if tool == Tool::Translate && !enabled(TRANSLATION) {
+        return Err("请在「通用 → 功能模块」启用翻译".into());
+    }
+    if (tool != Tool::Translate || question.is_some()) && !enabled(AI) {
+        return Err("请在「通用 → 功能模块」启用 AI".into());
+    }
     let settings = toolbar()?;
     let feature = route.feature.as_str();
     let level = match tool {

@@ -217,3 +217,18 @@ pub(crate) fn log(event: &'static str) {
         );
     }
 }
+
+pub fn pick_accent(owner: HWND, old: u32) -> Option<u32> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let flip = |rgb: u32| (rgb & 0xff00) | ((rgb & 255) << 16) | (rgb >> 16);
+    let mut swatches = [0u32; 16];
+    let mut picker = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as _,
+        hwndOwner: owner,
+        rgbResult: flip(old),
+        lpCustColors: swatches.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    (unsafe { ChooseColorW(&mut picker) } != 0).then(|| flip(picker.rgbResult))
+}

@@ -22,6 +22,9 @@ fn recognize_bitmap(
     image: Bitmap,
     #[cfg(feature = "input-probe")] on_ocr: Option<async_channel::Sender<media_probe::Request>>,
 ) -> Result<String, &'static str> {
+    if !highlighter_host::settings::enabled(highlighter_host::settings::OCR) {
+        return Err("请在「通用 → 功能模块」启用文本识别");
+    }
     const ERROR: &str = "本机识别失败，原图已保留";
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
