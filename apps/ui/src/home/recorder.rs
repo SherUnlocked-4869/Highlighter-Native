@@ -1,0 +1,205 @@
+use super::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+fn key_code(key: &str) -> Option<u16> {
+    let bytes = key.as_bytes();
+    if let [byte] = bytes
+        && byte.is_ascii_alphanumeric()
+    {
+        return Some(byte.to_ascii_uppercase() as u16);
+    }
+    if let Some(n) = key
+        .strip_prefix('f')
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|n| (1..=24).contains(n))
+    {
+        return Some(VK_F1 + n - 1);
+    }
+    Some(match key {
+        "pageup" => VK_PRIOR,
+        "pagedown" => VK_NEXT,
+        "left" => VK_LEFT,
+        "right" => VK_RIGHT,
+        "up" => VK_UP,
+        "down" => VK_DOWN,
+        "home" => VK_HOME,
+        "end" => VK_END,
+        "space" => VK_SPACE,
+        "enter" => VK_RETURN,
+        "tab" => VK_TAB,
+        "backspace" => VK_BACK,
+        "delete" => VK_DELETE,
+        "insert" => VK_INSERT,
+        "printscreen" | "print-screen" => VK_SNAPSHOT,
+        "volumeup" => VK_VOLUME_UP,
+        "volumedown" => VK_VOLUME_DOWN,
+        "volumemute" => VK_VOLUME_MUTE,
+        "mediaplaypause" => VK_MEDIA_PLAY_PAUSE,
+        "medianexttrack" => VK_MEDIA_NEXT_TRACK,
+        "mediaprevioustrack" => VK_MEDIA_PREV_TRACK,
+        "mediastop" => VK_MEDIA_STOP,
+        ";" | ":" => VK_OEM_1,
+        "=" | "+" => VK_OEM_PLUS,
+        "," | "<" => VK_OEM_COMMA,
+        "-" | "_" => VK_OEM_MINUS,
+        "." | ">" => VK_OEM_PERIOD,
+        "/" | "?" => VK_OEM_2,
+        "~" | "\x60" => VK_OEM_3,
+        "[" | "{" => VK_OEM_4,
+        "\\" | "|" => VK_OEM_5,
+        "]" | "}" => VK_OEM_6,
+        "'" | "\"" => VK_OEM_7,
+        _ => return None,
+    })
+}
+
+impl Home {
+    pub(super) fn cancel_recording(&mut self, w: &Window) {
+        if self.recording.take().is_some() {
+            Self::request(w, END_RECORD);
+        }
+    }
+    fn save_key(&mut self, index: usize, code: u32, w: &Window, cx: &mut Context<Self>) {
+        self.cancel_recording(w);
+        let answer = Self::request(w, SHORTCUT_SET | ((code as usize) << 8) | index);
+        self.message = Some(if answer == 0 {
+            "快捷键未修改"
+        } else if answer & (1 << 34) != 0 {
+            "无法保存，仅本次运行有效"
+        } else if answer & (1 << 32) != 0 {
+            "快捷键冲突或不可用，请重新录入"
+        } else if code == 0 {
+            "快捷键已清除"
+        } else {
+            "快捷键已更新"
+        });
+        self.refresh(w);
+        cx.notify();
+    }
+    pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        if let Some(i) = self.recording {
+            cx.stop_propagation();
+            if e.is_held
+                || matches!(
+                    key,
+                    "control"
+                        | "ctrl"
+                        | "shift"
+                        | "alt"
+                        | "platform"
+                        | "win"
+                        | "process"
+                        | "unidentified"
+                        | ""
+                )
+            {
+                return;
+            }
+            if key == "escape" {
+                self.cancel_recording(w);
+                self.message = None;
+                cx.notify();
+                return;
+            }
+            let mods = (m.control as u32) * MOD_CONTROL
+                | (m.shift as u32) * MOD_SHIFT
+                | (m.alt as u32) * MOD_ALT
+                | (m.platform as u32) * MOD_WIN;
+            let code = key_code(key).map(|vk| ((vk as u32) << 16) | mods);
+            if let Some(value) = code.filter(|v| valid_chord(*v)) {
+                self.save_key(i, value, w, cx);
+            } else {
+                self.cancel_recording(w);
+                self.message = Some("请使用组合键或功能键。Ctrl+Shift+F10 用于恢复穿透贴图。");
+                cx.notify();
+            }
+            return;
+        }
+        if self.search.read(cx).composing() {
+            return;
+        }
+        if key == "k" && m == gpui::Modifiers::control() {
+            self.search
+                .update(cx, |input, cx| input.focus_and_select_all(w, cx));
+        } else if self.search.focus_handle(cx).is_focused(w) {
+            match key {
+                "escape" => self.navigate(self.page, self.tab, w, cx),
+                "up" | "down" if !self.hits.is_empty() => {
+                    let n = self.hits.len();
+                    self.active = (self.active + if key == "up" { n - 1 } else { 1 }) % n;
+                }
+                "enter" if !self.hits.is_empty() => {
+                    let (page, tab, _) = self.hits[self.active];
+                    self.navigate(page, tab, w, cx);
+                }
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+    pub(super) fn shortcut(&self, cmd: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let i = KEY_COMMANDS
+            .iter()
+            .position(|&key| key == cmd)
+            .expect("registered command");
+        let recording = self.recording == Some(i);
+        let value = self.keys[i];
+        let conflict = value & (1 << 32) != 0;
+        let label = if recording {
+            "请按下快捷键…".to_owned()
+        } else {
+            chord(value as u32)
+        };
+        div()
+            .id(("shortcut", cmd))
+            .role(Role::Button)
+            .aria_label(format!("录入快捷键，当前为{label}，右键清除"))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .h(px(30.))
+            .min_w(px(96.))
+            .px(px(10.))
+            .border_1()
+            .rounded_md()
+            .text_size(px(11.5))
+            .border_color(rgb(if conflict {
+                0xc95753
+            } else if recording {
+                0x145ca4
+            } else {
+                0xcad5e2
+            }))
+            .text_color(rgb(if conflict { 0xad342f } else { 0x244363 }))
+            .bg(rgb(if conflict { 0xffedeb } else { 0xf3f6fa }))
+            .hover(|v| v.border_color(rgb(0x70869c)))
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, w, cx| {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    this.save_key(i, 0, w, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                if this.states & 128 != 0 {
+                    return;
+                }
+                w.focus(&this.focus, cx);
+                if Self::request(w, RECORD_KEY) != 0 {
+                    this.recording = Some(i);
+                    this.message = None;
+                    cx.notify();
+                }
+            }))
+    }
+}
