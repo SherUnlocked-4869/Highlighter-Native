@@ -89,7 +89,7 @@ const PAGES: [(&str, &str); 6] = [
     ("关于", "\u{e946}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
-const COMMANDS: [(usize, &str, &str, &str); 9] = [
+const COMMANDS: [(usize, &str, &str, &str); 10] = [
     (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
     (
         REGION_PIN,
@@ -102,6 +102,12 @@ const COMMANDS: [(usize, &str, &str, &str); 9] = [
         "文本识别",
         "截图后提取中文、英文等文字",
         "\u{e8d2}",
+    ),
+    (
+        REGION_TRANSLATE,
+        "文本识别翻译",
+        "识别选区文字并在贴图原位显示译文",
+        "\u{e8c1}",
     ),
     (
         REGION_TABLE,
@@ -263,9 +269,9 @@ impl Home {
                     if name.contains(&query) || desc.to_lowercase().contains(&query) {
                         this.hits.push((
                             0,
-                            if i < 5 {
+                            if i < 6 {
                                 0
-                            } else if i < 8 {
+                            } else if i < 9 {
                                 1
                             } else {
                                 2
@@ -339,7 +345,7 @@ impl Home {
             }
             if matches!(
                 cmd,
-                CAPTURE | CLIPBOARD | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE
+                CAPTURE | CLIPBOARD | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE | REGION_TRANSLATE
             ) {
                 let mut pid = 0;
                 GetWindowThreadProcessId(host, &mut pid);
@@ -540,7 +546,7 @@ impl Home {
             )
             .child(title(TABS[self.tab]));
         for (i, (cmd, label, detail, mark)) in COMMANDS.into_iter().enumerate() {
-            if (self.tab == 0 && i >= 5) || (self.tab == 1 && !(5..8).contains(&i)) {
+            if (self.tab == 0 && i >= 6) || (self.tab == 1 && !(6..9).contains(&i)) {
                 continue;
             }
             let launch = div()
