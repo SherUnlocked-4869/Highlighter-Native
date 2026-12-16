@@ -3,11 +3,38 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
-pub(super) const HEIGHT: Pixels = px(19.5);
-const MAX_ROWS: usize = 5;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    FollowUp,
+    Chat,
+    Translation,
+}
+
+impl Mode {
+    pub fn height(self) -> Pixels {
+        px(if self == Self::Translation {
+            22.1
+        } else {
+            19.5
+        })
+    }
+
+    fn measured_height(self, rows: usize) -> Pixels {
+        let height = self.height() * rows as f32;
+        match self {
+            Self::FollowUp => height.clamp(self.height(), px(102.)),
+            // Original chat field grows from 36 to 130 including padding
+            // and the surrounding one-pixel border.
+            Self::Chat => height.clamp(px(24.), px(118.)),
+            Self::Translation => height,
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Flow {
+    pub mode: Mode,
     text: SharedString,
     width: Pixels,
     unwrapped: Option<Pixels>,
@@ -31,8 +58,13 @@ impl Flow {
         }
     }
 
-    pub fn visible_rows(&self) -> usize {
-        self.ranges.len().clamp(1, MAX_ROWS)
+    pub fn visible_rows(&self, height: Pixels) -> usize {
+        let limit = match self.mode {
+            Mode::FollowUp => 5,
+            Mode::Chat => 6,
+            Mode::Translation => (height / self.mode.height()).floor().max(1.) as usize,
+        };
+        self.ranges.len().clamp(1, limit)
     }
 
     fn measure(
@@ -110,15 +142,16 @@ impl Flow {
 }
 
 pub(crate) fn draft(input: Entity<TextInput>) -> impl IntoElement {
-    field(input, true)
+    field(input, true, Mode::FollowUp)
 }
 
-pub(super) fn field(input: Entity<TextInput>, locked: bool) -> impl IntoElement {
+pub(super) fn field(input: Entity<TextInput>, locked: bool, mode: Mode) -> impl IntoElement {
     div()
         .w_full()
-        .py(px(8.))
+        .when(mode == Mode::Translation, |d| d.h_full())
+        .py(px(if mode == Mode::FollowUp { 8. } else { 5. }))
         .text_size(px(13.))
-        .line_height(HEIGHT)
+        .line_height(mode.height())
         .child(Composer { input, locked })
 }
 
@@ -159,6 +192,7 @@ impl Element for Composer {
             .and_then(|l| l.flow.clone())
             .unwrap_or_default();
         let text = input.value.content.clone();
+        let mode = previous.mode;
         let style = w.text_style();
         let layout = Rc::new(Measure {
             cached: RefCell::new(previous),
@@ -168,6 +202,10 @@ impl Element for Composer {
         let cache = layout.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+        if mode == Mode::Translation {
+            style.size.height = relative(1.).into();
+            return (w.request_layout(style, [], cx), layout);
+        }
         let id = w.request_measured_layout(style, move |known, available, w, _| {
             let width = known.width.unwrap_or_else(|| match available.width {
                 gpui::AvailableSpace::Definite(width) => width,
@@ -175,8 +213,7 @@ impl Element for Composer {
             });
             let mut flow = cache.cached.borrow_mut();
             flow.measure(&text, width, &cache.run, cache.dragging, w);
-            // The outer padding and border use 18 px of the CSS 120 px limit.
-            let height = (HEIGHT * flow.ranges.len() as f32).clamp(HEIGHT, px(102.));
+            let height = mode.measured_height(flow.ranges.len());
             size(width, height)
         });
         (id, layout)

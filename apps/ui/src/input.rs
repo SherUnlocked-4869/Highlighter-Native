@@ -44,6 +44,7 @@ pub(crate) struct TextInput {
     label: &'static str,
     pub(crate) compact: bool,
     password: bool,
+    read_only: bool,
     focus_handle: FocusHandle,
     value: Value,
     placeholder: SharedString,
@@ -166,6 +167,9 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.value.selected_range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
             if self.cursor_offset() == prev {
@@ -178,6 +182,9 @@ impl TextInput {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.value.selected_range.is_empty() {
             let next = self.next_boundary(self.cursor_offset());
             if self.cursor_offset() == next {
@@ -197,10 +204,30 @@ impl TextInput {
     ) {
         self.is_selecting = true;
         window.focus(&self.focus_handle, cx);
-        window.request_virtual_keyboard();
+        if !self.read_only {
+            window.request_virtual_keyboard();
+        }
 
         let index = self.index_for_mouse_position(event.position, window);
-        if event.modifiers.shift {
+        if event.click_count > 1
+            && self
+                .lines
+                .as_ref()
+                .is_some_and(|lines| lines.flow.is_some())
+        {
+            let text = &self.value.content;
+            let selected = if event.click_count >= 3 {
+                let start = text[..index].rfind('\n').map_or(0, |i| i + 1);
+                let end = text[index..].find('\n').map_or(text.len(), |i| i + index);
+                start..end
+            } else {
+                text.split_word_bound_indices()
+                    .find(|(start, word)| *start + word.len() > index)
+                    .map_or(index..index, |(i, word)| i..i + word.len())
+            };
+            self.move_to(selected.start, window, cx);
+            self.select_to(selected.end, window, cx);
+        } else if event.modifiers.shift {
             self.select_to(index, window, cx);
         } else {
             self.move_to(index, window, cx)
@@ -239,6 +266,9 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             if self.lines.is_some() {
                 if text.len() > 64 * 1024 {
@@ -265,6 +295,9 @@ impl TextInput {
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if !self.password && !self.value.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.value.content[self.value.selected_range.clone()].to_string(),
@@ -484,6 +517,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.value
             .replace(&mut self.composition, range_utf16, new_text, Change::Commit);
         window.notify_text_input_changed(&self.focus_handle);
@@ -498,6 +534,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.value.replace(
             &mut self.composition,
             range_utf16,
@@ -804,8 +843,12 @@ impl Render for TextInput {
                         .capture_key_down(cx.listener(Self::line_key))
                         .on_scroll(cx.listener(Self::line_scroll))
                         .map(|container| {
-                            if lines.flow.is_some() {
-                                container.child(composer::field(cx.entity(), false))
+                            if let Some(flow) = &lines.flow {
+                                container
+                                    .when(flow.mode == composer::Mode::Translation, |d| {
+                                        d.size_full()
+                                    })
+                                    .child(composer::field(cx.entity(), false, flow.mode))
                             } else {
                                 container.child(
                                     div()
@@ -886,6 +929,7 @@ pub fn field(
             placeholder: placeholder.into(),
             compact: false,
             password: false,
+            read_only: false,
             composition: None,
             frame: None,
             lines: None,
@@ -894,6 +938,19 @@ pub fn field(
     })
 }
 impl TextInput {
+    pub(crate) fn fill_text(&mut self, content: String, w: &mut Window, cx: &mut Context<Self>) {
+        let cursor = if self.read_only { 0 } else { content.len() };
+        self.is_selecting = false;
+        self.composition = None;
+        self.value = Value {
+            content: content.into(),
+            selected_range: cursor..cursor,
+            selection_reversed: false,
+        };
+        w.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
     pub(crate) fn set_rows(&mut self, n: usize) {
         if let Some(lines) = &mut self.lines {
             lines.rows = n.max(1);
