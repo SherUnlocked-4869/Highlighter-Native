@@ -86,7 +86,7 @@ pub(super) struct Session {
     target: Option<Target>,
     view: Area,
     pub(super) header: Option<Area>,
-    region: Option<[Option<Area>; 6]>,
+    region: Option<[Option<Area>; 7]>,
 }
 
 fn scaled(value: i32, num: i32, den: i32) -> i32 {
@@ -430,6 +430,7 @@ pub(super) fn shape(hwnd: HWND) -> bool {
             Some(view),
             c.strip_bounds(),
             c.output_panel.as_ref().map(output_style::Panel::bounds),
+            editor::watermark::bounds(c),
             skip,
             hint,
             c.editor.reedit.as_ref()?.header,

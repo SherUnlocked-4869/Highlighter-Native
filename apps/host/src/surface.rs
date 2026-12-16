@@ -860,6 +860,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_ERASEBKGND => return 1,
             WM_PAINT => {
                 reannotate::shape(hwnd);
+                editor::watermark::sync(hwnd);
                 let mut ps = PAINTSTRUCT::default();
                 let display = BeginPaint(hwnd, &mut ps);
                 let mut notice = None;
@@ -1319,6 +1320,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_CHAR if matches!(wp, 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
                 execute(hwnd, if wp == 25 { Action::Redo } else { Action::Undo });
             }
+            WM_CHAR if editor::watermark::type_content(hwnd, wp) => {}
             WM_CHAR => {
                 update(hwnd, |c| {
                     if c.editing && !c.pinned {
@@ -1692,7 +1694,7 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | if quiet { WS_EX_NOACTIVATE } else { 0 },
             CLASS,
             CLASS,
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             a.x,
             a.y,
             a.w,

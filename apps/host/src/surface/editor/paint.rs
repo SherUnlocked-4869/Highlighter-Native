@@ -14,7 +14,7 @@ fn overlap(a: Area, b: Area) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
-fn with_bitmap(dc: HDC, w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> bool {
+pub(super) fn with_bitmap(dc: HDC, w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> bool {
     unsafe {
         let temp = CreateCompatibleDC(dc);
         if temp.is_null() {

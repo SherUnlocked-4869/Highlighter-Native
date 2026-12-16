@@ -22,6 +22,7 @@ mod objects;
 mod paint;
 mod patch;
 mod toolbar;
+pub(super) mod watermark;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;
 pub(super) use toolbar::{hex, menu, pin_menu};
@@ -154,6 +155,7 @@ pub(super) struct Editor {
     draft: Option<Shape>,
     watermark: Option<Shape>,
     watermark_suffix: Vec<u16>,
+    water_controls: watermark::Controls,
     pending: Option<u16>,
     text_origin: Option<Pt>,
     placing: Option<(Pt, bool)>,
@@ -265,41 +267,57 @@ impl Editor {
 
     pub fn start_watermark(&mut self, crop: Area) {
         self.pick(Tool::Watermark);
-        let defaults = crate::settings::watermark::Watermark::read();
+        let mut defaults = crate::settings::watermark::Watermark::read();
+        defaults.opacity = defaults.opacity.clamp(5, 100);
+        self.water_controls = Default::default();
+        self.preview_watermark(crop, &defaults);
+    }
+
+    fn preview_watermark(&mut self, crop: Area, defaults: &crate::settings::watermark::Watermark) {
         self.style.grid = defaults.grid;
         self.style.alpha = defaults.opacity;
         self.style.color = defaults.color;
-        // Freeze the timestamp for this annotation so a repaint, undo or
-        // export cannot change what the user saw in the preview.
-        self.watermark_suffix = defaults.suffix();
+        // Capture the time once, including for a date-only watermark.
+        if defaults.date != !self.watermark_suffix.is_empty() {
+            self.watermark_suffix = defaults.suffix();
+        }
         let mut item = Shape::new(Tool::Watermark, self.drawing_style(), (crop.x, crop.y));
         item.rect = crop;
-        item.text.extend(defaults.content.encode_utf16());
+        item.text.extend(defaults.content.trim().encode_utf16());
         item.text.extend_from_slice(&self.watermark_suffix);
-        if !item.text.is_empty() {
-            self.watermark = Some(item);
-            self.status = Some("回车应用水印    Esc 取消");
+        self.watermark = (!item.text.is_empty()).then_some(item);
+        self.status = None;
+    }
+
+    fn watermark_settings(&self) -> crate::settings::watermark::Watermark {
+        let base = self
+            .watermark
+            .as_ref()
+            .map(|item| {
+                item.text
+                    .strip_suffix(self.watermark_suffix.as_slice())
+                    .unwrap_or(&item.text)
+            })
+            .unwrap_or_default();
+        crate::settings::watermark::Watermark {
+            content: String::from_utf16_lossy(base),
+            grid: self.style.grid,
+            opacity: self.style.alpha,
+            date: !self.watermark_suffix.is_empty(),
+            color: self.style.color,
         }
     }
 
     pub fn apply_watermark(&mut self) {
-        let Some(item) = self.watermark.take() else {
+        if self.watermark.is_none() {
             return;
-        };
+        }
         if self.undo.len() >= MAX_EDITS {
-            self.watermark = Some(item);
             self.status = Some(FULL);
         } else {
-            let base = item
-                .text
-                .strip_suffix(self.watermark_suffix.as_slice())
-                .unwrap_or(&item.text);
-            let defaults = crate::settings::watermark::Watermark {
-                content: String::from_utf16_lossy(base),
-                grid: item.style.grid,
-                opacity: item.style.alpha,
-                date: !self.watermark_suffix.is_empty(),
-                color: item.style.color,
+            let defaults = self.watermark_settings();
+            let Some(item) = self.watermark.take() else {
+                return;
             };
             self.commit(Edit::Insert(self.items.len(), item));
             self.pick(Tool::Select);

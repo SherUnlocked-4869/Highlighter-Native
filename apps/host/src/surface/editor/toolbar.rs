@@ -276,7 +276,7 @@ pub(in crate::surface) fn buttons(
     strip(a, screen, true, Tool::Select).items.into_iter()
 }
 
-fn round(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
+pub(super) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
     unsafe {
         SelectObject(dc, GetStockObject(DC_PEN));
         SelectObject(dc, GetStockObject(DC_BRUSH));
