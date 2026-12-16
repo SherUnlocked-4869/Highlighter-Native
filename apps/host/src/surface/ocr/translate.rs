@@ -9,64 +9,37 @@ use std::sync::{
 const FAILED: &str = "翻译失败，已保留原文";
 const UNCONFIGURED: &str = "请先配置翻译模型，已保留原文";
 const MAX_JOBS: usize = 2;
-const MAX_UNITS: usize = 96 * 1024;
+type Translated = Result<paragraphs::Translation, &'static str>;
 
 struct Pending {
     hwnd: HWND,
     id: u64,
     cancelled: Arc<AtomicBool>,
-    reply: Receiver<Answer>,
+    reply: Receiver<Translated>,
 }
 thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 
-fn translate(source: Vec<(Area, Vec<u16>)>, cancelled: &AtomicBool) -> Answer {
+fn translate(source: Vec<(Area, Vec<u16>)>, cancelled: &AtomicBool) -> Translated {
     if cancelled.load(Ordering::Acquire) {
         return Err(FAILED);
     }
-    let lines = source
-        .iter()
-        .map(|(_, text)| String::from_utf16_lossy(text))
-        .collect::<Vec<_>>();
-    let values = crate::ai::translate_ocr(&lines, cancelled).map_err(|reason| {
+    let plan = paragraphs::Plan::new(source);
+    if plan.segments.is_empty() {
+        return Err(FAILED);
+    }
+    let values = crate::ai::translate_ocr(&plan.segments, cancelled).map_err(|reason| {
         if reason.contains("配置") || reason.contains("禁用") {
             UNCONFIGURED
         } else {
             FAILED
         }
     })?;
-    if cancelled.load(Ordering::Acquire)
-        || values.len() != source.len()
-        || values.iter().all(|s| s.trim().is_empty())
-    {
+    if cancelled.load(Ordering::Acquire) || values.len() != plan.segments.len() {
         return Err(FAILED);
     }
-    let mut out = ResultText {
-        text: String::new(),
-        lines: Vec::with_capacity(source.len()),
-    };
-    let mut remaining = MAX_UNITS;
-    for (((area, _), original), value) in source.into_iter().zip(lines).zip(values) {
-        if value.len() > MAX_UNITS * 3 || value.contains('\0') {
-            return Err(FAILED);
-        }
-        let line = if value.trim().is_empty() {
-            original
-        } else {
-            value
-                .trim()
-                .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ")
-        };
-        let utf16 = line.encode_utf16().collect::<Vec<_>>();
-        remaining = remaining.checked_sub(utf16.len() + 2).ok_or(FAILED)?;
-        if !out.text.is_empty() {
-            out.text.push_str("\r\n");
-        }
-        out.text.push_str(&line);
-        out.lines.push((area, utf16));
-    }
-    Ok(out)
+    plan.finish(&values).ok_or(FAILED)
 }
 
 pub(super) fn start(hwnd: HWND, id: u64) {
@@ -148,6 +121,7 @@ pub(super) fn poll() {
             continue;
         }
         let mut applied = false;
+        let mut partial = false;
         let mut failure = None;
         update(job.hwnd, |c| {
             let view = &mut c.editor.recognition;
@@ -158,6 +132,7 @@ pub(super) fn poll() {
             applied = true;
             match result {
                 Ok(translated) => {
+                    partial = translated.failed != 0;
                     view.translated = Some(translated);
                     view.show_translation = true;
                 }
@@ -168,6 +143,9 @@ pub(super) fn poll() {
             notice(job.hwnd, reason);
         } else if applied {
             refresh_text(job.hwnd);
+            if partial {
+                notice(job.hwnd, "部分段落未能翻译，已保留原文");
+            }
         }
     }
 }

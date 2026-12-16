@@ -2,6 +2,8 @@
 //! Text and geometry stay in the process and are bound to the original pin.
 use super::*;
 use std::sync::mpsc::{self, Receiver};
+mod overlay;
+mod paragraphs;
 mod translate;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
@@ -28,7 +30,7 @@ thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 #[derive(Default)]
 pub(super) struct View {
     result: Option<ResultText>,
-    translated: Option<ResultText>,
+    translated: Option<paragraphs::Translation>,
     show_translation: bool,
     translating: bool,
     visible: bool,
@@ -40,12 +42,15 @@ impl View {
     pub(super) fn ready(&self) -> bool {
         self.result.is_some()
     }
-    fn displayed(&self) -> Option<&ResultText> {
-        if self.show_translation {
-            self.translated.as_ref().or(self.result.as_ref())
-        } else {
-            self.result.as_ref()
+    fn displayed(&self) -> Option<&str> {
+        if let Some(translation) = &self.translated {
+            return Some(if self.show_translation {
+                &translation.text
+            } else {
+                &translation.original
+            });
         }
+        Some(&self.result.as_ref()?.text)
     }
     pub(super) fn switch_label(&self) -> Option<(Action, &'static str)> {
         self.translated.as_ref()?;
@@ -148,32 +153,12 @@ impl View {
                 SetBkColor(dc, 0x302118);
                 SetTextColor(dc, 0xffffff);
                 TextOutW(dc, 4, 4, w!("正在识字…"), 5);
-            } else if let Some(result) = self.displayed() {
-                let scale =
-                    |v: i32, src: i32, dst: i32| (v as i64 * dst as i64 / src.max(1) as i64) as i32;
+            } else if let Some(result) = self.result.as_ref() {
                 if self.plain.is_null() {
                     SetDCBrushColor(dc, 0xfff3e4);
                     SetTextColor(dc, 0x582d15);
-                    for (a, text) in &result.lines {
-                        let mut r = RECT {
-                            left: scale(a.x, source.w, screen.w),
-                            top: scale(a.y, source.h, screen.h),
-                            right: scale(a.x + a.w, source.w, screen.w),
-                            bottom: scale(a.y + a.h, source.h, screen.h),
-                        };
-                        if r.bottom - r.top < 8 {
-                            continue;
-                        }
-                        FillRect(dc, &r, GetStockObject(DC_BRUSH));
-                        // DrawTextW only modifies text with DT_MODIFYSTRING, which we never use.
-                        DrawTextW(
-                            dc,
-                            text.as_ptr().cast_mut(),
-                            text.len() as i32,
-                            &mut r,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                        );
-                    }
+                    let translation = self.translated.as_ref().filter(|_| self.show_translation);
+                    overlay::paint(dc, screen, source, result, translation);
                 }
                 let mut left = 0;
                 for (_, label, width) in self.buttons(screen.w) {
@@ -311,7 +296,7 @@ fn refresh_text(hwnd: HWND) {
         if view.plain.is_null() {
             return None;
         }
-        Some((view.plain, wide(&view.displayed()?.text)))
+        Some((view.plain, wide(view.displayed()?)))
     });
     unsafe {
         if let Some((edit, text)) = plain {
@@ -469,7 +454,7 @@ pub(super) fn action(hwnd: HWND, action: Action) {
     let Some((text, edit, translated)) = CANVASES.with_borrow(|all| {
         let view = &all.get(&hwnd)?.editor.recognition;
         Some((
-            view.displayed()?.text.clone(),
+            view.displayed()?.to_owned(),
             view.plain,
             view.show_translation,
         ))
