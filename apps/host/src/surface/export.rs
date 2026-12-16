@@ -1,6 +1,7 @@
 //! A single image export in flight for the host. Closing a pin detaches only feedback.
 use super::*;
-mod file;
+pub(crate) mod file;
+use crate::table::Workbook;
 mod pdf;
 use std::{fs, os::windows::fs::MetadataExt, thread};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -11,7 +12,8 @@ struct Job {
     window: HWND,
     pdf: bool,
     close_on_success: bool,
-    worker: thread::JoinHandle<Outcome>,
+    worker: thread::JoinHandle<Result<Option<Workbook>, &'static str>>,
+    table: bool,
 }
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
@@ -69,14 +71,18 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     }
     match thread::Builder::new()
         .name("save-capture".into())
-        .spawn(move || match path {
-            Some(path) => file::write(image, path, pdf),
-            None => write(image),
+        .spawn(move || {
+            match path {
+                Some(path) => file::write(image, path, pdf),
+                None => write(image),
+            }
+            .map(|_| None)
         }) {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
                 pdf,
+                table: false,
                 close_on_success: !pdf
                     && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
                     && session::foreground(hwnd),
@@ -102,6 +108,53 @@ pub(super) fn start(hwnd: HWND) {
     } else {
         dialog(hwnd, false);
     }
+}
+
+fn table_job(
+    hwnd: HWND,
+    run: impl FnOnce() -> Result<Option<Workbook>, &'static str> + Send + 'static,
+) -> Outcome {
+    if ACTIVE.with_borrow(|job| {
+        job.as_ref()
+            .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
+    }) {
+        return Err("正在处理上一张图片");
+    }
+    if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
+        return Err("无法跟踪表格结果");
+    }
+    match thread::Builder::new().name("image-table".into()).spawn(run) {
+        Ok(worker) => {
+            ACTIVE.set(Some(Job {
+                window: hwnd,
+                pdf: false,
+                table: true,
+                close_on_success: false,
+                worker,
+            }));
+            Ok(())
+        }
+        Err(_) => {
+            unsafe {
+                KillTimer(hwnd, TIMER);
+            }
+            Err("无法启动表格识别")
+        }
+    }
+}
+pub(super) fn table(hwnd: HWND) {
+    let Some(image) = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render)) else {
+        feedback(hwnd, Err("无法读取图片"), "");
+        return;
+    };
+    feedback(
+        hwnd,
+        table_job(hwnd, move || {
+            let (w, h, pixels) = image.frame();
+            Workbook::recognize(w, h, pixels, true).map(Some)
+        }),
+        "正在识别表格…",
+    );
 }
 
 pub(super) fn pdf(hwnd: HWND) {
@@ -156,7 +209,34 @@ pub(super) fn progress(hwnd: HWND) {
         unsafe {
             KillTimer(hwnd, TIMER);
         }
-        let result = job.worker.join().unwrap_or(Err("保存线程异常结束"));
+        let result = match job.worker.join().unwrap_or(Err("保存线程异常结束")) {
+            Ok(Some(workbook)) => {
+                if !session::foreground(hwnd) {
+                    feedback(hwnd, Err("请返回原窗口重新识别表格"), "");
+                    return;
+                }
+                let identity = CANVASES.with_borrow(|all| all.get(&hwnd).map(|v| v.bmp));
+                match Workbook::choose(hwnd) {
+                    Ok(Some(path))
+                        if session::foreground(hwnd)
+                            && CANVASES.with_borrow(|all| {
+                                all.get(&hwnd).is_some_and(|v| Some(v.bmp) == identity)
+                            }) =>
+                    {
+                        feedback(
+                            hwnd,
+                            table_job(hwnd, move || workbook.save(path).map(|_| None)),
+                            "正在保存表格…",
+                        );
+                    }
+                    Err(message) => feedback(hwnd, Err(message), ""),
+                    _ => update(hwnd, |c| c.editor.status = None),
+                }
+                return;
+            }
+            Ok(None) => Ok(()),
+            Err(message) => Err(message),
+        };
         if result.is_ok()
             && job.close_on_success
             && session::foreground(hwnd)
@@ -170,7 +250,9 @@ pub(super) fn progress(hwnd: HWND) {
         feedback(
             hwnd,
             result,
-            if job.pdf {
+            if job.table {
+                "表格已保存"
+            } else if job.pdf {
                 "已导出 PDF"
             } else {
                 "PNG 已保存"

@@ -3,6 +3,7 @@ pub mod image_pin;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod surface;
+pub mod table;
 mod tools;
 mod tray;
 #[cfg(feature = "session-probe")]

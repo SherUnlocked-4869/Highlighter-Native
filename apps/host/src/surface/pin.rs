@@ -92,6 +92,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         AppendMenuW(menu, MF_STRING, 1, w!("复制图片\tCtrl+C"));
         AppendMenuW(menu, MF_STRING, 2, w!("保存图片\tCtrl+S"));
         AppendMenuW(menu, MF_STRING, 8, w!("识字"));
+        AppendMenuW(menu, MF_STRING, 12, w!("表格识别"));
         if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready()))
         {
             AppendMenuW(menu, MF_STRING, 9, w!("复制全部文字"));
@@ -155,6 +156,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
                 DestroyWindow(hwnd);
             }
             8 => execute(hwnd, Action::Ocr),
+            12 => execute(hwnd, Action::Table),
             9 => execute(hwnd, Action::CopyText),
             10 => execute(hwnd, Action::PlainText),
             11 => execute(hwnd, Action::HideText),

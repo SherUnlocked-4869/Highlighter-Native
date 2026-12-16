@@ -15,6 +15,7 @@ pub(super) enum Stop {
     Recent,
     History,
     Recognize,
+    Table,
     DesktopPin,
     KeepText,
     CopyText,
@@ -36,7 +37,7 @@ impl Navigation {
     pub(super) fn new(search: FocusHandle, cx: &mut Context<Panel>) -> Self {
         use Stop::*;
         let handles = [
-            Listen, Close, Refresh, Search, Category, Pinned, Recent, History, Recognize,
+            Listen, Close, Refresh, Search, Category, Pinned, Recent, History, Recognize, Table,
             DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin, Remove, Clear,
         ]
         .into_iter()
@@ -174,7 +175,13 @@ impl Panel {
                 }
                 if matches!(
                     self.nav.focused(w),
-                    Some(Stop::Recognize | Stop::DesktopPin | Stop::KeepText | Stop::CopyText)
+                    Some(
+                        Stop::Recognize
+                            | Stop::Table
+                            | Stop::DesktopPin
+                            | Stop::KeepText
+                            | Stop::CopyText
+                    )
                 ) {
                     // The OCR buttons are inside the scrollable image preview.
                     self.nav.scroll.set_offset(Default::default());

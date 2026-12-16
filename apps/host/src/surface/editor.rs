@@ -69,6 +69,7 @@ pub(super) enum Action {
     Sample,
     PinCopy,
     Pdf,
+    Table,
 }
 
 // A change swaps with its inverse. Moving or styling a stroke shares the

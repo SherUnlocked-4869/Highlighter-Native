@@ -4,7 +4,7 @@ mod capture_probe;
 mod dib;
 mod edges;
 mod editor;
-mod export;
+pub(crate) mod export;
 mod ime;
 mod ocr;
 #[cfg(feature = "session-probe")]
@@ -302,6 +302,7 @@ fn output(action: Action) -> bool {
             | Action::Ocr
             | Action::CopyText
             | Action::Pdf
+            | Action::Table
             | Action::Close
     ) || transfer(action)
 }
@@ -370,6 +371,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         Action::Copy
                             | Action::Save
                             | Action::Ocr
+                            | Action::Table
                             | Action::CopyText
                             | Action::PlainText
                             | Action::HideText
@@ -400,6 +402,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 c.editor.sampling = !c.editor.sampling;
                 c.editor.sample = None;
             }),
+            Action::Table => {
+                if session::foreground(hwnd) {
+                    export::table(hwnd);
+                }
+                return;
+            }
             Action::Pdf => {
                 if session::foreground(hwnd) {
                     export::pdf(hwnd);

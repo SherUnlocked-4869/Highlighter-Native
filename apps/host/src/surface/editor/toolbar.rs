@@ -15,6 +15,7 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Watermark), "水印"),
     (Action::Pick(Tool::Lens), "放大镜"),
     (Action::Ocr, "识字"),
+    (Action::Table, "表格"),
     (Action::Sample, "取色"),
     (Action::Palette, "颜色"),
     (Action::Width(2), "2"),

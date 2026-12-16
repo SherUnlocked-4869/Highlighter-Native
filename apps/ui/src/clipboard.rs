@@ -143,6 +143,7 @@ struct Panel {
     preview: bool,
     menu: Option<images::Menu>,
     image_busy: bool,
+    file_dialog: bool,
     large: Option<Arc<gpui::RenderImage>>,
     scaling: preview::PreviewWork,
     recognition: preview::PreviewWork,
@@ -313,6 +314,9 @@ impl Panel {
         })
         .detach();
         cx.observe_window_activation(w, |this, w, cx| {
+            if this.file_dialog {
+                return;
+            }
             if !w.is_window_active() {
                 if this.session {
                     this.hide(w, cx);
@@ -369,6 +373,7 @@ impl Panel {
             preview: false,
             menu: None,
             image_busy: false,
+            file_dialog: false,
             large: None,
             scaling: preview::PreviewWork::default(),
             recognition: preview::PreviewWork::default(),

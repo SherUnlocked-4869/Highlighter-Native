@@ -12,9 +12,14 @@ pub(super) struct Menu {
 #[derive(Clone, Copy)]
 enum Action {
     Ocr,
+    Table,
     Pin,
 }
-const ACTIONS: [(Action, &str); 2] = [(Action::Ocr, "图片识字"), (Action::Pin, "贴图")];
+const ACTIONS: [(Action, &str); 3] = [
+    (Action::Ocr, "图片识字"),
+    (Action::Table, "表格识别"),
+    (Action::Pin, "贴图"),
+];
 
 impl Panel {
     pub(super) fn menu_key(
@@ -134,6 +139,15 @@ impl Panel {
                         })),
                 )
             })
+            .child(
+                self.nav
+                    .button(Stop::Table, ("table", revision), "表格识别", false)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.preview_revision == revision {
+                            this.run_image(id, Action::Table, w, cx);
+                        }
+                    })),
+            )
             .when(self.session, |row| {
                 row.child(
                     self.nav
@@ -145,6 +159,75 @@ impl Panel {
                         })),
                 )
             })
+    }
+    fn export_table(
+        &mut self,
+        id: usize,
+        image: formats::Bitmap,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use highlighter_host::table::Workbook;
+        let revision = self.intent;
+        self.image_busy = true;
+        self.status = "正在识别表格…";
+        cx.spawn_in(w, async move |this, cx| {
+            let answer = cx
+                .background_spawn(async move {
+                    Workbook::recognize(image.width(), image.height(), image.pixels(), false)
+                })
+                .await;
+            let Ok(Some((workbook, owner))) = this.update_in(cx, |this, w, cx| {
+                this.image_busy = false;
+                cx.notify();
+                if this.intent != revision || this.selected != Some(id) || !w.is_window_active() {
+                    if this.status == "正在识别表格…" {
+                        this.status = "表格识别已取消";
+                    }
+                    return None;
+                }
+                let workbook = match answer {
+                    Ok(book) => book,
+                    Err(reason) => {
+                        this.status = reason;
+                        return None;
+                    }
+                };
+                let owner = home::handle(w)? as usize;
+                this.file_dialog = true;
+                this.image_busy = true;
+                Some((workbook, owner))
+            }) else {
+                return;
+            };
+            // The native dialog disables its owner. Keep that activation change
+            // separate from clicking away from an ordinary panel.
+            let path = cx
+                .background_spawn(async move { Workbook::choose(owner as _) })
+                .await;
+            let save = matches!(&path, Ok(Some(_)));
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.file_dialog = false;
+                this.image_busy = save;
+                this.status = match &path {
+                    Ok(None) => "已取消保存",
+                    Err(reason) => *reason,
+                    Ok(Some(_)) => "正在保存表格…",
+                };
+                cx.notify();
+            });
+            if let Ok(Some(path)) = path {
+                let saved = cx
+                    .background_spawn(async move { workbook.save(path) })
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.image_busy = false;
+                    this.status = saved.err().unwrap_or("表格已保存");
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
     fn run_image(&mut self, id: usize, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
@@ -166,6 +249,13 @@ impl Panel {
                     self.toggle_preview(cx);
                 }
                 self.recognize(id, cx);
+            }
+            Action::Table => {
+                if self.recognition.busy() {
+                    self.status = "请等待图片识字完成";
+                    return;
+                }
+                self.export_table(id, image.clone(), w, cx);
             }
             Action::Pin => {
                 if !self.session {
