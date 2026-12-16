@@ -14,6 +14,8 @@ pub const FILES: u32 = 16;
 pub const FORMATS: u32 = TEXT | IMAGES | FILES;
 pub const CLIP_SAVE: usize = 1 << 33;
 pub const CLIP_COUNTS: usize = 22;
+pub const CLIP_MANAGER: usize = 23;
+pub const CLIP_OWNER: usize = 24;
 pub const CLIP_STATS: u32 = WM_APP + 54;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardLimits {
@@ -235,6 +237,8 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         STATUS => {}
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
         CLIP_COUNTS => return tools::clipboard_counts(),
+        CLIP_MANAGER => return tools::clipboard_manager().map_or(0, |w| w as isize),
+        CLIP_OWNER => return (unsafe { GetForegroundWindow() } == window) as isize,
         CLIP_SAVE => tools::sync_clipboard(),
         TOOLBAR_GET => return tools::toolbar_settings(host, None),
         c if c & !0xffff_ffff == TOOLBAR_SET => {

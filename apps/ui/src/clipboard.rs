@@ -10,6 +10,7 @@ mod inbox;
 #[cfg(feature = "input-probe")]
 mod media_probe;
 mod native;
+pub(crate) use native::{ReplyWindow, request_clear};
 mod navigation;
 mod ocr;
 #[cfg(feature = "input-probe")]
@@ -144,6 +145,7 @@ struct Panel {
     intent: u64,
     pending_copy: Option<CopyIntent>,
     confirming: bool,
+    managing: bool,
     preview: bool,
     menu: Option<images::Menu>,
     image_busy: bool,
@@ -377,6 +379,7 @@ impl Panel {
             publishing: false,
             pending_copy: None,
             confirming: false,
+            managing: false,
             preview: false,
             menu: None,
             image_busy: false,
@@ -597,10 +600,15 @@ impl Panel {
         match native::options(tx) {
             Ok(owner) => {
                 let changes = cx.spawn(async move |this, cx| {
-                    while rx.recv().await.is_ok() {
+                    while let Ok(event) = rx.recv().await {
                         if this
-                            .update(cx, |this, cx| {
-                                this.apply_options(prefs::clipboard_options(), cx)
+                            .update(cx, |this, cx| match event {
+                                native::ConfigEvent::Reload => {
+                                    this.apply_options(prefs::clipboard_options(), cx)
+                                }
+                                native::ConfigEvent::Ask(request) => {
+                                    this.confirm_clear(request, cx)
+                                }
                             })
                             .is_err()
                         {
@@ -1024,6 +1032,63 @@ impl Panel {
             self.status = "已删除";
             self.rebuild(Change::Remove(id), cx);
         }
+    }
+    fn confirm_clear(&mut self, request: native::ClearRequest, cx: &mut Context<Self>) {
+        if self.managing
+            || self.publishing
+            || self.pending_copy.is_some()
+            || self.reading
+            || self.archive.is_none()
+            || prefs::clipboard_options() & prefs::ENABLED == 0
+        {
+            request.finish(3);
+            return;
+        }
+        let count = if request.all {
+            self.history.len()
+        } else {
+            self.history.counts() & 65535
+        };
+        if count == 0 {
+            request.finish(4);
+            return;
+        }
+        self.managing = true;
+        let before = self.intent;
+        cx.spawn(async move |panel, cx| {
+            let confirmed = cx
+                .background_spawn(async move { request.confirm(count) })
+                .await;
+            let action = panel.update(cx, |this, cx| {
+                this.managing = false;
+                if !confirmed {
+                    return Err(0);
+                }
+                if this.intent != before
+                    || this.publishing
+                    || this.reading
+                    || this.pending_copy.is_some()
+                {
+                    return Err(2);
+                }
+                this.stop_reads();
+                this.history.clear_scope(request.all);
+                let receipt = this.archive.as_mut().unwrap().0.flush(&this.history);
+                this.apply_options(prefs::clipboard_options(), cx);
+                this.refresh(this.selected, cx);
+                Ok(receipt)
+            });
+            match action {
+                Ok(Ok(receipt)) => request.finish(if receipt.recv().await == Ok(true) {
+                    1
+                } else {
+                    5
+                }),
+                Ok(Err(code)) => request.finish(code),
+                Err(_) => request.finish(3),
+            }
+        })
+        .detach();
     }
     fn clear(&mut self, cx: &mut Context<Self>) {
         if self.search.read(cx).composing() || self.history.len() == 0 {

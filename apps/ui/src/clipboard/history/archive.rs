@@ -164,6 +164,7 @@ impl Meta {
 }
 
 struct Batch {
+    receipt: Option<Sender<bool>>,
     next: usize,
     items: Vec<(Meta, Content)>,
 }
@@ -224,9 +225,17 @@ impl Drop for Writer {
     }
 }
 impl Writer {
+    pub(in crate::clipboard) fn flush(&mut self, h: &History) -> Receiver<bool> {
+        let (tx, rx) = bounded(1);
+        self.enqueue(h, Some(tx));
+        rx
+    }
     pub(in crate::clipboard) fn queue(&mut self, h: &History) {
+        self.enqueue(h, None);
+    }
+    fn enqueue(&mut self, h: &History, receipt: Option<Sender<bool>>) {
         let entries = || h.items.iter().filter(|item| item.recorded != 0);
-        if entries().map(Meta::of).eq(self.last.iter().copied()) {
+        if receipt.is_none() && entries().map(Meta::of).eq(self.last.iter().copied()) {
             return;
         }
         self.last = entries().map(Meta::of).collect();
@@ -234,6 +243,7 @@ impl Writer {
             .map(|item| (Meta::of(item), item.content.clone()))
             .collect();
         let _ = self.tx.force_send(Batch {
+            receipt,
             next: h.next,
             items,
         });
@@ -297,13 +307,18 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             h.items.push(item);
         }
     }
-    let (tx, rx) = bounded(1);
+    let (tx, rx) = bounded::<Batch>(1);
     let (notify, failures) = bounded(1);
     let worker = thread::Builder::new()
         .name("clipboard-store".into())
         .spawn(move || {
-            while let Ok(batch) = rx.recv_blocking() {
-                if archive.save(batch).is_err() {
+            while let Ok(mut batch) = rx.recv_blocking() {
+                let receipt = batch.receipt.take();
+                let saved = archive.save(batch).is_ok();
+                if let Some(tx) = receipt {
+                    let _ = tx.try_send(saved);
+                }
+                if !saved {
                     let _ = notify.try_send(());
                 }
             }

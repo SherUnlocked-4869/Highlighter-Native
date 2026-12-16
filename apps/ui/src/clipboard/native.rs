@@ -99,21 +99,140 @@ impl Watch {
         }
     }
 }
+const ASK_ORDINARY: u32 = WM_APP + 55;
+const ASK_ALL: u32 = WM_APP + 56;
+const RESULT: u32 = WM_APP + 57;
+
+#[derive(Clone, Copy)]
+pub(super) struct ClearRequest {
+    owner: usize,
+    reply: isize,
+    pub all: bool,
+}
+#[derive(Clone, Copy)]
+pub(super) enum ConfigEvent {
+    Reload,
+    Ask(ClearRequest),
+}
+impl ClearRequest {
+    // A window message can only request a prompt. Only the panel's own
+    // confirmation dialog may authorize removing the exact displayed set.
+    pub(super) fn confirm(self, count: usize) -> bool {
+        use highlighter_host::home as prefs;
+        let owner = self.owner as HWND;
+        let mut authorized = 0;
+        unsafe {
+            let host = FindWindowW(platform_win::HOST, null());
+            let mut pid = 0;
+            let mut reply_pid = 0;
+            if host.is_null()
+                || GetWindowThreadProcessId(owner, &mut pid) == 0
+                || GetWindowThreadProcessId(self.reply as HWND, &mut reply_pid) == 0
+                || pid != reply_pid
+                || SendMessageTimeoutW(
+                    host,
+                    prefs::COMMAND,
+                    prefs::CLIP_OWNER,
+                    owner as isize,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                    350,
+                    &mut authorized,
+                ) == 0
+                || authorized != 1
+                || GetForegroundWindow() != owner
+            {
+                return false;
+            }
+            let prompt = if self.all {
+                format!("清空全部 {count} 条记录（含置顶）？此操作无法撤销。")
+            } else {
+                format!("清空 {count} 条普通记录？置顶记录保留。")
+            };
+            MessageBoxW(
+                owner,
+                platform_win::wide(&prompt).as_ptr(),
+                w!("Highlighter · 剪贴板历史"),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            ) == IDYES
+                && IsWindow(owner) != 0
+        }
+    }
+    pub(super) fn finish(self, result: usize) {
+        unsafe {
+            PostMessageW(self.reply as HWND, RESULT, result, 0);
+        }
+    }
+}
+
+pub(crate) struct ReplyWindow(Window);
+impl Drop for ReplyWindow {
+    fn drop(&mut self) {
+        let _ = REPLIES.try_with(|all| all.borrow_mut().remove(&self.0.0));
+    }
+}
+pub(crate) fn request_clear(
+    panel: HWND,
+    owner: HWND,
+    all: bool,
+    tx: Sender<usize>,
+) -> Result<ReplyWindow, &'static str> {
+    let reply = ReplyWindow(Window::new()?);
+    REPLIES.with_borrow_mut(|replies| replies.insert(reply.0.0, tx));
+    let msg = if all { ASK_ALL } else { ASK_ORDINARY };
+    if unsafe { PostMessageW(panel, msg, owner as usize, reply.0.0 as isize) } == 0 {
+        return Err("剪贴板面板未响应");
+    }
+    Ok(reply)
+}
 thread_local! {
+    static REPLIES:RefCell<HashMap<HWND,Sender<usize>>>=RefCell::new(HashMap::new());
     static COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static OPTIONS:RefCell<HashMap<HWND,Sender<()>>>=RefCell::new(HashMap::new());
+    static OPTIONS:RefCell<HashMap<HWND,Sender<ConfigEvent>>>=RefCell::new(HashMap::new());
     static WATCHES: RefCell<HashMap<HWND, Watch>> = RefCell::new(HashMap::new());
 }
 
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         highlighter_host::home::CLIP_STATS => COUNTS.try_with(|v| v.get() as isize).unwrap_or(0),
+        RESULT => {
+            let _ = REPLIES.try_with(|all| {
+                if let Ok(replies) = all.try_borrow()
+                    && let Some(tx) = replies.get(&hwnd)
+                {
+                    let _ = tx.try_send(wp);
+                }
+            });
+            0
+        }
+        ASK_ORDINARY | ASK_ALL => {
+            let request = ClearRequest {
+                owner: wp,
+                reply: lp,
+                all: msg == ASK_ALL,
+            };
+            let sent = OPTIONS
+                .try_with(|all| {
+                    all.try_borrow()
+                        .ok()?
+                        .get(&hwnd)?
+                        .try_send(ConfigEvent::Ask(request))
+                        .ok()
+                })
+                .ok()
+                .flatten();
+            if sent.is_none() {
+                request.finish(3)
+            }
+            0
+        }
         highlighter_host::home::CLIP_UPDATE => {
             let _ = OPTIONS.try_with(|all| {
                 if let Ok(windows) = all.try_borrow()
                     && let Some(tx) = windows.get(&hwnd)
                 {
-                    let _ = tx.try_send(());
+                    if let Ok(Some(ConfigEvent::Ask(old))) = tx.force_send(ConfigEvent::Reload) {
+                        old.finish(3);
+                    }
                 }
             });
             0
@@ -184,7 +303,7 @@ pub(super) struct Options(Window);
 pub(super) fn publish_counts(value: usize) {
     COUNTS.set(value);
 }
-pub(super) fn options(tx: Sender<()>) -> Result<Options, &'static str> {
+pub(super) fn options(tx: Sender<ConfigEvent>) -> Result<Options, &'static str> {
     let window = Window::new()?;
     if unsafe { SetWindowTextW(window.0, highlighter_host::home::CLIP_CONTROL) } == 0 {
         return Err("无法连接剪贴板设置");

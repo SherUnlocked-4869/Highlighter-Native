@@ -404,8 +404,21 @@ impl History {
         }
     }
     pub fn clear_unpinned(&mut self) {
-        while let Some(id) = self.items.last().filter(|v| !v.pinned).map(|v| v.id) {
-            self.remove(id);
+        self.clear_scope(false);
+    }
+    pub(super) fn clear_scope(&mut self, all: bool) {
+        let start = if all {
+            0
+        } else {
+            self.items.partition_point(|i| i.pinned)
+        };
+        for item in self.items.drain(start..) {
+            if let Some(thumb) = item.thumbnail {
+                self.retired.push(thumb);
+                self.pixels -= item.cost;
+            } else {
+                self.bytes -= item.cost;
+            }
         }
     }
     #[cfg(any(test, feature = "input-probe"))]

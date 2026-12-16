@@ -7,6 +7,7 @@ pub(super) struct Controls {
     days: Entity<input::TextInput>,
     excluded: Entity<input::TextInput>,
     counts: Option<(usize, usize)>,
+    pending: Option<(clipboard::ReplyWindow, gpui::Task<()>)>,
     rail: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
 }
@@ -46,6 +47,7 @@ impl Controls {
             days,
             excluded,
             counts: None,
+            pending: None,
             rail: Rc::default(),
             dragging: false,
         }
@@ -103,6 +105,47 @@ impl Home {
     pub(super) fn refresh_counts(&mut self, w: &Window) {
         let counts = Self::request(w, CLIP_COUNTS);
         self.clips.counts = (counts >> 32 == 1).then_some((counts & 65535, (counts >> 16) & 65535));
+    }
+    fn clear_records(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = handle(w) else { return };
+        let panel = Self::request(w, CLIP_MANAGER) as HWND;
+        if panel.is_null() || self.states & ((ENABLED as usize) << 16) == 0 {
+            self.message = Some("请先启用剪贴板历史并保存设置");
+            cx.notify();
+            return;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        let reply = match clipboard::request_clear(panel, owner, all, tx) {
+            Ok(reply) => reply,
+            Err(reason) => {
+                self.message = Some(reason);
+                cx.notify();
+                return;
+            }
+        };
+        let response = cx.spawn_in(w, async move |home, cx| {
+            let result = rx.recv().await;
+            let _ = home.update_in(cx, |this, w, cx| {
+                this.clips.pending.take();
+                this.refresh_counts(w);
+                this.message = match result {
+                    Ok(0) => None,
+                    Ok(1) => Some(if all {
+                        "已清空全部记录"
+                    } else {
+                        "已清空普通记录，置顶记录已保留"
+                    }),
+                    Ok(2) => Some("确认期间记录或操作发生变化，未清空"),
+                    Ok(4) => Some("没有需要清空的记录"),
+                    Ok(5) => Some("面板已清空，本地文件清理结果未确认"),
+                    _ => Some("剪贴板忙或本地历史不可用，未清空"),
+                };
+                cx.notify();
+            });
+        });
+        self.clips.pending = Some((reply, response));
+        self.message = None;
+        cx.notify();
     }
     fn save_clipboard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let value = self.clipboard_draft();
@@ -312,6 +355,12 @@ impl Home {
             .child(row().child(div().flex_1().child("剪贴板历史").child(note(summary)))
                 .child(control("open-clips","打开历史面板",false).on_click(cx.listener(|this,_,w,cx|this.send(CLIPBOARD,w,cx))))
                 .child(control("refresh-clips","刷新",false).on_click(cx.listener(|this,_,w,cx|{this.refresh_counts(w);cx.notify()}))))
+            .when(self.states & ((ENABLED as usize)<<16)!=0,|v|v.child(
+                div().flex().gap(px(8.)).justify_end()
+                    .child(control("clear-ordinary","清空普通记录",false)
+                        .on_click(cx.listener(|this,_,w,cx|this.clear_records(false,w,cx))))
+                    .child(control("clear-all","清空全部记录（含置顶）",false).text_color(rgb(0xb42318))
+                        .on_click(cx.listener(|this,_,w,cx|this.clear_records(true,w,cx))))))
             .child(row().child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx)))
             .child(title("容量与保留"))
             .child(note("置顶记录不占普通上限，不会自动淘汰。文本与路径共用 1 MiB，图片像素数据共用 64 MiB。"))

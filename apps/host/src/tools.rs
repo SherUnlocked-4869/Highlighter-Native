@@ -333,9 +333,13 @@ pub(super) fn sync_clipboard() {
         }
     }
 }
+pub(super) fn clipboard_manager() -> Option<HWND> {
+    STATE
+        .with_borrow(|s| s.tools.as_ref()?.clipboard.as_ref().map(UiChild::id))
+        .and_then(panel_control)
+}
 pub(super) fn clipboard_counts() -> isize {
-    let pid = STATE.with_borrow(|s| s.tools.as_ref()?.clipboard.as_ref().map(UiChild::id));
-    let Some(window) = pid.and_then(panel_control) else {
+    let Some(window) = clipboard_manager() else {
         return 0;
     };
     let mut counts = 0;
