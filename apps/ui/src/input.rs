@@ -13,6 +13,7 @@ use gpui::{
 use unicode_segmentation::*;
 
 mod edit;
+mod lines;
 use edit::{Change, Composition, Value};
 
 #[cfg(feature = "input-probe")]
@@ -45,6 +46,7 @@ pub(crate) struct TextInput {
     placeholder: SharedString,
     composition: Option<Composition>,
     frame: Option<InputFrame>,
+    lines: Option<lines::Lines>,
     is_selecting: bool,
 }
 
@@ -138,11 +140,26 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        let start = if self.lines.is_some() {
+            self.value.content[..self.cursor_offset()]
+                .rfind('\n')
+                .map_or(0, |i| i + 1)
+        } else {
+            0
+        };
+        self.move_to(start, window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.value.content.len(), window, cx);
+        let pos = self.cursor_offset();
+        let end = if self.lines.is_some() {
+            self.value.content[pos..]
+                .find('\n')
+                .map_or(self.value.content.len(), |i| pos + i)
+        } else {
+            self.value.content.len()
+        };
+        self.move_to(end, window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,7 +234,20 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+            if self.lines.is_some() {
+                if text.len() > 64 * 1024 {
+                    window.play_system_bell();
+                    return;
+                }
+                self.replace_text_in_range(
+                    None,
+                    &text.replace("\r\n", "\n").replace('\r', "\n"),
+                    window,
+                    cx,
+                );
+            } else {
+                self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+            }
         }
     }
 
@@ -293,6 +323,9 @@ impl TextInput {
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>, window: &Window) -> usize {
+        if let Some(lines) = &self.lines {
+            return lines.offset(position, &self.value.content);
+        }
         let Some(bounds) = self.frame.as_ref().map(|frame| frame.bounds) else {
             return 0;
         };
@@ -464,6 +497,12 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(lines) = &self.lines {
+            return lines
+                .geometry(self.range_from_utf16(&range_utf16))
+                .into_iter()
+                .next();
+        }
         if self.value.content.is_empty() {
             return Some(visible_range(bounds, px(0.), px(0.), px(0.)));
         }
@@ -486,6 +525,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
+        if let Some(lines) = &self.lines {
+            return lines.geometry(self.range_from_utf16(&range_utf16));
+        }
         self.bounds_for_range(range_utf16, bounds, window, cx)
             .into_iter()
             .collect()
@@ -497,7 +539,11 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        self.frame.as_ref()?.bounds.localize(&point)?;
+        if let Some(lines) = &self.lines {
+            lines.bounds.localize(&point)?;
+        } else {
+            self.frame.as_ref()?.bounds.localize(&point)?;
+        }
         Some(self.offset_to_utf16(self.index_for_mouse_position(point, window)))
     }
 }
@@ -734,14 +780,29 @@ impl Render for TextInput {
             .bg(rgb(0xffffff))
             .line_height(px(if self.compact { 24. } else { 30. }))
             .text_size(px(if self.compact { 13. } else { 16. }))
-            .child(
-                div()
-                    .h(px(if self.compact { 32. } else { 38. }))
-                    .w_full()
-                    .p(px(4.))
-                    .bg(white())
-                    .child(TextElement { input: cx.entity() }),
-            )
+            .map(|container| {
+                if let Some(lines) = &self.lines {
+                    container
+                        .capture_key_down(cx.listener(Self::line_key))
+                        .on_scroll(cx.listener(Self::line_scroll))
+                        .child(
+                            div()
+                                .h(px(24. * lines.rows as f32 + 8.))
+                                .w_full()
+                                .p(px(4.))
+                                .child(lines::editor(cx.entity())),
+                        )
+                } else {
+                    container.child(
+                        div()
+                            .h(px(if self.compact { 32. } else { 38. }))
+                            .w_full()
+                            .p(px(4.))
+                            .bg(white())
+                            .child(TextElement { input: cx.entity() }),
+                    )
+                }
+            })
     }
 }
 
@@ -802,6 +863,7 @@ pub fn field(
             compact: false,
             composition: None,
             frame: None,
+            lines: None,
             is_selecting: false,
         }
     })
