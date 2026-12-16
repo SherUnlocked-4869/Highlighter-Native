@@ -1,0 +1,5 @@
+codec=av1_nvenc fps=5 counted_s=10 preroll_s=1 audio=synthetic
+slots=50 received=50 missing=0
+capture_ms=10000 rejected=0
+drawn=50 producer_skipped=0 not_received=0
+result=Err(Custom { kind: Other, error: "flash mismatch at id 16777215" })

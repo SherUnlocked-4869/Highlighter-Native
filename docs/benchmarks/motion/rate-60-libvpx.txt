@@ -1,0 +1,9 @@
+codec=libvpx fps=60 counted_s=10 preroll_s=1 audio=synthetic
+slots=600 received=600 missing=0
+capture_ms=10000 rejected=0
+drawn=600 producer_skipped=0 not_received=0
+received=600 slots=600 decoded_missing=0 loss_pct=0.00000 pts_checked=660 max_pts_error_us=333
+pulse_s=1 flash_pts_us=1000000 tone_pts_us=1001062 delta_ms=1.062
+pulse_s=10 flash_pts_us=10000000 tone_pts_us=10001062 delta_ms=1.062
+motion_lanes=2 checked_pulses=11 pcm_samples=528000 max_audio_pts_error_us=0
+result=Ok(())

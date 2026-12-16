@@ -132,7 +132,7 @@ impl Canvas {
                 if bits & (1 << bit) != 0 { 0xffffff } else { 0 },
             );
         }
-        if id.is_multiple_of(fps) {
+        if id != WARMUP && id.is_multiple_of(fps) {
             fill(dc, 112, HEIGHT - 112, 184, HEIGHT - 40, 0xffffff);
         }
         for i in 0..18 {

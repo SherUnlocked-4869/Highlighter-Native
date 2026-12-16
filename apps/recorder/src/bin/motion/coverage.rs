@@ -11,7 +11,8 @@ pub(super) const FILTER: &str = "extractplanes=y,split=4[b][p][m][n];[b]crop=192
 
 pub(super) fn image(data: &[u8], id: u32, fps: u32) -> io::Result<()> {
     let n = if id == WARMUP { 0 } else { id };
-    let flash = id.is_multiple_of(fps);
+    // The sentinel is not a counted frame even at 5 Hz (0xffffff % 5 == 0).
+    let flash = id != WARMUP && id.is_multiple_of(fps);
     for line in [2, 3] {
         let level = data[line * WIDTH + 60];
         if (flash && level < 200) || (!flash && level > 70) {
@@ -138,5 +139,6 @@ fn reject_frozen_motion_with_correct_marker() {
         data[(line * WIDTH + end - 240)..(line * WIDTH + end)].fill(155);
     }
     image(&data, WARMUP, 60).unwrap();
+    image(&data, WARMUP, 5).unwrap();
     assert!(image(&data, 50, 60).is_err());
 }
