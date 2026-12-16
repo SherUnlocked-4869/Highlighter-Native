@@ -78,10 +78,15 @@ impl Action {
 pub(super) struct Layout {
     dpi: i32,
     connected: bool,
+    compact: bool,
 }
 impl Layout {
     pub const fn new(dpi: i32, connected: bool) -> Self {
-        Self { dpi, connected }
+        Self {
+            dpi,
+            connected,
+            compact: false,
+        }
     }
 
     pub fn px(self, dip: i32) -> i32 {
@@ -89,57 +94,138 @@ impl Layout {
     }
 
     fn close_left(self) -> i32 {
-        if self.connected { 308 } else { 246 }
+        if self.compact {
+            170
+        } else if self.connected {
+            308
+        } else {
+            246
+        }
     }
 
     pub fn width(self) -> i32 {
         self.px(self.close_left() + 36)
     }
 
+    pub fn height(self) -> i32 {
+        self.px(if self.compact { 78 } else { 42 })
+    }
+
+    pub fn fit(self, work: Area, selection: Area) -> Option<(Self, Area)> {
+        [
+            self,
+            Self {
+                compact: true,
+                ..self
+            },
+        ]
+        .into_iter()
+        .find_map(|layout| layout.position(work, selection).map(|area| (layout, area)))
+    }
+
     pub fn position(self, work: Area, selection: Area) -> Option<Area> {
-        let (w, h, gap) = (self.width(), self.px(42), self.px(8));
-        let left = work.0 + gap;
-        let right = work.2 - w - gap;
-        if right < left {
+        // Use signed, widened coordinates until every edge fits the work area.
+        let (w, h, gap) = (
+            i64::from(self.width()),
+            i64::from(self.height()),
+            i64::from(self.px(8)),
+        );
+        let left = i64::from(work.0) + gap;
+        let right = i64::from(work.2) - w - gap;
+        let top = i64::from(work.1);
+        let bottom = i64::from(work.3) - h;
+        if right < left || bottom < top || selection.0 >= selection.2 || selection.1 >= selection.3
+        {
             return None;
         }
-        let x = (selection.0 + (selection.2 - selection.0) / 2 - w / 2).clamp(left, right);
-        [selection.1 - gap - h, selection.3 + gap]
-            .into_iter()
-            .map(|y| Area(x, y, x + w, y + h))
-            .find(|a| work.contains(*a))
+        let [l, t, r, b] = [selection.0, selection.1, selection.2, selection.3].map(i64::from);
+        let x = (l + (r - l) / 2 - w / 2).clamp(left, right);
+        let y = (t + (b - t) / 2 - h / 2).clamp(top, bottom);
+        // Clamp only across the direction of placement. Clamping a failed
+        // candidate towards the selection would cover the text.
+        [
+            (x, t - gap - h),
+            (x, b + gap),
+            (r + gap, y),
+            (l - gap - w, y),
+        ]
+        .into_iter()
+        .find(|(x, y)| (left..=right).contains(x) && (top..=bottom).contains(y))
+        .map(|(x, y)| Area(x as i32, y as i32, (x + w) as i32, (y + h) as i32))
     }
 
     pub fn hit(self, x: i32, y: i32) -> Option<Action> {
-        if !(self.px(5)..self.px(37)).contains(&y) {
-            return None;
-        }
-        self.buttons()
-            .find_map(|(action, left, right, _)| (left..right).contains(&x).then_some(action))
+        self.buttons().find_map(|(action, Area(l, t, r, b), _)| {
+            ((l..r).contains(&x) && (t..b).contains(&y)).then_some(action)
+        })
     }
-    pub fn buttons(self) -> impl Iterator<Item = (Action, i32, i32, &'static str)> {
-        let close = self.close_left();
-        // Keep the 344 DIP connected footprint and the original manual layout.
-        let copy_end = if self.connected { 126 } else { 144 };
-        let line_end = if self.connected { 200 } else { 242 };
+
+    fn button(self, action: Action) -> Area {
+        let (left, top, right) = match (self.compact, action) {
+            (_, Action::Close) => (self.close_left(), 5, self.close_left() + 31),
+            (false, Action::Copy) => (86, 5, if self.connected { 126 } else { 144 }),
+            (false, Action::SingleLine) if self.connected => (130, 5, 200),
+            (false, Action::SingleLine) => (148, 5, 242),
+            (false, Action::Lookup) => (204, 5, 260),
+            (false, Action::Collect) => (264, 5, 304),
+            (true, Action::Copy) => (86, 5, 166),
+            (true, Action::SingleLine) => (5, 41, if self.connected { 83 } else { 201 }),
+            (true, Action::Lookup) => (87, 41, 147),
+            (true, Action::Collect) => (151, 41, 201),
+        };
+        Area(
+            self.px(left),
+            self.px(top),
+            self.px(right),
+            self.px(top + 32),
+        )
+    }
+
+    pub fn buttons(self) -> impl Iterator<Item = (Action, Area, &'static str)> {
         [
-            Some((Action::Copy, 86, copy_end, "复制")),
-            Some((Action::SingleLine, copy_end + 4, line_end, "单行复制")),
-            self.connected
-                .then_some((Action::Lookup, 204, 260, "查历史")),
-            self.connected
-                .then_some((Action::Collect, 264, 304, "收录")),
-            Some((Action::Close, close, close + 31, "×")),
+            (Action::Copy, "复制"),
+            (Action::SingleLine, "单行复制"),
+            (Action::Lookup, "查历史"),
+            (Action::Collect, "收录"),
+            (Action::Close, "×"),
         ]
         .into_iter()
-        .flatten()
-        .map(move |(action, l, r, text)| (action, self.px(l), self.px(r), text))
+        .filter(move |(action, _)| self.connected || !action.uses_panel())
+        .map(move |(action, text)| (action, self.button(action), text))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_a_side_placement_and_compact_buttons_stay_clear_at_200_percent() {
+        let layout = Layout::new(192, true);
+        let work = Area(-1920, -500, 0, 1000);
+        let left = Area(-1900, -495, -1700, 995);
+        let right = Area(-240, -495, -20, 995);
+        let a = layout.position(work, left).unwrap();
+        let b = layout.position(work, right).unwrap();
+        assert!(work.contains(a) && a.0 == left.2 + layout.px(8));
+        assert!(work.contains(b) && b.2 == right.0 - layout.px(8));
+
+        let narrow = Area(-520, -120, 0, 1080);
+        let top = Area(-120, -115, -8, -65);
+        let (compact, bar) = layout.fit(narrow, top).unwrap();
+        assert!(narrow.contains(bar) && bar.1 == top.3 + layout.px(8));
+        assert_eq!((bar.2 - bar.0, bar.3 - bar.1), (412, 156));
+        let client = Area(0, 0, compact.width(), compact.height());
+        assert_eq!(compact.buttons().count(), 5);
+        for (action, rect, _) in compact.buttons() {
+            assert!(client.contains(rect));
+            assert_eq!(compact.hit(rect.0, rect.1), Some(action));
+            assert_eq!(compact.hit(rect.2 - 1, rect.3 - 1), Some(action));
+        }
+        assert_eq!(compact.hit(compact.px(95), compact.px(39)), None);
+        assert!(layout.fit(narrow, narrow).is_none());
+    }
+
     #[test]
     fn toolbar_guard_foreground_focus_and_clipboard_revision() {
         let t = Target {

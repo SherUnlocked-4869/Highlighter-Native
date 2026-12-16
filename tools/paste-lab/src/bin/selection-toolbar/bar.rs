@@ -125,22 +125,26 @@ fn draw(hwnd: HWND) -> bool {
         );
         let old_font = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as _);
-        let label = |s: &str, left, right, ink| {
+        let label = |s: &str, Area(left, top, right, bottom): Area, ink| {
             let text = platform_win::wide(s);
             let mut rect = RECT {
                 left,
-                top: 0,
+                top,
                 right,
-                bottom: px(42),
+                bottom,
             };
             SetTextColor(dc, color(ink));
-            DrawTextW(
-                dc,
-                text.as_ptr(),
-                -1,
-                &mut rect,
-                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-            ) != 0
+            let mut flags = DT_CENTER | DT_NOPREFIX;
+            if bottom - top > px(42) {
+                // Long feedback can wrap in the two-row layout.
+                flags |= DT_WORDBREAK;
+                let mut measure = rect;
+                let h = DrawTextW(dc, text.as_ptr(), -1, &mut measure, flags | DT_CALCRECT);
+                rect.top += (bottom - top - h).max(0) / 2;
+            } else {
+                flags |= DT_SINGLELINE | DT_VCENTER;
+            }
+            DrawTextW(dc, text.as_ptr(), -1, &mut rect, flags) != 0
         };
         SetDCBrushColor(dc, color(0x202632));
         let mut drawn = FillRect(
@@ -149,15 +153,23 @@ fn draw(hwnd: HWND) -> bool {
                 left: 0,
                 top: 0,
                 right: view.layout.width(),
-                bottom: px(42),
+                bottom: view.layout.height(),
             },
             brush,
         ) != 0;
         if let Some(status) = view.status {
-            drawn &= label(status, 0, view.layout.width(), 0xf3f6fb);
+            drawn &= label(
+                status,
+                Area(px(5), 0, view.layout.width() - px(5), view.layout.height()),
+                0xf3f6fb,
+            );
         } else {
-            drawn &= label(&format!("{} 字符", view.count), px(3), px(83), 0xc3ccd7);
-            for (action, l, r, text) in view.layout.buttons() {
+            drawn &= label(
+                &format!("{} 字符", view.count),
+                Area(px(3), 0, px(83), px(42)),
+                0xc3ccd7,
+            );
+            for (action, area, text) in view.layout.buttons() {
                 let hover = view.hover == Some(action);
                 let primary = action == Action::Copy;
                 let pressed = view.pressed.is_some_and(|p| p.action == action);
@@ -170,8 +182,8 @@ fn draw(hwnd: HWND) -> bool {
                     _ => 0x202632,
                 };
                 SetDCBrushColor(dc, color(fill));
-                drawn &= RoundRect(dc, l, px(5), r, px(37), px(12), px(12)) != 0;
-                drawn &= label(text, l, r, if primary { 0x102832 } else { 0xf3f6fb });
+                drawn &= RoundRect(dc, area.0, area.1, area.2, area.3, px(12), px(12)) != 0;
+                drawn &= label(text, area, if primary { 0x102832 } else { 0xf3f6fb });
             }
         }
         SelectObject(dc, old_font);
@@ -395,9 +407,9 @@ impl Bar {
             {
                 return None;
             }
-            let layout = Layout::new(dx as i32, connected);
             let w = info.rcWork;
-            let area = layout.position(Area(w.left, w.top, w.right, w.bottom), bounds)?;
+            let (layout, area) = Layout::new(dx as i32, connected)
+                .fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;
             if !monitor.contains(area) {
                 return None;
             }
@@ -438,7 +450,7 @@ impl Bar {
                 0,
                 0,
                 layout.width() + 1,
-                layout.px(42) + 1,
+                layout.height() + 1,
                 layout.px(18),
                 layout.px(18),
             );
