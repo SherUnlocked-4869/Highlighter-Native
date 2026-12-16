@@ -658,6 +658,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if surface::long::keys(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

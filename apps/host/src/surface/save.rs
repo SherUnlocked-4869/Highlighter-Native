@@ -129,9 +129,17 @@ pub(super) fn encode_png(snapshot: &Snapshot, output: impl Write) -> io::Result<
 pub(super) fn png(snapshot: Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
     let mut image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
     image.alpha = snapshot.alpha;
+    quick_png(directory, |output| {
+        image.encode(output).map_err(io::Error::other)
+    })
+}
+
+pub(super) fn quick_png(
+    directory: &Path,
+    encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
+) -> Result<PathBuf, &'static str> {
     let (path, file) = reserve(directory)?;
-    let encoded = image.encode(BufWriter::with_capacity(64 * 1024, &file));
-    drop(snapshot);
+    let encoded = encode(BufWriter::with_capacity(64 * 1024, &file));
     if encoded.is_ok() && file.sync_all().is_ok() {
         return Ok(path);
     }

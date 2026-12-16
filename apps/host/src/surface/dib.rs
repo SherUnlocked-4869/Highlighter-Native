@@ -287,6 +287,47 @@ impl Snapshot {
 }
 
 impl Packed {
+    pub(super) fn from_top_down(width: usize, height: usize, pixels: &[u8]) -> Option<Self> {
+        if width == 0
+            || height == 0
+            || width.max(height) > 65535
+            || width * height > 80_000_000
+            || pixels.len() != width * height * 4
+        {
+            return None;
+        }
+        let bytes = HEADER + pixels.len();
+        unsafe {
+            let handle = GlobalAlloc(MOVEABLE_ZEROED, bytes);
+            if handle.is_null() {
+                return None;
+            }
+            let packed = Self { handle, bytes };
+            let dst = GlobalLock(handle).cast::<u8>();
+            if dst.is_null() {
+                return None;
+            }
+            let _guard = Locked(handle);
+            dst.cast::<BITMAPINFOHEADER>().write(BITMAPINFOHEADER {
+                biSize: HEADER as u32,
+                biWidth: width as i32,
+                biHeight: height as i32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biSizeImage: pixels.len() as u32,
+                ..Default::default()
+            });
+            for (i, row) in pixels.chunks_exact(width * 4).rev().enumerate() {
+                std::ptr::copy_nonoverlapping(
+                    row.as_ptr(),
+                    dst.add(HEADER + i * width * 4),
+                    row.len(),
+                );
+            }
+            Some(packed)
+        }
+    }
+
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
         let image = Snapshot::finished(canvas)?;
         let (_, _, bytes) = image.frame();

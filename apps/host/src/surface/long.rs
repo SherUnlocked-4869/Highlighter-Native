@@ -1,0 +1,650 @@
+//! User-controlled scrolling capture. No window, desktop DC, worker or
+//! sampling timer exists until the user enters this mode.
+use super::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use worker::{Reply, Request};
+
+mod matcher;
+mod overlay;
+mod panel;
+mod store;
+mod worker;
+
+const READY: u32 = WM_APP + 97;
+const ADJUST_DONE: u32 = WM_APP + 98;
+const TRIM: u32 = WM_APP + 99;
+const FRAME: usize = 1;
+const CLASS_NAME: *const u16 = w!("Highlighter.Native.LongCapture");
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Button {
+    Close,
+    Drag,
+    Vertical,
+    Horizontal,
+    Adjust,
+    Toggle,
+    Pin,
+    Save,
+    Fast,
+    Copy,
+}
+struct Preview {
+    width: i32,
+    height: i32,
+    bgra: Vec<u8>,
+}
+struct State {
+    hwnd: HWND,
+    overlay: HWND,
+    link: worker::Link,
+    running: bool,
+    horizontal: bool,
+    adjusting: bool,
+    busy: bool,
+    sampling: bool,
+    hover: Option<Button>,
+    pressed: Option<Button>,
+    status: String,
+    confidence: u8,
+    count: usize,
+    width: usize,
+    height: usize,
+    preview: Option<Preview>,
+    copy_start: Option<(u32, HWND)>,
+}
+thread_local! {static ACTIVE:RefCell<Option<State>>=const{RefCell::new(None)};}
+
+fn copyable(w: usize, h: usize) -> bool {
+    w > 0 && h > 0 && w.max(h) <= 65535 && w * h <= 80_000_000
+}
+impl State {
+    fn enabled(&self, b: Button) -> bool {
+        match b {
+            Button::Drag | Button::Close => true,
+            _ if self.busy => false,
+            Button::Vertical | Button::Horizontal => {
+                self.count == 0 && !self.running && !self.sampling
+            }
+            Button::Adjust => !self.running && !self.sampling,
+            Button::Toggle => self.running || !self.sampling,
+            Button::Copy => copyable(self.width, self.height),
+            Button::Pin => {
+                copyable(self.width, self.height) && self.width * self.height <= 33_554_432
+            }
+            Button::Fast | Button::Save => self.count > 0,
+        }
+    }
+    fn request(&mut self, r: Request) -> bool {
+        if self.link.tx.try_send(r).is_ok() {
+            return true;
+        }
+        self.running = false;
+        self.busy = false;
+        self.status = "长截图处理任务暂不可用，请稍后重试".into();
+        false
+    }
+    fn pause(&mut self) {
+        if self.running {
+            self.running = false;
+            unsafe {
+                KillTimer(self.hwnd, FRAME);
+            }
+            let _ = self.link.tx.try_send(Request::Release);
+            self.status = "已暂停".into();
+        }
+    }
+}
+
+fn change<T>(hwnd: HWND, f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    ACTIVE.with(|slot| {
+        let mut state = slot.try_borrow_mut().ok()?;
+        let s = state.as_mut().filter(|s| s.hwnd == hwnd)?;
+        Some(f(s))
+    })
+}
+fn refresh(hwnd: HWND) {
+    let config = ACTIVE.with_borrow(|slot| {
+        let s = slot.as_ref().filter(|s| s.hwnd == hwnd)?;
+        panel::controls(hwnd, s);
+        Some((s.overlay, s.adjusting, s.running, s.horizontal, s.count > 0))
+    });
+    if let Some((overlay, edit, run, axis, content)) = config {
+        overlay::configure(overlay, edit, run, axis, content);
+        unsafe {
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    }
+}
+fn capture(hwnd: HWND) {
+    unsafe {
+        KillTimer(hwnd, FRAME);
+    }
+    let Some(overlay) = change(hwnd, |s| s.overlay) else {
+        return;
+    };
+    let area = overlay::area(overlay);
+    if change(hwnd, |s| {
+        if !s.running || s.sampling || s.busy {
+            return true;
+        }
+        if let Some(area) = area {
+            s.sampling = s.request(Request::Capture(area, s.horizontal));
+            s.sampling
+        } else {
+            s.pause();
+            s.status = "选区已变化，请重新调整截图区域".into();
+            false
+        }
+    }) == Some(false)
+    {
+        refresh(hwnd);
+    }
+}
+fn trims(hwnd: HWND) -> Option<[usize; 2]> {
+    let read = |id| {
+        let mut text = [0u16; 16];
+        let n = unsafe { GetDlgItemTextW(hwnd, id, text.as_mut_ptr(), text.len() as i32) };
+        if n == 0 {
+            return Some(0);
+        }
+        String::from_utf16(&text[..n as usize])
+            .ok()?
+            .parse::<usize>()
+            .ok()
+    };
+    Some([read(71)?, read(72)?])
+}
+fn trim(hwnd: HWND) {
+    let values = trims(hwnd);
+    change(hwnd, |s| {
+        if s.busy || s.running || s.count == 0 {
+            return;
+        }
+        if let Some(values) = values {
+            s.request(Request::Trim(values));
+        } else {
+            s.status = "请输入有效的裁剪像素数".into();
+        }
+    });
+    refresh(hwnd);
+}
+
+fn act(hwnd: HWND, b: Button) {
+    if change(hwnd, |s| s.enabled(b)) != Some(true) {
+        return;
+    }
+    match b {
+        Button::Close => {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            return;
+        }
+        Button::Drag => {
+            unsafe {
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+            }
+            return;
+        }
+        Button::Vertical | Button::Horizontal => {
+            change(hwnd, |s| s.horizontal = b == Button::Horizontal);
+        }
+        Button::Adjust => {
+            change(hwnd, |s| {
+                s.adjusting = !s.adjusting;
+                s.status = if !s.adjusting {
+                    "选区调整完成"
+                } else if s.count == 0 {
+                    "可移动或缩放截图区域"
+                } else {
+                    "沿拼接方向拖动选区"
+                }
+                .into();
+            });
+        }
+        Button::Toggle => {
+            let run = change(hwnd, |s| {
+                s.adjusting = false;
+                if s.running {
+                    s.pause();
+                    false
+                } else {
+                    s.running = true;
+                    s.status = if s.count == 0 {
+                        "正在记录起始画面"
+                    } else {
+                        "继续捕获"
+                    }
+                    .into();
+                    true
+                }
+            });
+            refresh(hwnd);
+            if run == Some(true) {
+                capture(hwnd);
+            }
+            return;
+        }
+        Button::Copy | Button::Pin | Button::Save | Button::Fast => {
+            let Some(values) = trims(hwnd) else {
+                return;
+            };
+            change(hwnd, |s| {
+                s.pause();
+                s.adjusting = false;
+                s.busy = true;
+                s.copy_start = (b == Button::Copy)
+                    .then(|| unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) });
+                s.status = match b {
+                    Button::Copy => "正在复制长截图",
+                    Button::Pin => "正在创建贴图",
+                    _ => "正在生成长截图",
+                }
+                .into();
+            });
+            refresh(hwnd);
+            let path = if b == Button::Save {
+                match export::file::choose_format(hwnd, "png") {
+                    Ok(Some(path)) => Some(path),
+                    other => {
+                        change(hwnd, |s| {
+                            s.busy = false;
+                            s.status = other.err().unwrap_or("已取消保存").into();
+                        });
+                        refresh(hwnd);
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            change(hwnd, |s| {
+                s.request(Request::Export(b, values, path));
+            });
+        }
+    }
+    refresh(hwnd);
+}
+
+fn ready(hwnd: HWND) {
+    let Some(Some(reply)) = change(hwnd, |s| s.link.rx.try_recv().ok()) else {
+        return;
+    };
+    match reply {
+        Reply::Update {
+            width,
+            height,
+            count,
+            preview,
+            status,
+            confidence,
+            delay,
+        } => {
+            let changes = change(hwnd, |s| {
+                let changed = s.count != count || preview.is_some();
+                s.width = width;
+                s.height = height;
+                s.count = count;
+                if let Some(p) = preview {
+                    s.preview = Some(p);
+                }
+                if delay.is_some() {
+                    s.sampling = false;
+                }
+                if !s.busy && (s.running || delay.is_none()) {
+                    s.confidence = confidence;
+                    let message = if !copyable(width, height) {
+                        "超过复制和贴图上限，仅可保存为文件"
+                    } else if width * height > 33_554_432 {
+                        "超过贴图上限，可复制或保存"
+                    } else {
+                        status
+                    };
+                    if !changed && s.status == message && delay.is_some() {
+                        if let Some(ms) = delay
+                            && unsafe { SetTimer(hwnd, FRAME, ms, None) } != 0
+                        {
+                            return false;
+                        }
+                    }
+                    s.status = message.into();
+                }
+                if s.running
+                    && let Some(ms) = delay
+                    && unsafe { SetTimer(hwnd, FRAME, ms, None) } == 0
+                {
+                    s.pause();
+                    s.status = "无法继续采集，已暂停".into();
+                }
+                true
+            });
+            if changes == Some(false) {
+                return;
+            }
+        }
+        Reply::Error(message) => {
+            change(hwnd, |s| {
+                s.pause();
+                s.sampling = false;
+                s.busy = false;
+                s.status = message.into();
+            });
+        }
+        Reply::Saved => {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            return;
+        }
+        Reply::Output(action, w, h, bytes) => {
+            let result = if action == Button::Pin {
+                let owner = crate::STATE.with_borrow(|s| s.icon.hWnd);
+                pin_image(owner, hwnd, w as i32, h as i32, &bytes)
+                    .then_some(())
+                    .ok_or("无法创建贴图，请保存为文件")
+            } else {
+                let prior = change(hwnd, |s| s.copy_start.take()).flatten();
+                prior.ok_or("复制已取消").and_then(|before| {
+                    dib::Packed::from_top_down(w, h, &bytes)
+                        .ok_or("无法分配图片内存")?
+                        .publish(hwnd, before, false)
+                })
+            };
+            if let Err(e) = result {
+                change(hwnd, |s| {
+                    s.busy = false;
+                    s.status = e.into();
+                });
+            } else {
+                unsafe {
+                    DestroyWindow(hwnd);
+                }
+                return;
+            }
+        }
+    }
+    refresh(hwnd);
+}
+
+pub(crate) fn keys(msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN {
+        return false;
+    }
+    let Some(hwnd) = ACTIVE.with_borrow(|s| s.as_ref().map(|s| s.hwnd)) else {
+        return false;
+    };
+    if msg.hwnd != hwnd && unsafe { IsChild(hwnd, msg.hwnd) } == 0 {
+        return false;
+    }
+    let button = match msg.wParam as u16 {
+        VK_ESCAPE => Button::Close,
+        VK_SPACE => Button::Toggle,
+        VK_RETURN => Button::Copy,
+        VK_S if unsafe { GetKeyState(VK_CONTROL.into()) } < 0 => Button::Save,
+        _ => return false,
+    };
+    if msg.lParam & (1 << 30) == 0 {
+        act(hwnd, button);
+    }
+    true
+}
+
+unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let pt = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let painted = ACTIVE.with(|slot| {
+                    let Ok(state) = slot.try_borrow() else {
+                        return false;
+                    };
+                    if let Some(s) = state.as_ref().filter(|s| s.hwnd == hwnd) {
+                        panel::paint(hwnd, s);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !painted {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+            }
+            WM_ERASEBKGND => return 1,
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return panel::edit_color(wp as HDC, lp as HWND),
+            WM_COMMAND if matches!(wp & 0xffff, 71 | 72) => {
+                if wp >> 16 == EN_KILLFOCUS as usize {
+                    PostMessageW(hwnd, TRIM, 0, 0);
+                }
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            WM_DPICHANGED if lp != 0 => {
+                let r = *(lp as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                refresh(hwnd);
+            }
+            WM_MOUSEMOVE | 0x02a3 => {
+                let hover = if msg == WM_MOUSEMOVE {
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    });
+                    panel::hit(hwnd, pt)
+                } else {
+                    None
+                };
+                if change(hwnd, |s| std::mem::replace(&mut s.hover, hover) != hover) == Some(true) {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+            WM_LBUTTONDOWN => {
+                SetFocus(hwnd);
+                let button = panel::hit(hwnd, pt);
+                if button == Some(Button::Drag) {
+                    act(hwnd, Button::Drag);
+                } else if let Some(b) = button
+                    && change(hwnd, |s| {
+                        s.pressed = s.enabled(b).then_some(b);
+                        s.pressed.is_some()
+                    }) == Some(true)
+                {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+            WM_LBUTTONUP => {
+                let prior = change(hwnd, |s| s.pressed.take()).flatten();
+                let owned = GetCapture() == hwnd;
+                if owned {
+                    ReleaseCapture();
+                }
+                if owned
+                    && let Some(b) = prior
+                    && panel::hit(hwnd, pt) == Some(b)
+                {
+                    act(hwnd, b);
+                }
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                change(hwnd, |s| s.pressed = None);
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            WM_TIMER if wp == FRAME => capture(hwnd),
+            READY => ready(hwnd),
+            ADJUST_DONE if change(hwnd, |s| s.adjusting) == Some(true) => act(hwnd, Button::Adjust),
+            TRIM => trim(hwnd),
+            WM_DISPLAYCHANGE => {
+                change(hwnd, |s| {
+                    s.pause();
+                    s.status = "显示器配置已变化，请调整选区".into();
+                });
+                refresh(hwnd);
+            }
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+            }
+            WM_DESTROY => {
+                KillTimer(hwnd, FRAME);
+                panel::release_inputs(hwnd);
+                let state = ACTIVE.with_borrow_mut(|slot| slot.take_if(|s| s.hwnd == hwnd));
+                if let Some(s) = state
+                    && IsWindow(s.overlay) != 0
+                {
+                    DestroyWindow(s.overlay);
+                }
+            }
+            _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+    0
+}
+
+pub(crate) fn activate() -> bool {
+    let Some(hwnd) = ACTIVE.with_borrow(|slot| slot.as_ref().map(|s| s.hwnd)) else {
+        return false;
+    };
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+fn open(area: Area, source: HWND) -> Result<(), &'static str> {
+    if area.w < 80 || area.h < 80 {
+        return Err("长截图选区至少需要 80 × 80 像素");
+    }
+    if !placement::on_display(area) {
+        return Err("长截图选区需要位于同一块屏幕内");
+    }
+    let host = crate::STATE.with_borrow(|s| s.icon.hWnd);
+    unsafe {
+        let dpi = GetDpiForWindow(source).max(96) as i32;
+        let (w, h, gap) = (420 * dpi / 96, 570 * dpi / 96, 12 * dpi / 96);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as _,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromWindow(source, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return Err("无法读取显示区域");
+        }
+        let r = mi.rcWork;
+        let right = (r.right - w).max(r.left);
+        let bottom = (r.bottom - h).max(r.top);
+        let (x, y) = [
+            (area.x + area.w + gap, area.y),
+            (area.x - w - gap, area.y),
+            (area.x, area.y + area.h + gap),
+            (area.x, area.y - h - gap),
+        ]
+        .into_iter()
+        .find(|(x, y)| *x >= r.left && *x <= right && *y >= r.top && *y <= bottom)
+        .unwrap_or(((right - gap).max(r.left), area.y.clamp(r.top, bottom)));
+        let instance = GetModuleHandleW(null_mut());
+        RegisterClassW(&WNDCLASSW {
+            hInstance: instance,
+            lpfnWndProc: Some(callback),
+            lpszClassName: CLASS_NAME,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            ..Default::default()
+        });
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            CLASS_NAME,
+            w!("Highlighter 长截图"),
+            WS_POPUP | WS_CLIPCHILDREN,
+            x,
+            y,
+            w,
+            h,
+            host,
+            null_mut(),
+            instance,
+            null_mut(),
+        );
+        if hwnd.is_null() {
+            return Err("无法打开长截图");
+        }
+        let init = || {
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0
+                || !panel::create_inputs(hwnd)
+            {
+                return None;
+            }
+            let link = worker::start(hwnd)?;
+            let overlay = overlay::create(hwnd, area)?;
+            Some(State {
+                hwnd,
+                overlay,
+                link,
+                running: false,
+                horizontal: crate::preferences::get("LongCaptureHorizontal") == Some(1),
+                adjusting: false,
+                busy: false,
+                sampling: false,
+                hover: None,
+                pressed: None,
+                status: "准备就绪".into(),
+                confidence: 0,
+                count: 0,
+                width: 0,
+                height: 0,
+                preview: None,
+                copy_start: None,
+            })
+        };
+        let Some(state) = init() else {
+            DestroyWindow(hwnd);
+            return Err("长截图窗口启动失败，原图已保留");
+        };
+        ACTIVE.set(Some(state));
+        DestroyWindow(source);
+        refresh(hwnd);
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd);
+    }
+    Ok(())
+}
+
+pub(super) fn start(hwnd: HWND) {
+    if activate() {
+        return;
+    }
+    let Some((area, marked)) = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        let mut a = c.selection;
+        a.x += c.screen.x;
+        a.y += c.screen.y;
+        Some((a, c.editor.marked()))
+    }) else {
+        return;
+    };
+    if marked
+        && unsafe {
+            MessageBoxW(
+                hwnd,
+                w!("进入长截图将忽略当前标注，是否继续？"),
+                w!("长截图"),
+                MB_YESNO | MB_ICONQUESTION,
+            )
+        } != IDYES
+    {
+        return;
+    }
+    if let Err(e) = open(area, hwnd) {
+        update(hwnd, |c| c.editor.status = Some(e));
+        unsafe {
+            InvalidateRect(hwnd, null_mut(), 0);
+            SetTimer(hwnd, FEEDBACK, 3000, None);
+        }
+    }
+}

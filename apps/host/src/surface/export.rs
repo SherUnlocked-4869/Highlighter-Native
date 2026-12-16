@@ -19,6 +19,10 @@ thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 fn write(image: Snapshot) -> Outcome {
+    save::png(image, &directory()?).map(|_| ())
+}
+
+pub(super) fn directory() -> Result<std::path::PathBuf, &'static str> {
     #[cfg(not(test))]
     let directory = std::env::current_exe()
         .map_err(|_| "无法确定截图目录")?
@@ -34,7 +38,7 @@ fn write(image: Snapshot) -> Outcome {
     if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err("Screenshots 必须是普通文件夹");
     }
-    save::png(image, &directory).map(|_| ())
+    Ok(directory)
 }
 
 pub(super) fn needs_feedback(hwnd: HWND) -> bool {
