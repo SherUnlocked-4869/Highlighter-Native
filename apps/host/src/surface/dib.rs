@@ -57,6 +57,9 @@ pub(super) struct Packed {
     handle: HGLOBAL,
     bytes: usize,
 }
+// An owned, unlocked GlobalAlloc block with no retained DC or pixel
+// pointers. Moving it transfers exclusive ownership to the PNG worker.
+unsafe impl Send for Packed {}
 impl Drop for Packed {
     fn drop(&mut self) {
         if !self.handle.is_null() {

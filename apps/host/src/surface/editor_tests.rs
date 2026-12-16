@@ -34,12 +34,12 @@ fn masked_crop_is_opaque_and_reversible() {
             dib::Packed::render(canvas)
                 .unwrap()
                 .inspect(|bytes| {
-                    for (i, pixel) in bytes[40..].chunks_exact(4).enumerate() {
+                    for (i, pixel) in bytes[40..].as_chunks::<4>().0.iter().enumerate() {
                         let (x, y) = (i % 16, 11 - i / 16);
                         if masked && x <= 13 && (2..=7).contains(&y) {
-                            assert_eq!(pixel, [0, 0, 0, 255]);
+                            assert_eq!(*pixel, [0, 0, 0, 255]);
                         } else {
-                            assert_eq!(pixel, [255; 4]);
+                            assert_eq!(*pixel, [255; 4]);
                         }
                     }
                 })

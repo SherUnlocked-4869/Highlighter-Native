@@ -508,6 +508,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if let Some(retiring) = state.retiring.take() {
             let _ = retiring.join();
         }
+        surface::finish_export();
         CloseHandle(lock);
     }
 }

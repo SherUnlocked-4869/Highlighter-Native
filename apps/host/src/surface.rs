@@ -2,8 +2,11 @@
 mod dib;
 mod edges;
 mod editor;
+mod export;
 mod pin;
+mod save;
 use editor::{Action, Editor, Tool};
+pub(super) use export::finish_export;
 mod placement;
 pub use edges::edges;
 use platform_win::{secondary, wide};
@@ -155,7 +158,7 @@ impl Canvas {
             }
             if !crop {
                 let label = wide(if self.editing {
-                    "F2 画笔    F3 矩形    F4 箭头    F5 遮挡    直接输入文字    Ctrl+Z 撤销    Ctrl+Y 重做    Esc 退出"
+                    "F2 画笔    F3 矩形    F4 箭头    F5 遮挡    直接输入文字    Ctrl+Z 撤销    Ctrl+Y 重做    Ctrl+S 保存到程序旁的 Screenshots    Esc 退出"
                 } else {
                     "拖动框选    回车贴图    Ctrl+C 复制    Esc 退出"
                 });
@@ -196,7 +199,7 @@ fn execute(hwnd: HWND, action: Action) {
             c.editing
                 && c.pass.interactive()
                 && !c.editor.busy()
-                && (!c.pinned || action == Action::Copy)
+                && (!c.pinned || matches!(action, Action::Copy | Action::Save))
         })
     });
     if !ready {
@@ -208,10 +211,14 @@ fn execute(hwnd: HWND, action: Action) {
             Action::Undo | Action::Redo => update(hwnd, |c| {
                 c.editor.revise(action == Action::Redo, &mut c.caption)
             }),
-            Action::Copy => {
+            Action::Save | Action::Copy => {
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0
                     || GetForegroundWindow() != hwnd
                 {
+                    return;
+                }
+                if action == Action::Save {
+                    export::start(hwnd);
                     return;
                 }
                 let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
@@ -308,6 +315,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| c.editor.status = None);
                 InvalidateRect(hwnd, null_mut(), 0);
             }
+            WM_TIMER if wp == export::TIMER => export::progress(hwnd),
             WM_LBUTTONDOWN => {
                 if !CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pass.interactive()))
                 {
@@ -374,14 +382,15 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_KEYDOWN if wp == VK_F3 as usize => execute(hwnd, Action::Pick(Tool::Box)),
             WM_KEYDOWN if wp == VK_F4 as usize => execute(hwnd, Action::Pick(Tool::Arrow)),
             WM_KEYDOWN if wp == VK_F5 as usize => execute(hwnd, Action::Pick(Tool::Mask)),
-            WM_CHAR if matches!(wp, 3 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
-                if wp == 3 && lp & (1 << 30) != 0 {
+            WM_CHAR if matches!(wp, 3 | 19 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
+                if matches!(wp, 3 | 19) && lp & (1 << 30) != 0 {
                     return 0;
                 }
                 execute(
                     hwnd,
                     match wp {
                         3 => Action::Copy,
+                        19 => Action::Save,
                         25 => Action::Redo,
                         _ => Action::Undo,
                     },
@@ -438,6 +447,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
+                export::detach(hwnd);
                 UnregisterHotKey(hwnd, pin::RECOVER as i32);
                 CANVASES.with_borrow_mut(|m| m.remove(&hwnd));
             }

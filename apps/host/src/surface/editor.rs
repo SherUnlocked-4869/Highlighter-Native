@@ -25,9 +25,10 @@ pub(super) enum Action {
     Undo,
     Redo,
     Copy,
+    Save,
     Pin,
 }
-const BUTTONS: [(Action, &str); 8] = [
+const BUTTONS: [(Action, &str); 9] = [
     (Action::Pick(Tool::Pen), "画笔"),
     (Action::Pick(Tool::Box), "矩形"),
     (Action::Pick(Tool::Arrow), "箭头"),
@@ -35,6 +36,7 @@ const BUTTONS: [(Action, &str); 8] = [
     (Action::Undo, "撤销"),
     (Action::Redo, "重做"),
     (Action::Copy, "复制"),
+    (Action::Save, "保存"),
     (Action::Pin, "贴图"),
 ];
 enum Edit {
