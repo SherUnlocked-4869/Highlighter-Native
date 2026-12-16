@@ -2,7 +2,16 @@
 
 以[第 7–9 节](rust-rewrite-decision-2026-12-16.md#7-怎样证明性能和交互真的改善)为验收依据。每批分别记录实现、自动化和实机。未测不计通过。
 
-## 接续入口 · 阶段 A 三项工具同屏与图片优化
+## 接续入口 · 截图文字、划词重选和复制收起
+
+2026-12-16 · `target/release/highlighter-host.exe`，配套使用同目录的界面和划词浮条。阶段 A 继续，旧包未变。
+
+- `f0d077b` 截图 F8 可定位当前单行文字，Shift+单击另起一处，每处至多 256 个 UTF-16 码元。移动和新增可撤销。超出选区的文字会提示截断。预览、贴图、复制、PNG 和识字共用合成顺序，实心遮挡置顶，贴图不再保留被盖文字。按客户区光标位置请求[输入法组合窗](https://learn.microsoft.com/en-us/windows/win32/api/immdev/ns-immdev-compositionform)和[候选窗](https://learn.microsoft.com/en-us/windows/win32/api/immdev/ns-immdev-candidateform)定位，实际效果取决于输入法。
+- `1583de5` 划词浮条尚在时再次按 Ctrl+Shift+F8，等待旧进程退出，只处理最后一个两秒内仍有效的目标。没有新增轮询。已经开始的复制或收录继续完成。
+- `40982b1` 面板 Ctrl+Enter 仅在复制成功且操作、条目、原窗口与控件焦点仍匹配时请求最小化。保留监听开关和会话，用户决定粘贴位置。
+- 一次 release 定向 `live_tools_` 验证合成位图文字与遮挡、重选请求和最小化条件，3 项通过，含编译 7.652 秒，上限 145 秒。三个 release 程序构建通过，4.413 秒，上限 160 秒。未做实机输入、真实取词、系统复制粘贴、窗口恢复、回归、性能测试或打包。
+
+## 阶段 A 三项工具同屏与图片优化
 
 2026-12-16 · [同屏观测、后续改动和验证记录](benchmarks/tool-overlap.md) · [新会话交接](handoff.md)。最新代码截至 `58b059e`，入口 `target/release/highlighter-host.exe`。原第四版便携包未更改。**阶段 A 仍未整体验收。**
 

@@ -12,6 +12,12 @@
 
 最新本机构建入口为 `target/release/highlighter-host.exe`。请配套使用同目录的 `highlighter-native.exe` 和 `selection-toolbar.exe`。第四版便携包 `dist/Highlighter-Native-0.1.0-tools4-win-x64.zip` 仍保留，不含最新的图片内存、划词复核和面板修正。
 
+**最新构建快捷操作**
+
+- 截图框选后按 F8 或选「文字」。在选区内单击或拖动定位当前文字。按住 Shift 单击另一个位置，再输入下一段。Ctrl+Z / Y 可撤销和重做。黑色遮挡始终盖住文字和笔迹。
+- 重新划词后可直接再按 Ctrl+Shift+F8。旧浮条退出后仅处理最近一次仍有效的请求。
+- 面板按 Ctrl+Enter 复制并最小化，保留本次会话和原监听状态。确认目标窗口后自行按 Ctrl+V。可从托盘或已启用的 Ctrl+Shift+F9 返回。Esc 关闭面板仍会清空会话。
+
 连接副屏，运行 `highlighter-host.exe`。**右键托盘图标**，菜单显示在副屏。快捷键默认关闭，可逐项启用，只在本次运行生效。保留 `--f1` 启动选项。退出时从托盘菜单选择「退出」。
 
 | 入口 | 用法 |
