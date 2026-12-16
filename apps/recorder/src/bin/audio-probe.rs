@@ -6,11 +6,15 @@ use chart::{FPS, HEIGHT, WIDTH};
 mod av;
 #[path = "../capture.rs"]
 mod capture;
+#[path = "audio/device.rs"]
+mod device;
+use device::{Binding, Role};
 #[path = "motion/guard.rs"]
 mod guard;
 #[path = "audio/mix.rs"]
 mod mix;
 use std::{
+    io,
     ptr::null_mut,
     thread::sleep,
     time::{Duration, Instant},
@@ -89,8 +93,10 @@ fn only_allow_bounded_silent_clock_rebase() {
     assert_eq!(c.estimated, 2);
 }
 struct Stream {
-    client: IAudioClient,
     capture: IAudioCaptureClient,
+    client: IAudioClient,
+    binding: Binding,
+    stopped: bool,
     rate: u32,
     channels: u16,
     frames: u64,
@@ -103,12 +109,12 @@ struct Stream {
     bridge: ClockBridge,
 }
 impl Stream {
-    fn open(loopback: bool, volatile: bool) -> Result<Self> {
+    fn open(role: Role, volatile: bool) -> io::Result<Self> {
+        role.check("open", Self::start(role, volatile))
+    }
+    fn start(role: Role, volatile: bool) -> Result<Self> {
         unsafe {
-            let devices: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let endpoint = devices
-                .GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole)?;
+            let (binding, endpoint) = Binding::open(role)?;
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
             let target = WAVEFORMATEX {
                 wFormatTag: 1,
@@ -128,7 +134,7 @@ impl Stream {
             let channels = (*format).nChannels;
             let init = client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                (if loopback {
+                (if role == Role::Loopback {
                     AUDCLNT_STREAMFLAGS_LOOPBACK
                 } else {
                     0
@@ -151,6 +157,8 @@ impl Stream {
             Ok(Self {
                 client,
                 capture,
+                binding,
+                stopped: false,
                 rate,
                 channels,
                 frames: 0,
@@ -164,43 +172,52 @@ impl Stream {
             })
         }
     }
-    fn drain(&mut self) -> Result<()> {
+    fn drain(&mut self) -> io::Result<()> {
+        self.binding.verify(false)?;
+        let role = self.binding.role;
         unsafe {
-            while self.capture.GetNextPacketSize()? > 0 {
-                let now = clock_now()?;
+            while role.check("GetNextPacketSize", self.capture.GetNextPacketSize())? > 0 {
+                let now = role.check("QPC", clock_now())?;
                 let anchor = if self.first.is_none() && self.track.is_some() {
-                    let clock: IAudioClock = self.client.GetService()?;
+                    let clock: IAudioClock = role.check("clock", self.client.GetService())?;
                     let (mut pos, mut stamp) = (0, 0);
-                    clock.GetPosition(&mut pos, Some(&mut stamp))?;
-                    let queued = self.client.GetCurrentPadding()?;
+                    role.check("GetPosition", clock.GetPosition(&mut pos, Some(&mut stamp)))?;
+                    let queued =
+                        role.check("GetCurrentPadding", self.client.GetCurrentPadding())?;
                     Some((stamp, queued))
                 } else {
                     None
                 };
                 let (mut data, mut count, mut flags, mut time) = (null_mut(), 0, 0, 0);
                 let mut position = 0;
-                self.capture.GetBuffer(
-                    &mut data,
-                    &mut count,
-                    &mut flags,
-                    Some(&mut position),
-                    Some(&mut time),
+                role.check(
+                    "GetBuffer",
+                    self.capture.GetBuffer(
+                        &mut data,
+                        &mut count,
+                        &mut flags,
+                        Some(&mut position),
+                        Some(&mut time),
+                    ),
                 )?;
+                if count == 0 {
+                    // AUDCLNT_S_BUFFER_EMPTY carries no packet to release.
+                    break;
+                }
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                 let valid = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
-                if self.track.is_some() && valid && count > 0 {
+                if self.track.is_some() && valid {
                     let Some(t) = self.bridge.correct(time, now, anchor, silent) else {
-                        self.capture.ReleaseBuffer(count)?;
-                        return Err(windows::core::Error::new(
-                            windows::core::HRESULT(0x80004005u32 as i32),
-                            "untrusted audio clock",
-                        ));
+                        role.check("ReleaseBuffer", self.capture.ReleaseBuffer(count))?;
+                        return Err(io::Error::other(format!(
+                            "{} untrusted audio clock",
+                            role.label()
+                        )));
                     };
                     time = t;
                 }
                 let copied = if let Some(track) = &mut self.track
                     && valid
-                    && count > 0
                 {
                     if silent {
                         track.packet(time, position, count as usize, None)
@@ -218,13 +235,8 @@ impl Stream {
                 } else {
                     Ok(())
                 };
-                self.capture.ReleaseBuffer(count)?;
-                if let Err(e) = copied {
-                    return Err(windows::core::Error::new(
-                        windows::core::HRESULT(0x80004005u32 as i32),
-                        e.to_string(),
-                    ));
-                }
+                role.check("ReleaseBuffer", self.capture.ReleaseBuffer(count))?;
+                copied.map_err(|e| io::Error::other(format!("{} {e}", role.label())))?;
                 if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
                     self.discontinuities += 1;
                 }
@@ -242,7 +254,15 @@ impl Stream {
         }
         Ok(())
     }
-    fn report(&self, name: &str) {
+    fn finish(&mut self) -> io::Result<()> {
+        self.stopped = true;
+        self.binding
+            .role
+            .check("Stop", unsafe { self.client.Stop() })?;
+        self.binding.verify(true)
+    }
+    fn report(&self) {
+        let name = self.binding.role.label();
         if let Some(track) = &self.track {
             println!("{name} estimated_silent_packets={}", self.bridge.estimated);
             println!(
@@ -266,15 +286,15 @@ impl Stream {
 }
 impl Drop for Stream {
     fn drop(&mut self) {
-        unsafe {
-            let _ = self.client.Stop();
+        if !self.stopped {
+            let _ = unsafe { self.client.Stop() };
         }
     }
 }
 fn check(mic: bool, volatile: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let mut render = Stream::open(true, volatile)?;
+    let mut render = Stream::open(Role::Loopback, volatile)?;
     let mut input = if mic {
-        Some(Stream::open(false, volatile)?)
+        Some(Stream::open(Role::Microphone, volatile)?)
     } else {
         None
     };
@@ -286,9 +306,13 @@ fn check(mic: bool, volatile: bool) -> std::result::Result<(), Box<dyn std::erro
         }
         sleep(Duration::from_millis(8));
     }
-    render.report("loopback");
+    render.finish()?;
+    if let Some(stream) = input.as_mut() {
+        stream.finish()?;
+    }
+    render.report();
     if let Some(stream) = input {
-        stream.report("microphone");
+        stream.report();
         if let (Some(a), Some(b)) = (&render.track, &stream.track) {
             let stats = mix::mix(a, b, [0.5, 0.5], |s| {
                 std::hint::black_box(s);

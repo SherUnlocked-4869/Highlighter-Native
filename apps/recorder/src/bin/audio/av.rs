@@ -1,7 +1,7 @@
 //! Bounded AV trial. Real device samples are pipe-only. The only on-disk
 //! video in device mode contains verified pixels of the synthetic chart.
 use super::{
-    FPS, Stream, capture,
+    FPS, Role, Stream, capture,
     chart::Chart,
     guard::Guard,
     mix::{self, RATE, Track},
@@ -30,8 +30,8 @@ fn devices(ready: mpsc::SyncSender<()>, stop: mpsc::Receiver<()>) -> io::Result<
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
     }
     let result = (|| {
-        let mut a = Stream::open(true, true)?;
-        let mut b = Stream::open(false, true)?;
+        let mut a = Stream::open(Role::Loopback, true)?;
+        let mut b = Stream::open(Role::Microphone, true)?;
         let start = Instant::now();
         ready.send(()).map_err(io::Error::other)?;
         loop {
@@ -46,14 +46,35 @@ fn devices(ready: mpsc::SyncSender<()>, stop: mpsc::Receiver<()>) -> io::Result<
                 Err(_) => return Err(io::Error::other("recorder stopped")),
             }
         }
-        a.report("loopback");
-        b.report("microphone");
+        a.finish()?;
+        b.finish()?;
+        a.report();
+        b.report();
         Ok((a.track.take().unwrap(), b.track.take().unwrap()))
     })();
     unsafe {
         CoUninitialize();
     }
     result
+}
+
+// A failed startup also disconnects the ready channel. Keep the worker's
+// actual WASAPI failure and always join it before any early video return.
+fn finish_audio(
+    worker: Option<thread::JoinHandle<io::Result<Pair>>>,
+    video: io::Result<()>,
+) -> io::Result<Option<Pair>> {
+    let tracks = worker
+        .map(|w| {
+            w.join()
+                .map_err(|_| io::Error::other("audio worker panicked"))?
+        })
+        .transpose();
+    match (tracks, video) {
+        (Err(audio), Err(video)) => Err(io::Error::other(format!("{audio}, video: {video}"))),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(pair), Ok(())) => Ok(pair),
+    }
 }
 fn ffmpeg() -> Command {
     let mut cmd = Command::new("ffmpeg");
@@ -232,6 +253,9 @@ fn capture_video(path: &Path, guard: &Guard, mode: Mode) -> io::Result<(Timeline
                     paused += end - begin;
                 }
             }
+            if worker.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+                return Err(io::Error::other("device worker stopped during capture"));
+            }
             let (pixels, stamp) = src.read(chart.capture(n)?)?;
             let stamp = u64::try_from(stamp).map_err(io::Error::other)?;
             if n == 0 {
@@ -260,17 +284,13 @@ fn capture_video(path: &Path, guard: &Guard, mode: Mode) -> io::Result<(Timeline
     if result.is_err() {
         let _ = video.kill();
     }
-    let status = video.wait()?;
-    let samples = worker.map(|w| {
-        w.join()
-            .map_err(|_| io::Error::other("audio worker failed"))?
-    });
-    result?;
-    if !status.success() {
+    let status = video.wait();
+    let samples = finish_audio(worker, result)?;
+    if !status?.success() {
         return Err(io::Error::other("silent video encode failed"));
     }
     let tracks = if let Some(samples) = samples {
-        samples?
+        samples
     } else {
         timeline.fixture()?
     };
@@ -342,6 +362,45 @@ pub fn run(volatile: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_fault_preserves_worker_cause_when_ready_channel_disconnects() {
+        use windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED;
+        let (ready, wait) = mpsc::sync_channel::<()>(1);
+        let worker = thread::spawn(move || {
+            let _ready = ready;
+            Role::Microphone.check(
+                "open",
+                Err(windows::core::Error::from_hresult(
+                    AUDCLNT_E_DEVICE_INVALIDATED,
+                )),
+            )
+        });
+        let startup = wait
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(io::Error::other);
+        assert!(startup.is_err());
+        let error = finish_audio(Some(worker), startup).err().unwrap();
+        let message = error.to_string();
+        assert!(message.contains("microphone open device invalidated HRESULT=0x88890004"));
+        assert!(message.contains("video:"));
+    }
+    #[test]
+    fn device_fault_rejects_midstream_loss_even_when_video_finishes() {
+        use windows::Win32::Media::Audio::AUDCLNT_E_RESOURCES_INVALIDATED;
+        let worker = thread::spawn(|| {
+            Role::Loopback.check(
+                "GetBuffer",
+                Err(windows::core::Error::from_hresult(
+                    AUDCLNT_E_RESOURCES_INVALIDATED,
+                )),
+            )
+        });
+        let error = finish_audio(Some(worker), Ok(())).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "loopback GetBuffer resources invalidated HRESULT=0x88890026"
+        );
+    }
     #[test]
     fn remove_exact_qpc_interval_without_shifting_neighbor_samples() {
         // Place an impulse only during a 10 ms pause, deliberately between
