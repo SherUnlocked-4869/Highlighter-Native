@@ -20,6 +20,10 @@ pub const OPEN_MODELS: usize = 25;
 pub const RELOAD_CUSTOM: usize = 27;
 pub const PERSIST_ON: usize = 28;
 pub const PERSIST_OFF: usize = 29;
+pub const CLIP_FALLBACK: usize = 30;
+pub(crate) fn clipboard_fallback() -> bool {
+    preferences::get("SelectionClipboardFallback") == Some(1)
+}
 pub const CLIP_STATS: u32 = WM_APP + 54;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardLimits {
@@ -332,6 +336,16 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         CLIP_SAVE => tools::sync_clipboard(),
         RELOAD_CUSTOM => return tools::reload_custom(host) as isize,
         PERSIST_ON | PERSIST_OFF => return crate::ai::transcript::toggle(command == PERSIST_ON),
+        CLIP_FALLBACK => {
+            if !preferences::set("SelectionClipboardFallback", (!clipboard_fallback()) as u32) {
+                return 0;
+            }
+            STATE.with_borrow_mut(|s| {
+                if let Some(tools) = s.tools.as_mut() {
+                    tools.dismiss(host);
+                }
+            });
+        }
         TOOLBAR_GET => return tools::toolbar_settings(host, None),
         c if c & !0xffff_ffff == TOOLBAR_SET => {
             return tools::toolbar_settings(host, Some(c as u32));
@@ -356,6 +370,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 | ((!s.hide_picker as isize) << 14)
                 | ((s.fast_save as isize) << 15)
                 | ((clipboard_options() as isize) << 16)
+                | ((clipboard_fallback() as isize) << 21)
         })
     })
 }

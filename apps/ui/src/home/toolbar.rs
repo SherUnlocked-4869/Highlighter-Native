@@ -176,6 +176,13 @@ impl Home {
                 8,
                 cx,
             ))
+            .child(self.setting(
+                CLIP_FALLBACK,
+                "剪贴板兼容模式",
+                "仅在无法直接读取选区的应用中启用；可能与远程剪贴板软件冲突",
+                21,
+                cx,
+            ))
             .child(
                 div()
                     .flex()

@@ -1,4 +1,5 @@
-//! Never request document text, value patterns, or a clipboard fallback.
+//! Direct UIA selection first. An opted-in host may service one bounded
+//! standard edit selection when UIA cannot expose its text.
 use super::model::{Area, Target, selected};
 use windows::Win32::{
     System::{
@@ -163,9 +164,14 @@ impl Span {
     }
 }
 
+enum Source {
+    Direct(Span),
+    Copied([u32; 2]),
+}
+
 pub(super) struct Selection {
     element: IUIAutomationElement,
-    span: Span,
+    source: Source,
     pub bounds: Area,
     pub text: String,
 }
@@ -219,7 +225,9 @@ impl Selection {
                 return None;
             }
             let (span, bounds) = Span::inspect(client, &element, target, screen)?;
-            if previous.is_some_and(|old| !old.span.matches(&span)) {
+            if previous.is_some_and(
+                |old| !matches!(&old.source,Source::Direct(first) if first.matches(&span)),
+            ) {
                 return None;
             }
             let text = guarded_text(
@@ -232,16 +240,100 @@ impl Selection {
             )?;
             Some(Self {
                 element,
-                span,
+                source: Source::Direct(span),
                 bounds,
                 text,
             })
         }
     }
 
+    fn focused_edit(client: &IUIAutomation2, target: Target) -> Option<IUIAutomationElement> {
+        unsafe {
+            let element = client.GetFocusedElement().ok()?;
+            confirmed(&element, target)?;
+            let hwnd = element.CurrentNativeWindowHandle().ok()?.0;
+            if hwnd as usize != target.focus
+                || !element.CurrentHasKeyboardFocus().ok()?.as_bool()
+                || !target.accepts(Target::current())
+            {
+                return None;
+            }
+            Some(element)
+        }
+    }
+
+    pub fn from_edit(
+        client: &IUIAutomation2,
+        target: Target,
+        screen: Area,
+        pipe: &mut platform_win::session::Pipe,
+    ) -> Option<(Self, Target)> {
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        let range = target.edit_range()?;
+        let element = Self::focused_edit(client, target)?;
+        let host = unsafe { FindWindowW(platform_win::HOST, std::ptr::null()) };
+        if host.is_null() {
+            return None;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetGUIThreadInfo(target.thread, &mut info) } == 0 {
+            return None;
+        }
+        let mut point = POINT {
+            x: info.rcCaret.left,
+            y: info.rcCaret.top,
+        };
+        if info.hwndCaret as usize != target.focus
+            || unsafe { ClientToScreen(info.hwndCaret, &mut point) } == 0
+        {
+            if unsafe { GetCursorPos(&mut point) } == 0
+                || unsafe { WindowFromPoint(point) } as usize != target.focus
+            {
+                return None;
+            }
+        }
+        let bounds = Area(
+            point.x,
+            point.y,
+            point.x.checked_add(1)?,
+            point.y.checked_add(1)?,
+        );
+        if !screen.contains(bounds) {
+            return None;
+        }
+        let (seq, text) = pipe.selection_source(Some(range)).ok()??;
+        let next = Target::current()?;
+        if seq != next.sequence || !target.accepts_after_clear(Some(next), host as usize) {
+            return None;
+        }
+        let selection = Self {
+            element,
+            source: Source::Copied(range),
+            bounds,
+            text,
+        };
+        selection
+            .unchanged(client, next, screen)
+            .then_some((selection, next))
+    }
+
     pub fn unchanged(&self, client: &IUIAutomation2, target: Target, screen: Area) -> bool {
-        Self::read_matching(client, target, screen, Some(self))
-            .is_some_and(|now| self.text == now.text)
+        match &self.source {
+            Source::Direct(_) => Self::read_matching(client, target, screen, Some(self))
+                .is_some_and(|now| self.text == now.text),
+            Source::Copied(range) => {
+                screen.contains(self.bounds)
+                    && target.edit_range().as_ref() == Some(range)
+                    && Self::focused_edit(client, target).is_some_and(|element| unsafe {
+                        client
+                            .CompareElements(&self.element, &element)
+                            .is_ok_and(|v| v.as_bool())
+                    })
+            }
+        }
     }
 }
 

@@ -121,6 +121,28 @@ impl ReadRequest {
     }
 }
 
+// Suppress both the temporary WM_COPY content and the restored revision.
+// Notifications can arrive while the owner is still rendering its text.
+fn selection_transfer(sequence: u32) -> bool {
+    use platform_win::selection::{COPY_IN_PROGRESS, RESTORED_SEQUENCE};
+    unsafe {
+        let host = FindWindowW(platform_win::HOST, null());
+        if host.is_null() {
+            return false;
+        }
+        let owner = GetClipboardOwner();
+        let source = GetPropW(host, COPY_IN_PROGRESS) as usize as u32;
+        if owner == host {
+            return source != 0 || sequence == GetPropW(host, RESTORED_SEQUENCE) as usize as u32;
+        }
+        if source == 0 {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(owner, &mut pid) != 0 && pid == source
+    }
+}
+
 struct Watch {
     last: u32,
     tx: Sender<u32>,
@@ -129,6 +151,9 @@ impl Watch {
     fn update(&mut self, seq: u32) {
         if seq != 0 && seq != self.last {
             self.last = seq;
+            if selection_transfer(seq) {
+                return;
+            }
             // Only the latest content can still be collected during a burst.
             let _ = self.tx.force_send(seq);
         }

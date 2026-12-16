@@ -9,6 +9,10 @@ use windows_sys::Win32::{
 pub const TOOLBAR_READY: u32 = WM_APP + 46;
 pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
 
+pub const COPY_IN_PROGRESS: *const u16 = windows_sys::core::w!("Highlighter.Native.Selection.Copy");
+pub const RESTORED_SEQUENCE: *const u16 =
+    windows_sys::core::w!("Highlighter.Native.Selection.Restored");
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     pub window: usize,
@@ -47,6 +51,62 @@ impl Target {
                 && now.thread == self.thread
                 && now.focus == self.focus
         })
+    }
+
+    /// The opt-in clipboard path targets only standard, non-password edit
+    /// controls with a bounded, nonempty selection. Never request a document.
+    pub fn edit_range(self) -> Option<[u32; 2]> {
+        use windows_sys::Win32::UI::{
+            Controls::{EM_GETPASSWORDCHAR, EM_GETSEL},
+            Input::KeyboardAndMouse::IsWindowEnabled,
+        };
+        if !self.accepts(Self::current()) {
+            return None;
+        }
+        unsafe {
+            let hwnd = self.focus as windows_sys::Win32::Foundation::HWND;
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+            if n <= 0 || IsWindowVisible(hwnd) == 0 || IsWindowEnabled(hwnd) == 0 {
+                return None;
+            }
+            let class = String::from_utf16(&name[..n as usize])
+                .ok()?
+                .to_ascii_lowercase();
+            if !matches!(
+                class.as_str(),
+                "edit"
+                    | "richedit"
+                    | "richedit20w"
+                    | "richedit20a"
+                    | "richedit50w"
+                    | "richeditd2d"
+                    | "richeditd2dpt"
+            ) || GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD != 0
+            {
+                return None;
+            }
+            let mut result = 0;
+            let flags = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
+            let (mut start, mut end) = (u32::MAX, u32::MAX);
+            if SendMessageTimeoutW(hwnd, EM_GETPASSWORDCHAR, 0, 0, flags, 120, &mut result) == 0
+                || result != 0
+                || SendMessageTimeoutW(
+                    hwnd,
+                    EM_GETSEL,
+                    (&mut start as *mut u32) as usize,
+                    (&mut end as *mut u32) as isize,
+                    flags,
+                    120,
+                    &mut result,
+                ) == 0
+                || !(1..=4096).contains(&end.checked_sub(start)?)
+                || !self.accepts(Self::current())
+            {
+                return None;
+            }
+            Some([start, end])
+        }
     }
 
     pub fn current() -> Option<Self> {

@@ -302,13 +302,17 @@ impl Pipe {
         })
     }
 
-    // The only reverse-direction payload on a toolbar link. Send display
-    // labels and insertion points before the first offer; never prompts.
-    pub fn send_buttons(&mut self, buttons: &[(Tool, String, usize)]) -> io::Result<()> {
+    // Send labels and insertion points before the first offer, never prompts.
+    // The high bit requests a direct-read / compatibility decision.
+    pub fn send_buttons(
+        &mut self,
+        buttons: &[(Tool, String, usize)],
+        compatibility: bool,
+    ) -> io::Result<()> {
         if self.kind != Kind::Text || self.sender || self.serial != Some(1) || buttons.len() > 12 {
             return Err(invalid());
         }
-        let mut data = vec![buttons.len() as u8];
+        let mut data = vec![buttons.len() as u8 | ((compatibility as u8) << 7)];
         let mut seen = 0u16;
         for (tool, label, gap) in buttons {
             let slot = tool.slot().ok_or_else(invalid)?;
@@ -323,12 +327,14 @@ impl Pipe {
         self.output.flush()
     }
 
-    pub fn read_buttons(&mut self) -> io::Result<Vec<(Tool, String, usize)>> {
+    pub fn read_buttons(&mut self) -> io::Result<(Vec<(Tool, String, usize)>, bool)> {
         if self.kind != Kind::Text || !self.sender || self.serial != Some(1) {
             return Err(invalid());
         }
         let mut count = [0u8];
         self.input.read_exact(&mut count)?;
+        let compatibility = count[0] & 128 != 0;
+        count[0] &= 127;
         if count[0] > 12 {
             return Err(invalid());
         }
@@ -351,7 +357,67 @@ impl Pipe {
             seen |= 1 << slot;
             buttons.push((tool, label, gap as usize));
         }
-        Ok(buttons)
+        Ok((buttons, compatibility))
+    }
+
+    // This one-shot exchange precedes the ordinary click. The trusted host
+    // checks the native selection again, owns restoration, and returns just
+    // that selection and the resulting clipboard revision, never its backup.
+    pub fn selection_source(
+        &mut self,
+        range: Option<[u32; 2]>,
+    ) -> io::Result<Option<(u32, String)>> {
+        if self.kind != Kind::Text || !self.sender || self.serial != Some(1) {
+            return Err(invalid());
+        }
+        let [start, end] = range.unwrap_or_default();
+        self.output.write_all(&start.to_le_bytes())?;
+        self.output.write_all(&end.to_le_bytes())?;
+        self.output.flush()?;
+        if range.is_none() {
+            return Ok(None);
+        }
+        let mut header = [0u8; 8];
+        self.input.read_exact(&mut header)?;
+        let sequence = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let length = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        if sequence == 0 || !(1..=UNITS * 3).contains(&length) {
+            return Err(invalid());
+        }
+        let mut bytes = vec![0; length];
+        self.input.read_exact(&mut bytes)?;
+        let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+        if !valid_text(&text) {
+            return Err(invalid());
+        }
+        Ok(Some((sequence, text)))
+    }
+
+    pub fn serve_selection_source(
+        &mut self,
+        copy: impl FnOnce([u32; 2]) -> Option<(u32, String)>,
+    ) -> io::Result<()> {
+        if self.kind != Kind::Text || self.sender || self.serial != Some(1) {
+            return Err(invalid());
+        }
+        let mut request = [0u8; 8];
+        self.input.read_exact(&mut request)?;
+        if request == [0; 8] {
+            return Ok(());
+        }
+        let start = u32::from_le_bytes(request[..4].try_into().unwrap());
+        let end = u32::from_le_bytes(request[4..].try_into().unwrap());
+        if start >= end || end - start > UNITS as u32 {
+            return Err(invalid());
+        }
+        let (sequence, text) = copy([start, end]).ok_or_else(invalid)?;
+        if sequence == 0 || !valid_text(&text) {
+            return Err(invalid());
+        }
+        self.output.write_all(&sequence.to_le_bytes())?;
+        self.output.write_all(&(text.len() as u32).to_le_bytes())?;
+        self.output.write_all(text.as_bytes())?;
+        self.output.flush()
     }
 
     pub fn offer_text(&mut self, text: &str) -> io::Result<Ack> {

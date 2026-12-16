@@ -1,5 +1,5 @@
-//! Explicit, short-lived selection tool. Only a verified hardware click can
-//! publish to the clipboard or send selected text to a connected session.
+//! Short-lived selection tool. A click dispatches an action. The opt-in
+//! edit fallback is handled by the host before the toolbar is shown.
 #![windows_subsystem = "windows"]
 
 #[path = "selection-toolbar/bar.rs"]
@@ -194,9 +194,11 @@ fn run() -> Option<()> {
         _ => (args.as_slice(), 0),
     };
     let hosted = launch(args, target)? == Launch::Session;
+    let mut compatibility = false;
     let mut pipe = if hosted {
         let mut pipe = Pipe::connect(Kind::Text).ok()?;
-        let custom = pipe.read_buttons().ok()?;
+        let (custom, enabled) = pipe.read_buttons().ok()?;
+        compatibility = enabled;
         if actions > 3 {
             let settings =
                 platform_win::selection::ToolbarSettings::decode(u32::try_from(actions).ok()?)?;
@@ -232,7 +234,18 @@ fn run() -> Option<()> {
     };
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
-    let selection = uia::Selection::read(&client, target, desktop)?;
+    let (selection, target) = match uia::Selection::read(&client, target, desktop) {
+        Some(selection) => {
+            if compatibility {
+                pipe.as_mut()?.selection_source(None).ok()?;
+            }
+            (selection, target)
+        }
+        None if compatibility && Instant::now() < until && source.anchored() => {
+            uia::Selection::from_edit(&client, target, desktop, pipe.as_mut()?)?
+        }
+        None => return None,
+    };
     let monitor = bar::selection_screen(selection.bounds)?;
     if !hosted && monitor != desktop {
         return None;

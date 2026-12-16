@@ -125,7 +125,7 @@ impl Tools {
         self.actions.enabled(tool) || self.custom.iter().any(|(id, _, _)| *id == tool)
     }
 
-    fn dismiss(&mut self, hwnd: HWND) {
+    pub(super) fn dismiss(&mut self, hwnd: HWND) {
         focus::cancel_lookup(self, hwnd);
         self.relay.answers.cancel(hwnd);
         if let Some(bar) = &mut self.toolbar {

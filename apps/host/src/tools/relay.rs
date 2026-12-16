@@ -18,6 +18,7 @@ const BUSY: &str = "剪贴板正在处理其他操作，请稍后再试";
 const UNKNOWN: &str = "未收到回执，请查看剪贴板面板";
 
 mod answers;
+mod compatibility;
 pub(crate) use answers::{has_answer, restore_answer};
 
 #[cfg(feature = "session-probe")]
@@ -251,7 +252,23 @@ impl Relay {
                 let Ok(mut link) = handles.connect(Kind::Text) else {
                     return;
                 };
-                if link.send_buttons(&custom).is_err() {
+                let fallback = crate::home::clipboard_fallback();
+                if link.send_buttons(&custom, fallback).is_err() {
+                    return;
+                }
+                let mut target = target;
+                if fallback
+                    && link
+                        .serve_selection_source(|range| {
+                            let (next, text) =
+                                compatibility::read(host as HWND, target, range, || {
+                                    Instant::now() < until && (running)()
+                                })?;
+                            target = next;
+                            Some((next.sequence, text))
+                        })
+                        .is_err()
+                {
                     return;
                 }
                 let (action, text) = match link.receive() {
