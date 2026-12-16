@@ -3,6 +3,8 @@
 mod packet;
 #[path = "clipboard-probe/receiver.rs"]
 mod receiver;
+#[path = "clipboard-probe/station.rs"]
+mod station;
 use packet::{Block, FORMATS, Packet};
 use platform_win::wide;
 use std::{
@@ -84,19 +86,9 @@ fn station_name(station: HWINSTA) -> io::Result<String> {
 impl Lab {
     fn verify(&self) -> io::Result<()> {
         let current = unsafe { GetProcessWindowStation() };
-        let mut flags = USEROBJECTFLAGS::default();
         if current != self.station
             || station_name(current)? != self.name
-            || unsafe {
-                GetUserObjectInformationW(
-                    current,
-                    UOI_FLAGS,
-                    (&mut flags as *mut USEROBJECTFLAGS).cast(),
-                    size_of_val(&flags) as _,
-                    null_mut(),
-                )
-            } == 0
-            || flags.dwFlags & WSF_VISIBLE as u32 != 0
+            || station::visible(current)?
         {
             return Err(io::Error::other("private station not confirmed"));
         }
@@ -105,26 +97,7 @@ impl Lab {
     fn create() -> io::Result<Self> {
         unsafe {
             let original = station_name(GetProcessWindowStation())?;
-            let access = WINSTA_CREATEDESKTOP
-                | WINSTA_ACCESSGLOBALATOMS
-                | WINSTA_ACCESSCLIPBOARD
-                | WINSTA_READATTRIBUTES
-                | WINSTA_ENUMDESKTOPS;
-            // Windows restricts caller-supplied names. Keep CREATE_ONLY on both paths.
-            let requested = wide(&format!("HighlighterTest{}", std::process::id()));
-            let mut station =
-                CreateWindowStationW(requested.as_ptr(), CWF_CREATE_ONLY, access as _, null());
-            if station.is_null() && GetLastError() == ERROR_ACCESS_DENIED {
-                eprintln!("named station error=5; trying OS-assigned name with CREATE_ONLY");
-                station = CreateWindowStationW(null(), CWF_CREATE_ONLY, access as _, null());
-            }
-            if station.is_null() {
-                return Err(failure("create station"));
-            }
-            let name = station_name(station)?;
-            if !distinct_station(&name, &original) {
-                return Err(io::Error::other("refusing shared station"));
-            }
+            let (station, name) = station::for_paste(&original)?;
             if SetProcessWindowStation(station) == 0 {
                 return Err(failure("bind station"));
             }
@@ -309,9 +282,15 @@ fn reject_shared_stations() {
     assert!(distinct_station("separate", "WinSta0"))
 }
 fn main() -> io::Result<()> {
-    platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, index] = args.as_slice()
+        && flag == "--station-case"
+    {
+        return station::child(index);
+    }
+    platform_win::initialize().map_err(io::Error::other)?;
     match args.as_slice() {
+        [arg] if arg == "--diagnose" => station::diagnose(),
         [] => {
             let lab = Lab::create()?;
             lab.check()?;
@@ -321,6 +300,8 @@ fn main() -> io::Result<()> {
             receiver::run(receiver::Store::Private(lab))
         }
         [arg] if arg == "--memory" => receiver::run(receiver::Store::memory()),
-        _ => Err(io::Error::other("usage: clipboard-probe [--memory]")),
+        _ => Err(io::Error::other(
+            "usage: clipboard-probe [--memory|--diagnose]",
+        )),
     }
 }
