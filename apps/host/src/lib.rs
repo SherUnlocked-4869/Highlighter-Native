@@ -348,6 +348,10 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         surface::pin_lab();
         return;
     }
+    if flag("--surface-edges") {
+        surface::edges();
+        return;
+    }
     if flag("--surface-recovery") {
         surface::recovery();
         return;

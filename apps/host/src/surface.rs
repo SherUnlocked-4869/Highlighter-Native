@@ -1,4 +1,7 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
+mod dib;
+mod edges;
+pub use edges::edges;
 use platform_win::{secondary, wide};
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::{
@@ -123,7 +126,7 @@ impl Canvas {
             Some(result)
         }
     }
-    fn draw(&self, dc: HDC, crop: bool) {
+    fn draw(&self, dc: HDC, crop: bool) -> bool {
         let a = self.selection;
         let src = if crop {
             a
@@ -135,8 +138,13 @@ impl Canvas {
             }
         };
         unsafe {
-            BitBlt(dc, 0, 0, src.w, src.h, self.dc, src.x, src.y, SRCCOPY);
+            if BitBlt(dc, 0, 0, src.w, src.h, self.dc, src.x, src.y, SRCCOPY) == 0 {
+                return false;
+            }
             let saved = SaveDC(dc);
+            if saved == 0 {
+                return false;
+            }
             if !crop {
                 let label = wide(
                     "拖动框选  ·  画笔拖动  ·  直接输入文字  ·  回车贴图  ·  Ctrl+C 复制  ·  Esc 退出",
@@ -149,42 +157,24 @@ impl Canvas {
                 SelectObject(dc, GetStockObject(NULL_BRUSH));
                 Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);
             }
+            let mut ok = true;
             if !self.caption.is_empty() {
                 let x = a.x - src.x;
                 let y = a.y - src.y;
                 IntersectClipRect(dc, x, y, x + a.w, y + a.h);
                 SetBkColor(dc, 0x1644cd);
                 SetTextColor(dc, 0xffffff);
-                TextOutW(
+                dib::select_caption_font(dc);
+                ok = TextOutW(
                     dc,
                     x + 6,
                     y + 6,
                     self.caption.as_ptr(),
                     self.caption.len() as _,
-                );
+                ) != 0;
             }
             RestoreDC(dc, saved);
-        }
-    }
-    fn copy(&self, hwnd: HWND) {
-        unsafe {
-            let a = self.selection;
-            let dc = CreateCompatibleDC(self.dc);
-            let bmp = CreateCompatibleBitmap(self.dc, a.w, a.h);
-            let old = SelectObject(dc, bmp);
-            if !old.is_null() {
-                self.draw(dc, true);
-                SelectObject(dc, old);
-            }
-            DeleteDC(dc);
-            if !old.is_null() && OpenClipboard(hwnd) != 0 {
-                let ok = EmptyClipboard() != 0 && !SetClipboardData(2, bmp).is_null();
-                CloseClipboard();
-                if ok {
-                    return;
-                }
-            }
-            DeleteObject(bmp);
+            ok
         }
     }
     fn stroke(&mut self, to: Pt) {
@@ -223,7 +213,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let dc = BeginPaint(hwnd, &mut ps);
                 update(hwnd, |c| {
                     c.paints += 1;
-                    c.draw(dc, c.pinned)
+                    c.draw(dc, c.pinned);
                 });
                 EndPaint(hwnd, &ps);
             }
@@ -233,7 +223,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     if c.pinned {
                         drag = true
                     } else if c.editing {
-                        c.pen = Some(p)
+                        // A click without WM_MOUSEMOVE must still leave the first mark.
+                        c.pen = Some(p);
+                        c.stroke((p.0 + 1, p.1));
+                        c.pen = Some(p);
+                        InvalidateRect(hwnd, null_mut(), 0);
                     } else {
                         c.anchor = Some(p)
                     }
@@ -305,13 +299,19 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_CHAR
                 if wp == 3
                     && GetKeyState(VK_CONTROL.into()) < 0
+                    && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                     && GetForegroundWindow() == hwnd =>
             {
-                update(hwnd, |c| {
-                    if c.editing {
-                        c.copy(hwnd)
-                    }
-                })
+                let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
+                let packed = CANVASES.with_borrow(|all| {
+                    all.get(&hwnd)
+                        .filter(|c| c.editing)
+                        .and_then(dib::Packed::render)
+                });
+                // EmptyClipboard can dispatch more messages. Release the canvas borrow first.
+                if let Some(dib) = packed {
+                    dib.publish(hwnd, prior);
+                }
             }
             WM_CHAR => {
                 update(hwnd, |c| {
@@ -389,6 +389,10 @@ pub fn open(owner: HWND, quiet: bool) {
     let Some(c) = Canvas::allocate(a, None) else {
         return;
     };
+    show(owner, quiet, c);
+}
+fn show(owner: HWND, quiet: bool, c: Canvas) {
+    let a = c.screen;
 
     unsafe {
         let instance = GetModuleHandleW(null_mut());
