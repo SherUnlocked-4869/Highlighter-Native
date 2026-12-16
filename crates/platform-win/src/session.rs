@@ -29,7 +29,21 @@ pub enum Ack {
 
 pub enum Offer {
     Text(String),
-    Dib(Vec<u8>),
+    Dib(Dib),
+}
+
+/// One validated bottom-up 32-bit BI_RGB image. The fourth byte is reserved.
+/// Transfer ownership of the wire allocation directly to the decoder.
+pub struct Dib {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Dib {
+    pub fn into_parts(self) -> (u32, u32, Vec<u8>) {
+        (self.width, self.height, self.pixels)
+    }
 }
 
 const TEXT: u8 = 1;
@@ -49,19 +63,21 @@ fn valid_text(text: &str) -> bool {
         && text.encode_utf16().count() <= UNITS
 }
 
-fn valid_dib(bytes: &[u8]) -> bool {
-    if !(HEADER + 4..=MAX_DIB).contains(&bytes.len()) {
-        return false;
+fn dimensions(header: &[u8; HEADER], pixel_len: usize) -> io::Result<(u32, u32)> {
+    if !(4..=MAX_DIB - HEADER).contains(&pixel_len) {
+        return Err(invalid());
     }
-    let field = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
-    let size = (bytes.len() - HEADER) as u32;
-    field(0) == HEADER as u32
+    let field = |i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+    let size = pixel_len as u32;
+    (field(0) == HEADER as u32
         && field(4).checked_mul(field(8)) == Some(size / 4)
         && size.is_multiple_of(4)
         && field(12) == (32 << 16) | 1
         && field(16) == 0
         && field(20) == size
-        && bytes[24..HEADER] == [0; 16]
+        && header[24..HEADER] == [0; 16])
+        .then(|| (field(4), field(8)))
+        .ok_or_else(invalid)
 }
 
 // A command-line switch alone must never route a selection to a terminal,
@@ -123,6 +139,32 @@ pub struct Pipe {
     awaiting: Option<u32>,
 }
 
+/// Holds the pipe, never the source bitmap. Abandoning a pending response
+/// deliberately leaves the pipe unusable to avoid replay after a lost ack.
+#[must_use]
+pub struct Receipt<'a> {
+    pipe: &'a mut Pipe,
+    serial: u32,
+}
+
+impl Receipt<'_> {
+    pub fn read(self) -> io::Result<Ack> {
+        let mut response = [0; 5];
+        self.pipe.input.read_exact(&mut response)?;
+        if response[..4] != self.serial.to_le_bytes() {
+            return Err(invalid());
+        }
+        let ack = match response[4] {
+            1 => Ack::Stored,
+            2 => Ack::Busy,
+            3 => Ack::Rejected,
+            _ => return Err(invalid()),
+        };
+        self.pipe.serial = self.serial.checked_add(1);
+        Ok(ack)
+    }
+}
+
 impl Pipe {
     pub fn connect(kind: Kind) -> io::Result<Self> {
         let (input, output) = inherited()?;
@@ -175,39 +217,51 @@ impl Pipe {
         if !valid_text(text) {
             return Err(invalid());
         }
-        self.send(TEXT, text.as_bytes())
+        self.write_frame(TEXT, &[], text.as_bytes())?.read()
     }
 
     pub fn offer_dib(&mut self, bytes: &[u8]) -> io::Result<Ack> {
-        if self.kind != Kind::Panel || !valid_dib(bytes) {
-            return Err(invalid());
-        }
-        self.send(DIB, bytes)
+        let (header, pixels) = bytes.split_first_chunk::<HEADER>().ok_or_else(invalid)?;
+        self.write_dib(header, pixels)?.read()
     }
 
-    fn send(&mut self, tag: u8, bytes: &[u8]) -> io::Result<Ack> {
+    pub fn begin_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> io::Result<Receipt<'_>> {
+        let mut header = [0u8; HEADER];
+        header[..4].copy_from_slice(&(HEADER as u32).to_le_bytes());
+        header[4..8].copy_from_slice(&width.to_le_bytes());
+        header[8..12].copy_from_slice(&height.to_le_bytes());
+        header[12..14].copy_from_slice(&1u16.to_le_bytes());
+        header[14..16].copy_from_slice(&32u16.to_le_bytes());
+        header[20..24].copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+        self.write_dib(&header, pixels)
+    }
+
+    fn write_dib(&mut self, header: &[u8; HEADER], pixels: &[u8]) -> io::Result<Receipt<'_>> {
+        if self.kind != Kind::Panel {
+            return Err(invalid());
+        }
+        dimensions(header, pixels.len())?;
+        self.write_frame(DIB, header, pixels)
+    }
+
+    fn write_frame(&mut self, tag: u8, prefix: &[u8], bytes: &[u8]) -> io::Result<Receipt<'_>> {
         if !self.sender {
             return Err(invalid());
         }
         let serial = self.serial.take().ok_or_else(invalid)?;
         self.output.write_all(&serial.to_le_bytes())?;
         self.output.write_all(&[tag])?;
-        self.output.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        self.output
+            .write_all(&((prefix.len() + bytes.len()) as u32).to_le_bytes())?;
+        self.output.write_all(prefix)?;
         self.output.write_all(bytes)?;
         self.output.flush()?;
-        let mut response = [0; 5];
-        self.input.read_exact(&mut response)?;
-        if response[..4] != serial.to_le_bytes() {
-            return Err(invalid());
-        }
-        let ack = match response[4] {
-            1 => Ack::Stored,
-            2 => Ack::Busy,
-            3 => Ack::Rejected,
-            _ => return Err(invalid()),
-        };
-        self.serial = serial.checked_add(1);
-        Ok(ack)
+        Ok(Receipt { pipe: self, serial })
     }
 
     pub fn receive(&mut self) -> io::Result<Offer> {
@@ -232,12 +286,16 @@ impl Pipe {
                 Offer::Text(text)
             }
             DIB if self.kind == Kind::Panel && (HEADER + 4..=MAX_DIB).contains(&len) => {
-                let mut bytes = vec![0; len];
-                self.input.read_exact(&mut bytes)?;
-                if !valid_dib(&bytes) {
-                    return Err(invalid());
-                }
-                Offer::Dib(bytes)
+                let mut info = [0; HEADER];
+                self.input.read_exact(&mut info)?;
+                let (width, height) = dimensions(&info, len - HEADER)?;
+                let mut pixels = vec![0; len - HEADER];
+                self.input.read_exact(&mut pixels)?;
+                Offer::Dib(Dib {
+                    width,
+                    height,
+                    pixels,
+                })
             }
             _ => return Err(invalid()),
         };
@@ -253,6 +311,48 @@ impl Pipe {
         self.serial = serial.checked_add(1);
         Ok(())
     }
+}
+
+#[test]
+fn session_pixels_split_frame_releases_source_before_panel_receipt() {
+    use std::sync::mpsc::sync_channel;
+    let (to_host, reply) = io::pipe().unwrap();
+    let (to_panel, frame) = io::pipe().unwrap();
+    let (released, wait_release) = sync_channel(1);
+    let receiver = std::thread::spawn(move || {
+        let mut panel = Pipe::open(to_panel, reply, Kind::Panel, false).unwrap();
+        let Offer::Dib(dib) = panel.receive().unwrap() else {
+            panic!("expected DIB")
+        };
+        let (width, height, pixels) = dib.into_parts();
+        assert_eq!((width, height, pixels.len()), (257, 131, 257 * 131 * 4));
+        assert!(
+            pixels
+                .iter()
+                .enumerate()
+                .all(|(i, b)| *b == (i % 241) as u8)
+        );
+        wait_release.recv().unwrap();
+        panel.respond(Ack::Stored).unwrap();
+    });
+    let mut host = Pipe::host(to_host, frame, Kind::Panel).unwrap();
+    let source = (0..257 * 131 * 4)
+        .map(|i| (i % 241) as u8)
+        .collect::<Vec<_>>();
+    assert!(host.begin_image(258, 131, &source).is_err());
+    let receipt = host.begin_image(257, 131, &source).unwrap();
+    drop(source);
+    released.send(()).unwrap();
+    assert_eq!(receipt.read().unwrap(), Ack::Stored);
+    receiver.join().unwrap();
+
+    // The length alone looks plausible, but the header is invalid. Reject
+    // before requesting any of the claimed 36 MB from the stream.
+    let mut data = b"HL\x01\x02\x01\0\0\0\x02".to_vec();
+    data.extend_from_slice(&(MAX_DIB as u32).to_le_bytes());
+    data.extend_from_slice(&[0; HEADER]);
+    let mut bad = Pipe::open(io::Cursor::new(data), io::sink(), Kind::Panel, false).unwrap();
+    assert!(matches!(bad.receive(), Err(e) if e.kind() == io::ErrorKind::InvalidData));
 }
 
 #[test]

@@ -46,7 +46,7 @@ enum Link {
 
 enum Payload {
     Selection(Selection),
-    Screenshot(surface::Packed),
+    Screenshot(surface::Snapshot),
 }
 
 impl Link {
@@ -69,9 +69,14 @@ impl Link {
                     pipe.offer_text(text)
                 })?
             }
-            Payload::Screenshot(image) => image
-                .inspect(|bytes| pipe.offer_dib(bytes))
-                .ok_or(io::ErrorKind::InvalidData)??,
+            Payload::Screenshot(image) => {
+                let (width, height, pixels) = image.frame();
+                let receipt = pipe.begin_image(width, height, pixels)?;
+                // Synchronous pipe write completed. Drop the cropped bitmap
+                // before the panel builds its previews or waits for the UI.
+                drop(image);
+                receipt.read()?
+            }
         };
         Ok((pipe, result))
     }
@@ -312,7 +317,7 @@ impl Tools {
 pub(crate) fn recognize(
     hwnd: HWND,
     token: usize,
-    image: surface::Packed,
+    image: surface::Snapshot,
 ) -> Result<(), &'static str> {
     STATE.with_borrow_mut(|s| {
         let tools = s.tools.as_mut().ok_or("仅托盘模式支持收录识字")?;

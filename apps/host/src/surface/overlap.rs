@@ -199,10 +199,10 @@ impl Pins {
             pins.check(i, false)?;
         }
         simulated(|key| key.cards = pins.cards).ok_or("pin probe not installed")?;
-        for i in 0..2 {
-            pin::change(pins.cards[i], pin::Request::Enable);
+        for &hwnd in &pins.cards[..2] {
+            pin::change(hwnd, pin::Request::Enable);
             unsafe {
-                UpdateWindow(pins.cards[i]);
+                UpdateWindow(hwnd);
             }
         }
         if unsafe { DwmFlush() } < 0 {
@@ -288,7 +288,7 @@ impl Pins {
         }
         let hwnd = self.source();
         let image = CANVASES
-            .with_borrow(|all| all.get(&hwnd).and_then(Packed::render))
+            .with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render))
             .ok_or("pin render")?;
         let token = session::begin_probe(hwnd)?;
         crate::tools::recognize(hwnd, token, image).inspect_err(|&reason| {

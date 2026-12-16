@@ -21,7 +21,10 @@ impl Arrival {
                 }
                 Content::Text(text)
             }
-            Offer::Dib(bytes) => Content::Image(formats::Bitmap::from_dib(&bytes)?),
+            Offer::Dib(dib) => {
+                let (width, height, pixels) = dib.into_parts();
+                Content::Image(formats::Bitmap::from_session_pixels(width, height, pixels)?)
+            }
         };
         let item = Item::new(content)?;
         let preview = match &item.content {

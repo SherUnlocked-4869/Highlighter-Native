@@ -1,5 +1,5 @@
 //! One explicitly submitted image at a time. The UI thread owns all window
-//! state; only the packed selection moves to the clipboard panel transport.
+//! state; only the detached selection bitmap moves to the panel transport.
 use super::*;
 
 pub(super) const RETAINED: &str = "已收录到剪贴板面板，当前窗口保留";
@@ -135,7 +135,7 @@ pub(super) fn start(hwnd: HWND) {
         Err(reason) => return feedback(hwnd, reason),
         Ok(token) => token,
     };
-    let image = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Packed::render));
+    let image = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render));
     let queued = match image {
         None => Err("无法生成选区图片，未收录"),
         Some(_) if !foreground(hwnd) => Err("前台已切换，未收录"),

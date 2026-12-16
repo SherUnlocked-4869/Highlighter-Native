@@ -15,7 +15,7 @@ pub(super) use pin::{
 mod precision;
 mod save;
 mod session;
-pub(super) use dib::Packed;
+pub(super) use dib::Snapshot;
 use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
 mod placement;

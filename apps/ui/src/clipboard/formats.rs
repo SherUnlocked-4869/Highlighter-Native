@@ -53,6 +53,45 @@ impl Bitmap {
         &self.pixels
     }
 
+    // The session owns a headerless, tightly packed bottom-up BGRX buffer.
+    // Flip and normalize each pair of rows in one pass, retaining its allocation.
+    pub(super) fn from_session_pixels(
+        width: u32,
+        height: u32,
+        mut pixels: Vec<u8>,
+    ) -> Result<Self, &'static str> {
+        let count = width.checked_mul(height).ok_or(LARGE_IMAGE)?;
+        if count > MAX_PIXELS {
+            return Err(LARGE_IMAGE);
+        }
+        if count == 0 || pixels.len() != count as usize * 4 {
+            return Err(BAD_IMAGE);
+        }
+        let mut rows = pixels
+            .as_chunks_mut::<4>()
+            .0
+            .chunks_exact_mut(width as usize);
+        while let Some(top) = rows.next() {
+            let Some(bottom) = rows.next_back() else {
+                // The middle row of an odd-height image stays in place.
+                for pixel in top {
+                    pixel[3] = 255;
+                }
+                break;
+            };
+            for (a, b) in top.iter_mut().zip(bottom) {
+                std::mem::swap(a, b);
+                a[3] = 255;
+                b[3] = 255;
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels: Arc::new(pixels),
+        })
+    }
+
     pub(crate) fn from_dib(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > MAX_DIB_BYTES {
             return Err(LARGE_IMAGE);
@@ -208,6 +247,25 @@ pub(super) fn write_files(files: &[String]) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_pixels_reuse_buffer_and_flip_odd_height_in_place() {
+        let pixels = vec![
+            1, 2, 3, 0, 4, 5, 6, 10, 7, 8, 9, 11, 10, 11, 12, 12, 13, 14, 15, 255, 16, 17, 18, 1,
+        ];
+        let allocation = pixels.as_ptr();
+        let image = Bitmap::from_session_pixels(2, 3, pixels).unwrap();
+        assert_eq!(image.pixels().as_ptr(), allocation);
+        assert_eq!((image.width(), image.height()), (2, 3));
+        let bottom = [1, 2, 3, 255, 4, 5, 6, 255];
+        let middle = [7, 8, 9, 255, 10, 11, 12, 255];
+        let top = [13, 14, 15, 255, 16, 17, 18, 255];
+        assert_eq!(image.pixels().as_chunks::<8>().0, &[top, middle, bottom]);
+        let mut dib = vec![0; image.dib_size()];
+        image.write_dib(&mut dib);
+        assert_eq!(&dib[8..12], &3i32.to_le_bytes());
+        assert_eq!(dib[INFO..].as_chunks::<8>().0, &[bottom, middle, top]);
+    }
 
     fn sample(depth: u16, height: i32, data: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0; INFO];

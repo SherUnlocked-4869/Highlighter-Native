@@ -1,5 +1,5 @@
-//! A single cropped, bottom-up 32-bit clipboard DIB. Keep packing and
-//! publication separate so the lab can check the exact bytes without publishing.
+//! Render one cropped bottom-up 32-bit DIB section. Only clipboard and PNG
+//! paths require a packed header and explicitly opaque high bytes.
 use super::*;
 
 const CF_DIB: u32 = 8;
@@ -33,15 +33,13 @@ pub(super) fn select_caption_font(dc: HDC) {
     });
 }
 
-struct Raster {
-    dc: HDC,
-    bmp: HBITMAP,
-}
-impl Drop for Raster {
+struct MemoryDc(HDC);
+impl Drop for MemoryDc {
     fn drop(&mut self) {
         unsafe {
-            DeleteDC(self.dc);
-            DeleteObject(self.bmp);
+            if !self.0.is_null() {
+                DeleteDC(self.0);
+            }
         }
     }
 }
@@ -69,14 +67,34 @@ impl Drop for Packed {
         }
     }
 }
-impl Packed {
+
+pub(crate) struct Snapshot {
+    bmp: HBITMAP,
+    bits: *const u8,
+    header: BITMAPINFOHEADER,
+}
+// SAFETY: render returns only after deselection, GdiFlush and deletion of the
+// private memory DC. No GDI operation or other owner retains this bitmap.
+// The pixel slice borrows the sole owner, which can be moved but not shared.
+unsafe impl Send for Snapshot {}
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let deleted = unsafe { DeleteObject(self.bmp) } != 0;
+        if !deleted {
+            eprintln!("could not release cropped bitmap");
+        }
+        #[cfg(test)]
+        assert!(deleted, "DeleteObject failed for a detached DIB");
+    }
+}
+
+impl Snapshot {
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
         let Area { w, h, .. } = canvas.selection;
         if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 33_554_432 {
             return None;
         }
         let count = (w * h) as usize;
-        let size = HEADER + count * 4;
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: HEADER as _,
@@ -91,22 +109,57 @@ impl Packed {
         };
         unsafe {
             let mut bits = null_mut();
-            let raster = Raster {
-                dc: CreateCompatibleDC(canvas.dc),
-                bmp: CreateDIBSection(canvas.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0),
-            };
-            if raster.dc.is_null() || raster.bmp.is_null() || bits.is_null() {
+            let bmp = CreateDIBSection(canvas.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() {
                 return None;
             }
-            let old = SelectObject(raster.dc, raster.bmp);
+            let image = Self {
+                bmp,
+                bits: bits.cast::<u8>(),
+                header: info.bmiHeader,
+            };
+            if bits.is_null() {
+                return None;
+            }
+            // BI_RGB does not guarantee that every GDI primitive sets the X
+            // byte. Initialize all bytes before exposing the frame to the pipe.
+            bits.cast::<u8>().write_bytes(0, count * 4);
+            // Declared after image so failure paths drop the DC first.
+            let mut dc = MemoryDc(CreateCompatibleDC(canvas.dc));
+            if dc.0.is_null() {
+                return None;
+            }
+            let old = SelectObject(dc.0, bmp);
             if old.is_null() {
                 return None;
             }
-            let ok = canvas.draw(raster.dc, true);
-            SelectObject(raster.dc, old);
-            if !ok || GdiFlush() == 0 {
+            let drawn = canvas.draw(dc.0, true);
+            let detached = SelectObject(dc.0, old) == bmp;
+            let flushed = GdiFlush() != 0;
+            if !drawn || !detached || !flushed || DeleteDC(dc.0) == 0 {
                 return None;
             }
+            dc.0 = null_mut();
+            Some(image)
+        }
+    }
+
+    /// Bottom-up BGRX, four bytes per pixel with no row padding or header.
+    pub(crate) fn frame(&self) -> (u32, u32, &[u8]) {
+        let h = &self.header;
+        // SAFETY: the validated image size is the complete DIB allocation.
+        // Its pointer remains live until the exclusive HBITMAP is deleted.
+        let bytes = unsafe { std::slice::from_raw_parts(self.bits, h.biSizeImage as usize) };
+        (h.biWidth as u32, h.biHeight as u32, bytes)
+    }
+}
+
+impl Packed {
+    pub(super) fn render(canvas: &Canvas) -> Option<Self> {
+        let image = Snapshot::render(canvas)?;
+        let (_, _, bytes) = image.frame();
+        let size = HEADER + bytes.len();
+        unsafe {
             let handle = GlobalAlloc(MOVEABLE_ZEROED, size);
             if handle.is_null() {
                 return None;
@@ -120,13 +173,11 @@ impl Packed {
                 return None;
             }
             let _guard = Locked(handle);
-            ptr.cast::<BITMAPINFOHEADER>().write(info.bmiHeader);
+            ptr.cast::<BITMAPINFOHEADER>().write(image.header);
             let pixels = ptr.add(HEADER).cast::<u32>();
             // GDI may clear the high byte when drawing text or lines.
-            for i in 0..count {
-                pixels
-                    .add(i)
-                    .write(bits.cast::<u32>().add(i).read() | 0xff000000);
+            for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                pixels.add(i).write(u32::from_le_bytes(*pixel) | 0xff000000);
             }
             Some(packed)
         }
@@ -201,6 +252,93 @@ fn publish_locked(
     } else {
         Err("未复制，剪贴板关闭失败")
     }
+}
+
+#[test]
+fn session_pixels_snapshot_handoff() {
+    // A top-down synthetic DIB, with distinct colors at each coordinate.
+    // No desktop DC, capture or window is involved.
+    let canvas = unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        assert!(!dc.is_null());
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: HEADER as _,
+                biWidth: 4,
+                biHeight: -4,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let canvas = Canvas {
+            dc,
+            bmp,
+            old: SelectObject(dc, bmp),
+            screen: Area {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+            selection: Area {
+                x: 1,
+                y: 1,
+                w: 2,
+                h: 2,
+            },
+            anchor: None,
+            editor: Editor::default(),
+            editing: true,
+            pinned: false,
+            pass: pin::Mode::default(),
+            caption: vec![],
+            paints: 0,
+        };
+        assert!(!bits.is_null() && !canvas.old.is_null());
+        for i in 0..16 {
+            let v = i as u8;
+            bits.cast::<[u8; 4]>()
+                .add(i)
+                .write([v + 1, v + 21, v + 41, 0]);
+        }
+        canvas
+    };
+    let image = Snapshot::render(&canvas).unwrap();
+    drop(canvas);
+    std::thread::spawn(move || {
+        let (width, height, bytes) = image.frame();
+        assert_eq!((width, height, bytes.len()), (2, 2, 16));
+        for (pixel, v) in bytes.as_chunks::<4>().0.iter().zip([9u8, 10, 5, 6]) {
+            assert_eq!(pixel[..3], [v + 1, v + 21, v + 41]);
+        }
+        let bitmap = image.bmp;
+        unsafe {
+            use windows_sys::Win32::System::Threading::{
+                GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
+            };
+            let process = GetCurrentProcess();
+            let mut dib = DIBSECTION::default();
+            let size = size_of_val(&dib) as i32;
+            assert_eq!(GetObjectW(bitmap, size, (&raw mut dib).cast()), size);
+            assert_eq!(dib.dsBm.bmBits.cast_const().cast::<u8>(), bytes.as_ptr());
+            let before = GetGuiResources(process, GR_GDIOBJECTS);
+            drop(image);
+            assert_ne!(GdiFlush(), 0);
+            // A type code alone does not verify that the DIB is still
+            // accessible. Query the actual section and observe its lifetime.
+            let after = GetGuiResources(process, GR_GDIOBJECTS);
+            let kind = GetObjectType(bitmap);
+            let info = GetObjectW(bitmap, size, (&raw mut dib).cast());
+            println!("delete=ok GDI={before}->{after} old_type={kind} section_bytes={info}");
+            assert_eq!(info, 0, "released DIB section is still accessible");
+        }
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]
