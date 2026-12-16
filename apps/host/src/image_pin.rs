@@ -3,6 +3,7 @@
 use super::*;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::System::Memory::*;
+pub(super) mod file;
 
 pub(super) const REQUEST: u32 = WM_APP + 52;
 const PROPERTY: *const u16 = w!("Highlighter.Panel.ImagePin");

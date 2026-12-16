@@ -256,6 +256,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         let valid = AppendMenuW(m, MF_STRING, 1, w!("打开主界面")) != 0
             && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture) != 0
             && surface::modes::append(m, game)
+            && image_pin::file::append(m, game)
             && pins.iter().enumerate().all(|(index, (id, _, w, h))| {
                 let label = wide(&format!("贴图 #{id}  ·  {w} × {h}    退出穿透"));
                 AppendMenuW(m, MF_STRING, 1000 + index, label.as_ptr()) != 0
@@ -345,6 +346,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             11 => preferences::capture_option(home::INCLUDE_HOME),
             12 => preferences::capture_option(home::SHOW_PICKER),
             13 => preferences::capture_option(home::FAST_SAVE),
+            image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
             n if n >= 1000 => {
@@ -374,6 +376,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     unsafe {
         match msg {
             PROBE => return menu(hwnd, None),
+            image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),
             image_pin::REQUEST => {
                 return image_pin::receive(hwnd, wp as HWND, lp as usize) as isize;
             }

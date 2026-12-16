@@ -2,6 +2,7 @@
 use highlighter_host::ai;
 mod answer;
 mod clipboard;
+mod file_pin;
 #[cfg(feature = "frame-probe")]
 mod frames;
 mod home;
@@ -685,6 +686,10 @@ fn main() {
         && (arg == "--selection-answer" || arg == "--restore-answer")
     {
         answer::launch(arg == "--restore-answer");
+        return;
+    }
+    if std::env::args_os().skip(1).eq(["--pin-file"]) {
+        file_pin::open();
         return;
     }
     if std::env::args_os()
