@@ -1979,6 +1979,8 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "platform-win",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1995,6 +1997,7 @@ name = "hl-bench"
 version = "0.1.0"
 dependencies = [
  "platform-win",
+ "png",
  "windows-sys 0.61.2",
 ]
 
