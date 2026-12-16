@@ -37,6 +37,8 @@ impl Document {
                 text: block.text,
                 editor: None,
                 picture: None,
+                picture_bounds: None,
+                picture_scroll: None,
                 expanded: false,
             },
         );
@@ -45,7 +47,10 @@ impl Document {
         if let Some(picture) = self.rows[index].picture.take() {
             cx.drop_image(picture, None);
         }
-        self.picture_cache.retain(|id| *id != self.rows[index].id);
+        self.rows[index].picture_bounds = None;
+        self.rows[index].picture_scroll = None;
+        self.picture_cache
+            .retain(|(id, _)| *id != self.rows[index].id);
     }
     pub(super) fn change_figure(&mut self, id: usize, r: Rect, cx: &mut Context<Self>) {
         let Some(index) = self.rows.iter().position(|row| row.id == id) else {
@@ -162,13 +167,45 @@ impl Document {
         };
         let expanded = row.expanded;
         let (width, height) = dimensions(rect);
-        if row.picture.is_none() {
-            let edge = if expanded { 2048 } else { 640 };
-            let thumb = stage::thumbnail(self.width, self.height, &self.pixels, rect, edge);
+        let window_width = f32::from(w.viewport_size().width);
+        let available = if window_width < 720. {
+            window_width - 56.
+        } else {
+            window_width * (1. - self.split) - 62.
+        };
+        // Original-size viewing uses a scrolling window on the exact source
+        // pixels. Quantize the leading edge so small scrolls reuse the tile.
+        let scroll = row.picture_scroll.clone().unwrap_or_default();
+        let tile = if expanded {
+            let offset = scroll.offset();
+            let left = rect[0] + (((f32::from(-offset.x) / 128.) as u32) * 128).min(width - 1);
+            let top = rect[1] + (((f32::from(-offset.y) / 128.) as u32) * 128).min(height - 1);
+            [
+                left,
+                top,
+                (left + available.clamp(1., 3072.).ceil() as u32 + 160).min(rect[2]),
+                (top + 512).min(rect[3]),
+            ]
+        } else {
+            rect
+        };
+        if row.picture.is_none() || row.picture_bounds != Some(tile) {
+            let edge = if expanded { 3328 } else { 640 };
+            let thumb = stage::thumbnail(self.width, self.height, &self.pixels, tile, edge);
+            let size = thumb.size(0);
+            if let Some(previous) = self.rows[index].picture.take() {
+                cx.drop_image(previous, Some(w));
+                self.picture_cache.retain(|(cached, _)| *cached != id);
+            }
             self.rows[index].picture = Some(thumb);
-            self.picture_cache.push_back(id);
-            while self.picture_cache.len() > 8 {
-                let Some(old) = self.picture_cache.pop_front() else {
+            self.rows[index].picture_bounds = Some(tile);
+            self.rows[index].picture_scroll = Some(scroll.clone());
+            self.picture_cache
+                .push_back((id, usize::from(size.width) * usize::from(size.height)));
+            while self.picture_cache.len() > 8
+                || self.picture_cache.iter().map(|v| v.1).sum::<usize>() > 4_194_304
+            {
+                let Some((old, _)) = self.picture_cache.pop_front() else {
                     break;
                 };
                 if let Some(picture) = self
@@ -181,12 +218,6 @@ impl Document {
                 }
             }
         }
-        let window_width = f32::from(w.viewport_size().width);
-        let available = if window_width < 720. {
-            window_width - 56.
-        } else {
-            window_width * (1. - self.split) - 62.
-        };
         let scale = if expanded {
             1.
         } else {
@@ -195,10 +226,15 @@ impl Document {
                 .clamp(0.001, 1.)
         };
         let (dw, dh) = (width as f32 * scale, height as f32 * scale);
-        let preview = gpui::img(self.rows[index].picture.as_ref().unwrap().clone())
-            .flex_none()
-            .w(px(dw))
-            .h(px(dh));
+        let (tw, th) = dimensions(tile);
+        let preview = div().relative().flex_none().w(px(dw)).h(px(dh)).child(
+            gpui::img(self.rows[index].picture.as_ref().unwrap().clone())
+                .absolute()
+                .left(px((tile[0] - rect[0]) as f32))
+                .top(px((tile[1] - rect[1]) as f32))
+                .w(px(tw as f32 * scale))
+                .h(px(th as f32 * scale)),
+        );
         let mut actions = horizontal()
             .flex_wrap()
             .child(
@@ -242,8 +278,13 @@ impl Document {
                 div()
                     .id(("doc-figure", id))
                     .w_full()
+                    .max_w(px(3072.))
                     .h(px(dh.min(360.)))
                     .overflow_scroll()
+                    .track_scroll(&scroll)
+                    .when(expanded, |d| {
+                        d.on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                    })
                     .child(preview),
             )
             .child(note(format!("{width} × {height} px")))

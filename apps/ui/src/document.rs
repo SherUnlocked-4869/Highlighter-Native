@@ -79,6 +79,8 @@ struct Row {
     text: String,
     editor: Option<Entity<input::TextInput>>,
     picture: Option<Arc<RenderImage>>,
+    picture_bounds: Option<Rect>,
+    picture_scroll: Option<ScrollHandle>,
     expanded: bool,
 }
 struct Document {
@@ -94,7 +96,7 @@ struct Document {
     show_result: bool,
     scroll: ScrollHandle,
     list: ListState,
-    picture_cache: VecDeque<usize>,
+    picture_cache: VecDeque<(usize, usize)>,
     review: bool,
     regions: Vec<Rect>,
     region: usize,
