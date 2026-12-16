@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn start(hwnd: HWND) {
-    split::launch(hwnd, true);
+    split::qr(hwnd);
 }
 
 pub fn decode_qr(width: u32, height: u32, bgra: &[u8]) -> Option<(String, Option<String>)> {

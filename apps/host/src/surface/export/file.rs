@@ -11,14 +11,20 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
     unsafe {
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local);
     }
-    let name = wide(&format!(
-        "Highlighter-{:04}{:02}{:02}-{:02}{:02}{:02}.{ext}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
-    ));
+    let name = if matches!(ext, "md" | "html") {
+        wide(&format!("Highlighter_convert.{ext}"))
+    } else {
+        wide(&format!(
+            "Highlighter-{:04}{:02}{:02}-{:02}{:02}{:02}.{ext}",
+            local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+        ))
+    };
     path[..name.len()].copy_from_slice(&name);
     let (kind, title) = match ext {
         "pdf" => ("PDF 文档", w!("导出 PDF")),
         "xlsx" => ("Excel 工作簿", w!("保存表格")),
+        "md" => ("Markdown", w!("保存转换结果")),
+        "html" => ("HTML", w!("保存转换结果")),
         _ => ("PNG 图片", w!("保存截图")),
     };
     let suffix = wide(ext);
@@ -52,6 +58,8 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
         return Err(match ext {
             "pdf" => "请使用 .pdf 扩展名",
             "xlsx" => "请使用 .xlsx 扩展名",
+            "md" => "请使用 .md 扩展名",
+            "html" => "请使用 .html 扩展名",
             _ => "请使用 .png 扩展名",
         });
     }

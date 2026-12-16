@@ -1,6 +1,7 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
 #[cfg(test)]
 mod capture_probe;
+mod convert;
 mod dib;
 mod edges;
 mod editor;
@@ -331,6 +332,8 @@ fn output(action: Action) -> bool {
             | Action::Split
             | Action::Qr
             | Action::Long
+            | Action::Document
+            | Action::Convert(_)
             | Action::Ocr
             | Action::Translate
             | Action::CopyText
@@ -445,7 +448,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     unsafe {
         match action {
             Action::Pick(tool) => update(hwnd, |c| c.editor.pick(tool)),
-            Action::Palette | Action::Arrange | Action::More => editor::menu(hwnd, action),
+            Action::Palette | Action::Arrange | Action::More | Action::ConvertMenu => {
+                editor::menu(hwnd, action)
+            }
             Action::OutputStyle => output_style::toggle(hwnd),
             Action::Color(_) | Action::Width(_) | Action::Delete | Action::Layer(_) => {
                 update(hwnd, |c| c.editor.modify(action))
@@ -461,6 +466,18 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             Action::Split => {
                 if session::foreground(hwnd) {
                     split::start(hwnd);
+                }
+                return;
+            }
+            Action::Document => {
+                if session::foreground(hwnd) {
+                    split::document(hwnd);
+                }
+                return;
+            }
+            Action::Convert(html) => {
+                if session::foreground(hwnd) {
+                    convert::start(hwnd, html);
                 }
                 return;
             }
@@ -565,7 +582,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         c.editor.status = Some("无法创建贴图");
                         return;
                     };
-                    if !c.editor.paint_from(pin.dc, c.dc, a, true) || GdiFlush() == 0 {
+                    let painted = if matches!(action, Action::Ocr | Action::Translate) {
+                        c.editor.mask_source(pin.dc, c.dc, a)
+                    } else {
+                        c.editor.paint_from(pin.dc, c.dc, a, true)
+                    };
+                    if !painted || GdiFlush() == 0 {
                         c.editor.status = Some("无法绘制标注");
                         return;
                     }
@@ -749,6 +771,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if let Some(message) = notice {
                     crate::tools::surface_notice(message);
                 }
+            }
+            convert::READY => convert::finish(hwnd),
+            WM_SETFOCUS => {
+                convert::reactivate(hwnd);
+                return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_TIMER if wp == FEEDBACK => {
                 KillTimer(hwnd, FEEDBACK);
@@ -1263,6 +1290,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 ocr::detach(hwnd);
                 session::detach(hwnd);
                 export::detach(hwnd);
+                convert::detach(hwnd);
                 pin::recovery::release(hwnd, true);
                 reannotate::detach(hwnd);
             }

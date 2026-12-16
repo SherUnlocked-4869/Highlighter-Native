@@ -10,10 +10,9 @@ pub(super) const TIMER: usize = 102;
 type Outcome = Result<(), &'static str>;
 struct Job {
     window: HWND,
-    pdf: bool,
+    success: &'static str,
     close_on_success: bool,
     worker: thread::JoinHandle<Result<Option<Workbook>, &'static str>>,
-    table: bool,
 }
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
@@ -86,8 +85,11 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
-                pdf,
-                table: false,
+                success: if pdf {
+                    "已导出 PDF"
+                } else {
+                    "PNG 已保存"
+                },
                 close_on_success: !pdf
                     && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
                     && session::foreground(hwnd),
@@ -104,6 +106,18 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     }
 }
 
+pub(super) fn save_document(hwnd: HWND, path: std::path::PathBuf, text: String) {
+    use std::io::Write;
+    let result = document_job(hwnd, "文档已保存", move || {
+        file::write_to(path, |mut output| {
+            output.write_all(text.as_bytes())?;
+            output.flush()
+        })?;
+        Ok(None)
+    });
+    feedback(hwnd, result, "正在保存文档…");
+}
+
 pub(super) fn start(hwnd: HWND) {
     let fast = CANVASES
         .with_borrow(|all| all.get(&hwnd)?.editor.fast_save)
@@ -115,8 +129,9 @@ pub(super) fn start(hwnd: HWND) {
     }
 }
 
-fn table_job(
+fn document_job(
     hwnd: HWND,
+    success: &'static str,
     run: impl FnOnce() -> Result<Option<Workbook>, &'static str> + Send + 'static,
 ) -> Outcome {
     if ACTIVE.with_borrow(|job| {
@@ -126,14 +141,16 @@ fn table_job(
         return Err("正在处理上一张图片");
     }
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
-        return Err("无法跟踪表格结果");
+        return Err("无法跟踪导出结果");
     }
-    match thread::Builder::new().name("image-table".into()).spawn(run) {
+    match thread::Builder::new()
+        .name("image-export".into())
+        .spawn(run)
+    {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
-                pdf: false,
-                table: true,
+                success,
                 close_on_success: false,
                 worker,
             }));
@@ -143,18 +160,19 @@ fn table_job(
             unsafe {
                 KillTimer(hwnd, TIMER);
             }
-            Err("无法启动表格识别")
+            Err("无法启动文档处理")
         }
     }
 }
 pub(super) fn table(hwnd: HWND) {
-    let Some(image) = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render)) else {
+    let Some(image) = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::recognition))
+    else {
         feedback(hwnd, Err("无法读取图片"), "");
         return;
     };
     feedback(
         hwnd,
-        table_job(hwnd, move || {
+        document_job(hwnd, "表格已保存", move || {
             let (w, h, pixels) = image.frame();
             Workbook::recognize(w, h, pixels, true).map(Some)
         }),
@@ -230,7 +248,9 @@ pub(super) fn progress(hwnd: HWND) {
                     {
                         feedback(
                             hwnd,
-                            table_job(hwnd, move || workbook.save(path).map(|_| None)),
+                            document_job(hwnd, "表格已保存", move || {
+                                workbook.save(path).map(|_| None)
+                            }),
                             "正在保存表格…",
                         );
                     }
@@ -252,17 +272,7 @@ pub(super) fn progress(hwnd: HWND) {
             }
             return;
         }
-        feedback(
-            hwnd,
-            result,
-            if job.table {
-                "表格已保存"
-            } else if job.pdf {
-                "已导出 PDF"
-            } else {
-                "PNG 已保存"
-            },
-        );
+        feedback(hwnd, result, job.success);
     }
 }
 

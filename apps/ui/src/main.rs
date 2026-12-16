@@ -2,6 +2,7 @@
 use highlighter_host::ai;
 mod answer;
 mod clipboard;
+mod document;
 mod file_pin;
 #[cfg(feature = "frame-probe")]
 mod frames;
@@ -697,6 +698,13 @@ fn main() {
         .is_some_and(|arg| arg == "--paragraph-review")
     {
         review::launch();
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--document-ui")
+    {
+        document::launch();
         return;
     }
     if std::env::args_os()

@@ -26,6 +26,8 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Table, "表格"),
     (Action::Ocr, "识字"),
     (Action::Translate, "翻译"),
+    (Action::Document, "文档识别…"),
+    (Action::ConvertMenu, "图片转文档"),
     (Action::Arrange, "层级"),
     (Action::Delete, "删除"),
     (Action::Collect, "收图"),
@@ -193,6 +195,13 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
 pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
     match action {
         Action::Palette => popup(hwnd, COLORS),
+        Action::ConvertMenu => popup(
+            hwnd,
+            &[
+                (Action::Convert(false), "转为 Markdown"),
+                (Action::Convert(true), "转为 HTML"),
+            ],
+        ),
         Action::Arrange => popup(
             hwnd,
             &[

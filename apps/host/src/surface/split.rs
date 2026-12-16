@@ -18,9 +18,15 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub(crate) const READY: u32 = WM_APP + 60;
 pub(crate) const DEADLINE: usize = 0x5350;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Split,
+    Qr,
+    Document,
+}
 struct EditorProcess {
     child: UiChild,
-    qr: bool,
+    kind: Kind,
     outcome: Arc<AtomicU8>,
     pending: Option<(HWND, HBITMAP, bool)>,
 }
@@ -34,28 +40,36 @@ fn failure(hwnd: HWND, reason: &'static str) {
     }
 }
 pub(super) fn start(hwnd: HWND) {
-    launch(hwnd, false);
+    launch(hwnd, Kind::Split);
 }
 
-pub(super) fn launch(hwnd: HWND, qr: bool) {
+pub(super) fn qr(hwnd: HWND) {
+    launch(hwnd, Kind::Qr);
+}
+pub(super) fn document(hwnd: HWND) {
+    launch(hwnd, Kind::Document);
+}
+fn launch(hwnd: HWND, kind: Kind) {
     let unavailable = EDITORS.with_borrow_mut(|editors| {
         editors.retain(|p| p.pending.is_some() || !p.child.exited());
-        editors.iter().any(|p| p.pending.is_some() || p.qr == qr)
+        editors
+            .iter()
+            .any(|p| p.pending.is_some() || p.kind == kind)
     });
     if unavailable {
         failure(
             hwnd,
-            if qr {
-                "请先关闭已打开的二维码识别窗口"
-            } else {
-                "请先关闭已打开的拆图编辑器"
+            match kind {
+                Kind::Qr => "请先关闭已打开的二维码识别窗口",
+                Kind::Document => "请先关闭已打开的文档识别窗口",
+                Kind::Split => "请先关闭已打开的拆图编辑器",
             },
         );
         return;
     }
     let Some((image, bitmap, pinned)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        let image = if qr {
+        let image = if kind != Kind::Split {
             Snapshot::recognition(c)
         } else {
             Snapshot::render(c)
@@ -69,7 +83,11 @@ pub(super) fn launch(hwnd: HWND, qr: bool) {
     let launched = std::env::current_exe().and_then(|exe| {
         UiChild::spawn(
             &exe.with_file_name("highlighter-native.exe"),
-            &[if qr { "--qr-ui" } else { "--split-ui" }],
+            &[match kind {
+                Kind::Qr => "--qr-ui",
+                Kind::Document => "--document-ui",
+                Kind::Split => "--split-ui",
+            }],
             true,
         )
     });
@@ -122,7 +140,7 @@ pub(super) fn launch(hwnd: HWND, qr: bool) {
     EDITORS.with_borrow_mut(|s| {
         s.push(EditorProcess {
             child,
-            qr,
+            kind,
             outcome,
             pending: Some((hwnd, bitmap, pinned)),
         })
