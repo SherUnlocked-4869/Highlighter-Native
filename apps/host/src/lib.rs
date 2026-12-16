@@ -427,7 +427,16 @@ fn close_child(child: UiChild) {
             let mut pid = 0;
             if GetWindowThreadProcessId(hwnd, &mut pid) != 0
                 && pid == id as u32
-                && IsWindowVisible(hwnd) != 0
+                && (IsWindowVisible(hwnd) != 0 || {
+                    // The history window normally spends its lifetime hidden.
+                    let mut title = [0u16; 64];
+                    let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+                    len > 0
+                        && title[..len as usize]
+                            .iter()
+                            .copied()
+                            .eq("Highlighter · 剪贴板".encode_utf16())
+                })
             {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }

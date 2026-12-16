@@ -151,7 +151,7 @@ fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .text_color(rgb(0x637486))
-        .child(text.into())
+        .child(Into::<gpui::SharedString>::into(text))
 }
 fn control(id: impl Into<gpui::ElementId>, text: &'static str, enabled: bool) -> Stateful<Div> {
     div()

@@ -184,9 +184,9 @@ fn run() -> Option<()> {
     platform_win::initialize().ok()?;
     let target = Target::current()?;
     let (args, actions) = match args.split_last() {
-        Some((last, args)) if args.len() == 14 && last.starts_with("--toolbar-actions=") => {
+        Some((last, args)) if args.len() == 14 && last.starts_with("--toolbar-actions:") => {
             let flags = last
-                .strip_prefix("--toolbar-actions=")?
+                .strip_prefix("--toolbar-actions:")?
                 .parse::<usize>()
                 .ok()?;
             if flags > 3 {

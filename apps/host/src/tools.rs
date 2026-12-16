@@ -424,7 +424,7 @@ impl Tools {
         };
         let until = Instant::now() + TOOLBAR_LIMIT;
         let options = format!(
-            "--toolbar-actions={}",
+            "--toolbar-actions:{}",
             (self.open_link as u8) | ((self.extras as u8) << 1)
         );
         let snapshot = target.session_args();
