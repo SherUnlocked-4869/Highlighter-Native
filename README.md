@@ -4,7 +4,7 @@
 
 **0.1.0 · 阶段 A 技术样机，尚未通过整体验收。** 支持独立托盘、GPUI 消息列表、原生副屏截图贴图，以及受控输入与媒体实验。默认不注册热键，不导入旧版数据，不设置自启动。
 
-[开发进度](docs/progress.md) · [第三轮实测与待验收项](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
+[开发进度](docs/progress.md) · [第四轮修复与验收状态](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
 
 [阅读重写方案与分阶段验收标准](docs/rust-rewrite-decision-2026-12-16.md)
 
@@ -40,6 +40,8 @@ cargo build --workspace --release --locked
 截图时拖动选区，再拖动画线或输入文字，按回车固定为贴图。左键拖动贴图，右键开启穿透，Ctrl+Shift+F10 恢复。恢复键占用时不开启穿透。前台 Ctrl+C 覆盖系统剪贴板，Esc 关闭。仅在脱敏桌面操作。
 
 ### 独立实验
+
+**当前开发限制见[交接文档](docs/handoff.md)**。单项测试含准备和清理最多 300 秒，已有有效记录禁止重复测试。下表中超过上限的入口仅保留历史说明，不启动。
 
 | release 目录程序 | 作用 |
 |---|---|

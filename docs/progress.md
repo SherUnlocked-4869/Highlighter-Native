@@ -6,7 +6,9 @@
 
 2026-12-16 更新。**阶段 A 未整体验收，未进入 B**。运行说明见 [README](../README.md)。保留[第二轮实测与缺口](benchmarks/stage-a-round2.md)和[首轮数据](benchmarks/stage-a.md)。以下记录按开发时间排列，较早记录中的待办以此处为准。
 
-[第三轮报告和判定](benchmarks/stage-a-round3.md) · 本地未签名样机 `dist/Highlighter-Native-0.1.0-stage-a3-win-x64.zip`。工作区 66 项自动化测试、格式、全特性全目标严格 Clippy、debug 和 release 编译通过。
+[第四轮修复与验收状态](benchmarks/stage-a-round4.md) · 定向编译和 13 项新增自动化用例所在命令均退出 0，副屏完成两项窗口实验和一次并行预览。格式通过。工作区严格 Clippy 曾报预览行切片写法，修正后只复查 motion-lab 通过。未重新构建整个工作区、执行整套回归或打包。
+
+[第三轮报告和判定](benchmarks/stage-a-round3.md) · 本地未签名样机 `dist/Highlighter-Native-0.1.0-stage-a3-win-x64.zip`。工作区 66 项自动化测试、格式、全特性全目标严格 Clippy、debug 和 release 通过的记录仅适用于第三轮。
 
 **新会话先读 [交接文档](handoff.md)**。用户要求最大限度减少测试步骤，禁止重复测试，单项测试最多 5 分钟，含准备和清理。下方历史长测命令不再执行。
 
