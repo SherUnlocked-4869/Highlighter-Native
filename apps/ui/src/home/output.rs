@@ -149,7 +149,7 @@ impl Home {
         cx.notify();
     }
 
-    pub(super) fn output_row(&self, kind: Folder, cx: &mut Context<Self>) -> Div {
+    pub(super) fn output_row(&self, kind: Folder, cx: &Context<Self>) -> Div {
         let folder = &self.folders[kind as usize];
         let detail = if kind == Folder::History {
             "切换目录后，原有截图留在原目录，切回即可查看。"
@@ -190,6 +190,9 @@ impl Home {
                 b.tab_index(0)
                     .on_click(cx.listener(move |home, _, w, cx| home.choose_output(kind, w, cx)))
             });
-        row().child(label).child(entry).child(picker)
+        toolbar::entry(false)
+            .child(label)
+            .child(entry)
+            .child(picker)
     }
 }

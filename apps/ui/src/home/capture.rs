@@ -1,5 +1,211 @@
+use super::toolbar::{entry, group, heading};
 use super::*;
+use highlighter_host::settings::{self as prefs, watermark::Watermark};
 use windows_sys::Win32::Foundation::POINT;
+
+pub(super) struct CaptureForm {
+    pub(super) fields: [Entity<input::TextInput>; 3],
+    date: bool,
+    serial: bool,
+}
+const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
+
+impl CaptureForm {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let mark = Watermark::read();
+        let hints = ["Highlighter_{date}_{time}", "输入水印文字", "0–100"];
+        let values = [
+            prefs::output::template(),
+            mark.content,
+            mark.opacity.to_string(),
+        ];
+        let fields = std::array::from_fn(|i| {
+            let field = input::field(cx, w, NAMES[i], hints[i], 0, values[i].clone());
+            field.update(cx, |f, _| f.compact = true);
+            cx.on_blur(&field.focus_handle(cx), w, move |home, w, cx| {
+                home.save_capture_field(i, w, cx)
+            })
+            .detach();
+            field
+        });
+        Self {
+            fields,
+            date: mark.date,
+            serial: prefs::enabled(prefs::KEEP_SERIAL),
+        }
+    }
+
+    pub(super) fn input_for(&self, label: &str) -> Option<&Entity<input::TextInput>> {
+        NAMES
+            .iter()
+            .position(|name| *name == label)
+            .map(|i| &self.fields[i])
+    }
+}
+
+impl Home {
+    fn save_capture_field(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let field = &self.capture_form.fields[i];
+        if field.read(cx).composing() {
+            return;
+        }
+        let text = field.read(cx).query().trim().to_owned();
+        let result = match i {
+            0 => prefs::output::set_template(&text),
+            1 => {
+                let mut mark = Watermark::read();
+                mark.content = text;
+                mark.save()
+            }
+            _ => {
+                let Ok(n) = text.parse::<i64>() else {
+                    self.message = Some("水印不透明度请输入 0 到 100 之间的整数");
+                    cx.notify();
+                    return;
+                };
+                let mut mark = Watermark::read();
+                mark.opacity = n.clamp(0, 100) as u8;
+                let value = mark.opacity.to_string();
+                field.update(cx, |f, cx| {
+                    if f.query() != value {
+                        let end = f.query().encode_utf16().count();
+                        f.replace_text_in_range(Some(0..end), &value, w, cx);
+                    }
+                });
+                mark.save()
+            }
+        };
+        self.message = result.err();
+        cx.notify();
+    }
+
+    fn capture_field(
+        &self,
+        name: &'static str,
+        detail: &'static str,
+        field: &Entity<input::TextInput>,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let input = field.clone();
+        let box_ = div()
+            .min_w_0()
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0xd7e1ec))
+            .bg(rgb(0xffffff))
+            .when(narrow, |v| v.w(px(108.)))
+            .when(!narrow, |v| v.w(gpui::relative(0.45)))
+            .capture_key_down(cx.listener(move |home, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "enter" && !input.read(cx).composing() {
+                    w.focus(&home.focus, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(field.clone());
+        self.spot(name, entry(false))
+            .child(general::label(name, detail))
+            .child(box_)
+    }
+
+    pub(super) fn capture_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
+        let toggle = |name: &'static str, detail: &'static str, on: bool, last: bool| {
+            self.spot(name, entry(last))
+                .child(general::label(name, detail))
+                .child(
+                    switch(name, name, on).on_click(cx.listener(move |home, _, w, cx| {
+                        let next = !on;
+                        let saved = match name {
+                            "一键快速保存" => return home.send(FAST_SAVE, w, cx),
+                            "截图时隐藏主界面" => return home.send(INCLUDE_HOME, w, cx),
+                            "截图工具栏显示取色" => return home.send(SHOW_PICKER, w, cx),
+                            "序号跨截图保留" => prefs::set(prefs::KEEP_SERIAL, next)
+                                .then(|| home.capture_form.serial = next),
+                            "记录截图历史" => {
+                                gallery::set_enabled(next).then(|| home.keep_shots = next)
+                            }
+                            "水印附加日期" => {
+                                let mut mark = Watermark::read();
+                                mark.date = next;
+                                mark.save().ok().map(|_| home.capture_form.date = next)
+                            }
+                            "双击复制截图" => prefs::set(prefs::DOUBLE_COPY, next)
+                                .then(|| home.double_copy = next),
+                            _ => None,
+                        };
+                        home.message = saved.is_none().then_some("无法保存截图设置");
+                        cx.notify();
+                    })),
+                )
+        };
+        let field = |i: usize, detail| {
+            self.capture_field(NAMES[i], detail, &self.capture_form.fields[i], i == 2, cx)
+        };
+        let form = group()
+            .child(toggle(
+                "一键快速保存",
+                "保存时直接写入截图导出目录。",
+                self.states & (1 << 15) != 0,
+                false,
+            ))
+            .child(toggle(
+                "截图时隐藏主界面",
+                "开始截图时自动隐藏主窗口，截图结束或取消后恢复。",
+                self.states & (1 << 13) == 0,
+                false,
+            ))
+            .child(self.spot("长截图默认方向", self.direction(cx)))
+            .child(self.spot("截图导出目录", self.output_row(Folder::Export, cx)))
+            .child(field(
+                0,
+                "在时间戳后附加名称，支持 {app}、{date}、{time}、{datetime}。",
+            ))
+            .child(toggle(
+                "序号跨截图保留",
+                "开启后本次运行的多张截图连续编号，关闭后每张从 1 开始。",
+                self.capture_form.serial,
+                false,
+            ))
+            .child(toggle(
+                "记录截图历史",
+                "将截图成品保存在本机，关闭后保留已有记录。",
+                self.keep_shots,
+                false,
+            ))
+            .child(self.capture_field(
+                "历史数量上限",
+                "10–1000 张，达到上限后从最早的历史开始清理。",
+                &self.shot_limit,
+                true,
+                cx,
+            ))
+            .child(self.spot("截图历史存储目录", self.output_row(Folder::History, cx)))
+            .child(self.capture_field(
+                "截图选区遮罩",
+                "支持十六进制颜色或 rgba。",
+                &self.mask,
+                false,
+                cx,
+            ))
+            .child(field(1, "选择水印工具时使用的默认文字。"))
+            .child(field(2, "0–100%"))
+            .child(toggle(
+                "水印附加日期",
+                "在水印文字后附加年月日和时分秒。",
+                self.capture_form.date,
+                false,
+            ))
+            .child(toggle("双击复制截图", "", self.double_copy, false))
+            .child(toggle(
+                "截图工具栏显示取色",
+                "在选区工具栏中显示取色工具。",
+                self.states & (1 << 14) != 0,
+                true,
+            ));
+        container.child(heading("截图与输出")).child(form)
+    }
+}
 
 impl Home {
     pub(super) fn ask_delay(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -122,7 +328,7 @@ impl Home {
     pub(super) fn direction(&self, cx: &Context<Self>) -> Div {
         let horizontal = self.states & (1 << 22) != 0;
         let label = if horizontal { "横向" } else { "纵向" };
-        row()
+        entry(false)
             .child(div().flex_1().text_size(px(14.)).child("长截图默认方向"))
             .child(
                 control("long-direction", label, false)

@@ -53,6 +53,7 @@ impl Home {
             (3, "截图导出目录") => Some(&self.folders[Folder::Export as usize].path),
             (3, "截图历史存储目录") => Some(&self.folders[Folder::History as usize].path),
             (3, "历史数量上限") => Some(&self.shot_limit),
+            (3, _) => self.capture_form.input_for(label),
             _ => None,
         };
         if let Some(input) = field {
