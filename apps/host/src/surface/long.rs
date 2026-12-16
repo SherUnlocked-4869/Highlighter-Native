@@ -339,7 +339,14 @@ fn ready(hwnd: HWND) {
         Reply::Output(action, w, h, bytes) => {
             let result = if action == Button::Pin {
                 let owner = crate::STATE.with_borrow(|s| s.icon.hWnd);
-                pin_image(owner, hwnd, w as i32, h as i32, &bytes)
+                let origin =
+                    change(hwnd, |s| (s.overlay, s.horizontal)).and_then(|(window, horizontal)| {
+                        overlay::area(window).map(|a| (a, horizontal))
+                    });
+                origin
+                    .is_some_and(|origin| {
+                        pin_pixels(owner, hwnd, w as i32, h as i32, &bytes, Some(origin))
+                    })
                     .then_some(())
                     .ok_or("无法创建贴图，请保存为文件")
             } else {

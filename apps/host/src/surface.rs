@@ -8,6 +8,7 @@ pub(crate) mod export;
 mod ime;
 mod live;
 pub(super) mod long;
+mod long_view;
 pub(super) mod modes;
 mod ocr;
 mod output_style;
@@ -355,6 +356,9 @@ fn interrupt(hwnd: HWND, msg: u32) {
     }
     update(hwnd, |c| {
         c.zoom.interrupt();
+        if let Some(view) = c.editor.pin.long.as_mut() {
+            view.interrupt();
+        }
         if c.anchor.take().is_some() {
             c.selection = Area::default();
             unsafe {
@@ -497,7 +501,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     Err("无法核对剪贴板，未复制")
                 } else {
                     CANVASES
-                        .with_borrow(|all| all.get(&hwnd).and_then(dib::Packed::render))
+                        .with_borrow(|all| all.get(&hwnd).and_then(long_view::pack))
                         .ok_or("未复制，无法生成图片")
                 };
                 // EmptyClipboard may dispatch more messages; release the canvas borrow first.
@@ -632,6 +636,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             | WM_LBUTTONDBLCLK
             | WM_MOUSEMOVE
             | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
             | WM_LBUTTONUP
             | WM_KEYDOWN
             | WM_CHAR
@@ -657,7 +662,17 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         {
             SetFocus(hwnd);
         }
+        if long_view::event(hwnd, msg, wp, p) {
+            return 0;
+        }
         match msg {
+            WM_SETCURSOR
+                if wp == hwnd as usize
+                    && (lp & 0xffff) as u32 == HTCLIENT
+                    && long_view::cursor(hwnd) =>
+            {
+                return 1;
+            }
             WM_SETCURSOR
                 if wp == hwnd as usize
                     && (lp & 0xffff) as u32 == HTCLIENT
@@ -682,7 +697,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     if c.editing && !c.pinned && !c.editor.busy() {
                         output_style::enforce_budget(c);
                     }
-                    if !c.paint_window(dc) {
+                    if !long_view::paint(c, dc) {
                         // Do not leave an unmasked base image in the dirty region
                         // if painting any annotation failed.
                         FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
@@ -693,7 +708,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         panel.paint(dc, c);
                     }
                     if c.pinned && c.pass.interactive() {
-                        c.editor.recognition.paint(dc, c.screen, c.selection);
+                        c.editor
+                            .recognition
+                            .paint(dc, c.screen, c.selection, c.pin_view());
                     }
                     if c.pinned {
                         live::paint(hwnd, dc, c);
@@ -772,6 +789,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
                 pin::opacity_wheel(hwnd, p, (wp >> 16) as i16);
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK
+                if pin::interactive_id(hwnd).is_some()
+                    && ocr::review_hit(hwnd, p, msg == WM_LBUTTONDBLCLK) =>
+            {
+                return 0;
             }
             WM_LBUTTONDBLCLK if pin::interactive_id(hwnd).is_some() => {
                 DestroyWindow(hwnd);
@@ -1042,7 +1065,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     && GetKeyState(VK_SHIFT.into()) >= 0
                     && GetKeyState(VK_MENU.into()) >= 0 =>
             {
-                zoom::reset(hwnd);
+                long_view::reset(hwnd);
             }
             WM_KEYDOWN
                 if matches!(wp as u16, VK_C | VK_I | VK_O | VK_S)
@@ -1190,7 +1213,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else {
                         None
                     };
-                    placement::display_changed(hwnd, a, pinned, suggested);
+                    if !long_view::arrange(hwnd, suggested, false) {
+                        placement::display_changed(hwnd, a, pinned, suggested);
+                    }
                 }
             }
             WM_WINDOWPOSCHANGING if lp != 0 => {
@@ -1324,16 +1349,34 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
     }
 }
 pub(super) fn pin_image(owner: HWND, panel: HWND, width: i32, height: i32, pixels: &[u8]) -> bool {
+    pin_pixels(owner, panel, width, height, pixels, None)
+}
+
+fn pin_pixels(
+    owner: HWND,
+    panel: HWND,
+    width: i32,
+    height: i32,
+    pixels: &[u8],
+    long: Option<(Area, bool)>,
+) -> bool {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as _,
         ..Default::default()
     };
     unsafe {
-        if GetMonitorInfoW(
-            MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST),
-            &mut info,
-        ) == 0
-        {
+        let monitor = if let Some((a, _)) = long {
+            MonitorFromPoint(
+                POINT {
+                    x: a.x + a.w / 2,
+                    y: a.y + a.h / 2,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            )
+        } else {
+            MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST)
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
             return false;
         }
     }
@@ -1349,7 +1392,11 @@ pub(super) fn pin_image(owner: HWND, panel: HWND, width: i32, height: i32, pixel
     canvas.selection = source;
     canvas.pinned = true;
     canvas.editing = true;
-    canvas.screen = canvas.zoom.fit_image(source, info.rcWork);
+    if let Some((anchor, horizontal)) = long {
+        long_view::place(&mut canvas, anchor, info.rcWork, horizontal, panel);
+    } else {
+        canvas.screen = canvas.zoom.fit_image(source, info.rcWork);
+    }
     let screen = canvas.screen;
     if unsafe { GetForegroundWindow() } != panel {
         return false;

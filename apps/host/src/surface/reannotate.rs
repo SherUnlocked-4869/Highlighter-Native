@@ -174,7 +174,9 @@ fn make_editor(pin: &Canvas, target: Target, work: RECT) -> Option<Canvas> {
     if ww < 320 || wh < 100 {
         return None;
     }
-    let display = pin.screen;
+    let mut display = pin.pin_view();
+    display.x += pin.screen.x;
+    display.y += pin.screen.y;
     let sx = |n| scaled(n, display.w, pin.selection.w);
     let sy = |n| scaled(n, display.h, pin.selection.h);
     let width = sx(content.w).max(1);
@@ -354,6 +356,7 @@ fn position(old: &Canvas, new: &mut Canvas) {
     new.zoom = old.zoom;
     new.zoom.interrupt();
     new.editor.pin = pin::renew(&old.editor.pin);
+    long_view::after_edit(old, new, before, after);
 }
 
 // Recognition uses a separate, undecorated result. The editor's shaped

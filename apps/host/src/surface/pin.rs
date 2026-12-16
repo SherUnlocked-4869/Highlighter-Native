@@ -7,6 +7,7 @@ pub(super) use badge::move_badge;
 #[derive(Default)]
 pub(super) struct Info {
     pub(super) id: u64,
+    pub(super) long: Option<Box<long_view::View>>,
     opacity: u8,
     wheel: i32,
     badge: HWND,
@@ -97,9 +98,28 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         if menu.is_null() {
             return;
         }
+        let long = long_view::active(hwnd);
         AppendMenuW(menu, MF_STRING, 17, w!("重新标注"));
-        AppendMenuW(menu, MF_STRING, 1, w!("复制图片\tCtrl+C"));
-        AppendMenuW(menu, MF_STRING, 2, w!("保存图片\tCtrl+S"));
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            1,
+            if long {
+                w!("复制原图\tCtrl+C")
+            } else {
+                w!("复制图片\tCtrl+C")
+            },
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            2,
+            if long {
+                w!("保存原图…\tCtrl+S")
+            } else {
+                w!("保存图片\tCtrl+S")
+            },
+        );
         AppendMenuW(menu, MF_STRING, 8, w!("识字"));
         AppendMenuW(menu, MF_STRING, 14, w!("翻译"));
         AppendMenuW(menu, MF_STRING, 12, w!("表格识别"));
@@ -119,7 +139,16 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
                 );
             }
             AppendMenuW(menu, MF_STRING, 9, w!("复制全部文字"));
-            AppendMenuW(menu, MF_STRING, 10, w!("纯文本"));
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                10,
+                if switch.is_some() {
+                    w!("查看完整译文")
+                } else {
+                    w!("纯文本")
+                },
+            );
             AppendMenuW(menu, MF_STRING, 11, w!("隐藏识别结果"));
         }
         AppendMenuW(menu, MF_STRING, 3, w!("收录识字\tCtrl+Shift+O"));
@@ -174,7 +203,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             1 => execute(hwnd, Action::Copy),
             2 => execute(hwnd, Action::Save),
             3 => execute(hwnd, Action::Recognize),
-            4 => zoom::reset(hwnd),
+            4 => long_view::reset(hwnd),
             5 => change(hwnd, Request::Enable),
             6 => change(hwnd, Request::Recover),
             7 => {
@@ -356,6 +385,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
         update(hwnd, |c| {
             c.editor.pin = Info {
                 id: new_id(),
+                long: c.editor.pin.long.take(),
                 opacity: 100,
                 ..Default::default()
             }
