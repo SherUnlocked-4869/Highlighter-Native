@@ -40,6 +40,10 @@ use windows_sys::{
 const TRAY: u32 = WM_APP + 1;
 const SHOW_TOOLS: u32 = WM_APP + 2;
 const UI_IDLE: u32 = WM_APP + 20;
+const UI_EXPLAIN: u32 = WM_APP + 55;
+// Only an event on a live home child's inherited pipe can authorize this
+// read. The posted message has no payload and consumes the event only once.
+static EXPLANATION: std::sync::Mutex<Option<(u32, u32, Instant)>> = std::sync::Mutex::new(None);
 const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
 const RECOVER_PINS: usize = 9;
@@ -67,12 +71,23 @@ impl Warm {
         });
         let idle = Arc::new(AtomicU64::new(0));
         let latest = idle.clone();
+        let pid = child.id();
         let target = hwnd as usize;
         std::thread::spawn(move || {
             let mut data = [0u8; 8];
             while events.read_exact(&mut data).is_ok() {
-                latest.store(u64::from_le_bytes(data), Ordering::Release);
-                if unsafe { PostMessageW(target as HWND, UI_IDLE, 0, 0) } == 0 {
+                let event = u64::from_le_bytes(data);
+                let message = if event & home::EXPLAIN_SIGNAL == home::EXPLAIN_SIGNAL {
+                    let Ok(mut request) = EXPLANATION.lock() else {
+                        break;
+                    };
+                    *request = Some((pid, event as u32, Instant::now()));
+                    UI_EXPLAIN
+                } else {
+                    latest.store(event, Ordering::Release);
+                    UI_IDLE
+                };
+                if unsafe { PostMessageW(target as HWND, message, 0, 0) } == 0 {
                     break;
                 }
             }
@@ -141,7 +156,7 @@ struct Host {
     click: tray::Click,
     game_mode: bool,
     include_home: bool,
-    open_models: bool,
+    home_route: usize,
     hide_picker: bool,
     fast_save: bool,
     restored: u32,
@@ -401,10 +416,19 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             TRAY => return tray::event(hwnd, wp, lp),
             WM_TIMER if wp == tray::TIMER => tray::fire(hwnd),
             REOPEN if wp == home::OPEN_MODELS => {
-                STATE.with_borrow_mut(|s| s.open_models = true);
-                open_ui(hwnd);
+                home::open_route(hwnd, wp);
             }
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
+            UI_EXPLAIN => {
+                let request = EXPLANATION.lock().ok().and_then(|mut event| event.take());
+                if let Some((pid, sequence, time)) = request
+                    && time.elapsed() < Duration::from_secs(2)
+                    && home::owns(pid)
+                    && !STATE.with_borrow(|s| s.game_mode)
+                {
+                    tools::explain_clipboard(hwnd, sequence);
+                }
+            }
             UI_IDLE => {
                 tools::recording(hwnd, false);
                 STATE.with_borrow_mut(|s| {
@@ -641,7 +665,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             click: tray::Click::default(),
             game_mode: false,
             include_home: false,
-            open_models: false,
+            home_route: 0,
             hide_picker: false,
             fast_save: false,
             restored,

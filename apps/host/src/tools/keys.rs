@@ -19,6 +19,15 @@ const IDS: [i32; N] = [
     70,
     71,
     72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
 ];
 const DEFAULTS: [u32; 3] = [
     (VK_F1 as u32) << 16,
@@ -224,6 +233,21 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
     match command {
         Some(SELECTION_KEY) => show_selection(Target::current()),
         Some(CLIPBOARD) => open_clipboard(None),
+        Some(
+            command @ (home::CHAT
+            | home::CHAT_SELECTED
+            | home::TRANSLATION
+            | home::TRANSLATE_SELECTED
+            | home::OPEN_GALLERY),
+        ) => home::open_route(hwnd, command),
+        Some(command @ (home::PIN_LOCAL | home::OPEN_PICTURES | home::EXIT_THROUGH)) => {
+            home::picture_action(hwnd, command)
+        }
+        Some(home::EXPLAIN_CLIPBOARD) => {
+            let sequence =
+                unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+            relay::explain_clipboard(hwnd, sequence);
+        }
         Some(command) => surface::region(hwnd, command),
         None => {}
     }

@@ -34,7 +34,10 @@ pub fn clipboard_panel_size() -> Option<(u16, u16)> {
     Some((value as u16, (value >> 16) as u16))
 }
 pub fn save_clipboard_panel_size(width: u16, height: u16) -> bool {
-    preferences::set(CLIP_PANEL_SIZE, u32::from(width) | (u32::from(height) << 16))
+    preferences::set(
+        CLIP_PANEL_SIZE,
+        u32::from(width) | (u32::from(height) << 16),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,12 +251,23 @@ pub const REGION_FULL: usize = 33;
 pub const REGION_FOCUS: usize = 34;
 pub const REGION_DELAY: usize = 35;
 pub const LONG_DIRECTION: usize = 36;
+pub const CHAT: usize = 37;
+pub const CHAT_SELECTED: usize = 38;
+pub const EXPLAIN_CLIPBOARD: usize = 39;
+pub const TRANSLATION: usize = 40;
+pub const TRANSLATE_SELECTED: usize = 41;
+pub const OPEN_GALLERY: usize = 42;
+pub const PIN_LOCAL: usize = 43;
+pub const OPEN_PICTURES: usize = 44;
+pub const EXIT_THROUGH: usize = 45;
+pub const TAKE_ROUTE: usize = 46;
+pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 15] = [
+pub const KEY_COMMANDS: [usize; 24] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -269,6 +283,15 @@ pub const KEY_COMMANDS: [usize; 15] = [
     REGION_FULL,
     REGION_FOCUS,
     REGION_DELAY,
+    CHAT,
+    CHAT_SELECTED,
+    EXPLAIN_CLIPBOARD,
+    TRANSLATION,
+    TRANSLATE_SELECTED,
+    OPEN_GALLERY,
+    PIN_LOCAL,
+    OPEN_PICTURES,
+    EXIT_THROUGH,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -350,6 +373,40 @@ pub(super) fn owns(pid: u32) -> bool {
         })
 }
 
+pub(crate) fn open_route(host: HWND, command: usize) {
+    STATE.with_borrow_mut(|s| s.home_route = command);
+    open_ui(host);
+}
+
+pub(crate) fn picture_action(host: HWND, command: usize) {
+    match command {
+        PIN_LOCAL => image_pin::file::open(host),
+        EXIT_THROUGH => surface::recover_all(host),
+        OPEN_PICTURES => {
+            use std::os::windows::ffi::OsStrExt;
+            let path = match surface::export::directory() {
+                Ok(path) => path,
+                Err(message) => return tools::surface_notice(message),
+            };
+            let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let opened = unsafe {
+                ShellExecuteW(
+                    host,
+                    w!("open"),
+                    path.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if opened as isize <= 32 {
+                tools::surface_notice("无法打开截图目录");
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     let mut pid = 0;
     if unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0 || !owns(pid) {
@@ -357,8 +414,11 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     match command {
         STATUS => {}
-        OPEN_MODELS => {
-            return STATE.with_borrow_mut(|s| std::mem::take(&mut s.open_models) as isize);
+        TAKE_ROUTE => {
+            return STATE.with_borrow_mut(|s| std::mem::take(&mut s.home_route) as isize);
+        }
+        PIN_LOCAL | OPEN_PICTURES | EXIT_THROUGH if !STATE.with_borrow(|s| s.game_mode) => {
+            picture_action(host, command);
         }
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
         CLIP_COUNTS => return tools::clipboard_counts(),
