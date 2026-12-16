@@ -487,8 +487,10 @@ impl Panel {
             }
         } else if !mods.modified() && matches!(key, "enter" | "space") {
             return false;
-        } else if ocr && matches!(key, "pageup" | "pagedown" | "home" | "end") {
-            return false;
+        } else if ocr && !mods.modified() && matches!(key, "pageup" | "pagedown" | "home" | "end") {
+            // Stop::History is also the dialog's close button. Never let
+            // Home/End jump to a different record underneath an OCR result.
+            self.scroll_sheet(key, cx);
         } else if ocr
             && (mods == Modifiers::control() || mods == Modifiers::control_shift())
             && key == "t"

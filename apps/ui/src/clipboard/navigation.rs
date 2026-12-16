@@ -131,6 +131,19 @@ fn preview_offset(key: &str, current: Pixels, viewport: Pixels, maximum: Pixels)
 }
 
 impl Panel {
+    pub(super) fn scroll_sheet(&self, key: &str, cx: &mut Context<Self>) {
+        let scroll = &self.nav.scroll;
+        let mut position = scroll.offset();
+        position.y = preview_offset(
+            key,
+            position.y,
+            scroll.bounds().size.height,
+            scroll.max_offset().y,
+        );
+        scroll.set_offset(position);
+        cx.notify();
+    }
+
     pub(super) fn move_from_key(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
         if !self.search_ready(cx) {
             return;
@@ -138,7 +151,13 @@ impl Panel {
         if self.nav.focused(w) == Some(Stop::Search) {
             if step > 0 {
                 w.focus(self.nav.handle(Stop::History), cx);
-                self.move_by(step, cx);
+                if self.scan.busy() {
+                    // Down can beat the debounced archive search. Keep the
+                    // navigation with that scan, never a copy/paste request.
+                    self.scan.advance = true;
+                } else {
+                    self.move_by(step, cx);
+                }
             }
             return;
         }
@@ -254,20 +273,7 @@ impl Panel {
             return true;
         }
         if self.preview && !matches!(key, "home" | "end") {
-            if matches!(stop, Stop::Recognize | Stop::KeepText | Stop::CopyText) {
-                self.invalidate_intent();
-                w.focus(self.nav.handle(Stop::History), cx);
-            }
-            let scroll = &self.nav.scroll;
-            let mut position = scroll.offset();
-            position.y = preview_offset(
-                key,
-                position.y,
-                scroll.bounds().size.height,
-                scroll.max_offset().y,
-            );
-            scroll.set_offset(position);
-            cx.notify();
+            self.scroll_sheet(key, cx);
         } else {
             let bounds = self.list.viewport_bounds();
             let visible = (self.list.logical_scroll_top().item_ix..self.grid.len())

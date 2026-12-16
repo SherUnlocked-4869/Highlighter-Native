@@ -28,6 +28,7 @@ struct Results {
 
 #[derive(Default)]
 pub(super) struct Scan {
+    pub(super) advance: bool,
     query: String,
     revision: u64,
     previous: Option<usize>,
@@ -145,6 +146,20 @@ impl Panel {
                 this.show_results(change, cx);
                 if recent.is_some() {
                     this.recent = recent;
+                }
+                if std::mem::take(&mut this.scan.advance)
+                    && !this.parked
+                    && !this.rows.is_empty()
+                    && this.search_ready(cx)
+                {
+                    let focus = this.nav.handle(Stop::History).clone();
+                    if this
+                        .window
+                        .update(cx, |_, w, _| w.is_window_active() && focus.is_focused(w))
+                        .unwrap_or(false)
+                    {
+                        this.move_by(1, cx);
+                    }
                 }
             });
         });
