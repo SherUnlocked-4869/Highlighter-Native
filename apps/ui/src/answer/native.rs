@@ -164,11 +164,10 @@ impl Answer {
                     unsafe {
                         ShowWindow(hwnd, SW_HIDE);
                     }
-                    if this.busy() {
-                        this.stop("窗口已隐藏，生成已中断", w, cx);
-                    } else {
-                        this.arm_reclaim(w, cx);
-                    }
+                    // A hidden window still owns its in-flight round. Finish
+                    // persists the transcript and re-arms reclamation if the
+                    // user has not brought it back through the tray.
+                    this.arm_reclaim(w, cx);
                 }
             }
         })
