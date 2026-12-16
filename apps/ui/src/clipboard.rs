@@ -125,6 +125,8 @@ struct Panel {
     session: bool,
     parked: bool,
     release_task: Option<Task<()>>,
+    presentation: u64,
+    paste_feedback: Option<Task<()>>,
     search: Entity<input::TextInput>,
     nav: Navigation,
     query: String,
@@ -354,8 +356,23 @@ impl Panel {
                 }
                 cx.notify();
             } else if this.session {
+                this.presentation = this.presentation.wrapping_add(1);
+                this.paste_feedback.take();
                 if std::mem::take(&mut this.parked) {
                     this.release_task.take();
+                    if matches!(
+                        this.status,
+                        paste::COPIED
+                            | paste::CANCELLED
+                            | paste::SENT
+                            | "已复制，可在目标应用粘贴。"
+                    ) {
+                        this.status = if this.recording.is_some() {
+                            "正在记录"
+                        } else {
+                            "记录已暂停"
+                        };
+                    }
                     // A direct lookup or screenshot can arrive before the
                     // host brings this window forward. Keep its selection.
                     if let Some(request) = this.visible_preview() {
@@ -400,6 +417,8 @@ impl Panel {
             session: false,
             parked: false,
             release_task: None,
+            presentation: 0,
+            paste_feedback: None,
             search,
             nav,
             query: String::new(),
@@ -720,6 +739,7 @@ impl Panel {
         self.apply_options(options, cx);
     }
     fn apply_options(&mut self, mut options: u32, cx: &mut Context<Self>) {
+        self.paste_feedback.take();
         self.invalidate_intent();
         self.confirming = false;
         self.stop_reads();
@@ -1104,7 +1124,7 @@ impl Panel {
                             Ok(_) if action.recognized.is_some() => {
                                 this.copy_notice(action, "已复制文字");
                             }
-                            Ok(_) => this.status = "已复制到系统剪贴板",
+                            Ok(_) => this.status = "已复制，可在目标应用粘贴。",
                             Err(message) => this.copy_notice(action, message),
                         }
                     } else if this.status == "正在准备复制…"

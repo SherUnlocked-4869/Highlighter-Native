@@ -1,5 +1,6 @@
 //! Pasting is initiated only by an explicit panel action. Never send keys
 //! while the panel, a different process, or another control has focus.
+mod feedback;
 use super::*;
 use platform_win::{paste::Destination, selection::Target};
 use std::time::{Duration, Instant};
@@ -8,8 +9,9 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const COPIED: &str = "已复制，原窗口不可用，请手动粘贴";
-const CANCELLED: &str = "剪贴板已变化，已取消粘贴";
+pub(super) const COPIED: &str = "已复制，无法自动粘贴。请在目标输入框手动粘贴。";
+pub(super) const CANCELLED: &str = "粘贴已取消：剪贴板内容已变化，请重新选择记录。";
+pub(super) const SENT: &str = "已发送粘贴，请在目标应用查看。";
 
 fn dispatch(destination: Destination, receipt: &native::Published) -> &'static str {
     let held = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
@@ -55,7 +57,7 @@ fn dispatch(destination: Destination, receipt: &native::Published) -> &'static s
     }
     let sent = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
     if sent == keys.len() as u32 {
-        "已发送粘贴"
+        SENT
     } else {
         COPIED
     }
@@ -145,17 +147,30 @@ impl Panel {
             return;
         }
         let window = dest.window as HWND;
-        if unsafe { GetForegroundWindow() != panel || SetForegroundWindow(window) == 0 } {
+        if unsafe { GetForegroundWindow() != panel } {
             return;
         }
+        let restoring = unsafe { SetForegroundWindow(window) != 0 };
         self.hide(w, cx);
         // A cross-thread activation can complete after SetForegroundWindow.
         // Wait only for this single handoff, abandoning it on any other switch.
         let start = Instant::now();
         let panel = panel as usize;
+        let presentation = self.presentation;
         self.publishing = true;
         cx.spawn_in(w, async move |this, cx| {
             let result = loop {
+                if !restoring
+                    || !this
+                        .read_with(cx, |this, _| {
+                            this.presentation == presentation
+                                && this.parked
+                                && this.options & prefs::ENABLED != 0
+                        })
+                        .unwrap_or(false)
+                {
+                    break COPIED;
+                }
                 let active = unsafe { GetForegroundWindow() } as usize;
                 if !receipt.current() {
                     break CANCELLED;
@@ -177,9 +192,31 @@ impl Panel {
                     .timer(Duration::from_millis(12))
                     .await;
             };
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, w, cx| {
                 this.publishing = false;
-                this.status = result;
+                if this.presentation == presentation && this.parked {
+                    this.status = result;
+                    if result != SENT
+                        && this.session
+                        && this.options & prefs::ENABLED != 0
+                        && let Some(hwnd) = home::handle(w)
+                        && let Some(popup) = feedback::Popup::show(hwnd, result == CANCELLED)
+                    {
+                        // Owned by this presentation, immediately retired on
+                        // reopening. Only the two-pixel countdown is animated.
+                        this.paste_feedback = Some(cx.spawn(async move |_, cx| {
+                            let start = Instant::now();
+                            while start.elapsed() < Duration::from_secs(4) {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(80))
+                                    .await;
+                                popup.remaining(
+                                    4000u32.saturating_sub(start.elapsed().as_millis() as u32),
+                                );
+                            }
+                        }));
+                    }
+                }
                 cx.notify();
             });
         })
