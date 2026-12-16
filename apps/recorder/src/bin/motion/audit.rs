@@ -8,6 +8,8 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+#[path = "coverage.rs"]
+mod coverage;
 #[path = "timing.rs"]
 mod timing;
 
@@ -82,7 +84,7 @@ fn read_video(guard: &Guard, path: &Path, fps: u32, slots: &Slots) -> io::Result
             .args([
                 "-an",
                 "-vf",
-                "crop=1080:2:0:64,format=gray,settb=AVTB,showinfo=checksum=0",
+                coverage::FILTER,
                 "-fps_mode",
                 "passthrough",
                 "-f",
@@ -97,7 +99,7 @@ fn read_video(guard: &Guard, path: &Path, fps: u32, slots: &Slots) -> io::Result
     let total = slots.ids.len() as u32 + fps;
     let check = std::thread::spawn(move || timing::video_pts(BufReader::new(pts), fps, total));
     let result = (|| {
-        let mut row = [0; 2160];
+        let mut row = [0; coverage::WIDTH * 8];
         for (slot, id) in std::iter::repeat_n(WARMUP, fps as usize)
             .chain(slots.ids.iter().copied())
             .enumerate()
@@ -106,7 +108,8 @@ fn read_video(guard: &Guard, path: &Path, fps: u32, slots: &Slots) -> io::Result
             if slot.is_multiple_of(fps as usize) {
                 guard.progress();
             }
-            for y in [0, 1080] {
+            coverage::image(&row, id, fps)?;
+            for y in [0, coverage::WIDTH] {
                 let decoded = marker(|x| row[y + x]);
                 if decoded != Some(id) {
                     return Err(io::Error::other(format!(
@@ -159,7 +162,7 @@ pub fn check(
             count - drawn,
             drawn - received
         )?;
-    } else if dir.join("result.txt").try_exists()? {
+    } else {
         let path = dir.join("result.txt");
         let meta = fs::symlink_metadata(&path)?;
         if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() > 1024 * 1024 {
@@ -174,6 +177,8 @@ pub fn check(
                 .split_whitespace()
                 .any(|s| s == format!("fps={fps}"))
             || !log.lines().any(|line| line.starts_with("capture_ms="))
+            || log.lines().filter(|l| l.starts_with("result=")).count() != 1
+            || log.lines().last() != Some("result=Ok(())")
         {
             return Err(io::Error::other(
                 "recording incomplete or log does not match",
@@ -188,9 +193,16 @@ pub fn check(
         100. * missing as f64 / count as f64,
         count + fps
     )?;
-    // Preserve both measurements even if the first pulse already fails.
+    // Preserve both endpoint measurements even on a failed coverage check.
     let first = timing::check_sync(guard, &path, log, 1);
     let last = timing::check_sync(guard, &path, log, count / fps);
+    let seconds = count / fps + 1;
+    let audio_error = coverage::sound(guard, &path, seconds)?;
+    writeln!(
+        log,
+        "motion_lanes=2 checked_pulses={seconds} pcm_samples={} max_audio_pts_error_us={audio_error}",
+        seconds * 48000
+    )?;
     first?;
     last?;
     if missing * 200 >= count {

@@ -3,13 +3,13 @@
 use super::{Guard, Path, Write, ffmpeg, io};
 use std::io::BufRead;
 
-fn field(line: &str, name: &str) -> io::Result<i64> {
+pub(super) fn field(line: &str, name: &str) -> io::Result<i64> {
     line.split_once(name)
         .and_then(|(_, value)| value.split_ascii_whitespace().next())
         .and_then(|s| s.parse().ok())
         .ok_or(io::Error::other("missing decoded timestamp"))
 }
-fn info(line: &str, audio: bool) -> bool {
+pub(super) fn info(line: &str, audio: bool) -> bool {
     line.contains(if audio {
         "Parsed_ashowinfo_"
     } else {

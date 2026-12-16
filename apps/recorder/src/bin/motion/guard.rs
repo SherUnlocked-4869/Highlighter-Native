@@ -53,12 +53,21 @@ impl Guard {
                         Ok(()) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if let Some(log) = log.as_mut() {
-                                let _ =
-                                    writeln!(log, "result=timeout idle_ms={}", limit.as_millis());
-                            }
                             unsafe {
                                 TerminateJobObject(active.as_raw_handle(), 124);
+                            }
+                            // A blocked volume must not keep the watchdog alive.
+                            if let Some(mut log) = log.take() {
+                                let (done, wait) = mpsc::channel();
+                                let _ = std::thread::Builder::new().spawn(move || {
+                                    let _ = writeln!(
+                                        log,
+                                        "result=timeout idle_ms={}",
+                                        limit.as_millis()
+                                    );
+                                    let _ = done.send(());
+                                });
+                                let _ = wait.recv_timeout(Duration::from_millis(250));
                             }
                             std::process::exit(124);
                         }
