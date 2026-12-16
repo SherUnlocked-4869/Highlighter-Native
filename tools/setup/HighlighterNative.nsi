@@ -16,24 +16,29 @@ AllowSkipFiles off
 Name "${PRODUCT}"
 OutFile "${DESTINATION}"
 InstallDir "${ROOT}"
+InstallDirRegKey HKCU "${UNKEY}" "InstallLocation"
 BrandingText "Highlighter Native    /    Windows 11 x64"
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${VERSION}.${REVISION}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "Highlighter Native · Windows 11 x64 安装程序"
 VIAddVersionKey "CompanyName" "Highlighter Native"
 VIAddVersionKey "LegalCopyright" "Highlighter Native contributors"
-VIAddVersionKey "FileVersion" "${VERSION}.0"
+VIAddVersionKey "FileVersion" "${VERSION}.${REVISION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-x64.exe"
+VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-r${REVISION}-x64.exe"
 
 !define MUI_ICON "${ICONFILE}"
 !define MUI_UNICON "${ICONFILE}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 Highlighter Native"
-!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · 阶段 A 试用版$\r$\n$\r$\n安装到当前账户的独立目录$\r$\n${ROOT}$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n使用工具需要扩展副屏。更新前请先保存内容，并从托盘退出已运行的 Native 版本。"
+!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · 阶段 A 试用版$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n使用工具需要扩展副屏。更新前请保存内容，并从托盘退出已运行的 Native 版本。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_DIRECTORYPAGE_TEXT_TOP "直接输入完整路径，或点击「浏览」选择位置。请使用有写入权限的独立文件夹，例如 D:\应用\Highlighter Native。$\r$\n$\r$\n新截图将保存在安装目录下的 Screenshots 文件夹。更换位置时，旧截图仍保留在原处。"
+!define MUI_DIRECTORYPAGE_TEXT_DESTINATION "安装到"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Highlighter Native 已安装"
 !define MUI_FINISHPAGE_TEXT "启动后，工具菜单会显示在副屏。以后可右键点击托盘里的蓝底黄笔图标，或从开始菜单再次打开。$\r$\n$\r$\n如需快捷键，请在菜单中逐项启用。"
@@ -53,6 +58,11 @@ VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-x64.exe"
 Var Stage
 Var Previous
 Var HostLock
+Var ApprovedFrom
+Var ApprovedTo
+Var HasDesktop
+Var OldVersion
+Var OldSize
 
 !macro fail MESSAGE
   MessageBox MB_OK|MB_ICONSTOP "${MESSAGE}" /SD IDOK
@@ -72,15 +82,9 @@ Var HostLock
   ${EndIf}
 !macroend
 
-!macro check_path PATH
-  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0'
-  ${If} $0 != -1
-    IntOp $0 $0 & 0x400
-    ${If} $0 != 0
-      !insertmacro fail "检测到重解析目录，已停止以保护其他位置的文件。"
-    ${EndIf}
-  ${EndIf}
-!macroend
+!include "Directory.nsh"
+!insertmacro directory_functions ""
+!insertmacro directory_functions "un."
 
 !macro current_user
   SetShellVarContext current
@@ -88,9 +92,17 @@ Var HostLock
   ${If} $LOCALAPPDATA == ""
     !insertmacro fail "找不到当前用户的本地应用目录。"
   ${EndIf}
-  !insertmacro check_path "$LOCALAPPDATA\Programs"
-  !insertmacro check_path "${ROOT}"
   ReadRegStr $Previous HKCU "${UNKEY}" "InstallLocation"
+  ReadRegDWORD $HasDesktop HKCU "${UNKEY}" "DesktopShortcut"
+  ${If} $Previous != ""
+    ReadRegStr $0 HKCU "${UNKEY}" "DisplayName"
+    ReadRegStr $1 HKCU "${UNKEY}" "UninstallString"
+    StrCpy $2 '"$Previous\Uninstall.exe"'
+    ${If} $0 != "${PRODUCT}"
+    ${OrIf} $1 != $2
+      !insertmacro fail "未能确认旧安装的卸载记录，未修改程序文件。"
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 Function .onInit
@@ -109,20 +121,22 @@ Function .onInit
   IfFileExists "$WINDIR\Sysnative\vcruntime140.dll" runtime_ok
     !insertmacro fail "缺少 Microsoft Visual C++ v14 x64 运行库，请安装该运行库后再继续。"
   runtime_ok:
-  StrCpy $INSTDIR "${ROOT}"
   !insertmacro current_user
-  ${If} $Previous != ""
-  ${AndIf} $Previous != $INSTDIR
-    !insertmacro fail "现有安装目录与此版本不一致，请先卸载旧版 Highlighter Native。"
+FunctionEnd
+
+Function un.VerifyDirectory
+  !insertmacro current_user
+  StrCpy $Candidate $INSTDIR
+  Call un.ValidateDirectory
+  ${If} $Problem != ""
+  ${OrIf} $Previous == ""
+  ${OrIf} $Previous != $INSTDIR
+    !insertmacro fail "未确认当前用户的 Highlighter Native 安装目录，已取消卸载。"
   ${EndIf}
 FunctionEnd
 
 Function un.onInit
-  !insertmacro current_user
-  ${If} $INSTDIR != "${ROOT}"
-  ${OrIf} $Previous != $INSTDIR
-    !insertmacro fail "未确认当前用户的 Highlighter Native 安装目录，已取消卸载。"
-  ${EndIf}
+  Call un.VerifyDirectory
 FunctionEnd
 
 ; Enumerate every owned file explicitly. Never delete the installation tree.
@@ -174,22 +188,100 @@ FunctionEnd
     Delete "$INSTDIR\${FILE}"
   !endif
 !macroend
+!macro retire FILE
+  Delete "$Previous\${FILE}"
+!macroend
+
+Function CheckDestination
+  StrCpy $0 $INSTDIR 1 -1
+  ${If} $0 == "\"
+    StrCpy $INSTDIR $INSTDIR -1
+  ${EndIf}
+  StrCpy $Candidate $INSTDIR
+  Call ValidateDirectory
+  StrCmp $Problem "" 0 checked
+  ${If} $Previous != ""
+    StrCpy $Candidate $Previous
+    Call ValidateDirectory
+    StrCmp $Problem "" 0 checked
+    ${If} $Previous == $INSTDIR
+      Return
+    ${EndIf}
+    ; Never retire an unrecognized tree based solely on a registry path.
+    StrCpy $Problem "无法确认旧目录中的程序文件，请检查原安装位置。"
+    IfFileExists "$Previous\Uninstall.exe" 0 checked
+    IfFileExists "$Previous\highlighter-host.exe" 0 checked
+    IfFileExists "$Previous\Highlighter-Native.ico" 0 checked
+  ${Else}
+    IfFileExists "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk" conflict
+    IfFileExists "$SMPROGRAMS\Highlighter Native\使用说明.lnk" conflict
+  ${EndIf}
+  !insertmacro files guard
+  StrCpy $Problem ""
+  Return
+  conflict:
+    StrCpy $Problem "所选目录或开始菜单已有同名文件。请另选独立文件夹或检查已有快捷方式。"
+  checked:
+FunctionEnd
+
+Function DirectoryLeave
+  Call CheckDestination
+  ${If} $Problem != ""
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$Problem"
+    Abort
+  ${EndIf}
+  ${If} $Previous != ""
+  ${AndIf} $Previous != $INSTDIR
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "将程序从$\r$\n$Previous$\r$\n迁移至$\r$\n$INSTDIR$\r$\n$\r$\n新位置安装成功后移除旧程序文件。原有截图和个人文件留在旧目录。继续吗？" IDYES approved
+    Abort
+  ${EndIf}
+  approved:
+    StrCpy $ApprovedFrom $Previous
+    StrCpy $ApprovedTo $INSTDIR
+FunctionEnd
+
+; Publish the location and its shortcuts together. Also used to put them
+; back if registering the new location fails during a move.
+!macro publish_location DIR
+  SetOutPath "${DIR}"
+  WriteRegStr HKCU "${UNKEY}" "InstallLocation" "${DIR}"
+  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "${DIR}\Highlighter-Native.ico"
+  WriteRegStr HKCU "${UNKEY}" "UninstallString" '"${DIR}\Uninstall.exe"'
+  WriteRegStr HKCU "${UNKEY}" "QuietUninstallString" '"${DIR}\Uninstall.exe" /S'
+  CreateDirectory "$SMPROGRAMS\Highlighter Native"
+  CreateShortcut "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk" "${DIR}\highlighter-host.exe" "--show-tools" "${DIR}\Highlighter-Native.ico"
+  CreateShortcut "$SMPROGRAMS\Highlighter Native\使用说明.lnk" "${DIR}\使用说明.txt"
+  ${If} $HasDesktop == 1
+  ${AndIf} ${FileExists} "$DESKTOP\Highlighter Native.lnk"
+    CreateShortcut "$DESKTOP\Highlighter Native.lnk" "${DIR}\highlighter-host.exe" "--show-tools" "${DIR}\Highlighter-Native.ico"
+  ${EndIf}
+!macroend
 
 Section "Highlighter Native · 截图、划词和剪贴板" Main
   SectionIn RO
-  StrCpy $INSTDIR "${ROOT}"
-  !insertmacro current_user
   !insertmacro reserve_host
-  ${If} $Previous == ""
-    !insertmacro files guard
-    IfFileExists "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk" conflict
-    IfFileExists "$SMPROGRAMS\Highlighter Native\使用说明.lnk" conflict
-  ${ElseIf} $Previous != $INSTDIR
-    Goto conflict
+  !insertmacro current_user
+  Call CheckDestination
+  ${If} $Problem != ""
+    !insertmacro fail "$Problem"
+  ${EndIf}
+  ${If} $Previous != ""
+    ${If} $Previous != $INSTDIR
+      ${If} $Previous != $ApprovedFrom
+      ${OrIf} $INSTDIR != $ApprovedTo
+        !insertmacro fail "请重新打开向导并确认安装位置变更。"
+      ${EndIf}
+    ${EndIf}
+    ReadRegStr $OldVersion HKCU "${UNKEY}" "DisplayVersion"
+    ReadRegDWORD $OldSize HKCU "${UNKEY}" "EstimatedSize"
   ${EndIf}
   ClearErrors
   CreateDirectory "$INSTDIR"
   IfErrors cannot_stage
+  StrCpy $Candidate $INSTDIR
+  Call ValidateDirectory
+  StrCmp $Problem "" 0 cannot_stage
+  ClearErrors
   GetTempFileName $Stage "$INSTDIR"
   IfErrors cannot_stage
   Delete "$Stage"
@@ -208,24 +300,28 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "Highlighter Native"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\Highlighter-Native.ico"
-  WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegStr HKCU "${UNKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" ${SIZE_KB}
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
+  !insertmacro publish_location "$INSTDIR"
   IfErrors registration_failed
-  CreateDirectory "$SMPROGRAMS\Highlighter Native"
-  CreateShortcut "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk" "$INSTDIR\highlighter-host.exe" "--show-tools" "$INSTDIR\Highlighter-Native.ico"
-  CreateShortcut "$SMPROGRAMS\Highlighter Native\使用说明.lnk" "$INSTDIR\使用说明.txt"
-  IfErrors shortcuts_failed
   !insertmacro files discard
   RMDir "$Stage"
+  ${If} $Previous != ""
+  ${AndIf} $Previous != $INSTDIR
+    StrCpy $Candidate $Previous
+    Call ValidateDirectory
+    StrCmp $Problem "" 0 leftover
+    ClearErrors
+    !insertmacro files retire
+    IfErrors leftover
+    RMDir "$Previous"
+  ${EndIf}
   Goto done
 
-  conflict:
-    !insertmacro fail "目标目录已有无法确认来源的文件，未覆盖。"
+  leftover:
+    MessageBox MB_ICONEXCLAMATION|MB_OK "新位置已安装。部分旧程序文件无法移除，仍在 $Previous。" /SD IDOK
+    Goto done
   cannot_stage:
     !insertmacro fail "无法创建安装临时目录，请检查可用空间与写入权限。"
   incomplete:
@@ -233,15 +329,16 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
     !insertmacro files remove_stage
     RMDir "$Stage"
     !insertmacro fail "安装文件未完整写入，现有程序未替换。"
-  shortcuts_failed:
+  registration_failed:
     ${If} $Previous == ""
       Delete "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk"
       Delete "$SMPROGRAMS\Highlighter Native\使用说明.lnk"
       RMDir "$SMPROGRAMS\Highlighter Native"
-    ${EndIf}
-  registration_failed:
-    ${If} $Previous == ""
       DeleteRegKey HKCU "${UNKEY}"
+    ${Else}
+      WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "$OldVersion"
+      WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" $OldSize
+      !insertmacro publish_location "$Previous"
     ${EndIf}
   rollback:
     !insertmacro files restore
@@ -276,12 +373,8 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
-  !insertmacro current_user
-  ${If} $INSTDIR != "${ROOT}"
-  ${OrIf} $Previous != $INSTDIR
-    !insertmacro fail "安装目录已改变，未删除文件。"
-  ${EndIf}
   !insertmacro reserve_host
+  Call un.VerifyDirectory
   SetOutPath "$LOCALAPPDATA"
   ClearErrors
   !insertmacro files uninstall

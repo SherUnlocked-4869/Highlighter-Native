@@ -14,7 +14,8 @@ if ($manifest -notmatch '(?m)^\[workspace\.package\]\s+version\s*=\s*"(\d+\.\d+\
     throw 'Expected a numeric workspace version.'
 }
 $version = $Matches[1]
-$name = "Highlighter-Native-Setup-$version-x64.exe"
+$revision = 2
+$name = "Highlighter-Native-Setup-$version-r$revision-x64.exe"
 $dist = Join-Path $repo 'dist'
 $destination = Join-Path $dist $name
 if ((Test-Path -LiteralPath $destination) -or (Test-Path -LiteralPath "$destination.sha256")) {
@@ -63,7 +64,7 @@ try {
     $inputs = @(Get-ChildItem -LiteralPath $payload -File)
     if ($inputs.Count -ne $files.Count + 1) { throw 'Unexpected payload contents.' }
     $size = [math]::Ceiling(($inputs | Measure-Object Length -Sum).Sum / 1KB)
-    & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DDESTINATION=$stage" (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
+    & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DREVISION=$revision" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DDESTINATION=$stage" (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
 
     # Extract in isolation with 7-Zip. Never run Setup or interact with a
