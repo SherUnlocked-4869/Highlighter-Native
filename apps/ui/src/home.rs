@@ -73,6 +73,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
     })
 }
 
+mod capture;
 mod custom;
 mod history;
 mod models;
@@ -90,8 +91,9 @@ const PAGES: [(&str, &str); 6] = [
     ("关于", "\u{e946}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
-const COMMANDS: [(usize, &str, &str, &str); 12] = [
+const COMMANDS: [(usize, &str, &str, &str); 15] = [
     (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
+    (REGION_DELAY, "延迟截图", "倒计时后开始区域截图", "\u{e916}"),
     (
         REGION_PIN,
         "固定到屏幕",
@@ -129,6 +131,8 @@ const COMMANDS: [(usize, &str, &str, &str); 12] = [
         "\u{e8c8}",
     ),
     (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
+    (REGION_FULL, "截取全屏", "捕获鼠标所在显示器", "\u{e740}"),
+    (REGION_FOCUS, "当前焦点窗口", "捕获当前活动窗口", "\u{e737}"),
     (
         CLIPBOARD,
         "剪贴板历史",
@@ -159,6 +163,9 @@ fn command_tab(command: usize) -> usize {
 
 struct Home {
     states: usize,
+    delay: Option<Entity<input::TextInput>>,
+    delay_error: bool,
+    delay_toast: Option<(u16, gpui::Task<()>)>,
     toolbar: ToolbarSettings,
     models: Option<Entity<models::Models>>,
     prompts: Option<prompts::Prompts>,
@@ -308,6 +315,7 @@ impl Home {
                     (3, 0, "截图时包含主界面"),
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
+                    (3, 0, "长截图默认方向"),
                     (4, 0, "供应商与 API 密钥"),
                     (4, 1, "功能模型"),
                     (4, 2, "默认参数"),
@@ -323,6 +331,9 @@ impl Home {
         .detach();
         let mut home = Self {
             states: 0,
+            delay: None,
+            delay_error: false,
+            delay_toast: None,
             toolbar: ToolbarSettings::default(),
             models: None,
             prompts: None,
@@ -353,8 +364,15 @@ impl Home {
             if matches!(
                 cmd,
                 CAPTURE | CLIPBOARD | REGION_PIN
-                    ..=REGION_SAVE_AS | REGION_TABLE | REGION_TRANSLATE | REGION_QR | REGION_LONG
-            ) {
+                    ..=REGION_SAVE_AS
+                        | REGION_TABLE
+                        | REGION_TRANSLATE
+                        | REGION_QR
+                        | REGION_LONG
+                        | REGION_FULL
+                        | REGION_FOCUS
+            ) || (cmd & 0xff == REGION_DELAY && cmd >> 8 <= u16::MAX as usize)
+            {
                 let mut pid = 0;
                 GetWindowThreadProcessId(host, &mut pid);
                 AllowSetForegroundWindow(pid);
@@ -393,7 +411,9 @@ impl Home {
     fn send(&mut self, cmd: usize, w: &Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.message = None;
-        if self.states & 128 != 0 && !matches!(cmd, CLIPBOARD | INCLUDE_HOME..=FAST_SAVE) {
+        if self.states & 128 != 0
+            && !matches!(cmd, CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | LONG_DIRECTION)
+        {
             self.message = Some("游戏模式已开启，请先在托盘关闭");
         } else {
             let answer = Self::request(w, cmd);
@@ -412,6 +432,7 @@ impl Home {
     }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
+        self.delay = None;
         self.page = page;
         if page == 1 && self.prompts.is_none() {
             self.prompts = Some(prompts::Prompts::new(w, cx));
@@ -580,7 +601,13 @@ impl Home {
                         v.child(note(detail).text_ellipsis())
                     })
                     .hover(|v| v.bg(rgb(0xecf3fb)))
-                    .on_click(cx.listener(move |this, _, w, cx| this.send(cmd, w, cx)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if cmd == REGION_DELAY {
+                            this.ask_delay(w, cx);
+                        } else {
+                            this.send(cmd, w, cx);
+                        }
+                    }))
             };
             view = view.child(row().child(launch).child(self.shortcut(cmd, cx)));
         }
@@ -649,7 +676,8 @@ impl Home {
                     "保存时直接写入 Screenshots 文件夹。",
                     15,
                     cx,
-                )),
+                ))
+                .child(self.direction(cx)),
             4 => box_.children(self.models.iter().cloned()),
             _ => box_
                 .child(title("Highlighter"))
@@ -795,5 +823,27 @@ impl Render for Home {
                     )
                 },
             )
+            .when_some(self.delay_toast.as_ref(), |v, (seconds, _)| {
+                v.child(
+                    div()
+                        .absolute()
+                        .bottom(px(24.))
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_4()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(rgb(0x24364b))
+                                .text_color(rgb(0xffffff))
+                                .child(format!("将在 {seconds} 秒后截图")),
+                        ),
+                )
+            })
+            .when_some(self.delay.as_ref(), |v, delay| {
+                v.child(self.delay_dialog(delay, w, cx))
+            })
     }
 }

@@ -79,6 +79,19 @@ impl Home {
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if let Some(delay) = &self.delay {
+            if delay.read(cx).composing() {
+                return;
+            }
+            match key {
+                "enter" => self.finish_delay(true, w, cx),
+                "escape" => self.finish_delay(false, w, cx),
+                "tab" => (),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         if let Some(i) = self.recording {
             cx.stop_propagation();
             if e.is_held
