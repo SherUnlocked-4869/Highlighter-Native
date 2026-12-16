@@ -212,7 +212,11 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
                 DestroyWindow(hwnd);
             }
             8 | 15 => execute(hwnd, Action::Ocr),
-            14 | 16 => execute(hwnd, Action::Translate),
+            14 => {
+                ocr::retry_failed(hwnd);
+                execute(hwnd, Action::Translate);
+            }
+            16 => execute(hwnd, Action::Translate),
             12 => execute(hwnd, Action::Table),
             18 => execute(hwnd, Action::Qr),
             13 => execute(hwnd, Action::Split),

@@ -151,7 +151,7 @@ fn visible(screen: Area, r: RECT) -> bool {
         && r.bottom > r.top
 }
 
-fn marker(screen: Area, r: RECT, index: usize) -> Option<RECT> {
+fn marker(screen: Area, r: RECT, index: usize, top_limit: i32) -> Option<RECT> {
     let width = if index >= 999 {
         38
     } else if index >= 99 {
@@ -159,11 +159,11 @@ fn marker(screen: Area, r: RECT, index: usize) -> Option<RECT> {
     } else {
         24
     };
-    if !visible(screen, r) || screen.h < 56 || screen.w < width {
+    if !visible(screen, r) || screen.h < top_limit + 24 || screen.w < width {
         return None;
     }
     let left = (r.left - width - 2).clamp(0, screen.w - width);
-    let top = r.top.clamp(32, screen.h - 24);
+    let top = r.top.clamp(top_limit, screen.h - 24);
     Some(RECT {
         left,
         top,
@@ -180,12 +180,17 @@ pub(super) fn hit(
     (x, y): Pt,
     double: bool,
 ) -> Option<usize> {
+    let top_limit = view
+        .controls(screen)
+        .map(|(_, _, r)| r.bottom + 2)
+        .max()
+        .unwrap_or(32);
     let result = view.result.as_ref()?;
     let translation = view.translated.as_ref()?;
     let contains = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
     for (i, p) in translation.paragraphs.iter().enumerate().rev() {
         let r = bounds(image, source, p.bounds);
-        if marker(screen, r, i).is_some_and(contains) {
+        if marker(screen, r, i, top_limit).is_some_and(contains) {
             return Some(i);
         }
     }
@@ -205,8 +210,8 @@ pub(super) fn hit(
     None
 }
 
-fn decorate(dc: HDC, screen: Area, r: RECT, i: usize, active: bool) {
-    let Some(mut tag) = marker(screen, r, i) else {
+fn decorate(dc: HDC, screen: Area, r: RECT, i: usize, active: bool, top_limit: i32) {
+    let Some(mut tag) = marker(screen, r, i, top_limit) else {
         return;
     };
     unsafe {
@@ -284,8 +289,20 @@ pub(super) fn paint(
         }
     }
     if let Some(t) = view.translated.as_ref().filter(|_| !view.translating) {
+        let top_limit = view
+            .controls(screen)
+            .map(|(_, _, r)| r.bottom + 2)
+            .max()
+            .unwrap_or(32);
         for (i, p) in t.paragraphs.iter().enumerate() {
-            decorate(dc, screen, rect(p.bounds), i, t.active == Some(i));
+            decorate(
+                dc,
+                screen,
+                rect(p.bounds),
+                i,
+                t.active == Some(i),
+                top_limit,
+            );
         }
     }
 }

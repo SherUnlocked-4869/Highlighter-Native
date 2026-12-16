@@ -388,6 +388,27 @@ fn refresh_text(hwnd: HWND) {
     }
 }
 
+// Only the explicit menu action retries a completely failed document.
+// Switching views never starts a second request or loses a manual edit.
+pub(super) fn retry_failed(hwnd: HWND) {
+    if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() {
+        return;
+    }
+    update(hwnd, |c| {
+        let view = &mut c.editor.recognition;
+        if !view.translating
+            && view.review.is_none()
+            && view.translated.as_ref().is_some_and(|t| {
+                t.failed == t.paragraphs.len()
+                    && t.paragraphs.iter().all(|p| !p.busy && p.manual.is_none())
+            })
+        {
+            view.translated = None;
+            view.show_translation = false;
+        }
+    });
+}
+
 pub(super) fn run(hwnd: HWND, action: Action) {
     let translate = action == Action::Translate;
     let annotate = action == Action::Annotate;
@@ -396,7 +417,13 @@ pub(super) fn run(hwnd: HWND, action: Action) {
         return;
     };
     if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready())) {
-        if annotate {
+        if annotate
+            || translate
+                && CANVASES.with_borrow(|all| {
+                    all.get(&hwnd)
+                        .is_some_and(|c| !c.editor.recognition.plain.is_null())
+                })
+        {
             close_text(hwnd);
         }
         // Switching between source and translation changes only the view.
