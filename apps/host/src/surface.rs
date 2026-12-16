@@ -1047,14 +1047,19 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         KillTimer(hwnd, PIN_PRESS);
                         c.editor.pin_press = None;
                     }
+                    let done = msg == WM_LBUTTONUP;
+                    let before = if !done && c.editor.previewing_annotation() {
+                        c.editor.annotation_damage(c.selection)
+                    } else {
+                        None
+                    };
                     if c.editor.moving() {
                         if GetCapture() != hwnd || !session::foreground(hwnd) {
                             c.editor.cancel();
+                            redraw = true;
                         } else {
-                            c.editor
-                                .track(source_point, c.selection, msg == WM_LBUTTONUP);
+                            redraw = c.editor.track(source_point, c.selection, done);
                         }
-                        redraw = true;
                     } else if c.editor.adjusting.is_some() {
                         let valid = GetCapture() == hwnd && session::foreground(hwnd);
                         let before = c.preview();
@@ -1103,23 +1108,25 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
                         copy_start = c.editor.copy_start.take();
-                    } else if c.editor.place_text(
-                        c.selection,
-                        source_point,
-                        msg == WM_LBUTTONUP,
-                        &mut c.caption,
-                    ) || c.editor.extend(
-                        (
-                            source_point
-                                .0
-                                .clamp(c.selection.x, c.selection.x + (c.selection.w - 1).max(0)),
-                            source_point
-                                .1
-                                .clamp(c.selection.y, c.selection.y + (c.selection.h - 1).max(0)),
-                        ),
-                        msg == WM_LBUTTONUP,
-                    ) {
-                        redraw = true;
+                    } else if c
+                        .editor
+                        .place_text(c.selection, source_point, done, &mut c.caption)
+                    {
+                        // Text placement only changes the image on release.
+                        redraw = done;
+                    } else {
+                        let a = c.selection;
+                        redraw = c.editor.extend(
+                            (
+                                source_point.0.clamp(a.x, a.x + (a.w - 1).max(0)),
+                                source_point.1.clamp(a.y, a.y + (a.h - 1).max(0)),
+                            ),
+                            done,
+                        );
+                    }
+                    if redraw && !done && c.editor.previewing_annotation() {
+                        c.invalidate_annotation(hwnd, before);
+                        redraw = false;
                     }
                 });
                 if msg == WM_LBUTTONUP {

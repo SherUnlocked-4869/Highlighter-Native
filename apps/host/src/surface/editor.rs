@@ -323,10 +323,20 @@ impl Editor {
         self.draft = Some(item);
     }
 
+    pub fn previewing_annotation(&self) -> bool {
+        self.draft.is_some() || self.moving()
+    }
+
     pub fn extend(&mut self, p: Pt, done: bool) -> bool {
         let Some(item) = &mut self.draft else {
             return false;
         };
+        if !done
+            && (item.path.last() == Some(&p)
+                || (item.tool.brush() && self.points + item.path.len() >= MAX_POINTS))
+        {
+            return false;
+        }
         let path = Rc::make_mut(&mut item.path);
         if item.tool.brush() {
             if path.last().copied() != Some(p) && self.points + path.len() < MAX_POINTS {

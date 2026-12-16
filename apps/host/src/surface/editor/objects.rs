@@ -367,9 +367,16 @@ impl Editor {
         let (x, w) = axis(r.x, r.w, p.0 - drag.press.0, drag.side.0, crop.x, crop.w);
         let (y, h) = axis(r.y, r.h, p.1 - drag.press.1, drag.side.1, crop.y, crop.h);
         if drag.lens {
+            if !done && drag.preview.lens == Some((x, y)) {
+                return false;
+            }
             drag.preview.lens = Some((x, y));
         } else {
-            drag.preview.rect = Area { x, y, w, h };
+            let next = Area { x, y, w, h };
+            if !done && drag.preview.rect == next {
+                return false;
+            }
+            drag.preview.rect = next;
         }
         if done {
             let drag = self.drag.take().unwrap();

@@ -83,3 +83,30 @@ impl Editor {
         (w > 0 && h > 0).then_some(Area { x, y, w, h })
     }
 }
+
+impl Canvas {
+    pub(in crate::surface) fn invalidate_annotation(&self, hwnd: HWND, before: Option<Area>) {
+        let invalidate = |a: Area| {
+            let mut r = self.view_point(RECT {
+                left: a.x,
+                top: a.y,
+                right: a.x + a.w,
+                bottom: a.y + a.h,
+            });
+            unsafe {
+                // Allow for rounding when re-editing a scaled pin or history image.
+                InflateRect(&mut r, 2, 2);
+                InvalidateRect(hwnd, &r, 0);
+            }
+        };
+        match (before, self.editor.annotation_damage(self.selection)) {
+            (Some(from), Some(to)) => {
+                invalidate(from);
+                if from != to {
+                    invalidate(to);
+                }
+            }
+            _ => invalidate(self.selection),
+        }
+    }
+}
