@@ -4,16 +4,10 @@ mod native;
 #[cfg(feature = "input-probe")]
 mod probe;
 use super::*;
-use gpui::{Div, MouseButton, Stateful, Task};
+use gpui::{Div, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
 use history::History;
 
-actions!(
-    clips,
-    [
-        Older, Newer, CopyClip, CloseClips, TogglePin, Collect, Listen, Preview, RemoveClip,
-        ClearClips
-    ]
-);
+actions!(clips, [Older, Newer]);
 
 struct Recording {
     _listener: native::Listener,
@@ -52,14 +46,6 @@ pub(super) fn launch() {
         cx.bind_keys([
             KeyBinding::new("down", Older, Some("ClipboardPanel")),
             KeyBinding::new("up", Newer, Some("ClipboardPanel")),
-            KeyBinding::new("enter", CopyClip, Some("ClipboardPanel")),
-            KeyBinding::new("ctrl-d", TogglePin, Some("ClipboardPanel")),
-            KeyBinding::new("ctrl-p", Preview, Some("ClipboardPanel")),
-            KeyBinding::new("ctrl-delete", RemoveClip, Some("ClipboardPanel")),
-            KeyBinding::new("ctrl-shift-delete", ClearClips, Some("ClipboardPanel")),
-            KeyBinding::new("ctrl-i", Collect, Some("ClipboardPanel")),
-            KeyBinding::new("ctrl-shift-h", Listen, Some("ClipboardPanel")),
-            KeyBinding::new("escape", CloseClips, Some("ClipboardPanel")),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let display_id = Some(display.id());
@@ -156,6 +142,7 @@ impl Panel {
         cx.notify();
     }
     fn apply(&mut self, seq: u32, result: Result<String, &'static str>, cx: &mut Context<Self>) {
+        self.confirming = false;
         if native::sequence() != seq {
             self.status = "内容已更新，跳过旧请求";
         } else {
@@ -174,6 +161,7 @@ impl Panel {
             return;
         }
         self.reading = true;
+        self.confirming = false;
         let generation = self.generation;
         let seq = native::sequence();
         self.status = "正在读取文字…";
@@ -228,6 +216,40 @@ impl Panel {
             }
         }
         cx.notify();
+    }
+    // GPUI dispatches key bindings before capture, without the key repeat flag.
+    // Keep only repeatable navigation bound and handle one-shot shortcuts here.
+    fn shortcut(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.prefer_character_input || self.search.read(cx).composing() {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        let action: fn(&mut Self, &mut Window, &mut Context<Self>) =
+            match event.keystroke.key.as_str() {
+                "enter" if !modifiers.modified() => |this, _, cx| {
+                    if let Some(id) = this.selected {
+                        this.copy(id, native::sequence(), cx);
+                    }
+                },
+                "escape" if !modifiers.modified() => |this, w, cx| {
+                    if this.preview {
+                        this.toggle_preview(cx);
+                    } else {
+                        w.remove_window();
+                    }
+                },
+                "delete" if modifiers == Modifiers::control() => |this, _, cx| this.remove(cx),
+                "delete" if modifiers == Modifiers::control_shift() => |this, _, cx| this.clear(cx),
+                "d" if modifiers == Modifiers::control() => |this, _, cx| this.pin(cx),
+                "p" if modifiers == Modifiers::control() => |this, _, cx| this.toggle_preview(cx),
+                "i" if modifiers == Modifiers::control() => |this, _, cx| this.collect(cx),
+                "h" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle(cx),
+                _ => return,
+            };
+        cx.stop_propagation();
+        if !event.is_held {
+            action(self, w, cx);
+        }
     }
     fn move_by(&mut self, step: isize, cx: &mut Context<Self>) {
         if self.search.read(cx).composing() || self.rows.is_empty() {
@@ -287,7 +309,6 @@ impl Panel {
         }
         if !self.confirming {
             self.confirming = true;
-            self.status = "再次点击清空，置顶条目会保留";
             cx.notify();
             return;
         }
@@ -343,24 +364,7 @@ impl Render for Panel {
             .text_color(rgb(0x152d47))
             .on_action(cx.listener(|this, _: &Older, _, cx| this.move_by(1, cx)))
             .on_action(cx.listener(|this, _: &Newer, _, cx| this.move_by(-1, cx)))
-            .on_action(cx.listener(|this, _: &CopyClip, _, cx| {
-                if let Some(id) = this.selected {
-                    this.copy(id, native::sequence(), cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Collect, _, cx| this.collect(cx)))
-            .on_action(cx.listener(|this, _: &Listen, _, cx| this.toggle(cx)))
-            .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.pin(cx)))
-            .on_action(cx.listener(|this, _: &Preview, _, cx| this.toggle_preview(cx)))
-            .on_action(cx.listener(|this, _: &RemoveClip, _, cx| this.remove(cx)))
-            .on_action(cx.listener(|this, _: &ClearClips, _, cx| this.clear(cx)))
-            .on_action(cx.listener(|this, _: &CloseClips, w, cx| {
-                if this.preview {
-                    this.toggle_preview(cx);
-                } else if !this.search.read(cx).composing() {
-                    w.remove_window();
-                }
-            }))
+            .capture_key_down(cx.listener(Self::shortcut))
             .child(
                 div()
                     .flex()
@@ -531,13 +535,13 @@ impl Render for Panel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .text_color(rgb(0x536982))
-                            .child(self.status),
-                    )
+                    .child(div().flex_1().text_sm().text_color(rgb(0x536982)).child(
+                        if self.confirming {
+                            "再次清空以确认，置顶条目会保留"
+                        } else {
+                            self.status
+                        },
+                    ))
                     .when_some(selected, |v, id| {
                         v.child(
                             button("preview", if self.preview { "列表" } else { "预览" }, false)
