@@ -1,5 +1,6 @@
 //! Providers are read only on settings edits and explicit AI actions.
 //! No selected passage or conversation is included in persisted settings.
+pub mod desk;
 mod http;
 mod ocr;
 pub(crate) use ocr::translate_ocr;

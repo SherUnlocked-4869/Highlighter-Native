@@ -204,6 +204,20 @@ pub fn answer(
         let included = messages.len().saturating_sub(2) / 2;
         on_delta(Fragment::Accepted(turns.len().saturating_sub(included)));
     }
+    complete(
+        provider,
+        cancel,
+        |responses| payload(provider, &model.id, &messages, responses, level),
+        on_delta,
+    )
+}
+
+pub(super) fn complete(
+    provider: &Provider,
+    cancel: &AtomicBool,
+    body: impl Fn(bool) -> Value,
+    on_delta: impl FnMut(Fragment<'_>),
+) -> Result<String, String> {
     let mut stream = Stream {
         pending: Vec::new(),
         json: Vec::new(),
@@ -217,7 +231,7 @@ pub fn answer(
     http::request(
         provider,
         cancel,
-        |responses| Some(payload(provider, &model.id, &messages, responses, level)),
+        |responses| Some(body(responses)),
         |chunk| stream.push(chunk),
     )?;
     stream.finish()
