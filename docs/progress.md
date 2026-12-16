@@ -4,6 +4,8 @@
 
 ## 接续入口 · 阶段 A 第五轮
 
+2026-12-16 · [第五轮交付、缺口和判定](benchmarks/stage-a-round5.md) · [新会话交接](handoff.md)。**阶段 A 未整体验收，未进入 B**。六个工作区成员默认 release 构建通过，9 个定向新用例通过，含一次副屏故障注入。本地未签名样机为 `dist/Highlighter-Native-0.1.0-stage-a5-win-x64.zip`。第三轮原件保留。
+
 - **A-01 [宿主异常退出回收](benchmarks/host-ui-lifetime.md)**。每个独立 UI 创建时加入专属 Windows 作业。一次无窗口故障注入通过，临时宿主被强停后普通和保温两个模拟子进程都退出。实际 GPUI 退出和受限父作业待验。
 - **A-02 [组合输入回滚](benchmarks/ime-cancellation.md)**。搜索和字号框在取消或失焦时恢复组合前的文字及选区方向。并行编译曾因宿主文件未落盘中止。补齐后新用例只执行一次并通过，真实输入法、焦点切换和读屏待验。
 - **A-05 [WGC 帧池保护](benchmarks/wgc-pool-guard.md)**。首个 HRESULT 不再被后续结果覆盖，GPU 映射与校验共用取帧时限。无窗口定向测试 3 项通过。真实设备移除尚未测。

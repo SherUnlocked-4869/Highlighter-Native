@@ -4,7 +4,7 @@
 
 **0.1.0 · 阶段 A 技术样机，尚未通过整体验收。** 支持独立托盘、GPUI 消息列表、原生副屏截图贴图，以及受控输入与媒体实验。默认不注册热键，不导入旧版数据，不设置自启动。
 
-[开发进度](docs/progress.md) · [第四轮修复与验收状态](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
+[开发进度](docs/progress.md) · [第五轮交付与待验收项](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
 
 [阅读重写方案与分阶段验收标准](docs/rust-rewrite-decision-2026-12-16.md)
 
@@ -23,6 +23,8 @@ cargo run --locked -- --secondary
 在消息正文上按住左键拖动，允许跨消息选择部分文字。拖过列表边沿时自动滚动。空搜索框和长输入均保留输入法定位接口。真实中文候选窗尚待验收。
 
 ## 运行阶段 A 样机
+
+本地第五轮便携包为 `dist/Highlighter-Native-0.1.0-stage-a5-win-x64.zip`。解压后直接使用同目录的 `highlighter-host.exe`，随包说明见「使用说明.txt」。样机未签名，不替换原版。
 
 从仓库根目录运行。先构建完整工作区，让同目录下的宿主能找到界面程序。关闭已运行的验证宿主后再切换进程模式。
 
