@@ -3,7 +3,12 @@ use platform_win::{secondary, wide};
 use std::{
     ptr::null_mut,
     sync::atomic::{AtomicUsize, Ordering},
+    sync::mpsc::{self, Receiver, SyncSender},
+    time::{Duration, Instant},
 };
+use windows::Media::Ocr::OcrResult;
+use windows_future::{AsyncStatus, IAsyncOperation};
+type Request = IAsyncOperation<OcrResult>;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -30,7 +35,11 @@ impl Ticket {
     }
 }
 
-fn recognize() -> windows::core::Result<String> {
+struct LabSync {
+    ready: Receiver<()>,
+    notify: SyncSender<Request>,
+}
+fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
     use windows::{
         Graphics::Imaging::*, Media::Ocr::OcrEngine, Storage::Streams::*, Win32::System::WinRT::*,
     };
@@ -97,12 +106,58 @@ fn recognize() -> windows::core::Result<String> {
             100,
         )?;
         let normal = engine.RecognizeAsync(&sample)?.join()?.Text()?;
+        if let Some(sync) = sync {
+            for _ in 0..100 {
+                if sync.ready.recv_timeout(Duration::from_secs(5)).is_err() {
+                    break;
+                }
+                let request = engine.RecognizeAsync(&sample)?;
+                if sync.notify.send(request.clone()).is_err() {
+                    break;
+                }
+                let text = request.join()?.Text()?;
+                if text.to_string().trim() != "012345" {
+                    return Err(windows::core::Error::new(
+                        windows::core::HRESULT(0x80004005u32 as i32),
+                        "plain OCR mismatch",
+                    ));
+                }
+            }
+        }
         Ok(format!("seven_segment={text} normal={normal}"))
     })();
     unsafe {
         RoUninitialize();
     }
     result
+}
+// Wait only in the non-activating lab, pumping our own messages between checks.
+fn next_request(rx: &Receiver<Request>) -> Result<Request, &'static str> {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    return Err("window closed");
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(4)) {
+            Ok(request) => return Ok(request),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("worker disconnected"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    Err("OCR request timeout")
+}
+struct Runtime;
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::WinRT::RoUninitialize() }
+    }
 }
 fn current() -> Ticket {
     Ticket {
@@ -182,7 +237,17 @@ unsafe extern "system" fn floating(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform_win::initialize()?;
     let s = secondary().ok_or("secondary required")?;
-    let smoke = std::env::args_os().any(|v| v == "--smoke");
+    let overlap = std::env::args_os().any(|v| v == "--overlap");
+    let smoke = overlap || std::env::args_os().any(|v| v == "--smoke");
+    let _runtime = if overlap {
+        use windows::Win32::System::WinRT::*;
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED)?;
+        }
+        Some(Runtime)
+    } else {
+        None
+    };
     let x = (s.left + s.right) / 2 - 250;
     let y = (s.top + s.bottom) / 2 - 180;
     if x < s.left || y < s.top {
@@ -281,16 +346,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ShowWindow(parent, SW_SHOWNOACTIVATE);
         ShowWindow(bar, SW_SHOWNOACTIVATE);
         UpdateWindow(parent);
-        let worker = std::thread::spawn(recognize);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (start, ready) = mpsc::sync_channel(1);
+        let worker =
+            std::thread::spawn(move || recognize(overlap.then_some(LabSync { ready, notify: tx })));
         if smoke {
-            let unchanged = GetForegroundWindow() == before;
+            let mut unchanged = GetForegroundWindow() == before;
             let mut count = 0;
             let mut chars = [0u16; 128];
+            let mut paired = 0;
+            if overlap {
+                println!("iteration,delivery_us,ocr_inflight_after_readback");
+            }
             for i in 0..100 {
                 let id = i % 2 + 1;
                 let dest = GetDlgItem(parent, id);
                 ACTIVE.store(id as _, Ordering::Relaxed);
                 SetWindowTextW(dest, w!(""));
+                let other = GetDlgItem(parent, 3 - id);
+                SetWindowTextW(other, w!("sentinel"));
+                let request = if overlap {
+                    start.try_send(())?;
+                    Some(next_request(&rx)?)
+                } else {
+                    None
+                };
+                let started = Instant::now();
                 let index = i as usize % ITEMS.len();
                 let mut ticket = Some(current());
                 if !deliver(parent, &mut ticket, index, false)
@@ -302,14 +383,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if String::from_utf16_lossy(&chars[..n as usize]) != ITEMS[index] {
                     return Err("mismatch".into());
                 }
+                let elapsed = started.elapsed().as_micros();
+                if let Some(request) = request {
+                    let running = request.Status()? == AsyncStatus::Started;
+                    paired += usize::from(running);
+                    println!("{i},{elapsed},{}", u8::from(running));
+                }
+                let previous = current();
+                let changed = Ticket {
+                    sequence: previous.sequence.wrapping_sub(1),
+                    ..previous
+                };
+                if deliver(parent, &mut Some(changed), index, false) {
+                    return Err("changed sequence accepted".into());
+                }
+                SetWindowTextW(dest, w!("edited"));
+                if deliver(parent, &mut Some(previous), index, false) {
+                    return Err("edited target accepted".into());
+                }
                 let stale = current();
                 ACTIVE.store((3 - id) as _, Ordering::Relaxed);
                 if deliver(parent, &mut Some(stale), index, false) {
                     return Err("target changed".into());
                 }
+                let n = GetWindowTextW(other, chars.as_mut_ptr(), 128);
+                if String::from_utf16_lossy(&chars[..n as usize]) != "sentinel" {
+                    return Err("other edit changed".into());
+                }
+                unchanged &= GetForegroundWindow() == before;
                 count += 1;
             }
             DestroyWindow(parent);
+            if overlap {
+                println!("overlap={paired}/{count}");
+            }
             println!("matches={count} stale_cancelled={count} foreground_unchanged={unchanged}");
         } else {
             let mut msg = MSG::default();
