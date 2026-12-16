@@ -331,7 +331,7 @@ impl History {
         self.store(
             incoming,
             |v| v.pinned || Some(v.id) == preserve,
-            "已达容量上限，请先取消部分置顶",
+            "容量不足，已保留选中项和置顶项，请移除不需要的条目",
             None,
         )
     }
@@ -551,6 +551,29 @@ fn session_preserves_pins_ids_and_original_content() {
     assert!(data.remove(id).is_some());
     assert!(data.get(id).is_none());
     assert_eq!(data.bytes, 0);
+}
+
+#[test]
+fn focused_a_listener_eviction_keeps_the_selected_unpinned_row() {
+    let mut data = History::default();
+    let selected = data.add("selected".into()).unwrap();
+    let oldest_other = data.add("older".into()).unwrap();
+    for n in 2..MAX_ITEMS {
+        data.add(n.to_string()).unwrap();
+    }
+    let mut collect = |s: &str| {
+        data.insert_preserving(
+            Item::new(Content::Text(s.to_owned())).unwrap(),
+            Some(selected),
+        )
+        .unwrap()
+    };
+    let arrival = collect("new");
+    assert_eq!(collect("new"), arrival);
+    assert_eq!(data.len(), MAX_ITEMS);
+    assert!(data.get(selected).is_some_and(|item| !item.pinned));
+    assert!(data.get(oldest_other).is_none());
+    assert!(data.get(arrival).is_some());
 }
 
 #[test]

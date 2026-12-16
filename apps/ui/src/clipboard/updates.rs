@@ -1,0 +1,191 @@
+//! Reconcile background arrivals by immutable history ID. A row index is
+//! only meaningful in the list in which it was observed.
+use super::*;
+use gpui::ListOffset;
+
+#[derive(Clone, Copy)]
+pub(super) enum Change {
+    Select(Option<usize>),
+    Background(usize),
+    Pin(usize),
+    Remove(usize),
+}
+
+pub(super) enum ReadOrigin {
+    Listener,
+    Manual(u64),
+}
+
+impl ReadOrigin {
+    // A manual collection may select its result only while the initiating
+    // interaction is still current. A listener never claims a selection.
+    pub(super) fn background(&self, revision: u64, preview: bool) -> bool {
+        preview || !matches!(self, Self::Manual(start) if *start == revision)
+    }
+}
+
+struct Update {
+    selected: Option<usize>,
+    recent: Option<usize>,
+    anchor: ListOffset,
+    keep_preview: bool,
+}
+
+impl Change {
+    fn reconcile(
+        self,
+        old: &[usize],
+        rows: &[usize],
+        selected: Option<usize>,
+        recent: Option<usize>,
+        top: ListOffset,
+    ) -> Update {
+        let position = |id| rows.iter().position(|&row| id == row);
+        let previous = selected.filter(|id| rows.contains(id));
+        let neighbor = |id| {
+            let index = old.iter().position(|&row| id == row)?;
+            rows.get(index.min(rows.len().saturating_sub(1))).copied()
+        };
+        let next = match self {
+            Self::Select(None) => None,
+            Self::Select(Some(id)) => rows.contains(&id).then_some(id).or(previous),
+            Self::Background(id) => previous.or_else(|| rows.contains(&id).then_some(id)),
+            Self::Pin(id) => previous.or_else(|| neighbor(id)),
+            Self::Remove(id) => neighbor(id),
+        }
+        .or_else(|| rows.first().copied());
+        let recent = match self {
+            Self::Select(_) => None,
+            Self::Background(id) if rows.contains(&id) => Some(id),
+            _ => recent,
+        }
+        .filter(|id| Some(*id) != next && rows.contains(id));
+
+        // ListState::reset discards measured heights. Restore by item ID
+        // and offset rather than asking the unmeasured list to reveal a row.
+        let preserved_top = match self {
+            Self::Background(_) if previous.is_some() => old
+                .get(top.item_ix)
+                .and_then(|&id| position(id))
+                .map(|item_ix| ListOffset { item_ix, ..top }),
+            _ => None,
+        };
+        let anchor = preserved_top.unwrap_or_else(|| ListOffset {
+            item_ix: next.and_then(position).unwrap_or(0),
+            ..Default::default()
+        });
+        Update {
+            selected: next,
+            recent,
+            anchor,
+            keep_preview: matches!(self, Self::Background(_) | Self::Pin(_))
+                && previous.is_some()
+                && next == selected,
+        }
+    }
+}
+
+impl Panel {
+    pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.invalidate_intent();
+        self.confirming = false;
+        let (rows, counts) = self.history.filter(&self.query, self.category);
+        self.counts = counts;
+        let update = change.reconcile(
+            &self.rows,
+            &rows,
+            self.selected,
+            self.recent,
+            self.list.logical_scroll_top(),
+        );
+        self.selected = update.selected;
+        self.recent = update.recent;
+        if !update.keep_preview {
+            self.preview = false;
+            self.sync_preview(cx);
+        }
+        for thumb in self.history.retired.drain(..) {
+            cx.drop_image(thumb, None);
+        }
+        if rows != *self.rows {
+            self.list.reset(rows.len());
+            self.rows = Rc::new(rows);
+        }
+        if !self.rows.is_empty() {
+            self.list.scroll_to(update.anchor);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_recent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.recent else { return };
+        if !self.search_ready(cx) || self.pending_copy.is_some() || self.publishing {
+            return;
+        }
+        let Some(item_ix) = self.rows.iter().position(|&row| row == id) else {
+            return;
+        };
+        self.invalidate_intent();
+        self.confirming = false;
+        self.recent = None;
+        self.selected = Some(id);
+        self.preview = false;
+        self.sync_preview(cx);
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            ..Default::default()
+        });
+        self.status = "已定位新收录的条目";
+        w.focus(self.nav.handle(Stop::History), cx);
+        cx.notify();
+    }
+}
+
+#[test]
+fn focused_a_listener_preserves_selection_scroll_and_filter() {
+    let top = ListOffset {
+        item_ix: 1,
+        offset_in_item: px(13.),
+    };
+    let arrived =
+        Change::Background(9).reconcile(&[4, 3, 2, 1], &[4, 9, 3, 2, 1], Some(2), None, top);
+    assert_eq!(arrived.selected, Some(2));
+    assert_eq!(arrived.recent, Some(9));
+    assert!(arrived.keep_preview);
+    assert_eq!(arrived.anchor.item_ix, 2);
+    assert_eq!(arrived.anchor.offset_in_item, px(13.));
+    let hidden = Change::Background(10).reconcile(&[9, 3, 2], &[9, 3, 2], Some(2), Some(9), top);
+    assert_eq!(hidden.recent, Some(9));
+    assert_eq!(hidden.anchor, top);
+    let moved = Change::Background(2).reconcile(&[9, 3, 2], &[2, 9, 3], Some(2), Some(9), top);
+    assert_eq!((moved.selected, moved.recent), (Some(2), None));
+    let first = Change::Background(3).reconcile(&[], &[3], None, None, top);
+    assert_eq!((first.selected, first.recent), (Some(3), None));
+    assert!(!first.keep_preview);
+    assert!(ReadOrigin::Listener.background(5, false));
+    assert!(ReadOrigin::Manual(4).background(5, false));
+    assert!(ReadOrigin::Manual(5).background(5, true));
+    assert!(!ReadOrigin::Manual(5).background(5, false));
+}
+
+#[test]
+fn focused_a_remove_and_unpin_select_the_neighbor() {
+    let update = |action: Change, id, rows: &[usize]| {
+        action.reconcile(
+            &[4, 3, 2, 1],
+            rows,
+            Some(id),
+            Some(3),
+            ListOffset::default(),
+        )
+    };
+    let removed = update(Change::Remove(3), 3, &[4, 2, 1]);
+    assert_eq!((removed.selected, removed.recent), (Some(2), None));
+    assert_eq!(removed.anchor.item_ix, 1);
+    let unpinned = update(Change::Pin(1), 1, &[4, 3, 2]);
+    assert_eq!(unpinned.selected, Some(2));
+    assert!(!unpinned.keep_preview);
+    let removed_last = update(Change::Remove(1), 1, &[]);
+    assert_eq!(removed_last.selected, None);
+    assert!(update(Change::Pin(2), 2, &[2, 4, 3, 1]).keep_preview);
+}

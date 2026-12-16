@@ -6,6 +6,7 @@ use gpui::{Pixels, ScrollHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stop {
+    Recent,
     Collect,
     Listen,
     Search,
@@ -31,7 +32,7 @@ impl Navigation {
     pub(super) fn new(search: FocusHandle, cx: &mut Context<Panel>) -> Self {
         use Stop::*;
         let handles = [
-            Collect, Listen, Search, Category, Media, Clear, History, Recognize, KeepText,
+            Recent, Collect, Listen, Search, Category, Media, Clear, History, Recognize, KeepText,
             CopyText, Preview, Pin, Remove, Copy,
         ]
         .into_iter()

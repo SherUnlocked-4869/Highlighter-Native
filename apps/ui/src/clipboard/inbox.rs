@@ -131,8 +131,10 @@ impl Panel {
         incoming: Result<Arrival, &'static str>,
         cx: &mut Context<Self>,
     ) -> Ack {
-        let search = self.search.read(cx);
-        let background = matches!(&incoming, Ok(Arrival::Collect(_, Display::Background)));
+        let background = matches!(
+            &incoming,
+            Ok(Arrival::Collect(_, Display::Background | Display::Text))
+        );
         if self.confirming
             || self.reading
             || self.publishing
@@ -141,8 +143,7 @@ impl Panel {
                     .recognition
                     .current(self.selected, self.preview_revision)
             || self.pending_copy.is_some()
-            || search.composing()
-            || search.query() != self.query
+            || !self.search_ready(cx)
         {
             // Preserve the current gesture, confirmation or operation status.
             return Ack::Busy;
@@ -171,24 +172,26 @@ impl Panel {
                 return Ack::Rejected;
             }
         };
-        // An explicit background capture must not discard a preview or
-        // invalidate OCR on a different item, even after deduplication.
+        // Collect-only offers never replace the preview or interrupt an
+        // in-flight OCR request on an unrelated row, even after deduplication.
         match open {
             Display::Background => {
-                let keep = self.selected.filter(|_| self.preview);
-                self.rebuild(keep.or(Some(id)), keep.is_some(), cx);
+                self.rebuild(Change::Background(id), cx);
                 self.status = "图片已收录，未启动识字";
             }
             Display::Text => {
-                self.refresh(Some(id), cx);
-                self.preview = true;
+                let first = self.selected.is_none();
+                self.rebuild(Change::Background(id), cx);
+                if first {
+                    self.preview = true;
+                }
                 self.status = "已收录划词原文";
             }
             Display::Recognize(preview) => {
                 self.refresh(Some(id), cx);
                 self.preview = true;
                 self.large = Some(preview);
-                self.status = "已收录图片，从托盘截图或 F1 恢复原窗口";
+                self.status = "图片已收录。如原窗口已隐藏，可从托盘或 F1 恢复";
                 if !self.restore_ocr(id) {
                     self.recognize(id, cx);
                     if !self.recognition.current(Some(id), self.preview_revision) {

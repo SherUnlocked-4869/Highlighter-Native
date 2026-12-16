@@ -14,6 +14,7 @@ mod overlap;
 mod preview;
 #[cfg(feature = "input-probe")]
 mod probe;
+mod updates;
 use super::*;
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
@@ -21,6 +22,7 @@ use history::{Category, History, Item};
 use navigation::{Navigation, Stop};
 use std::cell::Cell;
 use std::sync::Arc;
+use updates::{Change, ReadOrigin};
 
 actions!(clips, [Older, Newer]);
 const PREVIEW_EDGE: u32 = 768;
@@ -118,6 +120,7 @@ struct Panel {
     rows: Rc<Vec<usize>>,
     list: ListState,
     selected: Option<usize>,
+    recent: Option<usize>,
     status: &'static str,
     recording: Option<Recording>,
     _inbox: Option<Task<()>>,
@@ -301,13 +304,15 @@ impl Panel {
         .detach();
         cx.observe(&search, |this, field, cx| {
             let input = field.read(cx);
-            if input.composing() {
-                // A cancelled composition can restore the exact previous query.
-                this.invalidate_intent();
-                cx.notify();
-            } else if input.query() != this.query {
+            if !input.composing() && input.query() != this.query {
                 this.query = input.query().to_owned();
                 this.refresh(None, cx);
+            } else if input.composing() || input.selecting() {
+                // A drag or cancelled composition may end with the exact
+                // previous query. Do not revive a pending button press.
+                this.invalidate_intent();
+                this.confirming = false;
+                cx.notify();
             }
         })
         .detach();
@@ -322,6 +327,7 @@ impl Panel {
             rows: Rc::default(),
             list: ListState::new(0, ListAlignment::Top, px(128.)),
             selected: None,
+            recent: None,
             status: "仅保存在内存中，关窗即清空",
             recording: None,
             _inbox: None,
@@ -363,7 +369,7 @@ impl Panel {
         }
     }
     fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
-        self.rebuild(prefer, false, cx)
+        self.rebuild(Change::Select(prefer), cx)
     }
     fn search_ready(&self, cx: &App) -> bool {
         let search = self.search.read(cx);
@@ -418,42 +424,31 @@ impl Panel {
             cx.notify();
         }
     }
-    fn rebuild(&mut self, prefer: Option<usize>, retain_preview: bool, cx: &mut Context<Self>) {
-        self.invalidate_intent();
-        self.confirming = false;
-        let (rows, counts) = self.history.filter(&self.query, self.category);
-        self.counts = counts;
-        let selected = prefer
-            .filter(|id| rows.contains(id))
-            // A new listener item outside this filter must not move selection.
-            .or_else(|| prefer.and(self.selected).filter(|id| rows.contains(id)))
-            .or_else(|| rows.first().copied());
-        // Unpinning under the pinned filter can remove the previewed row.
-        if !retain_preview || self.selected != selected {
-            self.preview = false;
-            self.sync_preview(cx);
-        }
-        for thumb in self.history.retired.drain(..) {
-            cx.drop_image(thumb, None);
-        }
-        self.selected = selected;
-        self.list.reset(rows.len());
-        if let Some(index) = rows.iter().position(|&id| Some(id) == self.selected) {
-            self.list.scroll_to_reveal_item(index);
-        }
-        self.rows = Rc::new(rows);
-        cx.notify();
-    }
-    fn apply(&mut self, seq: u32, result: Result<Item, &'static str>, cx: &mut Context<Self>) {
+    fn apply(
+        &mut self,
+        origin: ReadOrigin,
+        seq: u32,
+        result: Result<Item, &'static str>,
+        cx: &mut Context<Self>,
+    ) {
         self.confirming = false;
         if native::sequence() != seq {
             self.status = "内容已更新，跳过旧请求";
         } else {
-            let keep = self.selected.filter(|_| self.preview);
+            let background = origin.background(self.intent, self.preview);
+            let keep = self.selected.filter(|_| background);
             match result.and_then(|item| self.history.insert_preserving(item, keep)) {
                 Ok(id) => {
-                    self.rebuild(keep.or(Some(id)), keep.is_some(), cx);
-                    self.status = if self.rows.contains(&id) {
+                    let interrupted = self.publishing || self.pending_copy.is_some();
+                    let change = if background {
+                        Change::Background(id)
+                    } else {
+                        Change::Select(Some(id))
+                    };
+                    self.rebuild(change, cx);
+                    self.status = if interrupted {
+                        "已收录新内容，旧复制已取消"
+                    } else if self.rows.contains(&id) {
                         "已收录到本次会话"
                     } else {
                         "已收录，当前筛选未显示"
@@ -465,7 +460,7 @@ impl Panel {
         cx.notify();
     }
     fn collect(&mut self, cx: &mut Context<Self>) {
-        if isolated_mode() || self.reading || self.search.read(cx).composing() {
+        if isolated_mode() || self.reading || !self.search_ready(cx) {
             return;
         }
         if self.recording.is_some() {
@@ -480,6 +475,7 @@ impl Panel {
         let seq = native::sequence();
         let requests = self.read_access.requests();
         let request = requests(seq);
+        let origin = ReadOrigin::Manual(self.intent);
         self.status = "正在读取剪贴板…";
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -487,7 +483,7 @@ impl Panel {
             let _ = this.update(cx, |this, cx| {
                 if request.active() {
                     this.reading = false;
-                    this.apply(seq, result, cx);
+                    this.apply(origin, seq, result, cx);
                 }
             });
         })
@@ -543,7 +539,7 @@ impl Panel {
                             if this
                                 .update(cx, |this, cx| {
                                     if request.active() && seq == native::sequence() {
-                                        this.apply(seq, result, cx);
+                                        this.apply(ReadOrigin::Listener, seq, result, cx);
                                     }
                                 })
                                 .is_err()
@@ -606,6 +602,7 @@ impl Panel {
         }
         let action: fn(&mut Self, &mut Window, &mut Context<Self>) = match key {
             "f" if modifiers == Modifiers::control() => Self::focus_search,
+            "j" if modifiers == Modifiers::control() => Self::jump_to_recent,
             "escape" if !modifiers.modified() => |this, w, cx| {
                 if this.preview {
                     this.toggle_preview(cx);
@@ -641,9 +638,20 @@ impl Panel {
         if self.selected != Some(self.rows[index]) {
             self.invalidate_intent();
             self.selected = Some(self.rows[index]);
+            if self.selected == self.recent {
+                self.recent = None;
+            }
             self.sync_preview(cx);
         }
-        self.list.scroll_to_reveal_item(index);
+        if self.list.bounds_for_item(index).is_some() {
+            self.list.scroll_to_reveal_item(index);
+        } else {
+            // Home/End can jump beyond every row measured by GPUI.
+            self.list.scroll_to(gpui::ListOffset {
+                item_ix: index,
+                ..Default::default()
+            });
+        }
         self.confirming = false;
         cx.notify();
     }
@@ -715,12 +723,10 @@ impl Panel {
     }
     fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
-        let search = self.search.read(cx);
         if isolated_mode()
             || self.publishing
             || !action.valid(self.selected, self.intent, self.visible_preview())
-            || search.composing()
-            || search.query() != self.query
+            || !self.search_ready(cx)
         {
             return;
         }
@@ -741,13 +747,11 @@ impl Panel {
         }
     }
     fn copy_current(&self, request: &CopyIntent, w: &Window, cx: &App) -> bool {
-        let search = self.search.read(cx);
         request
             .action
             .valid(self.selected, self.intent, self.visible_preview())
             && request.focus.is_focused(w)
-            && !search.composing()
-            && search.query() == self.query
+            && self.search_ready(cx)
     }
     fn copy_now(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         if self.pending_copy.is_none() {
@@ -828,7 +832,7 @@ impl Panel {
         {
             self.history.pin(id);
             // Keep OCR only if the selected row remains in this category.
-            self.rebuild(Some(id), self.preview, cx);
+            self.rebuild(Change::Pin(id), cx);
         }
     }
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
@@ -841,12 +845,17 @@ impl Panel {
         }
     }
     fn remove(&mut self, cx: &mut Context<Self>) {
-        if !self.search.read(cx).composing()
+        if self.search_ready(cx)
             && let Some(id) = self.selected
         {
+            // A pending manual read may be another copy of the removed row.
+            // Only manual collection sets reading. Leave the listener alone.
+            if self.reading {
+                self.stop_reads();
+            }
             self.history.remove(id);
             self.status = "已从本次会话移除";
-            self.refresh(None, cx);
+            self.rebuild(Change::Remove(id), cx);
         }
     }
     fn clear(&mut self, cx: &mut Context<Self>) {
@@ -898,6 +907,7 @@ impl Render for Panel {
             .filter(|_| self.preview)
             .and_then(|id| self.history.get(id));
         let hint = match self.nav.focused(window) {
+            Some(Stop::Recent) => "Enter 或 Ctrl+J 查看新项，不会复制或改动剪贴板",
             Some(Stop::Category) => "← → 切换分类    Home / End 首尾分类    ↓ 前往列表",
             Some(Stop::History | Stop::Search) if self.extracted.is_some() => {
                 "Enter 复制原图    Ctrl+T 复制识别文字    Ctrl+Shift+T 文字跳过历史"
@@ -936,6 +946,19 @@ impl Render for Panel {
                     .child(div().w(px(22.)).h(px(6.)).rounded_full().bg(rgb(0xffc847)))
                     .child(div().text_xl().child("剪贴板"))
                     .child(div().flex_1())
+                    .when_some(self.recent, |row, id| {
+                        row.child(
+                            self.nav
+                                .button(Stop::Recent, ("recent", revision), "查看新项", true)
+                                .aria_label("跳到当前筛选中新收到的条目，Ctrl+J")
+                                .aria_keyshortcuts("Control+J")
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    if this.intent == revision && this.recent == Some(id) {
+                                        this.jump_to_recent(w, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .child(
                         self.nav
                             .button(
@@ -1307,9 +1330,15 @@ impl Render for Panel {
                                     )
                                     .on_click(move |_, w, cx| {
                                         let _ = weak.update(cx, |this, cx| {
-                                            if this.rows.get(index) == Some(&id) {
+                                            if this.rows.get(index) == Some(&id)
+                                                && this.search_ready(cx)
+                                                && !this.preview
+                                            {
                                                 this.invalidate_intent();
                                                 this.selected = Some(id);
+                                                if this.recent == Some(id) {
+                                                    this.recent = None;
+                                                }
                                                 this.confirming = false;
                                                 w.focus(&this.search.focus_handle(cx), cx);
                                                 cx.notify();
@@ -1392,7 +1421,9 @@ impl Render for Panel {
                     .text_sm()
                     .text_color(rgb(0x526880))
                     .child(hint)
-                    .child(if self.preview {
+                    .child(if self.recent.is_some() {
+                        "Ctrl+J 查看新项    ↑↓ 切换条目    Ctrl+F 搜索    Ctrl+P 切换预览"
+                    } else if self.preview {
                         "Tab 切换焦点    ↑↓ 切换条目    PgUp/PgDn 翻页    Esc 返回列表"
                     } else {
                         "Tab 切换焦点    Ctrl+1–5 分类    Ctrl+F 搜索    Ctrl+P 预览    Esc 关闭"
