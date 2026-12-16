@@ -1,0 +1,7 @@
+codec=av1_nvenc fps=60 counted_s=10 preroll_s=1 audio=synthetic
+slots=600 received=600 missing=0
+capture_ms=10000 rejected=0
+drawn=600 received=600 slots=600 decoded_missing=0 loss_pct=0.00000
+pulse_s=1 delta_ms=1.062
+pulse_s=10 delta_ms=1.062
+result=Ok(())

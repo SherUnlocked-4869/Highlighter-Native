@@ -1,0 +1,5 @@
+codec=av1_nvenc fps=60 counted_s=10 preroll_s=1 audio=synthetic
+slots=600 received=531 missing=69
+capture_ms=9992 rejected=1
+drawn=600 received=531 slots=600 decoded_missing=69 loss_pct=11.50000
+result=Err(Custom { kind: Other, error: "loss >= 0.5%" })
