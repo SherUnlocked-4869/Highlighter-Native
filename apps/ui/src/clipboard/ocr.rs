@@ -1,4 +1,5 @@
 //! OCR is a user action on one in-memory bitmap. No file or clipboard access.
+use super::preview::{Completion, Request};
 use super::*;
 use formats::Bitmap;
 use windows::{
@@ -78,19 +79,36 @@ fn recognize_bitmap(
 
 impl Panel {
     pub(super) fn recognize(&mut self, id: usize, cx: &mut Context<Self>) {
-        if self.recognizing || !self.preview || self.selected != Some(id) {
+        if !self.preview
+            || self.selected != Some(id)
+            || self.extracted.is_some()
+            || self.recognition.current(Some(id), self.preview_revision)
+        {
             return;
         }
-        let Some(Content::Image(image)) = self.history.get(id).map(|v| &v.content) else {
+        self.confirming = false;
+        self.ocr_note = None;
+        self.run_ocr(
+            Request {
+                id,
+                revision: self.preview_revision,
+            },
+            cx,
+        );
+    }
+
+    fn run_ocr(&mut self, request: Request, cx: &mut Context<Self>) {
+        let Some(Content::Image(image)) = self.history.get(request.id).map(|v| &v.content) else {
             return;
         };
+        let start = self.recognition.start_or_queue(request);
+        cx.notify();
+        if !start {
+            return;
+        }
         let image = image.clone();
-        let revision = self.preview_revision;
         #[cfg(feature = "input-probe")]
         let on_ocr = self.on_ocr.take();
-        self.recognizing = true;
-        self.confirming = false;
-        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -102,15 +120,17 @@ impl Panel {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.recognizing = false;
-                if this.preview && this.selected == Some(id) && this.preview_revision == revision {
-                    match result {
+                let visible = this.visible_preview();
+                match this.recognition.finish(request, visible) {
+                    Completion::Ignore => return,
+                    Completion::Start(next) => return this.run_ocr(next, cx),
+                    Completion::Display => match result {
                         Ok(text) => {
                             this.extracted = Some(text);
-                            this.status = "已识别，复制按钮仍复制原图";
+                            this.ocr_note = Some("已识别，复制按钮仍复制原图");
                         }
-                        Err(reason) => this.status = reason,
-                    }
+                        Err(reason) => this.ocr_note = Some(reason),
+                    },
                 }
                 cx.notify();
             });

@@ -10,6 +10,7 @@ mod native;
 mod ocr;
 #[cfg(feature = "input-probe")]
 mod overlap;
+mod preview;
 #[cfg(feature = "input-probe")]
 mod probe;
 use super::*;
@@ -65,8 +66,10 @@ struct Panel {
     confirming: bool,
     preview: bool,
     large: Option<Arc<gpui::RenderImage>>,
-    recognizing: bool,
+    scaling: preview::PreviewWork,
+    recognition: preview::PreviewWork,
     extracted: Option<String>,
+    ocr_note: Option<&'static str>,
     preview_revision: u64,
     #[cfg(feature = "input-probe")]
     on_ocr: Option<async_channel::Sender<media_probe::Request>>,
@@ -216,8 +219,10 @@ impl Panel {
             confirming: false,
             preview: false,
             large: None,
-            recognizing: false,
+            scaling: preview::PreviewWork::default(),
+            recognition: preview::PreviewWork::default(),
             extracted: None,
+            ocr_note: None,
             preview_revision: 0,
             #[cfg(feature = "input-probe")]
             on_ocr: None,
@@ -230,15 +235,15 @@ impl Panel {
     }
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
         self.preview_revision += 1;
+        self.scaling.changed();
+        self.recognition.changed();
         self.extracted = None;
+        self.ocr_note = None;
         if let Some(large) = self.large.take() {
             cx.drop_image(large, None);
         }
-        if self.preview
-            && let Some(item) = self.selected.and_then(|id| self.history.get(id))
-            && let Content::Image(img) = &item.content
-        {
-            self.large = Some(history::scaled(img, PREVIEW_EDGE));
+        if let Some(request) = self.visible_preview() {
+            self.request_preview(request, cx);
         }
     }
     fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
@@ -528,7 +533,8 @@ impl Panel {
             && let Some(id) = self.selected
         {
             self.history.pin(id);
-            self.refresh(Some(id), cx);
+            // Pinning changes order, not the preview or its OCR ownership.
+            self.rebuild(Some(id), self.preview, cx);
         }
     }
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
@@ -741,6 +747,7 @@ impl Render for Panel {
                             .p_4()
                             .overflow_y_scroll();
                         let id = item.id;
+                        let preview_revision = self.preview_revision;
                         v.child(match &item.content {
                             Content::Text(t) => {
                                 body.child(t.replace("\r\n", "\n").replace('\r', "\n"))
@@ -764,41 +771,57 @@ impl Render for Panel {
                                         .when(self.extracted.is_none(), |row| {
                                             row.child(
                                                 button(
-                                                    "ocr",
-                                                    if self.recognizing {
-                                                        "正在识别…"
-                                                    } else {
-                                                        "本机识字"
-                                                    },
+                                                    ("ocr", self.preview_revision),
+                                                    self.recognition
+                                                        .ocr_label(id, self.preview_revision),
                                                     false,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.recognize(id, cx)
+                                                    if preview_revision == this.preview_revision {
+                                                        this.recognize(id, cx)
+                                                    }
                                                 })),
                                             )
                                         })
                                         .when(self.extracted.is_some(), |row| {
                                             row.child(
-                                                button("keep-ocr", "收录识别文字", true).on_click(
-                                                    cx.listener(move |this, _, _, cx| {
+                                                button(
+                                                    ("keep-ocr", self.preview_revision),
+                                                    "收录识别文字",
+                                                    true,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if preview_revision == this.preview_revision {
                                                         this.keep_text(id, cx)
-                                                    }),
-                                                ),
+                                                    }
+                                                })),
                                             )
                                         }),
                                 )
-                                .when_some(self.large.clone(), |v, image| {
+                                .when_some(self.ocr_note, |v, note| {
                                     v.child(
-                                        gpui::img(image)
-                                            .w_full()
-                                            .h(px(if self.extracted.is_some() {
-                                                166.
-                                            } else {
-                                                313.
-                                            }))
-                                            .flex_none(),
+                                        div()
+                                            .text_sm()
+                                            .flex_none()
+                                            .text_color(rgb(0x536982))
+                                            .child(note),
                                     )
                                 })
+                                .when_some(
+                                    self.large.clone().or_else(|| item.thumbnail.clone()),
+                                    |v, image| {
+                                        v.child(
+                                            gpui::img(image)
+                                                .w_full()
+                                                .h(px(if self.extracted.is_some() {
+                                                    166.
+                                                } else {
+                                                    313.
+                                                }))
+                                                .flex_none(),
+                                        )
+                                    },
+                                )
                                 .when_some(self.extracted.clone(), |v, text| {
                                     v.child(div().flex_none().child(text.replace("\r\n", "\n")))
                                 }),

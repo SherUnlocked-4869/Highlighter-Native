@@ -125,7 +125,9 @@ impl Panel {
         if self.confirming
             || self.reading
             || self.publishing
-            || self.recognizing
+            || self
+                .recognition
+                .current(self.selected, self.preview_revision)
             || self.pending_copy.is_some()
             || search.composing()
             || search.query() != self.query
@@ -153,7 +155,7 @@ impl Panel {
         if self.large.is_some() {
             self.status = "已收录图片，从托盘截图或 F1 恢复原窗口";
             self.recognize(id, cx);
-            if !self.recognizing {
+            if !self.recognition.current(Some(id), self.preview_revision) {
                 // The item is already committed even if OCR cannot be started.
                 self.status = "图片已收录，本机识字未启动";
             }

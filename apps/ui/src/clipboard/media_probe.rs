@@ -199,13 +199,19 @@ impl Check {
                 key(w, cx, "ctrl-p");
             }
             2 => {
-                if v.selected != Some(self.image) || v.large.is_none() || !v.preview {
+                if v.selected != Some(self.image) || !v.preview {
                     return Err("image preview");
+                }
+                if v.large.is_none() && v.scaling.current(Some(self.image), v.preview_revision) {
+                    return Ok(Some(2));
+                }
+                if v.large.is_none() {
+                    return Err("missing image preview");
                 }
                 view.update(cx, |this, cx| this.recognize(self.image, cx));
             }
             3 => {
-                if v.recognizing {
+                if v.recognition.busy() {
                     return Ok(Some(3));
                 }
                 let text = v.extracted.as_ref().ok_or("recognition")?;

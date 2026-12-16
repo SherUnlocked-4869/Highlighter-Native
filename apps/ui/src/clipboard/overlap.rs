@@ -96,7 +96,11 @@ fn input_frame(view: Entity<Panel>, timeout: Task<()>, w: &mut Window, cx: &mut 
     let Some(hwnd) = ready_panel(panel, w, cx) else {
         return fail(cx, "query");
     };
-    if panel.history.len() != 0 || panel.selected.is_some() || panel.preview || panel.recognizing {
+    if panel.history.len() != 0
+        || panel.selected.is_some()
+        || panel.preview
+        || panel.recognition.busy()
+    {
         return fail(cx, "empty");
     }
     // The existing test hook sends the actual request after RecognizeAsync
