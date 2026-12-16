@@ -25,12 +25,28 @@ impl Editor {
         name.update(cx, |field, _| field.compact = true);
         prompt.update(cx, |field, _| field.multiline(4));
         for (field, max) in [(&name, 16usize), (&prompt, 6000)] {
-            cx.observe_in(field, w, move |this, entity, w, cx| {
-                let field = entity.read(cx);
-                if field.composing() {
-                    return;
-                }
-                let text = field.query();
+            Self::observe(field, max, w, cx);
+        }
+        Self {
+            id: a.id.clone(),
+            name,
+            prompt,
+            thinking: a.thinking,
+        }
+    }
+    pub(super) fn observe(
+        field: &Entity<input::TextInput>,
+        max: usize,
+        w: &mut Window,
+        cx: &mut Context<Home>,
+    ) {
+        cx.observe_in(field, w, move |this, entity, w, cx| {
+            let field = entity.read(cx);
+            if field.composing() {
+                return;
+            }
+            let text = field.query();
+            if text.len() > max {
                 let mut length = 0;
                 for c in text.chars() {
                     if length + c.len_utf16() > max {
@@ -42,20 +58,14 @@ impl Editor {
                     }
                     length += c.len_utf16();
                 }
-                if let Some(p) = this.prompts.as_mut()
-                    && p.notice.take().is_some()
-                {
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
-        Self {
-            id: a.id.clone(),
-            name,
-            prompt,
-            thinking: a.thinking,
-        }
+            }
+            if let Some(p) = this.prompts.as_mut()
+                && p.notice.take().is_some()
+            {
+                cx.notify();
+            }
+        })
+        .detach();
     }
     fn field(field: &Entity<input::TextInput>) -> Div {
         div()
@@ -113,23 +123,40 @@ impl Home {
         cx.notify();
         true
     }
-    pub(super) fn change_custom(&mut self, change: Change, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &self.prompts else {
-            return;
-        };
-        let Ok(mut next) = p.settings.clone() else {
-            return;
-        };
+    pub(super) fn toolbar_editor(&mut self, cx: &mut Context<Self>) -> Option<Toolbar> {
+        let p = self.prompts.as_mut()?;
+        let mut next = p.settings.as_ref().ok()?.clone();
         next.translate = p.translate.read(cx).query().trim().to_owned();
         next.explain = p.explain.read(cx).query().trim().to_owned();
         for item in &mut next.custom {
-            let Some(e) = p.custom.iter().find(|e| e.id == item.id) else {
-                return;
-            };
+            let e = p.custom.iter().find(|e| e.id == item.id)?;
             item.name = e.name.read(cx).query().trim().to_owned();
             item.prompt = e.prompt.read(cx).query().trim().to_owned();
             item.thinking = e.thinking;
         }
+        let warning = if next.translate.is_empty() || next.explain.is_empty() {
+            Some("翻译和解释提示词不能为空")
+        } else if next
+            .custom
+            .iter()
+            .any(|item| item.name.is_empty() || item.prompt.is_empty())
+        {
+            Some("自定义功能名称和提示词不能为空")
+        } else {
+            None
+        };
+        if let Some(message) = warning {
+            self.message = Some(message);
+            p.notice = Some(Err(message.into()));
+            cx.notify();
+            return None;
+        }
+        Some(next)
+    }
+    pub(super) fn change_custom(&mut self, change: Change, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut next) = self.toolbar_editor(cx) else {
+            return;
+        };
         let mut added = false;
         let feedback = match change {
             Change::Save => "划词工具设置已保存",
@@ -197,7 +224,20 @@ impl Home {
                 "已添加自定义功能"
             }
         };
+        let previous = self.toolbar;
+        if let Some(engine) = self.prompts.as_ref().and_then(|p| p.engine) {
+            let mut selected = previous;
+            selected.engine = engine;
+            self.apply_toolbar(selected, w, cx);
+            if self.toolbar != selected {
+                return;
+            }
+        }
         if !self.save_actions(next, w, cx) {
+            if self.toolbar != previous {
+                self.apply_toolbar(previous, w, cx);
+                self.message = Some("划词工具设置未保存");
+            }
             return;
         }
         let Some(p) = &mut self.prompts else {
@@ -206,6 +246,7 @@ impl Home {
         let Ok(saved) = &p.settings else {
             return;
         };
+        p.engine = None;
         p.custom
             .retain(|e| saved.custom.iter().any(|a| a.id == e.id));
         if added && let Some(last) = saved.custom.last() {
@@ -230,9 +271,9 @@ impl Home {
                     .items_center()
                     .justify_between()
                     .mt(px(8.))
-                    .child(self.spot("自定义 AI 功能", title("自定义 AI 功能")))
+                    .child(self.spot("自定义 AI 功能", toolbar::heading("自定义 AI 功能")))
                     .child(
-                        control("add-custom", "添加功能", false)
+                        control("add-custom", "＋ 添加功能", false)
                             .when(full, |v| v.opacity(0.45).cursor(gpui::CursorStyle::Arrow))
                             .when(!full, |v| {
                                 v.on_click(cx.listener(|this, _, w, cx| {
@@ -243,29 +284,31 @@ impl Home {
             );
         if p.custom.is_empty() {
             return page.child(
-                row()
+                toolbar::group()
+                    .py(px(20.))
+                    .items_center()
                     .justify_center()
                     .child(note("暂无自定义功能，点击“添加功能”创建。")),
             );
         }
-        if full {
-            page = page.child(note("最多可创建 12 个自定义功能。"));
-        }
+        let mut list = toolbar::group();
         for (i, e) in p.custom.iter().enumerate() {
             let thinking = e.thinking;
             let actions = div()
                 .flex()
+                .flex_wrap()
                 .items_end()
                 .gap(px(12.))
+                .mb(px(5.))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .child("功能名称")
+                        .min_w(px(116.))
+                        .child(field_title("功能名称").mb(px(7.)))
                         .child(Editor::field(&e.name)),
                 )
                 .child(
-                    div().child("思考强度").child(
+                    div().child(field_title("思考强度").mb(px(7.))).child(
                         control(("custom-thinking", i), THINKING[thinking], false)
                             .w(px(104.))
                             .h(px(34.))
@@ -291,25 +334,31 @@ impl Home {
                             this.change_custom(Change::Delete(i), w, cx)
                         })),
                 );
-            page = page.child(
+            list = list.child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_none()
                     .gap(px(7.))
-                    .p(px(14.))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(0xe0e6ee))
-                    .bg(rgb(0xffffff))
+                    .py(px(16.))
+                    .when(i + 1 < p.custom.len(), |d| {
+                        d.border_b_1().border_color(rgb(0xe0e6ee))
+                    })
                     .child(actions)
-                    .child("提示词")
+                    .child(field_title("提示词"))
                     .child(Editor::field(&e.prompt))
                     .child(note(
                         "执行时，划词内容会作为用户文本与这条提示词一起发送给 AI。",
                     )),
             );
         }
-        page
+        page.child(list)
+            .when(full, |d| d.child(note("最多可创建 12 个自定义功能。")))
     }
+}
+fn field_title(label: &'static str) -> Div {
+    div()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_size(px(14.))
+        .child(label)
 }

@@ -1,6 +1,36 @@
 use super::*;
 use platform_win::selection::Tool;
 
+pub(super) fn group() -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .px(px(18.))
+        .py(px(8.))
+        .rounded(general::radius())
+        .border_1()
+        .border_color(rgb(0xe0e6ee))
+        .bg(rgb(0xffffff))
+}
+
+pub(super) fn entry(last: bool) -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .min_h(px(if general::compact() { 44. } else { 56. }))
+        .py(px(6.))
+        .when(!last, |row| row.border_b_1().border_color(rgb(0xe0e6ee)))
+}
+
+pub(super) fn heading(label: &'static str) -> Div {
+    title(label).text_size(px(17.)).mt(px(14.)).mb(px(4.))
+}
+
 #[derive(Clone)]
 struct DragTool(Tool, String);
 impl Render for DragTool {
@@ -109,7 +139,17 @@ impl Home {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
-        let mut custom = self.custom_settings().cloned();
+        // Sorting saves the current prompt drafts together with the order.
+        // Optional-action switches only change the saved list, as in the original.
+        let sorting = next == self.toolbar;
+        let mut custom = if sorting && self.custom_settings().is_some() {
+            let Some(editor) = self.toolbar_editor(cx) else {
+                return;
+            };
+            Some(editor)
+        } else {
+            self.custom_settings().cloned()
+        };
         let mut builtin = 0;
         for (pos, tool) in buttons.into_iter().enumerate() {
             if let Some(slot) = tool.slot() {
@@ -124,6 +164,9 @@ impl Home {
             }
         }
         let old = self.toolbar;
+        if sorting && let Some(engine) = self.prompts.as_ref().and_then(|p| p.engine) {
+            next.engine = engine;
+        }
         self.apply_toolbar(next, w, cx);
         if self.toolbar != next {
             return;
@@ -134,6 +177,8 @@ impl Home {
         {
             self.apply_toolbar(old, w, cx);
             self.message = Some("划词功能顺序未保存");
+        } else if sorting && let Some(p) = &mut self.prompts {
+            p.engine = None;
         }
     }
     fn move_tool(&mut self, tool: Tool, to: usize, w: &Window, cx: &mut Context<Self>) {
@@ -167,31 +212,49 @@ impl Home {
     }
 
     pub(super) fn toolbar_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
-        let mut page = container
-            .child(title("工具栏"))
-            .child(self.setting(
-                AUTO_SELECTION,
-                "启用划词工具栏",
-                "选中文本后显示已启用的快捷操作",
-                8,
-                cx,
-            ))
-            .child(self.setting(
-                CLIP_FALLBACK,
-                "剪贴板兼容模式",
-                "仅在无法直接读取选区的应用中启用；可能与远程剪贴板软件冲突",
-                21,
-                cx,
-            ))
+        let basics = group()
+            .child(
+                self.setting(
+                    AUTO_SELECTION,
+                    "启用划词工具栏",
+                    "选中文本后显示已启用的快捷操作",
+                    8,
+                    cx,
+                )
+                .rounded(px(0.))
+                .border_0()
+                .border_b_1()
+                .px_0()
+                .py(px(6.)),
+            )
+            .child(
+                self.setting(
+                    CLIP_FALLBACK,
+                    "剪贴板兼容模式",
+                    "仅在无法直接读取选区的应用中启用；可能与远程剪贴板软件冲突",
+                    21,
+                    cx,
+                )
+                .rounded(px(0.))
+                .border_0()
+                .px_0()
+                .py(px(6.)),
+            );
+        let page = container
+            .child(note("自定义工具栏顺序、内置提示词和你自己的 AI 功能。").text_size(px(13.)))
+            .child(heading("工具栏"))
+            .child(basics)
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_baseline()
                     .gap(px(12.))
-                    .child(self.spot("功能与顺序", title("功能与顺序")))
+                    .child(self.spot("功能与顺序", heading("功能与顺序")))
                     .child(note("拖动项目或使用箭头调整")),
             );
         let buttons = self.ordered_tools();
+        let total = buttons.len();
+        let mut order = group().py(px(6.));
         let count = buttons.len() - usize::from(!self.toolbar.enabled(Tool::Open));
         for (i, tool) in buttons.into_iter().enumerate() {
             let custom = self.custom_settings().and_then(|s| s.action(tool));
@@ -212,8 +275,8 @@ impl Home {
                     )
                 },
             );
-            let mut item = self
-                .spot(tool.label(), row())
+            let item = self
+                .spot(tool.label(), entry(i + 1 == total).gap(px(8.)))
                 .id(("tool-order", tool as usize))
                 .when(movable, |v| {
                     v.on_drag(DragTool(tool, label.clone()), |drag, _, _, cx| {
@@ -228,16 +291,33 @@ impl Home {
                 })
                 .child(
                     note("⋮⋮")
-                        .text_size(px(17.))
+                        .flex_none()
+                        .px(px(4.))
+                        .text_size(px(18.))
                         .when(movable, |v| v.cursor(gpui::CursorStyle::OpenHand)),
                 )
-                .child(icon(glyph))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(0xe9f2fc))
+                        .rounded_md()
+                        .child(icon(glyph).text_color(rgb(0x155fb0))),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(label.clone())
-                        .child(note(hint).text_ellipsis()),
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_size(px(14.))
+                                .child(label.clone()),
+                        )
+                        .child(note(hint).mt(px(3.)).max_w(px(560.))),
                 )
                 .child(
                     switch(("toolbar-enabled", tool as usize), tool.label(), enabled)
@@ -246,12 +326,14 @@ impl Home {
                             this.toggle_tool(tool, w, cx);
                         })),
                 );
+            let mut moves = div().flex().flex_none().gap(px(5.));
             for (down, arrow, label) in [(false, "↑", "上移"), (true, "↓", "下移")] {
                 let allowed = movable && if down { i + 1 < count } else { i > 0 };
-                item = item.child(
+                moves = moves.child(
                     control(("toolbar-move", 2 * i + usize::from(down)), arrow, false)
                         .aria_label(label)
-                        .w(px(30.))
+                        .size(px(32.))
+                        .text_size(px(15.))
                         .px_0()
                         .when(!allowed, |v| {
                             v.opacity(0.35).cursor(gpui::CursorStyle::Arrow)
@@ -263,8 +345,12 @@ impl Home {
                         }),
                 );
             }
-            page = page.child(item);
+            order = order.child(item.child(moves));
         }
-        self.prompt_settings(page.child(title("内置功能设置")), cx)
+        self.prompt_settings(
+            page.child(order)
+                .child(self.spot("内置功能设置", heading("内置功能设置"))),
+            cx,
+        )
     }
 }

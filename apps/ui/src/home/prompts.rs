@@ -8,6 +8,7 @@ pub(super) struct Prompts {
     pub(super) scroll: gpui::ScrollHandle,
     pub(super) translate: Entity<input::TextInput>,
     pub(super) explain: Entity<input::TextInput>,
+    pub(super) engine: Option<u8>,
     persist: bool,
     pub(super) notice: Option<Result<&'static str, String>>,
 }
@@ -17,14 +18,7 @@ impl Prompts {
         let mut field = |label, index, content| {
             let field = input::field(cx, w, label, "", index, content);
             field.update(cx, |v, _| v.multiline(4));
-            cx.observe(&field, |this, _, cx| {
-                if let Some(p) = this.prompts.as_mut()
-                    && p.notice.take().is_some()
-                {
-                    cx.notify();
-                }
-            })
-            .detach();
+            custom::Editor::observe(&field, 6000, w, cx);
             field
         };
         let translate = field(
@@ -58,6 +52,7 @@ impl Prompts {
             settings,
             translate,
             explain,
+            engine: None,
             persist: ai::transcript::enabled(),
             notice: None,
         }
@@ -109,23 +104,44 @@ impl Home {
                 ));
             }
         };
+        let mut group = toolbar::group();
         for (label, hint, field) in [
             ("翻译提示词", "用于划词工具栏的“翻译”功能", &p.translate),
             ("解释提示词", "用于划词工具栏的“解释”功能", &p.explain),
         ] {
-            page = page.child(
-                self.spot(label, row())
-                    .child(div().w(px(162.)).child(label).child(note(hint)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .border_1()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .border_color(rgb(0xd7e1ec))
-                            .child(field.clone()),
-                    ),
+            group = group.child(
+                self.spot(
+                    label,
+                    toolbar::entry(false)
+                        .items_start()
+                        .flex_wrap()
+                        .py(px(16.))
+                        .gap(px(18.)),
+                )
+                .child(
+                    div()
+                        .w(px(180.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(14.))
+                                .child(label),
+                        )
+                        .child(note(hint).mt(px(5.))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_grow_1()
+                        .flex_basis(px(288.))
+                        .min_h(px(96.))
+                        .border_1()
+                        .rounded_md()
+                        .overflow_hidden()
+                        .border_color(rgb(0xd7e1ec))
+                        .child(field.clone()),
+                ),
             );
         }
         for (id, label, hint, names, current) in [
@@ -162,7 +178,7 @@ impl Home {
                 "搜索引擎",
                 "“搜索”功能使用系统默认浏览器打开",
                 &ENGINES[..],
-                self.toolbar.engine as usize,
+                p.engine.unwrap_or(self.toolbar.engine) as usize,
             ),
             (
                 5,
@@ -173,10 +189,11 @@ impl Home {
             ),
         ] {
             if id == 5 {
-                page = page.child(title("划词追问")).child(
-                    self.spot("划词追问", row())
-                        .child(div().flex_1().child("追问开关").child(note(
-                            "在结果窗口底部显示输入区，可就该结果继续提问。关闭后仍可翻译与解释。",
+                page = page.child(group).child(toolbar::heading("划词追问"));
+                group=toolbar::group().child(
+                    self.spot("划词追问", toolbar::entry(false))
+                        .child(div().flex_1().min_w_0().child("追问开关").child(note(
+                            "在结果窗口底部显示输入区，可就该结果继续提问。关闭后只影响追问，翻译与解释本身不受影响。",
                         )))
                         .child(
                             switch("follow-up", "追问开关", s.follow_up).on_click(cx.listener(
@@ -195,6 +212,8 @@ impl Home {
             let button = control(("selection-options", id), names[current], false)
                 .aria_label(label)
                 .w(px(114.))
+                .h(px(if general::compact() { 32. } else { 36. }))
+                .flex_none()
                 .justify_between()
                 .child("⌄")
                 .when(!enabled, |v| {
@@ -209,9 +228,13 @@ impl Home {
                             return;
                         }
                         if id == 4 {
-                            let mut toolbar = this.toolbar;
-                            toolbar.engine = next as u8;
-                            this.apply_toolbar(toolbar, w, cx);
+                            // Search engine belongs to the explicit editor
+                            // save, unlike the immediately applied selectors.
+                            if let Some(p) = &mut this.prompts {
+                                p.engine = Some(next as u8);
+                                p.notice = None;
+                                cx.notify();
+                            }
                         } else {
                             this.edit_prompts(
                                 cx,
@@ -222,20 +245,26 @@ impl Home {
                                     3 => v.explanation_thinking = next,
                                     _ => v.limit = next,
                                 },
-                                "设置已更新",
+                                match id {
+                                    0 => "翻译思考强度已更新",
+                                    1 => "翻译原语言已更新",
+                                    2 => "翻译目标语言已更新",
+                                    3 => "解释思考强度已更新",
+                                    _ => "追问轮数已更新",
+                                },
                             );
                         }
                     }))
                 });
-            page = page.child(
-                self.spot(label, row())
-                    .child(div().flex_1().child(label).child(note(hint)))
+            group = group.child(
+                self.spot(label, toolbar::entry(true))
+                    .child(div().flex_1().min_w_0().child(label).child(note(hint)))
                     .child(button),
             );
         }
-        page = page.child(
-            self.spot("保存对话到本地", row())
-                .child(div().flex_1().child("保存对话到本地").child(note(
+        group = group.child(
+            self.spot("保存对话到本地", toolbar::entry(true))
+                .child(div().flex_1().min_w_0().child("保存对话到本地").child(note(
                     "把已完成的划词对话存到本机，重启后仍可从托盘打开。关闭时会删除已保存的内容。",
                 )))
                 .child(
@@ -259,24 +288,28 @@ impl Home {
                     ),
                 ),
         );
-        self.custom_cards(page, cx).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(10.))
-                .mt(px(10.))
-                .children(p.notice.iter().map(|message| match message {
-                    Ok(text) => note(*text),
-                    Err(error) => note(error.clone()).text_color(rgb(0xad342f)),
-                }))
-                .child(
-                    control("save-selection", "保存划词工具设置", true).on_click(cx.listener(
-                        |this, _, w, cx| {
-                            this.change_custom(custom::Change::Save, w, cx);
-                        },
-                    )),
-                ),
+        self.custom_cards(page.child(group), cx).child(
+            self.spot(
+                "保存划词工具设置",
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .mt(px(10.)),
+            )
+            .children(p.notice.iter().map(|message| match message {
+                Ok(text) => note(*text),
+                Err(error) => note(error.clone()).text_color(rgb(0xad342f)),
+            }))
+            .child(
+                control("save-selection", "保存划词工具设置", true).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        this.change_custom(custom::Change::Save, w, cx);
+                    },
+                )),
+            ),
         )
     }
 }
