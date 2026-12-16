@@ -1,0 +1,11 @@
+verified_video_frames=30 pauses=10 pause_ms=304 max_source_offset_us=10403
+loopback estimated_silent_packets=249
+loopback gap_frames=0 overlap_frames=0 invalid_time_frames=0 max_clock_error_us=56.7
+loopback rate=48000 channels=2 frames=119520 silent_flag_frames=119520 discontinuities=1 packet_span_ms=2479
+microphone estimated_silent_packets=0
+microphone gap_frames=0 overlap_frames=0 invalid_time_frames=0 max_clock_error_us=155.1
+microphone rate=48000 channels=2 frames=117120 silent_flag_frames=0 discontinuities=1 packet_span_ms=2430
+mode=silent frames=30 verified=true
+mode=system samples=96000 verified=true saved=false
+mode=microphone samples=96000 verified=true saved=false
+mode=mix samples=96000 verified=true saved=false

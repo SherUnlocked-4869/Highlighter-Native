@@ -1,4 +1,13 @@
-// Metadata only by default. Only --mix-volatile inspects samples in memory.
+// Metadata only by default. Device audio is processed in memory only.
+#[path = "../chart.rs"]
+mod chart;
+use chart::{FPS, HEIGHT, WIDTH};
+#[path = "audio/av.rs"]
+mod av;
+#[path = "../capture.rs"]
+mod capture;
+#[path = "motion/guard.rs"]
+mod guard;
 #[path = "audio/mix.rs"]
 mod mix;
 use std::{
@@ -10,6 +19,75 @@ use windows::{
     Win32::{Media::Audio::*, System::Com::*},
     core::Result,
 };
+fn clock_now() -> Result<u64> {
+    let mut clock = 0i64;
+    let mut freq = 0i64;
+    unsafe {
+        use windows_sys::Win32::System::Performance::*;
+        if QueryPerformanceCounter(&mut clock) == 0
+            || QueryPerformanceFrequency(&mut freq) == 0
+            || freq <= 0
+            || clock < 0
+        {
+            return Err(windows::core::Error::from_thread());
+        }
+    }
+    Ok((clock as u128 * 10_000_000 / freq as u128) as u64)
+}
+#[derive(Default)]
+struct ClockBridge {
+    offset: Option<i128>,
+    estimated: u64,
+}
+impl ClockBridge {
+    fn correct(
+        &mut self,
+        qpc: u64,
+        now: u64,
+        anchor: Option<(u64, u32)>,
+        silent: bool,
+    ) -> Option<u64> {
+        const SECOND: u64 = 10_000_000;
+        if now.abs_diff(qpc) <= SECOND {
+            return Some(qpc);
+        }
+        // Certain silent loopback streams report a stable but implausible epoch.
+        // Do not retime any audible packet or hide later clock discontinuities.
+        if !silent {
+            return None;
+        }
+        if let Some((stamp, queued)) = anchor {
+            if stamp.abs_diff(now) > SECOND / 4 || queued > mix::RATE / 4 {
+                return None;
+            }
+            let base = stamp.checked_sub(queued as u64 * SECOND / mix::RATE as u64)?;
+            self.offset = Some(base as i128 - qpc as i128);
+        }
+        let converted = u64::try_from(qpc as i128 + self.offset?).ok()?;
+        if converted.abs_diff(now) > SECOND / 4 {
+            return None;
+        }
+        self.estimated += 1;
+        Some(converted)
+    }
+}
+#[test]
+fn only_allow_bounded_silent_clock_rebase() {
+    let mut c = ClockBridge::default();
+    let stamp = 20000000;
+    assert_eq!(
+        c.correct(1_000_000_000, stamp, Some((stamp, 480)), false),
+        None
+    );
+    assert_eq!(
+        c.correct(1_000_000_000, stamp, Some((stamp, 480)), true),
+        Some(19900000)
+    );
+    assert_eq!(c.correct(1_000_100_000, stamp, None, true), Some(stamp));
+    assert_eq!(c.correct(3_000_000_000, stamp, None, true), None);
+    assert_eq!(c.correct(stamp, stamp, None, false), Some(stamp));
+    assert_eq!(c.estimated, 2);
+}
 struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
@@ -22,6 +100,7 @@ struct Stream {
     last: u64,
     track: Option<mix::Track>,
     invalid: u64,
+    bridge: ClockBridge,
 }
 impl Stream {
     fn open(loopback: bool, volatile: bool) -> Result<Self> {
@@ -81,12 +160,23 @@ impl Stream {
                 last: 0,
                 track: volatile.then(mix::Track::default),
                 invalid: 0,
+                bridge: ClockBridge::default(),
             })
         }
     }
     fn drain(&mut self) -> Result<()> {
         unsafe {
             while self.capture.GetNextPacketSize()? > 0 {
+                let now = clock_now()?;
+                let anchor = if self.first.is_none() && self.track.is_some() {
+                    let clock: IAudioClock = self.client.GetService()?;
+                    let (mut pos, mut stamp) = (0, 0);
+                    clock.GetPosition(&mut pos, Some(&mut stamp))?;
+                    let queued = self.client.GetCurrentPadding()?;
+                    Some((stamp, queued))
+                } else {
+                    None
+                };
                 let (mut data, mut count, mut flags, mut time) = (null_mut(), 0, 0, 0);
                 let mut position = 0;
                 self.capture.GetBuffer(
@@ -98,6 +188,16 @@ impl Stream {
                 )?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                 let valid = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
+                if self.track.is_some() && valid && count > 0 {
+                    let Some(t) = self.bridge.correct(time, now, anchor, silent) else {
+                        self.capture.ReleaseBuffer(count)?;
+                        return Err(windows::core::Error::new(
+                            windows::core::HRESULT(0x80004005u32 as i32),
+                            "untrusted audio clock",
+                        ));
+                    };
+                    time = t;
+                }
                 let copied = if let Some(track) = &mut self.track
                     && valid
                     && count > 0
@@ -144,6 +244,7 @@ impl Stream {
     }
     fn report(&self, name: &str) {
         if let Some(track) = &self.track {
+            println!("{name} estimated_silent_packets={}", self.bridge.estimated);
             println!(
                 "{name} gap_frames={} overlap_frames={} invalid_time_frames={} max_clock_error_us={:.1}",
                 track.gaps,
@@ -206,10 +307,15 @@ fn check(mic: bool, volatile: bool) -> std::result::Result<(), Box<dyn std::erro
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     platform_win::initialize()?;
     let (mic, volatile) = match std::env::args().nth(1).as_deref() {
+        Some("--av-fixture") => return Ok(av::run(false)?),
+        Some("--av-volatile") => return Ok(av::run(true)?),
         Some("--loopback") => (false, false),
         Some("--loopback-and-mic") => (true, false),
         Some("--mix-volatile") => (true, true),
-        _ => return Err("select --loopback, --loopback-and-mic or --mix-volatile".into()),
+        _ => return Err(
+            "select --loopback, --loopback-and-mic, --mix-volatile, --av-fixture or --av-volatile"
+                .into(),
+        ),
     };
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;

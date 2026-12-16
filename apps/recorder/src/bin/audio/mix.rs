@@ -20,6 +20,16 @@ fn frames(ticks: u64) -> io::Result<usize> {
     usize::try_from(value).map_err(io::Error::other)
 }
 impl Track {
+    pub fn origin(&self) -> io::Result<u64> {
+        self.first.ok_or(io::Error::other("empty audio track"))
+    }
+    pub fn end_from(&self, origin: u64) -> io::Result<usize> {
+        Ok(frames(
+            self.origin()?
+                .checked_sub(origin)
+                .ok_or(io::Error::other("origin after stream"))?,
+        )? + self.pcm.len())
+    }
     // Anchor each endpoint once to the shared QPC. Packet timestamp jitter
     // must not turn into silence or truncated audio on a continuous device clock.
     pub fn packet(
@@ -101,9 +111,9 @@ pub fn mix(
             .iter()
             .all(|g| g.is_finite() && (0.0..=4.0).contains(g))
     {
-        return Err(io::Error::other(
-            "invalid gain or device clocks too far apart",
-        ));
+        return Err(io::Error::other(format!(
+            "invalid gain or device clocks too far apart, total={total} offsets={offsets:?} gains={gains:?}"
+        )));
     }
     let mut stats = Summary {
         total,
