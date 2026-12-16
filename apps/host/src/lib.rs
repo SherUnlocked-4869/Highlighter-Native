@@ -6,7 +6,7 @@ mod isolated_edit;
 mod preferences;
 mod surface;
 pub mod table;
-pub use surface::split::write_block;
+pub use surface::{qr::decode_qr, split::write_block};
 
 mod tools;
 mod tray;

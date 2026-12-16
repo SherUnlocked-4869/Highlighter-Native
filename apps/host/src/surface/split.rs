@@ -20,10 +20,11 @@ pub(crate) const READY: u32 = WM_APP + 60;
 pub(crate) const DEADLINE: usize = 0x5350;
 struct EditorProcess {
     child: UiChild,
+    qr: bool,
     outcome: Arc<AtomicU8>,
     pending: Option<(HWND, HBITMAP, bool)>,
 }
-thread_local! { static EDITOR:RefCell<Option<EditorProcess>>=const {RefCell::new(None)}; }
+thread_local! { static EDITORS:RefCell<Vec<EditorProcess>>=const {RefCell::new(Vec::new())}; }
 
 fn failure(hwnd: HWND, reason: &'static str) {
     update(hwnd, |c| c.editor.status = Some(reason));
@@ -33,34 +34,51 @@ fn failure(hwnd: HWND, reason: &'static str) {
     }
 }
 pub(super) fn start(hwnd: HWND) {
-    if EDITOR.with_borrow(|e| {
-        e.as_ref()
-            .is_some_and(|p| p.pending.is_some() || !p.child.exited())
-    }) {
-        failure(hwnd, "请先关闭已打开的拆图编辑器");
+    launch(hwnd, false);
+}
+
+pub(super) fn launch(hwnd: HWND, qr: bool) {
+    let unavailable = EDITORS.with_borrow_mut(|editors| {
+        editors.retain(|p| p.pending.is_some() || !p.child.exited());
+        editors.iter().any(|p| p.pending.is_some() || p.qr == qr)
+    });
+    if unavailable {
+        failure(
+            hwnd,
+            if qr {
+                "请先关闭已打开的二维码识别窗口"
+            } else {
+                "请先关闭已打开的拆图编辑器"
+            },
+        );
         return;
     }
     let Some((image, bitmap, pinned)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        Some((Snapshot::render(c)?, c.bmp, c.pinned))
+        let image = if qr {
+            Snapshot::recognition(c)
+        } else {
+            Snapshot::render(c)
+        }?;
+        Some((image, c.bmp, c.pinned))
     }) else {
-        failure(hwnd, "无法生成拆图原图");
+        failure(hwnd, "无法生成选区图片");
         return;
     };
     let host = crate::STATE.with_borrow(|s| s.icon.hWnd);
     let launched = std::env::current_exe().and_then(|exe| {
         UiChild::spawn(
             &exe.with_file_name("highlighter-native.exe"),
-            &["--split-ui"],
+            &[if qr { "--qr-ui" } else { "--split-ui" }],
             true,
         )
     });
     let Ok(mut child) = launched else {
-        failure(hwnd, "无法启动拆图编辑器");
+        failure(hwnd, "无法打开图片处理窗口");
         return;
     };
     let (Some(mut pipe), Some(mut reply)) = (child.stdin.take(), child.stdout.take()) else {
-        failure(hwnd, "拆图连接失败");
+        failure(hwnd, "图片处理窗口连接失败");
         return;
     };
     let pid = child.id();
@@ -68,7 +86,7 @@ pub(super) fn start(hwnd: HWND) {
     unsafe {
         AllowSetForegroundWindow(pid);
         if SetTimer(host, DEADLINE, 15000, None) == 0 {
-            failure(hwnd, "拆图启动失败");
+            failure(hwnd, "图片处理窗口启动失败");
             return;
         }
     }
@@ -98,12 +116,13 @@ pub(super) fn start(hwnd: HWND) {
         unsafe {
             KillTimer(host, DEADLINE);
         }
-        failure(hwnd, "无法发送拆图图片");
+        failure(hwnd, "无法发送选区图片");
         return;
     }
-    EDITOR.with_borrow_mut(|s| {
-        *s = Some(EditorProcess {
+    EDITORS.with_borrow_mut(|s| {
+        s.push(EditorProcess {
             child,
+            qr,
             outcome,
             pending: Some((hwnd, bitmap, pinned)),
         })
@@ -115,13 +134,18 @@ pub(super) fn start(hwnd: HWND) {
     }
 }
 pub(crate) fn expired(host: HWND) {
-    if let Some(pid) = EDITOR.with_borrow(|e| e.as_ref().map(|p| p.child.id())) {
+    if let Some(pid) =
+        EDITORS.with_borrow(|e| e.iter().find(|p| p.pending.is_some()).map(|p| p.child.id()))
+    {
         ready(host, pid, true)
     }
 }
 pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
-    let pending = EDITOR.with_borrow_mut(|e| {
-        let editor = e.as_mut().filter(|p| p.child.id() == pid)?;
+    let pending = EDITORS.with_borrow_mut(|e| {
+        let i = e
+            .iter()
+            .position(|p| p.child.id() == pid && p.pending.is_some())?;
+        let editor = &mut e[i];
         let result = editor.outcome.load(Ordering::Acquire);
         if result == 0 && !expired {
             return None;
@@ -129,7 +153,7 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
         let ok = result == 1;
         let item = editor.pending.take()?;
         if !ok {
-            *e = None;
+            e.swap_remove(i);
         }
         Some((item, ok))
     });
@@ -157,7 +181,7 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
                 ShowWindow(hwnd, SW_SHOWNORMAL);
             }
         }
-        failure(hwnd, "拆图编辑器未打开，原图已保留");
+        failure(hwnd, "未能打开窗口，原图已保留");
     }
 }
 

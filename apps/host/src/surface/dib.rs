@@ -91,14 +91,18 @@ impl Drop for Snapshot {
 
 impl Snapshot {
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
-        Self::build(canvas, false)
+        Self::build(canvas, false, false)
     }
 
     pub(super) fn finished(canvas: &Canvas) -> Option<Self> {
-        Self::build(canvas, true)
+        Self::build(canvas, true, false)
     }
 
-    fn build(canvas: &Canvas, finished: bool) -> Option<Self> {
+    pub(super) fn recognition(canvas: &Canvas) -> Option<Self> {
+        Self::build(canvas, false, true)
+    }
+
+    fn build(canvas: &Canvas, finished: bool, recognize: bool) -> Option<Self> {
         let decorate = finished && canvas.editor.output.enabled && !canvas.pinned;
         let plan = if decorate {
             canvas.editor.output
@@ -155,7 +159,13 @@ impl Snapshot {
             // the same content rectangle, without a second full-size image.
             let drawn = (!decorate
                 || SetWindowOrgEx(dc.0, -plan.content.x, -plan.content.y, null_mut()) != 0)
-                && canvas.draw(dc.0, true);
+                && if recognize {
+                    let a = canvas.selection;
+                    BitBlt(dc.0, 0, 0, a.w, a.h, canvas.dc, a.x, a.y, SRCCOPY) != 0
+                        && canvas.editor.mask_source(dc.0, canvas.dc, a)
+                } else {
+                    canvas.draw(dc.0, true)
+                };
             let detached = SelectObject(dc.0, old) == bmp;
             let flushed = GdiFlush() != 0;
             if !drawn || !detached || !flushed || DeleteDC(dc.0) == 0 {

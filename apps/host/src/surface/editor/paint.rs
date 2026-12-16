@@ -289,6 +289,25 @@ impl Editor {
         }
     }
 
+    pub(in crate::surface) fn mask_source(&self, dc: HDC, source: HDC, a: Area) -> bool {
+        // Recognition takes the unadorned source. Occlusion is independent
+        // of decoration, and failure must not expose the original pixels.
+        unsafe {
+            let saved = SaveDC(dc);
+            if saved == 0 {
+                return false;
+            }
+            let ok = SetViewportOrgEx(dc, -a.x, -a.y, null_mut()) != 0
+                && IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h) > 1
+                && (0..self.items.len())
+                    .map(|i| self.visible(i))
+                    .chain(self.draft.iter())
+                    .filter(|item| matches!(item.tool, Tool::Mask | Tool::Mosaic))
+                    .all(|item| self.render_item(item, dc, source, a));
+            RestoreDC(dc, saved) != 0 && ok
+        }
+    }
+
     pub(in crate::surface) fn paint_from(&self, dc: HDC, source: HDC, a: Area, crop: bool) -> bool {
         if self.items.is_empty()
             && self.draft.is_none()
