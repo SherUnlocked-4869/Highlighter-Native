@@ -1,7 +1,7 @@
 //! Explicit host offers are independent of clipboard listening and publishing.
 use super::*;
 use async_channel::{Receiver, Sender, bounded};
-use platform_win::session::{Ack, ImageAction, Kind, Offer, Pipe};
+use platform_win::session::{Ack, ImageAction, Offer, Pipe};
 use std::{io, os::windows::io::AsRawHandle, thread};
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 
@@ -47,12 +47,15 @@ impl Arrival {
 }
 
 enum Event {
+    Ready,
     Offer(Result<Arrival, &'static str>),
     Unavailable,
 }
 
 fn receive(events: &Sender<Event>, replies: Receiver<Ack>) -> io::Result<()> {
-    let mut pipe = Pipe::connect(Kind::Panel)?;
+    let mut pipe = Pipe::panel(|| {
+        let _ = events.try_send(Event::Ready);
+    })?;
     while !replies.is_closed() {
         let offer = pipe.receive()?;
         if replies.is_closed()
@@ -90,7 +93,7 @@ impl Drop for Worker {
 }
 
 pub(super) fn start(cx: &mut Context<Panel>) -> io::Result<Task<()>> {
-    let (events, inbox) = bounded(1);
+    let (events, inbox) = bounded(2);
     let (replies, acknowledgments) = bounded(1);
     let thread = thread::Builder::new()
         .name("panel-inbox".into())
@@ -109,6 +112,14 @@ pub(super) fn start(cx: &mut Context<Panel>) -> io::Result<Task<()>> {
     // it releases the worker without keeping the panel alive for the next offer.
     Ok(cx.spawn(async move |panel, cx| {
         while let Ok(event) = inbox.recv().await {
+            if matches!(&event, Event::Ready) {
+                let _ = panel.update(cx, |this, cx| {
+                    if this.session {
+                        this.watch_options(cx);
+                    }
+                });
+                continue;
+            }
             let Event::Offer(incoming) = event else {
                 let _ = panel.update(cx, |this, cx| {
                     this.status = "托盘收录已断开，仍可手动收录";

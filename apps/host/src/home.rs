@@ -3,6 +3,25 @@ use super::*;
 
 pub const COMMAND: u32 = WM_APP + 28;
 pub const STATUS: usize = 0;
+pub const CLIP_SETTINGS: usize = 1 << 24;
+pub const CLIP_UPDATE: u32 = WM_APP + 53;
+pub const CLIP_CONTROL: *const u16 = w!("Highlighter.Native.ClipboardPreferences");
+pub const ENABLED: u32 = 1;
+pub const PAUSED: u32 = 2;
+pub const TEXT: u32 = 4;
+pub const IMAGES: u32 = 8;
+pub const FILES: u32 = 16;
+pub const FORMATS: u32 = TEXT | IMAGES | FILES;
+pub fn clipboard_options() -> u32 {
+    preferences::get("Clipboard").unwrap_or(FORMATS) & 31
+}
+pub fn set_clipboard_options(options: u32) -> bool {
+    preferences::set("Clipboard", options & 31)
+}
+pub fn listening(options: u32) -> bool {
+    options & (ENABLED | PAUSED) == ENABLED && options & FORMATS != 0
+}
+
 pub const RECORD_KEY: usize = 1;
 pub const END_RECORD: usize = 2;
 pub const CAPTURE: usize = 4;
@@ -115,6 +134,13 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     match command {
         STATUS => {}
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
+        c if c & !31 == CLIP_SETTINGS => {
+            let options = (c & 31) as u32;
+            if !set_clipboard_options(options) {
+                return 0;
+            }
+            tools::sync_clipboard();
+        }
         c if c >= SHORTCUT_GET => return tools::shortcut_request(host, c),
         INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
         CAPTURE | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE
@@ -136,6 +162,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 | ((s.include_home as isize) << 13)
                 | ((!s.hide_picker as isize) << 14)
                 | ((s.fast_save as isize) << 15)
+                | ((clipboard_options() as isize) << 16)
         })
     })
 }

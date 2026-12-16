@@ -57,6 +57,8 @@ impl Panel {
                     "pause",
                     if recording {
                         "暂停记录"
+                    } else if self.options & prefs::ENABLED == 0 {
+                        "启用记录"
                     } else {
                         "恢复记录"
                     },

@@ -22,6 +22,7 @@ mod updates;
 use super::*;
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
+use highlighter_host::home as prefs;
 use history::{Category, History, Item};
 use navigation::{Navigation, Stop};
 use std::cell::Cell;
@@ -136,6 +137,8 @@ struct Panel {
     _inbox: Option<Task<()>>,
     reading: bool,
     media: bool,
+    options: u32,
+    config: Option<(native::Options, Task<()>)>,
     publishing: bool,
     intent: u64,
     pending_copy: Option<CopyIntent>,
@@ -268,11 +271,11 @@ fn isolated_mode() -> bool {
 
 async fn read(
     request: native::ReadRequest,
-    media: bool,
+    options: u32,
     cx: &gpui::AsyncApp,
 ) -> Result<Item, &'static str> {
     cx.background_spawn(async move {
-        let content = native::collect(&request, media)?;
+        let content = native::collect(&request, options)?;
         if !request.active() {
             return Err("已取消收录");
         }
@@ -365,7 +368,9 @@ impl Panel {
             recording: None,
             _inbox: None,
             reading: false,
-            media: true,
+            media: false,
+            options: prefs::TEXT,
+            config: None,
             intent: 0,
             publishing: false,
             pending_copy: None,
@@ -509,7 +514,7 @@ impl Panel {
         self.invalidate_intent();
         self.reading = true;
         self.confirming = false;
-        let media = self.media;
+        let formats = self.options & prefs::FORMATS;
         let seq = native::sequence();
         let requests = self.read_access.requests();
         let request = requests(seq);
@@ -517,7 +522,7 @@ impl Panel {
         self.status = "正在读取剪贴板…";
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = read(request.clone(), media, cx).await;
+            let result = read(request.clone(), formats, cx).await;
             let _ = this.update(cx, |this, cx| {
                 if request.active() {
                     this.reading = false;
@@ -533,12 +538,29 @@ impl Panel {
         self.reading = false;
     }
     fn toggle_media(&mut self, cx: &mut Context<Self>) {
+        if self.session {
+            let mut options = prefs::clipboard_options();
+            if self.media {
+                options &= !(prefs::IMAGES | prefs::FILES);
+            } else {
+                options |= prefs::IMAGES | prefs::FILES;
+            }
+            if prefs::set_clipboard_options(options) {
+                self.apply_options(options, cx);
+            }
+            return;
+        }
         if self.search.read(cx).composing() {
             return;
         }
         self.invalidate_intent();
         self.stop_reads();
         self.media = !self.media;
+        self.options = if self.media {
+            prefs::FORMATS
+        } else {
+            prefs::TEXT
+        };
         self.confirming = false;
         self.status = if self.media {
             "已启用图片和文件列表，记录已关闭"
@@ -547,22 +569,79 @@ impl Panel {
         };
         cx.notify();
     }
-    fn toggle(&mut self, cx: &mut Context<Self>) {
-        if isolated_mode() || self.search.read(cx).composing() || self.reading {
+    fn watch_options(&mut self, cx: &mut Context<Self>) {
+        if self.config.is_some() || isolated_mode() {
             return;
         }
+        let (tx, rx) = async_channel::bounded(1);
+        match native::options(tx) {
+            Ok(owner) => {
+                let changes = cx.spawn(async move |this, cx| {
+                    while rx.recv().await.is_ok() {
+                        if this
+                            .update(cx, |this, cx| {
+                                this.apply_options(prefs::clipboard_options(), cx)
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                self.config = Some((owner, changes));
+                self.apply_options(prefs::clipboard_options(), cx);
+            }
+            Err(reason) => {
+                self.status = reason;
+                cx.notify();
+            }
+        }
+    }
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        if isolated_mode() || self.search.read(cx).composing() {
+            return;
+        }
+        let mut options = if self.session {
+            prefs::clipboard_options()
+        } else {
+            self.options
+        };
+        if self.recording.is_some() {
+            options |= prefs::PAUSED;
+        } else {
+            options = (options | prefs::ENABLED) & !prefs::PAUSED;
+            if options & prefs::FORMATS == 0 {
+                self.status = "请先在设置中选择记录类型";
+                cx.notify();
+                return;
+            }
+        }
+        if self.session && !prefs::set_clipboard_options(options) {
+            self.status = "无法保存剪贴板设置";
+            cx.notify();
+            return;
+        }
+        self.apply_options(options, cx);
+    }
+    fn apply_options(&mut self, options: u32, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
-        if self.recording.is_some() {
-            self.stop_reads();
-            self.status = "记录已暂停";
+        self.stop_reads();
+        self.options = options;
+        self.media = options & (prefs::IMAGES | prefs::FILES) != 0;
+        if !prefs::listening(options) {
+            self.status = if options & prefs::ENABLED == 0 {
+                "历史记录未开启"
+            } else {
+                "记录已暂停"
+            };
         } else {
             let (tx, rx) = async_channel::bounded(1);
             match native::listen(tx) {
                 Err(e) => self.status = e,
                 Ok(listener) => {
                     let requests = self.read_access.requests();
-                    let media = self.media;
+                    let formats = self.options & prefs::FORMATS;
                     let reading = Rc::new(Cell::new(false));
                     let in_flight = reading.clone();
                     let events = cx.spawn(async move |this, cx| {
@@ -572,7 +651,7 @@ impl Panel {
                                 continue;
                             }
                             in_flight.set(true);
-                            let result = read(request.clone(), media, cx).await;
+                            let result = read(request.clone(), formats, cx).await;
                             in_flight.set(false);
                             if this
                                 .update(cx, |this, cx| {
@@ -591,11 +670,7 @@ impl Panel {
                         _events: events,
                         reading,
                     });
-                    self.status = if media {
-                        "正在收录新复制的文字、图片与文件列表"
-                    } else {
-                        "正在收录新复制的文字"
-                    };
+                    self.status = "正在记录";
                 }
             }
         }
@@ -923,9 +998,15 @@ impl Panel {
             return;
         }
         // Stop pending collection as well as removing the visible rows.
+        let resume = self.recording.is_some();
         self.stop_reads();
         self.history.clear_unpinned();
-        self.status = "已停止记录并清空未置顶条目";
+        if resume {
+            self.apply_options(self.options, cx);
+        }
+        if !resume || self.recording.is_some() {
+            self.status = "已清空普通记录";
+        }
         self.refresh(self.selected, cx);
     }
 }

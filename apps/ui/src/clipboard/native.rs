@@ -94,11 +94,22 @@ impl Watch {
     }
 }
 thread_local! {
+    static OPTIONS:RefCell<HashMap<HWND,Sender<()>>>=RefCell::new(HashMap::new());
     static WATCHES: RefCell<HashMap<HWND, Watch>> = RefCell::new(HashMap::new());
 }
 
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
+        highlighter_host::home::CLIP_UPDATE => {
+            let _ = OPTIONS.try_with(|all| {
+                if let Ok(windows) = all.try_borrow()
+                    && let Some(tx) = windows.get(&hwnd)
+                {
+                    let _ = tx.try_send(());
+                }
+            });
+            0
+        }
         WM_CLIPBOARDUPDATE => {
             let seq = sequence();
             let _ = WATCHES.try_with(|all| {
@@ -161,6 +172,21 @@ impl Drop for Window {
 }
 
 // Created and dropped on the GPUI message thread. No polling or worker thread.
+pub(super) struct Options(Window);
+pub(super) fn options(tx: Sender<()>) -> Result<Options, &'static str> {
+    let window = Window::new()?;
+    if unsafe { SetWindowTextW(window.0, highlighter_host::home::CLIP_CONTROL) } == 0 {
+        return Err("无法连接剪贴板设置");
+    }
+    OPTIONS.with_borrow_mut(|all| all.insert(window.0, tx));
+    Ok(Options(window))
+}
+impl Drop for Options {
+    fn drop(&mut self) {
+        let _ = OPTIONS.try_with(|all| all.borrow_mut().remove(&self.0.0));
+    }
+}
+
 pub(super) struct Listener(Window);
 pub(super) fn listen(tx: Sender<u32>) -> Result<Listener, &'static str> {
     let window = Window::new()?;
@@ -483,7 +509,7 @@ fn decode(bytes: &[u8]) -> Result<String, &'static str> {
     Err(INVALID)
 }
 
-pub(super) fn collect(request: &ReadRequest, media: bool) -> Result<Content, &'static str> {
+pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'static str> {
     // Keep the sequence from the user's action or notification, even when
     // this work was queued and a different owner has copied in the meantime.
     request.check()?;
@@ -499,7 +525,17 @@ pub(super) fn collect(request: &ReadRequest, media: bool) -> Result<Content, &'s
         return Err(CHANGED);
     }
     let format = check_formats(request)?
-        .choose(media, |id| unsafe { IsClipboardFormatAvailable(id) != 0 })?;
+        .choose(true, |id| unsafe { IsClipboardFormatAvailable(id) != 0 })?;
+    use highlighter_host::home as prefs;
+    let kind = match format {
+        FILES => prefs::FILES,
+        DIB => prefs::IMAGES,
+        TEXT => prefs::TEXT,
+        _ => 0,
+    };
+    if options & kind == 0 {
+        return Err("已跳过未开启的类型");
+    }
     // Reading a delayed-rendered policy flag can itself change the sequence.
     if !unchanged(expected, owner) {
         return Err(CHANGED);

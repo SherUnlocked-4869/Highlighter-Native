@@ -128,6 +128,7 @@ const COMMANDS: [(usize, &str, &str, &str); 9] = [
 ];
 struct Home {
     states: usize,
+    draft: Option<u32>,
     page: usize,
     tab: usize,
     search: Entity<input::TextInput>,
@@ -243,6 +244,11 @@ impl Home {
                     (1, 0, "搜索引擎"),
                     (1, 0, "打开链接"),
                     (1, 0, "单行复制、查历史和收录"),
+                    (2, 0, "启用剪贴板历史"),
+                    (2, 0, "暂停记录"),
+                    (2, 0, "记录文本和链接"),
+                    (2, 0, "记录图片"),
+                    (2, 0, "记录文件"),
                     (3, 0, "截图时包含主界面"),
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
@@ -258,6 +264,7 @@ impl Home {
         .detach();
         let mut home = Self {
             states: 0,
+            draft: None,
             page: 0,
             tab: 0,
             search,
@@ -492,7 +499,11 @@ impl Home {
         bit: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        let on = self.states & (1 << bit) != 0;
+        let on = if cmd & CLIP_SETTINGS != 0 {
+            self.clipboard_draft() & (cmd as u32 & 31) != 0
+        } else {
+            self.states & (1 << bit) != 0
+        };
         row()
             .child(
                 div()
@@ -517,8 +528,35 @@ impl Home {
                     .when(on, |v| v.justify_end())
                     .bg(rgb(if on { 0x155fb0 } else { 0xb7c3d2 }))
                     .child(div().size(px(15.)).rounded_full().bg(rgb(0xffffff)))
-                    .on_click(cx.listener(move |this, _, w, cx| this.send(cmd, w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if cmd & CLIP_SETTINGS != 0 {
+                            this.draft = Some(this.clipboard_draft() ^ (cmd as u32 & 31));
+                            this.message = None;
+                            cx.notify();
+                        } else {
+                            this.send(cmd, w, cx);
+                        }
+                    })),
             )
+    }
+    fn clipboard_draft(&self) -> u32 {
+        self.draft.unwrap_or((self.states >> 16) as u32 & 31)
+    }
+    fn save_clipboard(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let value = self.clipboard_draft();
+        if value & ENABLED != 0 && value & FORMATS == 0 {
+            self.message = Some("请至少选择一种记录类型");
+        } else {
+            let status = Self::request(w, CLIP_SETTINGS | value as usize);
+            if status == 0 {
+                self.message = Some("剪贴板设置未保存");
+            } else {
+                self.states = status;
+                self.draft = None;
+                self.message = Some("已保存剪贴板设置");
+            }
+        }
+        cx.notify();
     }
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let box_ = div().flex().flex_col().gap(px(8.));
@@ -562,24 +600,51 @@ impl Home {
                     cx,
                 )),
             2 => {
-                box_.child(title("剪贴板历史"))
-                    .child(
-                        row()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child("剪贴板面板")
-                                    .child(note("记录保存在本次运行的内存中。")),
-                            )
-                            .child(control("clipboard", "打开面板", true).on_click(
+                let mut view = box_.child(title("剪贴板历史"));
+                for (flag, label, detail) in [
+                    (
+                        ENABLED,
+                        "启用剪贴板历史",
+                        "启用后，面板收起时也会在本机记录新复制的内容。",
+                    ),
+                    (PAUSED, "暂停记录", "暂停期间保留已有记录。"),
+                    (TEXT, "记录文本和链接", "包括多行文本和网页地址。"),
+                    (IMAGES, "记录图片", "保存静态图片。"),
+                    (FILES, "记录文件", "仅记录文件路径。"),
+                ] {
+                    view = view.child(self.setting(
+                        CLIP_SETTINGS | flag as usize,
+                        label,
+                        detail,
+                        0,
+                        cx,
+                    ));
+                }
+                view.child(
+                    div().flex().justify_end().child(
+                        control("save-clips", "保存", true)
+                            .on_click(cx.listener(|this, _, w, cx| this.save_clipboard(w, cx))),
+                    ),
+                )
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child("剪贴板面板")
+                                .child(note("记录保存在本次运行的内存中。")),
+                        )
+                        .child(
+                            control("clipboard", "打开面板", true).on_click(
                                 cx.listener(|this, _, w, cx| this.send(CLIPBOARD, w, cx)),
-                            )),
-                    )
-                    .child(
-                        row()
-                            .child(div().flex_1().child("打开剪贴板历史"))
-                            .child(self.shortcut(CLIPBOARD, cx)),
-                    )
+                            ),
+                        ),
+                )
+                .child(
+                    row()
+                        .child(div().flex_1().child("打开剪贴板历史"))
+                        .child(self.shortcut(CLIPBOARD, cx)),
+                )
             }
             3 => box_
                 .child(title("截图"))

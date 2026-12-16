@@ -58,6 +58,7 @@ pub(crate) fn restore(hwnd: HWND) {
         s.fast_save = options & 4 != 0;
     });
     tools::restore(hwnd, options);
+    tools::sync_clipboard();
 }
 pub(crate) fn save() {
     let value = STATE.with_borrow(|s| {

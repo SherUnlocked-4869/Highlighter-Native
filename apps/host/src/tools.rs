@@ -309,6 +309,47 @@ fn child_path(name: &str) -> std::io::Result<std::path::PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(name))
 }
 
+pub(super) fn sync_clipboard() {
+    let pid = STATE.with_borrow_mut(|s| {
+        let t = s.tools.as_mut()?;
+        if home::listening(home::clipboard_options()) {
+            match t.ensure_panel() {
+                Ok(pid) => Some(pid),
+                Err(e) => {
+                    t.notice = Some(e);
+                    None
+                }
+            }
+        } else {
+            t.clipboard
+                .as_ref()
+                .filter(|child| !child.exited())
+                .map(UiChild::id)
+        }
+    });
+    let Some(pid) = pid else { return };
+    let mut window = null_mut();
+    unsafe {
+        loop {
+            window = FindWindowExW(
+                HWND_MESSAGE,
+                window,
+                w!("Highlighter.Native.ClipboardSession"),
+                home::CLIP_CONTROL,
+            );
+            if window.is_null() {
+                break;
+            }
+            let mut actual = 0;
+            GetWindowThreadProcessId(window, &mut actual);
+            if actual == pid {
+                PostMessageW(window, home::CLIP_UPDATE, 0, 0);
+                break;
+            }
+        }
+    }
+}
+
 fn open_clipboard(previous: Option<Foreground>) {
     // Capture the caller before process creation can give the user time to switch away.
     let requested = Instant::now();

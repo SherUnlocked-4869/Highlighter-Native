@@ -197,6 +197,13 @@ impl Receipt<'_> {
 }
 
 impl Pipe {
+    // Let the panel start an opted-in listener after validating its parent,
+    // without waiting for the first screenshot or selection transfer.
+    pub fn panel(ready: impl FnOnce()) -> io::Result<Self> {
+        let (input, output) = inherited()?;
+        ready();
+        Self::open(input, output, Kind::Panel, false)
+    }
     pub fn connect(kind: Kind) -> io::Result<Self> {
         let (input, output) = inherited()?;
         Self::open(input, output, kind, false)
