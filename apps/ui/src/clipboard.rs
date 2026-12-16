@@ -9,6 +9,8 @@ mod media_probe;
 mod native;
 mod ocr;
 #[cfg(feature = "input-probe")]
+mod overlap;
+#[cfg(feature = "input-probe")]
 mod probe;
 use super::*;
 use formats::Content;
@@ -64,6 +66,11 @@ pub(super) fn launch() {
             && std::env::args_os().any(|a| a == "--clipboard-media-probe");
         let session = !probe && !media_probe && std::env::args_os().any(|a| a == "--session-pipe");
         let passive = session && std::env::args_os().any(|a| a == "--session-passive");
+        #[cfg(feature = "input-probe")]
+        let overlap_enabled = passive
+            && ["--secondary", "--clipboard", "--overlap-panel"]
+                .into_iter()
+                .all(|flag| std::env::args_os().any(|arg| arg == flag));
         let primary = cx.primary_display().map(|d| d.id());
         let Some(display) = cx
             .displays()
@@ -114,6 +121,8 @@ pub(super) fn launch() {
                     } else if probe {
                         let view = cx.entity();
                         w.on_next_frame(move |w, cx| probe::step(view, w, cx, 0));
+                    } else if overlap_enabled {
+                        overlap::start(cx.entity(), w, cx);
                     }
                     panel
                 })
