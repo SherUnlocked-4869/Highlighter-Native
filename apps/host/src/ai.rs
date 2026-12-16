@@ -166,12 +166,6 @@ pub fn toolbar() -> Result<Toolbar, String> {
     settings.validate()?;
     Ok(settings)
 }
-pub fn conversation() -> (bool, usize) {
-    toolbar()
-        .map(|v| (v.follow_up, LIMITS[v.limit]))
-        .unwrap_or((false, 0))
-}
-
 pub fn local(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -430,34 +424,59 @@ pub fn connect(p: &Provider) -> Result<(), String> {
     }
 }
 
-/// Preserve the original unconfigured action: show the settings page without
-/// relaying the selection into the main window or making a network request.
-pub fn open_models_if_missing(tool: platform_win::selection::Tool) -> bool {
+/// Bind the result window to one route. A settings change must not forward
+/// the previous conversation to another provider. Never retain the key.
+pub struct Conversation {
+    pub tool: platform_win::selection::Tool,
+    pub disabled: Option<&'static str>,
+    pub limit: usize,
+    provider_id: String,
+    address: String,
+    model: String,
+    protocol: String,
+}
+pub fn conversation(tool: platform_win::selection::Tool) -> Option<Conversation> {
     use platform_win::selection::Tool;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let feature = match tool {
         Tool::Translate => "toolbar:translate",
         Tool::Explain => "toolbar:explain",
-        _ => return false,
+        _ => return None,
     };
     if let Ok(value) = models()
-        && let Some((p, _)) = value.selected(feature)
+        && let Some((p, m)) = value.selected(feature)
         && p.enabled
         && let Ok(url) = endpoint(&p.base_url)
         && (p.has_api_key || local(&url))
     {
-        return false;
+        let settings = toolbar().ok();
+        let disabled = if !settings.as_ref().is_some_and(|v| v.follow_up) {
+            Some("划词追问已在设置中关闭")
+        } else if m.translation_only() {
+            Some("当前模型仅支持翻译，无法追问。请在「模型」设置中为划词功能选择一个支持对话的模型")
+        } else {
+            None
+        };
+        return Some(Conversation {
+            tool,
+            disabled,
+            limit: settings.map_or(0, |v| LIMITS[v.limit]),
+            provider_id: p.id.clone(),
+            address: p.base_url.clone(),
+            protocol: p.protocol.clone(),
+            model: m.id.clone(),
+        });
     }
     unsafe {
         let host = FindWindowW(platform_win::HOST, std::ptr::null());
-        if host.is_null() {
-            return false;
+        if !host.is_null() {
+            let mut pid = 0;
+            GetWindowThreadProcessId(host, &mut pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(host, platform_win::REOPEN, crate::home::OPEN_MODELS, 0);
         }
-        let mut pid = 0;
-        GetWindowThreadProcessId(host, &mut pid);
-        AllowSetForegroundWindow(pid);
-        PostMessageW(host, platform_win::REOPEN, crate::home::OPEN_MODELS, 0) != 0
     }
+    None
 }
 
 impl ModelSettings {

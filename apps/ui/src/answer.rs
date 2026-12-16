@@ -23,9 +23,9 @@ pub(super) fn launch() {
     if !matches!(tool, Tool::Translate | Tool::Explain) || source.trim().is_empty() {
         return;
     }
-    if crate::ai::open_models_if_missing(tool) {
+    let Some(route) = crate::ai::conversation(tool) else {
         return;
-    }
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
         let Some(options) = native::options(cx, rect) else {
@@ -34,7 +34,7 @@ pub(super) fn launch() {
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let window = cx.open_window(options, move |w, cx| {
-            cx.new(|cx| Answer::new(tool, source, w, cx))
+            cx.new(|cx| Answer::new(route, source, w, cx))
         });
         cx.spawn(async move |cx| {
             if window.await.is_ok() {
@@ -88,8 +88,7 @@ struct Answer {
     tool: Tool,
     source: Document,
     turns: Vec<Turn>,
-    followup: bool,
-    limit: usize,
+    route: Arc<crate::ai::Conversation>,
     cancel: Option<Arc<AtomicBool>>,
     stream: Option<Task<()>>,
     timeout: Option<Task<()>>,
@@ -135,7 +134,12 @@ fn clip(text: &str, units: usize) -> &str {
 }
 
 impl Answer {
-    fn new(tool: Tool, source: String, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        route: crate::ai::Conversation,
+        source: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 1, String::new());
         input.update(cx, |edit, _| edit.multiline(1));
@@ -163,13 +167,12 @@ impl Answer {
         .detach();
         Self::attach(w, cx);
         w.focus(&focus, cx);
-        let (followup, limit) = crate::ai::conversation();
+        let tool = route.tool;
         let mut this = Self {
             tool,
             source: Document::plain(source),
             turns: Vec::new(),
-            followup,
-            limit,
+            route: Arc::new(route),
             cancel: None,
             stream: None,
             timeout: None,
@@ -196,14 +199,14 @@ impl Answer {
     }
 
     fn unavailable(&self) -> Option<String> {
-        if !self.followup {
-            Some("当前无法追问".into())
+        if let Some(message) = self.route.disabled {
+            Some(message.into())
         } else if !matches!(self.turns.first().map(|t| &t.status), Some(Status::Done)) {
             Some("首次请求失败，无法继续追问，请重新划词".into())
-        } else if self.turns.len().saturating_sub(1) >= self.limit {
+        } else if self.turns.len().saturating_sub(1) >= self.route.limit {
             Some(format!(
                 "已达到最大追问轮数（{}），请重新划词开始新会话",
-                self.limit
+                self.route.limit
             ))
         } else {
             None
@@ -239,7 +242,7 @@ impl Answer {
             .collect();
         let original = self.source.text.to_string();
         let asked = question.clone();
-        let tool = self.tool;
+        let route = self.route.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let worker_flag = flag.clone();
@@ -248,8 +251,13 @@ impl Answer {
             .name("selection-answer".into())
             .spawn(move || {
                 let flag = worker_flag;
-                let result =
-                    crate::ai::answer(tool, &original, &turns, asked.as_deref(), &flag, |delta| {
+                let result = crate::ai::answer(
+                    &route,
+                    &original,
+                    &turns,
+                    asked.as_deref(),
+                    &flag,
+                    |delta| {
                         if flag.load(Ordering::Acquire) {
                             return;
                         }
@@ -260,7 +268,8 @@ impl Answer {
                         if sender.send_blocking(message).is_err() {
                             flag.store(true, Ordering::Release);
                         }
-                    });
+                    },
+                );
                 let _ = sender.send_blocking(Update::Finished(result));
             });
         if worker.is_err() {
@@ -474,6 +483,7 @@ impl Answer {
             }
             text.push_str(note);
         }
+        text.truncate(clip(&text, 65536).len());
         let before = unsafe { GetClipboardSequenceNumber() };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         self.copy_label = if unsafe { GetClipboardSequenceNumber() } != before {

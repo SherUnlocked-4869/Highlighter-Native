@@ -76,7 +76,24 @@ fn messages(
         settings.explain.clone()
     };
     let mut messages = vec![json!({"role":"system","content":system})];
-    for (user, assistant) in turns {
+    // Keep the first pair and most recent complete pairs within the
+    // original 24,000 UTF-16 unit history budget.
+    let units = |s: &str| s.encode_utf16().count();
+    let mut start = turns.len();
+    if let Some((text, first)) = turns.first() {
+        let mut remaining = 24000usize.saturating_sub(
+            units(&system) + units(text) + units(first) + units(question.unwrap_or("")),
+        );
+        while start > 1 {
+            let (q, a) = &turns[start - 1];
+            let Some(left) = remaining.checked_sub(units(q) + units(a)) else {
+                break;
+            };
+            remaining = left;
+            start -= 1;
+        }
+    }
+    for (user, assistant) in turns.iter().take(1).chain(turns.iter().skip(start)) {
         messages.push(json!({"role":"user","content":user}));
         messages.push(json!({"role":"assistant","content":assistant}));
     }
@@ -138,13 +155,14 @@ pub enum Fragment<'a> {
 }
 
 pub fn answer(
-    tool: Tool,
+    route: &Conversation,
     original: &str,
     turns: &[(String, String)],
     question: Option<&str>,
     cancel: &AtomicBool,
     on_delta: impl FnMut(Fragment<'_>),
 ) -> Result<String, String> {
+    let tool = route.tool;
     let settings = toolbar()?;
     let (feature, level) = match tool {
         Tool::Translate => ("toolbar:translate", settings.translation_thinking),
@@ -154,6 +172,13 @@ pub fn answer(
     let saved = Secrets::load()?;
     let missing = "请在“模型 → 功能模型”中为划词功能选择可用模型";
     let (provider, model) = saved.0.selected(feature).ok_or(missing)?;
+    if provider.id != route.provider_id
+        || provider.base_url != route.address
+        || provider.protocol != route.protocol
+        || model.id != route.model
+    {
+        return Err("功能模型已更改，请重新划词开始新会话".into());
+    }
     let mt = model.translation_only();
     let messages = messages(&settings, tool, original, turns, question, mt)?;
     let mut stream = Stream {

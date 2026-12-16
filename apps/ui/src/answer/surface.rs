@@ -185,7 +185,7 @@ impl Answer {
                     .py(px(10.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0xeaf0f6)))
-                    .child(div().font_family("Segoe Fluent Icons").child("\\u{ea80}"))
+                    .child(div().font_family("Segoe Fluent Icons").child("\u{ea80}"))
                     .child(div().flex_1().child("思考过程"))
                     .child(if expanded { "⌃" } else { "⌄" })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -315,7 +315,7 @@ impl Answer {
         } else {
             edit = edit.h(px(34.)).opacity(0.6);
         }
-        if self.input.read(cx).query().is_empty() {
+        if !can_type && self.input.read(cx).query().is_empty() {
             edit = edit.child(
                 div()
                     .absolute()
