@@ -31,6 +31,7 @@ pub(super) use reannotate::open_history;
 mod resize;
 mod save;
 mod session;
+mod shutter;
 pub(super) mod split;
 mod zoom;
 pub(super) use dib::Snapshot;
@@ -1540,7 +1541,10 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
             }
             _ => None,
         };
-        show(owner, quiet, c);
+        let window = show(owner, quiet, c);
+        if !quiet && !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
+            shutter::play();
+        }
     } else {
         crate::tools::surface_notice("无法截取当前屏幕");
     }

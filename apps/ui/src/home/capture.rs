@@ -6,6 +6,7 @@ use windows_sys::Win32::Foundation::POINT;
 pub(super) struct CaptureForm {
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
+    shutter: bool,
     cursor: bool,
     auto_save: bool,
     serial: bool,
@@ -34,6 +35,7 @@ impl CaptureForm {
         Self {
             fields,
             date: mark.date,
+            shutter: prefs::enabled(prefs::SHUTTER),
             cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
@@ -126,6 +128,8 @@ impl Home {
                             "复制后自动保存" => prefs::set(prefs::AUTO_SAVE_COPY, next)
                                 .then(|| home.capture_form.auto_save = next),
                             "一键快速保存" => return home.send(FAST_SAVE, w, cx),
+                            "截图快门音" => prefs::set(prefs::SHUTTER, next)
+                                .then(|| home.capture_form.shutter = next),
                             "截图带光标" => prefs::set(prefs::CAPTURE_CURSOR, next)
                                 .then(|| home.capture_form.cursor = next),
                             "截图时隐藏主界面" => return home.send(INCLUDE_HOME, w, cx),
@@ -163,6 +167,12 @@ impl Home {
                 "一键快速保存",
                 "保存时直接写入上次使用的目录，首次保存时选择位置。",
                 self.states & (1 << 15) != 0,
+                false,
+            ))
+            .child(toggle(
+                "截图快门音",
+                "打开截图窗口时播放一次快门音，关闭后静音。",
+                self.capture_form.shutter,
                 false,
             ))
             .child(toggle(
