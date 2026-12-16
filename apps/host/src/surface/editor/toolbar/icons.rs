@@ -1,37 +1,52 @@
-//! Small line drawings for the capture strip. Rasterize on first use at 4x,
-//! then draw the cached, premultiplied 18px icon with one GDI operation.
+//! Rasterize directly to the monitor's physical icon size. AlphaBlend must
+//! never stretch an 18 px bitmap when the toolbar is scaled by Windows.
 use super::*;
 
-const SIDE: usize = 18;
-const SCALE: usize = 4;
-const GRID: usize = SIDE * SCALE;
+const DESIGN: usize = 18;
 const SLOTS: usize = 64;
 type Point = (i32, i32);
 type Key = (Action, u32, u32);
 
 // 0 = transparent, 1 = button foreground, 2 = annotation swatch.
-struct Drawing([u8; GRID * GRID]);
+struct Drawing {
+    side: usize,
+    samples: usize,
+    grid: usize,
+    mask: Vec<u8>,
+}
 impl Drawing {
+    fn new(side: usize) -> Self {
+        let samples = if side <= 30 { 8 } else { 4 };
+        let grid = side * samples;
+        Self {
+            side,
+            samples,
+            grid,
+            mask: vec![0; grid * grid],
+        }
+    }
+
     fn stroke(&mut self, a: Point, b: Point, width: f32, ink: u8) {
         let (x, y) = (a.0 as f32 + 0.5, a.1 as f32 + 0.5);
         let (dx, dy) = ((b.0 - a.0) as f32, (b.1 - a.1) as f32);
         let length = (dx * dx + dy * dy).max(1.);
         let radius = width * 0.5;
-        let margin = radius.ceil() as i32;
+        let scale = self.grid as f32 / DESIGN as f32;
+        let step = 1. / scale;
         let span = |p: i32, q: i32| {
-            let start = (p.min(q) - margin).max(0) as usize;
-            let end = ((p.max(q) + margin + 1) as usize).min(SIDE);
-            start * SCALE..end * SCALE
+            let start = ((p.min(q) as f32 + 0.5 - radius) * scale).floor().max(0.) as usize;
+            let end = ((p.max(q) as f32 + 0.5 + radius) * scale).ceil() as usize;
+            start..end.min(self.grid)
         };
         let cols = span(a.0, b.0);
         for row in span(a.1, b.1) {
-            let v = (row as f32 + 0.5) / SCALE as f32 - y;
+            let v = (row as f32 + 0.5) * step - y;
             for col in cols.clone() {
-                let u = (col as f32 + 0.5) / SCALE as f32 - x;
+                let u = (col as f32 + 0.5) * step - x;
                 let t = ((u * dx + v * dy) / length).clamp(0., 1.);
                 let (i, j) = (u - t * dx, v - t * dy);
                 if i * i + j * j <= radius * radius {
-                    self.0[row * GRID + col] = ink;
+                    self.mask[row * self.grid + col] = ink;
                 }
             }
         }
@@ -438,13 +453,14 @@ impl Drawing {
     }
 
     fn resolve(&self, color: u32, accent: u32, pixels: &mut [u32]) {
-        const SAMPLES: u32 = (SCALE * SCALE) as u32;
+        let n = self.samples;
+        let samples = (n * n) as u32;
         for (index, pixel) in pixels.iter_mut().enumerate() {
-            let start = (index / SIDE * GRID + index % SIDE) * SCALE;
+            let start = (index / self.side * self.grid + index % self.side) * n;
             let mut counts = [0u32; 3];
-            for row in 0..SCALE {
-                let at = start + row * GRID;
-                for &ink in &self.0[at..at + SCALE] {
+            for row in 0..n {
+                let at = start + row * self.grid;
+                for &ink in &self.mask[at..at + n] {
                     counts[ink as usize] += 1;
                 }
             }
@@ -452,16 +468,16 @@ impl Drawing {
             let channel = |shift: u32| {
                 let a = ((color >> shift) & 255) * counts[1];
                 let b = ((accent >> shift) & 255) * counts[2];
-                (a + b + SAMPLES / 2) / SAMPLES
+                (a + b + samples / 2) / samples
             };
-            let alpha = ((counts[1] + counts[2]) * 255 + SAMPLES / 2) / SAMPLES;
+            let alpha = ((counts[1] + counts[2]) * 255 + samples / 2) / samples;
             *pixel = (alpha << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16);
         }
     }
 }
 
-// One memory DC and one 81 KiB DIB per drawing thread. A color/hover change
-// can retire old slots, but never grows the cache or allocates extra handles.
+// Keep one atlas and scratch mask per drawing thread, replacing them on
+// monitor scale changes. Color and hover variants share the same slots.
 struct Atlas {
     dc: HDC,
     bitmap: HBITMAP,
@@ -469,6 +485,7 @@ struct Atlas {
     bits: *mut u32,
     keys: [Option<Key>; SLOTS],
     next: usize,
+    drawing: Drawing,
 }
 impl Drop for Atlas {
     fn drop(&mut self) {
@@ -480,12 +497,12 @@ impl Drop for Atlas {
     }
 }
 impl Atlas {
-    fn new(target: HDC) -> Option<Self> {
+    fn new(target: HDC, side: usize) -> Option<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIDE as i32,
-                biHeight: -((SIDE * SLOTS) as i32),
+                biWidth: side as i32,
+                biHeight: -((side * SLOTS) as i32),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -520,6 +537,7 @@ impl Atlas {
                 bits: bits.cast(),
                 keys: [None; SLOTS],
                 next: 0,
+                drawing: Drawing::new(side),
             })
         }
     }
@@ -527,7 +545,8 @@ impl Atlas {
         if let Some(index) = self.keys.iter().position(|v| *v == Some(key)) {
             return Some(index);
         }
-        let mut drawing = Drawing([0; GRID * GRID]);
+        let drawing = &mut self.drawing;
+        drawing.mask.fill(0);
         if !drawing.draw(key.0) {
             return None;
         }
@@ -537,12 +556,9 @@ impl Atlas {
             if self.keys[index].is_some() && GdiFlush() == 0 {
                 return None;
             }
-            let bits = self.bits.add(index * SIDE * SIDE);
-            drawing.resolve(
-                key.1,
-                key.2,
-                std::slice::from_raw_parts_mut(bits, SIDE * SIDE),
-            );
+            let len = drawing.side * drawing.side;
+            let bits = self.bits.add(index * len);
+            drawing.resolve(key.1, key.2, std::slice::from_raw_parts_mut(bits, len));
         }
         self.keys[index] = Some(key);
         self.next = (index + 1) % SLOTS;
@@ -554,11 +570,20 @@ thread_local! {
     static ICONS: RefCell<Option<Atlas>>=const {RefCell::new(None)};
 }
 
-pub(super) fn paint(dc: HDC, rect: RECT, action: Action, color: u32, accent: u32) -> bool {
+pub(super) fn paint(
+    dc: HDC,
+    rect: RECT,
+    action: Action,
+    color: u32,
+    accent: u32,
+    dpi: i32,
+) -> bool {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let size = (width.min(height) * SIDE as i32 + 15) / 30;
-    if size < 12 || dc.is_null() {
+    // Use the same 17 DIP size for every button. Adjacent 30 DIP hit boxes
+    // can differ by one pixel at fractional scaling (e.g. 125%).
+    let size = (17 * dpi.clamp(96, 480) + 48) / 96;
+    if width.min(height) < size || dc.is_null() {
         return false;
     }
     let swatch = match action {
@@ -570,8 +595,11 @@ pub(super) fn paint(dc: HDC, rect: RECT, action: Action, color: u32, accent: u32
         let Ok(mut cache) = cache.try_borrow_mut() else {
             return false;
         };
-        if cache.is_none() {
-            *cache = Atlas::new(dc);
+        if cache
+            .as_ref()
+            .is_none_or(|atlas| atlas.drawing.side != size as usize)
+        {
+            *cache = Atlas::new(dc, size as usize);
         }
         let Some(atlas) = cache.as_mut() else {
             return false;
@@ -588,9 +616,9 @@ pub(super) fn paint(dc: HDC, rect: RECT, action: Action, color: u32, accent: u32
                 size,
                 atlas.dc,
                 0,
-                (slot * SIDE) as i32,
-                SIDE as i32,
-                SIDE as i32,
+                slot as i32 * size,
+                size,
+                size,
                 BLENDFUNCTION {
                     BlendOp: 0,
                     BlendFlags: 0,

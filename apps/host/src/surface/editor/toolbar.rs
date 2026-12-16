@@ -653,11 +653,7 @@ impl Canvas {
                 } else {
                     0xe8e8e8
                 };
-                let saved_icon = SaveDC(dc);
-                let drawn = saved_icon != 0 && icons::paint(dc, r, action, color, accent);
-                if saved_icon != 0 {
-                    RestoreDC(dc, saved_icon);
-                }
+                let drawn = icons::paint(dc, r, action, color, accent, self.editor.strip_dpi);
                 if !drawn {
                     SetTextColor(dc, color);
                     let mut short = wide(&label.chars().take(2).collect::<String>());
