@@ -444,11 +444,16 @@ pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
     }
 }
 
-pub(super) fn publish(prepared: Prepared, expected: u32) -> Result<(), &'static str> {
+pub(super) fn publish(
+    prepared: Prepared,
+    expected: u32,
+    private: bool,
+) -> Result<(), &'static str> {
     let owner = unsafe { GetClipboardOwner() };
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
+    let policy = platform_win::ClipboardPolicy::prepare(private)?;
     let window = Window::new()?;
     let Prepared { format, block } = prepared;
     unsafe {
@@ -459,9 +464,7 @@ pub(super) fn publish(prepared: Prepared, expected: u32) -> Result<(), &'static 
         if EmptyClipboard() == 0 {
             return Err("无法清空剪贴板");
         }
-        if GetClipboardOwner() != window.0 || SetClipboardData(format, block.0).is_null() {
-            return Err("剪贴板已清空，写入失败");
-        }
+        policy.publish(window.0, || !SetClipboardData(format, block.0).is_null())?;
         std::mem::forget(block); // The OS owns it only after SetClipboardData succeeds.
         opened.finish()
     }

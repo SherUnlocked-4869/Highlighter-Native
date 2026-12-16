@@ -60,7 +60,7 @@ pub(super) struct Editor {
     drawing: bool,
     pub tool: Tool,
     pub pressed: Option<Action>,
-    pub copy_start: Option<(u32, HWND)>,
+    pub copy_start: Option<CopyPress>,
     pub hide_tools: bool,
     pub composing: bool,
     pub status: Option<&'static str>,

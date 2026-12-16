@@ -2,6 +2,8 @@
 compile_error!("Highlighter Native requires Windows 11 x64");
 
 mod transitions;
+mod clipboard;
+pub use clipboard::ClipboardPolicy;
 pub use transitions::Opening;
 
 use std::ptr::null_mut;

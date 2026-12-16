@@ -162,12 +162,12 @@ impl Canvas {
             if !crop && !self.editor.hide_tools {
                 let label = if self.editing {
                     wide(&format!(
-                        "{} × {}    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    直接输入文字    Ctrl+S 保存    Esc 退出",
+                        "{} × {}    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    直接输入文字    Ctrl+S 保存    Esc 退出",
                         a.w, a.h
                     ))
                 } else {
                     wide(
-                        "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车贴图    Ctrl+C 复制    Esc 退出",
+                        "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车贴图    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出",
                     )
                 };
                 dib::select_caption_font(dc);
@@ -204,10 +204,15 @@ impl Canvas {
     }
 }
 const FEEDBACK: usize = 101;
-fn execute(hwnd: HWND, action: Action) {
-    dispatch(hwnd, action, None)
+const SHIFT_HELD: usize = 0x0004; // MK_SHIFT for mouse messages
+struct CopyPress {
+    snapshot: (u32, HWND),
+    private: bool,
 }
-fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>) {
+fn execute(hwnd: HWND, action: Action) {
+    dispatch(hwnd, action, None, false)
+}
+fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private_copy: bool) {
     let ready = CANVASES.with_borrow(|all| {
         all.get(&hwnd).is_some_and(|c| {
             c.editing
@@ -246,9 +251,13 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>) {
                         .ok_or("未复制，无法生成图片")
                 };
                 // EmptyClipboard may dispatch more messages; release the canvas borrow first.
-                let result = packed.and_then(|dib| dib.publish(hwnd, prior));
+                let result = packed.and_then(|dib| dib.publish(hwnd, prior, private_copy));
                 update(hwnd, |c| {
-                    c.editor.status = Some(result.err().unwrap_or("图片已复制"))
+                    c.editor.status = Some(match result {
+                        Ok(()) if private_copy => "已复制图片并标记跳过历史",
+                        Ok(()) => "图片已复制",
+                        Err(message) => message,
+                    })
                 });
                 SetTimer(hwnd, FEEDBACK, 2200, None);
             }
@@ -348,8 +357,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                             && GetForegroundWindow() == hwnd
                         {
-                            c.editor.copy_start =
-                                Some((GetClipboardSequenceNumber(), GetClipboardOwner()));
+                            c.editor.copy_start = Some(CopyPress {
+                                snapshot: (GetClipboardSequenceNumber(), GetClipboardOwner()),
+                                private: wp & SHIFT_HELD != 0,
+                            });
                         }
                     } else if c.editing {
                         let a = c.selection;
@@ -389,10 +400,18 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if msg == WM_LBUTTONUP && GetCapture() == hwnd {
                     ReleaseCapture();
                 }
-                if let Some(action) = run
-                    && (action != Action::Copy || copy_start.is_some())
-                {
-                    dispatch(hwnd, action, copy_start);
+                if run == Some(Action::Copy) {
+                    if let Some(press) = copy_start {
+                        if press.private == (wp & SHIFT_HELD != 0) {
+                            dispatch(hwnd, Action::Copy, Some(press.snapshot), press.private);
+                        } else {
+                            update(hwnd, |c| c.editor.status = Some("Shift 状态已变，未复制"));
+                            SetTimer(hwnd, FEEDBACK, 2200, None);
+                            redraw = true;
+                        }
+                    }
+                } else if let Some(action) = run {
+                    execute(hwnd, action);
                 }
                 if redraw {
                     InvalidateRect(hwnd, null_mut(), 0);
@@ -420,6 +439,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_KEYDOWN if wp == VK_ESCAPE as usize => {
                 DestroyWindow(hwnd);
             }
+            WM_KEYDOWN
+                if wp == VK_C as usize
+                    && GetKeyState(VK_CONTROL.into()) < 0
+                    && GetKeyState(VK_MENU.into()) >= 0 =>
+            {
+                if lp & (1 << 30) == 0 {
+                    let private = GetKeyState(VK_SHIFT.into()) < 0;
+                    dispatch(hwnd, Action::Copy, None, private);
+                }
+            }
             WM_KEYDOWN if wp == VK_RETURN as usize => execute(hwnd, Action::Pin),
             WM_KEYDOWN if wp == VK_F2 as usize => execute(hwnd, Action::Pick(Tool::Pen)),
             WM_KEYDOWN if wp == VK_F3 as usize => execute(hwnd, Action::Pick(Tool::Box)),
@@ -442,14 +471,15 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| c.reframe(VK_A, false));
                 InvalidateRect(hwnd, null_mut(), 0);
             }
-            WM_CHAR if matches!(wp, 3 | 19 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
-                if matches!(wp, 3 | 19) && lp & (1 << 30) != 0 {
+            // Both copy shortcuts can produce ETX. Shift may already be up when it arrives.
+            WM_CHAR if wp == 3 => {}
+            WM_CHAR if matches!(wp, 19 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
+                if wp == 19 && lp & (1 << 30) != 0 {
                     return 0;
                 }
                 execute(
                     hwnd,
                     match wp {
-                        3 => Action::Copy,
                         19 => Action::Save,
                         25 => Action::Redo,
                         _ => Action::Undo,

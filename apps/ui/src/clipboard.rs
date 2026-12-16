@@ -324,9 +324,14 @@ impl Panel {
         let modifiers = event.keystroke.modifiers;
         let action: fn(&mut Self, &mut Window, &mut Context<Self>) =
             match event.keystroke.key.as_str() {
+                "c" if modifiers == Modifiers::control_shift() => |this, _, cx| {
+                    if let Some(id) = this.selected {
+                        this.copy(id, native::sequence(), true, cx);
+                    }
+                },
                 "enter" if !modifiers.modified() => |this, _, cx| {
                     if let Some(id) = this.selected {
-                        this.copy(id, native::sequence(), cx);
+                        this.copy(id, native::sequence(), false, cx);
                     }
                 },
                 "escape" if !modifiers.modified() => |this, w, cx| {
@@ -372,7 +377,7 @@ impl Panel {
         self.confirming = false;
         cx.notify();
     }
-    fn copy(&mut self, id: usize, seq: u32, cx: &mut Context<Self>) {
+    fn copy(&mut self, id: usize, seq: u32, private: bool, cx: &mut Context<Self>) {
         if self.search.read(cx).composing() || self.selected != Some(id) || self.publishing {
             return;
         }
@@ -394,9 +399,13 @@ impl Panel {
                         && !this.search.read(cx).composing()
                     {
                         this.status = prepared
-                            .and_then(|p| native::publish(p, seq))
+                            .and_then(|p| native::publish(p, seq, private))
                             .err()
-                            .unwrap_or("已复制到系统剪贴板");
+                            .unwrap_or(if private {
+                                "已复制并标记跳过历史"
+                            } else {
+                                "已复制到系统剪贴板"
+                            });
                     } else if this.status == "正在准备复制…" {
                         this.status = "操作已变化，未复制";
                     }
@@ -800,6 +809,7 @@ impl Render for Panel {
                         )))
                         .child(
                             button("copy", "复制", true)
+                                .aria_label("复制，按住 Shift 点击以标记跳过历史")
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, _| {
@@ -812,11 +822,17 @@ impl Render for Panel {
                                         gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_)
                                     ) {
                                         this.pending_copy = None;
-                                        this.copy(id, native::sequence(), cx);
+                                        this.copy(id, native::sequence(), false, cx);
                                     } else if let Some((saved, seq)) = this.pending_copy.take()
                                         && saved == id
+                                        && let gpui::ClickEvent::Mouse(mouse) = event
                                     {
-                                        this.copy(id, seq, cx);
+                                        if mouse.down.modifiers.shift == mouse.up.modifiers.shift {
+                                            this.copy(id, seq, mouse.down.modifiers.shift, cx);
+                                        } else {
+                                            this.status = "Shift 状态已变，未复制";
+                                            cx.notify();
+                                        }
                                     }
                                 })),
                         )
@@ -827,9 +843,9 @@ impl Render for Panel {
                     .text_sm()
                     .text_color(rgb(0x526880))
                     .child(if self.preview {
-                        "↑↓ 切换     Enter 复制     Esc 返回列表"
+                        "↑↓ 切换    Enter 复制    Ctrl+Shift+C 跳过历史    Esc 返回列表"
                     } else {
-                        "↑↓ 选择    Ctrl+P 预览    Enter 复制    Ctrl+D 置顶    Esc 关闭并清空"
+                        "↑↓ 选择    Ctrl+P 预览    Enter 复制    Ctrl+Shift+C 跳过历史    Esc 关闭"
                     }),
             )
     }

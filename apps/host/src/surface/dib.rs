@@ -141,11 +141,17 @@ impl Packed {
             Some(read(std::slice::from_raw_parts(ptr.cast(), self.bytes)))
         }
     }
-    pub(super) fn publish(mut self, hwnd: HWND, prior: (u32, HWND)) -> Result<(), &'static str> {
+    pub(super) fn publish(
+        mut self,
+        hwnd: HWND,
+        prior: (u32, HWND),
+        private: bool,
+    ) -> Result<(), &'static str> {
         unsafe {
             if hwnd.is_null() || GetForegroundWindow() != hwnd {
                 return Err("窗口已切换，未复制");
             }
+            let policy = platform_win::ClipboardPolicy::prepare(private)?;
             if OpenClipboard(hwnd) == 0 {
                 return Err("无法打开剪贴板，未复制");
             }
@@ -154,7 +160,7 @@ impl Packed {
                 prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
                     && GetForegroundWindow() == hwnd,
                 || EmptyClipboard() != 0,
-                |handle| !SetClipboardData(CF_DIB, handle).is_null(),
+                |handle| policy.publish(hwnd, || !SetClipboardData(CF_DIB, handle).is_null()),
                 || CloseClipboard() != 0,
             )
         }
@@ -165,41 +171,42 @@ fn publish_locked(
     handle: &mut HGLOBAL,
     unchanged: bool,
     clear: impl FnOnce() -> bool,
-    write: impl FnOnce(HGLOBAL) -> bool,
+    write: impl FnOnce(HGLOBAL) -> Result<(), &'static str>,
     close: impl FnOnce() -> bool,
 ) -> Result<(), &'static str> {
     let cleared = unchanged && clear();
-    let written = cleared && write(*handle);
-    if written {
+    let result = if !unchanged {
+        Err("窗口或剪贴板已变，未复制")
+    } else if !cleared {
+        Err("无法清空剪贴板，未复制")
+    } else {
+        write(*handle)
+    };
+    if result.is_ok() {
         // SetClipboardData already transferred the allocation to Windows,
         // even when CloseClipboard subsequently fails.
         *handle = null_mut();
     }
-    match (cleared, written, close()) {
-        (_, true, true) => Ok(()),
-        (_, true, false) => Err("图片已写入，剪贴板关闭失败"),
-        (true, false, true) => Err("剪贴板已清空，图片写入失败"),
-        (true, false, false) => Err("剪贴板已清空，写入和关闭失败"),
-        (false, _, false) => Err("未复制，剪贴板关闭失败"),
-        (false, _, true) if unchanged => Err("无法清空剪贴板，未复制"),
-        (false, _, true) => Err("窗口或剪贴板已变，未复制"),
+    if close() {
+        result
+    } else if result.is_ok() {
+        Err("图片已写入，剪贴板关闭失败")
+    } else if cleared {
+        Err("未复制，写入和关闭失败")
+    } else {
+        Err("未复制，剪贴板关闭失败")
     }
 }
 
 #[test]
 fn editor_dib_transfer() {
+    const DENIED: &str = "剪贴板已清空，排除标记失败，未复制";
     for (unchanged, clear, write, close, expected) in [
         (false, true, true, true, Err("窗口或剪贴板已变，未复制")),
         (true, false, true, true, Err("无法清空剪贴板，未复制")),
         (true, false, true, false, Err("未复制，剪贴板关闭失败")),
-        (true, true, false, true, Err("剪贴板已清空，图片写入失败")),
-        (
-            true,
-            true,
-            false,
-            false,
-            Err("剪贴板已清空，写入和关闭失败"),
-        ),
+        (true, true, false, true, Err(DENIED)),
+        (true, true, false, false, Err("未复制，写入和关闭失败")),
         (true, true, true, false, Err("图片已写入，剪贴板关闭失败")),
         (true, true, true, true, Ok(())),
     ] {
@@ -215,7 +222,7 @@ fn editor_dib_transfer() {
             },
             |_| {
                 tried_write = true;
-                write
+                write.then_some(()).ok_or(DENIED)
             },
             || {
                 tried_close = true;

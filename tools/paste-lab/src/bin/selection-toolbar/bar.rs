@@ -24,13 +24,25 @@ pub(super) fn screen() -> Option<Area> {
     Some(Area(r.left, r.top, r.right, r.bottom))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Choice {
+    pub action: Action,
+    pub private: bool,
+}
+impl Choice {
+    const CANCEL: Self = Self {
+        action: Action::Close,
+        private: false,
+    };
+}
+
 #[derive(Clone, Copy)]
 struct View {
     layout: Layout,
     count: usize,
     hover: Option<Action>,
-    pressed: Option<Action>,
-    result: Option<Action>,
+    pressed: Option<Choice>,
+    result: Option<Choice>,
     status: Option<&'static str>,
 }
 thread_local! {
@@ -106,7 +118,8 @@ fn draw(hwnd: HWND) {
             for (action, l, r, text) in view.layout.buttons() {
                 let hover = view.hover == Some(action);
                 let primary = action == Action::Copy;
-                let fill = match (primary, hover, view.pressed == Some(action)) {
+                let pressed = view.pressed.is_some_and(|p| p.action == action);
+                let fill = match (primary, hover, pressed) {
                     (true, true, true) => 0x58b2ab,
                     (true, true, false) => 0x9eece1,
                     (true, _, _) => 0x79dfd0,
@@ -148,7 +161,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_CLOSE | WM_CANCELMODE | WM_RBUTTONUP | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
             | WM_DPICHANGED => {
                 let mut view = VIEW.get();
-                view.result = Some(Action::Close);
+                view.result = Some(Choice::CANCEL);
                 VIEW.set(view);
                 ShowWindow(hwnd, SW_HIDE);
             }
@@ -163,6 +176,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     view.pressed = None;
                 } else {
                     view.hover = hit;
+                    // Bind the modifier to the hardware messages, not a later
+                    // async key state sampled after UIA calls.
+                    const MK_SHIFT: WPARAM = 0x0004;
+                    let private = wp & MK_SHIFT != 0;
                     match msg {
                         WM_MOUSEMOVE => {
                             let mut tracking = TRACKMOUSEEVENT {
@@ -173,10 +190,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                             };
                             TrackMouseEvent(&mut tracking);
                         }
-                        WM_LBUTTONDOWN if hardware_click() => view.pressed = hit,
-                        WM_LBUTTONUP => {
-                            if view.pressed.take() == hit && hardware_click() {
-                                view.result = hit;
+                        WM_LBUTTONDOWN if hardware_click() => {
+                            view.pressed = hit.map(|action| Choice { action, private });
+                        }
+                        WM_LBUTTONUP if hardware_click() => {
+                            if let Some(press) = view.pressed.take() {
+                                if press.private != private {
+                                    view.result = Some(Choice::CANCEL);
+                                } else if hit == Some(press.action) {
+                                    view.result = Some(press);
+                                }
                             }
                         }
                         _ => view.pressed = None,
@@ -318,7 +341,7 @@ impl Bar {
         }
     }
 
-    pub fn choose(&self, target: Target, until: Instant) -> Option<Action> {
+    pub fn choose(&self, target: Target, until: Instant) -> Option<Choice> {
         while self.pump() && Instant::now() < until && target.accepts(Target::current()) {
             if let Some(action) = VIEW.get().result {
                 return Some(action);
@@ -327,15 +350,10 @@ impl Bar {
         None
     }
 
-    pub fn feedback(&self, success: bool, target: Target) {
+    pub fn feedback(&self, status: &'static str, target: Target) {
         if unsafe { GetForegroundWindow() } as usize != target.window {
             return;
         }
-        let status = if success {
-            "已复制"
-        } else {
-            "复制失败，请重新选择"
-        };
         VIEW.set(View {
             status: Some(status),
             ..VIEW.get()

@@ -56,35 +56,59 @@ fn matches_target(args: &[String], target: Target) -> bool {
 
 // Prepare the transfer before locking. No UIA calls, clipboard payload reads
 // or retry loop between the final sequence check and the write.
-fn publish(bar: &Bar, target: Target, text: &str, until: Instant) -> bool {
+fn publish(
+    bar: &Bar,
+    target: Target,
+    text: &str,
+    private: bool,
+    until: Instant,
+) -> Result<(), &'static str> {
     const CF_UNICODETEXT: u32 = 13;
+    let policy = platform_win::ClipboardPolicy::prepare(private)?;
     let units = platform_win::wide(text);
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size_of_val(units.as_slice()));
         if h.is_null() {
-            return false;
+            return Err("无法分配复制所需的内存");
         }
         let ptr = GlobalLock(h);
         if ptr.is_null() {
             GlobalFree(h);
-            return false;
+            return Err("无法准备复制内容");
         }
         std::ptr::copy_nonoverlapping(units.as_ptr(), ptr.cast::<u16>(), units.len());
-        GlobalUnlock(h);
+        SetLastError(ERROR_SUCCESS);
+        if GlobalUnlock(h) != 0 || GetLastError() != ERROR_SUCCESS {
+            GlobalFree(h);
+            return Err("无法准备复制内容");
+        }
         if OpenClipboard(bar.0) == 0 {
             GlobalFree(h);
-            return false;
+            return Err("无法打开剪贴板");
         }
-        let sent = IsWindowVisible(bar.0) != 0
-            && target.accepts(Target::current())
-            && Instant::now() < until
-            && EmptyClipboard() != 0
-            && !SetClipboardData(CF_UNICODETEXT, h).is_null();
+        let mut transferred = false;
+        let result = if IsWindowVisible(bar.0) == 0 || !target.accepts(Target::current()) {
+            Err("目标或剪贴板已变化，已取消")
+        } else if Instant::now() >= until {
+            Err("复制超时，请重新选择")
+        } else if EmptyClipboard() == 0 {
+            Err("无法清空剪贴板")
+        } else {
+            policy.publish(bar.0, || {
+                transferred = !SetClipboardData(CF_UNICODETEXT, h).is_null();
+                transferred
+            })
+        };
         let closed = CloseClipboard() != 0;
-        if !sent {
+        // SetClipboardData transfers ownership even if closing later fails.
+        if !transferred {
             GlobalFree(h);
         }
-        sent && closed
+        result?;
+        if !closed {
+            return Err("已写入，关闭剪贴板失败");
+        }
+        Ok(())
     }
 }
 
@@ -114,11 +138,18 @@ fn run() -> Option<()> {
         selection.text.chars().count(),
         target,
     )?;
-    let text = bar.choose(target, until)?.text(&selection.text)?;
-    let copied = selection.unchanged(&client, target, monitor)
-        && screen() == Some(monitor)
-        && publish(&bar, target, &text, until);
-    bar.feedback(copied, target);
+    let choice = bar.choose(target, until)?;
+    let text = choice.action.text(&selection.text)?;
+    let status = if !selection.unchanged(&client, target, monitor) || screen() != Some(monitor) {
+        "复核未通过，请重新选择"
+    } else {
+        match publish(&bar, target, &text, choice.private, until) {
+            Ok(()) if choice.private => "已复制并标记跳过历史",
+            Ok(()) => "已复制",
+            Err(message) => message,
+        }
+    };
+    bar.feedback(status, target);
     Some(())
 }
 
