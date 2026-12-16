@@ -819,6 +819,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             .paint(dc, c.screen, c.selection, c.pin_view());
                     }
                     if c.pinned {
+                        pin::paint_frame(hwnd, dc, c.screen);
                         live::paint(hwnd, dc, c);
                     }
                     if c.editor.reedit.is_some() {
@@ -937,7 +938,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 });
                 if text {
                     InvalidateRect(hwnd, null_mut(), 0);
-                } else {
+                } else if crate::settings::enabled(crate::settings::DOUBLE_COPY) {
                     execute(hwnd, Action::Copy);
                 }
             }
@@ -1402,6 +1403,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_SIZE => {
+                pin::shape(hwnd);
                 ocr::resize_text(hwnd);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
