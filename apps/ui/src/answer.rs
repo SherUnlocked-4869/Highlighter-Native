@@ -16,6 +16,7 @@ use std::{
 };
 use text::{Document, Selection};
 
+mod draft;
 mod native;
 mod scroll;
 mod surface;
@@ -74,6 +75,12 @@ pub(super) fn launch(restore: bool) {
     let rect = start.rect;
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-insert", input::Copy, Some("TextInput")),
+            gpui::KeyBinding::new("shift-delete", input::Cut, Some("TextInput")),
+            gpui::KeyBinding::new("shift-insert", input::Paste, Some("TextInput")),
+            gpui::KeyBinding::new("ctrl-shift-v", input::Paste, Some("TextInput")),
+        ]);
         let Some(options) = native::options(cx, rect) else {
             cx.quit();
             return;
@@ -158,6 +165,7 @@ struct Answer {
     focus: FocusHandle,
     buttons: surface::Buttons,
     input: Entity<input::TextInput>,
+    edits: draft::Edits,
     pending: Option<Pending>,
     notice: Option<String>,
     copy_label: &'static str,
@@ -208,15 +216,8 @@ impl Answer {
         let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 2, String::new());
         input.update(cx, |edit, _| edit.composer());
         cx.observe_in(&input, w, |this, edit, w, cx| {
-            let field = edit.read(cx);
-            if field.composing() {
-                return;
-            }
-            let text = field.query();
-            let clipped = clip(text, MAX_QUESTION);
-            if clipped.len() != text.len() {
-                this.replace_input(&clipped.to_owned(), w, cx);
-                return;
+            if edit.update(cx, |field, cx| this.edits.observe(field, w, cx)) {
+                this.notice = None;
             }
             cx.notify();
         })
@@ -249,6 +250,7 @@ impl Answer {
             focus,
             buttons,
             input,
+            edits: draft::Edits::default(),
             pending: None,
             notice: None,
             copy_label: COPY,
@@ -548,7 +550,8 @@ impl Answer {
         cx.notify();
     }
 
-    fn replace_input(&self, value: &str, w: &mut Window, cx: &mut Context<Self>) {
+    fn replace_input(&mut self, value: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.edits.reset(value);
         self.input.update(cx, |field, cx| {
             let n = field.query().encode_utf16().count();
             field.replace_text_in_range(Some(0..n), value, w, cx);
@@ -668,8 +671,14 @@ impl Answer {
             if self.input.read(cx).composing() {
                 return;
             }
-            if self.notice.take().is_some() {
+            if mods.control && !mods.alt && !mods.platform && matches!(key, "z" | "y") {
+                let redo = key == "y" || mods.shift;
+                self.input
+                    .update(cx, |field, cx| self.edits.restore(redo, field, w, cx));
+                self.notice = None;
+                cx.stop_propagation();
                 cx.notify();
+                return;
             }
             if key == "enter" && !mods.shift {
                 self.submit(w, cx);
@@ -678,7 +687,7 @@ impl Answer {
             return;
         }
         match key {
-            "c" if mods.control => {
+            "c" | "insert" if mods.control && !mods.alt => {
                 if let Some(value) = self.selected_text() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
                 }
