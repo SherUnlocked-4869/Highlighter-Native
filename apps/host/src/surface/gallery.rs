@@ -272,6 +272,33 @@ pub fn list() -> Result<Vec<Item>, &'static str> {
     }
 }
 
+/// One native save dialog per selected batch. The destination is published
+/// only after every accepted page, the page tree and the xref have landed.
+pub fn export_pdf(owner: isize, mut items: Vec<Item>) -> Result<Option<usize>, &'static str> {
+    const MAX_PAGES: usize = 50;
+    if items.len() > 500 {
+        return Err("单次最多处理 500 项历史记录");
+    }
+    items.retain(|item| item.original().is_some());
+    items.truncate(MAX_PAGES);
+    if items.is_empty() {
+        return Err("选中的截图文件已不存在");
+    }
+    let owner = owner as HWND;
+    if owner.is_null() || unsafe { GetForegroundWindow() } != owner {
+        return Err("请在前台导出截图");
+    }
+    let Some(path) = export::file::choose_format(owner, "pdf")? else {
+        return Ok(None);
+    };
+    let mut written = 0;
+    export::file::write_to(path, |out| {
+        written = export::pdf::history(&items, out)?;
+        Ok(())
+    })?;
+    Ok(Some(written))
+}
+
 static WRITER: Mutex<()> = Mutex::new(());
 static PENDING: Mutex<Vec<(usize, JoinHandle<()>)>> = Mutex::new(Vec::new());
 fn failure() {

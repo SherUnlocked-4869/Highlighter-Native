@@ -454,11 +454,15 @@ impl Render for Gallery {
             .child(note(format!("已选 {} 项", self.selected.len())))
             .when(!self.selected.is_empty(), |v| {
                 v.child(
-                    button("export-selected", "导出所选")
+                    button("export-selected", "导出选中项")
                         .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
                 )
                 .child(
-                    button("remove-selected", "删除所选")
+                    button("export-pdf", "导出 PDF")
+                        .on_click(cx.listener(|this, _, w, cx| this.export_pdf(w, cx))),
+                )
+                .child(
+                    button("remove-selected", "删除选中项")
                         .text_color(rgb(0xac4240))
                         .on_click(cx.listener(|this, _, w, cx| this.remove(this.picked(), w, cx))),
                 )

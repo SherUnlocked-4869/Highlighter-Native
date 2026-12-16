@@ -2,7 +2,7 @@
 //! Keep the decoder and one scratch row, even for a full-length scrolling capture.
 use super::*;
 impl Item {
-    pub(super) fn rgb_rows(
+    pub(in crate::surface) fn rgb_rows(
         &self,
         mut consume: impl FnMut(u32, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {

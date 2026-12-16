@@ -2,7 +2,7 @@
 use super::*;
 pub(crate) mod file;
 use crate::table::Workbook;
-mod pdf;
+pub(super) mod pdf;
 use std::{fs, os::windows::fs::MetadataExt, thread};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -21,7 +21,7 @@ fn write(image: &Snapshot) -> Outcome {
     save::png(image, &directory()?).map(|_| ())
 }
 
-pub(super) fn directory() -> Result<std::path::PathBuf, &'static str> {
+pub(crate) fn directory() -> Result<std::path::PathBuf, &'static str> {
     #[cfg(not(test))]
     let directory = std::env::current_exe()
         .map_err(|_| "无法确定截图目录")?

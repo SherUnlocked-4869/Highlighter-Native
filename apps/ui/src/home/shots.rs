@@ -563,6 +563,45 @@ impl Gallery {
         .detach();
         cx.notify();
     }
+    fn export_pdf(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.busy || self.selected.is_empty() {
+            return;
+        }
+        let Some(owner) = handle(w).map(|hwnd| hwnd as isize) else {
+            return;
+        };
+        let items = self.picked();
+        let total = items.len();
+        self.busy = true;
+        self.message = "正在导出 PDF…".into();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { gallery::export_pdf(owner, items) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.message = match result {
+                    Ok(None) => String::new(),
+                    Ok(Some(n)) if n == total => format!("已导出 {n} 页 PDF"),
+                    Ok(Some(n)) => {
+                        let cap = if total > 50 {
+                            "，单次最多 50 页"
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "已导出 {n} 页 PDF，{} 项未导出{cap}",
+                            total.saturating_sub(n)
+                        )
+                    }
+                    Err(error) => error.into(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     fn export(&mut self, cx: &mut Context<Self>) {
         let items = self.picked();
         if self.busy || items.is_empty() {
