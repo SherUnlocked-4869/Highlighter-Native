@@ -2,6 +2,7 @@
 //! Reads and writes are explicit operations, with no retries or persistence.
 use super::formats::{self, Bitmap, Content};
 use async_channel::Sender;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -10,8 +11,14 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
-        UI::WindowsAndMessaging::*,
+        System::{
+            DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*,
+            Threading::GetCurrentThreadId,
+        },
+        UI::{
+            Input::KeyboardAndMouse::{GetActiveWindow, GetFocus},
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
@@ -21,6 +28,7 @@ const TEXT: u32 = 13; // CF_UNICODETEXT
 const FILES: u32 = 15; // CF_HDROP
 const LIMIT: usize = 32_768;
 const CHANGED: &str = "剪贴板已变化，请重新操作";
+const INACTIVE: &str = "面板或焦点已变化，未复制";
 const PRIVATE: &str = "内容标记为私密，已跳过";
 const INVALID: &str = "文本格式无效或长度超限";
 const CLASS: *const u16 = w!("Highlighter.Native.ClipboardSession");
@@ -164,6 +172,89 @@ fn open(window: &Window) -> Result<Open, &'static str> {
 // null) together with a nonzero sequence, not just one of them.
 fn unchanged(expected: u32, owner: HWND) -> bool {
     expected != 0 && sequence() == expected && unsafe { GetClipboardOwner() } == owner
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Site {
+    panel: isize,
+    focus: isize,
+}
+
+impl Site {
+    fn current(window: &gpui::Window) -> Option<Self> {
+        if !window.is_window_active() || !window.is_visible() {
+            return None;
+        }
+        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
+            return None;
+        };
+        let panel = handle.hwnd.get() as HWND;
+        unsafe {
+            let focus = GetFocus();
+            let local = |hwnd| {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid) == GetCurrentThreadId()
+                    && pid == std::process::id()
+            };
+            if focus.is_null()
+                || GetForegroundWindow() != panel
+                || GetActiveWindow() != panel
+                || !local(panel)
+                || IsIconic(panel) != 0
+                || IsWindowVisible(panel) == 0
+                || (focus != panel && (IsChild(panel, focus) == 0 || !local(focus)))
+            {
+                return None;
+            }
+            Some(Self {
+                panel: panel as isize,
+                focus: focus as isize,
+            })
+        }
+    }
+}
+
+// The owner can legitimately be null. Treat it as part of the original
+// snapshot even then, rather than sampling a fresh owner after preparation.
+pub(super) struct CopyTarget {
+    site: Site,
+    sequence: u32,
+    owner: isize,
+}
+
+impl CopyTarget {
+    pub(super) fn capture(window: &gpui::Window) -> Result<Self, &'static str> {
+        let site = Site::current(window).ok_or(INACTIVE)?;
+        let expected = sequence();
+        let owner = unsafe { GetClipboardOwner() };
+        if !unchanged(expected, owner) {
+            return Err(CHANGED);
+        }
+        Ok(Self {
+            site,
+            sequence: expected,
+            owner: owner as isize,
+        })
+    }
+
+    fn check(&self, site: Option<Site>, sequence: u32, owner: isize) -> Result<(), &'static str> {
+        if site != Some(self.site) {
+            return Err(INACTIVE);
+        }
+        if sequence == 0 || sequence != self.sequence || owner != self.owner {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify(&self, window: &gpui::Window) -> Result<(), &'static str> {
+        self.check(
+            Site::current(window),
+            sequence(),
+            unsafe { GetClipboardOwner() } as isize,
+        )
+    }
 }
 
 fn with_bytes<T>(
@@ -446,25 +537,29 @@ pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
 
 pub(super) fn publish(
     prepared: Prepared,
-    expected: u32,
+    expected: &CopyTarget,
+    panel: &gpui::Window,
     private: bool,
 ) -> Result<(), &'static str> {
-    let owner = unsafe { GetClipboardOwner() };
-    if !unchanged(expected, owner) {
-        return Err(CHANGED);
-    }
+    expected.verify(panel)?;
     let policy = platform_win::ClipboardPolicy::prepare(private)?;
     let window = Window::new()?;
     let Prepared { format, block } = prepared;
     unsafe {
         let opened = open(&window)?;
-        if !unchanged(expected, owner) {
+        if GetOpenClipboardWindow() != window.0 {
             return Err(CHANGED);
         }
+        expected.verify(panel)?;
         if EmptyClipboard() == 0 {
             return Err("无法清空剪贴板");
         }
-        policy.publish(window.0, || !SetClipboardData(format, block.0).is_null())?;
+        // EmptyClipboard changes the sequence and owner. The policy checks our
+        // new ownership on every transfer. Recheck focus before the payload.
+        policy.publish(window.0, || {
+            Site::current(panel) == Some(expected.site)
+                && !SetClipboardData(format, block.0).is_null()
+        })?;
         std::mem::forget(block); // The OS owns it only after SetClipboardData succeeds.
         opened.finish()
     }
@@ -473,6 +568,30 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intent_guard_preserves_original_owner_sequence_panel_and_focus() {
+        let site = Site {
+            panel: 42,
+            focus: 43,
+        };
+        let saved = CopyTarget {
+            site,
+            sequence: 7,
+            owner: 0,
+        };
+        assert_eq!(saved.check(Some(site), 7, 0), Ok(()));
+        assert_eq!(saved.check(Some(site), 7, 99), Err(CHANGED));
+        assert_eq!(saved.check(Some(site), 8, 0), Err(CHANGED));
+        assert_eq!(saved.check(Some(site), 0, 0), Err(CHANGED));
+        for changed in [
+            None,
+            Some(Site { panel: 45, ..site }),
+            Some(Site { focus: 42, ..site }),
+        ] {
+            assert_eq!(saved.check(changed, 7, 0), Err(INACTIVE));
+        }
+    }
 
     #[test]
     fn media_clip_priority_and_unsupported_sources() {

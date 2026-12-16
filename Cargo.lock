@@ -1996,6 +1996,7 @@ dependencies = [
  "highlighter-host",
  "image",
  "platform-win",
+ "raw-window-handle",
  "unicode-segmentation",
  "windows 0.62.2",
  "windows-future 0.3.2",

@@ -23,6 +23,13 @@ struct Recording {
     _listener: native::Listener,
     _events: Task<()>,
 }
+struct CopyIntent {
+    id: usize,
+    revision: u64,
+    private: bool,
+    focus: FocusHandle,
+    target: native::CopyTarget,
+}
 struct Panel {
     search: Entity<input::TextInput>,
     query: String,
@@ -37,7 +44,7 @@ struct Panel {
     media: bool,
     publishing: bool,
     intent: u64,
-    pending_copy: Option<(usize, u32)>,
+    pending_copy: Option<CopyIntent>,
     confirming: bool,
     preview: bool,
     large: Option<Arc<gpui::RenderImage>>,
@@ -142,6 +149,10 @@ impl Panel {
             String::new(),
         );
         w.focus(&search.focus_handle(cx), cx);
+        cx.on_blur(&search.focus_handle(cx), w, |this, _, _| {
+            this.invalidate_copy()
+        })
+        .detach();
         cx.observe_window_activation(w, |this, w, _| {
             if !w.is_window_active() {
                 this.invalidate_copy();
@@ -151,7 +162,10 @@ impl Panel {
         .detach();
         cx.observe(&search, |this, field, cx| {
             let input = field.read(cx);
-            if !input.composing() && input.query() != this.query {
+            if input.composing() {
+                // A cancelled composition can restore the exact previous query.
+                this.invalidate_copy();
+            } else if input.query() != this.query {
                 this.query = input.query().to_owned();
                 this.refresh(None, cx);
             }
@@ -249,6 +263,7 @@ impl Panel {
             cx.notify();
             return;
         }
+        self.invalidate_copy();
         self.reading = true;
         self.confirming = false;
         let generation = self.generation;
@@ -272,6 +287,7 @@ impl Panel {
         if self.search.read(cx).composing() {
             return;
         }
+        self.invalidate_copy();
         self.generation += 1;
         self.recording.take();
         self.media = !self.media;
@@ -287,6 +303,7 @@ impl Panel {
         if self.search.read(cx).composing() || self.reading {
             return;
         }
+        self.invalidate_copy();
         self.generation += 1;
         self.confirming = false;
         if self.recording.take().is_some() {
@@ -336,14 +353,14 @@ impl Panel {
         let modifiers = event.keystroke.modifiers;
         let action: fn(&mut Self, &mut Window, &mut Context<Self>) =
             match event.keystroke.key.as_str() {
-                "c" if modifiers == Modifiers::control_shift() => |this, _, cx| {
+                "c" if modifiers == Modifiers::control_shift() => |this, w, cx| {
                     if let Some(id) = this.selected {
-                        this.copy(id, native::sequence(), true, cx);
+                        this.copy_now(id, true, w, cx);
                     }
                 },
-                "enter" if !modifiers.modified() => |this, _, cx| {
+                "enter" if !modifiers.modified() => |this, w, cx| {
                     if let Some(id) = this.selected {
-                        this.copy(id, native::sequence(), false, cx);
+                        this.copy_now(id, false, w, cx);
                     }
                 },
                 "escape" if !modifiers.modified() => |this, w, cx| {
@@ -389,31 +406,83 @@ impl Panel {
         self.confirming = false;
         cx.notify();
     }
-    fn copy(&mut self, id: usize, seq: u32, private: bool, cx: &mut Context<Self>) {
-        if self.search.read(cx).composing() || self.selected != Some(id) || self.publishing {
+    fn arm_copy(&mut self, id: usize, private: bool, w: &Window, cx: &mut Context<Self>) {
+        self.pending_copy = None;
+        let search = self.search.read(cx);
+        if self.publishing
+            || self.selected != Some(id)
+            || search.composing()
+            || search.query() != self.query
+        {
+            return;
+        }
+        let Some(focus) = w.focused(cx) else { return };
+        match native::CopyTarget::capture(w) {
+            Ok(target) => {
+                self.pending_copy = Some(CopyIntent {
+                    id,
+                    revision: self.intent,
+                    private,
+                    focus,
+                    target,
+                })
+            }
+            Err(reason) => {
+                self.status = reason;
+                cx.notify();
+            }
+        }
+    }
+    fn copy_current(&self, request: &CopyIntent, w: &Window, cx: &App) -> bool {
+        let search = self.search.read(cx);
+        self.intent == request.revision
+            && self.selected == Some(request.id)
+            && request.focus.is_focused(w)
+            && !search.composing()
+            && search.query() == self.query
+    }
+    fn copy_now(&mut self, id: usize, private: bool, w: &Window, cx: &mut Context<Self>) {
+        if self.pending_copy.is_none() {
+            self.arm_copy(id, private, w, cx);
+            self.release_copy(id, private, w, cx);
+        }
+    }
+    fn release_copy(&mut self, id: usize, private: bool, w: &Window, cx: &mut Context<Self>) {
+        // Never re-arm on mouse-up. A changed selection, focus or composition
+        // may have invalidated the original press even if it now looks identical.
+        let Some(request) = self.pending_copy.take() else {
+            return;
+        };
+        if request.id != id || !self.copy_current(&request, w, cx) {
+            return;
+        }
+        if request.private != private {
+            self.status = "Shift 状态已变，未复制";
+            cx.notify();
+            return;
+        }
+        if let Err(reason) = request.target.verify(w) {
+            self.status = reason;
+            cx.notify();
             return;
         }
         if let Some(item) = self.history.get(id) {
             let content = item.content.clone();
-            let intent = self.intent;
             self.publishing = true;
             self.status = "正在准备复制…";
             self.confirming = false;
             cx.notify();
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(w, async move |this, cx| {
                 let prepared = cx
                     .background_spawn(async move { native::prepare(&content) })
                     .await;
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, w, cx| {
                     this.publishing = false;
-                    if this.intent == intent
-                        && this.selected == Some(id)
-                        && !this.search.read(cx).composing()
-                    {
+                    if this.copy_current(&request, w, cx) {
                         this.status = prepared
-                            .and_then(|p| native::publish(p, seq, private))
+                            .and_then(|p| native::publish(p, &request.target, w, request.private))
                             .err()
-                            .unwrap_or(if private {
+                            .unwrap_or(if request.private {
                                 "已复制并标记跳过历史"
                             } else {
                                 "已复制到系统剪贴板"
@@ -437,6 +506,7 @@ impl Panel {
     }
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_some() && !self.search.read(cx).composing() {
+            self.invalidate_copy();
             self.preview = !self.preview;
             self.sync_preview(cx);
             self.confirming = false;
@@ -457,6 +527,7 @@ impl Panel {
             return;
         }
         if !self.confirming {
+            self.invalidate_copy();
             self.confirming = true;
             cx.notify();
             return;
@@ -824,27 +895,22 @@ impl Render for Panel {
                                 .aria_label("复制，按住 Shift 点击以标记跳过历史")
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, _, _| {
-                                        this.pending_copy = Some((id, native::sequence()))
-                                    }),
+                                    cx.listener(
+                                        move |this, event: &gpui::MouseDownEvent, w, cx| {
+                                            this.arm_copy(id, event.modifiers.shift, w, cx)
+                                        },
+                                    ),
                                 )
-                                .on_click(cx.listener(move |this, event, _, cx| {
-                                    if matches!(
-                                        event,
-                                        gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_)
-                                    ) {
-                                        this.pending_copy = None;
-                                        this.copy(id, native::sequence(), false, cx);
-                                    } else if let Some((saved, seq)) = this.pending_copy.take()
-                                        && saved == id
-                                        && let gpui::ClickEvent::Mouse(mouse) = event
-                                    {
-                                        if mouse.down.modifiers.shift == mouse.up.modifiers.shift {
-                                            this.copy(id, seq, mouse.down.modifiers.shift, cx);
-                                        } else {
-                                            this.status = "Shift 状态已变，未复制";
-                                            cx.notify();
-                                        }
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| this.pending_copy = None),
+                                )
+                                .on_click(cx.listener(move |this, event, w, cx| match event {
+                                    gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_) => {
+                                        this.copy_now(id, false, w, cx)
+                                    }
+                                    gpui::ClickEvent::Mouse(mouse) => {
+                                        this.release_copy(id, mouse.up.modifiers.shift, w, cx)
                                     }
                                 })),
                         )
