@@ -1,5 +1,6 @@
 // Stage A, controlled source only. The sample target and the recorder never read the desktop.
 use platform_win::{secondary, wide};
+mod playback;
 use std::{
     cell::Cell,
     fs,
@@ -318,6 +319,8 @@ fn run(seconds: u32, interrupt: bool) -> io::Result<()> {
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     match std::env::args().nth(1).as_deref() {
+        Some("--replay") => playback::replay(),
+        Some("--sync") => playback::sync(),
         Some("--short") => run(4, false),
         Some("--interrupt") => run(7, true),
         Some("--ten-minutes") => run(600, false),
