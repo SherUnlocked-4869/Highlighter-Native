@@ -25,6 +25,7 @@ pub(super) use pin::{
 mod precision;
 pub(super) mod qr;
 mod reannotate;
+pub(super) use reannotate::open_history;
 mod resize;
 mod save;
 mod session;
@@ -434,6 +435,13 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     }
     let skip = CANVASES.with_borrow(|all| all.get(&hwnd).is_none_or(|c| c.editor.skip_history));
     let private_copy = private_copy || skip;
+    let history_edit =
+        matches!(action, Action::Copy | Action::Pin | Action::PinCopy) && reannotate::history(hwnd);
+    let source = if history_edit {
+        gallery::Source::History
+    } else {
+        gallery::Source::Region
+    };
     if output(action) {
         update(hwnd, output_style::enforce_budget);
     }
@@ -560,7 +568,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 if result.is_ok()
                     && let Some(frame) = history
                 {
-                    frame.submit(gallery::Source::Region);
+                    frame.submit(source);
                 }
                 if result.is_ok() && placement::current(hwnd).is_some_and(|(_, pinned)| !pinned) {
                     DestroyWindow(hwnd);
@@ -644,7 +652,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 });
                 if let Some((mut pin, original)) = target {
                     if matches!(action, Action::Pin | Action::PinCopy) {
-                        update(hwnd, |c| reannotate::retain(c, &mut pin));
+                        update(hwnd, |c| {
+                            reannotate::retain(c, &mut pin);
+                            if history_edit {
+                                reannotate::place_history_pin(c, &mut pin);
+                            }
+                        });
                     }
                     pin.editor.skip_history = skip;
                     let area = pin.screen;
@@ -675,6 +688,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     if !replaced {
                         return;
                     }
+                    if history_edit && SetWindowRgn(hwnd, null_mut(), 0) == 0 {
+                        DestroyWindow(hwnd);
+                        crate::tools::surface_notice("无法显示贴图，原历史截图已保留");
+                        return;
+                    }
                     pin::change(hwnd, pin::Request::Place(area));
                     if !skip
                         && action != Action::LivePin
@@ -682,7 +700,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         && let Some(image) =
                             CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::finished))
                     {
-                        gallery::Frame::Image(image).submit(gallery::Source::Region);
+                        gallery::Frame::Image(image).submit(source);
                     }
                     if let Some(source) = binding
                         && let Some(id) = pin::interactive_id(hwnd)
@@ -902,6 +920,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_LBUTTONDBLCLK if pin::interactive_id(hwnd).is_some() => {
                 DestroyWindow(hwnd);
             }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if reannotate::header_hit(hwnd, p) => return 0,
             WM_LBUTTONDBLCLK
                 if CANVASES.with_borrow(|all| {
                     all.get(&hwnd).is_some_and(|c| {
@@ -914,7 +933,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }) =>
             {
                 let mut text = false;
-                update(hwnd, |c| text = c.editor.edit_text(p, c.selection));
+                update(hwnd, |c| {
+                    let point = c.source_point(p);
+                    text = c.editor.edit_text(point, c.selection)
+                });
                 if text {
                     InvalidateRect(hwnd, null_mut(), 0);
                 } else {
@@ -1189,6 +1211,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     let shift = GetKeyState(VK_SHIFT.into()) < 0;
                     match wp as u16 {
                         VK_C => dispatch(hwnd, Action::Copy, None, shift),
+                        VK_S if reannotate::history(hwnd) => reannotate::save_history(hwnd),
                         VK_S => execute(hwnd, Action::Save),
                         VK_I if shift => execute(hwnd, Action::Collect),
                         VK_O if shift => execute(hwnd, Action::Recognize),
@@ -1203,7 +1226,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0 {
                     execute(hwnd, Action::Pin);
-                } else if placement::current(hwnd).is_some_and(|(_, pinned)| !pinned) {
+                } else if placement::current(hwnd).is_some_and(|(_, pinned)| !pinned)
+                    && !reannotate::history(hwnd)
+                {
                     execute(hwnd, Action::Copy);
                 }
             }

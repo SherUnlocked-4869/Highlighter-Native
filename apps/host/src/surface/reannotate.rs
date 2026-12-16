@@ -79,9 +79,11 @@ impl Target {
 }
 
 pub(super) struct Session {
-    target: Target,
+    // A history document owns only the flattened input and has no pin to restore.
+    target: Option<Target>,
     view: Area,
-    region: Option<[Option<Area>; 5]>,
+    header: Option<Area>,
+    region: Option<[Option<Area>; 6]>,
 }
 
 fn scaled(value: i32, num: i32, den: i32) -> i32 {
@@ -126,6 +128,31 @@ impl Session {
         let view = self.view;
         let src = c.selection;
         unsafe {
+            if let Some(a) = self.header {
+                let mut r = RECT {
+                    left: a.x,
+                    top: a.y,
+                    right: a.x + a.w,
+                    bottom: a.y + a.h,
+                };
+                let saved = SaveDC(dc);
+                if saved != 0 {
+                    SetDCBrushColor(dc, 0x302118);
+                    FillRect(dc, &r, GetStockObject(DC_BRUSH));
+                    SetBkMode(dc, TRANSPARENT as i32);
+                    SetTextColor(dc, 0xffffff);
+                    dib::select_caption_font(dc);
+                    let mut title = wide("正在编辑历史截图    Ctrl+S 另存为新记录    Esc 退出");
+                    DrawTextW(
+                        dc,
+                        title.as_mut_ptr(),
+                        -1,
+                        &mut r,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    RestoreDC(dc, saved);
+                }
+            }
             let image = RECT {
                 left: view.x,
                 top: view.y,
@@ -168,34 +195,62 @@ fn make_editor(pin: &Canvas, target: Target, work: RECT) -> Option<Canvas> {
         edit.editor.output = d.style;
     }
     edit.editor.skip_history = pin.editor.skip_history;
-    edit.editor.skip_history_locked = !gallery::enabled();
-    edit.editor.show_picker = !crate::STATE.with_borrow(|state| state.hide_picker);
     edit.selection = Area { x: 0, y: 0, ..crop };
-    edit.editing = true;
-    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
-    if ww < 320 || wh < 100 {
-        return None;
-    }
     let mut display = pin.pin_view();
     display.x += pin.screen.x;
     display.y += pin.screen.y;
     let sx = |n| scaled(n, display.w, pin.selection.w);
     let sy = |n| scaled(n, display.h, pin.selection.h);
-    let width = sx(content.w).max(1);
-    let height = sy(content.h).max(1);
+    layout(
+        edit,
+        Some(target),
+        work,
+        Area {
+            x: display.x + sx(content.x),
+            y: display.y + sy(content.y),
+            w: sx(content.w).max(1),
+            h: sy(content.h).max(1),
+        },
+    )
+}
+
+fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -> Option<Canvas> {
+    edit.editor.skip_history_locked = !gallery::enabled();
+    edit.editor.show_picker = !crate::STATE.with_borrow(|state| state.hide_picker);
+    edit.editing = true;
+    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    let (width, height) = (display.w, display.h);
+    let dip = |n: i32| n * edit.editor.strip_dpi.max(96) / 96;
+    let header_h = dip(30);
+    let margin = if target.is_none() { dip(118) } else { 56 };
+    if ww < 320 || wh < 100 || wh <= margin {
+        return None;
+    }
     let scale = (ww as f64 / width as f64)
-        .min((wh - 56) as f64 / height as f64)
+        .min((wh - margin) as f64 / height as f64)
         .min(1.);
     let w = ((width as f64 * scale).round() as i32).max(1);
     let h = ((height as f64 * scale).round() as i32).max(1);
-    let x = (display.x + sx(content.x)).clamp(work.left, work.right - w);
-    let y = (display.y + sy(content.y)).clamp(work.top, work.bottom - h);
-    let screen_w = w.max(1040).min(ww);
-    let screen_h = (h + 56).max(500).min(wh);
-    let mut top = y;
-    if y + h + 56 > work.bottom {
-        top = if y - 56 >= work.top { y - 56 } else { work.top };
-    }
+    let (x, y) = if target.is_some() {
+        (
+            display.x.clamp(work.left, work.right - w),
+            display.y.clamp(work.top, work.bottom - h),
+        )
+    } else {
+        (
+            work.left + (ww - w) / 2,
+            work.top + (wh - h - margin) / 2 + header_h,
+        )
+    };
+    let screen_w = w.max(dip(1040)).min(ww);
+    let screen_h = (h + margin).max(500).min(wh);
+    let top = if target.is_none() {
+        y - header_h
+    } else if y + h + 56 > work.bottom {
+        (y - 56).max(work.top)
+    } else {
+        y
+    };
     edit.screen = Area {
         x: (x - (screen_w - w) / 2).clamp(work.left, work.right - screen_w),
         y: top.clamp(work.top, work.bottom - screen_h),
@@ -211,9 +266,131 @@ fn make_editor(pin: &Canvas, target: Target, work: RECT) -> Option<Canvas> {
     edit.editor.reedit = Some(Session {
         target,
         view,
+        header: target.is_none().then(|| {
+            let width = w.max(dip(410)).min(screen_w);
+            Area {
+                x: (screen_w - width) / 2,
+                y: view.y - header_h,
+                w: width,
+                h: header_h,
+            }
+        }),
         region: None,
     });
     Some(edit)
+}
+
+pub(crate) fn open_history(
+    host: HWND,
+    panel: HWND,
+    pid: u32,
+    w: i32,
+    h: i32,
+    pixels: &[u8],
+) -> bool {
+    let authorized = || unsafe {
+        let mut current = 0;
+        GetForegroundWindow() == panel
+            && GetWindowThreadProcessId(panel, &mut current) != 0
+            && current == pid
+            && crate::home::owns(pid)
+            && IsWindowVisible(panel) != 0
+            && IsIconic(panel) == 0
+            && !CANVASES.with_borrow(|all| all.values().any(|c| !c.pinned))
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    if !authorized()
+        || unsafe {
+            GetMonitorInfoW(
+                MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST),
+                &mut info,
+            )
+        } == 0
+    {
+        return false;
+    }
+    let source = Area { x: 0, y: 0, w, h };
+    let Some(mut edit) = Canvas::allocate_dib(source, BitmapSource::Pixels(pixels, false)) else {
+        return false;
+    };
+    edit.selection = source;
+    edit.editor.strip_dpi =
+        unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(panel) }.clamp(96, 480) as i32;
+    let Some(edit) = layout(edit, None, info.rcWork, source) else {
+        return false;
+    };
+    authorized() && !show(host, false, edit).is_null()
+}
+
+pub(super) fn history(hwnd: HWND) -> bool {
+    CANVASES.with_borrow(|all| {
+        all.get(&hwnd)
+            .and_then(|c| c.editor.reedit.as_ref())
+            .is_some_and(|s| s.target.is_none())
+    })
+}
+
+pub(super) fn header_hit(hwnd: HWND, (x, y): Pt) -> bool {
+    CANVASES.with_borrow(|all| {
+        let Some(c) = all.get(&hwnd) else {
+            return false;
+        };
+        c.editor
+            .reedit
+            .as_ref()
+            .and_then(|e| e.header)
+            .is_some_and(|a| {
+                (a.x..a.x + a.w).contains(&x)
+                    && (a.y..a.y + a.h).contains(&y)
+                    && c.button((x, y)).is_none()
+            })
+    })
+}
+
+pub(super) fn save_history(hwnd: HWND) {
+    if !session::foreground(hwnd) {
+        return;
+    }
+    update(hwnd, |c| {
+        if c.editor.busy()
+            || c.editor.composing
+            || c.editor.reedit.as_ref().is_none_or(|s| s.target.is_some())
+        {
+            return;
+        }
+        output_style::enforce_budget(c);
+        c.editor.status = Some(if c.editor.skip_history {
+            "本次不记录已开启，未写入截图历史"
+        } else if !gallery::enabled() {
+            "截图历史已关闭，未保存"
+        } else if let Some(image) = Snapshot::finished(c) {
+            gallery::Frame::Image(image).submit(gallery::Source::History);
+            "已提交保存为新记录，原图保留"
+        } else {
+            "无法生成截图，原图保留"
+        });
+    });
+    unsafe {
+        SetTimer(hwnd, FEEDBACK, 2200, None);
+        InvalidateRect(hwnd, null_mut(), 0);
+    }
+}
+
+// Preserve the visible content position even when the output adds a border.
+pub(super) fn place_history_pin(c: &Canvas, pin: &mut Canvas) {
+    let v = c.image_view();
+    let content = c.editor.output.plan(c.selection).content;
+    let sx = |n| scaled(n, v.w, c.selection.w);
+    let sy = |n| scaled(n, v.h, c.selection.h);
+    pin.screen = Area {
+        x: c.screen.x + v.x - sx(content.x),
+        y: c.screen.y + v.y - sy(content.y),
+        w: sx(pin.selection.w).max(1),
+        h: sy(pin.selection.h).max(1),
+    };
 }
 
 pub(super) fn open(hwnd: HWND) {
@@ -269,6 +446,7 @@ pub(super) fn shape(hwnd: HWND) -> bool {
             c.output_panel.as_ref().map(output_style::Panel::bounds),
             skip,
             hint,
+            c.editor.reedit.as_ref()?.header,
         ];
         let session = c.editor.reedit.as_mut()?;
         if session.region == Some(next) {
@@ -310,11 +488,13 @@ pub(super) fn detach(hwnd: HWND) {
         return;
     };
     if let Some(session) = &c.editor.reedit {
-        session.target.reveal();
+        if let Some(target) = session.target {
+            target.reveal();
+        }
     } else if c.pinned {
         let editing = CANVASES.with_borrow(|all| {
             all.iter().find_map(|(&h, other)| {
-                let target = other.editor.reedit.as_ref()?.target;
+                let target = other.editor.reedit.as_ref()?.target?;
                 (target.hwnd == hwnd && target.id == c.editor.pin.id).then_some(h)
             })
         });
@@ -409,7 +589,7 @@ pub(super) fn recognize(hwnd: HWND, action: Action) -> bool {
 }
 
 pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>) -> bool {
-    let target = CANVASES.with_borrow(|all| Some(all.get(&hwnd)?.editor.reedit.as_ref()?.target));
+    let target = CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.reedit.as_ref()?.target);
     let Some(target) = target else { return false };
     if !target.current() || !session::foreground(hwnd) {
         return true;

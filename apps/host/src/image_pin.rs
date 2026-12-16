@@ -6,13 +6,17 @@ use windows_sys::Win32::System::Memory::*;
 pub(super) mod file;
 
 pub(super) const REQUEST: u32 = WM_APP + 52;
+pub(super) const EDIT_REQUEST: u32 = WM_APP + 105;
 const PROPERTY: *const u16 = w!("Highlighter.Panel.ImagePin");
+const EDIT_PROPERTY: *const u16 = w!("Highlighter.Home.HistoryEdit");
 const HEADER: usize = 16;
 const TAG: [u8; 8] = *b"HLPINBG1";
+const EDIT_TAG: [u8; 8] = *b"HLEDIT01";
 
-fn bytes(width: u32, height: u32) -> Option<usize> {
+fn bytes(width: u32, height: u32, edit: bool) -> Option<usize> {
     let count = width.checked_mul(height)?;
-    (width > 0 && height > 0 && count <= 9_000_000).then(|| HEADER + count as usize * 4)
+    let limit = if edit { 33_554_432 } else { 9_000_000 };
+    (width > 0 && height > 0 && count <= limit).then(|| HEADER + count as usize * 4)
 }
 
 struct View(MEMORY_MAPPED_VIEW_ADDRESS);
@@ -33,10 +37,17 @@ impl Drop for View {
 pub struct ImagePin {
     mapping: OwnedHandle,
     dimensions: usize,
+    edit: bool,
 }
 impl ImagePin {
     pub fn prepare(w: u32, h: u32, pixels: &[u8]) -> Option<Self> {
-        let len = bytes(w, h)?;
+        Self::prepare_for(w, h, pixels, false)
+    }
+    pub fn prepare_edit(w: u32, h: u32, pixels: &[u8]) -> Option<Self> {
+        Self::prepare_for(w, h, pixels, true)
+    }
+    fn prepare_for(w: u32, h: u32, pixels: &[u8], edit: bool) -> Option<Self> {
+        let len = bytes(w, h, edit)?;
         if pixels.len() != len - HEADER {
             return None;
         }
@@ -56,43 +67,49 @@ impl ImagePin {
             let mapping = OwnedHandle::from_raw_handle(handle);
             let view = View::map(&mapping, FILE_MAP_WRITE, len)?;
             let dst = std::slice::from_raw_parts_mut(view.0.Value.cast::<u8>(), len);
-            dst[..8].copy_from_slice(&TAG);
+            dst[..8].copy_from_slice(if edit { &EDIT_TAG } else { &TAG });
             dst[8..HEADER].copy_from_slice(&dimensions.to_le_bytes());
             dst[HEADER..].copy_from_slice(pixels);
             Some(Self {
                 mapping,
                 dimensions,
+                edit,
             })
         }
     }
     pub fn send(self, panel: HWND) -> bool {
         unsafe {
             let host = FindWindowW(HOST, std::ptr::null());
+            let (message, property) = if self.edit {
+                (EDIT_REQUEST, EDIT_PROPERTY)
+            } else {
+                (REQUEST, PROPERTY)
+            };
             if host.is_null()
                 || GetForegroundWindow() != panel
-                || SetPropW(panel, PROPERTY, self.mapping.as_raw_handle()) == 0
+                || SetPropW(panel, property, self.mapping.as_raw_handle()) == 0
             {
                 return false;
             }
             let mut result = 0;
             let sent = SendMessageTimeoutW(
                 host,
-                REQUEST,
+                message,
                 panel as usize,
                 self.dimensions as isize,
                 SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                1500,
+                if self.edit { 4000 } else { 1500 },
                 &mut result,
             );
-            RemovePropW(panel, PROPERTY);
+            RemovePropW(panel, property);
             sent != 0 && result == 1
         }
     }
 }
 
-pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize) -> bool {
+pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) -> bool {
     let (width, height) = ((dimensions >> 32) as u32, dimensions as u32);
-    let Some(len) = bytes(width, height) else {
+    let Some(len) = bytes(width, height, edit) else {
         return false;
     };
     unsafe {
@@ -100,12 +117,16 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize) -> bool {
         if panel.is_null()
             || GetForegroundWindow() != panel
             || GetWindowThreadProcessId(panel, &mut pid) == 0
-            || !tools::owns_clipboard(pid)
+            || !(if edit {
+                home::owns(pid) && IsWindowVisible(panel) != 0 && IsIconic(panel) == 0
+            } else {
+                tools::owns_clipboard(pid)
+            })
         {
             return false;
         }
         // Claim once. A delayed or repeated request has no active property.
-        let mapping = RemovePropW(panel, PROPERTY);
+        let mapping = RemovePropW(panel, if edit { EDIT_PROPERTY } else { PROPERTY });
         if mapping.is_null() {
             return false;
         }
@@ -132,8 +153,19 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize) -> bool {
             return false;
         };
         let data = std::slice::from_raw_parts(view.0.Value.cast::<u8>(), len);
-        if data[..8] != TAG || data[8..HEADER] != dimensions.to_le_bytes() {
+        let tag = if edit { EDIT_TAG } else { TAG };
+        if data[..8] != tag || data[8..HEADER] != dimensions.to_le_bytes() {
             return false;
+        }
+        if edit {
+            return surface::open_history(
+                host,
+                panel,
+                pid,
+                width as i32,
+                height as i32,
+                &data[HEADER..],
+            );
         }
         surface::pin_image(host, panel, width as i32, height as i32, &data[HEADER..])
     }

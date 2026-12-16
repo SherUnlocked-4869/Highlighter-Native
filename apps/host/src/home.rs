@@ -328,16 +328,19 @@ pub const REGION_ACTIONS: [(usize, &str); 12] = [
     (REGION_SAVE_AS, "另存为"),
 ];
 
-pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
-    let mut pid = 0;
-    if unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0
-        || !STATE.with_borrow(|s| {
+pub(super) fn owns(pid: u32) -> bool {
+    pid != 0
+        && STATE.with_borrow(|s| {
             s.tools.is_some()
                 && s.child
                     .as_ref()
                     .is_some_and(|c| c.id() == pid && !c.exited())
         })
-    {
+}
+
+pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0 || !owns(pid) {
         return 0;
     }
     match command {
@@ -412,7 +415,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
 }
 
 // Match the original default without ever hiding another application's window.
-fn owns(window: HWND) -> bool {
+fn owns_window(window: HWND) -> bool {
     let mut pid = 0;
     unsafe {
         GetWindowThreadProcessId(window, &mut pid);
@@ -435,7 +438,7 @@ pub(super) fn hide_for_capture() -> Option<HWND> {
             if window.is_null() {
                 return None;
             }
-            if owns(window) && IsWindowVisible(window) != 0 && IsIconic(window) == 0 {
+            if owns_window(window) && IsWindowVisible(window) != 0 && IsIconic(window) == 0 {
                 if ShowWindow(window, SW_HIDE) == 0 {
                     return None;
                 }
@@ -447,7 +450,7 @@ pub(super) fn hide_for_capture() -> Option<HWND> {
 }
 
 pub(super) fn show_after_capture(window: HWND) {
-    if owns(window) {
+    if owns_window(window) {
         unsafe {
             ShowWindow(window, SW_SHOWNOACTIVATE);
         }

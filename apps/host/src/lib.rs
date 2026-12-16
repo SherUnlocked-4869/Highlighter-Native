@@ -378,8 +378,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             PROBE => return menu(hwnd, None),
             image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),
             surface::modes::FAILURE => surface::modes::failed(wp),
-            image_pin::REQUEST => {
-                return image_pin::receive(hwnd, wp as HWND, lp as usize) as isize;
+            image_pin::REQUEST | image_pin::EDIT_REQUEST => {
+                return image_pin::receive(
+                    hwnd,
+                    wp as HWND,
+                    lp as usize,
+                    msg == image_pin::EDIT_REQUEST,
+                ) as isize;
             }
             surface::split::READY => surface::split::ready(hwnd, wp as u32, false),
             WM_TIMER if wp == surface::split::DEADLINE => surface::split::expired(hwnd),
