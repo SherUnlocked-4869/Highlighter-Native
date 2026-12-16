@@ -1,5 +1,6 @@
 //! Session-only tray tools. The benchmark and layout instances have no Tools.
 use super::*;
+use platform_win::selection::Target;
 use ui_process::TimedChild;
 mod relay;
 #[cfg(feature = "session-probe")]
@@ -220,10 +221,6 @@ pub(super) fn matches(lp: isize, modifiers: u32, key: u16) -> bool {
     (lp & !(MOD_NOREPEAT as isize)) == (((key as isize) << 16) | modifiers as isize)
 }
 
-fn target_args(hwnd: usize, pid: u32, host: u32) -> Option<[String; 2]> {
-    (hwnd != 0 && pid != 0 && pid != host).then(|| [hwnd.to_string(), pid.to_string()])
-}
-
 pub(super) fn select(lp: isize) {
     if !matches(lp, MODS, VK_F8)
         || !STATE.with_borrow(|s| s.tools.as_ref().is_some_and(|t| t.selection == Some(true)))
@@ -231,12 +228,7 @@ pub(super) fn select(lp: isize) {
         return;
     }
     let until = Instant::now() + TOOLBAR_LIMIT;
-    let target = unsafe { GetForegroundWindow() };
-    let mut pid = 0;
-    if target.is_null() || unsafe { GetWindowThreadProcessId(target, &mut pid) } == 0 {
-        return;
-    }
-    let Some([handle, process]) = target_args(target as usize, pid, std::process::id()) else {
+    let Some(target) = Target::current() else {
         return;
     };
     // Selection always starts from the hotkey, never the popup menu. The
@@ -249,22 +241,15 @@ pub(super) fn select(lp: isize) {
         {
             return;
         }
-        if secondary().is_none() || unsafe { GetForegroundWindow() } != target {
+        if secondary().is_none() || !target.accepts(Target::current()) {
             tools.notice = Some("副屏不可用或前台已切换");
             return;
         }
-        let args = [
-            "--secondary",
-            "--target-hwnd",
-            &handle,
-            "--target-pid",
-            &process,
-            "--session-pipe",
-        ];
+        let args = target.session_args();
         tools.relay.cancel_toolbar();
         let launched = child_path("selection-toolbar.exe")
-            .and_then(|exe| UiChild::spawn(&exe, &args, true))
-            .and_then(|child| tools.relay.toolbar(s.icon.hWnd, child, until));
+            .and_then(|exe| UiChild::spawn(&exe, &args.each_ref().map(String::as_str), true))
+            .and_then(|child| tools.relay.toolbar(s.icon.hWnd, child, until, target));
         tools.notice = launched.is_err().then_some("无法启动划词工具栏");
         tools.toolbar = launched.ok();
     });
@@ -280,8 +265,18 @@ fn editor_tray_tools() {
     assert!(matches(key, MODS, VK_F8));
     assert!(!matches(key, 0, VK_F1));
     assert!(!matches(key ^ MOD_SHIFT as isize, MODS, VK_F8));
-    assert_eq!(target_args(0, 5, 3), None);
-    assert_eq!(target_args(8, 0, 3), None);
-    assert_eq!(target_args(8, 3, 3), None);
-    assert_eq!(target_args(0x20, 5, 3), Some(["32".into(), "5".into()]));
+    let t = Target {
+        window: 0x20,
+        pid: 5,
+        thread: 1,
+        focus: 2,
+        sequence: 7,
+        owner: 0,
+    };
+    assert!(!Target { window: 0, ..t }.external(3));
+    assert!(!Target { pid: 0, ..t }.external(3));
+    assert!(!Target { pid: 3, ..t }.external(3));
+    assert!(t.external(3));
+    assert_eq!(t.session_args()[2], "32");
+    assert_eq!(t.session_args()[4], "5");
 }

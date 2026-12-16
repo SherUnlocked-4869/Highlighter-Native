@@ -10,53 +10,12 @@ use windows::Win32::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber},
     UI::{Controls::EM_GETPASSWORDCHAR, WindowsAndMessaging::*},
 };
 
 #[cfg(test)]
 #[path = "owned_edit.rs"]
 mod owned_edit;
-
-impl Target {
-    pub fn current() -> Option<Self> {
-        unsafe {
-            let window = GetForegroundWindow();
-            let mut pid = 0;
-            let thread = GetWindowThreadProcessId(window, &mut pid);
-            let mut info = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as _,
-                ..Default::default()
-            };
-            let mut focus_pid = 0;
-            if window.is_null()
-                || thread == 0
-                || pid == 0
-                || pid == std::process::id()
-                || IsWindowVisible(window) == 0
-                || IsIconic(window) != 0
-                || GetGUIThreadInfo(thread, &mut info) == 0
-                || info.hwndActive != window
-                || info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE) != 0
-                || info.hwndFocus.is_null()
-                || GetAncestor(info.hwndFocus, GA_ROOT) != window
-                || GetWindowThreadProcessId(info.hwndFocus, &mut focus_pid) == 0
-                || focus_pid != pid
-            {
-                return None;
-            }
-            let sequence = GetClipboardSequenceNumber();
-            (sequence != 0).then_some(Self {
-                window: window as usize,
-                pid,
-                thread,
-                focus: info.hwndFocus as usize,
-                sequence,
-                owner: GetClipboardOwner() as usize,
-            })
-        }
-    }
-}
 
 fn safe_native(hwnd: HWND, target: Target) -> bool {
     unsafe {
@@ -219,6 +178,10 @@ impl Selection {
     ) -> Option<Self> {
         unsafe {
             if !target.accepts(Target::current()) || !safe_native(target.focus as HWND, target) {
+                return None;
+            }
+            // The native password probe can wait for another thread.
+            if !target.accepts(Target::current()) {
                 return None;
             }
             let element = client.GetFocusedElement().ok()?;

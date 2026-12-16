@@ -2,6 +2,7 @@
 compile_error!("Highlighter Native requires Windows 11 x64");
 
 mod clipboard;
+pub mod selection;
 pub mod session;
 mod transitions;
 pub use clipboard::ClipboardPolicy;

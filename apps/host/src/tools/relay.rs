@@ -41,18 +41,30 @@ enum Link {
 }
 
 enum Payload {
-    Text(String),
+    Selection(Selection),
     Screenshot(surface::Packed),
 }
 
 impl Link {
-    fn send(self, payload: Payload) -> io::Result<(Pipe, Ack)> {
-        let mut pipe = match self {
-            Self::Fresh(handles) => handles.connect(Kind::Panel)?,
-            Self::Ready(pipe) => pipe,
-        };
+    fn connect(self) -> io::Result<Pipe> {
+        match self {
+            Self::Fresh(handles) => handles.connect(Kind::Panel),
+            Self::Ready(pipe) => Ok(pipe),
+        }
+    }
+    fn send(self, payload: Payload, until: Instant) -> io::Result<(Pipe, Ack)> {
+        let mut pipe = self.connect()?;
+        // A new GPUI process may have taken time to initialize. Recheck the
+        // originating control after handshake, immediately before the write.
+        if Instant::now() >= until {
+            return Ok((pipe, Ack::Rejected));
+        }
         let result = match payload {
-            Payload::Text(text) => pipe.offer_text(&text)?,
+            Payload::Selection(item) => {
+                item.deliver(Target::current(), Instant::now(), |text| {
+                    pipe.offer_text(text)
+                })?
+            }
             Payload::Screenshot(image) => image
                 .inspect(|bytes| pipe.offer_dib(bytes))
                 .ok_or(io::ErrorKind::InvalidData)??,
@@ -78,6 +90,83 @@ struct Selection {
     text: String,
     reply: SyncSender<Ack>,
     until: Instant,
+    target: Target,
+    running: Box<dyn Fn() -> bool + Send>,
+}
+
+impl Selection {
+    fn valid(&self, current: Option<Target>, now: Instant) -> bool {
+        now < self.until && self.target.accepts(current) && (self.running)()
+    }
+
+    fn deliver(
+        &self,
+        current: Option<Target>,
+        now: Instant,
+        send: impl FnOnce(&str) -> io::Result<Ack>,
+    ) -> io::Result<Ack> {
+        if self.valid(current, now) {
+            send(&self.text)
+        } else {
+            Ok(Ack::Rejected)
+        }
+    }
+}
+
+#[test]
+fn intent_guard_cold_panel_drops_changed_expired_and_cancelled_selections() {
+    use std::sync::atomic::AtomicBool;
+    let now = Instant::now();
+    let target = Target {
+        window: 42,
+        pid: 8,
+        thread: 11,
+        focus: 43,
+        owner: 0,
+        sequence: 13,
+    };
+    let live = Arc::new(AtomicBool::new(true));
+    let watch = live.clone();
+    let item = Selection {
+        target,
+        text: "original".into(),
+        reply: sync_channel(1).0,
+        until: now + Duration::from_secs(1),
+        running: Box::new(move || watch.load(Ordering::Relaxed)),
+    };
+    assert!(item.valid(Some(target), now));
+    let blocked = |current, at| {
+        assert_eq!(
+            item.deliver(current, at, |_| panic!("wrote a stale selection"))
+                .unwrap(),
+            Ack::Rejected
+        );
+    };
+    blocked(
+        Some(Target {
+            focus: 45,
+            ..target
+        }),
+        now,
+    );
+    blocked(
+        Some(Target {
+            owner: 12,
+            ..target
+        }),
+        now,
+    );
+    blocked(Some(target), item.until);
+    assert_eq!(
+        item.deliver(Some(target), now, |text| {
+            assert_eq!(text, "original");
+            Ok(Ack::Stored)
+        })
+        .unwrap(),
+        Ack::Stored
+    );
+    live.store(false, Ordering::Relaxed);
+    blocked(Some(target), now);
 }
 
 #[derive(Default)]
@@ -108,9 +197,11 @@ impl Relay {
         host: HWND,
         mut child: UiChild,
         until: Instant,
+        target: Target,
     ) -> io::Result<TimedChild> {
         let handles = Handles::take(&mut child)?;
         let owner = child.expire_at(until)?;
+        let running = Box::new(owner.running_check());
         let (tx, rx) = sync_channel(1);
         let host = host as usize;
         thread::Builder::new()
@@ -123,7 +214,15 @@ impl Relay {
                     return;
                 };
                 let (reply, receipt) = sync_channel(1);
-                if tx.try_send(Selection { text, reply, until }).is_ok()
+                if tx
+                    .try_send(Selection {
+                        text,
+                        reply,
+                        until,
+                        target,
+                        running,
+                    })
+                    .is_ok()
                     && unsafe { PostMessageW(host as HWND, ARRIVAL, 0, 0) } != 0
                     && let Ok(ack) =
                         receipt.recv_timeout(until.saturating_duration_since(Instant::now()))
@@ -181,7 +280,7 @@ impl Tools {
         let worker = thread::Builder::new()
             .name("panel-offer".into())
             .spawn(move || {
-                if let Ok(response) = link.send(payload) {
+                if let Ok(response) = link.send(payload, until) {
                     let _ = tx.try_send(response);
                 }
                 drop(tx);
@@ -235,19 +334,18 @@ pub(crate) fn incoming(host: HWND) {
             return;
         };
         tools.relay.cancel_toolbar();
-        if tools.selection != Some(true)
-            || !tools.toolbar.as_ref().is_some_and(TimedChild::running)
-            || Instant::now() >= item.until
-        {
+        if tools.selection != Some(true) || !item.valid(Target::current(), Instant::now()) {
+            let _ = item.reply.try_send(Ack::Rejected);
             return;
         }
+        let reply = item.reply.clone();
         if let Err(reason) = tools.submit(
             host,
-            Source::Toolbar(item.reply.clone()),
-            Payload::Text(item.text),
+            Source::Toolbar(reply.clone()),
+            Payload::Selection(item),
         ) {
             tools.notice = Some(reason);
-            let _ = item.reply.try_send(if reason == BUSY {
+            let _ = reply.try_send(if reason == BUSY {
                 Ack::Busy
             } else {
                 Ack::Rejected

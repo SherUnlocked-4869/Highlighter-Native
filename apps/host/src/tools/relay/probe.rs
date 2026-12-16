@@ -33,8 +33,9 @@ pub fn session_probe() -> Result<(), &'static str> {
     let mut tools = Tools::default();
     let (pid, _) = tools.ensure_panel(true)?;
     let link = tools.relay.panel.take().ok_or("launch")?;
-    let (mut pipe, ack) = link
-        .send(Payload::Text("  副屏\r\nPanel 🙂  ".into()))
+    let mut pipe = link.connect().map_err(|_| "panel handshake")?;
+    let ack = pipe
+        .offer_text("  副屏\r\nPanel 🙂  ")
         .map_err(|_| "text exchange")?;
     if ack != Ack::Stored {
         return Err("text not stored");

@@ -62,18 +62,19 @@ enum Launch {
 }
 
 fn launch(args: &[String], target: Target) -> Option<Launch> {
-    match args {
-        [base @ .., flag] if flag == "--session-pipe" && base.len() == 5 => {
-            matches_target(base, target).then_some(Launch::Session)
-        }
-        _ => matches_target(args, target).then_some(Launch::Plain),
+    // The shorter manual form cannot authorize a session. Compare the whole
+    // hotkey snapshot before accepting a pipe or asking UIA for the selection.
+    if matches_target(args, target) {
+        Some(Launch::Plain)
+    } else {
+        (args == target.session_args().as_slice()).then_some(Launch::Session)
     }
 }
 
 fn collection_status(result: std::io::Result<Ack>) -> &'static str {
     match result {
         Ok(Ack::Stored) => "已收录到面板",
-        Ok(Ack::Rejected) => "面板拒绝收录",
+        Ok(Ack::Rejected) => "目标变更或面板拒收",
         Ok(Ack::Busy) => "面板忙，未收录",
         Err(_) => "收录结果未确认，未重发",
     }
@@ -112,7 +113,10 @@ fn publish(
             return Err("无法打开剪贴板");
         }
         let mut transferred = false;
-        let result = if IsWindowVisible(bar.0) == 0 || !target.accepts(Target::current()) {
+        let result = if IsWindowVisible(bar.0) == 0
+            || GetOpenClipboardWindow() != bar.0
+            || !target.accepts(Target::current())
+        {
             Err("目标或剪贴板已变化，已取消")
         } else if Instant::now() >= until {
             Err("复制超时，请重新选择")
@@ -120,7 +124,10 @@ fn publish(
             Err("无法清空剪贴板")
         } else {
             policy.publish(bar.0, || {
-                transferred = !SetClipboardData(CF_UNICODETEXT, h).is_null();
+                transferred = IsWindowVisible(bar.0) != 0
+                    && Instant::now() < until
+                    && target.accepts_after_clear(Target::current(), bar.0 as usize)
+                    && !SetClipboardData(CF_UNICODETEXT, h).is_null();
                 transferred
             })
         };
@@ -146,7 +153,7 @@ fn run() -> Option<()> {
         Launch::Plain => None,
         Launch::Session => Pipe::connect(Kind::Text).ok(),
     };
-    if Instant::now() >= until {
+    if Instant::now() >= until || !target.accepts(Target::current()) {
         return None;
     }
     let monitor = screen()?;
@@ -204,6 +211,46 @@ fn main() {
 }
 
 #[test]
+fn intent_guard_toolbar_requires_the_complete_hotkey_snapshot() {
+    let target = Target {
+        window: 17,
+        pid: 21,
+        thread: 3,
+        focus: 4,
+        sequence: 5,
+        owner: 0,
+    };
+    let command = "--secondary --target-hwnd 17 --target-pid 21 --target-thread 3 --target-focus 4 --target-sequence 5 --target-owner 0 --session-pipe";
+    let args = command
+        .split_ascii_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(launch(&args, target), Some(Launch::Session));
+    for changed in [
+        Target {
+            window: 18,
+            ..target
+        },
+        Target { pid: 22, ..target },
+        Target {
+            thread: 9,
+            ..target
+        },
+        Target { focus: 9, ..target },
+        Target {
+            sequence: 6,
+            ..target
+        },
+        Target { owner: 9, ..target },
+    ] {
+        assert_eq!(launch(&args, changed), None);
+    }
+    let mut partial = args[..5].to_owned();
+    partial.push("--session-pipe".into());
+    assert_eq!(launch(&partial, target), None);
+}
+
+#[test]
 fn session_pipe_toolbar_requires_host_click_and_ack() {
     use bar::Choice;
     use model::Layout;
@@ -223,18 +270,16 @@ fn session_pipe_toolbar_requires_host_click_and_ack() {
         launch(&args, target)
     };
     let host = "--secondary --target-hwnd 41 --target-pid 8";
+    let session_command = target.session_args().join(" ");
     assert_eq!(mode("--secondary"), Some(Launch::Plain));
     assert_eq!(mode(host), Some(Launch::Plain));
-    assert_eq!(
-        mode(&format!("{host} --session-pipe")),
-        Some(Launch::Session)
-    );
+    assert_eq!(mode(&session_command), Some(Launch::Session));
     assert_eq!(mode("--secondary --session-pipe"), None);
     assert_eq!(
-        mode("--secondary --target-hwnd 41 --target-pid 9 --session-pipe"),
+        mode(&session_command.replace("--target-pid 8", "--target-pid 9")),
         None
     );
-    assert_eq!(mode(&format!("{host} --session-pipe --session-pipe")), None);
+    assert_eq!(mode(&format!("{session_command} --session-pipe")), None);
 
     let plain = Layout::new(120, false);
     let session = Layout::new(120, true);
@@ -261,7 +306,7 @@ fn session_pipe_toolbar_requires_host_click_and_ack() {
     assert!(collect.released(Some(Action::Copy), false).is_none());
     assert!(Action::Collect.text("sample").is_none());
     assert_eq!(collection_status(Ok(Ack::Stored)), "已收录到面板");
-    assert_eq!(collection_status(Ok(Ack::Rejected)), "面板拒绝收录");
+    assert_eq!(collection_status(Ok(Ack::Rejected)), "目标变更或面板拒收");
     assert_eq!(collection_status(Ok(Ack::Busy)), "面板忙，未收录");
     assert_eq!(
         collection_status(Err(std::io::ErrorKind::BrokenPipe.into())),

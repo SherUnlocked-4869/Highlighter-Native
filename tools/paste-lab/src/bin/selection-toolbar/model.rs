@@ -1,18 +1,4 @@
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Target {
-    pub window: usize,
-    pub pid: u32,
-    pub thread: u32,
-    pub focus: usize,
-    pub sequence: u32,
-    pub owner: usize,
-}
-
-impl Target {
-    pub fn accepts(self, current: Option<Self>) -> bool {
-        self.sequence != 0 && current == Some(self)
-    }
-}
+pub(super) use platform_win::selection::Target;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Area(pub i32, pub i32, pub i32, pub i32);

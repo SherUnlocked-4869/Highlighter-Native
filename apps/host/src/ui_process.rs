@@ -31,6 +31,15 @@ impl TimedChild {
     pub fn running(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
+    // A slow panel launch must never keep a cancelled toolbar alive. Observe
+    // the original job, even if a new toolbar has since been launched.
+    pub fn running_check(&self) -> impl Fn() -> bool + Send + 'static {
+        let job = Arc::downgrade(&self.0);
+        move || {
+            job.upgrade()
+                .is_some_and(|j| j.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+        }
+    }
 }
 impl Drop for TimedChild {
     fn drop(&mut self) {
