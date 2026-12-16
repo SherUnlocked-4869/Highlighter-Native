@@ -1,0 +1,383 @@
+use super::*;
+use gpui::{Animation, AnimationExt as _, Div, MouseButton, Stateful};
+use text::Part;
+
+const LINE: u32 = 0xd9e2eb;
+const MUTED: u32 = 0x647486;
+const PRIMARY: u32 = 0x1663a6;
+const SOFT: u32 = 0xe7f2ff;
+const DANGER: u32 = 0xb42b32;
+
+struct Hint(&'static str);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .rounded_md()
+            .shadow_sm()
+            .bg(rgb(0x263440))
+            .text_size(px(12.))
+            .text_color(rgb(0xffffff))
+            .child(self.0)
+    }
+}
+
+fn button(id: &'static str, hint: &'static str, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(hint)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_color(rgb(MUTED))
+        .text_size(px(11.))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(|s| s.bg(rgb(0xf0f4f8)).text_color(rgb(0x223344)))
+        })
+        .when(!enabled, |el| el.opacity(0.5))
+}
+
+impl Answer {
+    fn header(&self, cx: &Context<Self>) -> Div {
+        let translate = self.tool == Tool::Translate;
+        let label = self.tool.label();
+        let hue = if translate { PRIMARY } else { 0x7042a4 };
+        let pin_label = if self.pinned {
+            "取消置顶"
+        } else {
+            "置顶"
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(16.))
+            .py(px(13.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(0xfafcfe))
+            .child(
+                div()
+                    .font_family("Segoe Fluent Icons")
+                    .w(px(20.))
+                    .text_size(px(18.))
+                    .text_color(rgb(PRIMARY))
+                    .child(if translate { "\u{e774}" } else { "\u{ea80}" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .text_size(px(11.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if translate { 0xbfd9f5 } else { 0xe1d1fa }))
+                    .text_color(rgb(hue))
+                    .bg(rgb(if translate { SOFT } else { 0xf4edff }))
+                    .child(label),
+            )
+            .child(div().flex_1())
+            .child(
+                button("pin", pin_label, true)
+                    .size(px(27.))
+                    .border_color(rgb(0xfafcfe))
+                    .font_family("Segoe Fluent Icons")
+                    .text_size(px(15.))
+                    .when(self.pinned, |el| {
+                        el.bg(rgb(SOFT))
+                            .border_color(rgb(0xbfd9f5))
+                            .text_color(rgb(PRIMARY))
+                    })
+                    .child(if self.pinned { "\u{e77a}" } else { "\u{e718}" })
+                    .on_click(cx.listener(|this, _, w, cx| this.pin(w, cx))),
+            )
+    }
+
+    fn content(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let mut content = div()
+            .id("conversation")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .p(px(16.))
+            .on_scroll(cx.listener(|this, _, _, _| this.follow_stream = false))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    this.selection = None;
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(rgb(0xf5f7fa))
+                    .py(px(12.))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .mb(px(18.))
+                    .child(
+                        div()
+                            .id("source")
+                            .px(px(14.))
+                            .max_h(px(93.6))
+                            .overflow_y_scroll()
+                            .text_size(px(13.))
+                            .line_height(px(23.4))
+                            .text_color(rgb(0x4a596c))
+                            .child(self.body(Part::Source, cx)),
+                    ),
+            );
+        for (i, turn) in self.turns.iter().enumerate() {
+            if turn.question.is_some() {
+                content = content.child(
+                    div().w_full().flex().justify_end().mb(px(18.)).child(
+                        div()
+                            .max_w(gpui::relative(0.86))
+                            .rounded_md()
+                            .bg(rgb(SOFT))
+                            .border_1()
+                            .border_color(rgb(0xc8dcf2))
+                            .px(px(12.))
+                            .py(px(10.))
+                            .text_size(px(13.))
+                            .line_height(px(20.8))
+                            .child(self.body(Part::Question(i), cx)),
+                    ),
+                );
+            }
+            let mut reply = div()
+                .w_full()
+                .line_height(px(23.8))
+                .mb(px(if i + 1 == self.turns.len() { 4. } else { 18. }));
+            if !turn.answer.text.is_empty() {
+                reply = reply.child(self.body(Part::Result(i), cx));
+            }
+            let note = match &turn.status {
+                Status::Failed(reason) => Some((format!("错误: {reason}"), DANGER)),
+                Status::Stopped(reason) => Some((reason.to_string(), MUTED)),
+                _ => None,
+            };
+            if let Some((note, hue)) = note {
+                reply = reply.child(
+                    div()
+                        .mt(px(6.))
+                        .text_size(px(12.))
+                        .text_color(rgb(hue))
+                        .child(note),
+                );
+            }
+            if matches!(turn.status, Status::Streaming) && turn.raw.is_empty() && i == 0 {
+                let label = if self.tool == Tool::Translate {
+                    "正在翻译..."
+                } else {
+                    "正在思考..."
+                };
+                reply = reply.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .p(px(20.))
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED))
+                        .when(w.is_window_active(), |el| {
+                            el.child(
+                                div()
+                                    .size(px(18.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(rgb(PRIMARY))
+                                    .with_animation(
+                                        "requesting",
+                                        Animation::new(Duration::from_millis(800))
+                                            .repeat()
+                                            .with_easing(gpui::pulsating_between(0.25, 1.)),
+                                        |ring, amount| ring.opacity(amount),
+                                    ),
+                            )
+                        })
+                        .child(label),
+                );
+            }
+            content = content.child(reply);
+        }
+        content
+    }
+
+    fn composer(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let busy = self.busy();
+        let reason = if busy { None } else { self.unavailable() };
+        let can_type = !busy && reason.is_none();
+        let can_quote = !busy && self.selected_answer().is_some();
+        let can_retry = !busy && self.turns.len() > 1;
+        let can_copy = self.turns.iter().any(|turn| !turn.raw.is_empty());
+        let hint = self.notice.map(str::to_owned).or(reason);
+        let mut edit = div()
+            .flex_1()
+            .min_w_0()
+            .relative()
+            .px(px(5.))
+            .border_1()
+            .rounded_md()
+            .border_color(rgb(if self.input.focus_handle(cx).is_focused(w) {
+                0x83aedb
+            } else {
+                LINE
+            }))
+            .bg(rgb(0xffffff))
+            .overflow_hidden();
+        if can_type {
+            edit = edit.child(self.input.clone()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    this.selection = None;
+                    w.focus(&this.input.focus_handle(cx), cx);
+                    cx.notify();
+                }),
+            );
+        } else {
+            edit = edit.h(px(34.)).opacity(0.6);
+        }
+        if self.input.read(cx).query().is_empty() {
+            edit = edit.child(
+                div()
+                    .absolute()
+                    .left(px(9.))
+                    .top(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(rgb(0x8a97a7))
+                    .cursor_text()
+                    .child(PLACEHOLDER),
+            );
+        }
+        let send = button(
+            "send",
+            if busy { "停止生成" } else { "发送" },
+            busy || can_type,
+        )
+        .size(px(34.))
+        .rounded_full()
+        .bg(rgb(if busy { 0xf3f5f8 } else { SOFT }))
+        .border_color(rgb(0xc8dcf2))
+        .text_color(rgb(if busy { 0x223344 } else { PRIMARY }))
+        .when(busy, |el| {
+            el.child(div().size(px(10.)).rounded_sm().bg(rgb(0x223344)))
+        })
+        .when(!busy, |el| {
+            el.child(div().text_size(px(13.)).ml(px(2.)).child("▶"))
+        })
+        .on_click(cx.listener(|this, _, w, cx| {
+            if this.busy() {
+                this.stop("已停止生成", w, cx);
+            } else {
+                this.submit(w, cx);
+            }
+        }));
+        let commands = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mt(px(6.))
+            .when_some(hint, |el, text| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(rgb(if self.notice.is_some() { DANGER } else { MUTED }))
+                        .child(text),
+                )
+            })
+            .child(
+                button("quote", "引用回答里选中的片段", can_quote)
+                    .px(px(10.))
+                    .py(px(3.))
+                    .child("引用选中")
+                    .when(can_quote, |b| {
+                        b.on_click(cx.listener(|this, _, w, cx| this.quote(w, cx)))
+                    }),
+            )
+            .child(
+                button("retry", "重新生成最近一轮追问", can_retry)
+                    .px(px(10.))
+                    .py(px(3.))
+                    .child("重新生成")
+                    .when(can_retry, |b| {
+                        b.on_click(cx.listener(|this, _, w, cx| this.retry(w, cx)))
+                    }),
+            )
+            .child(
+                button("copy", "复制整段对话", can_copy)
+                    .px(px(10.))
+                    .py(px(3.))
+                    .child(self.copy_label)
+                    .when(can_copy, |b| {
+                        b.on_click(cx.listener(|this, _, w, cx| this.copy(w, cx)))
+                    }),
+            );
+        div()
+            .flex_none()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(8.))
+            .bg(rgb(0xfafcfe))
+            .child(div().flex().items_end().gap(px(8.)).child(edit).child(send))
+            .child(commands)
+    }
+}
+
+impl Render for Answer {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x223344))
+            .text_size(px(14.))
+            .font_family("Microsoft YaHei UI")
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|this, event, w, cx| {
+                if event.dragging() && w.is_window_active() {
+                    this.extend(event.position, false, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| this.extend(event.position, true, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| this.extend(event.position, true, cx)),
+            )
+            .child(self.header(cx))
+            .child(self.content(w, cx))
+            .child(self.composer(w, cx))
+    }
+}

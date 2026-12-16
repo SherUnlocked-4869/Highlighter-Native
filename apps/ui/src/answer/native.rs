@@ -1,0 +1,200 @@
+//! Placement, lifetime and tray discovery for one selection result process.
+use super::*;
+use std::ptr::null_mut;
+use windows_sys::{
+    Win32::{
+        Foundation::{ERROR_SUCCESS, HANDLE, POINT},
+        Graphics::Gdi::*,
+        System::Registry::*,
+        UI::WindowsAndMessaging::*,
+    },
+    core::w,
+};
+
+const KEY: *const u16 = w!("Software\\Highlighter-Native\\Preferences");
+const SIZE: *const u16 = w!("SelectionResultSize");
+
+fn preferred_size() -> gpui::Size<gpui::Pixels> {
+    let mut value = 0u32;
+    let mut len = 4;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            KEY,
+            SIZE,
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    let (width, height) = (value & 0xffff, value >> 16);
+    if status == ERROR_SUCCESS && (380..=10000).contains(&width) && (340..=10000).contains(&height)
+    {
+        size(px(width as f32), px(height as f32))
+    } else {
+        size(px(550.), px(560.))
+    }
+}
+
+pub(super) fn options(cx: &App, [x0, y0, x1, y1]: [i32; 4]) -> Option<WindowOptions> {
+    let anchor = POINT {
+        x: x0.midpoint(x1),
+        y: y0.min(y1),
+    };
+    let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|d| u64::from(d.id()) == monitor as u64)
+        .or_else(|| home::display(cx))?;
+    // The bridge uses physical pixels. GPUI applies this display's scale to
+    // the desktop origin too, including monitors to the left of primary.
+    let area = display.visible_bounds();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let scale = if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+        (info.rcMonitor.right - info.rcMonitor.left) as f32 / f32::from(display.bounds().size.width)
+    } else {
+        1.
+    };
+    let preferred = preferred_size();
+    let width = preferred.width.min(area.size.width);
+    let height = preferred.height.min(area.size.height);
+    let x = px(anchor.x as f32 / scale) - width / 2.;
+    let top = px(anchor.y as f32 / scale);
+    let below = (top + px(48.)).max(px(y0.max(y1) as f32 / scale) + px(12.));
+    let y = if below + height > area.bottom() {
+        top - height - px(12.)
+    } else {
+        below
+    };
+    let origin = gpui::point(
+        x.min(area.right() - width).max(area.left()),
+        y.max(area.top()),
+    );
+    Some(WindowOptions {
+        display_id: Some(display.id()),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            origin,
+            size(width, height),
+        ))),
+        window_min_size: Some(size(px(380.).min(width), px(340.).min(height))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(NAME.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+impl Answer {
+    pub(super) fn mark(&self, w: &Window) {
+        if let Some(hwnd) = home::handle(w) {
+            let state = if self.pinned || self.busy() {
+                2usize
+            } else {
+                1
+            };
+            unsafe {
+                SetPropW(hwnd, w!("Highlighter.SelectionAnswer"), state as HANDLE);
+            }
+        }
+    }
+
+    pub(super) fn pin(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(hwnd) = home::handle(w) else { return };
+        let z = if self.pinned {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                z,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        } != 0
+        {
+            self.pinned = !self.pinned;
+            self.mark(w);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn attach(w: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(w, |this, w, _| {
+            let s = w.bounds().size;
+            if !w.is_maximized()
+                && !w.is_fullscreen()
+                && s != this.window_size
+                && s.width >= px(380.)
+                && s.height >= px(340.)
+            {
+                this.window_size = s;
+                this.resized = true;
+            }
+        })
+        .detach();
+        cx.observe_window_activation(w, |this, w, cx| {
+            if w.is_window_active() {
+                this.reclaim = None;
+                cx.notify();
+            } else if !this.pinned {
+                this.save_size();
+                if let Some(hwnd) = home::handle(w) {
+                    unsafe {
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
+                    this.arm_reclaim(w, cx);
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn arm_reclaim(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pinned || self.busy() || w.is_window_active() {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_secs(120));
+        self.reclaim = Some(cx.spawn_in(w, async move |window, cx| {
+            timer.await;
+            let _ = window.update_in(cx, |this, w, _| {
+                if !this.pinned
+                    && !this.busy()
+                    && !w.is_window_active()
+                    && home::handle(w).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) == 0 })
+                {
+                    w.remove_window();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn save_size(&mut self) {
+        if !self.resized {
+            return;
+        }
+        let width = f32::from(self.window_size.width).round() as u32;
+        let height = f32::from(self.window_size.height).round() as u32;
+        let value = width.min(10000) | (height.min(10000) << 16);
+        self.resized = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                KEY,
+                SIZE,
+                REG_DWORD,
+                (&value as *const u32).cast(),
+                4,
+            ) != ERROR_SUCCESS
+        };
+    }
+}

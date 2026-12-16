@@ -1,0 +1,506 @@
+//! The selection assistant runs only while its result window is alive. Text
+//! travels through the session pipe and stays in memory for this conversation.
+use super::*;
+use gpui::{EntityInputHandler, KeyDownEvent, ScrollHandle, Task};
+use platform_win::selection::Tool;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use text::{Document, Selection};
+
+mod native;
+mod surface;
+mod text;
+
+pub(super) fn launch() {
+    let Ok((tool, source, rect)) = platform_win::session::selection_answer() else {
+        return;
+    };
+    if !matches!(tool, Tool::Translate | Tool::Explain) || source.trim().is_empty() {
+        return;
+    }
+    if crate::ai::open_models_if_missing(tool) {
+        return;
+    }
+    gpui_platform::application().run(move |cx: &mut App| {
+        input::bind(cx);
+        let Some(options) = native::options(cx, rect) else {
+            cx.quit();
+            return;
+        };
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let window = cx.open_window(options, move |w, cx| {
+            cx.new(|cx| Answer::new(tool, source, w, cx))
+        });
+        cx.spawn(async move |cx| {
+            if window.await.is_ok() {
+                cx.update(|cx| cx.activate(true));
+            } else {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}
+
+enum Status {
+    Streaming,
+    Done,
+    Stopped(&'static str),
+    Failed(String),
+}
+
+struct Turn {
+    question: Option<Document>,
+    raw: String,
+    answer: Document,
+    status: Status,
+}
+
+impl Turn {
+    fn new(question: Option<String>) -> Self {
+        Self {
+            question: question.map(Document::plain),
+            raw: String::new(),
+            answer: Document::default(),
+            status: Status::Streaming,
+        }
+    }
+}
+
+enum Update {
+    Delta(String),
+    Finished(Result<String, String>),
+}
+
+struct Answer {
+    tool: Tool,
+    source: Document,
+    turns: Vec<Turn>,
+    followup: bool,
+    limit: usize,
+    cancel: Option<Arc<AtomicBool>>,
+    stream: Option<Task<()>>,
+    timeout: Option<Task<()>>,
+    focus: FocusHandle,
+    input: Entity<input::TextInput>,
+    rows: usize,
+    notice: Option<&'static str>,
+    copy_label: &'static str,
+    reset_copy: Option<Task<()>>,
+    selection: Option<Selection>,
+    scroll: ScrollHandle,
+    follow_stream: bool,
+    pinned: bool,
+    reclaim: Option<Task<()>>,
+    window_size: gpui::Size<gpui::Pixels>,
+    resized: bool,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.save_size();
+    }
+}
+
+const PLACEHOLDER: &str = "就上面的结果继续追问…";
+const COPY: &str = "复制对话";
+const MAX_QUESTION: usize = 2000;
+const MAX_QUOTE: usize = 300;
+
+// Match textarea maxlength and quote lengths in UTF-16 without splitting a pair.
+fn clip(text: &str, units: usize) -> &str {
+    let mut len = 0;
+    for (index, c) in text.char_indices() {
+        len += c.len_utf16();
+        if len > units {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+impl Answer {
+    fn new(tool: Tool, source: String, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 1, String::new());
+        input.update(cx, |edit, _| edit.multiline(1));
+        cx.observe_in(&input, w, |this, edit, w, cx| {
+            let field = edit.read(cx);
+            if field.composing() {
+                return;
+            }
+            let text = field.query();
+            let clipped = clip(text, MAX_QUESTION);
+            if clipped.len() != text.len() {
+                this.replace_input(&clipped.to_owned(), w, cx);
+                return;
+            }
+            let rows = (1 + text.bytes().filter(|b| *b == b'\n').count()).min(4);
+            if rows != this.rows {
+                this.rows = rows;
+                edit.update(cx, |field, cx| {
+                    field.set_rows(rows);
+                    cx.notify();
+                });
+            }
+            cx.notify();
+        })
+        .detach();
+        Self::attach(w, cx);
+        w.focus(&focus, cx);
+        let (followup, limit) = crate::ai::conversation();
+        let mut this = Self {
+            tool,
+            source: Document::plain(source),
+            turns: Vec::new(),
+            followup,
+            limit,
+            cancel: None,
+            stream: None,
+            timeout: None,
+            focus,
+            input,
+            rows: 1,
+            notice: None,
+            copy_label: COPY,
+            reset_copy: None,
+            selection: None,
+            scroll: ScrollHandle::new(),
+            follow_stream: true,
+            pinned: false,
+            reclaim: None,
+            window_size: w.bounds().size,
+            resized: false,
+        };
+        this.request(None, false, w, cx);
+        this
+    }
+
+    fn busy(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    fn unavailable(&self) -> Option<String> {
+        if !self.followup {
+            Some("当前无法追问".into())
+        } else if !matches!(self.turns.first().map(|t| &t.status), Some(Status::Done)) {
+            Some("首次请求失败，无法继续追问，请重新划词".into())
+        } else if self.turns.len().saturating_sub(1) >= self.limit {
+            Some(format!(
+                "已达到最大追问轮数（{}），请重新划词开始新会话",
+                self.limit
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn request(
+        &mut self,
+        question: Option<String>,
+        retry: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() || (retry && self.turns.len() < 2) {
+            return;
+        }
+        // Only completed pairs go back to the provider. Failed/stopped turns
+        // remain visible and copyable but never contaminate the next context.
+        let count = self.turns.len() - usize::from(retry);
+        let turns: Vec<_> = self.turns[..count]
+            .iter()
+            .filter(|turn| matches!(turn.status, Status::Done))
+            .map(|turn| {
+                (
+                    turn.question
+                        .as_ref()
+                        .unwrap_or(&self.source)
+                        .text
+                        .to_string(),
+                    turn.raw.clone(),
+                )
+            })
+            .collect();
+        let original = self.source.text.to_string();
+        let asked = question.clone();
+        let tool = self.tool;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let worker_flag = flag.clone();
+        let (sender, receiver) = async_channel::bounded(32);
+        let worker = std::thread::Builder::new()
+            .name("selection-answer".into())
+            .spawn(move || {
+                let flag = worker_flag;
+                let result =
+                    crate::ai::answer(tool, &original, &turns, asked.as_deref(), &flag, |delta| {
+                        if !flag.load(Ordering::Acquire)
+                            && !delta.is_empty()
+                            && sender
+                                .send_blocking(Update::Delta(delta.to_owned()))
+                                .is_err()
+                        {
+                            flag.store(true, Ordering::Release);
+                        }
+                    });
+                let _ = sender.send_blocking(Update::Finished(result));
+            });
+        if worker.is_err() {
+            if question.is_none() {
+                let mut first = Turn::new(None);
+                first.status = Status::Failed("无法启动请求".into());
+                self.turns.push(first);
+            } else {
+                self.notice = Some(if retry {
+                    "重新生成失败，请重试"
+                } else {
+                    "追问发送失败，请重试"
+                });
+            }
+            self.mark(w);
+            cx.notify();
+            return;
+        }
+        self.turns.truncate(count);
+        self.turns.push(Turn::new(question));
+        self.selection = None;
+        self.notice = None;
+        self.follow_stream = true;
+        self.cancel = Some(cancel);
+        self.mark(w);
+        self.replace_input("", w, cx);
+        w.focus(&self.focus, cx);
+        self.arm_timeout(w, cx);
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+        // Coalesce deltas into a single layout per frame. No polling is
+        // scheduled while waiting on the provider or after a round ends.
+        let executor = cx.background_executor().clone();
+        self.stream = Some(cx.spawn_in(w, async move |view, cx| {
+            while let Ok(first) = receiver.recv().await {
+                let mut chunk = String::new();
+                let mut done = None;
+                for item in std::iter::once(first)
+                    .chain(std::iter::from_fn(|| receiver.try_recv().ok()))
+                    .take(32)
+                {
+                    match item {
+                        Update::Delta(delta) => chunk.push_str(&delta),
+                        Update::Finished(result) => {
+                            done = Some(result);
+                            break;
+                        }
+                    }
+                }
+                let finished = done.is_some();
+                if view
+                    .update_in(cx, |this, w, cx| {
+                        if flag.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let turn = this.turns.last_mut().unwrap();
+                        turn.raw.push_str(&chunk);
+                        turn.status = match done {
+                            Some(Ok(text)) => {
+                                turn.raw = text;
+                                Status::Done
+                            }
+                            Some(Err(message)) => Status::Failed(message),
+                            None => Status::Streaming,
+                        };
+                        turn.answer = Document::markdown(&turn.raw, !finished);
+                        if finished {
+                            this.finish(w, cx);
+                        } else {
+                            this.arm_timeout(w, cx);
+                        }
+                        if this.follow_stream {
+                            this.scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                    || finished
+                {
+                    return;
+                }
+                executor.timer(Duration::from_millis(32)).await;
+            }
+            let _ = view.update_in(cx, |this, w, cx| {
+                if !flag.load(Ordering::Acquire) {
+                    this.stop("生成已中断", w, cx);
+                }
+            });
+        }));
+    }
+
+    fn arm_timeout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(Duration::from_secs(30));
+        self.timeout = Some(cx.spawn_in(w, async move |view, cx| {
+            timer.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.stop("请求超时，请检查网络后重试", w, cx)
+            });
+        }));
+    }
+
+    fn finish(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel = None;
+        self.timeout = None;
+        self.mark(w);
+        self.arm_reclaim(w, cx);
+    }
+
+    fn stop(&mut self, reason: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(flag) = self.cancel.take() else {
+            return;
+        };
+        flag.store(true, Ordering::Release);
+        self.stream = None;
+        if let Some(turn) = self.turns.last_mut() {
+            turn.status = Status::Stopped(reason);
+            turn.answer = Document::markdown(&turn.raw, false);
+        }
+        self.finish(w, cx);
+        cx.notify();
+    }
+
+    fn replace_input(&self, value: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |field, cx| {
+            let n = field.query().encode_utf16().count();
+            field.replace_text_in_range(Some(0..n), value, w, cx);
+        });
+    }
+
+    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.unavailable().is_some() || self.input.read(cx).composing() {
+            return;
+        }
+        let question = clip(self.input.read(cx).query(), MAX_QUESTION)
+            .trim()
+            .to_owned();
+        if !question.is_empty() {
+            self.request(Some(question), false, w, cx);
+        }
+    }
+
+    fn retry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(question) = self.turns.last().and_then(|t| t.question.as_ref()) {
+            self.request(Some(question.text.to_string()), true, w, cx);
+        }
+    }
+
+    fn quote(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(text) = self.selected_answer() else {
+            return;
+        };
+        let quoted = clip(text, MAX_QUOTE);
+        let truncated = quoted.len() < text.len();
+        let block = quoted
+            .split('\n')
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let existing = self.input.read(cx).query().trim();
+        let available = MAX_QUESTION.saturating_sub(existing.encode_utf16().count() + 2);
+        let clipped = clip(&block, available);
+        if clipped.len() <= 2 {
+            self.notice = Some("追问最多 2000 字，请缩短后再引用");
+            cx.notify();
+            return;
+        }
+        let draft = format!("{clipped}\n\n{existing}");
+        self.replace_input(&draft, w, cx);
+        w.focus(&self.input.focus_handle(cx), cx);
+        self.selection = None;
+        self.notice = if clipped.len() < block.len() {
+            Some("引用已截断，追问最多 2000 字")
+        } else {
+            truncated.then_some("引用已截断到 300 字")
+        };
+        cx.notify();
+    }
+
+    fn copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        let mut text = format!("【划词原文】\n{}", self.source.text.trim());
+        for (i, turn) in self.turns.iter().enumerate() {
+            if let Some(q) = &turn.question {
+                text.push_str(&format!("\n\n【追问 {i}】\n{}\n", q.text.trim()));
+            } else {
+                text.push_str(&format!("\n\n【{}】\n", self.tool.label()));
+            }
+            let content = turn.raw.trim();
+            text.push_str(content);
+            let note = match turn.status {
+                Status::Stopped(_) => "（已停止生成）",
+                Status::Failed(_) => "（生成失败）",
+                _ if content.is_empty() => "（无内容）",
+                _ => continue,
+            };
+            if !content.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(note);
+        }
+        let before = unsafe { GetClipboardSequenceNumber() };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.copy_label = if unsafe { GetClipboardSequenceNumber() } != before {
+            "已复制"
+        } else {
+            "复制失败"
+        };
+        let timer = cx.background_executor().timer(Duration::from_millis(1500));
+        self.reset_copy = Some(cx.spawn_in(w, async move |view, cx| {
+            timer.await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                this.copy_label = COPY;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let mods = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if self.input.focus_handle(cx).is_focused(w) {
+            if self.input.read(cx).composing() {
+                return;
+            }
+            if self.notice.take().is_some() {
+                cx.notify();
+            }
+            if key == "enter" && !mods.shift {
+                self.submit(w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        match key {
+            "c" if mods.control => {
+                if let Some(value) = self.selected_text() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
+                }
+            }
+            "a" if mods.control => self.select_all(cx),
+            "tab" if !self.busy() && self.unavailable().is_none() => {
+                w.focus(&self.input.focus_handle(cx), cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
