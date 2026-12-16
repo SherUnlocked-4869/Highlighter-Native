@@ -77,6 +77,17 @@ const CUSTOM_LAST: u8 = CUSTOM + 11;
 const BOUNDS: usize = 4 * size_of::<i32>();
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
+pub const EXPLAIN_UNITS: usize = 10_000;
+
+// Only the host-to-answer leg can carry an explicit clipboard explanation.
+// Selections from the toolbar and all panel transfers keep their own limits.
+fn answer_limit(kind: Kind, tag: u8) -> usize {
+    if kind == Kind::Answer && tag == EXPLAIN {
+        EXPLAIN_UNITS
+    } else {
+        UNITS
+    }
+}
 const HEADER: usize = 40;
 const MAX_DIB: usize = HEADER + 9_000_000 * 4;
 
@@ -85,10 +96,14 @@ fn invalid() -> io::Error {
 }
 
 fn valid_text(text: &str) -> bool {
-    text.len() <= UNITS * 3
+    bounded_text(text, UNITS)
+}
+
+fn bounded_text(text: &str, limit: usize) -> bool {
+    text.len() <= limit * 3
         && !text.trim().is_empty()
         && !text.contains('\0')
-        && text.encode_utf16().count() <= UNITS
+        && text.encode_utf16().count() <= limit
 }
 
 fn valid_bounds([left, top, right, bottom]: [i32; 4]) -> bool {
@@ -460,7 +475,7 @@ impl Pipe {
     }
 
     pub fn answer(&mut self, tool: Tool, text: &str, bounds: [i32; 4]) -> io::Result<Ack> {
-        if self.kind == Kind::Panel || !valid_text(text) || !valid_bounds(bounds) {
+        if self.kind == Kind::Panel || !valid_bounds(bounds) {
             return Err(invalid());
         }
         let tag = match tool {
@@ -468,6 +483,9 @@ impl Pipe {
             Tool::Explain => EXPLAIN,
             _ => CUSTOM + tool.slot().ok_or_else(invalid)?,
         };
+        if !bounded_text(text, answer_limit(self.kind, tag)) {
+            return Err(invalid());
+        }
         let mut prefix = [0; BOUNDS];
         for (bytes, coord) in prefix.chunks_exact_mut(4).zip(bounds) {
             bytes.copy_from_slice(&coord.to_le_bytes());
@@ -592,7 +610,8 @@ impl Pipe {
         let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
         let offer = match header[4] {
             tag @ (TRANSLATE | EXPLAIN | CUSTOM..=CUSTOM_LAST)
-                if self.kind != Kind::Panel && (BOUNDS + 1..=BOUNDS + UNITS * 3).contains(&len) =>
+                if self.kind != Kind::Panel
+                    && (BOUNDS + 1..=BOUNDS + answer_limit(self.kind, tag) * 3).contains(&len) =>
             {
                 let mut prefix = [0; BOUNDS];
                 self.input.read_exact(&mut prefix)?;
@@ -603,7 +622,7 @@ impl Pipe {
                 let mut bytes = vec![0; len - BOUNDS];
                 self.input.read_exact(&mut bytes)?;
                 let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-                if !valid_bounds(bounds) || !valid_text(&text) {
+                if !valid_bounds(bounds) || !bounded_text(&text, answer_limit(self.kind, tag)) {
                     return Err(invalid());
                 }
                 let tool = match tag {

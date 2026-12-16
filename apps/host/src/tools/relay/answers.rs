@@ -9,6 +9,7 @@ const PROPERTY: *const u16 = w!("Highlighter.SelectionAnswer");
 
 enum Start {
     New(Selection, Tool, [i32; 4]),
+    Clipboard(u32, [i32; 4]),
     Restore,
 }
 
@@ -17,6 +18,7 @@ struct Opening {
     until: Instant,
     result: Receiver<Ack>,
     reply: Option<SyncSender<Ack>>,
+    restoring: bool,
 }
 
 #[derive(Default)]
@@ -82,12 +84,14 @@ impl Answers {
             self.windows.remove(index);
         }
         let limit = Instant::now() + LIMIT;
+        let restoring = matches!(&start, Start::Restore);
         let (arg, until, reply) = match &start {
             Start::New(item, ..) => (
                 "--selection-answer",
                 item.until.min(limit),
                 Some(item.reply.clone()),
             ),
+            Start::Clipboard(..) => ("--selection-answer", limit, None),
             Start::Restore => ("--restore-answer", limit, None),
         };
         let mut child = child_path("highlighter-native.exe")
@@ -122,6 +126,17 @@ impl Answers {
                             })
                             .ok()
                         }
+                        Start::Clipboard(sequence, bounds) => {
+                            if Instant::now() >= until {
+                                return None;
+                            }
+                            let text = compatibility::explanation(sequence)?;
+                            if Instant::now() >= until {
+                                return None;
+                            }
+                            unsafe { AllowSetForegroundWindow(pid) };
+                            pipe.answer(Tool::Explain, &text, bounds).ok()
+                        }
                         Start::Restore => {
                             let data = transcript::latest()?;
                             if Instant::now() >= until {
@@ -153,6 +168,7 @@ impl Answers {
             until,
             result,
             reply,
+            restoring,
         });
         Ok(())
     }
@@ -186,7 +202,7 @@ impl Answers {
                 .retain(|child| !child.exited() && !reclaimable(child));
             self.windows.push(start.child);
         }
-        self.restore_failed = start.reply.is_none() && ack != Ack::Stored;
+        self.restore_failed = start.restoring && ack != Ack::Stored;
         if let Some(reply) = start.reply {
             let _ = reply.try_send(ack);
         }
@@ -220,6 +236,43 @@ fn recent() -> Option<HWND> {
 
 pub(crate) fn has_answer() -> bool {
     recent().is_some() || transcript::available()
+}
+
+pub(crate) fn explain_clipboard(host: HWND, sequence: u32) {
+    use windows_sys::Win32::System::DataExchange::{
+        GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    };
+    if sequence == 0
+        || unsafe {
+            GetClipboardSequenceNumber() != sequence || IsClipboardFormatAvailable(13) == 0
+        }
+    {
+        surface_notice("剪贴板没有可解释的文本或内容已变更");
+        return;
+    }
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) };
+    let rect = [
+        point.x,
+        point.y,
+        point.x.saturating_add(1),
+        point.y.saturating_add(1),
+    ];
+    STATE.with_borrow_mut(|s| {
+        let Some(tools) = s.tools.as_mut() else {
+            return;
+        };
+        tools.dismiss(host);
+        tools.notice = match tools
+            .relay
+            .answers
+            .begin(host, Start::Clipboard(sequence, rect))
+        {
+            Ok(()) => None,
+            Err(Ack::Busy) => Some("请先关闭一个划词结果窗口"),
+            Err(_) => Some("无法打开解释窗口"),
+        };
+    });
 }
 
 pub(crate) fn restore_answer() {

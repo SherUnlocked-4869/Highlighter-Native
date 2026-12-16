@@ -11,7 +11,7 @@ pub(super) use focus::Foreground;
 pub(super) use gesture::{EVENT as GESTURE, handle as gesture_event};
 mod relay;
 pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_image};
-pub(crate) use relay::{has_answer, restore_answer};
+pub(crate) use relay::{explain_clipboard, has_answer, restore_answer};
 #[cfg(feature = "session-probe")]
 pub use relay::{overlap_probe, session_probe};
 

@@ -117,7 +117,22 @@ fn backup() -> Option<Vec<Block>> {
     }
 }
 
-fn selected() -> Option<String> {
+// The explicit explanation command is independent of selection fallback.
+// Acquire read access to the revision captured by the button or hotkey only.
+pub(super) fn explanation(sequence: u32) -> Option<String> {
+    let _guard = IN_USE.try_lock().ok()?;
+    let _open = Open::for_host(null_mut())?;
+    if sequence == 0 || unsafe { GetClipboardSequenceNumber() } != sequence {
+        return None;
+    }
+    let text = selected(32768)?;
+    let text = text.trim();
+    (text.encode_utf16().count() <= platform_win::session::EXPLAIN_UNITS
+        && unsafe { GetClipboardSequenceNumber() } == sequence)
+        .then(|| text.to_owned())
+}
+
+fn selected(units: usize) -> Option<String> {
     // A source can publish privacy hints even in a non-password edit.
     for name in [
         "ExcludeClipboardContentFromMonitorProcessing",
@@ -130,10 +145,10 @@ fn selected() -> Option<String> {
             return None;
         }
     }
-    with_data(TEXT, 16 * 1024, |data| {
+    with_data(TEXT, units * 4, |data| {
         let units: Vec<u16> = data
             .chunks_exact(2)
-            .take(4097)
+            .take(units + 1)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect();
         let n = units.iter().position(|v| *v == 0)?;
@@ -208,7 +223,7 @@ pub(super) fn read(
         }
         // Delayed rendering may change the sequence while our handle still
         // holds the lock. No other writer can have opened the clipboard here.
-        let text = selected();
+        let text = selected(4096);
         if GetClipboardOwner() != owner || GetOpenClipboardWindow() != host || EmptyClipboard() == 0
         {
             return None;

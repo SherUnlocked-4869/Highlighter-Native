@@ -19,7 +19,7 @@ const UNKNOWN: &str = "未收到回执，请查看剪贴板面板";
 
 mod answers;
 mod compatibility;
-pub(crate) use answers::{has_answer, restore_answer};
+pub(crate) use answers::{explain_clipboard, has_answer, restore_answer};
 
 #[cfg(feature = "session-probe")]
 mod overlap;

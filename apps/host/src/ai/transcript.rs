@@ -104,7 +104,14 @@ fn decode(data: &[u8]) -> Option<Record> {
     let content = |v: &str, limit| !v.trim().is_empty() && v.encode_utf16().count() <= limit;
     let answer = |v: &str| v.len() <= 1024 * 1024 && !v.trim().is_empty();
     if !valid_id(&r.id)
-        || !content(&r.source, 4096)
+        || !content(
+            &r.source,
+            if r.feature == "toolbar:explain" {
+                platform_win::session::EXPLAIN_UNITS
+            } else {
+                4096
+            },
+        )
         || !content(&r.label, 64)
         || r.feature.len() > 256
         || r.provider_id.len() > 512
