@@ -1,5 +1,6 @@
 [workspace]
-members = ["apps/ui"]
+members = ["apps/ui", "apps/host", "crates/platform-win"]
+default-members = ["apps/ui"]
 resolver = "3"
 
 [workspace.package]
@@ -8,6 +9,8 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+platform-win = { path = "crates/platform-win" }
+windows-sys = "=0.61.2"
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
 

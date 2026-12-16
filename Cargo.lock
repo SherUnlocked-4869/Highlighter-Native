@@ -1966,6 +1966,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "highlighter-host"
+version = "0.1.0"
+dependencies = [
+ "platform-win",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "highlighter-native"
 version = "0.1.0"
 dependencies = [
@@ -3372,6 +3380,13 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "platform-win"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "png"
