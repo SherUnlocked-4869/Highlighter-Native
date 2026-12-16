@@ -6,6 +6,7 @@ mod edges;
 mod editor;
 pub(crate) mod export;
 mod ime;
+mod long;
 mod ocr;
 mod output_style;
 #[cfg(feature = "session-probe")]
@@ -17,6 +18,7 @@ pub(super) use pin::{
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
 };
 mod precision;
+mod qr;
 mod reannotate;
 mod resize;
 mod save;
@@ -214,6 +216,8 @@ impl Canvas {
                         Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
                         Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
                         Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
+                        Some(Action::Qr) => "拖动框选后识别二维码    Esc 取消",
+                        Some(Action::Long) => "拖动框选后开始长截图    Esc 取消",
                         Some(Action::Copy) => "拖动框选后复制    Esc 取消",
                         Some(Action::Pin) => "拖动框选后贴图    Esc 取消",
                         Some(Action::Save) if self.editor.fast_save == Some(true) => {
@@ -310,6 +314,8 @@ fn output(action: Action) -> bool {
             | Action::Pin
             | Action::PinCopy
             | Action::Split
+            | Action::Qr
+            | Action::Long
             | Action::Ocr
             | Action::Translate
             | Action::CopyText
@@ -386,6 +392,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             | Action::Translate
                             | Action::Table
                             | Action::Split
+                            | Action::Qr
                             | Action::CopyText
                             | Action::PlainText
                             | Action::HideText
@@ -433,6 +440,23 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             Action::Split => {
                 if session::foreground(hwnd) {
                     split::start(hwnd);
+                }
+                return;
+            }
+            Action::Qr => {
+                if session::foreground(hwnd) {
+                    qr::start(hwnd);
+                }
+                return;
+            }
+            Action::Long => {
+                if session::foreground(hwnd)
+                    && CANVASES.with_borrow(|all| {
+                        all.get(&hwnd)
+                            .is_some_and(|c| !c.pinned && c.editor.reedit.is_none())
+                    })
+                {
+                    long::start(hwnd);
                 }
                 return;
             }
@@ -1256,6 +1280,8 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
             REGION_OCR => Some(Action::Ocr),
             REGION_TRANSLATE => Some(Action::Translate),
             REGION_TABLE => Some(Action::Table),
+            REGION_QR => Some(Action::Qr),
+            REGION_LONG => Some(Action::Long),
             REGION_COPY => Some(Action::Copy),
             REGION_FAST | REGION_SAVE_AS => {
                 c.editor.fast_save = Some(command == REGION_FAST);

@@ -103,6 +103,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         AppendMenuW(menu, MF_STRING, 8, w!("识字"));
         AppendMenuW(menu, MF_STRING, 14, w!("翻译"));
         AppendMenuW(menu, MF_STRING, 12, w!("表格识别"));
+        AppendMenuW(menu, MF_STRING, 18, w!("二维码识别"));
         AppendMenuW(menu, MF_STRING, 13, w!("拆图…"));
         if let Some(switch) = CANVASES.with_borrow(|all| {
             let view = &all.get(&hwnd)?.editor.recognition;
@@ -180,6 +181,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             8 | 15 => execute(hwnd, Action::Ocr),
             14 | 16 => execute(hwnd, Action::Translate),
             12 => execute(hwnd, Action::Table),
+            18 => execute(hwnd, Action::Qr),
             13 => execute(hwnd, Action::Split),
             9 => execute(hwnd, Action::CopyText),
             10 => execute(hwnd, Action::PlainText),
