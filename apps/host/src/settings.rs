@@ -34,6 +34,18 @@ pub const TRANSLATION: Switch = Switch("EnableTranslation", true);
 pub const AI: Switch = Switch("EnableAi", true);
 pub const DOUBLE_COPY: Switch = Switch("DoubleClickCopy", true);
 pub const KEEP_SERIAL: Switch = Switch("KeepSerialAcrossCaptures", false);
+pub const PIN_ZOOM_STEPS: [u32; 6] = [5, 10, 15, 20, 25, 50];
+
+pub fn pin_zoom_step() -> u32 {
+    preferences::get("PinZoomStep")
+        .filter(|v| PIN_ZOOM_STEPS.contains(v))
+        .unwrap_or(10)
+}
+
+pub fn set_pin_zoom_step(percent: u32) -> bool {
+    PIN_ZOOM_STEPS.contains(&percent) && preferences::set("PinZoomStep", percent)
+}
+
 pub const COMPACT: Switch = Switch("Compact", false);
 pub fn enabled(key: Switch) -> bool {
     preferences::get(key.0).map_or(key.1, |value| value != 0)

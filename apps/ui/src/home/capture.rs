@@ -7,6 +7,7 @@ pub(super) struct CaptureForm {
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
     serial: bool,
+    pin_step: u32,
 }
 const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
 
@@ -32,6 +33,7 @@ impl CaptureForm {
             fields,
             date: mark.date,
             serial: prefs::enabled(prefs::KEEP_SERIAL),
+            pin_step: prefs::pin_zoom_step(),
         }
     }
 
@@ -203,7 +205,54 @@ impl Home {
                 self.states & (1 << 14) != 0,
                 true,
             ));
-        container.child(heading("截图与输出")).child(form)
+        container
+            .child(heading("截图与输出"))
+            .child(form)
+            .child(heading("固定到屏幕"))
+            .child(self.pin_settings(cx))
+    }
+
+    fn pin_settings(&self, cx: &Context<Self>) -> Div {
+        let step = self.capture_form.pin_step;
+        let label = format!("{step}%");
+        let select = control("pin-zoom-step", label, false)
+            .aria_label(format!("贴图滚轮缩放步进，{step}%"))
+            .w(px(128.))
+            .justify_between()
+            .child(icon("\u{e70d}").text_size(px(11.)))
+            .on_click(cx.listener(|home, _, w, cx| {
+                let steps = prefs::PIN_ZOOM_STEPS;
+                let current = steps
+                    .iter()
+                    .position(|&s| s == home.capture_form.pin_step)
+                    .unwrap_or(1);
+                let labels = steps.map(|s| format!("{s}%"));
+                let Some(index) =
+                    toolbar::choose(&labels.each_ref().map(String::as_str), current, w)
+                else {
+                    return;
+                };
+                if prefs::set_pin_zoom_step(steps[index]) {
+                    home.capture_form.pin_step = steps[index];
+                    home.message = None;
+                } else {
+                    home.message = Some("无法保存贴图滚轮缩放步进");
+                }
+                cx.notify();
+            }));
+        group()
+            .child(
+                self.spot("贴图滚轮缩放步进", entry(false))
+                    .child(general::label(
+                        "贴图滚轮缩放步进",
+                        "每格的缩放比例，默认 10%。更改对新建贴图生效。",
+                    ))
+                    .child(select),
+            )
+            .child(self.spot("滚轮调透明度", entry(true)).child(general::label(
+                "滚轮调透明度",
+                "贴图窗口内按住 Ctrl 滚动滚轮，点击穿透时不可用。",
+            )))
     }
 }
 
