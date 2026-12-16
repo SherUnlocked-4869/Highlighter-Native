@@ -66,7 +66,12 @@ pub(super) fn ready(hwnd: HWND, requested: Area) -> bool {
         && actual.top == requested.y
         && actual.right.checked_sub(actual.left) == Some(requested.w)
         && actual.bottom.checked_sub(actual.top) == Some(requested.h)
-        && allowed(hwnd, requested)
+        && (allowed(hwnd, requested)
+            // Card padding or shadow may legitimately extend past the
+            // monitor. Moving the content to fit would shift the selection.
+            || (!quiet(hwnd) && physical()
+                && CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pinned && c.premultiplied))
+                && pin_target(requested) == Some(requested)))
 }
 
 fn quiet(hwnd: HWND) -> bool {
