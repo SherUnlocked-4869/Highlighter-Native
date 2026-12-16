@@ -170,6 +170,7 @@ struct Answer {
     pinned: bool,
     reclaim: Option<Task<()>>,
     window_size: gpui::Size<gpui::Pixels>,
+    flow: text::Viewport,
     resized: bool,
 }
 
@@ -201,6 +202,7 @@ fn clip(text: &str, units: usize) -> &str {
 
 impl Answer {
     fn new(start: Start, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::window_frame::install(w);
         let focus = cx.focus_handle();
         let buttons = surface::Buttons::new(cx);
         let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 2, String::new());
@@ -259,6 +261,7 @@ impl Answer {
             pinned: false,
             reclaim: None,
             window_size: w.bounds().size,
+            flow: text::Viewport::default(),
             resized: false,
         };
         if replay {
@@ -420,6 +423,7 @@ impl Answer {
                     }
                 }
                 let finished = done.is_some();
+                let mut cadence = 32;
                 if view
                     .update_in(cx, |this, w, cx| {
                         if flag.load(Ordering::Acquire) {
@@ -477,6 +481,11 @@ impl Answer {
                         if !chunk.is_empty() || finished {
                             turn.answer = Document::markdown(&turn.raw, !finished);
                         }
+                        // A new delta invalidates the active Markdown layout.
+                        // Coalesce more tokens during a live resize of long text.
+                        if this.flow.dragging && turn.raw.len() + turn.detail.text.len() >= 2048 {
+                            cadence = 80;
+                        }
                         if finished {
                             this.finish(w, cx);
                         } else {
@@ -492,7 +501,7 @@ impl Answer {
                 {
                     return;
                 }
-                executor.timer(Duration::from_millis(32)).await;
+                executor.timer(Duration::from_millis(cadence)).await;
             }
             let _ = view.update_in(cx, |this, w, cx| {
                 if !flag.load(Ordering::Acquire) {

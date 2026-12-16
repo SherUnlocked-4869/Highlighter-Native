@@ -10,6 +10,7 @@ const MAX_ROWS: usize = 5;
 pub(super) struct Flow {
     text: SharedString,
     width: Pixels,
+    unwrapped: Option<Pixels>,
     pub ranges: Rc<[Range<usize>]>,
 }
 
@@ -34,12 +35,37 @@ impl Flow {
         self.ranges.len().clamp(1, MAX_ROWS)
     }
 
-    fn measure(&mut self, text: &SharedString, width: Pixels, run: &TextRun, w: &Window) {
-        if self.current(text) && self.width == width {
+    fn measure(
+        &mut self,
+        text: &SharedString,
+        width: Pixels,
+        run: &TextRun,
+        dragging: bool,
+        w: &Window,
+    ) {
+        // Never let the shaped run exceed the live editing area. Keep IME
+        // positioning and the final resize frame at the exact client width.
+        let width = if dragging {
+            px((f32::from(width) / 12.).floor() * 12.)
+        } else {
+            width
+        };
+        let available = (width - CARET_WIDTH).max(px(1.));
+        if self.current(text)
+            && (self.width == width || self.unwrapped.is_some_and(|needed| needed <= available))
+        {
+            self.width = width;
             return;
         }
+        if text.is_empty() {
+            self.text = text.clone();
+            self.width = width;
+            self.unwrapped = Some(px(0.));
+            self.ranges = Rc::from([0..0]);
+            return;
+        }
+        self.unwrapped = None;
         let mut ranges = Vec::new();
-        let available = (width - CARET_WIDTH).max(px(1.));
         if let Ok(lines) = w.text_system().shape_text(
             text.clone(),
             px(13.),
@@ -47,6 +73,9 @@ impl Flow {
             Some(available),
             None,
         ) {
+            if lines.iter().all(|line| line.wrap_boundaries().is_empty()) {
+                self.unwrapped = lines.iter().map(|line| line.unwrapped_layout.width).max();
+            }
             let mut base = 0;
             for line in lines {
                 let mut start = 0;
@@ -98,8 +127,14 @@ struct Composer {
     locked: bool,
 }
 
+struct Measure {
+    cached: RefCell<Flow>,
+    run: TextRun,
+    dragging: bool,
+}
+
 impl Element for Composer {
-    type RequestLayoutState = Rc<RefCell<Flow>>;
+    type RequestLayoutState = Rc<Measure>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -123,18 +158,14 @@ impl Element for Composer {
             .as_ref()
             .and_then(|l| l.flow.clone())
             .unwrap_or_default();
-        let layout = Rc::new(RefCell::new(previous));
-        let cache = layout.clone();
         let text = input.value.content.clone();
         let style = w.text_style();
-        let run = TextRun {
-            len: text.len(),
-            font: style.font(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        let layout = Rc::new(Measure {
+            cached: RefCell::new(previous),
+            run: style.to_run(text.len()),
+            dragging: !text.is_empty() && !input.composing() && crate::window_frame::resizing(w),
+        });
+        let cache = layout.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let id = w.request_measured_layout(style, move |known, available, w, _| {
@@ -142,8 +173,8 @@ impl Element for Composer {
                 gpui::AvailableSpace::Definite(width) => width,
                 _ => w.viewport_size().width,
             });
-            let mut flow = cache.borrow_mut();
-            flow.measure(&text, width, &run, w);
+            let mut flow = cache.cached.borrow_mut();
+            flow.measure(&text, width, &cache.run, cache.dragging, w);
             // The outer padding and border use 18 px of the CSS 120 px limit.
             let height = (HEIGHT * flow.ranges.len() as f32).clamp(HEIGHT, px(102.));
             size(width, height)
@@ -172,18 +203,9 @@ impl Element for Composer {
         w: &mut Window,
         cx: &mut App,
     ) {
-        let mut flow = layout.borrow_mut();
+        let mut flow = layout.cached.borrow_mut();
         let value = &self.input.read(cx).value.content;
-        let style = w.text_style();
-        let run = TextRun {
-            len: value.len(),
-            font: style.font(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        flow.measure(value, bounds.size.width, &run, w);
+        flow.measure(value, bounds.size.width, &layout.run, layout.dragging, w);
         lines::paint(&self.input, bounds, Some(flow.clone()), self.locked, w, cx);
     }
 }

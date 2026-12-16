@@ -167,7 +167,9 @@ impl Answer {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .p(px(16.))
+            .py(px(16.))
+            .pl(px(16.))
+            .pr(px(16.) + w.viewport_size().width - self.flow.width)
             .on_scroll(cx.listener(|this, _, _, _| this.follow_stream = false))
             .on_mouse_down(
                 MouseButton::Left,
@@ -496,6 +498,7 @@ impl Answer {
 
 impl Render for Answer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flow.update(w);
         self.prepare_drag(w, cx);
         div()
             .size_full()

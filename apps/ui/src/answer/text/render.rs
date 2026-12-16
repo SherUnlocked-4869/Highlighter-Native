@@ -1,11 +1,117 @@
 use super::*;
 use crate::answer::surface::LINE;
 use blocks::Kind;
+use gpui::{Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Size, Style};
+use std::cell::Cell;
 
 pub(super) struct Region {
     range: Range<usize>,
     layout: TextLayout,
     row: usize,
+    measured: Option<Rc<Measured>>,
+}
+
+// A document is immutable. Streaming creates a new document, so it cannot
+// inherit measurements from an earlier revision. Keep only the last layout.
+pub(super) struct Frame {
+    width: Pixels,
+    scale: f32,
+    selection: Option<Range<usize>>,
+    regions: Rc<[Region]>,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Frame {
+    fn track(&self, body: Div) -> Div {
+        let bounds = self.bounds.clone();
+        body.relative().child(
+            gpui::canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| ())
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full(),
+        )
+    }
+}
+
+struct Measured {
+    text: RefCell<StyledText>,
+    size: Cell<Option<Size<Pixels>>>,
+}
+
+// Reuse only the text measurement. Prepaint still runs so hit testing and
+// selected ranges follow the new origin after a scroll or height change.
+struct Piece {
+    measured: Rc<Measured>,
+    reuse: bool,
+}
+
+impl Element for Piece {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        if self.reuse
+            && let Some(size) = self.measured.size.get()
+        {
+            let mut style = Style::default();
+            style.size.width = size.width.into();
+            style.size.height = size.height.into();
+            return (w.request_layout(style, [], cx), ());
+        }
+        self.measured
+            .text
+            .borrow_mut()
+            .request_layout(id, inspector, w, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        self.measured.size.set(Some(bounds.size));
+        self.measured
+            .text
+            .borrow_mut()
+            .prepaint(id, inspector, bounds, state, w, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        prepaint: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        if bounds.intersects(&w.content_mask().bounds) {
+            self.measured
+                .text
+                .borrow_mut()
+                .paint(id, inspector, bounds, state, prepaint, w, cx);
+        }
+    }
 }
 
 // Keep a logical row together even if a cell wraps onto multiple lines.
@@ -52,6 +158,8 @@ struct Layout<'a> {
     selected: Option<Range<usize>>,
     regions: Vec<Region>,
     row: usize,
+    retain: bool,
+    previous: Option<Rc<[Region]>>,
 }
 
 impl Layout<'_> {
@@ -61,6 +169,24 @@ impl Layout<'_> {
         let cursor = doc.streaming && range.end == doc.text.len() && !doc.text.is_empty();
         if source.is_empty() && !cursor {
             return div();
+        }
+        if let Some(previous) = self
+            .previous
+            .as_ref()
+            .and_then(|old| old.get(self.regions.len()))
+            && let Some(measured) = previous.measured.as_ref()
+            && measured.size.get().is_some()
+        {
+            self.regions.push(Region {
+                range: range.clone(),
+                row: self.row,
+                layout: previous.layout.clone(),
+                measured: Some(measured.clone()),
+            });
+            return div().min_w_0().child(Piece {
+                measured: measured.clone(),
+                reuse: true,
+            });
         }
         let display = if cursor {
             SharedString::from(format!("{source}▏"))
@@ -102,12 +228,30 @@ impl Layout<'_> {
         } else if !styles.is_empty() {
             styled = styled.with_highlights(styles);
         }
+        let layout = styled.layout().clone();
+        let measured;
+        let body = div().min_w_0();
+        let body = if self.retain {
+            let value = Rc::new(Measured {
+                text: RefCell::new(styled),
+                size: Cell::new(None),
+            });
+            measured = Some(value.clone());
+            body.child(Piece {
+                measured: value,
+                reuse: false,
+            })
+        } else {
+            measured = None;
+            body.child(styled)
+        };
         self.regions.push(Region {
             range: range.clone(),
-            layout: styled.layout().clone(),
+            layout,
             row: self.row,
+            measured,
         });
-        div().min_w_0().child(styled)
+        body
     }
 
     fn table(&mut self, index: usize, widths: &[usize], rows: &[Vec<Range<usize>>]) -> Div {
@@ -150,18 +294,48 @@ impl Layout<'_> {
 }
 
 impl Document {
-    pub(super) fn render(&self, selected: Option<Range<usize>>) -> (Div, Rc<[Region]>) {
+    pub(super) fn render(
+        &self,
+        selected: Option<Range<usize>>,
+        viewport: &Viewport,
+    ) -> (Div, Rc<[Region]>) {
+        let retain = self.text.len() >= 256 || self.blocks.len() >= 8;
+        let mut previous = None;
+        if viewport.dragging
+            && retain
+            && let Some(frame) = self.frame.borrow().as_ref()
+            && frame.scale == viewport.scale
+            && frame.selection == selected
+        {
+            // Preserve the extent of distant turns without rebuilding their
+            // Markdown trees. Overscan covers nearby text as the viewport grows.
+            if let Some(area) = frame.bounds.get()
+                && (area.bottom() < px(-180.) || area.top() > viewport.height + px(180.))
+            {
+                let spacer = div()
+                    .min_w_0()
+                    .w(area.size.width)
+                    .max_w_full()
+                    .h(area.size.height);
+                return (frame.track(spacer), Rc::default());
+            }
+            if frame.width == viewport.width {
+                previous = Some(frame.regions.clone());
+            }
+        }
         let mut layout = Layout {
             doc: self,
-            selected,
-            regions: Vec::new(),
+            selected: selected.clone(),
+            regions: Vec::with_capacity(previous.as_ref().map_or(self.blocks.len(), |v| v.len())),
             row: 0,
+            retain,
+            previous,
         };
-        if self.blocks.is_empty() {
-            let body = layout.piece(&(0..self.text.len()));
-            return (body, layout.regions.into());
-        }
-        let mut body = div().w_full().min_w_0();
+        let mut body = if self.blocks.is_empty() {
+            layout.piece(&(0..self.text.len()))
+        } else {
+            div().w_full().min_w_0()
+        };
         for (i, block) in self.blocks.iter().enumerate() {
             layout.row += 1;
             match block {
@@ -216,6 +390,18 @@ impl Document {
                 Block::Table { widths, rows } => body = body.child(layout.table(i, widths, rows)),
             }
         }
-        (body, layout.regions.into())
+        let regions: Rc<[Region]> = layout.regions.into();
+        if retain {
+            let frame = Frame {
+                width: viewport.width,
+                scale: viewport.scale,
+                selection: selected,
+                regions: regions.clone(),
+                bounds: Rc::default(),
+            };
+            body = frame.track(body);
+            *self.frame.borrow_mut() = Some(frame);
+        }
+        (body, regions)
     }
 }

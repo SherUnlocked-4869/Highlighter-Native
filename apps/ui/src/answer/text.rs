@@ -13,12 +13,36 @@ use blocks::Block;
 use render::Region;
 
 #[derive(Default)]
+pub(super) struct Viewport {
+    pub(super) width: Pixels,
+    height: Pixels,
+    scale: f32,
+    pub(super) dragging: bool,
+}
+
+impl Viewport {
+    pub(super) fn update(&mut self, w: &Window) {
+        let viewport = w.viewport_size();
+        self.dragging = crate::window_frame::resizing(w);
+        // Absorb small width changes in the 16 px right inset. The scrollbar,
+        // header and composer still follow the window on every frame.
+        let delta = viewport.width - self.width;
+        if !self.dragging || delta < px(-8.) || delta > px(16.) {
+            self.width = viewport.width;
+        }
+        self.height = viewport.height;
+        self.scale = w.scale_factor();
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Document {
     pub(super) text: SharedString,
     spans: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, String)>,
     blocks: Vec<Block>,
     streaming: bool,
+    frame: RefCell<Option<render::Frame>>,
 }
 
 #[derive(Default)]
@@ -149,6 +173,7 @@ impl Document {
             links: md.links,
             blocks: md.blocks,
             streaming,
+            frame: RefCell::default(),
         }
     }
 }
@@ -305,7 +330,7 @@ impl Answer {
             .selection
             .as_ref()
             .and_then(|s| s.range(part, &doc.text));
-        let (body, layout) = doc.render(selected);
+        let (body, layout) = doc.render(selected, &self.flow);
         let mut body = body;
         if let Some(edge) = self.selection.as_ref().and_then(|s| s.edge.as_ref()) {
             // Only painted text is eligible. Using the content mask excludes
