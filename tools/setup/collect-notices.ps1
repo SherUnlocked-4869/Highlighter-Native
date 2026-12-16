@@ -1,0 +1,240 @@
+#requires -Version 7.2
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [ValidateNotNullOrEmpty()]
+    [string] $OutputDirectory
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$outputRoot = [IO.Path]::GetFullPath($OutputDirectory, $repo)
+$relative = [IO.Path]::GetRelativePath($repo, $outputRoot)
+if ($relative -notmatch '^\.tmp[^\\/:]*(?:[\\/]|$)' -or $relative.Contains(':')) {
+    throw 'OutputDirectory must be inside a repository .tmp* directory.'
+}
+$current = $repo
+foreach ($part in ($relative -split '[\\/]')) {
+    if (!$part) { continue }
+    $current = Join-Path $current $part
+    if ((Test-Path -LiteralPath $current) -and
+        ((Get-Item -Force -LiteralPath $current).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'OutputDirectory must not traverse a junction or symbolic link.'
+    }
+}
+$destination = Join-Path $outputRoot 'THIRD-PARTY-NOTICES.txt'
+if (Test-Path -LiteralPath $destination) { throw 'The notice file already exists.' }
+
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$target = 'x86_64-pc-windows-msvc'
+$roots = 'highlighter-host', 'highlighter-native', 'paste-lab'
+$lock = [IO.File]::ReadAllText((Join-Path $repo 'Cargo.lock'), $utf8)
+$locked = @{}
+foreach ($entry in [regex]::Matches($lock, '(?m)^name = "([^"]+)"\r?\nversion = "([^"]+)"')) {
+    $locked[$entry.Groups[1].Value + ' v' + $entry.Groups[2].Value] = $true
+}
+
+# Metadata supplies the actual local package directories. Only cargo tree
+# decides membership, so workspace tools and optional probe features stay out.
+Push-Location -LiteralPath $repo
+try {
+    $raw = cargo metadata --locked --offline --format-version 1 --filter-platform $target
+    if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo metadata unavailable.' }
+    $metadata = ($raw -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable -Depth 100
+    $argsTree = @('tree', '--locked', '--offline', '--target', $target, '--color', 'never',
+        '--prefix', 'none', '--format', '{p}', '--edges', 'normal,no-proc-macro')
+    foreach ($root in $roots) { $argsTree += '-p', $root }
+    $tree = cargo @argsTree
+    if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo dependency tree unavailable.' }
+} finally {
+    Pop-Location
+}
+$selected = @{}
+foreach ($line in $tree) {
+    if (!$line.Trim()) { continue }
+    if ($line -notmatch '^([\w-]+ v\S+)(?:\s|$)' -or !$locked[$Matches[1]]) {
+        throw 'A dependency could not be matched to Cargo.lock.'
+    }
+    $selected[$Matches[1]] = $true
+}
+$packages = @{}
+foreach ($package in $metadata.packages) {
+    $key = "$($package.name) v$($package.version)"
+    if (!$selected.ContainsKey($key)) { continue }
+    if ($packages.ContainsKey($key)) { throw "Ambiguous package source for $key." }
+    $packages[$key] = $package
+}
+if ($selected.Count -ne $packages.Count -or !$selected.Count) { throw 'Incomplete Cargo metadata.' }
+
+$index = [Text.StringBuilder]::new()
+$texts = [Collections.Generic.List[string]]::new()
+$ids = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+$missing = [Collections.Generic.List[string]]::new()
+$licenseDir = Join-Path $PSScriptRoot 'licenses'
+$manifest = Join-Path $licenseDir 'sources.json'
+$mirrors = if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    [IO.File]::ReadAllText($manifest, $utf8) | ConvertFrom-Json -AsHashtable
+} else { @{} }
+
+function Add-NoticeText([string] $Name, [string] $Content) {
+    $body = $Content.ReplaceLineEndings([Environment]::NewLine).TrimEnd([char[]](13, 10))
+    if ([string]::IsNullOrWhiteSpace($body)) { throw "Empty attribution text in $Name." }
+    if (!$ids.ContainsKey($body)) {
+        $texts.Add($body)
+        $ids.Add($body, $texts.Count)
+    }
+    [void]$index.AppendLine(('  [{0:D3}] {1}' -f $ids[$body], $Name))
+}
+
+[void]$index.AppendLine('Highlighter Native - Third-party notices')
+[void]$index.AppendLine(($roots -join ', ') + " ($target)")
+[void]$index.AppendLine('Cargo default features, normal dependencies. Identical texts appear once.')
+[void]$index.AppendLine('The package index references the numbered documents below.')
+[void]$index.AppendLine()
+[void]$index.AppendLine('Adapted from gpui 0.3.0 examples/input.rs, Zed Industries (Apache-2.0).')
+[void]$index.AppendLine('Local changes include the Win32 keymap, focus, styling, search, scrolling and IME.')
+Add-NoticeText 'LICENSE-GPUI' ([IO.File]::ReadAllText((Join-Path $repo 'apps/ui/LICENSE-GPUI'), $utf8))
+
+$options = [IO.EnumerationOptions]::new()
+$options.RecurseSubdirectories = $true
+$options.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+$options.IgnoreInaccessible = $false
+$count = 0
+foreach ($key in ($packages.Keys | Sort-Object)) {
+    $package = $packages[$key]
+    if ($package.id -in $metadata.workspace_members) { continue }
+    $count++
+    $dir = [IO.Path]::GetDirectoryName($package.manifest_path)
+    $license = if ($package.license) { $package.license } else { 'No license expression declared' }
+    [void]$index.AppendLine()
+    [void]$index.AppendLine("$key    $license")
+    if ($package.authors.Count) {
+        [void]$index.AppendLine('  Cargo authors - ' + ($package.authors -join ', '))
+    }
+    $files = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    $sources = [Collections.Generic.List[string]]::new()
+    if ($package.license_file) {
+        [void]$files.Add([IO.Path]::GetFullPath($package.license_file, $dir))
+    }
+    foreach ($path in [IO.Directory]::EnumerateFiles($dir, '*', $options)) {
+        $local = [IO.Path]::GetRelativePath($dir, $path).Replace('\', '/')
+        if ($local -match '^(tests?|benches|examples|fixtures)/') { continue }
+        $name = [IO.Path]::GetFileName($path)
+        if ($name -match '^(LICEN[CS]ES?|UNLICENSE|COPYING|COPYRIGHTS?|NOTICES?|AUTHORS|ATTRIBUTIONS?|PATENTS|THIRD[-_ .]?PARTY)(?:[-_. ]|$)' -or
+            $local -match '^licenses?/') {
+            [void]$files.Add($path)
+        } elseif ($local -match '^src/.*\.rs$') {
+            $sources.Add($path)
+        }
+    }
+    $hasLicense = $false
+    foreach ($path in $files) {
+        $name = [IO.Path]::GetRelativePath($dir, $path).Replace('\', '/')
+        if ($name -match '^\.\./' -or [IO.Path]::IsPathRooted($name)) {
+            throw "Out-of-package attribution file in $key."
+        }
+        Add-NoticeText $name ([IO.File]::ReadAllText($path, $utf8))
+        if ($name -match '^(LICEN[CS]ES?|COPYING|UNLICENSE)(?:[-_. /]|$)' -or
+            ($package.license_file -and $path -eq [IO.Path]::GetFullPath($package.license_file, $dir))) {
+            $hasLicense = $true
+        }
+    }
+    if (!$hasLicense) {
+        # Workspace-level upstream licenses may be absent from the published
+        # crate. Only use a bundled copy for its exact Cargo repository and
+        # publication revision. URLs are attribution data, never fetched here.
+        $vcsFile = Join-Path $dir '.cargo_vcs_info.json'
+        if (Test-Path -LiteralPath $vcsFile -PathType Leaf) {
+            $vcs = [IO.File]::ReadAllText($vcsFile, $utf8) | ConvertFrom-Json -AsHashtable
+            if ($vcs['git'] -and $vcs.git['sha1'] -match '^[a-f0-9]{40}$' -and $package.repository -match '^https://') {
+                $revision = $vcs.git.sha1
+                [void]$index.AppendLine("  Cargo repository $($package.repository) @ $revision")
+                $origin = $package.repository.Replace('https://github.com/', 'https://raw.githubusercontent.com/')
+                foreach ($bundle in $mirrors.GetEnumerator()) {
+                    $url = $bundle.Value.packages[$key]
+                    if ($url -cne "$origin/$revision") { continue }
+                    $hasLicense = $bundle.Value.sha256.Count -gt 0
+                    foreach ($name in ($bundle.Value.sha256.Keys | Sort-Object)) {
+                        if ($bundle.Key -notmatch '^[\w-]+$' -or $name -notmatch '^LICENSE[\w.-]*$') {
+                            throw 'Invalid attribution file name.'
+                        }
+                        $path = Join-Path $licenseDir "$($bundle.Key)-$name.txt"
+                        if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+                            $hasLicense = $false
+                            continue
+                        }
+                        $content = [IO.File]::ReadAllBytes($path)
+                        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($content))
+                        if ($digest -ne $bundle.Value.sha256[$name]) { throw "License checksum mismatch for $key $name." }
+                        Add-NoticeText "$url/$name" ($utf8.GetString($content))
+                    }
+                    break
+                }
+            }
+        }
+        if (!$hasLicense) {
+            $missing.Add($key)
+            [void]$index.AppendLine('  Standalone license files missing or incomplete. Upstream review required.')
+            if ($license -ceq 'MIT') {
+                # The manifest is authoritative for the license identifier.
+                # Distinguish the standard terms from a vendor-supplied notice.
+                Add-NoticeText 'Standard MIT terms for the declared SPDX identifier' @'
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+'@
+            }
+        }
+        # Preserve existing copyright headers without turning Cargo author
+        # names into copyright statements or substituting another crate's terms.
+        $headers = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($source in $sources) {
+            $header = [Text.StringBuilder]::new()
+            foreach ($line in [IO.File]::ReadLines($source, $utf8)) {
+                if ($line -notmatch '^(?://(?: |$)|\s*$)') { break }
+                [void]$header.AppendLine(($line -replace '^// ?', ''))
+            }
+            $value = $header.ToString().Trim()
+            if ($value -match 'copyright|©') { [void]$headers.Add($value) }
+        }
+        foreach ($header in $headers) { Add-NoticeText 'Source file header' $header }
+    }
+}
+
+[void]$index.AppendLine()
+[void]$index.AppendLine('License and attribution texts')
+for ($i = 0; $i -lt $texts.Count; $i++) {
+    [void]$index.AppendLine()
+    [void]$index.AppendLine(('=== [{0:D3}] ===' -f ($i + 1)))
+    [void]$index.AppendLine($texts[$i])
+}
+$result = $index.ToString()
+if ($result -match '(?i)[a-z]:[\\/](?:Users|workspace)[\\/]|file:///' -or
+    $result.Contains($repo, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Local path detected in the generated notices.'
+}
+[void][IO.Directory]::CreateDirectory($outputRoot)
+$stream = [IO.File]::Open($destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+try {
+    $bytes = $utf8.GetBytes($result)
+    $stream.Write($bytes, 0, $bytes.Length)
+} finally {
+    $stream.Dispose()
+}
+Write-Host "$count third-party crates, $($texts.Count) unique texts."
+if ($missing.Count) { Write-Warning ('Missing standalone license files for ' + ($missing -join ', ')) }
