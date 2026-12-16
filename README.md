@@ -2,7 +2,7 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**0.5.1 Windows x64 安装包已交付，待用户实机确认。** 用户在早期开发版报告安装后没有主界面、托盘左键单击无响应、右键菜单跳到副屏、截图工具栏大量缺项、新贴图出现自动穿透。新包包含针对这些问题的修改，完整功能与原版交互仍在对齐。
+**0.6.0 Windows x64 安装包已交付，待用户实机确认。** 本版包含通用和系统设置、划词与剪贴板设置重排、截图历史管理和水印预设，并针对 0.5.1 用户反馈更新了截图标注绘制、工具栏、贴图边界和译文排版。
 
 [新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
@@ -20,11 +20,15 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
+- [Highlighter Native 0.6.0 安装包](dist/Highlighter-Native-Setup-0.6.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.6.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。未签名、未测试、未代为安装。
+- 按当前范围共 12 个一级导航，已接入 9 个。独立 AI 对话页、独立翻译页和录屏不在范围内。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
+- 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
+
+### 历史版本
+
 - [Highlighter Native 0.5.1 安装包](dist/Highlighter-Native-Setup-0.5.1-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.5.1-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。未签名、未测试、未代为安装。
 - 根据 0.4.0 用户反馈，改为原生标题栏拖动，合并主窗、划词结果和剪贴板的拖边绘制。剪贴板默认 404 × 500 逻辑像素，手动调整后记住大小。截图选区外增加 46% 黑色遮罩，进入工具栏后恢复系统指针。实际流畅度和多屏效果待确认。
 - 从 0.4.0 升级请留意，截图历史默认开启，会在本机保留 200 张未加密的图片。可在「截图与录制」中关闭。详见[使用说明](docs/tools-guide.txt)。
-
-### 历史版本
 
 - [Highlighter Native 0.5.0 安装包](dist/Highlighter-Native-Setup-0.5.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.5.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。未签名、未测试、未代为安装。
 - 0.5.0 更新主界面、划词结果和追问、剪贴板历史浏览与粘贴、截图标注和历史编辑。新增逐段双语对照、文字标注、文档识别和图片转文档。视觉模型需要手动启用，相关操作可能向供应商发送选区图片并计费。
