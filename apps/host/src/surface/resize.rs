@@ -116,6 +116,7 @@ impl Canvas {
     pub(super) fn adjustable(&self) -> bool {
         self.editing
             && !self.pinned
+            && self.editor.reedit.is_none()
             && self.pass.interactive()
             && !self.editor.marked()
             && !self.editor.hide_tools

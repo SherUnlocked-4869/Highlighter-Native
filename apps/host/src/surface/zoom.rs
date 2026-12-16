@@ -137,6 +137,9 @@ impl Zoom {
 
 impl Canvas {
     pub(super) fn paint_window(&self, dc: HDC) -> bool {
+        if let Some(session) = &self.editor.reedit {
+            return session.paint(self, dc);
+        }
         let src = self.selection;
         let dst = self.screen;
         if self.premultiplied {

@@ -146,9 +146,37 @@ pub(super) struct Editor {
     pub pin_context: bool,
     pub show_picker: bool,
     pub output: output_style::Style,
+    pub document: Option<reannotate::Document>,
+    pub reedit: Option<reannotate::Session>,
 }
 
 impl Editor {
+    pub fn can_restore_objects(&self) -> bool {
+        self.items.len() + usize::from(self.watermark.is_some()) <= 2000
+            && !self
+                .items
+                .iter()
+                .any(|s| matches!(s.tool, Tool::Mask | Tool::Mosaic))
+    }
+
+    pub fn restore_objects(&mut self, source: &Self, crop: Area) {
+        self.items = source.items.clone();
+        self.items.extend(source.watermark.iter().cloned());
+        for item in &mut self.items {
+            // Paths use base-relative coordinates and are shared by undo
+            // revisions. The displayed box and movable lens are absolute.
+            item.rect.x -= crop.x;
+            item.rect.y -= crop.y;
+            if let Some(p) = &mut item.lens {
+                p.0 -= crop.x;
+                p.1 -= crop.y;
+            }
+        }
+        self.points = self.items.iter().map(|s| s.path.len()).sum();
+        self.next_serial = source.next_serial;
+        self.style = source.style;
+    }
+
     pub fn new_selection(&mut self) {
         *self = Self {
             tool: self.tool,

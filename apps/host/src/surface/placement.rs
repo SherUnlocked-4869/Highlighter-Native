@@ -247,7 +247,7 @@ pub(super) fn constrain(hwnd: HWND, a: Area, pinned: bool, pos: &mut WINDOWPOS) 
     if !allowed(hwnd, proposed) {
         // Fail closed without destroying a window in the middle of SetWindowPos.
         pos.flags = (pos.flags & !SWP_SHOWWINDOW) | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
-        CANVASES.with_borrow_mut(|all| all.remove(&hwnd));
+        reannotate::detach(hwnd);
         unsafe {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }

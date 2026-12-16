@@ -53,6 +53,9 @@ impl Canvas {
             self.editor.status = None;
             return;
         }
+        if self.editor.reedit.is_some() {
+            return;
+        }
         if self.editor.marked() {
             self.editor.status = Some("先撤销标注再调整选区，避免遮挡错位");
             return;

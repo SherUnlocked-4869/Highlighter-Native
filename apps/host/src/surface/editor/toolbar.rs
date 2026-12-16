@@ -220,8 +220,22 @@ pub(in crate::surface) fn pin_menu(hwnd: HWND) {
 }
 
 impl Canvas {
+    pub(in crate::surface) fn strip_bounds(&self) -> Option<Area> {
+        if self.editor.hide_tools {
+            return None;
+        }
+        let mut buttons = layout(self.image_view(), self.screen, self.editor.show_picker);
+        let (_, _, first) = buttons.next()?;
+        let right = buttons.last().map_or(first.right, |(_, _, r)| r.right);
+        Some(Area {
+            x: first.left,
+            y: first.top,
+            w: right - first.left,
+            h: first.bottom - first.top,
+        })
+    }
     pub(in crate::surface) fn style_anchor(&self) -> Option<RECT> {
-        layout(self.selection, self.screen, self.editor.show_picker)
+        layout(self.image_view(), self.screen, self.editor.show_picker)
             .find_map(|(action, _, r)| (action == Action::OutputStyle).then_some(r))
     }
 
@@ -232,9 +246,11 @@ impl Canvas {
         if !self.editing || self.editor.hide_tools {
             return None;
         }
-        layout(self.selection, self.screen, self.editor.show_picker).find_map(|(action, _, r)| {
-            ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
-        })
+        layout(self.image_view(), self.screen, self.editor.show_picker).find_map(
+            |(action, _, r)| {
+                ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
+            },
+        )
     }
 
     pub(in crate::surface) fn toolbar(&self, dc: HDC) {
@@ -250,7 +266,7 @@ impl Canvas {
             dib::select_caption_font(dc);
             SetBkMode(dc, TRANSPARENT as _);
             for (action, label, mut r) in
-                layout(self.selection, self.screen, self.editor.show_picker)
+                layout(self.image_view(), self.screen, self.editor.show_picker)
             {
                 let selected = self.editor.active(action)
                     || (action == Action::OutputStyle && self.output_panel.is_some());

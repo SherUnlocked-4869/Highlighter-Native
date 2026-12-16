@@ -104,6 +104,14 @@ fn choose_color(hwnd: HWND, old: u32) -> Option<u32> {
 }
 
 impl Panel {
+    pub(in crate::surface) fn bounds(&self) -> Area {
+        Area {
+            x: self.x,
+            y: self.y,
+            w: W,
+            h: self.h,
+        }
+    }
     fn new(c: &Canvas) -> Option<Self> {
         let anchor = c.style_anchor()?;
         let h = H.min(c.screen.h - 16).max(1);

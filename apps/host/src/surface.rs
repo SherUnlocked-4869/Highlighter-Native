@@ -17,6 +17,7 @@ pub(super) use pin::{
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
 };
 mod precision;
+mod reannotate;
 mod resize;
 mod save;
 mod session;
@@ -398,6 +399,16 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     if output(action) {
         update(hwnd, output_style::enforce_budget);
     }
+    if matches!(action, Action::Pin | Action::PinCopy | Action::Copy)
+        && reannotate::confirm(hwnd, action, copy_start)
+    {
+        return;
+    }
+    if matches!(action, Action::Ocr | Action::Translate)
+        && reannotate::recognize(hwnd, action == Action::Translate)
+    {
+        return;
+    }
     if !transfer(action) {
         session::changed(hwnd);
     } else if session::waiting() {
@@ -511,13 +522,16 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         y: c.screen.y + a.y,
                         ..a
                     };
-                    // The pin contains the flattened pixels only. Never retain
-                    // or repaint a covered label above the redaction layer.
+                    // The visible DIB is flat. The separate editing snapshot
+                    // must never retain an unredacted copy of a covered area.
                     pin.editing = true;
                     pin.pinned = true;
                     target = Some((pin, c.bmp));
                 });
                 if let Some((mut pin, original)) = target {
+                    if matches!(action, Action::Pin | Action::PinCopy) {
+                        update(hwnd, |c| reannotate::retain(c, &mut pin));
+                    }
                     let area = pin.screen;
                     if action == Action::PinCopy {
                         let result = dib::Packed::render(&pin)
@@ -613,6 +627,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return HTTRANSPARENT as isize;
             }
             WM_PAINT => {
+                reannotate::shape(hwnd);
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 let mut notice = None;
@@ -634,12 +649,24 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     if c.pinned && c.pass.interactive() {
                         c.editor.recognition.paint(dc, c.screen, c.selection);
                     }
-                    notice = c.notices.paint(
-                        dc,
-                        c.screen,
-                        if c.pinned { 4 } else { 48 },
-                        c.editor.status,
-                    );
+                    if c.editor.reedit.is_some() {
+                        // The transparent area outside this editor's image is
+                        // not part of the window region. Anchor notices inside.
+                        let view = c.image_view();
+                        let saved = SaveDC(dc);
+                        if saved != 0 {
+                            SetViewportOrgEx(dc, view.x, view.y, null_mut());
+                            notice = c.notices.paint(dc, view, 4, c.editor.status);
+                            RestoreDC(dc, saved);
+                        }
+                    } else {
+                        notice = c.notices.paint(
+                            dc,
+                            c.screen,
+                            if c.pinned { 4 } else { 48 },
+                            c.editor.status,
+                        );
+                    }
                 });
                 EndPaint(hwnd, &ps);
                 if let Some(message) = notice {
@@ -685,7 +712,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }) =>
             {
                 update(hwnd, |c| {
-                    let color = GetPixel(c.dc, p.0, p.1);
+                    let at = c.source_point(p);
+                    let color = GetPixel(c.dc, at.0, at.1);
                     c.editor.sample = (color != CLR_INVALID).then_some((p, color));
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
@@ -757,6 +785,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             });
                         }
                     } else if c.editing {
+                        let p = c.source_point(p);
                         let a = c.selection;
                         let selecting = c.editor.tool == Tool::Select;
                         let inside =
@@ -798,6 +827,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let mut copy_start = None;
                 let mut adjusting = false;
                 update(hwnd, |c| {
+                    let source_point = c.source_point(p);
                     if c.editor.pressed == Some(Action::Pin)
                         && (msg == WM_LBUTTONUP || c.button(p) != Some(Action::Pin))
                     {
@@ -808,7 +838,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         if GetCapture() != hwnd || !session::foreground(hwnd) {
                             c.editor.cancel();
                         } else {
-                            c.editor.track(p, c.selection, msg == WM_LBUTTONUP);
+                            c.editor
+                                .track(source_point, c.selection, msg == WM_LBUTTONUP);
                         }
                         redraw = true;
                     } else if c.editor.adjusting.is_some() {
@@ -839,13 +870,17 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         copy_start = c.editor.copy_start.take();
                     } else if c.editor.place_text(
                         c.selection,
-                        p,
+                        source_point,
                         msg == WM_LBUTTONUP,
                         &mut c.caption,
                     ) || c.editor.extend(
                         (
-                            p.0.clamp(c.selection.x, c.selection.x + (c.selection.w - 1).max(0)),
-                            p.1.clamp(c.selection.y, c.selection.y + (c.selection.h - 1).max(0)),
+                            source_point
+                                .0
+                                .clamp(c.selection.x, c.selection.x + (c.selection.w - 1).max(0)),
+                            source_point
+                                .1
+                                .clamp(c.selection.y, c.selection.y + (c.selection.h - 1).max(0)),
                         ),
                         msg == WM_LBUTTONUP,
                     ) {
@@ -1043,7 +1078,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             context = true;
                         } else if c.button(p).is_none() && !c.editor.sampling {
                             c.editor.pick(Tool::Select);
-                            c.editor.select(p, c.selection);
+                            c.editor.select(c.source_point(p), c.selection);
                             c.editor.cancel();
                             InvalidateRect(hwnd, null_mut(), 0);
                         }
@@ -1143,7 +1178,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 session::detach(hwnd);
                 export::detach(hwnd);
                 pin::recovery::release(hwnd, true);
-                CANVASES.with_borrow_mut(|m| m.remove(&hwnd));
+                reannotate::detach(hwnd);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -1310,6 +1345,10 @@ fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
         }
         let activate = !quiet && !c.pinned;
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
+        if !reannotate::shape(hwnd) {
+            DestroyWindow(hwnd);
+            return null_mut();
+        }
         ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if activate {
             SetForegroundWindow(hwnd);

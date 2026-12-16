@@ -142,7 +142,7 @@ impl Editor {
 
 impl Canvas {
     pub(in crate::surface) fn text_caret(&self) -> Option<RECT> {
-        (self.editing && !self.pinned).then(|| self.editor.caret(self.selection))
+        (self.editing && !self.pinned).then(|| self.view_point(self.editor.caret(self.selection)))
     }
 
     pub(in crate::surface) fn type_label(&mut self, key: usize) {

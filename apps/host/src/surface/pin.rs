@@ -18,6 +18,14 @@ fn new_id() -> u64 {
     SERIAL.fetch_add(1, Ordering::Relaxed)
 }
 
+pub(super) fn renew(previous: &Info) -> Info {
+    Info {
+        id: new_id(),
+        opacity: previous.opacity,
+        ..Default::default()
+    }
+}
+
 pub(super) fn interactive_id(hwnd: HWND) -> Option<u64> {
     CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
@@ -89,6 +97,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         if menu.is_null() {
             return;
         }
+        AppendMenuW(menu, MF_STRING, 17, w!("重新标注"));
         AppendMenuW(menu, MF_STRING, 1, w!("复制图片\tCtrl+C"));
         AppendMenuW(menu, MF_STRING, 2, w!("保存图片\tCtrl+S"));
         AppendMenuW(menu, MF_STRING, 8, w!("识字"));
@@ -158,6 +167,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             return;
         }
         match command {
+            17 => reannotate::open(hwnd),
             1 => execute(hwnd, Action::Copy),
             2 => execute(hwnd, Action::Save),
             3 => execute(hwnd, Action::Recognize),

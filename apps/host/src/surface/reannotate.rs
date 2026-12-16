@@ -1,0 +1,481 @@
+//! Editing a pin is a transaction on its existing HWND. The original stays
+//! hidden and owns its pixels until the replacement is ready. Esc, editor
+//! teardown, and failed commits never overwrite the original.
+use super::*;
+use std::cell::Cell;
+
+const MAX_BASE: usize = 16 * 1024 * 1024;
+const TOTAL_BASE: usize = 32 * 1024 * 1024;
+thread_local! { static BASE_BYTES:Cell<usize>=const {Cell::new(0)}; }
+
+pub(super) struct Document {
+    base: Option<Box<Canvas>>,
+    content: Area,
+    style: output_style::Style,
+    bytes: usize,
+}
+impl Drop for Document {
+    fn drop(&mut self) {
+        let _ = BASE_BYTES.try_with(|n| n.set(n.get().saturating_sub(self.bytes)));
+    }
+}
+
+// The visible pin is always flattened. Retain only the crop, never the
+// original screen or undo list. A mask or mosaic forbids retaining the
+// underlying pixels, even if a user later reopens the annotation editor.
+pub(super) fn retain(source: &Canvas, pin: &mut Canvas) {
+    let a = source.selection;
+    let style = source.editor.output;
+    let vectors = source.editor.can_restore_objects();
+    if !style.enabled && (!vectors || !source.editor.marked()) {
+        return;
+    }
+    let plan = style.plan(a);
+    let bytes = a.w as usize * a.h as usize * 4;
+    let base = (bytes <= MAX_BASE && BASE_BYTES.get() + bytes <= TOTAL_BASE)
+        .then(|| {
+            let mut base = Canvas::allocate(a, Some(source.dc))?;
+            if vectors {
+                base.editor.restore_objects(&source.editor, a);
+            } else if !source.editor.paint_from(base.dc, source.dc, a, true)
+                || unsafe { GdiFlush() } == 0
+            {
+                return None;
+            }
+            base.selection = Area { x: 0, y: 0, ..a };
+            Some(Box::new(base))
+        })
+        .flatten();
+    // Over budget, keep just the content rectangle. Reopening a flat image
+    // still strips the old card instead of wrapping it in a second one.
+    let bytes = if base.is_some() { bytes } else { 0 };
+    BASE_BYTES.set(BASE_BYTES.get() + bytes);
+    pin.editor.document = Some(Document {
+        base,
+        content: plan.content,
+        style,
+        bytes,
+    });
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    hwnd: HWND,
+    id: u64,
+}
+impl Target {
+    fn current(self) -> bool {
+        pin::interactive_id(self.hwnd) == Some(self.id)
+    }
+    fn reveal(self) {
+        if self.current() {
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                SetForegroundWindow(self.hwnd);
+                InvalidateRect(self.hwnd, null_mut(), 0);
+            }
+        }
+    }
+}
+
+pub(super) struct Session {
+    target: Target,
+    view: Area,
+    region: Option<[Option<Area>; 3]>,
+}
+
+fn scaled(value: i32, num: i32, den: i32) -> i32 {
+    (i64::from(value) * i64::from(num)).div_euclid(i64::from(den.max(1))) as i32
+}
+
+impl Canvas {
+    pub(super) fn image_view(&self) -> Area {
+        self.editor
+            .reedit
+            .as_ref()
+            .map_or(self.selection, |s| s.view)
+    }
+    pub(super) fn source_point(&self, (x, y): Pt) -> Pt {
+        let Some(s) = &self.editor.reedit else {
+            return (x, y);
+        };
+        let view = s.view;
+        (
+            scaled(x - view.x, self.selection.w, view.w),
+            scaled(y - view.y, self.selection.h, view.h),
+        )
+    }
+    pub(super) fn view_point(&self, r: RECT) -> RECT {
+        let Some(s) = &self.editor.reedit else {
+            return r;
+        };
+        let view = s.view;
+        let x = |n| view.x + scaled(n, view.w, self.selection.w);
+        let y = |n| view.y + scaled(n, view.h, self.selection.h);
+        RECT {
+            left: x(r.left),
+            top: y(r.top),
+            right: x(r.right),
+            bottom: y(r.bottom),
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn paint(&self, c: &Canvas, dc: HDC) -> bool {
+        let view = self.view;
+        let src = c.selection;
+        unsafe {
+            let image = RECT {
+                left: view.x,
+                top: view.y,
+                right: view.x + view.w,
+                bottom: view.y + view.h,
+            };
+            if RectVisible(dc, &image) == 0 {
+                return true;
+            }
+            let saved = SaveDC(dc);
+            if saved == 0 {
+                return false;
+            }
+            // Only the display is scaled. Hit tests and all edits stay in
+            // native source pixels, including after changing monitor DPI.
+            let ok = SetStretchBltMode(dc, COLORONCOLOR) != 0
+                && StretchBlt(
+                    dc, view.x, view.y, view.w, view.h, c.dc, 0, 0, src.w, src.h, SRCCOPY,
+                ) != 0
+                && SetMapMode(dc, MM_ANISOTROPIC as i32) != 0
+                && SetWindowExtEx(dc, src.w, src.h, null_mut()) != 0
+                && SetViewportExtEx(dc, view.w, view.h, null_mut()) != 0
+                && SetViewportOrgEx(dc, view.x, view.y, null_mut()) != 0
+                && c.editor.paint_from(dc, c.dc, src, false);
+            RestoreDC(dc, saved) != 0 && ok
+        }
+    }
+}
+
+fn make_editor(pin: &Canvas, target: Target, work: RECT) -> Option<Canvas> {
+    let doc = pin.editor.document.as_ref();
+    let content = doc.map_or(pin.selection, |d| d.content);
+    let base = doc.and_then(|d| d.base.as_deref());
+    let (crop, source) = base.map_or((content, pin.dc), |c| (c.selection, c.dc));
+    let mut edit = Canvas::allocate(crop, Some(source))?;
+    if let Some(c) = base {
+        edit.editor.restore_objects(&c.editor, c.selection);
+    }
+    if let Some(d) = doc {
+        edit.editor.output = d.style;
+    }
+    edit.editor.show_picker = !crate::STATE.with_borrow(|state| state.hide_picker);
+    edit.selection = Area { x: 0, y: 0, ..crop };
+    edit.editing = true;
+    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    if ww < 320 || wh < 100 {
+        return None;
+    }
+    let display = pin.screen;
+    let sx = |n| scaled(n, display.w, pin.selection.w);
+    let sy = |n| scaled(n, display.h, pin.selection.h);
+    let width = sx(content.w).max(1);
+    let height = sy(content.h).max(1);
+    let scale = (ww as f64 / width as f64)
+        .min((wh - 56) as f64 / height as f64)
+        .min(1.);
+    let w = ((width as f64 * scale).round() as i32).max(1);
+    let h = ((height as f64 * scale).round() as i32).max(1);
+    let x = (display.x + sx(content.x)).clamp(work.left, work.right - w);
+    let y = (display.y + sy(content.y)).clamp(work.top, work.bottom - h);
+    let screen_w = w.max(1040).min(ww);
+    let screen_h = (h + 56).max(500).min(wh);
+    let mut top = y;
+    if y + h + 56 > work.bottom {
+        top = if y - 56 >= work.top { y - 56 } else { work.top };
+    }
+    edit.screen = Area {
+        x: (x - (screen_w - w) / 2).clamp(work.left, work.right - screen_w),
+        y: top.clamp(work.top, work.bottom - screen_h),
+        w: screen_w,
+        h: screen_h,
+    };
+    let view = Area {
+        x: x - edit.screen.x,
+        y: (y - edit.screen.y).min(screen_h - h),
+        w,
+        h,
+    };
+    edit.editor.reedit = Some(Session {
+        target,
+        view,
+        region: None,
+    });
+    Some(edit)
+}
+
+pub(super) fn open(hwnd: HWND) {
+    let Some(id) = pin::interactive_id(hwnd) else {
+        return;
+    };
+    if let Some(other) =
+        CANVASES.with_borrow(|all| all.iter().find_map(|(h, c)| (!c.pinned).then_some(*h)))
+    {
+        if !session::resume() {
+            unsafe {
+                SetForegroundWindow(other);
+            }
+        }
+        return;
+    }
+    let target = Target { hwnd, id };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    unsafe {
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return;
+        }
+        let edit = CANVASES.with_borrow(|all| make_editor(all.get(&hwnd)?, target, info.rcWork));
+        let Some(edit) = edit else {
+            crate::tools::surface_notice("无法打开重新标注，原贴图已保留");
+            return;
+        };
+        if !target.current() || !session::foreground(hwnd) {
+            return;
+        }
+        let owner = GetWindow(hwnd, GW_OWNER);
+        ShowWindow(hwnd, SW_HIDE);
+        if show(owner, false, edit).is_null() {
+            target.reveal();
+            crate::tools::surface_notice("无法显示重新标注窗口，原贴图已保留");
+        }
+    }
+}
+
+// A real window region keeps the gap around a narrow pin and its toolbar
+// transparent and click-through. No desktop capture is needed to fill it.
+pub(super) fn shape(hwnd: HWND) -> bool {
+    let regions = CANVASES.with_borrow_mut(|all| {
+        let c = all.get_mut(&hwnd)?;
+        let view = c.editor.reedit.as_ref()?.view;
+        let next = [
+            Some(view),
+            c.strip_bounds(),
+            c.output_panel.as_ref().map(output_style::Panel::bounds),
+        ];
+        let session = c.editor.reedit.as_mut()?;
+        if session.region == Some(next) {
+            return None;
+        }
+        session.region = Some(next);
+        Some(next)
+    });
+    let Some(regions) = regions else { return true };
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_null() {
+            return false;
+        }
+        for a in regions.into_iter().flatten() {
+            let patch = CreateRectRgn(a.x, a.y, a.x + a.w, a.y + a.h);
+            if patch.is_null() {
+                DeleteObject(region);
+                return false;
+            }
+            let ok = CombineRgn(region, region, patch, RGN_OR) != 0;
+            DeleteObject(patch);
+            if !ok {
+                DeleteObject(region);
+                return false;
+            }
+        }
+        if SetWindowRgn(hwnd, region, 1) == 0 {
+            DeleteObject(region);
+            return false;
+        }
+        true
+    }
+}
+
+pub(super) fn detach(hwnd: HWND) {
+    let removed = CANVASES.with_borrow_mut(|all| all.remove(&hwnd));
+    let Some(c) = removed else {
+        return;
+    };
+    if let Some(session) = &c.editor.reedit {
+        session.target.reveal();
+    } else if c.pinned {
+        let editing = CANVASES.with_borrow(|all| {
+            all.iter().find_map(|(&h, other)| {
+                let target = other.editor.reedit.as_ref()?.target;
+                (target.hwnd == hwnd && target.id == c.editor.pin.id).then_some(h)
+            })
+        });
+        if let Some(editor) = editing {
+            unsafe {
+                PostMessageW(editor, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+}
+
+fn position(old: &Canvas, new: &mut Canvas) {
+    let before = old
+        .editor
+        .document
+        .as_ref()
+        .map_or(old.selection, |d| d.content);
+    let after = new
+        .editor
+        .document
+        .as_ref()
+        .map_or(new.selection, |d| d.content);
+    let axis = |pos: i32, visible: i32, source: i32, previous: i32, next: i32, span: i32| {
+        let ratio = |n: i32| scaled(n, visible, source);
+        (pos + ratio(previous) - ratio(next), ratio(span).max(1))
+    };
+    let (x, w) = axis(
+        old.screen.x,
+        old.screen.w,
+        old.selection.w,
+        before.x,
+        after.x,
+        new.selection.w,
+    );
+    let (y, h) = axis(
+        old.screen.y,
+        old.screen.h,
+        old.selection.h,
+        before.y,
+        after.y,
+        new.selection.h,
+    );
+    new.screen = Area { x, y, w, h };
+    new.zoom = old.zoom;
+    new.zoom.interrupt();
+    new.editor.pin = pin::renew(&old.editor.pin);
+}
+
+// Recognition uses a separate, undecorated result. The editor's shaped
+// window must not be converted to a pin or orphan the hidden original.
+pub(super) fn recognize(hwnd: HWND, translate: bool) -> bool {
+    let view = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        let v = c.editor.reedit.as_ref()?.view;
+        Some(Area {
+            x: c.screen.x + v.x,
+            y: c.screen.y + v.y,
+            ..v
+        })
+    });
+    let Some(view) = view else {
+        return false;
+    };
+    if !session::foreground(hwnd) {
+        return true;
+    }
+    let result = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        let mut result = Snapshot::render(c)?.into_pin(c)?;
+        result.screen = view;
+        Some(result)
+    });
+    let Some(result) = result else {
+        crate::tools::surface_notice("无法生成识字图片");
+        return true;
+    };
+    unsafe {
+        let window = show(GetWindow(hwnd, GW_OWNER), false, result);
+        if window.is_null() {
+            return true;
+        }
+        pin::change(window, pin::Request::Place(view));
+        if pin::interactive_id(window).is_some() {
+            DestroyWindow(hwnd);
+            SetForegroundWindow(window);
+            ocr::start(window, translate);
+        }
+    }
+    true
+}
+
+pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>) -> bool {
+    let target = CANVASES.with_borrow(|all| Some(all.get(&hwnd)?.editor.reedit.as_ref()?.target));
+    let Some(target) = target else { return false };
+    if !target.current() || !session::foreground(hwnd) {
+        return true;
+    }
+    session::changed(hwnd);
+    let prior = copy_start
+        .unwrap_or_else(|| unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) });
+    let mut replacement = CANVASES.with_borrow(|all| {
+        let source = all.get(&hwnd)?;
+        let mut result = Snapshot::finished(source)?.into_pin(source)?;
+        retain(source, &mut result);
+        position(all.get(&target.hwnd)?, &mut result);
+        Some(result)
+    });
+    let failure = |reason: &'static str| {
+        update(hwnd, |c| c.editor.status = Some(reason));
+        unsafe {
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    };
+    let Some(next) = replacement.as_mut() else {
+        failure("无法更新贴图，原图已保留");
+        return true;
+    };
+    // In an edit session, Copy and Enter are confirmation gestures. Only
+    // the explicit pin-and-copy command also writes to the clipboard.
+    if action == Action::PinCopy {
+        let result = dib::Packed::render(next)
+            .ok_or("无法生成剪贴板图片")
+            .and_then(|p| p.publish(hwnd, prior, false));
+        if let Err(reason) = result {
+            failure(reason);
+            return true;
+        }
+    }
+    if !target.current() || !session::foreground(hwnd) {
+        return true;
+    }
+    ocr::close_text(target.hwnd);
+    let area = next.screen;
+    let previous = CANVASES.with_borrow_mut(|all| {
+        let current = all.get_mut(&target.hwnd)?;
+        if current.editor.pin.id != target.id {
+            return None;
+        }
+        Some(std::mem::replace(current, replacement.take()?))
+    });
+    let Some(previous) = previous else {
+        return true;
+    };
+    unsafe {
+        if SetWindowPos(
+            target.hwnd,
+            HWND_TOPMOST,
+            area.x,
+            area.y,
+            area.w,
+            area.h,
+            SWP_NOACTIVATE,
+        ) == 0
+        {
+            update(target.hwnd, |c| *c = previous);
+            failure("无法调整贴图位置，原图已保留");
+            return true;
+        }
+        ocr::detach(target.hwnd);
+        update(hwnd, |c| c.editor.reedit = None);
+        DestroyWindow(hwnd);
+        if let Some(id) = pin::interactive_id(target.hwnd) {
+            Target {
+                hwnd: target.hwnd,
+                id,
+            }
+            .reveal();
+        }
+    }
+    true
+}
