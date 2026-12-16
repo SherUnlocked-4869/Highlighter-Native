@@ -59,8 +59,10 @@ pub(super) struct Packed {
 }
 impl Drop for Packed {
     fn drop(&mut self) {
-        unsafe {
-            GlobalFree(self.handle);
+        if !self.handle.is_null() {
+            unsafe {
+                GlobalFree(self.handle);
+            }
         }
     }
 }
@@ -136,19 +138,92 @@ impl Packed {
             Some(read(std::slice::from_raw_parts(ptr.cast(), self.bytes)))
         }
     }
-    pub(super) fn publish(self, hwnd: HWND, prior: (u32, HWND)) {
+    pub(super) fn publish(mut self, hwnd: HWND, prior: (u32, HWND)) -> Result<(), &'static str> {
         unsafe {
-            if GetForegroundWindow() != hwnd || OpenClipboard(hwnd) == 0 {
-                return;
+            if hwnd.is_null() || GetForegroundWindow() != hwnd {
+                return Err("窗口已切换，未复制");
             }
-            let ok = prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
-                && GetForegroundWindow() == hwnd
-                && EmptyClipboard() != 0
-                && !SetClipboardData(CF_DIB, self.handle).is_null();
-            CloseClipboard();
-            if ok {
-                std::mem::forget(self);
+            if OpenClipboard(hwnd) == 0 {
+                return Err("无法打开剪贴板，未复制");
             }
+            publish_locked(
+                &mut self.handle,
+                prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
+                    && GetForegroundWindow() == hwnd,
+                || EmptyClipboard() != 0,
+                |handle| !SetClipboardData(CF_DIB, handle).is_null(),
+                || CloseClipboard() != 0,
+            )
         }
+    }
+}
+
+fn publish_locked(
+    handle: &mut HGLOBAL,
+    unchanged: bool,
+    clear: impl FnOnce() -> bool,
+    write: impl FnOnce(HGLOBAL) -> bool,
+    close: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    let cleared = unchanged && clear();
+    let written = cleared && write(*handle);
+    if written {
+        // SetClipboardData already transferred the allocation to Windows,
+        // even when CloseClipboard subsequently fails.
+        *handle = null_mut();
+    }
+    match (cleared, written, close()) {
+        (_, true, true) => Ok(()),
+        (_, true, false) => Err("图片已写入，剪贴板关闭失败"),
+        (true, false, true) => Err("剪贴板已清空，图片写入失败"),
+        (true, false, false) => Err("剪贴板已清空，写入和关闭失败"),
+        (false, _, false) => Err("未复制，剪贴板关闭失败"),
+        (false, _, true) if unchanged => Err("无法清空剪贴板，未复制"),
+        (false, _, true) => Err("窗口或剪贴板已变，未复制"),
+    }
+}
+
+#[test]
+fn editor_dib_transfer() {
+    for (unchanged, clear, write, close, expected) in [
+        (false, true, true, true, Err("窗口或剪贴板已变，未复制")),
+        (true, false, true, true, Err("无法清空剪贴板，未复制")),
+        (true, false, true, false, Err("未复制，剪贴板关闭失败")),
+        (true, true, false, true, Err("剪贴板已清空，图片写入失败")),
+        (
+            true,
+            true,
+            false,
+            false,
+            Err("剪贴板已清空，写入和关闭失败"),
+        ),
+        (true, true, true, false, Err("图片已写入，剪贴板关闭失败")),
+        (true, true, true, true, Ok(())),
+    ] {
+        let mut marker = 0u8;
+        let mut handle = (&raw mut marker).cast();
+        let (mut tried_clear, mut tried_write, mut tried_close) = (false, false, false);
+        let result = publish_locked(
+            &mut handle,
+            unchanged,
+            || {
+                tried_clear = true;
+                clear
+            },
+            |_| {
+                tried_write = true;
+                write
+            },
+            || {
+                tried_close = true;
+                close
+            },
+        );
+        assert_eq!(result, expected);
+        assert_eq!(
+            (tried_clear, tried_write, tried_close),
+            (unchanged, unchanged && clear, true)
+        );
+        assert_eq!(handle.is_null(), unchanged && clear && write);
     }
 }

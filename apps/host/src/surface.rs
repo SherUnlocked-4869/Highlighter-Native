@@ -1,7 +1,9 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
 mod dib;
 mod edges;
+mod editor;
 mod pin;
+use editor::{Action, Editor, Tool};
 mod placement;
 pub use edges::edges;
 use platform_win::{secondary, wide};
@@ -42,7 +44,7 @@ struct Canvas {
     screen: Area,
     selection: Area,
     anchor: Option<Pt>,
-    pen: Option<Pt>,
+    editor: Editor,
     editing: bool,
     pinned: bool,
     pass: pin::Mode,
@@ -115,7 +117,7 @@ impl Canvas {
                 screen,
                 selection: Area::default(),
                 anchor: None,
-                pen: None,
+                editor: Editor::default(),
                 editing: false,
                 pinned: false,
                 pass: pin::Mode::default(),
@@ -152,9 +154,12 @@ impl Canvas {
                 return false;
             }
             if !crop {
-                let label = wide(
-                    "拖动框选  ·  画笔拖动  ·  直接输入文字  ·  回车贴图  ·  Ctrl+C 复制  ·  Esc 退出",
-                );
+                let label = wide(if self.editing {
+                    "F2 画笔    F3 矩形    F4 箭头    F5 遮挡    直接输入文字    Ctrl+Z 撤销    Ctrl+Y 重做    Esc 退出"
+                } else {
+                    "拖动框选    回车贴图    Ctrl+C 复制    Esc 退出"
+                });
+                dib::select_caption_font(dc);
                 SetBkColor(dc, 0x302118);
                 SetTextColor(dc, 0xffffff);
                 TextOutW(dc, 18, 18, label.as_ptr(), label.len() as i32 - 1);
@@ -163,7 +168,7 @@ impl Canvas {
                 SelectObject(dc, GetStockObject(NULL_BRUSH));
                 Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);
             }
-            let mut ok = true;
+            let mut ok = self.editor.paint(dc, a, crop);
             if !self.caption.is_empty() {
                 let x = a.x - src.x;
                 let y = a.y - src.y;
@@ -171,7 +176,7 @@ impl Canvas {
                 SetBkColor(dc, 0x1644cd);
                 SetTextColor(dc, 0xffffff);
                 dib::select_caption_font(dc);
-                ok = TextOutW(
+                ok &= TextOutW(
                     dc,
                     x + 6,
                     y + 6,
@@ -183,20 +188,77 @@ impl Canvas {
             ok
         }
     }
-    fn stroke(&mut self, to: Pt) {
-        if let Some(from) = self.pen.replace(to) {
-            unsafe {
-                let a = self.selection;
-                let saved = SaveDC(self.dc);
-                IntersectClipRect(self.dc, a.x, a.y, a.x + a.w, a.y + a.h);
-                let pen = CreatePen(PS_SOLID, 4, 0x1644cd);
-                SelectObject(self.dc, pen);
-                MoveToEx(self.dc, from.0, from.1, null_mut());
-                LineTo(self.dc, to.0, to.1);
-                RestoreDC(self.dc, saved);
-                DeleteObject(pen);
+}
+const FEEDBACK: usize = 101;
+fn execute(hwnd: HWND, action: Action) {
+    let ready = CANVASES.with_borrow(|all| {
+        all.get(&hwnd).is_some_and(|c| {
+            c.editing
+                && c.pass.interactive()
+                && !c.editor.busy()
+                && (!c.pinned || action == Action::Copy)
+        })
+    });
+    if !ready {
+        return;
+    }
+    unsafe {
+        match action {
+            Action::Pick(tool) => update(hwnd, |c| c.editor.tool = tool),
+            Action::Undo | Action::Redo => update(hwnd, |c| {
+                c.editor.revise(action == Action::Redo, &mut c.caption)
+            }),
+            Action::Copy => {
+                if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0
+                    || GetForegroundWindow() != hwnd
+                {
+                    return;
+                }
+                let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
+                let packed = if prior.0 == 0 {
+                    Err("无法核对剪贴板，未复制")
+                } else {
+                    CANVASES
+                        .with_borrow(|all| all.get(&hwnd).and_then(dib::Packed::render))
+                        .ok_or("未复制，无法生成图片")
+                };
+                // EmptyClipboard may dispatch more messages; release the canvas borrow first.
+                let result = packed.and_then(|dib| dib.publish(hwnd, prior));
+                update(hwnd, |c| {
+                    c.editor.status = Some(result.err().unwrap_or("图片已复制"))
+                });
+                SetTimer(hwnd, FEEDBACK, 2200, None);
+            }
+            Action::Pin => {
+                let mut target = None;
+                update(hwnd, |c| {
+                    let a = c.selection;
+                    let Some(mut pin) = Canvas::allocate(a, Some(c.dc)) else {
+                        c.editor.status = Some("无法创建贴图");
+                        return;
+                    };
+                    if !c.editor.paint(pin.dc, a, true) {
+                        c.editor.status = Some("无法绘制标注");
+                        return;
+                    }
+                    pin.selection = Area { x: 0, y: 0, ..a };
+                    pin.screen = Area {
+                        x: c.screen.x + a.x,
+                        y: c.screen.y + a.y,
+                        ..a
+                    };
+                    pin.caption = std::mem::take(&mut c.caption);
+                    pin.editing = true;
+                    pin.pinned = true;
+                    target = Some(pin.screen);
+                    *c = pin;
+                });
+                if let Some(area) = target {
+                    pin::change(hwnd, pin::Request::Place(area));
+                }
             }
         }
+        InvalidateRect(hwnd, null_mut(), 0);
     }
 }
 const CLASS: *const u16 = w!("Highlighter.Native.A.Surface");
@@ -224,8 +286,27 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| {
                     c.paints += 1;
                     c.draw(dc, c.pinned);
+                    c.toolbar(dc);
+                    if let Some(msg) = c.editor.status {
+                        let label = wide(msg);
+                        dib::select_caption_font(dc);
+                        SetBkColor(dc, 0x302118);
+                        SetTextColor(dc, 0xffffff);
+                        TextOutW(
+                            dc,
+                            4,
+                            if c.pinned { 4 } else { 48 },
+                            label.as_ptr(),
+                            label.len() as i32 - 1,
+                        );
+                    }
                 });
                 EndPaint(hwnd, &ps);
+            }
+            WM_TIMER if wp == FEEDBACK => {
+                KillTimer(hwnd, FEEDBACK);
+                update(hwnd, |c| c.editor.status = None);
+                InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_LBUTTONDOWN => {
                 if !CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pass.interactive()))
@@ -236,11 +317,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| {
                     if c.pinned {
                         drag = true
+                    } else if let Some(action) = c.button(p) {
+                        c.editor.pressed = Some(action);
                     } else if c.editing {
-                        // A click without WM_MOUSEMOVE must still leave the first mark.
-                        c.pen = Some(p);
-                        c.stroke((p.0 + 1, p.1));
-                        c.pen = Some(p);
+                        let a = c.selection;
+                        if (a.x..a.x + a.w).contains(&p.0) && (a.y..a.y + a.h).contains(&p.1) {
+                            c.editor.begin(p);
+                        }
                         InvalidateRect(hwnd, null_mut(), 0);
                     } else {
                         c.anchor = Some(p)
@@ -254,6 +337,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_MOUSEMOVE | WM_LBUTTONUP => {
                 let mut redraw = false;
+                let mut run = None;
                 update(hwnd, |c| {
                     if let Some(start) = c.anchor {
                         c.selection = area(start, p, c.screen);
@@ -262,87 +346,51 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             c.anchor = None;
                             c.editing = c.selection.w >= 8 && c.selection.h >= 8
                         }
-                    } else if c.pen.is_some() {
-                        c.stroke(p);
+                    } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
+                        run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
+                    } else if c.editor.extend(p, msg == WM_LBUTTONUP) {
                         redraw = true;
-                        if msg == WM_LBUTTONUP {
-                            c.pen = None
-                        }
                     }
                 });
                 if msg == WM_LBUTTONUP && GetCapture() == hwnd {
                     ReleaseCapture();
                 }
+                if let Some(action) = run {
+                    execute(hwnd, action);
+                }
                 if redraw {
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
-            WM_CAPTURECHANGED => update(hwnd, |c| {
+            WM_CAPTURECHANGED | WM_CANCELMODE => update(hwnd, |c| {
                 c.anchor = None;
-                c.pen = None
+                c.editor.cancel()
             }),
             WM_KEYDOWN if wp == VK_ESCAPE as usize => {
                 DestroyWindow(hwnd);
             }
-            WM_KEYDOWN if wp == VK_RETURN as usize => {
-                let mut target = None;
-                update(hwnd, |c| {
-                    if c.editing && !c.pinned {
-                        let a = c.selection;
-                        let Some(mut pin) = Canvas::allocate(a, Some(c.dc)) else {
-                            return;
-                        };
-                        pin.selection = Area { x: 0, y: 0, ..a };
-                        pin.screen = Area {
-                            x: c.screen.x + a.x,
-                            y: c.screen.y + a.y,
-                            ..a
-                        };
-                        pin.caption = std::mem::take(&mut c.caption);
-                        pin.editing = true;
-                        pin.pinned = true;
-                        target = Some(pin.screen);
-                        *c = pin;
-                    }
-                });
-                if let Some(area) = target {
-                    pin::change(hwnd, pin::Request::Place(area));
+            WM_KEYDOWN if wp == VK_RETURN as usize => execute(hwnd, Action::Pin),
+            WM_KEYDOWN if wp == VK_F2 as usize => execute(hwnd, Action::Pick(Tool::Pen)),
+            WM_KEYDOWN if wp == VK_F3 as usize => execute(hwnd, Action::Pick(Tool::Box)),
+            WM_KEYDOWN if wp == VK_F4 as usize => execute(hwnd, Action::Pick(Tool::Arrow)),
+            WM_KEYDOWN if wp == VK_F5 as usize => execute(hwnd, Action::Pick(Tool::Mask)),
+            WM_CHAR if matches!(wp, 3 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
+                if wp == 3 && lp & (1 << 30) != 0 {
+                    return 0;
                 }
-            }
-            WM_CHAR
-                if wp == 3
-                    && CANVASES.with_borrow(|all| {
-                        all.get(&hwnd)
-                            .is_some_and(|c| c.editing && c.pass.interactive())
-                    })
-                    && GetKeyState(VK_CONTROL.into()) < 0
-                    && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
-                    && GetForegroundWindow() == hwnd =>
-            {
-                let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
-                let packed = CANVASES.with_borrow(|all| {
-                    all.get(&hwnd)
-                        .filter(|c| c.editing && c.pass.interactive())
-                        .and_then(dib::Packed::render)
-                });
-                // EmptyClipboard can dispatch more messages. Release the canvas borrow first.
-                if let Some(dib) = packed {
-                    dib.publish(hwnd, prior);
-                }
+                execute(
+                    hwnd,
+                    match wp {
+                        3 => Action::Copy,
+                        25 => Action::Redo,
+                        _ => Action::Undo,
+                    },
+                );
             }
             WM_CHAR => {
                 update(hwnd, |c| {
                     if c.editing && !c.pinned {
-                        if wp == 8 {
-                            if c.caption
-                                .pop()
-                                .is_some_and(|u| (0xdc00..=0xdfff).contains(&u))
-                            {
-                                c.caption.pop();
-                            }
-                        } else if wp >= 32 && c.caption.len() < 256 {
-                            c.caption.push(wp as u16)
-                        }
+                        c.editor.text(&mut c.caption, wp);
                     }
                 });
                 InvalidateRect(hwnd, null_mut(), 0);

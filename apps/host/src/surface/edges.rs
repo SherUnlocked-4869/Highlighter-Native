@@ -378,12 +378,9 @@ pub fn edges() {
         send(h, WM_LBUTTONUP, to);
         CANVASES.with_borrow(|all| assert_eq!(all[&h].selection, a));
         send(h, WM_LBUTTONDOWN, (a.x + 51, a.y + 72));
-        CANVASES.with_borrow(|all| {
-            assert_eq!(
-                unsafe { GetPixel(all[&h].dc, a.x + 51, a.y + 72) },
-                0x1644cd
-            )
-        });
+        // Ink is an undoable overlay until pinning. Inspect the same composite
+        // that is copied, before mouse-up and without a mouse-move event.
+        assert_eq!(pixel_dib(&snapshot(h), a, 51, 72), rgb(0x1644cd));
         send(h, WM_LBUTTONUP, (a.x + 196, a.y + 72));
         for unit in "中文".encode_utf16() {
             unsafe {
