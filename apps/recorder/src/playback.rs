@@ -46,6 +46,74 @@ fn pulse(pcm: &[u8]) -> Option<usize> {
         .iter()
         .position(|bytes| i16::from_le_bytes(*bytes).unsigned_abs() > 1800)
 }
+fn frame_id(row: &[u8; 480]) -> io::Result<u32> {
+    let mut id = 0;
+    for bit in 0..24 {
+        match row[bit * 20 + 8] {
+            200.. => id |= 1 << bit,
+            ..=80 => {}
+            _ => return Err(io::Error::other("ambiguous frame marker")),
+        }
+    }
+    Ok(id)
+}
+
+// Decode a narrow strip without any frame-rate conversion. Check the frame
+// number in the pixels so timestamps alone cannot hide a duplicate or a gap.
+pub fn sequence(path: &str, count: u32) -> io::Result<()> {
+    let mut decoder = ffmpeg()
+        .args([
+            "-xerror",
+            "-i",
+            path,
+            "-an",
+            "-vf",
+            "crop=480:2:40:288,format=gray",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut pipe = decoder.stdout.take().unwrap();
+    let result = (|| {
+        let mut rows = [[0; 480]; 2];
+        for n in 0..count {
+            pipe.read_exact(rows.as_flattened_mut())?;
+            if frame_id(&rows[0])? != n || frame_id(&rows[1])? != n {
+                return Err(io::Error::other(format!("unexpected frame at {n}")));
+            }
+        }
+        if pipe.read(&mut [0])? != 0 {
+            return Err(io::Error::other("extra decoded frames"));
+        }
+        Ok(())
+    })();
+    drop(pipe);
+    if result.is_err() {
+        let _ = decoder.kill();
+    }
+    let status = decoder.wait()?;
+    result?;
+    if !status.success() {
+        return Err(io::Error::other("sequence decode failed"));
+    }
+    println!("verified_ids={count}");
+    Ok(())
+}
+
+#[test]
+fn sequence_markers() {
+    let mut row = [32; 480];
+    assert_eq!(frame_id(&row).unwrap(), 0);
+    row[8] = 240;
+    row[468] = 211;
+    assert_eq!(frame_id(&row).unwrap(), (1 << 23) + 1);
+    row[28] = 120;
+    assert!(frame_id(&row).is_err());
+}
 pub fn sync() -> io::Result<()> {
     let path = source()?;
     let length: u32 = std::env::args()

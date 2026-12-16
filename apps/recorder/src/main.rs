@@ -1,4 +1,5 @@
-// Stage A, controlled source only. The sample target and the recorder never read the desktop.
+// Stage A. Monitor capture is opt-in and only the verified chart can leave memory.
+mod capture;
 use platform_win::{secondary, wide};
 mod playback;
 use std::{
@@ -55,6 +56,11 @@ fn paint(dc: HDC) {
         FillRect(dc, &r, GetStockObject(DC_BRUSH));
         if n.is_multiple_of(FPS) {
             PatBlt(dc, 40, 210, 40, 40, WHITENESS);
+        }
+        for bit in 0..24 {
+            if n & (1 << bit) != 0 {
+                PatBlt(dc, 40 + bit * 20, 280, 16, 16, WHITENESS);
+            }
         }
         SelectObject(dc, old);
     }
@@ -216,8 +222,16 @@ fn verify(path: &str) -> io::Result<()> {
 fn scheduled(frame: u32) -> Duration {
     Duration::from_secs_f64(frame as f64 / FPS as f64)
 }
-fn run(seconds: u32, interrupt: bool) -> io::Result<()> {
+fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
+    let _runtime = monitor.map(|_| capture::Runtime::start()).transpose()?;
     let mut chart = Chart::new()?;
+    let mut source = monitor
+        .map(|m| capture::Source::open(chart.hwnd, m))
+        .transpose()?;
+    let mut stamps = Vec::new();
+    if let Some(s) = &mut source {
+        s.read(chart.capture(0xffffff)?)?;
+    }
     let root = format!(".tmp-record-{}", std::process::id());
     fs::create_dir(&root)?;
     let path = format!("{root}/capture.webm");
@@ -280,6 +294,13 @@ fn run(seconds: u32, interrupt: bool) -> io::Result<()> {
             let deadline = start + paused + scheduled(n);
             sleep(deadline.saturating_duration_since(Instant::now()));
             let frame = chart.capture(n)?;
+            let frame = if let Some(s) = &mut source {
+                let (verified, stamp) = s.read(frame)?;
+                stamps.push((n, stamp, paused.as_micros(), deadline.elapsed().as_micros()));
+                verified
+            } else {
+                frame
+            };
             if deadline.elapsed() > scheduled(1) {
                 late += 1;
             }
@@ -291,9 +312,20 @@ fn run(seconds: u32, interrupt: bool) -> io::Result<()> {
         let _ = enc.kill();
     }
     drop(pipe);
+    if let Some(s) = source.take() {
+        println!("wgc_rejected={}", s.rejected);
+        drop(s);
+    }
     drop(chart);
     let status = enc.wait()?;
     result?;
+    if let Some(&(_, origin, _, _)) = stamps.first() {
+        let mut file = fs::File::create_new(format!("{root}/timing.csv"))?;
+        writeln!(file, "frame,source_us,pause_us,ready_late_us")?;
+        for (n, t, p, late) in stamps {
+            writeln!(file, "{n},{},{p},{late}", (t - origin) / 10)?;
+        }
+    }
     println!(
         "path={path} frames={} late={late} pauses={pauses} wall_ms={} pause_ms={}",
         seconds * FPS,
@@ -311,7 +343,8 @@ fn run(seconds: u32, interrupt: bool) -> io::Result<()> {
         }
         verify(&restored)
     } else if status.success() {
-        verify(&path)
+        verify(&path)?;
+        playback::sequence(&path, seconds * FPS)
     } else {
         Err(io::Error::other("encode failed"))
     }
@@ -321,10 +354,15 @@ fn main() -> io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("--replay") => playback::replay(),
         Some("--sync") => playback::sync(),
-        Some("--short") => run(4, false),
-        Some("--interrupt") => run(7, true),
-        Some("--ten-minutes") => run(600, false),
-        _ => Err(io::Error::other("--short | --interrupt | --ten-minutes")),
+        Some("--short") => run(4, false, None),
+        Some("--interrupt") => run(7, true, None),
+        Some("--ten-minutes") => run(600, false, None),
+        Some("--wgc-window") => run(4, false, Some(false)),
+        Some("--wgc-region") => run(4, false, Some(true)),
+        Some("--wgc-ten-minutes") => run(600, false, Some(false)),
+        _ => Err(io::Error::other(
+            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes",
+        )),
     }
 }
 #[test]
