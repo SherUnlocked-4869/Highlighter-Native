@@ -28,6 +28,7 @@ const TRAY: u32 = WM_APP + 1;
 const UI_IDLE: u32 = WM_APP + 20;
 const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
+const RECOVER_PINS: usize = 9;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -223,6 +224,13 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         };
         let valid = AppendMenuW(m, MF_STRING, 1, w!("在副屏打开 Highlighter")) != 0
             && AppendMenuW(m, MF_STRING, 4, capture) != 0
+            && (!surface::recovery_active(hwnd)
+                || AppendMenuW(
+                    m,
+                    MF_STRING,
+                    RECOVER_PINS,
+                    w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
+                ) != 0)
             && STATE.with_borrow(|s| match &s.tools {
                 Some(tools) => tools.append(m, status),
                 None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
@@ -256,14 +264,15 @@ fn menu(hwnd: HWND, show: bool) -> isize {
             PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         DestroyMenu(m);
-        match action {
+        match action as usize {
             1 => open_ui(hwnd),
             4 => surface::open(hwnd, false),
+            RECOVER_PINS => surface::recover_all(hwnd),
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
             0 => {}
-            _ => tools::action(hwnd, action as usize),
+            other => tools::action(hwnd, other),
         }
         if !valid {
             0
@@ -316,6 +325,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_HOTKEY if wp == tools::SELECTION_ID as usize => tools::select(lp),
             WM_HOTKEY if wp == tools::CLIPBOARD_ID as usize => tools::show_clipboard(lp),
+            WM_HOTKEY
+                if wp == surface::PIN_RECOVER
+                    && tools::matches(lp, MOD_CONTROL | MOD_SHIFT, VK_F10) =>
+            {
+                surface::recover_all(hwnd)
+            }
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 let icon = STATE.with_borrow(|s| s.icon);

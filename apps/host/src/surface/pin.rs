@@ -1,7 +1,8 @@
 //! Keep the recovery shortcut until the window accepts pointer input again.
 use super::*;
+pub(super) mod recovery;
 
-pub(super) const RECOVER: usize = 3;
+pub(crate) const RECOVER: usize = 4;
 const MODIFIERS: u32 = MOD_CONTROL | MOD_SHIFT;
 pub(super) const RECOVER_KEYS: isize = ((VK_F10 as isize) << 16) | MODIFIERS as isize;
 
@@ -119,6 +120,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
     let Some(before) = before else { return };
     // Position/style setters can synchronously send more window messages.
     // Do not hold the canvas borrow across any call into User32.
+    let mut conflict = false;
     let result = transition(before, request, |step| unsafe {
         match step {
             Step::Position(a) => {
@@ -126,26 +128,29 @@ pub(super) fn change(hwnd: HWND, request: Request) {
                     && placement::ready(hwnd, a)
             }
             Step::Register => {
-                RegisterHotKey(
-                    hwnd,
-                    RECOVER as i32,
-                    MODIFIERS | MOD_NOREPEAT,
-                    VK_F10.into(),
-                ) != 0
+                conflict = !recovery::acquire(hwnd);
+                !conflict
             }
             Step::Transparent => style(hwnd, true),
             Step::Alpha => SetLayeredWindowAttributes(hwnd, 0, 205, LWA_ALPHA) != 0,
             Step::Opaque => style(hwnd, false),
-            Step::Unregister => {
-                SetLastError(ERROR_SUCCESS);
-                UnregisterHotKey(hwnd, RECOVER as i32) != 0
-                    || GetLastError() == ERROR_HOTKEY_NOT_REGISTERED
-            }
+            Step::Unregister => recovery::release(hwnd, false),
         }
     });
     unsafe {
         if let Some(mode) = result {
             update(hwnd, |c| c.pass = mode);
+            let message = match (request, mode) {
+                (Request::Enable, Mode::Interactive) if conflict => Some("恢复键不可用，未穿透"),
+                (Request::Enable, Mode::Interactive) => Some("未能开启穿透"),
+                (Request::Recover, Mode::Through) => Some("未能恢复，请从托盘重试"),
+                (_, Mode::ReleasePending) => Some("可交互，恢复键尚未释放"),
+                _ => None,
+            };
+            if let Some(message) = message {
+                update(hwnd, |c| c.editor.status = Some(message));
+                SetTimer(hwnd, FEEDBACK, 2800, None);
+            }
             InvalidateRect(hwnd, null_mut(), 0);
         } else if CANVASES.with_borrow(|all| all.contains_key(&hwnd)) && DestroyWindow(hwnd) == 0 {
             // Full-screen pixels have already been released. Never leave a

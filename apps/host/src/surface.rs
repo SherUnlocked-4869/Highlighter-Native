@@ -6,6 +6,10 @@ mod edges;
 mod editor;
 mod export;
 mod pin;
+pub(super) use pin::{
+    RECOVER as PIN_RECOVER,
+    recovery::{active as recovery_active, recover_all},
+};
 mod precision;
 mod save;
 mod session;
@@ -576,6 +580,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_RBUTTONUP | WM_HOTKEY => {
+                if msg == WM_HOTKEY && !pin::recovery::active(hwnd) {
+                    return 0;
+                }
                 if let Some(request) = pin::request(msg, wp, lp) {
                     session::changed(hwnd);
                     interrupt(hwnd, msg);
@@ -623,7 +630,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_DESTROY => {
                 session::detach(hwnd);
                 export::detach(hwnd);
-                UnregisterHotKey(hwnd, pin::RECOVER as i32);
+                pin::recovery::release(hwnd, true);
                 CANVASES.with_borrow_mut(|m| m.remove(&hwnd));
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
