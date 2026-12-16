@@ -381,6 +381,9 @@ impl Packed {
     }
 
     pub(super) fn pack(image: Snapshot) -> Option<Self> {
+        Self::pack_ref(&image)
+    }
+    pub(super) fn pack_ref(image: &Snapshot) -> Option<Self> {
         let (_, _, bytes) = image.frame();
         let header_bytes = if image.alpha {
             size_of::<BITMAPV5HEADER>()

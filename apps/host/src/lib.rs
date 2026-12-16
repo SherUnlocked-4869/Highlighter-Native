@@ -7,7 +7,7 @@ mod isolated_edit;
 mod preferences;
 mod surface;
 pub mod table;
-pub use surface::{qr::decode_qr, split::write_block};
+pub use surface::{gallery, qr::decode_qr, split::write_block};
 
 mod tools;
 mod tray;
@@ -699,6 +699,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             let _ = retiring.join();
         }
         surface::finish_export();
+        gallery::finish();
         CloseHandle(lock);
     }
 }

@@ -66,12 +66,12 @@ pub(crate) fn choose_format(hwnd: HWND, ext: &str) -> Result<Option<PathBuf>, &'
     Ok(Some(path))
 }
 
-pub(super) fn write(image: Snapshot, path: PathBuf, pdf: bool) -> Outcome {
+pub(super) fn write(image: &Snapshot, path: PathBuf, pdf: bool) -> Outcome {
     write_to(path, |output| {
         if pdf {
-            pdf::encode(&image, output)
+            pdf::encode(image, output)
         } else {
-            save::encode_png(&image, output)
+            save::encode_png(image, output)
         }
     })
 }

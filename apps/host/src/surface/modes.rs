@@ -97,13 +97,16 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
         }
         let result = image.and_then(|mut c| {
             c.selection = Area { x: 0, y: 0, ..area };
-            dib::Packed::render(&c)
+            let frame = Snapshot::finished(&c)?;
+            Some((dib::Packed::pack_ref(&frame)?, frame))
         });
         match result {
             None => crate::tools::surface_notice("截取全屏失败"),
-            Some(data) => {
+            Some((data, frame)) => {
                 if let Err(e) = data.copy_capture(host, prior, || unsafe { IsWindow(host) != 0 }) {
                     crate::tools::surface_notice(e);
+                } else {
+                    gallery::Frame::Image(frame).submit(gallery::Source::Region);
                 }
             }
         }
@@ -161,8 +164,14 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
             } else if !unchanged() {
                 2
             } else if let Some(image) = picture {
+                let history = gallery::Frame::packed(&image);
                 match image.copy_capture(host, prior, valid) {
-                    Ok(()) => return,
+                    Ok(()) => {
+                        if let Some(frame) = history {
+                            frame.submit(gallery::Source::Focus);
+                        }
+                        return;
+                    }
                     Err("窗口或剪贴板已变，未复制" | "窗口已切换，未复制") => {
                         2
                     }

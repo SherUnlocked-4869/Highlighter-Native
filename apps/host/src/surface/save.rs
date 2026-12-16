@@ -17,6 +17,7 @@ use windows_sys::Win32::{
 
 struct Image<'a> {
     alpha: bool,
+    top: bool,
     width: u32,
     height: u32,
     pixels: &'a [u8],
@@ -30,6 +31,7 @@ impl<'a> Image<'a> {
         }
         Some(Self {
             alpha: false,
+            top: false,
             width,
             height,
             pixels,
@@ -52,7 +54,13 @@ impl<'a> Image<'a> {
         let mut stream = writer.stream_writer()?;
         let stride = self.width as usize * 4;
         let mut row = vec![0; stride];
-        for source in self.pixels.chunks_exact(stride).rev() {
+        for y in 0..self.height as usize {
+            let i = if self.top {
+                y
+            } else {
+                self.height as usize - 1 - y
+            } * stride;
+            let source = &self.pixels[i..i + stride];
             let input = source.as_chunks::<4>().0;
             for (out, &[b, g, r, a]) in row.as_chunks_mut::<4>().0.iter_mut().zip(input) {
                 // GDI can leave X at zero, even for solid redaction marks.
@@ -121,12 +129,22 @@ fn reserve(directory: &Path) -> Result<(PathBuf, File), &'static str> {
 }
 
 pub(super) fn encode_png(snapshot: &Snapshot, output: impl Write) -> io::Result<()> {
-    let mut image = Image::from_frame(snapshot.frame()).ok_or(io::Error::other("截图格式无效"))?;
-    image.alpha = snapshot.alpha;
+    encode_frame(snapshot.frame(), snapshot.alpha, false, output)
+}
+
+pub(super) fn encode_frame(
+    frame: (u32, u32, &[u8]),
+    alpha: bool,
+    top: bool,
+    output: impl Write,
+) -> io::Result<()> {
+    let mut image = Image::from_frame(frame).ok_or(io::Error::other("截图格式无效"))?;
+    image.alpha = alpha;
+    image.top = top;
     image.encode(output).map_err(io::Error::other)
 }
 
-pub(super) fn png(snapshot: Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
+pub(super) fn png(snapshot: &Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
     let mut image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
     image.alpha = snapshot.alpha;
     quick_png(directory, |output| {

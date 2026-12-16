@@ -167,6 +167,8 @@ fn make_editor(pin: &Canvas, target: Target, work: RECT) -> Option<Canvas> {
     if let Some(d) = doc {
         edit.editor.output = d.style;
     }
+    edit.editor.skip_history = pin.editor.skip_history;
+    edit.editor.skip_history_locked = !gallery::enabled();
     edit.editor.show_picker = !crate::STATE.with_borrow(|state| state.hide_picker);
     edit.selection = Area { x: 0, y: 0, ..crop };
     edit.editing = true;
@@ -381,6 +383,7 @@ pub(super) fn recognize(hwnd: HWND, action: Action) -> bool {
         let c = all.get(&hwnd)?;
         let mut result = Snapshot::recognition(c)?.into_pin(c)?;
         result.screen = view;
+        result.editor.skip_history = c.editor.skip_history;
         Some(result)
     });
     let Some(result) = result else {
@@ -414,6 +417,7 @@ pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)
     let mut replacement = CANVASES.with_borrow(|all| {
         let source = all.get(&hwnd)?;
         let mut result = Snapshot::finished(source)?.into_pin(source)?;
+        result.editor.skip_history = source.editor.skip_history;
         retain(source, &mut result);
         position(all.get(&target.hwnd)?, &mut result);
         Some(result)
@@ -433,7 +437,7 @@ pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)
     if action == Action::PinCopy {
         let result = dib::Packed::render(next)
             .ok_or("无法生成剪贴板图片")
-            .and_then(|p| p.publish(hwnd, prior, false));
+            .and_then(|p| p.publish(hwnd, prior, next.editor.skip_history));
         if let Err(reason) = result {
             failure(reason);
             return true;

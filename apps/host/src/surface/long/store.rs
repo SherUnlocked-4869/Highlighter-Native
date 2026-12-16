@@ -310,7 +310,7 @@ impl Roll {
         Ok(out)
     }
 
-    pub(super) fn save(&self, path: Option<PathBuf>) -> Result<(), &'static str> {
+    pub(super) fn save(&self, path: Option<PathBuf>, archive: bool) -> Result<(), &'static str> {
         let (w, h) = self.size();
         if w == 0 || h == 0 {
             return Err("没有可保存的画面");
@@ -337,7 +337,12 @@ impl Roll {
             match path {
                 Some(path) => export::file::write_to(path, encode),
                 None => save::quick_png(&export::directory()?, encode).map(|_| ()),
+            }?;
+            if archive && gallery::enabled() {
+                let p = self.preview();
+                gallery::long_saved(w, h, (p.width as usize, p.height as usize, &p.bgra), encode);
             }
+            Ok(())
         })?
     }
 }

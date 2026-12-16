@@ -6,6 +6,7 @@ mod dib;
 mod edges;
 mod editor;
 pub(crate) mod export;
+pub mod gallery;
 mod ime;
 mod live;
 pub(super) mod long;
@@ -431,6 +432,8 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     if !ready {
         return;
     }
+    let skip = CANVASES.with_borrow(|all| all.get(&hwnd).is_none_or(|c| c.editor.skip_history));
+    let private_copy = private_copy || skip;
     if output(action) {
         update(hwnd, output_style::enforce_budget);
     }
@@ -535,15 +538,30 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 }
                 let prior = copy_start
                     .unwrap_or_else(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
+                let mut history = None;
                 let packed = if prior.0 == 0 {
                     Err("无法核对剪贴板，未复制")
                 } else {
                     CANVASES
-                        .with_borrow(|all| all.get(&hwnd).and_then(long_view::pack))
+                        .with_borrow(|all| {
+                            let c = all.get(&hwnd)?;
+                            if private_copy || c.pinned || !gallery::enabled() {
+                                return long_view::pack(c);
+                            }
+                            let image = Snapshot::finished(c)?;
+                            let packed = dib::Packed::pack_ref(&image)?;
+                            history = Some(gallery::Frame::Image(image));
+                            Some(packed)
+                        })
                         .ok_or("未复制，无法生成图片")
                 };
                 // EmptyClipboard may dispatch more messages; release the canvas borrow first.
                 let result = packed.and_then(|dib| dib.publish(hwnd, prior, private_copy));
+                if result.is_ok()
+                    && let Some(frame) = history
+                {
+                    frame.submit(gallery::Source::Region);
+                }
                 if result.is_ok() && placement::current(hwnd).is_some_and(|(_, pinned)| !pinned) {
                     DestroyWindow(hwnd);
                     return;
@@ -628,11 +646,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     if matches!(action, Action::Pin | Action::PinCopy) {
                         update(hwnd, |c| reannotate::retain(c, &mut pin));
                     }
+                    pin.editor.skip_history = skip;
                     let area = pin.screen;
                     if action == Action::PinCopy {
                         let result = dib::Packed::render(&pin)
                             .ok_or("无法生成剪贴板图片")
-                            .and_then(|payload| payload.publish(hwnd, prior, false));
+                            .and_then(|payload| payload.publish(hwnd, prior, private_copy));
                         if let Err(reason) = result {
                             update(hwnd, |c| c.editor.status = Some(reason));
                             InvalidateRect(hwnd, null_mut(), 0);
@@ -657,6 +676,14 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     }
                     pin::change(hwnd, pin::Request::Place(area));
+                    if !skip
+                        && action != Action::LivePin
+                        && gallery::enabled()
+                        && let Some(image) =
+                            CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::finished))
+                    {
+                        gallery::Frame::Image(image).submit(gallery::Source::Region);
+                    }
                     if let Some(source) = binding
                         && let Some(id) = pin::interactive_id(hwnd)
                     {
@@ -1412,6 +1439,8 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
     }
     if let Some(mut c) = canvas {
         use crate::home::*;
+        c.editor.skip_history_locked = !gallery::enabled();
+        c.editor.skip_history = quiet;
         c.editor.show_picker = !quiet && !crate::STATE.with_borrow(|host| host.hide_picker);
         if !quiet {
             c.editor.output = output_style::Style::preferred();
@@ -1436,7 +1465,7 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
     }
 }
 pub(super) fn pin_image(owner: HWND, panel: HWND, width: i32, height: i32, pixels: &[u8]) -> bool {
-    pin_pixels(owner, panel, width, height, pixels, None)
+    pin_pixels(owner, panel, width, height, pixels, None, false)
 }
 
 // File pins use the monitor under the pointer after the picker closes. The
@@ -1509,6 +1538,7 @@ fn pin_pixels(
     height: i32,
     pixels: &[u8],
     long: Option<(Area, bool)>,
+    skip: bool,
 ) -> bool {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as _,
@@ -1542,6 +1572,7 @@ fn pin_pixels(
     canvas.selection = source;
     canvas.pinned = true;
     canvas.editing = true;
+    canvas.editor.skip_history = skip;
     if let Some((anchor, horizontal)) = long {
         long_view::place(&mut canvas, anchor, info.rcWork, horizontal, panel);
     } else {

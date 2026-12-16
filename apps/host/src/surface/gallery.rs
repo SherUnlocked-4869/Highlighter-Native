@@ -1,0 +1,463 @@
+//! Screenshot history owns only flattened, completed output in its own directory.
+//! The file name is the index. A missing thumbnail never invalidates an original.
+use super::{Snapshot, dib, export, save};
+use crate::preferences;
+use std::{
+    fs,
+    io::{self, Read, Write},
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    thread::{self, JoinHandle},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, SYSTEMTIME},
+    Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+    System::DataExchange::GetClipboardOwner,
+    System::SystemInformation::GetLocalTime,
+    UI::WindowsAndMessaging::GetForegroundWindow,
+};
+
+const KEY: &str = "ScreenshotHistory";
+const LIMIT: &str = "ScreenshotHistoryLimit";
+pub fn enabled() -> bool {
+    preferences::get(KEY) != Some(0)
+}
+pub fn set_enabled(on: bool) -> bool {
+    preferences::set(KEY, on as u32)
+}
+pub fn limit() -> u32 {
+    preferences::get(LIMIT).unwrap_or(200).clamp(10, 1000)
+}
+pub fn set_limit(n: u32) -> bool {
+    (10..=1000).contains(&n) && preferences::set(LIMIT, n)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Region,
+    Long,
+    Focus,
+    Quick,
+    SaveAs,
+    History,
+}
+impl Source {
+    pub const ALL: [Self; 6] = [
+        Self::Region,
+        Self::Long,
+        Self::Focus,
+        Self::Quick,
+        Self::SaveAs,
+        Self::History,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Region => "区域截图",
+            Self::Long => "长截图",
+            Self::Focus => "焦点窗口",
+            Self::Quick => "快速保存",
+            Self::SaveAs => "另存为",
+            Self::History => "历史编辑",
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Self::Region => "region",
+            Self::Long => "long",
+            Self::Focus => "focus",
+            Self::Quick => "quick",
+            Self::SaveAs => "save",
+            Self::History => "edit",
+        }
+    }
+}
+
+fn directory(create: bool) -> io::Result<PathBuf> {
+    let mut path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?);
+    if !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for name in ["Highlighter-Native", "Captures-v1"] {
+        path.push(name);
+        if create
+            && let Err(e) = fs::create_dir(&path)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e);
+        }
+        let m = fs::symlink_metadata(&path)?;
+        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(path)
+}
+fn regular(path: &Path) -> io::Result<u64> {
+    let m = fs::symlink_metadata(path)?;
+    if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(m.len())
+}
+fn bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let n = regular(path).ok()?;
+    if n > max {
+        return None;
+    }
+    let mut data = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() as u64 == n).then_some(data)
+}
+#[derive(Clone, Debug)]
+pub struct Item {
+    id: String,
+    pub source: Source,
+    pub width: u32,
+    pub height: u32,
+    pub date: String,
+    pub bytes: u64,
+    pub tags: Vec<String>,
+}
+impl Item {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    fn parse(name: &str, bytes: u64) -> Option<Self> {
+        let id = name.strip_suffix(".png")?;
+        let mut parts = id.strip_prefix("HN1-")?.split('-');
+        let timestamp = parts.next()?;
+        let local = parts.next()?;
+        let source = parts.next()?;
+        let width = parts.next()?.parse::<u32>().ok()?;
+        let height = parts.next()?.parse::<u32>().ok()?;
+        if parts.next().is_some()
+            || timestamp.len() != 20
+            || local.len() != 14
+            || !timestamp
+                .bytes()
+                .chain(local.bytes())
+                .all(|b| b.is_ascii_digit())
+            || width == 0
+            || height == 0
+            || width as u64 * height as u64 > 33_554_432
+        {
+            return None;
+        }
+        let source = Source::ALL.into_iter().find(|s| s.code() == source)?;
+        let date = format!(
+            "{}-{}-{} {}:{}:{}",
+            &local[..4],
+            &local[4..6],
+            &local[6..8],
+            &local[8..10],
+            &local[10..12],
+            &local[12..]
+        );
+        Some(Self {
+            id: id.into(),
+            date,
+            width,
+            height,
+            source,
+            bytes,
+            tags: vec![],
+        })
+    }
+    fn path(&self, ext: &str) -> io::Result<PathBuf> {
+        Ok(directory(false)?.join(&self.id).with_extension(ext))
+    }
+    pub fn original(&self) -> Option<PathBuf> {
+        let path = self.path("png").ok()?;
+        (regular(&path).ok()? == self.bytes).then_some(path)
+    }
+    pub fn thumbnail(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let mut data = bounded(&self.path("thumb").ok()?, 280 * 160 * 4 + 8)?;
+        let w = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+        let h = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+        if !(1..=280).contains(&w)
+            || !(1..=160).contains(&h)
+            || data.len() != 8 + (w * h * 4) as usize
+        {
+            return None;
+        }
+        data.drain(..8);
+        Some((w, h, data))
+    }
+    pub fn remove(&self) -> bool {
+        let Ok(path) = self.path("png") else {
+            return false;
+        };
+        if regular(&path).ok() != Some(self.bytes) || fs::remove_file(&path).is_err() {
+            return false;
+        }
+        for ext in ["tags", "thumb"] {
+            let side = path.with_extension(ext);
+            if regular(&side).is_ok() {
+                let _ = fs::remove_file(side);
+            }
+        }
+        true
+    }
+    pub fn set_tags(&self, tags: &[String]) -> Result<(), &'static str> {
+        let path = self
+            .original()
+            .ok_or("截图文件不存在")?
+            .with_extension("tags");
+        if tags.len() > 8
+            || tags.iter().any(|s| {
+                s.trim().is_empty()
+                    || s.encode_utf16().count() > 24
+                    || s.chars().any(char::is_control)
+            })
+        {
+            return Err("最多 8 个标签，每个标签不超过 24 个字符");
+        }
+        export::file::write_to(path, |mut out| {
+            out.write_all(tags.join("\n").as_bytes())?;
+            out.flush()
+        })
+    }
+}
+fn scan(dir: &Path, tags: bool) -> io::Result<Vec<Item>> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|v| v.starts_with("HN1-") && v.ends_with(".png"))
+        else {
+            continue;
+        };
+        let Ok(bytes) = regular(&entry.path()) else {
+            continue;
+        };
+        let Some(mut item) = Item::parse(name, bytes) else {
+            continue;
+        };
+        if tags
+            && let Some(data) = bounded(&entry.path().with_extension("tags"), 1024)
+            && let Ok(text) = String::from_utf8(data)
+        {
+            item.tags = text
+                .lines()
+                .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 24)
+                .take(8)
+                .map(str::to_owned)
+                .collect();
+        }
+        items.push(item);
+    }
+    items.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+    Ok(items)
+}
+pub fn list() -> Result<Vec<Item>, &'static str> {
+    match directory(false).and_then(|dir| scan(&dir, true)) {
+        Ok(items) => Ok(items),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err("无法读取截图历史目录"),
+    }
+}
+
+static WRITER: Mutex<()> = Mutex::new(());
+static PENDING: Mutex<Vec<(usize, JoinHandle<()>)>> = Mutex::new(Vec::new());
+fn failure() {
+    let _ = preferences::set("CaptureHistoryMissed", 1);
+}
+pub fn missed() -> bool {
+    let missed = preferences::get("CaptureHistoryMissed") == Some(1);
+    if missed {
+        let _ = preferences::set("CaptureHistoryMissed", 0);
+    }
+    missed
+}
+fn persist(
+    source: Source,
+    (w, h, bytes): (u32, u32, &[u8]),
+    alpha: bool,
+    top: bool,
+) -> Result<(), &'static str> {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || w * h > 33_554_432 || bytes.len() != w * h * 4 {
+        return Err("截图超过历史上限");
+    }
+    let small = thumbnail(w, h, bytes, alpha, top);
+    publish(source, w, h, &small, |out| {
+        save::encode_frame((w as u32, h as u32, bytes), alpha, top, out)
+    })
+}
+
+fn publish(
+    source: Source,
+    w: usize,
+    h: usize,
+    small: &[u8],
+    encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
+) -> Result<(), &'static str> {
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut time) };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!(
+        "HN1-{stamp:020}-{:04}{:02}{:02}{:02}{:02}{:02}-{}-{w}-{h}.png",
+        time.wYear,
+        time.wMonth,
+        time.wDay,
+        time.wHour,
+        time.wMinute,
+        time.wSecond,
+        source.code()
+    );
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    if !enabled() {
+        return Ok(());
+    }
+    let dir = directory(true).map_err(|_| "无法写入截图历史")?;
+    let path = dir.join(name);
+    let thumb = path.with_extension("thumb");
+    if path.exists() || thumb.exists() {
+        return Err("历史名称冲突");
+    }
+    let side = export::file::write_to(thumb.clone(), |mut out| {
+        out.write_all(small)?;
+        out.flush()
+    });
+    if let Err(e) = export::file::write_to(path, encode) {
+        if side.is_ok() {
+            let _ = fs::remove_file(thumb);
+        }
+        return Err(e);
+    }
+    let items = scan(&dir, false).map_err(|_| "无法读取截图历史")?;
+    for item in items.into_iter().skip(limit() as usize) {
+        item.remove();
+    }
+    Ok(())
+}
+
+fn thumbnail(w: usize, h: usize, bytes: &[u8], alpha: bool, top: bool) -> Vec<u8> {
+    let ratio = (280.0 / w as f64).min(160.0 / h as f64).min(1.);
+    let dw = ((w as f64 * ratio).round() as usize).max(1);
+    let dh = ((h as f64 * ratio).round() as usize).max(1);
+    let mut small = Vec::with_capacity(8 + dw * dh * 4);
+    small.extend((dw as u32).to_le_bytes());
+    small.extend((dh as u32).to_le_bytes());
+    for y in 0..dh {
+        let row = y * h / dh;
+        let row = if top { row } else { h - 1 - row };
+        for x in 0..dw {
+            let i = 4 * (row * w + x * w / dw);
+            small.extend([
+                bytes[i],
+                bytes[i + 1],
+                bytes[i + 2],
+                if alpha { bytes[i + 3] } else { 255 },
+            ]);
+        }
+    }
+    small
+}
+
+pub(super) fn long_saved(
+    w: usize,
+    h: usize,
+    preview: (usize, usize, &[u8]),
+    encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
+) {
+    let (pw, ph, pixels) = preview;
+    if w * h > 33_554_432 || pw == 0 || ph == 0 || pixels.len() != pw * ph * 4 {
+        failure();
+        return;
+    }
+    let small = thumbnail(pw, ph, pixels, false, true);
+    if publish(Source::Long, w, h, &small, encode).is_err() {
+        failure()
+    }
+}
+pub(super) fn saved(image: &Snapshot, source: Source) {
+    if enabled() && persist(source, image.frame(), image.alpha, false).is_err() {
+        failure()
+    }
+}
+
+pub(super) enum Frame {
+    Image(Snapshot),
+    Bytes(u32, u32, Vec<u8>, bool),
+}
+impl Frame {
+    pub(super) fn packed(data: &dib::Packed) -> Option<Self> {
+        if !enabled() {
+            return None;
+        }
+        data.inspect(|bytes| {
+            let n = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+            let w = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+            let h = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
+            if n != 40
+                || w as u64 * h as u64 > 33_554_432
+                || bytes.len() != n + (w * h) as usize * 4
+            {
+                return None;
+            }
+            let mut pixels = vec![];
+            pixels.try_reserve_exact(bytes.len() - n).ok()?;
+            pixels.extend_from_slice(&bytes[n..]);
+            Some(Self::Bytes(w, h, pixels, false))
+        })?
+    }
+    pub(super) fn submit(self, source: Source) {
+        if !enabled() {
+            return;
+        }
+        let bytes = match &self {
+            Self::Image(image) => image.frame().2.len(),
+            Self::Bytes(_, _, p, _) => p.len(),
+        };
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|(_, job)| !job.is_finished());
+        if pending.len() >= 2
+            || pending.iter().map(|p| p.0).sum::<usize>() + bytes > 128 * 1024 * 1024
+        {
+            failure();
+            return;
+        }
+        match thread::Builder::new()
+            .name("capture-history".into())
+            .spawn(move || match self {
+                Self::Image(image) => saved(&image, source),
+                Self::Bytes(w, h, b, top) => {
+                    if persist(source, (w, h, &b), false, top).is_err() {
+                        failure()
+                    }
+                }
+            }) {
+            Ok(job) => pending.push((bytes, job)),
+            Err(_) => failure(),
+        }
+    }
+}
+pub(crate) fn finish() {
+    let jobs = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    for (_, job) in jobs {
+        let _ = job.join();
+    }
+}
+pub fn copy_bgra(
+    owner: isize,
+    sequence: u32,
+    w: u32,
+    h: u32,
+    pixels: &[u8],
+) -> Result<(), &'static str> {
+    let window = owner as HWND;
+    let image = dib::Packed::from_top_down(w as usize, h as usize, pixels).ok_or("无法准备图片")?;
+    let prior = (sequence, unsafe { GetClipboardOwner() });
+    image.copy_capture(window, prior, || unsafe { GetForegroundWindow() == window })
+}

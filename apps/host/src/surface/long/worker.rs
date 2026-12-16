@@ -13,7 +13,7 @@ pub(super) enum Request {
     Capture(Area, bool),
     Release,
     Trim([usize; 2]),
-    Export(Button, [usize; 2], Option<PathBuf>),
+    Export(Button, [usize; 2], Option<PathBuf>, bool),
 }
 pub(super) enum Reply {
     Update {
@@ -182,10 +182,10 @@ impl Session {
                     delay: None,
                 })
             }
-            Request::Export(action, values, path) => {
+            Request::Export(action, values, path, skip) => {
                 self.roll.trim(values)?;
                 if matches!(action, Button::Save | Button::Fast) {
-                    self.roll.save(path)?;
+                    self.roll.save(path, !skip)?;
                     return Ok(Reply::Saved);
                 }
                 let (w, h) = self.roll.size();

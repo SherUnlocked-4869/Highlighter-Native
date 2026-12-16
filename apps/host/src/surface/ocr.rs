@@ -732,7 +732,14 @@ pub(super) fn mark_action(hwnd: HWND, action: Action) {
     } else if action == Action::CopyMarked {
         let result = dib::Packed::pack(image)
             .ok_or("无法准备标注图")
-            .and_then(|data| data.publish(hwnd, prior, false));
+            .and_then(|data| {
+                data.publish(
+                    hwnd,
+                    prior,
+                    CANVASES
+                        .with_borrow(|all| all.get(&hwnd).is_none_or(|c| c.editor.skip_history)),
+                )
+            });
         notice(hwnd, result.err().unwrap_or("已复制标注图"));
     }
 }

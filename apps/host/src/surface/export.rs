@@ -17,7 +17,7 @@ struct Job {
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
-fn write(image: Snapshot) -> Outcome {
+fn write(image: &Snapshot) -> Outcome {
     save::png(image, &directory()?).map(|_| ())
 }
 
@@ -72,15 +72,29 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪保存结果，未保存");
     }
+    let archive = !pdf
+        && gallery::enabled()
+        && CANVASES.with_borrow(|all| {
+            all.get(&hwnd)
+                .is_some_and(|c| !c.pinned && !c.editor.skip_history)
+        });
     match thread::Builder::new()
         .name("save-capture".into())
         .spawn(move || {
             let image = if pdf { image.opaque() } else { image };
+            let source = if path.is_some() {
+                gallery::Source::SaveAs
+            } else {
+                gallery::Source::Quick
+            };
             match path {
-                Some(path) => file::write(image, path, pdf),
-                None => write(image),
+                Some(path) => file::write(&image, path, pdf),
+                None => write(&image),
+            }?;
+            if archive {
+                gallery::saved(&image, source);
             }
-            .map(|_| None)
+            Ok(None)
         }) {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
@@ -113,7 +127,7 @@ pub(super) fn save_marked(hwnd: HWND, image: Snapshot) {
     match file::choose(hwnd, false) {
         Ok(Some(path)) if session::foreground(hwnd) && pin::interactive_id(hwnd) == Some(id) => {
             let result = document_job(hwnd, "标注图已保存", move || {
-                file::write(image, path, false).map(|_| None)
+                file::write(&image, path, false).map(|_| None)
             });
             feedback(hwnd, result, "正在保存标注图…");
         }
