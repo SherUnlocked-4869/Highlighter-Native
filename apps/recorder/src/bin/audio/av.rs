@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::System::Com::*;
+#[path = "mux.rs"]
+mod mux;
 
 const N: u32 = 2 * FPS;
 const BLOCK: usize = RATE as usize / FPS as usize;
@@ -59,8 +61,12 @@ fn ffmpeg() -> Command {
         .args(["-nostdin", "-loglevel", "error", "-xerror", "-n"]);
     cmd
 }
-fn pipe(guard: &Guard, cmd: &mut Command, input: &[u8]) -> io::Result<Vec<u8>> {
-    let mut process = guard.spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
+fn pipe(guard: &Guard, cmd: &mut Command, input: &[u8]) -> io::Result<std::process::Output> {
+    let mut process = guard.spawn(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
     let mut writer = process.stdin.take().unwrap();
     let output = thread::scope(|scope| -> io::Result<_> {
         let write = scope.spawn(move || writer.write_all(input));
@@ -73,7 +79,7 @@ fn pipe(guard: &Guard, cmd: &mut Command, input: &[u8]) -> io::Result<Vec<u8>> {
     if !output.status.success() {
         return Err(io::Error::other("media pipe failed"));
     }
-    Ok(output.stdout)
+    Ok(output)
 }
 
 #[derive(Clone, Copy)]
@@ -81,71 +87,88 @@ enum Mode {
     Fixture,
     Volatile,
 }
+const TICKS: u64 = 10_000_000;
 struct Timeline {
     first: u64,
-    pauses: [Duration; N as usize],
+    // Raw QPC ticks (100 ns), independent of nominal video slot boundaries.
+    pauses: Vec<(u64, u64)>,
+    flash: u64,
+}
+fn sample(t: u64, origin: u64) -> io::Result<usize> {
+    let dt = t
+        .checked_sub(origin)
+        .ok_or(io::Error::other("audio began after video"))?;
+    usize::try_from((dt as u128 * RATE as u128 + TICKS as u128 / 2) / TICKS as u128)
+        .map_err(io::Error::other)
 }
 impl Timeline {
-    fn index(&self, origin: u64, frame: usize) -> io::Result<usize> {
-        let lead = self
-            .first
-            .checked_sub(origin)
-            .ok_or(io::Error::other("audio began after video"))?;
-        let ticks = lead as u128 + self.pauses[frame].as_nanos() / 100;
-        Ok(
-            usize::try_from((ticks * RATE as u128 + 5_000_000) / 10_000_000)
-                .map_err(io::Error::other)?
-                + frame * BLOCK,
-        )
-    }
     fn fixture(&self) -> io::Result<Pair> {
-        let mut a = Track::default();
-        let mut b = Track::default();
-        for n in 0..N as usize {
-            let offset = self.index(self.first, n)? as u64;
-            for (track, hz) in [(&mut a, 440.), (&mut b, 880.)] {
-                let block: Vec<_> = (0..BLOCK)
-                    .map(|i| {
-                        let t = (n * BLOCK + i) as f64 / RATE as f64;
-                        let value = if t.fract() < 0.05 {
-                            (12000. * (t * std::f64::consts::TAU * hz).sin()) as i16
-                        } else {
-                            0
-                        };
-                        [value, value]
-                    })
-                    .collect();
-                track.insert(
-                    self.first + offset * 10_000_000 / RATE as u64,
-                    BLOCK,
-                    Some(&block),
-                )?;
+        // Generate continuous capture in wall time. The second tone follows the
+        // actual WGC flash timestamp, with no knowledge of the edit intervals.
+        let second = sample(self.flash, self.first)?;
+        let mut pair = Pair::default();
+        for (track, hz) in [(&mut pair.0, 440.), (&mut pair.1, 880.)] {
+            let mut pcm = vec![[0, 0]; 3 * RATE as usize];
+            for start in [0, second] {
+                for (i, s) in pcm
+                    .get_mut(start..start + 2400)
+                    .ok_or(io::Error::other("flash outside fixture"))?
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let value = (12000.
+                        * (i as f64 * std::f64::consts::TAU * hz / RATE as f64).sin())
+                        as i16;
+                    *s = [value, value];
+                }
             }
+            track.insert(self.first, pcm.len(), Some(&pcm))?;
         }
-        Ok((a, b))
+        Ok(pair)
     }
     fn render(&self, inputs: &Pair, gain: [f32; 2]) -> io::Result<Vec<u8>> {
         let mut pcm = Vec::new();
         let (a, b) = inputs;
+        if a.max_clock_error.max(b.max_clock_error) > 800_000 {
+            return Err(io::Error::other("audio device clock deviation over 80 ms"));
+        }
         let origin = a.origin()?.min(b.origin()?);
-        let stats = mix::mix(a, b, gain, |s| pcm.push(s))?;
+        mix::mix(a, b, gain, |s| pcm.push(s))?;
         let mut output = Vec::with_capacity(SAMPLES * 4);
-        for frame in 0..N as usize {
-            let start = self.index(origin, frame)?;
-            if start < (stats.offset.unsigned_abs() as usize)
-                || start + BLOCK > a.end_from(origin)?.min(b.end_from(origin)?)
-            {
+        let mut begin = sample(self.first, origin)?;
+        let mut copy = |start: usize, end: usize| -> io::Result<()> {
+            if start > end || !a.covers(origin, start..end)? || !b.covers(origin, start..end)? {
                 return Err(io::Error::other("incomplete track coverage"));
             }
-            for sample in &pcm[start..start + BLOCK] {
+            for sample in &pcm[start..end] {
                 for ch in sample {
                     output.extend_from_slice(&ch.to_le_bytes());
                 }
             }
+            Ok(())
+        };
+        let mut remaining = SAMPLES;
+        for &(from, to) in &self.pauses {
+            let end = sample(from, origin)?;
+            if to <= from || end < begin || end - begin > remaining {
+                return Err(io::Error::other("invalid pause interval"));
+            }
+            copy(begin, end)?;
+            remaining -= end - begin;
+            begin = sample(to, origin)?;
         }
+        copy(begin, begin + remaining)?;
         pcm.fill([0, 0]);
         Ok(output)
     }
+}
+fn wait_for(t: u64) -> io::Result<()> {
+    let ticks = t.saturating_sub(super::clock_now()?);
+    if ticks > TICKS {
+        return Err(io::Error::other("unexpected video clock"));
+    }
+    sleep(Duration::from_nanos(ticks * 100));
+    Ok(())
 }
 fn capture_video(path: &Path, guard: &Guard, mode: Mode) -> io::Result<(Timeline, Pair)> {
     let mut chart = Chart::new()?;
@@ -186,7 +209,8 @@ fn capture_video(path: &Path, guard: &Guard, mode: Mode) -> io::Result<(Timeline
         matches!(mode, Mode::Volatile).then(|| thread::spawn(move || devices(ready, done)));
     let mut timeline = Timeline {
         first: 0,
-        pauses: [Duration::ZERO; N as usize],
+        pauses: Vec::new(),
+        flash: 0,
     };
     let result = (|| -> io::Result<()> {
         if worker.is_some() {
@@ -194,33 +218,36 @@ fn capture_video(path: &Path, guard: &Guard, mode: Mode) -> io::Result<(Timeline
                 .map_err(io::Error::other)?;
             sleep(Duration::from_millis(50));
         }
-        let mut pause = Duration::ZERO;
-        let start = Instant::now();
-        let mut times = 0;
-        let mut worst = 0i64;
+        let mut paused = 0;
+        let mut worst = 0;
         for n in 0..N {
-            if n > 0 && n.is_multiple_of(2) && times < 10 {
-                let p = Instant::now();
-                sleep(Duration::from_millis(30));
-                pause += p.elapsed();
-                times += 1;
+            let slot = n as u64 * TICKS / FPS as u64;
+            if n > 0 {
+                wait_for(timeline.first + slot + paused)?;
+                if n.is_multiple_of(2) && timeline.pauses.len() < 10 {
+                    let begin = super::clock_now()?;
+                    sleep(Duration::from_millis(30));
+                    let end = super::clock_now()?;
+                    timeline.pauses.push((begin, end));
+                    paused += end - begin;
+                }
             }
-            let t = Duration::from_secs_f64(n as f64 / FPS as f64) + pause;
-            sleep((start + t).saturating_duration_since(Instant::now()));
             let (pixels, stamp) = src.read(chart.capture(n)?)?;
+            let stamp = u64::try_from(stamp).map_err(io::Error::other)?;
             if n == 0 {
-                timeline.first = u64::try_from(stamp).map_err(io::Error::other)?;
+                timeline.first = stamp;
             }
-            timeline.pauses[n as usize] = pause;
-            worst = worst.max((stamp - timeline.first as i64 - (t.as_nanos() / 100) as i64).abs());
+            if n == FPS {
+                timeline.flash = stamp;
+            }
+            worst = worst.max(stamp.abs_diff(timeline.first + slot + paused));
             sink.write_all(pixels)?;
         }
-        sleep(
-            (start + Duration::from_millis(2100) + pause).saturating_duration_since(Instant::now()),
-        );
+        wait_for(timeline.first + 21_000_000 + paused)?;
         println!(
-            "verified_video_frames={N} pauses={times} pause_ms={} max_source_offset_us={}",
-            pause.as_millis(),
+            "verified_video_frames={N} pauses={} pause_ms={} max_source_offset_us={}",
+            timeline.pauses.len(),
+            paused / 10_000,
             worst / 10
         );
         if worst > 800_000 {
@@ -249,27 +276,7 @@ fn capture_video(path: &Path, guard: &Guard, mode: Mode) -> io::Result<(Timeline
     };
     Ok((timeline, tracks))
 }
-fn verify_tones(decoded: &[u8], gain: [f32; 2]) -> io::Result<()> {
-    for second in 0..2 {
-        for (freq, expected) in [(440., gain[0]), (880., gain[1])] {
-            let projection = (0..2400)
-                .map(|i| {
-                    let index = (second * RATE as usize + i) * 4;
-                    let sample = i16::from_le_bytes([decoded[index], decoded[index + 1]]);
-                    sample as f64 * (std::f64::consts::TAU * freq * i as f64 / RATE as f64).sin()
-                })
-                .sum::<f64>()
-                / 1200.;
-            if (expected > 0. && projection < 3000.) || (expected == 0. && projection.abs() > 600.)
-            {
-                return Err(io::Error::other(format!(
-                    "tone mismatch second={second} hz={freq}"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
+// Verify each muxed stream in memory before publishing any fixture.
 pub fn run(volatile: bool) -> io::Result<()> {
     let _runtime = capture::Runtime::start()?;
     let mode = if volatile {
@@ -282,29 +289,28 @@ pub fn run(volatile: bool) -> io::Result<()> {
     let path = dir.join("silent.webm");
     let guard = Guard::start(None)?;
     let (timeline, tracks) = capture_video(&path, &guard, mode)?;
-    let probe = guard.output(ffmpeg().arg("-i").arg(&path).args([
-        "-an",
-        "-vf",
-        "crop=4:4:48:220,format=gray",
-        "-fps_mode",
-        "passthrough",
-        "-f",
-        "rawvideo",
-        "pipe:1",
-    ]))?;
-    if !probe.status.success()
-        || probe.stdout.len() != N as usize * 16
-        || probe
-            .stdout
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .enumerate()
-            .any(|(n, p)| (p[0] > 200) != n.is_multiple_of(FPS as usize))
-    {
-        return Err(io::Error::other("silent video markers failed"));
+    let audio = guard.output(
+        Command::new("ffprobe")
+            .creation_flags(0x08000000)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=index",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&path),
+    )?;
+    if !audio.status.success() || !audio.stdout.is_empty() {
+        return Err(io::Error::other(
+            "silent source contains an audio stream or probe failed",
+        ));
     }
-    println!("mode=silent frames={N} verified=true");
+    mux::check_video(&guard, &fs::read(&path)?)?;
+    println!("mode=silent frames={N} flash_and_pts=ok");
     for (label, gain) in [
         ("system", [1., 0.]),
         ("microphone", [0., 1.]),
@@ -320,27 +326,14 @@ pub fn run(volatile: bool) -> io::Result<()> {
             &pcm,
         )?;
         pcm.fill(0);
-        let mut decoded = pipe(
-            &guard,
-            ffmpeg().args([
-                "-i", "pipe:0", "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1",
-            ]),
-            &muxed,
-        )?;
-        if decoded.len() != 4 * SAMPLES {
-            return Err(io::Error::other(format!(
-                "decoded audio length {}",
-                decoded.len()
-            )));
+        let flashes = mux::check_video(&guard, &muxed.stdout)?;
+        let signal = mux::check_audio(&guard, &muxed.stdout, flashes, (!volatile).then_some(gain))?;
+        if !volatile {
+            fs::write(dir.join(format!("{label}.webm")), &muxed.stdout)?;
         }
-        if matches!(mode, Mode::Fixture) {
-            verify_tones(&decoded, gain)?;
-            fs::write(dir.join(format!("{label}.webm")), &muxed)?;
-        }
-        muxed.fill(0);
-        decoded.fill(0);
+        muxed.stdout.fill(0);
         println!(
-            "mode={label} samples={SAMPLES} verified=true saved={}",
+            "mode={label} samples={SAMPLES} packet_coverage=ok mux_pts=ok signal={signal} device_sync=unverified saved={}",
             !volatile
         );
     }
@@ -350,27 +343,75 @@ pub fn run(volatile: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn omit_all_pause_samples_from_both_tracks() {
-        let mut t = Timeline {
-            first: 1_000_000,
-            pauses: [Duration::ZERO; N as usize],
+    fn remove_exact_qpc_interval_without_shifting_neighbor_samples() {
+        // Place an impulse only during a 10 ms pause, deliberately between
+        // video slots. Preserve the distinct samples immediately before/after.
+        let mut pair = Pair::default();
+        let first = 1_000_000;
+        let mut timeline = Timeline {
+            first,
+            flash: first + TICKS + 100_000,
+            pauses: vec![(first + 800_000, first + 900_000)],
         };
-        for n in 0..N as usize {
-            t.pauses[n] = Duration::from_millis(30 * (n as u64 / 2).min(10));
+        let mut raw = vec![[0; 2]; SAMPLES + 480];
+        raw[3839] = [1; 2];
+        raw[3840..4320].fill([32767; 2]);
+        raw[4320] = [2; 2];
+        pair.0.insert(first, raw.len(), Some(&raw)).unwrap();
+        pair.1.insert(first, raw.len(), Some(&raw)).unwrap();
+        for gain in [[1., 0.], [0., 1.], [0.5, 0.5]] {
+            let pcm = timeline.render(&pair, gain).unwrap();
+            assert_eq!(pcm.len(), SAMPLES * 4);
+            assert_eq!(&pcm[3839 * 4..3841 * 4], &[1, 0, 1, 0, 2, 0, 2, 0]);
+            assert!(!pcm.contains(&255));
         }
-        assert_eq!(
-            t.index(t.first, N as usize - 1).unwrap() + BLOCK,
-            SAMPLES + 14400
-        );
-        assert!(t.index(t.first + 1, 0).is_err());
+        timeline.pauses[0].1 += 10_000;
+        assert!(timeline.render(&pair, [0.5, 0.5]).is_err());
+        timeline.pauses[0].1 -= 110_000;
+        assert!(timeline.render(&pair, [0.5, 0.5]).is_err());
+    }
+    #[test]
+    fn silent_packets_are_covered_but_missing_packets_are_not() {
+        let first = 1_000_000;
+        let mut t = Timeline {
+            first,
+            flash: first + TICKS,
+            pauses: vec![],
+        };
+        let mut pair = Pair::default();
+        pair.0.insert(first, SAMPLES + 480, None).unwrap();
+        pair.1.insert(first, 480, None).unwrap();
+        pair.1.insert(first + 200_000, SAMPLES - 480, None).unwrap();
+        assert!(t.render(&pair, [0.5, 0.5]).is_err());
+        // This gap may be discarded only if it really was inside a pause.
+        t.pauses.push((first + 100_000, first + 200_000));
+        assert_eq!(t.render(&pair, [0.5, 0.5]).unwrap(), vec![0; SAMPLES * 4]);
+        pair.0.max_clock_error = 800_001;
+        assert!(t.render(&pair, [0.5, 0.5]).is_err());
+    }
+    #[test]
+    fn ten_pauses_and_an_independent_flash_follow_a_continuous_track() {
+        let first = 500_000;
+        // 7 pauses before the second flash, plus 9 ms of actual WGC jitter.
+        let t = Timeline {
+            first,
+            flash: first + TICKS + 2_190_000,
+            pauses: (1..=10u64)
+                .map(|n| {
+                    let start = first + n * 2 * TICKS / FPS as u64 + (n - 1) * 300_000;
+                    (start, start + 300_000)
+                })
+                .collect(),
+        };
         let tracks = t.fixture().unwrap();
         for gain in [[1., 0.], [0., 1.], [0.5, 0.5]] {
             let pcm = t.render(&tracks, gain).unwrap();
-            assert_eq!(pcm.len(), SAMPLES * 4);
-            verify_tones(&pcm, gain).unwrap();
-            assert!(verify_tones(&pcm, [0., 0.]).is_err());
+            let offsets = mux::verify_tones(&pcm, gain).unwrap();
+            assert!(
+                offsets[0].iter().all(|&n| n < 8)
+                    && offsets[1].iter().all(|&n| n.abs_diff(48_432) < 8)
+            );
+            assert!(mux::verify_tones(&pcm, [0., 0.]).is_err());
         }
-        t.pauses[N as usize - 1] += Duration::from_millis(10);
-        assert!(t.render(&tracks, [0.5, 0.5]).is_err());
     }
 }

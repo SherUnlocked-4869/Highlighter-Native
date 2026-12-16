@@ -12,6 +12,8 @@ pub struct Track {
     start_position: Option<u64>,
     pub max_clock_error: u64,
     pcm: Vec<Stereo>,
+    // WASAPI silence is a valid packet. A hole filled with zeroes isn't.
+    valid: Vec<bool>,
     pub gaps: usize,
     pub overlaps: usize,
 }
@@ -23,12 +25,18 @@ impl Track {
     pub fn origin(&self) -> io::Result<u64> {
         self.first.ok_or(io::Error::other("empty audio track"))
     }
-    pub fn end_from(&self, origin: u64) -> io::Result<usize> {
-        Ok(frames(
+    pub fn covers(&self, origin: u64, range: std::ops::Range<usize>) -> io::Result<bool> {
+        let offset = frames(
             self.origin()?
                 .checked_sub(origin)
                 .ok_or(io::Error::other("origin after stream"))?,
-        )? + self.pcm.len())
+        )?;
+        Ok(range.start <= range.end
+            && range.start >= offset
+            && self
+                .valid
+                .get(range.start - offset..range.end - offset)
+                .is_some_and(|v| v.iter().all(|b| *b)))
     }
     // Anchor each endpoint once to the shared QPC. Packet timestamp jitter
     // must not turn into silence or truncated audio on a continuous device clock.
@@ -66,10 +74,12 @@ impl Track {
         if start > self.pcm.len() {
             self.gaps += start - self.pcm.len();
             self.pcm.resize(start, [0; 2]);
+            self.valid.resize(start, false);
         }
         let skip = (self.pcm.len() - start).min(count);
         self.overlaps += skip;
         if skip < count {
+            self.valid.resize(end, true);
             if let Some(p) = pcm {
                 self.pcm.extend_from_slice(&p[skip..]);
             } else {
@@ -123,7 +133,10 @@ pub fn mix(
     for n in 0..total {
         let a = n.checked_sub(offsets[0]).and_then(|i| system.pcm.get(i));
         let b = n.checked_sub(offsets[1]).and_then(|i| mic.pcm.get(i));
-        stats.paired += usize::from(a.is_some() && b.is_some());
+        stats.paired += usize::from(
+            n.checked_sub(offsets[0]).and_then(|i| system.valid.get(i)) == Some(&true)
+                && n.checked_sub(offsets[1]).and_then(|i| mic.valid.get(i)) == Some(&true),
+        );
         let a = a.copied().unwrap_or_default();
         let b = b.copied().unwrap_or_default();
         let mut stereo = [0; 2];
@@ -197,6 +210,9 @@ mod tests {
         assert_eq!(t.pcm[959], [0, 0]);
         assert_eq!(t.pcm[1439], [9, 1]);
         assert_eq!(t.pcm[1440], [4, 6]);
+        assert_eq!(mix(&t, &t, [1., 0.], |_| {}).unwrap().paired, 1200);
+        assert!(!t.covers(10, 0..960).unwrap());
+        assert!(t.covers(10, 960..1440).unwrap());
         assert!(t.insert(0, 480, None).is_err());
         assert!(t.insert(u64::MAX, 480, None).is_err());
         assert!(t.insert(300010, 480, Some(&[[0; 2]])).is_err());
