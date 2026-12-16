@@ -21,6 +21,10 @@ pub struct Provider {
     pub name: String,
     pub base_url: String,
     pub protocol: String,
+    #[serde(default)]
+    pub preset_id: String,
+    #[serde(default)]
+    pub models_verified: bool,
     pub enabled: bool,
     #[serde(skip)]
     pub has_api_key: bool,
