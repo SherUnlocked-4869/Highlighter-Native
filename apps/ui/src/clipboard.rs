@@ -1286,7 +1286,9 @@ impl Render for Panel {
         let recording = self.recording.is_some();
         let selected = self.selected;
         let revision = self.intent;
-        self.resize_grid(window);
+        let resizing = crate::window_frame::resizing(window);
+        self.resize_grid(window, resizing);
+        self.sheet.reflow(resizing, &self.nav.scroll);
         for old in self.history.retired.drain(..) {
             cx.drop_image(old, Some(&mut *window));
         }
@@ -1366,6 +1368,7 @@ impl Render for Panel {
                                 let Some(view)=owner.upgrade() else{return div().into_any_element()};
                                 let panel = view.read(cx);
                                 let element = panel.render_line(line, &owner);
+                                if resizing {return element;}
                                 let wanted = panel.line_tiles(line);
                                 if !wanted.is_empty() {
                                     let weak = owner.clone();
@@ -1383,7 +1386,7 @@ impl Render for Panel {
                 self.nav.button(Stop::More,("more",revision),"加载下一页",false)
                     .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
             ))
-            .child(self.footer(pinned, revision, cx))
+            .child(self.footer(pinned, revision, window.viewport_size().width < px(432.), cx))
             .when_some(self.menu,|root,menu|root.child(self.image_menu(menu,window,cx)))
     }
 }

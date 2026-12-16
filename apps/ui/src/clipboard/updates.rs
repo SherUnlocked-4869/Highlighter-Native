@@ -102,6 +102,7 @@ impl Panel {
     // disappear immediately and must never be actionable via a stale press.
     pub(super) fn arrival(&mut self, id: usize, before: usize, cx: &mut Context<Self>) {
         self.invalidate_intent();
+        self.grid.invalidate_label(id);
         self.persist(cx);
         if self.parked {
             return;
@@ -140,7 +141,7 @@ impl Panel {
     pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
-        self.grid.clear_hits();
+        self.grid.clear_labels();
         self.persist(cx);
         // Hidden sessions still update counts and persist opted-in records.
         // Delay filtering and layout, except for an explicit preview or query.

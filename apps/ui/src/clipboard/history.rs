@@ -153,6 +153,9 @@ impl Thumbnail {
     pub(super) fn is_some(&self) -> bool {
         self.0.is_some()
     }
+    pub(super) fn ready(&self) -> Option<&Arc<RenderImage>> {
+        self.0.as_ref()?.rendered.get()
+    }
     pub(super) fn as_ref(&self) -> Option<&Arc<RenderImage>> {
         let tile = self.0.as_ref()?;
         let Some(source) = &tile.source else {
@@ -395,6 +398,8 @@ impl Item {
 #[derive(Default)]
 pub(super) struct History {
     items: Vec<Item>,
+    // At most the active page window (150 IDs), never the entire archive.
+    grid_slots: std::collections::HashMap<usize, AtomicUsize>,
     limits: ClipboardLimits,
     pub(super) storage: ClipboardStorage,
     pub(super) disk: Arc<AtomicUsize>,
@@ -436,19 +441,28 @@ impl History {
     // A grid keeps at most VIEW entries. Size tiles against that bound and
     // discard textures from retired pages, without decoding offscreen images.
     pub(super) fn trim_grid(&mut self, rows: &[usize]) {
-        if self.pixels == 0 {
-            return;
-        }
+        self.grid_slots.clear();
+        self.grid_slots
+            .extend(rows.iter().map(|&id| (id, AtomicUsize::new(usize::MAX))));
+        let mut missing = rows.len();
         let budget = self.storage.thumbnails_mib << 20;
         let edge = ((budget / super::grid::VIEW / 4) as f64).sqrt().min(240.) as u32;
-        let visible: std::collections::HashSet<usize> = rows.iter().copied().collect();
-        for item in &mut self.items {
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if self.pixels == 0 && missing == 0 {
+                break;
+            }
+            let visible = self.grid_slots.get_mut(&item.id);
+            let keep = visible.is_some();
+            if let Some(slot) = visible {
+                *slot.get_mut() = index;
+                missing -= 1;
+            }
             let Some(tile) = &mut item.thumbnail.0 else {
                 continue;
             };
             let resize = tile.edge != edge;
             tile.edge = edge;
-            if (resize || !visible.contains(&item.id))
+            if (resize || !keep)
                 && let Some(thumb) = item.thumbnail.release()
             {
                 self.retired.push(thumb);
@@ -555,7 +569,20 @@ impl History {
         true
     }
     pub fn get(&self, id: usize) -> Option<&Item> {
-        self.items.iter().find(|v| v.id == id)
+        // A listener may have moved the saved record. Reuse a position only
+        // when its immutable ID still matches, otherwise repair it on demand.
+        let slot = self.grid_slots.get(&id);
+        if let Some(slot) = slot
+            && let Some(item) = self.items.get(slot.load(Ordering::Relaxed))
+            && item.id == id
+        {
+            return Some(item);
+        }
+        let (index, item) = self.items.iter().enumerate().find(|(_, v)| v.id == id)?;
+        if let Some(slot) = slot {
+            slot.store(index, Ordering::Relaxed);
+        }
+        Some(item)
     }
     pub fn len(&self) -> usize {
         self.items.len()

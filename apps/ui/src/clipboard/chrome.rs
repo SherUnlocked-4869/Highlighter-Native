@@ -253,14 +253,21 @@ impl Panel {
             })
     }
 
-    pub(super) fn footer(&self, pinned: bool, revision: u64, cx: &mut Context<Self>) -> Div {
+    pub(super) fn footer(
+        &self,
+        pinned: bool,
+        revision: u64,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let padding = px(if narrow { 5. } else { 9. });
         let mut footer = div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(7.))
+            .gap(px(if narrow { 4. } else { 7. }))
             .h(px(45.))
-            .pl(px(18.))
+            .pl(px(if narrow { 12. } else { 18. }))
             .pr(px(12.))
             .border_t_1()
             .border_color(rgb(0xdce4ee));
@@ -271,12 +278,13 @@ impl Panel {
                 .get(action.id)
                 .is_some_and(|v| v.thumbnail.is_some());
             footer = footer
-                .child(self.copy_button(copy, false, cx))
-                .child(self.copy_button(copy, true, cx))
+                .child(self.copy_button(copy, false, cx).px(padding))
+                .child(self.copy_button(copy, true, cx).px(padding))
                 .when(!image || self.preview, |v| {
                     v.child(
                         self.nav
                             .button(Stop::Preview, action.key("detail"), "查看全文", false)
+                            .px(padding)
                             .aria_expanded(self.preview)
                             .tooltip(|_, cx| cx.new(|_| grid::Hint("Space")).into())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -295,6 +303,7 @@ impl Panel {
                             if pinned { "取消置顶" } else { "置顶" },
                             false,
                         )
+                        .px(padding)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if action.valid(this.selected, this.intent) {
                                 this.pin(cx);
@@ -304,6 +313,7 @@ impl Panel {
                 .child(
                     self.nav
                         .button(Stop::Remove, action.key("delete"), "删除", false)
+                        .px(padding)
                         .tooltip(|_, cx| cx.new(|_| grid::Hint("Delete")).into())
                         .text_color(rgb(0xad3e35))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -314,7 +324,10 @@ impl Panel {
                 );
         } else {
             let disabled = |id: &'static str, name| {
-                button(id, name, id == "copy").opacity(0.5).cursor_default()
+                button(id, name, id == "copy")
+                    .px(padding)
+                    .opacity(0.5)
+                    .cursor_default()
             };
             footer = footer
                 .child(disabled("copy", "复制"))

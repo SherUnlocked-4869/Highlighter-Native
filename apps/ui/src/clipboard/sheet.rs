@@ -12,9 +12,22 @@ pub(super) struct Sheet {
     anchor: usize,
     caret: usize,
     dragging: bool,
+    fixed_width: Option<gpui::Pixels>,
 }
 
 impl Sheet {
+    // The detail may hold 64 KiB and OCR may be even longer. Keep the last
+    // wrap width during a drag, then reflow once at the final client width.
+    pub(super) fn reflow(&mut self, resizing: bool, scroll: &gpui::ScrollHandle) {
+        if !resizing || self.text.is_empty() {
+            self.fixed_width = None;
+        } else if self.fixed_width.is_none() {
+            let width = scroll.bounds().size.width - px(if self.ocr.is_some() { 26. } else { 36. });
+            if width > px(0.) {
+                self.fixed_width = Some(width);
+            }
+        }
+    }
     fn range(&self) -> std::ops::Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
@@ -76,6 +89,7 @@ impl Panel {
         let start = layout.clone();
         div()
             .w_full()
+            .when_some(self.sheet.fixed_width, |d, width| d.w(width).flex_none())
             .cursor_text()
             .child(styled)
             .on_mouse_down(

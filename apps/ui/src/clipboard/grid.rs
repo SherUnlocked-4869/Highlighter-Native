@@ -33,14 +33,60 @@ impl Render for Hint {
 pub(super) struct Grid {
     cols: usize,
     height: i32,
+    resizing: bool,
+    images: Vec<bool>,
     lines: Vec<Range<usize>>,
     line: Vec<usize>,
     tops: Vec<f32>,
-    hits: RefCell<HashMap<usize, Option<Hit>>>,
+    labels: RefCell<HashMap<usize, Labels>>,
 }
 
-// Cache only short fragments for materialized rows. A deep hit in a long
-// clipboard entry shouldn't require folding the entire text on every hover.
+// Only materialized rows of this page have labels. Avoid timezone conversion,
+// case folding and rebuilding metadata on each mouse move and resize frame.
+struct Labels {
+    description: SharedString,
+    preview: SharedString,
+    hit: Option<Hit>,
+}
+impl Labels {
+    fn new(item: &Item, image: bool, query: &str) -> Self {
+        let description = if image {
+            item.image_label(false)
+        } else {
+            item.text_label(true)
+        };
+        let hit = if image || query.trim().is_empty() {
+            None
+        } else {
+            let query = query.trim().to_lowercase();
+            match &item.content {
+                Content::Text(text) => Hit::find(text, &query),
+                Content::Files(paths) => Hit::find(&item.preview, &query)
+                    .or_else(|| paths.iter().find_map(|path| Hit::find(path, &query))),
+                _ => None,
+            }
+        };
+        Self {
+            description: description.into(),
+            preview: item.preview.clone().into(),
+            hit,
+        }
+    }
+    fn snippet(&self) -> StyledText {
+        let Some(hit) = &self.hit else {
+            return StyledText::new(self.preview.clone());
+        };
+        StyledText::new(hit.fragment.clone()).with_highlights([(
+            hit.hit.clone(),
+            HighlightStyle {
+                background_color: Some(rgb(0xc8e2ff).into()),
+                color: Some(rgb(0x174d94).into()),
+                ..Default::default()
+            },
+        )])
+    }
+}
+
 struct Hit {
     fragment: SharedString,
     hit: Range<usize>,
@@ -102,7 +148,7 @@ impl Hit {
 }
 
 impl Grid {
-    pub(super) fn new(w: &Window) -> Self {
+    fn geometry(w: &Window) -> (usize, i32) {
         let dpi = w.scale_factor();
         let height = if dpi >= 2.5 {
             64
@@ -117,13 +163,19 @@ impl Grid {
         while cols < 12 && tile(cols).max(height as f32) * dpi > 240. && tile(cols + 1) >= 72. {
             cols += 1;
         }
+        (cols, height)
+    }
+    pub(super) fn new(w: &Window) -> Self {
+        let (cols, height) = Self::geometry(w);
         Self {
             cols,
             height,
+            resizing: false,
+            images: Vec::new(),
             lines: Vec::new(),
             line: Vec::new(),
             tops: Vec::new(),
-            hits: RefCell::default(),
+            labels: RefCell::default(),
         }
     }
     pub(super) fn len(&self) -> usize {
@@ -132,8 +184,11 @@ impl Grid {
     pub(super) fn line_of(&self, index: usize) -> usize {
         self.line.get(index).copied().unwrap_or(0)
     }
-    pub(super) fn clear_hits(&mut self) {
-        self.hits.get_mut().clear();
+    pub(super) fn clear_labels(&mut self) {
+        self.labels.get_mut().clear();
+    }
+    pub(super) fn invalidate_label(&mut self, id: usize) {
+        self.labels.get_mut().remove(&id);
     }
 }
 
@@ -155,6 +210,7 @@ impl Panel {
     // reads up to four tiles in order. Never queue originals or pin a view.
     pub(super) fn request_tiles(&mut self, ids: Vec<usize>, cx: &mut Context<Self>) {
         if self.parked
+            || self.grid.resizing
             || self.preview
                 && self
                     .selected
@@ -315,12 +371,18 @@ impl Panel {
             ..anchor
         });
     }
-    pub(super) fn resize_grid(&mut self, w: &Window) {
-        let grid = Grid::new(w);
-        if grid.cols != self.grid.cols || grid.height != self.grid.height {
+    pub(super) fn resize_grid(&mut self, w: &Window, resizing: bool) {
+        self.grid.resizing = resizing;
+        if resizing {
+            self.tile_jobs.waiting.clear();
+            return;
+        }
+        let (cols, height) = Grid::geometry(w);
+        if cols != self.grid.cols || height != self.grid.height {
             let anchor = self.item_anchor();
-            self.grid = grid;
-            self.reset_grid();
+            self.grid.cols = cols;
+            self.grid.height = height;
+            self.layout_grid();
             if !self.rows.is_empty() {
                 self.scroll_anchor(anchor);
             }
@@ -329,10 +391,21 @@ impl Panel {
     pub(super) fn reset_grid(&mut self) {
         self.tile_jobs.waiting.clear();
         self.history.trim_grid(&self.rows);
+        self.grid.clear_labels();
+        self.grid.images.clear();
+        self.grid.images.extend(self.rows.iter().map(|id| {
+            self.history
+                .get(*id)
+                .is_some_and(|item| item.thumbnail.is_some())
+        }));
+        self.layout_grid();
+    }
+    // The page did not change on resize. Repack its existing image flags only,
+    // preserving thumbnails, search fragments and the first visible entry.
+    fn layout_grid(&mut self) {
         self.grid.lines.clear();
         self.grid.line.clear();
         self.grid.tops.clear();
-        self.grid.clear_hits();
         let mut y = 0.;
         let mut previous_image = false;
         let mut i = 0;
@@ -381,10 +454,7 @@ impl Panel {
         });
     }
     fn image_at(&self, index: usize) -> bool {
-        self.rows
-            .get(index)
-            .and_then(|id| self.history.get(*id))
-            .is_some_and(|v| v.thumbnail.is_some())
+        self.grid.images.get(index).copied().unwrap_or(false)
     }
     pub(super) fn vertical_step(&self, step: isize) -> isize {
         let Some(index) = self.rows.iter().position(|id| Some(*id) == self.selected) else {
@@ -403,17 +473,17 @@ impl Panel {
         let current = self.selected == Some(id);
         let weak = owner.clone();
         let image = item.thumbnail.is_some();
-        let description = gpui::SharedString::from(if image {
-            item.image_label(false)
-        } else {
-            item.text_label(true)
-        });
+        let mut labels = self.grid.labels.borrow_mut();
+        let label = labels
+            .entry(id)
+            .or_insert_with(|| Labels::new(item, image, &self.query));
+        let description = label.description.clone();
         let row = div()
             .id(("clip", id))
             .role(Role::ListItem)
             .when(image, |r| r.aria_label(description.clone()))
             .when(!image, |r| {
-                r.aria_label(item.preview.clone())
+                r.aria_label(label.preview.clone())
                     .aria_description(if item.pinned {
                         SharedString::from(format!("置顶 · {description}"))
                     } else {
@@ -454,7 +524,12 @@ impl Panel {
                 });
             });
         if image {
-            let thumb = item.thumbnail.as_ref().cloned();
+            let thumb = if self.grid.resizing {
+                item.thumbnail.ready()
+            } else {
+                item.thumbnail.as_ref()
+            }
+            .cloned();
             let weak = owner.clone();
             return row
                 .on_mouse_down(MouseButton::Right, move |event, w, cx| {
@@ -496,7 +571,7 @@ impl Panel {
                 .justify_center()
                 .when(thumb.is_none(), |d| {
                     d.text_size(px(11.)).text_color(rgb(0x718195)).child(
-                        if item.tile_request().is_some() {
+                        if self.grid.resizing || item.tile_request().is_some() {
                             "…"
                         } else {
                             "无法读取图片"
@@ -522,7 +597,7 @@ impl Panel {
                     )
                 });
         }
-        let summary = self.snippet(item);
+        let summary = label.snippet();
         row.h(px(64.))
             .w_full()
             .relative()
@@ -588,33 +663,6 @@ impl Panel {
                             .child(div().min_w_0().text_ellipsis().child(description)),
                     ),
             )
-    }
-    fn snippet(&self, item: &Item) -> StyledText {
-        let query = self.query.trim();
-        if query.is_empty() {
-            return StyledText::new(SharedString::from(item.preview.clone()));
-        }
-        let mut hits = self.grid.hits.borrow_mut();
-        let hit = hits.entry(item.id).or_insert_with(|| {
-            let query = query.to_lowercase();
-            match &item.content {
-                Content::Text(text) => Hit::find(text, &query),
-                Content::Files(list) => Hit::find(&item.preview, &query)
-                    .or_else(|| list.iter().find_map(|s| Hit::find(s, &query))),
-                _ => None,
-            }
-        });
-        let Some(hit) = hit else {
-            return StyledText::new(SharedString::from(item.preview.clone()));
-        };
-        StyledText::new(hit.fragment.clone()).with_highlights([(
-            hit.hit.clone(),
-            HighlightStyle {
-                background_color: Some(rgb(0xc8e2ff).into()),
-                color: Some(rgb(0x174d94).into()),
-                ..Default::default()
-            },
-        )])
     }
     pub(super) fn render_line(&self, line: usize, owner: &WeakEntity<Self>) -> AnyElement {
         let Some(range) = self.grid.lines.get(line) else {
