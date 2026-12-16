@@ -81,7 +81,6 @@ impl Panel {
             .shadow_lg()
             .rounded_lg()
             .on_mouse_down_out(
-                MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     cx.notify();

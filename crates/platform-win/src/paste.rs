@@ -1,5 +1,6 @@
 //! Only the tray host sees the control that preceded the panel. Associate
 //! that identity with this opening, without retaining any clipboard content.
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
     core::w,

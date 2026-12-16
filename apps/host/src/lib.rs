@@ -533,9 +533,6 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             std::process::exit(2)
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if real_tray {
-                preferences::restore(hwnd);
-            }
             if show_home {
                 // A second shortcut can arrive between mutex creation and CreateWindowExW.
                 for _ in 0..40 {
