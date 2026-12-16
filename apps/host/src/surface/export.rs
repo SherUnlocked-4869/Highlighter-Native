@@ -13,9 +13,12 @@ thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 fn write(image: dib::Packed) -> Outcome {
+    #[cfg(not(test))]
     let directory = std::env::current_exe()
         .map_err(|_| "无法确定截图目录")?
         .with_file_name("Screenshots");
+    #[cfg(test)]
+    let directory = super::capture_probe::staging().join("Screenshots");
     if let Err(error) = fs::create_dir(&directory)
         && error.kind() != std::io::ErrorKind::AlreadyExists
     {

@@ -1,4 +1,6 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
+#[cfg(test)]
+mod capture_probe;
 mod dib;
 mod edges;
 mod editor;
