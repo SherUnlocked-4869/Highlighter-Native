@@ -37,7 +37,7 @@ fn wait_window(pid: u32, host: bool) -> io::Result<HWND> {
     Err(io::Error::other("visible window timed out"))
 }
 
-fn measure(inline: bool, round: u32, warm: bool) -> io::Result<()> {
+fn measure(inline: bool, round: u32, warm: bool, attempts: u32, expire: bool) -> io::Result<()> {
     let screen = secondary().ok_or(io::Error::other("no secondary"))?;
     let label = if inline {
         "inline"
@@ -63,7 +63,8 @@ fn measure(inline: bool, round: u32, warm: bool) -> io::Result<()> {
             let host = wait_window(pid, true)?;
             sleep(Duration::from_millis(100));
             let base = snapshot(pid)?;
-            for attempt in 0..2 {
+            let mut previous_ui = None;
+            for attempt in 0..attempts {
                 let start = Instant::now();
                 let mut reply = 0;
                 for msg in [REOPEN, UI_PID] {
@@ -80,6 +81,14 @@ fn measure(inline: bool, round: u32, warm: bool) -> io::Result<()> {
                         return Err(io::Error::other("host timeout"));
                     }
                 }
+                if warm
+                    && (reply == 0
+                        || reply == pid as usize
+                        || previous_ui.is_some_and(|p| p != reply))
+                {
+                    return Err(io::Error::other("unexpected warm process change"));
+                }
+                previous_ui = Some(reply);
                 let window = wait_window(reply as _, false)?;
                 let elapsed = start.elapsed().as_micros();
                 let mut rect = RECT::default();
@@ -104,10 +113,10 @@ fn measure(inline: bool, round: u32, warm: bool) -> io::Result<()> {
                     base.private, opened.private, closed.private, opened.processes
                 );
             }
-            if warm {
+            if expire {
                 sleep(Duration::from_secs(61));
                 let end = snapshot(pid)?;
-                println!(
+                eprintln!(
                     "after_61s_private_bytes={} processes={}",
                     end.private, end.processes
                 );
@@ -139,11 +148,18 @@ pub fn compare(rounds: u32) -> io::Result<()> {
     println!("mode,round,attempt,visible_us,before_bytes,opened_bytes,closed_bytes,process_count");
     for round in 0..rounds {
         let first = round % 2 == 0;
-        measure(first, round, false)?;
-        measure(!first, round, false)?;
+        measure(first, round, false, 2, false)?;
+        measure(!first, round, false, 2, false)?;
     }
     Ok(())
 }
 pub fn warm() -> io::Result<()> {
-    measure(false, 0, true)
+    measure(false, 0, true, 2, true)
+}
+pub fn warm_cycles() -> io::Result<()> {
+    println!("mode,round,attempt,visible_us,before_bytes,opened_bytes,closed_bytes,process_count");
+    for (round, hot) in [33, 33, 34].into_iter().enumerate() {
+        measure(false, round as u32, true, hot + 1, round == 2)?;
+    }
+    Ok(())
 }
