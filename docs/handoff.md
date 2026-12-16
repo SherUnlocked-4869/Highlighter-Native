@@ -1,6 +1,6 @@
 # Highlighter Native 新会话交接
 
-2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。三项工具代码截至 `2d2cbce`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[截图、划词与文字剪贴板](benchmarks/desktop-tools.md)和[操作说明](tools-guide.txt)。
+2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。三项工具第二版代码截至 `1602f5e`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[三项工具第二版](benchmarks/tools-media.md)和[操作说明](tools-guide.txt)。
 
 ## 用户最新要求，优先执行
 
@@ -16,11 +16,11 @@
 
 ## 接续优先级
 
-1. **截图与贴图**。已有[可撤销标注](../apps/host/src/surface/editor.rs)、放大镜和键盘选区调整、实心遮挡、[PNG 输出](benchmarks/screenshot-save.md)及[穿透保护](benchmarks/pin-pass-guard.md)。新控件需要真实交互证据，勿重跑旧的 200 轮截图基准。涉及输出像素时只用自有脱敏图卡。
-2. **划词工具**。[托盘](benchmarks/tray-tools.md)按本次会话启用 Ctrl+Shift+F8，使用[副屏 UIA 浮条](benchmarks/selection-toolbar.md)。重点是兼容性、焦点不丢失及条件变化时可靠取消。只在经允许的脱敏前台环境下验证，不能借正在使用的窗口读取文字。
-3. **剪贴板**。已有 Ctrl+Shift+F9、[文字面板与会话历史](../apps/ui/src/clipboard.rs)、[隐私格式及序号保护](benchmarks/clipboard-native.md)，默认关闭监听。真实副屏脱敏面板已跑一次。后续区分用户主动复制与[受控目标投递](benchmarks/paste-target-guard.md)，不要把内存或模拟证据记成系统实贴。旧隔离窗口站失败条件未改变，禁止重复创建和改用用户剪贴板。
+1. **截图与贴图**。已有可撤销标注、放大镜、像素微调、实心遮挡、[PNG 输出](benchmarks/screenshot-save.md)及[穿透保护](benchmarks/pin-pass-guard.md)。[副屏编辑与文件解码](benchmarks/capture-gesture.md)的定向命令已成功退出，未留存逐条输出。勿为补日志重跑或重测旧的 200 轮截图基准。后续以真实输入、跨 DPI 物理拖动或新发现的具体问题为准。
+2. **划词工具**。[托盘](benchmarks/tray-tools.md)启用 Ctrl+Shift+F8，按需显示[副屏 UIA 浮条](benchmarks/selection-toolbar.md)。[自有 EDIT 上的真实 UIA](benchmarks/selection-owned-edit.md)已经验证密码拒绝、同文异位和非激活定位。第三方取词和前台焦点需经允许的脱敏环境，不能借正在使用的窗口读取文字。
+3. **剪贴板**。Ctrl+Shift+F9 打开[会话面板](../apps/ui/src/clipboard.rs)。[混合格式](benchmarks/clipboard-formats.md)和监听默认关闭。已跑一次[GPUI 图片预览、OCR、原生 EDIT 投递](benchmarks/tools-media.md)，仅用自有输入框和 EM_REPLACESEL。禁止记成系统 WM_PASTE 通过。旧隔离窗口站失败条件未改变，禁止重复创建和改用用户剪贴板。三个工具的跳过历史标记只验了发布顺序和失败中止，未实测系统发布。
 
-编译通过，19 个新增定向用例通过，另有一次副屏 9 个检查点。详见[本轮范围与未测项](benchmarks/desktop-tools.md)。不因更新文档、切换会话或打包重测。先保留旧录制失败和托盘未验收，不查旧任务、不等、不重启。历史资料见[第五轮](benchmarks/stage-a-round5.md)及[第四轮](benchmarks/stage-a-round4.md)。
+[第二版](benchmarks/tools-media.md)编译通过，8 个有测试框架明细的新增用例通过，另有副屏联合场景和截图命令记录。[第一版](benchmarks/desktop-tools.md)的 19 个用例和副屏 9 个检查点按当时源码保留。不因更新文档、切换会话或打包重测。先保留旧录制失败和托盘未验收，不查旧任务、不等、不重启。历史资料见[第五轮](benchmarks/stage-a-round5.md)及[第四轮](benchmarks/stage-a-round4.md)。
 
 ## 历史记录 · 录制诊断已搁置
 
@@ -53,5 +53,5 @@
 
 - 先核对当前路径、Git 状态和最新提交。只读 [AGENTS.md](../AGENTS.md)、[进度顶部](progress.md)、[第三轮报告](benchmarks/stage-a-round3.md)及[重写方案第 7–9 节](rust-rewrite-decision-2026-12-16.md#7-怎样证明性能和交互真的改善)中与当前任务有关的部分。旧报告记录当时状态，长测结果以本交接和最新日志为准。
 - 仅 Windows 11 x64，Rust、GPUI 0.3.0 和 Windows 原生 API。默认独立 UI 关窗即退。原版 `F:\workspace\Highlighter` 仅供只读核对源码与测试，不改安装、用户数据和自启动，不参考其他分支、废弃方案或 Highlighter-rust。
-- 可见窗口只放副屏，找不到副屏先征得同意。使用脱敏样本与仓库内独立 `.tmp*/`，清理本次临时文件。保留已有 `dist/` 证据和样机，不提交本机数据。当前三项工具为 `dist/Highlighter-Native-0.1.0-tools-win-x64.zip`。旧版 `stage-a5` 保留实验程序，不具备这些新增入口。
+- 可见窗口只放副屏，找不到副屏先征得同意。使用脱敏样本与仓库内独立 `.tmp*/`，清理本次临时文件。保留已有 `dist/` 证据和样机，不提交本机数据。当前三项工具为 `dist/Highlighter-Native-0.1.0-tools2-win-x64.zip`。第一版 `tools` 和旧版 `stage-a5` 保留，不覆盖。
 - 自主实施，按独立功能小粒度本地提交，不推送。更新进度时分开写明代码完成、编译、自动化通过、实机通过、失败及未测。不要只输出计划或再次要求用户选择框架。
