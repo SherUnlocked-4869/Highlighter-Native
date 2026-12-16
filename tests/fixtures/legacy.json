@@ -1,0 +1,8 @@
+[
+  {"name":"default","tray":false,"settings":{}},
+  {"name":"tray","tray":true,"settings":{"ocr":{"hotStart":false}}},
+  {"name":"preload","tray":true,"settings":{"ocr":{"hotStart":true}}},
+  {"name":"clipboard","tray":true,"settings":{"ocr":{"hotStart":false},"clipboard":{"enabled":true},"selectionToolbar":{"enabled":true}}},
+  {"name":"after-load","tray":true,"settings":{"ocr":{"hotStart":false}}},
+  {"name":"host-only","tray":true,"settings":{"ocr":{"hotStart":false},"clipboard":{"enabled":false},"selectionToolbar":{"enabled":false}}}
+]

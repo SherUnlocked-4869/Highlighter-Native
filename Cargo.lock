@@ -2001,6 +2001,7 @@ version = "0.1.0"
 dependencies = [
  "platform-win",
  "png",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
