@@ -130,13 +130,20 @@ pub(super) fn payload(
     body
 }
 
+/// Only provider-published stream fields are displayed. Supplemental text
+/// never becomes a chat message or a part of the copied answer.
+pub enum Fragment<'a> {
+    Answer(&'a str),
+    Detail(&'a str),
+}
+
 pub fn answer(
     tool: Tool,
     original: &str,
     turns: &[(String, String)],
     question: Option<&str>,
     cancel: &AtomicBool,
-    on_delta: impl FnMut(&str),
+    on_delta: impl FnMut(Fragment<'_>),
 ) -> Result<String, String> {
     let settings = toolbar()?;
     let (feature, level) = match tool {
@@ -154,6 +161,7 @@ pub fn answer(
         json: Vec::new(),
         output: String::new(),
         on_delta,
+        detail_size: 0,
         done: false,
         events: false,
         finished: false,
@@ -174,11 +182,12 @@ struct Stream<F> {
     json: Vec<u8>,
     output: String,
     on_delta: F,
+    detail_size: usize,
     done: bool,
     events: bool,
     finished: bool,
 }
-impl<F: FnMut(&str)> Stream<F> {
+impl<F: FnMut(Fragment<'_>)> Stream<F> {
     fn push(&mut self, chunk: &[u8]) -> Result<bool, String> {
         for part in chunk.split_inclusive(|byte| *byte == b'\n') {
             self.pending.extend_from_slice(part);
@@ -226,7 +235,7 @@ impl<F: FnMut(&str)> Stream<F> {
         }
         if !text.is_empty() {
             self.output.push_str(text);
-            (self.on_delta)(text);
+            (self.on_delta)(Fragment::Answer(text));
         }
         Ok(())
     }
@@ -240,6 +249,28 @@ impl<F: FnMut(&str)> Stream<F> {
             return Err("生成未完成，请检查模型、使用额度和上下文长度".into());
         }
         let choice = &chunk["choices"][0];
+        let detail = if matches!(
+            kind,
+            "response.reasoning_summary_text.delta"
+                | "response.reasoning_summary.delta"
+                | "response.reasoning.delta"
+        ) {
+            chunk["delta"]
+                .as_str()
+                .or_else(|| chunk["delta"]["text"].as_str())
+        } else {
+            choice["delta"]["reasoning_content"]
+                .as_str()
+                .or_else(|| choice["message"]["reasoning_content"].as_str())
+        };
+        if let Some(text) = detail.filter(|s| !s.is_empty()) {
+            let remaining = (256 * 1024usize).saturating_sub(self.detail_size);
+            let end = text.floor_char_boundary(remaining.min(text.len()));
+            if end > 0 {
+                (self.on_delta)(Fragment::Detail(&text[..end]));
+                self.detail_size += end;
+            }
+        }
         if kind == "response.output_text.delta" {
             if let Some(text) = chunk["delta"].as_str() {
                 self.append(text)?;

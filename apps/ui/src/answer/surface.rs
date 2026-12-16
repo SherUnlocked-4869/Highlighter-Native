@@ -168,11 +168,65 @@ impl Answer {
                 .w_full()
                 .line_height(px(23.8))
                 .mb(px(if i + 1 == self.turns.len() { 4. } else { 18. }));
+            if !turn.detail.is_empty() {
+                let expanded = turn.expanded;
+                let header = div()
+                    .id(("detail", i))
+                    .role(Role::Button)
+                    .aria_label(if expanded {
+                        "收起思考过程"
+                    } else {
+                        "展开思考过程"
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xeaf0f6)))
+                    .child(div().font_family("Segoe Fluent Icons").child("\\u{ea80}"))
+                    .child(div().flex_1().child("思考过程"))
+                    .child(if expanded { "⌃" } else { "⌄" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(turn) = this.turns.get_mut(i) {
+                            turn.expanded = !turn.expanded;
+                            if !turn.expanded {
+                                turn.preview.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        }
+                    }));
+                let body = div()
+                    .id(("detail-text", i))
+                    .px(px(14.))
+                    .pb(px(if expanded { 14. } else { 10. }))
+                    .line_height(px(if expanded { 20.4 } else { 18. }))
+                    .when(!expanded, |d| {
+                        d.max_h(px(60.))
+                            .overflow_y_scroll()
+                            .track_scroll(&turn.preview)
+                    })
+                    .child(turn.detail.clone());
+                reply = reply.child(
+                    div()
+                        .mb(px(16.))
+                        .bg(rgb(0xf5f8fb))
+                        .rounded_md()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(header)
+                        .child(body),
+                );
+            }
             if !turn.answer.text.is_empty() {
                 reply = reply.child(self.body(Part::Result(i), cx));
             }
             let note = match &turn.status {
-                Status::Failed(reason) => Some((format!("错误: {reason}"), DANGER)),
+                Status::Failed(reason) => Some((reason.clone(), DANGER)),
                 Status::Stopped(reason) => Some((reason.to_string(), MUTED)),
                 _ => None,
             };
@@ -185,7 +239,11 @@ impl Answer {
                         .child(note),
                 );
             }
-            if matches!(turn.status, Status::Streaming) && turn.raw.is_empty() && i == 0 {
+            if matches!(turn.status, Status::Streaming)
+                && turn.raw.is_empty()
+                && turn.detail.is_empty()
+                && i == 0
+            {
                 let label = if self.tool == Tool::Translate {
                     "正在翻译..."
                 } else {

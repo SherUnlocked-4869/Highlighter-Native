@@ -58,6 +58,9 @@ struct Turn {
     question: Option<Document>,
     raw: String,
     answer: Document,
+    detail: String,
+    expanded: bool,
+    preview: ScrollHandle,
     status: Status,
 }
 
@@ -67,6 +70,9 @@ impl Turn {
             question: question.map(Document::plain),
             raw: String::new(),
             answer: Document::default(),
+            detail: String::new(),
+            expanded: false,
+            preview: ScrollHandle::new(),
             status: Status::Streaming,
         }
     }
@@ -74,6 +80,7 @@ impl Turn {
 
 enum Update {
     Delta(String),
+    Detail(String),
     Finished(Result<String, String>),
 }
 
@@ -243,12 +250,14 @@ impl Answer {
                 let flag = worker_flag;
                 let result =
                     crate::ai::answer(tool, &original, &turns, asked.as_deref(), &flag, |delta| {
-                        if !flag.load(Ordering::Acquire)
-                            && !delta.is_empty()
-                            && sender
-                                .send_blocking(Update::Delta(delta.to_owned()))
-                                .is_err()
-                        {
+                        if flag.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let message = match delta {
+                            crate::ai::Fragment::Answer(v) => Update::Delta(v.to_owned()),
+                            crate::ai::Fragment::Detail(v) => Update::Detail(v.to_owned()),
+                        };
+                        if sender.send_blocking(message).is_err() {
                             flag.store(true, Ordering::Release);
                         }
                     });
@@ -288,6 +297,7 @@ impl Answer {
         self.stream = Some(cx.spawn_in(w, async move |view, cx| {
             while let Ok(first) = receiver.recv().await {
                 let mut chunk = String::new();
+                let mut detail = String::new();
                 let mut done = None;
                 for item in std::iter::once(first)
                     .chain(std::iter::from_fn(|| receiver.try_recv().ok()))
@@ -295,6 +305,7 @@ impl Answer {
                 {
                     match item {
                         Update::Delta(delta) => chunk.push_str(&delta),
+                        Update::Detail(value) => detail.push_str(&value),
                         Update::Finished(result) => {
                             done = Some(result);
                             break;
@@ -308,6 +319,12 @@ impl Answer {
                             return;
                         }
                         let turn = this.turns.last_mut().unwrap();
+                        if !detail.is_empty() {
+                            turn.detail.push_str(&detail);
+                            if !turn.expanded {
+                                turn.preview.scroll_to_bottom();
+                            }
+                        }
                         turn.raw.push_str(&chunk);
                         turn.status = match done {
                             Some(Ok(text)) => {
@@ -317,7 +334,9 @@ impl Answer {
                             Some(Err(message)) => Status::Failed(message),
                             None => Status::Streaming,
                         };
-                        turn.answer = Document::markdown(&turn.raw, !finished);
+                        if !chunk.is_empty() || finished {
+                            turn.answer = Document::markdown(&turn.raw, !finished);
+                        }
                         if finished {
                             this.finish(w, cx);
                         } else {

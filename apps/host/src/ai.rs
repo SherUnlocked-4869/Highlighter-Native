@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use store::AiPreference;
-pub use stream::answer;
+pub use stream::{Fragment, answer};
 use url::{Host, Url};
 use zeroize::Zeroize;
 
