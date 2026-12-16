@@ -1,6 +1,7 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
 mod dib;
 mod edges;
+mod pin;
 mod placement;
 pub use edges::edges;
 use platform_win::{secondary, wide};
@@ -44,7 +45,7 @@ struct Canvas {
     pen: Option<Pt>,
     editing: bool,
     pinned: bool,
-    pass: bool,
+    pass: pin::Mode,
     caption: Vec<u16>,
     paints: u64,
 }
@@ -117,7 +118,7 @@ impl Canvas {
                 pen: None,
                 editing: false,
                 pinned: false,
-                pass: false,
+                pass: pin::Mode::default(),
                 caption: vec![],
                 paints: 0,
             };
@@ -210,7 +211,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
     unsafe {
         match msg {
-            WM_NCHITTEST if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pass)) => {
+            WM_NCHITTEST
+                if CANVASES.with_borrow(|all| {
+                    all.get(&hwnd).is_some_and(|c| c.pass == pin::Mode::Through)
+                }) =>
+            {
                 return HTTRANSPARENT as isize;
             }
             WM_PAINT => {
@@ -223,6 +228,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 EndPaint(hwnd, &ps);
             }
             WM_LBUTTONDOWN => {
+                if !CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pass.interactive()))
+                {
+                    return 0;
+                }
                 let mut drag = false;
                 update(hwnd, |c| {
                     if c.pinned {
@@ -292,17 +301,20 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         pin.caption = std::mem::take(&mut c.caption);
                         pin.editing = true;
                         pin.pinned = true;
-                        target = Some((pin.screen.x, pin.screen.y, a.w, a.h));
+                        target = Some(pin.screen);
                         *c = pin;
                     }
                 });
-                if let Some((x, y, w, h)) = target {
-                    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
-                    InvalidateRect(hwnd, null_mut(), 0);
+                if let Some(area) = target {
+                    pin::change(hwnd, pin::Request::Place(area));
                 }
             }
             WM_CHAR
                 if wp == 3
+                    && CANVASES.with_borrow(|all| {
+                        all.get(&hwnd)
+                            .is_some_and(|c| c.editing && c.pass.interactive())
+                    })
                     && GetKeyState(VK_CONTROL.into()) < 0
                     && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                     && GetForegroundWindow() == hwnd =>
@@ -310,7 +322,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
                 let packed = CANVASES.with_borrow(|all| {
                     all.get(&hwnd)
-                        .filter(|c| c.editing)
+                        .filter(|c| c.editing && c.pass.interactive())
                         .and_then(dib::Packed::render)
                 });
                 // EmptyClipboard can dispatch more messages. Release the canvas borrow first.
@@ -336,36 +348,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_RBUTTONUP | WM_HOTKEY => {
-                let mut style = None;
-                update(hwnd, |c| {
-                    if c.pinned {
-                        if c.pass {
-                            UnregisterHotKey(hwnd, 3);
-                            c.pass = false
-                        } else if RegisterHotKey(
-                            hwnd,
-                            3,
-                            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-                            VK_F10.into(),
-                        ) != 0
-                        {
-                            c.pass = true
-                        }
-                        style = Some(c.pass);
-                    }
-                });
-                if let Some(pass) = style {
-                    let flags = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                    let mask = WS_EX_TRANSPARENT | WS_EX_LAYERED;
-                    SetWindowLongW(
-                        hwnd,
-                        GWL_EXSTYLE,
-                        if pass { flags | mask } else { flags & !mask } as _,
-                    );
-                    if pass {
-                        SetLayeredWindowAttributes(hwnd, 0, 205, LWA_ALPHA);
-                    }
-                    InvalidateRect(hwnd, null_mut(), 0);
+                if let Some(request) = pin::request(msg, wp, lp) {
+                    pin::change(hwnd, request);
                 }
             }
             WM_GETDPISCALEDSIZE if lp != 0 => {
@@ -406,7 +390,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
-                UnregisterHotKey(hwnd, 3);
+                UnregisterHotKey(hwnd, pin::RECOVER as i32);
                 CANVASES.with_borrow_mut(|m| m.remove(&hwnd));
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
@@ -688,11 +672,11 @@ fn hit_test(pin: HWND) {
         let through = hit == under;
         println!(
             "hotkey_and_pass={} hit_pin={}",
-            CANVASES.with_borrow(|m| m.get(&pin).is_some_and(|c| c.pass)),
+            CANVASES.with_borrow(|m| m.get(&pin).is_some_and(|c| c.pass == pin::Mode::Through)),
             hit == pin
         );
-        if CANVASES.with_borrow(|m| m.get(&pin).is_some_and(|c| c.pass)) {
-            SendMessageW(pin, WM_HOTKEY, 3, 0);
+        if CANVASES.with_borrow(|m| m.get(&pin).is_some_and(|c| c.pass == pin::Mode::Through)) {
+            SendMessageW(pin, WM_HOTKEY, pin::RECOVER, pin::RECOVER_KEYS);
         }
         pump(50);
         let restored = WindowFromPoint(point) == pin;
