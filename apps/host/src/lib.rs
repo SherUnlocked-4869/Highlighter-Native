@@ -134,6 +134,7 @@ struct Host {
     game_mode: bool,
     include_home: bool,
     hide_picker: bool,
+    fast_save: bool,
     restored: u32,
     hotkey: Option<bool>,
     tools: Option<tools::Tools>,
@@ -281,6 +282,17 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             InsertMenuW(
                 m,
                 11,
+                if STATE.with_borrow(|s| s.fast_save) {
+                    MF_CHECKED
+                } else {
+                    MF_STRING
+                },
+                13,
+                w!("快速保存截图到 Screenshots"),
+            );
+            InsertMenuW(
+                m,
+                11,
                 if STATE.with_borrow(|s| s.hide_picker) {
                     MF_STRING
                 } else {
@@ -314,6 +326,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             10 => tools::game_mode(hwnd, !game),
             11 => STATE.with_borrow_mut(|s| s.include_home = !s.include_home),
             12 => STATE.with_borrow_mut(|s| s.hide_picker = !s.hide_picker),
+            13 => STATE.with_borrow_mut(|s| s.fast_save = !s.fast_save),
             RECOVER_PINS => surface::recover_all(hwnd),
             n if n >= 1000 => {
                 if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
@@ -579,6 +592,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             game_mode: false,
             include_home: false,
             hide_picker: false,
+            fast_save: false,
             restored,
             hotkey,
             tools: real_tray.then(tools::Tools::default),

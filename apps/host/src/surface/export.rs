@@ -1,5 +1,6 @@
 //! A single image export in flight for the host. Closing a pin detaches only feedback.
 use super::*;
+mod file;
 mod pdf;
 use std::{fs, os::windows::fs::MetadataExt, thread};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -9,6 +10,7 @@ type Outcome = Result<(), &'static str>;
 struct Job {
     window: HWND,
     pdf: bool,
+    close_on_success: bool,
     worker: thread::JoinHandle<Outcome>,
 }
 thread_local! {
@@ -52,8 +54,7 @@ fn feedback(hwnd: HWND, result: Outcome, message: &'static str) {
     }
 }
 
-fn begin(hwnd: HWND, path: Option<std::path::PathBuf>) -> Outcome {
-    let pdf = path.is_some();
+fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
             .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
@@ -69,13 +70,16 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>) -> Outcome {
     match thread::Builder::new()
         .name("save-capture".into())
         .spawn(move || match path {
-            Some(path) => pdf::write(image, path),
+            Some(path) => file::write(image, path, pdf),
             None => write(image),
         }) {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
                 pdf,
+                close_on_success: !pdf
+                    && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
+                    && session::foreground(hwnd),
                 worker,
             }));
             Ok(())
@@ -90,24 +94,56 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>) -> Outcome {
 }
 
 pub(super) fn start(hwnd: HWND) {
-    feedback(hwnd, begin(hwnd, None), "正在保存 PNG…");
+    if crate::STATE.with_borrow(|s| s.fast_save) || !session::foreground(hwnd) {
+        feedback(hwnd, begin(hwnd, None, false), "正在保存 PNG…");
+    } else {
+        dialog(hwnd, false);
+    }
 }
 
 pub(super) fn pdf(hwnd: HWND) {
+    dialog(hwnd, true);
+}
+
+fn dialog(hwnd: HWND, pdf: bool) {
+    if ACTIVE.with_borrow(|job| {
+        job.as_ref()
+            .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
+    }) {
+        feedback(hwnd, Err("正在保存上一张截图"), "");
+        return;
+    }
     let token = CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.bmp));
-    match pdf::choose(hwnd) {
+    match file::choose(hwnd, pdf) {
         Ok(Some(path))
             if session::foreground(hwnd)
-                && CANVASES.with_borrow(|all| {
-                    all.get(&hwnd)
-                        .is_some_and(|c| !c.pinned && Some(c.bmp) == token)
-                }) =>
+                && CANVASES
+                    .with_borrow(|all| all.get(&hwnd).is_some_and(|c| Some(c.bmp) == token)) =>
         {
-            feedback(hwnd, begin(hwnd, Some(path)), "正在导出 PDF…");
+            feedback(
+                hwnd,
+                begin(hwnd, Some(path), pdf),
+                if pdf {
+                    "正在导出 PDF…"
+                } else {
+                    "正在保存 PNG…"
+                },
+            );
         }
         Err(message) => feedback(hwnd, Err(message), ""),
         _ => {}
     }
+}
+
+// Never close on a late receipt after the user has started another operation.
+pub(super) fn changed(hwnd: HWND) {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(job) = active
+            && job.window == hwnd
+        {
+            job.close_on_success = false;
+        }
+    });
 }
 
 pub(super) fn progress(hwnd: HWND) {
@@ -118,13 +154,23 @@ pub(super) fn progress(hwnd: HWND) {
             KillTimer(hwnd, TIMER);
         }
         let result = job.worker.join().unwrap_or(Err("保存线程异常结束"));
+        if result.is_ok()
+            && job.close_on_success
+            && session::foreground(hwnd)
+            && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
+        {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            return;
+        }
         feedback(
             hwnd,
             result,
             if job.pdf {
                 "已导出 PDF"
             } else {
-                "PNG 已保存到程序旁的 Screenshots 文件夹"
+                "PNG 已保存"
             },
         );
     }

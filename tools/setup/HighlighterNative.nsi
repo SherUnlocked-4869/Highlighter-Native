@@ -35,7 +35,7 @@ VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-r${REVIS
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
-!define MUI_DIRECTORYPAGE_TEXT_TOP "直接输入完整路径，或点击「浏览」选择位置。请使用有写入权限的独立文件夹，例如 D:\应用\Highlighter Native。$\r$\n$\r$\n新截图将保存在安装目录下的 Screenshots 文件夹。更换位置时，旧截图仍保留在原处。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "直接输入完整路径，或点击「浏览」选择位置。请使用有写入权限的独立文件夹，例如 D:\应用\Highlighter Native。$\r$\n$\r$\n快速保存的截图会放在安装目录下的 Screenshots 文件夹。更换位置时，旧截图仍保留在原处。"
 !define MUI_DIRECTORYPAGE_TEXT_DESTINATION "安装到"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
 !insertmacro MUI_PAGE_DIRECTORY

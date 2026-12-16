@@ -118,6 +118,13 @@ fn reserve(directory: &Path) -> Result<(PathBuf, File), &'static str> {
     Err("截图文件重名，请稍后保存")
 }
 
+pub(super) fn encode_png(snapshot: &Snapshot, output: impl Write) -> io::Result<()> {
+    Image::from_frame(snapshot.frame())
+        .ok_or(io::Error::other("截图格式无效"))?
+        .encode(output)
+        .map_err(io::Error::other)
+}
+
 pub(super) fn png(snapshot: Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
     let image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
     let (path, file) = reserve(directory)?;

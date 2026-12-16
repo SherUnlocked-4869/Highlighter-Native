@@ -96,6 +96,7 @@ thread_local! {
 }
 
 pub(super) fn changed(hwnd: HWND) {
+    export::changed(hwnd);
     SESSION.with_borrow_mut(|s| s.changed(hwnd));
 }
 
