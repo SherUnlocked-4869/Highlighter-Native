@@ -142,7 +142,7 @@ impl Models {
         match tab {
             1 => {
                 self.parameters = None;
-                if !self.cards.is_empty() && self.features.is_none() {
+                if !self.cards.is_empty() {
                     self.notice = self.open_features(cx).err().unwrap_or_default();
                 }
             }

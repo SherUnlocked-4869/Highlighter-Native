@@ -11,6 +11,7 @@ const FEATURES: [(&str, &str, &str); 5] = [
 pub(super) struct Features {
     providers: Vec<Provider>,
     rows: Vec<Assignment>,
+    labels: Vec<(String, String, String)>,
 }
 
 fn available(model: &Model, feature: &str) -> bool {
@@ -73,10 +74,28 @@ impl Models {
     pub(super) fn open_features(&mut self, cx: &App) -> Result<(), String> {
         let providers = self.providers(cx)?;
         let previous = self.assignments.as_ref().unwrap_or(&self.saved.assignments);
-        let rows = FEATURES
+        let mut labels: Vec<_> = FEATURES
+            .into_iter()
+            .map(|(key, label, desc)| (key.to_owned(), label.to_owned(), desc.to_owned()))
+            .collect();
+        let settings = ai::toolbar()?;
+        labels.extend(settings.custom.iter().map(|action| {
+            (
+                action.feature(),
+                format!("划词 · {}", action.name),
+                format!("自定义划词功能“{}”", action.name),
+            )
+        }));
+        let rows = labels
             .iter()
-            .map(|&(feature, _, _)| {
-                let selected = previous.iter().find(|a| a.feature == feature);
+            .map(|(feature, _, _)| {
+                let selected = previous.iter().find(|a| a.feature == *feature).or_else(|| {
+                    if feature.starts_with("custom:") {
+                        previous.iter().find(|a| a.feature == "toolbar:explain")
+                    } else {
+                        None
+                    }
+                });
                 let provider = selected
                     .and_then(|a| providers.iter().find(|p| p.id == a.provider_id))
                     .unwrap_or(&providers[0]);
@@ -92,7 +111,11 @@ impl Models {
                 }
             })
             .collect();
-        self.features = Some(Features { providers, rows });
+        self.features = Some(Features {
+            providers,
+            rows,
+            labels,
+        });
         Ok(())
     }
 
@@ -159,7 +182,10 @@ impl Models {
         let mut next = self.saved.clone();
         for (i, row) in features.rows.iter().enumerate() {
             if row.model.is_empty() {
-                return Err(format!("“{}”没有可用模型，请更换供应商", FEATURES[i].1));
+                return Err(format!(
+                    "“{}”没有可用模型，请更换供应商",
+                    features.labels[i].1
+                ));
             }
             let committed = next.providers.iter().find(|p| p.id == row.provider_id);
             let draft = features.providers.iter().find(|p| p.id == row.provider_id);
@@ -193,7 +219,7 @@ impl Features {
             .child(bold("AI 功能列表"))
             .child(note("划词功能包含内置功能与自定义划词功能"));
         for (i, row) in self.rows.iter().enumerate() {
-            let (_, name, description) = FEATURES[i];
+            let (_, name, description) = &self.labels[i];
             let Some(provider) = self.providers.iter().find(|p| p.id == row.provider_id) else {
                 continue;
             };
@@ -218,8 +244,8 @@ impl Features {
                         stack()
                             .w(gpui::relative(0.36))
                             .gap(px(2.))
-                            .child(bold(name))
-                            .child(note(description)),
+                            .child(bold(name.clone()))
+                            .child(note(description.clone())),
                     )
                     .child(
                         select(("provider", i), "供应商", provider_label(provider))
