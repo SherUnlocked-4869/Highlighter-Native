@@ -57,6 +57,7 @@ thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 pub(super) struct View {
     result: Option<ResultText>,
     translated: Option<paragraphs::Translation>,
+    layout: RefCell<overlay::Layout>,
     show_translation: bool,
     translating: bool,
     progress: Option<(usize, usize)>,
@@ -155,6 +156,8 @@ impl View {
     }
     fn controls(&self, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
         let marking = self.marks.active();
+        let review =
+            !marking && self.translated.is_some() && !self.translating && self.plain.is_null();
         let buttons = if marking && screen.w < 380 && screen.h < 120 {
             [
                 (Action::Annotate, "退出", 46),
@@ -169,6 +172,33 @@ impl View {
                 (Action::CopyMarked, "复制标注图", 92),
                 (Action::SaveMarked, "保存标注图", 92),
             ]
+        } else if review && screen.w < 168 && (screen.h < 90 || screen.w < 40) {
+            // Keep the same actions in their normal order wherever they
+            // fit. Always leave a reachable full-text target on a tiny pin.
+            let (switch, _) = self.switch_label().unwrap();
+            let toggle = (
+                switch,
+                if self.show_translation {
+                    "原文"
+                } else {
+                    "译文"
+                },
+                40,
+            );
+            let copy = (Action::CopyText, "复制", 40);
+            let full = (
+                Action::PlainText,
+                if screen.w < 32 { "…" } else { "全文" },
+                40,
+            );
+            let hide = (Action::HideText, "隐藏", 40);
+            if screen.w < 80 {
+                [full, toggle, copy, hide]
+            } else if screen.w < 120 {
+                [toggle, full, copy, hide]
+            } else {
+                [toggle, copy, full, hide]
+            }
         } else {
             self.buttons(screen.w)
         };
@@ -189,7 +219,7 @@ impl View {
                     left,
                     top,
                     right: (left + width).min(screen.w),
-                    bottom: top + 30,
+                    bottom: (top + 30).min(screen.h),
                 };
                 left += width;
                 (top < screen.h).then_some((action, label, r))
@@ -242,8 +272,10 @@ impl View {
                     FillRect(dc, &r, GetStockObject(DC_BRUSH));
                     r.left += 2;
                     r.right -= 1;
-                    r.top += 3;
-                    r.bottom -= 3;
+                    if r.bottom - r.top > 22 {
+                        r.top += 3;
+                        r.bottom -= 3;
+                    }
                     let fill = if self.hot == Some(action) {
                         0x886449
                     } else {

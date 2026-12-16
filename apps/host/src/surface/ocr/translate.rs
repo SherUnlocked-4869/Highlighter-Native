@@ -255,6 +255,7 @@ pub(super) fn poll() {
             }
             match event {
                 Event::Begin(initial) => {
+                    *view.layout.get_mut() = overlay::Layout::default();
                     view.progress = Some((0, initial.paragraphs.len()));
                     view.translated = Some(initial);
                 }

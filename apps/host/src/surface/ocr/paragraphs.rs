@@ -20,6 +20,7 @@ pub(super) struct Paragraph {
 }
 pub(super) struct Translation {
     pub paragraphs: Vec<Paragraph>,
+    pub revision: u64,
     pub original: String,
     pub text: String,
     pub failed: usize,
@@ -354,6 +355,7 @@ impl Plan {
         }
         let mut result = Translation {
             paragraphs,
+            revision: 0,
             original,
             text: String::new(),
             failed: 0,
@@ -450,6 +452,7 @@ impl Translation {
     }
 
     fn rebuild(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.text.clear();
         self.failed = 0;
         for (i, p) in self.paragraphs.iter().enumerate() {

@@ -4,8 +4,9 @@ use super::*;
 use paragraphs::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 
-const SIZES: [i32; 3] = [15, 14, 13];
-struct Fonts([HFONT; 3]);
+mod flow;
+const SIZES: [i32; 10] = [26, 22, 19, 17, 15, 14, 13, 12, 11, 10];
+struct Fonts([HFONT; SIZES.len()]);
 impl Drop for Fonts {
     fn drop(&mut self) {
         for font in self.0 {
@@ -40,15 +41,18 @@ fn original(dc: HDC, mut r: RECT, text: &[u16]) {
     if r.bottom - r.top < 8 || r.right <= r.left {
         return;
     }
-    unsafe {
-        FillRect(dc, &r, GetStockObject(DC_BRUSH));
+    // Never replace a small but complete source line with clipped OCR.
+    let mut needed = r;
+    let flags = DT_LEFT | DT_SINGLELINE;
+    if draw(dc, &mut needed, text, flags | DT_CALCRECT) > 0
+        && needed.right <= r.right
+        && needed.bottom <= r.bottom
+    {
+        unsafe {
+            FillRect(dc, &r, GetStockObject(DC_BRUSH));
+        }
+        draw(dc, &mut r, text, flags | DT_VCENTER);
     }
-    draw(
-        dc,
-        &mut r,
-        text,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
 }
 
 fn vertical(dc: HDC, r: RECT, inner: RECT, step: i32, text: &[u16]) -> bool {
@@ -86,47 +90,17 @@ fn vertical(dc: HDC, r: RECT, inner: RECT, step: i32, text: &[u16]) -> bool {
     true
 }
 
-fn translated(dc: HDC, r: RECT, p: &Paragraph, fonts: &Fonts) -> bool {
-    if p.translated.is_empty() {
-        return false;
-    }
-    let mut inner = RECT {
-        left: r.left + 4,
-        top: r.top + 4,
-        right: r.right - 4,
-        bottom: r.bottom - 4,
-    };
-    let width = inner.right - inner.left;
-    let height = inner.bottom - inner.top;
-    if width < 1 || height < 1 {
-        return false;
-    }
-    for (font, size) in fonts.0.into_iter().zip(SIZES) {
-        let line_height = (size * 145 + 99) / 100;
-        if line_height > (if p.vertical { width } else { height }) || font.is_null() {
-            continue;
-        }
-        if unsafe { SelectObject(dc, font) }.is_null() {
-            continue;
-        }
-        if p.vertical {
-            if vertical(dc, r, inner, line_height, &p.translated) {
-                return true;
-            }
-            continue;
-        }
-        let mut fit = inner;
-        let flags = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL;
-        let used = draw(dc, &mut fit, &p.translated, flags | DT_CALCRECT);
-        if used <= 0 || used > height || fit.right > inner.right || fit.bottom > inner.bottom {
-            continue;
-        }
-        unsafe {
-            FillRect(dc, &r, GetStockObject(DC_BRUSH));
-        }
-        return draw(dc, &mut inner, &p.translated, flags) != 0;
-    }
-    false
+#[derive(Default)]
+pub(super) struct Layout {
+    key: Option<(Area, Area, Area, u64, usize, bool)>,
+    slots: Vec<Slot>,
+    pub(super) overflow: Option<usize>,
+}
+struct Slot {
+    body: RECT,
+    tag: Option<RECT>,
+    fit: Option<flow::Fit>,
+    overflow: bool,
 }
 
 fn bounds(image: Area, source: Area, a: Area) -> RECT {
@@ -151,8 +125,17 @@ fn visible(screen: Area, r: RECT) -> bool {
         && r.bottom > r.top
 }
 
-fn marker(screen: Area, r: RECT, index: usize, top_limit: i32) -> Option<RECT> {
-    let width = if index >= 999 {
+fn marker(
+    screen: Area,
+    r: RECT,
+    index: usize,
+    top_limit: i32,
+    overflow: bool,
+    occupied: &[RECT],
+) -> Option<RECT> {
+    let width = if overflow {
+        40
+    } else if index >= 999 {
         38
     } else if index >= 99 {
         30
@@ -162,14 +145,141 @@ fn marker(screen: Area, r: RECT, index: usize, top_limit: i32) -> Option<RECT> {
     if !visible(screen, r) || screen.h < top_limit + 24 || screen.w < width {
         return None;
     }
-    let left = (r.left - width - 2).clamp(0, screen.w - width);
-    let top = r.top.clamp(top_limit, screen.h - 24);
-    Some(RECT {
+    let y = r.top.clamp(top_limit, screen.h - 24);
+    let x = r.left.clamp(0, screen.w - width);
+    [
+        (r.left - width - 2, y),
+        (r.right + 2, y),
+        (x, r.bottom + 1),
+        (x, r.top - 25),
+    ]
+    .into_iter()
+    .filter(|&(left, top)| {
+        left >= 0 && top >= top_limit && left + width <= screen.w && top + 24 <= screen.h
+    })
+    .map(|(left, top)| RECT {
         left,
         top,
         right: left + width,
         bottom: top + 24,
     })
+    .find(|&tag| !occupied.iter().any(|&other| flow::overlaps(tag, other)))
+}
+
+impl Layout {
+    fn prepare(
+        &mut self,
+        dc: HDC,
+        screen: Area,
+        image: Area,
+        source: Area,
+        view: &View,
+        result: &ResultText,
+        fonts: &Fonts,
+    ) {
+        let Some(t) = view.translated.as_ref() else {
+            return;
+        };
+        let key = (
+            Area {
+                x: 0,
+                y: 0,
+                ..screen
+            },
+            image,
+            source,
+            t.revision,
+            result.lines.len(),
+            view.show_translation,
+        );
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.overflow = None;
+        self.slots.clear();
+        let mut boxes = t
+            .paragraphs
+            .iter()
+            .map(|p| bounds(image, source, p.bounds))
+            .collect::<Vec<_>>();
+        let covered = t.paragraphs.iter().map(|p| p.lines.len()).sum::<usize>();
+        boxes.extend(
+            result
+                .lines
+                .iter()
+                .skip(covered)
+                .map(|(a, _)| bounds(image, source, *a)),
+        );
+        for (i, p) in t.paragraphs.iter().enumerate() {
+            let r = boxes[i];
+            let mut body = r;
+            let mut fit = None;
+            let translating =
+                view.show_translation && !p.translated.is_empty() && visible(screen, r);
+            // Do not paint through a neighbouring source when two OCR
+            // unions overlap. Both paragraphs remain accessible in review.
+            if translating
+                && !boxes
+                    .iter()
+                    .enumerate()
+                    .any(|(j, &b)| i != j && flow::overlaps(r, b))
+            {
+                let pitch = if p.vertical {
+                    r.right - r.left
+                } else {
+                    (r.bottom - r.top) / p.lines.len().max(1) as i32
+                };
+                let preferred = (pitch * 4 / 5).clamp(14, 26);
+                fit = flow::Fit::measure(dc, r, p, fonts, preferred);
+                if fit.is_none() {
+                    let room = flow::room(screen, r, i, &boxes);
+                    let tight = RECT {
+                        top: room.top.max(r.top - 3),
+                        bottom: room.bottom.min(r.bottom + 3),
+                        ..r
+                    };
+                    for area in [tight, room] {
+                        if let Some(measured) = flow::Fit::measure(dc, area, p, fonts, preferred) {
+                            let compact = measured.compact(r, area);
+                            if let Some(smaller) =
+                                flow::Fit::measure(dc, compact, p, fonts, preferred)
+                            {
+                                body = compact;
+                                fit = Some(smaller);
+                            } else {
+                                body = area;
+                                fit = Some(measured);
+                            }
+                            boxes[i] = body;
+                            break;
+                        }
+                    }
+                }
+            }
+            let overflow = translating && fit.is_none();
+            if overflow {
+                self.overflow.get_or_insert(i);
+            }
+            self.slots.push(Slot {
+                body,
+                tag: None,
+                fit,
+                overflow,
+            });
+        }
+        let top = view
+            .controls(screen)
+            .map(|(_, _, r)| r.bottom + 2)
+            .max()
+            .unwrap_or(32);
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.tag = marker(screen, slot.body, i, top, slot.overflow, &boxes);
+            if let Some(tag) = slot.tag {
+                boxes.push(tag);
+            }
+        }
+    }
 }
 
 pub(super) fn hit(
@@ -180,25 +290,40 @@ pub(super) fn hit(
     (x, y): Pt,
     double: bool,
 ) -> Option<usize> {
-    let top_limit = view
-        .controls(screen)
-        .map(|(_, _, r)| r.bottom + 2)
-        .max()
-        .unwrap_or(32);
     let result = view.result.as_ref()?;
     let translation = view.translated.as_ref()?;
+    let layout = view.layout.borrow();
+    let current = layout.key
+        == Some((
+            Area {
+                x: 0,
+                y: 0,
+                ..screen
+            },
+            image,
+            source,
+            translation.revision,
+            result.lines.len(),
+            view.show_translation,
+        ));
     let contains = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
-    for (i, p) in translation.paragraphs.iter().enumerate().rev() {
-        let r = bounds(image, source, p.bounds);
-        if marker(screen, r, i, top_limit).is_some_and(contains) {
-            return Some(i);
-        }
+    if current
+        && let Some(index) = layout
+            .slots
+            .iter()
+            .rposition(|slot| slot.tag.is_some_and(contains))
+    {
+        return Some(index);
     }
     if double {
         for (i, p) in translation.paragraphs.iter().enumerate().rev() {
             if view.show_translation
                 && !p.translated.is_empty()
-                && contains(bounds(image, source, p.bounds))
+                && contains(if current {
+                    layout.slots[i].body
+                } else {
+                    bounds(image, source, p.bounds)
+                })
                 || p.lines
                     .iter()
                     .any(|&n| contains(bounds(image, source, result.lines[n].0)))
@@ -210,10 +335,8 @@ pub(super) fn hit(
     None
 }
 
-fn decorate(dc: HDC, screen: Area, r: RECT, i: usize, active: bool, top_limit: i32) {
-    let Some(mut tag) = marker(screen, r, i, top_limit) else {
-        return;
-    };
+fn decorate(dc: HDC, slot: &Slot, i: usize, active: bool) {
+    let r = slot.body;
     unsafe {
         if active {
             SetDCBrushColor(dc, 0xe58616);
@@ -227,15 +350,23 @@ fn decorate(dc: HDC, screen: Area, r: RECT, i: usize, active: bool, top_limit: i
             };
             FrameRect(dc, &inner, brush);
         }
+        let Some(mut tag) = slot.tag else {
+            return;
+        };
         SetDCPenColor(dc, 0x9e5d14);
         SelectObject(dc, GetStockObject(DC_PEN));
         SetDCBrushColor(dc, if active { 0xa95a14 } else { 0xfff3e9 });
         SelectObject(dc, GetStockObject(DC_BRUSH));
         RoundRect(dc, tag.left, tag.top, tag.right, tag.bottom, 10, 10);
         SetTextColor(dc, if active { 0xffffff } else { 0x583614 });
+        let label = if slot.overflow {
+            "全文".to_owned()
+        } else {
+            (i + 1).to_string()
+        };
         DrawTextW(
             dc,
-            wide(&(i + 1).to_string()).as_mut_ptr(),
+            wide(&label).as_mut_ptr(),
             -1,
             &mut tag,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
@@ -259,50 +390,31 @@ pub(super) fn paint(
             original(dc, r, text);
         }
     };
-    if let Some(output) = view.translated.as_ref().filter(|_| view.show_translation) {
-        // Fallback lines are last: a neighbouring paragraph's union box
-        // must never cover an untranslated line in another column.
-        let mut fallback = Vec::new();
-        FONTS.with(|fonts| {
-            for p in &output.paragraphs {
-                let r = rect(p.bounds);
-                if visible(screen, r) && !translated(dc, r, p, fonts) {
-                    fallback.extend_from_slice(&p.lines);
-                }
-            }
-        });
-        // Locally rescanned lines are not sent to the provider merely
-        // because a translation was already open.
-        let covered = output
-            .paragraphs
-            .iter()
-            .map(|p| p.lines.len())
-            .sum::<usize>();
-        fallback.extend(covered..result.lines.len());
-        dib::select_caption_font(dc);
-        for i in fallback {
-            line(i);
-        }
-    } else {
+    if !view.show_translation || view.translated.is_none() {
         for i in 0..result.lines.len() {
             line(i);
         }
     }
-    if let Some(t) = view.translated.as_ref().filter(|_| !view.translating) {
-        let top_limit = view
-            .controls(screen)
-            .map(|(_, _, r)| r.bottom + 2)
-            .max()
-            .unwrap_or(32);
-        for (i, p) in t.paragraphs.iter().enumerate() {
-            decorate(
-                dc,
-                screen,
-                rect(p.bounds),
-                i,
-                t.active == Some(i),
-                top_limit,
-            );
+    let Some(t) = &view.translated else {
+        return;
+    };
+    let mut layout = view.layout.borrow_mut();
+    FONTS.with(|fonts| {
+        layout.prepare(dc, screen, image, source, view, result, fonts);
+        if view.show_translation {
+            // The immutable pin has already been painted. Leave its original
+            // pixels intact for missing, pending and over-budget translations.
+            for (p, slot) in t.paragraphs.iter().zip(layout.slots.iter()) {
+                if let Some(fit) = &slot.fit {
+                    fit.paint(dc, slot.body, p, fonts);
+                }
+            }
+        }
+    });
+    dib::select_caption_font(dc);
+    if !view.translating {
+        for (i, slot) in layout.slots.iter().enumerate() {
+            decorate(dc, slot, i, t.active == Some(i));
         }
     }
 }

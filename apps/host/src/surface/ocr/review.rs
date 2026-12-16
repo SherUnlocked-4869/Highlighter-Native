@@ -79,7 +79,10 @@ pub(super) fn open(hwnd: HWND, paragraph: Option<usize>) {
             return None;
         }
         let t = view.translated.as_ref()?;
-        let active = paragraph.or(t.active).unwrap_or(0);
+        let active = paragraph
+            .or(t.active)
+            .or_else(|| view.layout.borrow().overflow)
+            .unwrap_or(0);
         t.paragraphs.get(active)?;
         Some((
             active,
