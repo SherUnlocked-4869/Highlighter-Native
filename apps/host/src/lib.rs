@@ -5,6 +5,7 @@ pub mod image_pin;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod preferences;
+pub mod settings;
 mod surface;
 pub mod table;
 pub use surface::{gallery, qr::decode_qr, split::write_block};
@@ -155,6 +156,7 @@ struct Host {
     icon: NOTIFYICONDATAW,
     click: tray::Click,
     game_mode: bool,
+    show_tray: bool,
     include_home: bool,
     home_route: usize,
     hide_picker: bool,
@@ -357,7 +359,9 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             {
                 surface::modes::run(hwnd, action as usize, anchor, target);
             }
-            10 => tools::game_mode(hwnd, !game),
+            10 => {
+                home::set_game(hwnd, !game);
+            }
             11 => preferences::capture_option(home::INCLUDE_HOME),
             12 => preferences::capture_option(home::SHOW_PICKER),
             13 => preferences::capture_option(home::FAST_SAVE),
@@ -436,7 +440,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     if let Some(warm) = &mut s.warm_signal
                         && warm.arm(now, Duration::from_millis(s.grace_ms.into()))
                     {
-                        s.schedule(hwnd, now);
+                        if s.show_tray || s.tools.is_none() {
+                            s.schedule(hwnd, now);
+                        } else {
+                            PostQuitMessage(0);
+                        }
                     }
                 })
             }
@@ -467,8 +475,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
-                let icon = STATE.with_borrow(|s| s.icon);
-                tray::install(&icon);
+                if let Some(icon) = STATE.with_borrow(|s| s.show_tray.then_some(s.icon)) {
+                    tray::install(&icon);
+                }
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -664,6 +673,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             icon,
             click: tray::Click::default(),
             game_mode: false,
+            show_tray: !real_tray || settings::enabled(settings::TRAY),
             include_home: false,
             home_route: 0,
             hide_picker: false,
@@ -688,13 +698,19 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             retiring: None,
             bench,
         });
-        if !tray::install(&icon) {
+        let show_tray = STATE.with_borrow(|s| s.show_tray);
+        let installed = show_tray && tray::install(&icon);
+        if !installed && !real_tray {
             std::process::exit(5)
         }
         if real_tray {
             preferences::restore(hwnd);
+            if settings::enabled(settings::GAME) {
+                tools::game_mode(hwnd, true);
+            }
+            settings::log("start");
         }
-        if show_home {
+        if show_home || (real_tray && !installed) {
             PostMessageW(hwnd, REOPEN, 0, 0);
         }
         let mut msg = MSG::default();
@@ -704,6 +720,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if real_tray {
+            settings::log("exit");
         }
         let mut state = STATE.take();
         if state.tools.is_none() && state.hotkey == Some(true) {

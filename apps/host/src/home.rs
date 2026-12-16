@@ -257,6 +257,10 @@ pub const PIN_LOCAL: usize = 43;
 pub const OPEN_PICTURES: usize = 44;
 pub const EXIT_THROUGH: usize = 45;
 pub const TAKE_ROUTE: usize = 46;
+pub const TRAY_ON: usize = 47;
+pub const TRAY_OFF: usize = 48;
+pub const GAME_ON: usize = 49;
+pub const GAME_OFF: usize = 50;
 pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
@@ -399,6 +403,46 @@ pub(crate) fn picture_action(host: HWND, command: usize) {
     }
 }
 
+pub(super) fn set_game(host: HWND, on: bool) -> bool {
+    if !settings::set(settings::GAME, on) {
+        tools::surface_notice("无法保存游戏模式");
+        return false;
+    }
+    tools::game_mode(host, on);
+    settings::log(if on { "game-mode-on" } else { "game-mode-off" });
+    true
+}
+
+fn set_tray(host: HWND, on: bool) -> bool {
+    let (current, icon) = STATE.with_borrow(|s| (s.show_tray, s.icon));
+    if current == on {
+        return true;
+    }
+    if on && !tray::install(&icon) {
+        return false;
+    }
+    if !settings::set(settings::TRAY, on) {
+        if on {
+            unsafe {
+                Shell_NotifyIconW(NIM_DELETE, &icon);
+            }
+        }
+        return false;
+    }
+    if !on {
+        unsafe {
+            KillTimer(host, tray::TIMER);
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+        }
+    }
+    STATE.with_borrow_mut(|s| {
+        s.click = tray::Click::default();
+        s.show_tray = on;
+    });
+    settings::log(if on { "tray-on" } else { "tray-off" });
+    true
+}
+
 pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     let mut pid = 0;
     if unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0 || !owns(pid) {
@@ -406,6 +450,18 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     match command {
         STATUS => {}
+        TRAY_ON | TRAY_OFF | GAME_ON | GAME_OFF => {
+            if unsafe { GetForegroundWindow() } != window {
+                return 0;
+            }
+            let ok = match command {
+                TRAY_ON | TRAY_OFF => set_tray(host, command == TRAY_ON),
+                _ => set_game(host, command == GAME_ON),
+            };
+            if !ok {
+                return 0;
+            }
+        }
         TAKE_ROUTE => {
             return STATE.with_borrow_mut(|s| std::mem::take(&mut s.home_route) as isize);
         }

@@ -304,6 +304,12 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
   !insertmacro publish_location "$INSTDIR"
   IfErrors registration_failed
+  ${If} $Previous != ""
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native"
+    ${If} $0 == '"$Previous\highlighter-host.exe" --start-to-tray'
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native" '"$INSTDIR\highlighter-host.exe" --start-to-tray'
+    ${EndIf}
+  ${EndIf}
   !insertmacro files discard
   RMDir "$Stage"
   ${If} $Previous != ""
@@ -386,6 +392,10 @@ Section "Uninstall"
   ReadRegDWORD $0 HKCU "${UNKEY}" "DesktopShortcut"
   ${If} $0 == 1
     Delete "$DESKTOP\Highlighter Native.lnk"
+  ${EndIf}
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native"
+  ${If} $0 == '"$INSTDIR\highlighter-host.exe" --start-to-tray'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native"
   ${EndIf}
   DeleteRegKey HKCU "${UNKEY}"
   RMDir "$INSTDIR"
