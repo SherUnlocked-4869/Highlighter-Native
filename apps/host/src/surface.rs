@@ -1,6 +1,6 @@
-// Stage A: keep desktop pixels in a single thread-owned DIB. No files or clipboard writes on launch.
+// Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
 use platform_win::{secondary, wide};
-use std::{cell::RefCell, ptr::null_mut};
+use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -42,6 +42,7 @@ struct Canvas {
     pinned: bool,
     pass: bool,
     caption: Vec<u16>,
+    paints: u64,
 }
 impl Drop for Canvas {
     fn drop(&mut self) {
@@ -52,10 +53,10 @@ impl Drop for Canvas {
         }
     }
 }
-thread_local! {static CANVAS:RefCell<Option<Canvas>>=const{RefCell::new(None)};}
+thread_local! {static CANVASES: RefCell<HashMap<HWND,Canvas>>=RefCell::new(HashMap::new());}
 
 impl Canvas {
-    fn capture(screen: Area) -> Option<Self> {
+    fn allocate(screen: Area, source: Option<HDC>) -> Option<Self> {
         let Area { x, y, w, h } = screen;
         if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 33_554_432 {
             return None;
@@ -80,8 +81,23 @@ impl Canvas {
             let mut bits = null_mut();
             let bmp = CreateDIBSection(desktop, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             let old = SelectObject(dc, bmp);
-            let ok =
-                !old.is_null() && BitBlt(dc, 0, 0, w, h, desktop, x, y, SRCCOPY | CAPTUREBLT) != 0;
+            let ok = !old.is_null()
+                && !bits.is_null()
+                && BitBlt(
+                    dc,
+                    0,
+                    0,
+                    w,
+                    h,
+                    source.unwrap_or(desktop),
+                    x,
+                    y,
+                    if source.is_some() {
+                        SRCCOPY
+                    } else {
+                        SRCCOPY | CAPTUREBLT
+                    },
+                ) != 0;
             ReleaseDC(null_mut(), desktop);
             let result = Self {
                 dc,
@@ -95,6 +111,7 @@ impl Canvas {
                 pinned: false,
                 pass: false,
                 caption: vec![],
+                paints: 0,
             };
             if !ok {
                 return None;
@@ -187,9 +204,9 @@ impl Canvas {
     }
 }
 const CLASS: *const u16 = w!("Highlighter.Native.A.Surface");
-fn update(f: impl FnOnce(&mut Canvas)) {
-    CANVAS.with_borrow_mut(|v| {
-        if let Some(c) = v.as_mut() {
+fn update(hwnd: HWND, f: impl FnOnce(&mut Canvas)) {
+    CANVASES.with_borrow_mut(|v| {
+        if let Some(c) = v.get_mut(&hwnd) {
             f(c)
         }
     })
@@ -198,15 +215,21 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
     unsafe {
         match msg {
+            WM_NCHITTEST if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.pass)) => {
+                return HTTRANSPARENT as isize;
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
-                update(|c| c.draw(dc, c.pinned));
+                update(hwnd, |c| {
+                    c.paints += 1;
+                    c.draw(dc, c.pinned)
+                });
                 EndPaint(hwnd, &ps);
             }
             WM_LBUTTONDOWN => {
                 let mut drag = false;
-                update(|c| {
+                update(hwnd, |c| {
                     if c.pinned {
                         drag = true
                     } else if c.editing {
@@ -223,7 +246,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_MOUSEMOVE | WM_LBUTTONUP => {
                 let mut redraw = false;
-                update(|c| {
+                update(hwnd, |c| {
                     if let Some(start) = c.anchor {
                         c.selection = area(start, p, c.screen);
                         redraw = true;
@@ -239,14 +262,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         }
                     }
                 });
-                if msg == WM_LBUTTONUP {
+                if msg == WM_LBUTTONUP && GetCapture() == hwnd {
                     ReleaseCapture();
                 }
                 if redraw {
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
-            WM_CAPTURECHANGED => update(|c| {
+            WM_CAPTURECHANGED => update(hwnd, |c| {
                 c.anchor = None;
                 c.pen = None
             }),
@@ -255,11 +278,23 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_KEYDOWN if wp == VK_RETURN as usize => {
                 let mut target = None;
-                update(|c| {
+                update(hwnd, |c| {
                     if c.editing && !c.pinned {
-                        c.pinned = true;
                         let a = c.selection;
-                        target = Some((c.screen.x + a.x, c.screen.y + a.y, a.w, a.h))
+                        let Some(mut pin) = Canvas::allocate(a, Some(c.dc)) else {
+                            return;
+                        };
+                        pin.selection = Area { x: 0, y: 0, ..a };
+                        pin.screen = Area {
+                            x: c.screen.x + a.x,
+                            y: c.screen.y + a.y,
+                            ..a
+                        };
+                        pin.caption = std::mem::take(&mut c.caption);
+                        pin.editing = true;
+                        pin.pinned = true;
+                        target = Some((pin.screen.x, pin.screen.y, a.w, a.h));
+                        *c = pin;
                     }
                 });
                 if let Some((x, y, w, h)) = target {
@@ -272,14 +307,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     && GetKeyState(VK_CONTROL.into()) < 0
                     && GetForegroundWindow() == hwnd =>
             {
-                update(|c| {
+                update(hwnd, |c| {
                     if c.editing {
                         c.copy(hwnd)
                     }
                 })
             }
             WM_CHAR => {
-                update(|c| {
+                update(hwnd, |c| {
                     if c.editing && !c.pinned {
                         if wp == 8 {
                             if c.caption
@@ -297,7 +332,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_RBUTTONUP | WM_HOTKEY => {
                 let mut style = None;
-                update(|c| {
+                update(hwnd, |c| {
                     if c.pinned {
                         if c.pass {
                             UnregisterHotKey(hwnd, 3);
@@ -333,7 +368,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_DESTROY => {
                 UnregisterHotKey(hwnd, 3);
-                CANVAS.set(None);
+                CANVASES.with_borrow_mut(|m| m.remove(&hwnd));
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -341,7 +376,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     0
 }
 pub fn open(owner: HWND, quiet: bool) {
-    if CANVAS.with_borrow(Option::is_some) {
+    if CANVASES.with_borrow(|m| m.values().any(|c| !c.pinned)) {
         return;
     }
     let Some(s) = secondary() else { return };
@@ -351,8 +386,10 @@ pub fn open(owner: HWND, quiet: bool) {
         w: s.right - s.left,
         h: s.bottom - s.top,
     };
-    let Some(c) = Canvas::capture(a) else { return };
-    CANVAS.set(Some(c));
+    let Some(c) = Canvas::allocate(a, None) else {
+        return;
+    };
+
     unsafe {
         let instance = GetModuleHandleW(null_mut());
         let wc = WNDCLASSW {
@@ -378,54 +415,72 @@ pub fn open(owner: HWND, quiet: bool) {
             null_mut(),
         );
         if hwnd.is_null() {
-            CANVAS.set(None);
             return;
         }
+        CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
         ShowWindow(hwnd, if quiet { SW_SHOWNOACTIVATE } else { SW_SHOW });
         UpdateWindow(hwnd);
     }
 }
-pub fn smoke(index: usize) {
-    use windows_sys::Win32::System::Threading::*;
+fn exercise(index: usize, keep: bool) -> (HWND, u128, u128) {
     let start = std::time::Instant::now();
     open(null_mut(), true);
     unsafe {
-        let h = FindWindowW(CLASS, null_mut());
+        let h = CANVASES.with_borrow(|m| {
+            m.iter()
+                .find(|(_, c)| !c.pinned)
+                .map(|(&h, _)| h)
+                .unwrap_or(null_mut())
+        });
         let mut pid = 0;
         if h.is_null() || GetWindowThreadProcessId(h, &mut pid) == 0 || pid != std::process::id() {
             std::process::exit(6)
         }
         let elapsed = start.elapsed();
+        let screen = secondary().unwrap();
         for (msg, w, l) in [
             (WM_LBUTTONDOWN, 0, 0x00640064),
             (WM_LBUTTONUP, 0, 0x015e0258),
             (WM_LBUTTONDOWN, 0, 0x00c800c8),
             (WM_LBUTTONUP, 0, 0x00c801f4),
             (WM_CHAR, '中' as usize, 0),
-            (WM_KEYDOWN, VK_RETURN as _, 0),
         ] {
             SendMessageW(h, msg, w, l);
         }
+        if keep {
+            SendMessageW(h, WM_CHAR, (48 + index) as _, 0);
+        }
+        let pin_start = std::time::Instant::now();
+        SendMessageW(h, WM_KEYDOWN, VK_RETURN as _, 0);
         UpdateWindow(h);
+        let pin_time = pin_start.elapsed().as_micros();
         let mut r = RECT::default();
         GetWindowRect(h, &mut r);
         let mut ok = false;
-        update(|c| {
+        update(h, |c| {
             ok = c.pinned
-                && r.left == c.screen.x + 100
-                && r.top == c.screen.y + 100
+                && r.left == screen.left + 100
+                && r.top == screen.top + 100
                 && r.right - r.left == 500
                 && r.bottom - r.top == 250
-                && c.caption == ['中' as u16]
-                && GetPixel(c.dc, 300, 200) == 0x1644cd;
+                && c.caption.first() == Some(&('中' as u16))
+                && GetPixel(c.dc, 200, 100) == 0x1644cd;
         });
-        DestroyWindow(h);
-        if !ok || CANVAS.with_borrow(Option::is_some) {
+        if !keep {
+            DestroyWindow(h);
+        }
+        if !ok || CANVASES.with_borrow(|m| m.contains_key(&h) != keep) {
             std::process::exit(7)
         }
+        (h, elapsed.as_micros(), pin_time)
+    }
+}
+pub fn smoke(index: usize) {
+    use windows_sys::Win32::System::Threading::*;
+    let (_, elapsed, pin) = exercise(index, false);
+    unsafe {
         println!(
-            "{index},{},{},{}",
-            elapsed.as_micros(),
+            "{index},{elapsed},{pin},{},{}",
             GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
             GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)
         );
@@ -449,4 +504,185 @@ fn reverse_drag() {
             h: 750
         }
     );
+}
+
+fn private_bytes() -> usize {
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+    let mut info = PROCESS_MEMORY_COUNTERS_EX::default();
+    unsafe {
+        assert_ne!(
+            K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                (&mut info as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                size_of_val(&info) as _
+            ),
+            0
+        );
+    }
+    info.PrivateUsage
+}
+
+fn pump(ms: u32) {
+    let start = std::time::Instant::now();
+    let duration = std::time::Duration::from_millis(ms as u64);
+    unsafe {
+        let mut msg = MSG::default();
+        while start.elapsed() < duration {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let left = duration.saturating_sub(start.elapsed());
+            MsgWaitForMultipleObjects(
+                0,
+                std::ptr::null(),
+                0,
+                left.as_millis() as u32 + 1,
+                QS_ALLINPUT,
+            );
+        }
+    }
+}
+
+pub fn pin_lab() {
+    let screen = secondary().expect("secondary required");
+    assert!(
+        screen.right - screen.left >= 1000 && screen.bottom - screen.top >= 1250,
+        "secondary too small for ten non-overlapping pins"
+    );
+    let initial = private_bytes();
+    let mut pins = vec![];
+    for i in 0..10 {
+        let (hwnd, _, _) = exercise(i, true);
+        let x = screen.left + ((screen.right - screen.left - 500) * (i as i32 % 2)).max(0);
+        let y = screen.top + (screen.bottom - screen.top - 250) * (i as i32 / 2) / 4;
+        unsafe {
+            assert_ne!(
+                SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE),
+                0
+            );
+        }
+        pins.push(hwnd);
+    }
+    let counters = || {
+        CANVASES.with_borrow(|all| {
+            assert_eq!(all.len(), 10);
+            assert!(
+                all.values()
+                    .all(|v| v.pinned && v.screen.w == 500 && v.screen.h == 250)
+            );
+            let labels: std::collections::HashSet<_> = all.values().map(|v| &v.caption).collect();
+            assert_eq!(labels.len(), 10);
+            all.values().map(|v| v.paints).sum::<u64>()
+        })
+    };
+    pump(300);
+    let before = counters();
+    let live = private_bytes();
+    pump(5000);
+    let after = counters();
+    hit_test(pins[0]);
+    for hwnd in pins {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+    assert!(CANVASES.with_borrow(|m| m.is_empty()));
+    println!(
+        "count=10 crop_bytes={} private_before={initial} private_live={live} private_after={} static_5s_paints={}",
+        500 * 250 * 4 * 10,
+        private_bytes(),
+        after - before
+    );
+}
+
+// No mouse movement, synthetic system input, or interaction with a foreign HWND.
+fn hit_test(pin: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        assert_ne!(GetWindowRect(pin, &mut r), 0);
+        let point = POINT {
+            x: r.left + 50,
+            y: r.top + 50,
+        };
+        let under = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("BUTTON"),
+            w!("受控命中目标"),
+            WS_POPUP,
+            r.left,
+            r.top,
+            200,
+            100,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null_mut()),
+            null_mut(),
+        );
+        assert!(!under.is_null());
+        assert_ne!(
+            SetWindowPos(
+                under,
+                pin,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+        pump(50);
+        assert_eq!(WindowFromPoint(point), pin);
+        SendMessageW(pin, WM_RBUTTONUP, 0, 0);
+        pump(50);
+        let hit = WindowFromPoint(point);
+        let through = hit == under;
+        println!(
+            "hotkey_and_pass={} hit_pin={}",
+            CANVASES.with_borrow(|m| m.get(&pin).is_some_and(|c| c.pass)),
+            hit == pin
+        );
+        if CANVASES.with_borrow(|m| m.get(&pin).is_some_and(|c| c.pass)) {
+            SendMessageW(pin, WM_HOTKEY, 3, 0);
+        }
+        pump(50);
+        let restored = WindowFromPoint(point) == pin;
+        DestroyWindow(under);
+        println!("hit_through={through} hit_restored={restored}");
+        assert!(
+            through && restored,
+            "check pass-through style and recovery key availability"
+        );
+    }
+}
+
+pub fn recovery() {
+    for i in 0..5 {
+        exercise(i, false);
+    }
+    pump(1000);
+    let before = private_bytes();
+    println!("warmup=5 before_bytes={before}");
+    println!("iteration,capture_to_update_us,pin_to_update_us,gdi_objects,user_objects");
+    for i in 0..100 {
+        smoke(i);
+    }
+    let at = std::time::Instant::now();
+    for delay in [0, 30, 300, 600] {
+        let duration = std::time::Duration::from_secs(delay);
+        while at.elapsed() < duration {
+            pump(duration.saturating_sub(at.elapsed()).as_millis() as u32 + 1);
+        }
+        let bytes = private_bytes();
+        println!(
+            "idle_ms={} private_bytes={} delta_bytes={}",
+            at.elapsed().as_millis(),
+            bytes,
+            bytes as i64 - before as i64
+        );
+        if delay == 600 && bytes > before + 20 * 1024 * 1024 {
+            std::process::exit(8)
+        }
+    }
 }

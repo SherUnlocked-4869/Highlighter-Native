@@ -203,10 +203,18 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
     let lifecycle = flag("--lifecycle");
     let bench = flag("--bench") || lifecycle;
     if flag("--surface-smoke") || flag("--surface-stress") {
-        println!("iteration,capture_to_update_us,gdi_objects,user_objects");
+        println!("iteration,capture_to_update_us,pin_to_update_us,gdi_objects,user_objects");
         for index in 0..if flag("--surface-stress") { 100 } else { 1 } {
             surface::smoke(index);
         }
+        return;
+    }
+    if flag("--pin-lab") {
+        surface::pin_lab();
+        return;
+    }
+    if flag("--surface-recovery") {
+        surface::recovery();
         return;
     }
     let layout = flag("--layout-probe");

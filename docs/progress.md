@@ -96,3 +96,9 @@
 ## 第二轮 A-04 · 2026-12-16
 
 按 [CreateWindowStationW 说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowstationw) 在显式名称被拒绝时改用系统名称。两次都坚持仅新建，校验名称、句柄和非交互标志。共享站拒绝测试与 Clippy 通过。实机先报 5，再报 183，系统分配的名称已存在，未执行 WM_PASTE。未发现 Windows Sandbox 或现成隔离运行入口。私有窗口站不能隔离当前账户自启动，故旧版也未启动。
+
+## 第二轮 A-03 · 多贴图
+
+- 每个窗口独立持有裁剪后的 DIB，贴图完成即释放全屏底图。自动模式不捕获主屏鼠标。加入 --pin-lab、--surface-recovery，原点和画笔断言按裁剪后坐标检查。
+- 宿主测试与严格 Clippy 通过。实机副屏同时打开 10 张不同标注的 500×250 贴图，像素总计 5,000,000 字节。进程 Private Bytes 由 1,265,664 变为 7,249,920，关闭后 2,203,648。5 秒静止期间新增 WM_PAINT 为 0。
+- 首次下层 STATIC 未被命中，诊断显示穿透后已离开贴图。增加 HTTRANSPARENT 并改用可命中的 BUTTON 后，WindowFromPoint 从贴图切换到受控按钮，发送恢复消息后回到贴图。没有移动系统鼠标或注入全局按键，外部窗口真实点击与滚轮待测。
