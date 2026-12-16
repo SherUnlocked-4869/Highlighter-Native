@@ -7,6 +7,7 @@ mod inbox;
 #[cfg(feature = "input-probe")]
 mod media_probe;
 mod native;
+mod navigation;
 mod ocr;
 #[cfg(feature = "input-probe")]
 mod overlap;
@@ -17,6 +18,7 @@ use super::*;
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
 use history::{Category, History, Item};
+use navigation::{Navigation, Stop};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -108,6 +110,7 @@ impl RowAction {
 struct Panel {
     window: gpui::AnyWindowHandle,
     search: Entity<input::TextInput>,
+    nav: Navigation,
     query: String,
     category: Category,
     counts: [usize; Category::TABS.len()],
@@ -264,9 +267,24 @@ impl Panel {
             w,
             "搜索本次收录",
             "搜索文字、图片识字结果、尺寸或路径…  Ctrl+F",
-            1,
+            Stop::Search as isize + 1,
             String::new(),
         );
+        let nav = Navigation::new(search.focus_handle(cx), cx);
+        // Dynamic controls disappear after actions such as OCR completion,
+        // removing the last row or leaving a preview. Restore a reachable stop.
+        cx.on_focus_lost(w, |this, w, cx| {
+            this.invalidate_intent();
+            this.confirming = false;
+            let fallback = if this.selected.is_some() {
+                Stop::History
+            } else {
+                Stop::Search
+            };
+            w.focus(this.nav.handle(fallback), cx);
+            cx.notify();
+        })
+        .detach();
         w.focus(&search.focus_handle(cx), cx);
         cx.on_blur(&search.focus_handle(cx), w, |this, _, cx| {
             this.invalidate_intent();
@@ -296,6 +314,7 @@ impl Panel {
         Self {
             window: w.window_handle(),
             search,
+            nav,
             query: String::new(),
             category: Category::All,
             counts: [0; Category::TABS.len()],
@@ -330,6 +349,7 @@ impl Panel {
     }
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
         self.preview_revision += 1;
+        self.nav.scroll = gpui::ScrollHandle::new();
         self.scaling.changed();
         self.recognition.changed();
         self.extracted = None;
@@ -553,6 +573,9 @@ impl Panel {
         if event.prefer_character_input || self.search.read(cx).composing() {
             return;
         }
+        if self.navigate(event, w, cx) {
+            return;
+        }
         let modifiers = event.keystroke.modifiers;
         if modifiers == Modifiers::control()
             && let Some(category) = Category::shortcut(event.keystroke.key.as_str())
@@ -570,7 +593,6 @@ impl Panel {
             }
             "c" if modifiers == Modifiers::control_shift() => Some((false, CopyMode::SkipHistory)),
             "enter" if modifiers == Modifiers::control() => Some((false, CopyMode::Minimize)),
-            "enter" if !modifiers.modified() => Some((false, CopyMode::Standard)),
             _ => None,
         };
         if let Some((text, mode)) = copy {
@@ -638,7 +660,7 @@ impl Panel {
         };
         Some(CopyAction { row, recognized })
     }
-    fn copy_button(action: CopyAction, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn copy_button(&self, action: CopyAction, cx: &mut Context<Self>) -> Stateful<Div> {
         let (key, label, hint) = if action.recognized.is_some() {
             (
                 "copy-ocr",
@@ -652,7 +674,13 @@ impl Panel {
                 "复制原条目，按住 Shift 点击以标记跳过历史，Ctrl+Enter 复制并最小化",
             )
         };
-        button(action.row.key(key), label, true)
+        let stop = if action.recognized.is_some() {
+            Stop::CopyText
+        } else {
+            Stop::Copy
+        };
+        self.nav
+            .button(stop, action.row.key(key), label, true)
             .aria_label(hint)
             .on_mouse_down(
                 MouseButton::Left,
@@ -857,7 +885,7 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> 
 }
 
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recording = self.recording.is_some();
         let selected = self.selected;
         let revision = self.intent;
@@ -869,6 +897,22 @@ impl Render for Panel {
         let preview = selected
             .filter(|_| self.preview)
             .and_then(|id| self.history.get(id));
+        let hint = match self.nav.focused(window) {
+            Some(Stop::Category) => "← → 切换分类    Home / End 首尾分类    ↓ 前往列表",
+            Some(Stop::History | Stop::Search) if self.extracted.is_some() => {
+                "Enter 复制原图    Ctrl+T 复制识别文字    Ctrl+Shift+T 文字跳过历史"
+            }
+            Some(Stop::History | Stop::Search) | None => {
+                "Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史"
+            }
+            Some(Stop::CopyText) => "Enter 或空格复制文字    Ctrl+Shift+T 文字跳过历史",
+            _ => "Enter 或空格操作当前按钮    Shift+Tab 返回上一处",
+        };
+        let status = if self.confirming {
+            "再次清空以确认，置顶条目会保留"
+        } else {
+            self.status
+        };
         div()
             .id("clipboard")
             .role(Role::Application)
@@ -881,8 +925,8 @@ impl Render for Panel {
             .gap_2()
             .bg(rgb(0xf6f8fb))
             .text_color(rgb(0x152d47))
-            .on_action(cx.listener(|this, _: &Older, _, cx| this.move_by(1, cx)))
-            .on_action(cx.listener(|this, _: &Newer, _, cx| this.move_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &Older, w, cx| this.move_from_key(1, w, cx)))
+            .on_action(cx.listener(|this, _: &Newer, w, cx| this.move_from_key(-1, w, cx)))
             .capture_key_down(cx.listener(Self::shortcut))
             .child(
                 div()
@@ -893,34 +937,49 @@ impl Render for Panel {
                     .child(div().text_xl().child("剪贴板"))
                     .child(div().flex_1())
                     .child(
-                        button(
-                            "collect",
-                            if self.media {
-                                "收录当前内容"
-                            } else {
-                                "收录当前文字"
-                            },
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.collect(cx))),
+                        self.nav
+                            .button(
+                                Stop::Collect,
+                                "collect",
+                                if self.media {
+                                    "收录当前内容"
+                                } else {
+                                    "收录当前文字"
+                                },
+                                false,
+                            )
+                            .aria_keyshortcuts("Control+I")
+                            .on_click(cx.listener(|this, _, _, cx| this.collect(cx))),
                     )
                     .child(
-                        button(
-                            "listen",
-                            if recording {
-                                "停止记录"
+                        self.nav
+                            .button(
+                                Stop::Listen,
+                                "listen",
+                                if recording {
+                                    "停止记录"
+                                } else {
+                                    "记录新复制"
+                                },
+                                !recording,
+                            )
+                            .aria_keyshortcuts("Control+Shift+H")
+                            .aria_toggled(if recording {
+                                Toggled::True
                             } else {
-                                "记录新复制"
-                            },
-                            !recording,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                                Toggled::False
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
                     ),
             )
             .child(
                 div()
                     .border_1()
-                    .border_color(rgb(0x92afd3))
+                    .border_color(rgb(if self.nav.handle(Stop::Search).is_focused(window) {
+                        0x1759ae
+                    } else {
+                        0x92afd3
+                    }))
                     .rounded_md()
                     .overflow_hidden()
                     .child(self.search.clone()),
@@ -945,6 +1004,8 @@ impl Render for Panel {
                                     .id((name, revision))
                                     .role(Role::Tab)
                                     .aria_selected(active)
+                                    .aria_position_in_set(index + 1)
+                                    .aria_size_of_set(Category::TABS.len())
                                     .aria_label(format!("{name}，{count} 条，Ctrl+{}", index + 1))
                                     .flex()
                                     .flex_1()
@@ -954,6 +1015,9 @@ impl Render for Panel {
                                     .text_sm()
                                     .cursor_pointer()
                                     .bg(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
+                                    .border_1()
+                                    .border_color(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
+                                    .when(active, |tab| self.nav.track(Stop::Category, tab))
                                     .text_color(rgb(if active { 0xffffff } else { 0x234260 }))
                                     .hover(move |v| {
                                         v.bg(rgb(if active { 0x104a94 } else { 0xd8e5f4 }))
@@ -982,35 +1046,44 @@ impl Render for Panel {
                     })
                     .child(div().flex_1())
                     .child(
-                        button(
-                            "media",
-                            if self.media {
-                                "图片和文件已启用"
+                        self.nav
+                            .button(
+                                Stop::Media,
+                                "media",
+                                if self.media {
+                                    "图片和文件已启用"
+                                } else {
+                                    "启用图片和文件"
+                                },
+                                self.media,
+                            )
+                            .aria_keyshortcuts("Control+Shift+M")
+                            .aria_toggled(if self.media {
+                                Toggled::True
                             } else {
-                                "启用图片和文件"
-                            },
-                            self.media,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_media(cx))),
+                                Toggled::False
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_media(cx))),
                     )
                     .when(self.history.len() > 0, |row| {
                         row.child(
-                            button(
-                                ("clear", revision),
-                                if self.confirming {
-                                    "确认清空"
-                                } else {
-                                    "清空未置顶"
-                                },
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            self.nav
+                                .button(
+                                    Stop::Clear,
+                                    ("clear", revision),
+                                    if self.confirming {
+                                        "确认清空"
+                                    } else {
+                                        "清空未置顶"
+                                    },
+                                    false,
+                                )
+                                .aria_keyshortcuts("Control+Shift+Delete")
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if revision == this.intent {
                                         this.clear(cx)
                                     }
-                                },
-                            )),
+                                })),
                         )
                     }),
             )
@@ -1026,6 +1099,15 @@ impl Render for Panel {
                     .id("clip-list")
                     .role(Role::List)
                     .aria_label("本次收录")
+                    .aria_keyshortcuts("ArrowUp ArrowDown PageUp PageDown Home End Enter")
+                    .aria_description(if self.preview {
+                        "正在预览，翻页键滚动内容，方向键切换条目"
+                    } else {
+                        "方向键选择，回车复制，Ctrl+P 预览"
+                    })
+                    .track_focus(self.nav.handle(Stop::History))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .focus_visible(|s| s.border_color(rgb(0x1759ae)))
                     .when(rows.is_empty(), |v| {
                         v.flex()
                             .flex_col()
@@ -1052,6 +1134,7 @@ impl Render for Panel {
                             .id(("preview", item.id))
                             .size_full()
                             .p_4()
+                            .track_scroll(&self.nav.scroll)
                             .overflow_y_scroll();
                         let id = item.id;
                         let preview_revision = self.preview_revision;
@@ -1077,33 +1160,45 @@ impl Render for Panel {
                                         .child(div().flex_1())
                                         .when(self.extracted.is_none(), |row| {
                                             row.child(
-                                                button(
-                                                    ("ocr", self.preview_revision),
-                                                    self.recognition
-                                                        .ocr_label(id, self.preview_revision),
-                                                    false,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if preview_revision == this.preview_revision {
-                                                        this.recognize(id, cx)
-                                                    }
-                                                })),
+                                                self.nav
+                                                    .button(
+                                                        Stop::Recognize,
+                                                        ("ocr", self.preview_revision),
+                                                        self.recognition
+                                                            .ocr_label(id, self.preview_revision),
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if preview_revision
+                                                                == this.preview_revision
+                                                            {
+                                                                this.recognize(id, cx)
+                                                            }
+                                                        },
+                                                    )),
                                             )
                                         })
                                         .when_some(self.copy_action(true), |row, action| {
                                             row.child(
-                                                button(
-                                                    ("keep-ocr", self.preview_revision),
-                                                    "收录识别文字",
-                                                    false,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if preview_revision == this.preview_revision {
-                                                        this.keep_text(id, cx)
-                                                    }
-                                                })),
+                                                self.nav
+                                                    .button(
+                                                        Stop::KeepText,
+                                                        ("keep-ocr", self.preview_revision),
+                                                        "收录识别文字",
+                                                        false,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if preview_revision
+                                                                == this.preview_revision
+                                                            {
+                                                                this.keep_text(id, cx)
+                                                            }
+                                                        },
+                                                    )),
                                             )
-                                            .child(Self::copy_button(action, cx))
+                                            .child(self.copy_button(action, cx))
                                         }),
                                 )
                                 .when_some(self.ocr_note, |v, note| {
@@ -1153,7 +1248,15 @@ impl Render for Panel {
                                     .id(("clip", id))
                                     .role(Role::ListItem)
                                     .aria_label(item.preview.clone())
+                                    .aria_description(if item.pinned {
+                                        format!("已置顶，{}", item.detail)
+                                    } else {
+                                        item.detail.clone()
+                                    })
+                                    .aria_position_in_set(index + 1)
+                                    .aria_size_of_set(rows.len())
                                     .aria_selected(current)
+                                    .when(current, |row| row.aria_active_descendant())
                                     .flex()
                                     .items_center()
                                     .gap_3()
@@ -1224,53 +1327,56 @@ impl Render for Panel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_sm().text_color(rgb(0x536982)).child(
-                        if self.confirming {
-                            "再次清空以确认，置顶条目会保留"
-                        } else {
-                            self.status
-                        },
-                    ))
+                    .child(
+                        div()
+                            .id("clipboard-status")
+                            .role(Role::Status)
+                            .aria_label(status)
+                            .flex_1()
+                            .text_sm()
+                            .text_color(rgb(0x536982))
+                            .child(status),
+                    )
                     .when_some(selected, |v, id| {
                         let action = RowAction { id, revision };
                         v.child(
-                            button(
-                                action.key("preview"),
-                                if self.preview { "列表" } else { "预览" },
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            self.nav
+                                .button(
+                                    Stop::Preview,
+                                    action.key("preview"),
+                                    if self.preview { "列表" } else { "预览" },
+                                    false,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if action.valid(this.selected, this.intent) {
                                         this.toggle_preview(cx);
                                     }
-                                },
-                            )),
+                                })),
                         )
                         .child(
-                            button(
-                                action.key("pin"),
-                                if pinned { "取消置顶" } else { "置顶" },
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            self.nav
+                                .button(
+                                    Stop::Pin,
+                                    action.key("pin"),
+                                    if pinned { "取消置顶" } else { "置顶" },
+                                    false,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if action.valid(this.selected, this.intent) {
                                         this.pin(cx);
                                     }
-                                },
-                            )),
+                                })),
                         )
                         .child(
-                            button(action.key("delete"), "移除", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            self.nav
+                                .button(Stop::Remove, action.key("delete"), "移除", false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if action.valid(this.selected, this.intent) {
                                         this.remove(cx);
                                     }
-                                },
-                            )),
+                                })),
                         )
-                        .child(Self::copy_button(
+                        .child(self.copy_button(
                             CopyAction {
                                 row: action,
                                 recognized: None,
@@ -1285,15 +1391,11 @@ impl Render for Panel {
                     .flex_col()
                     .text_sm()
                     .text_color(rgb(0x526880))
-                    .child(if self.extracted.is_some() {
-                        "Enter 复制原图    Ctrl+T 复制识别文字    Ctrl+Shift+T 文字跳过历史"
-                    } else {
-                        "Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史"
-                    })
+                    .child(hint)
                     .child(if self.preview {
-                        "Ctrl+1–5 分类    Ctrl+F 搜索    ↑↓ 切换    Esc 返回列表"
+                        "Tab 切换焦点    ↑↓ 切换条目    PgUp/PgDn 翻页    Esc 返回列表"
                     } else {
-                        "Ctrl+1–5 分类    Ctrl+F 搜索    ↑↓ 选择    Ctrl+P 预览    Esc 关闭"
+                        "Tab 切换焦点    Ctrl+1–5 分类    Ctrl+F 搜索    Ctrl+P 预览    Esc 关闭"
                     }),
             )
     }

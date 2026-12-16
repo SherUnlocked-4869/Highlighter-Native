@@ -1,0 +1,281 @@
+//! One tab stop for the category strip and one for the virtualized history.
+//! GPUI owns Enter/Space on regular buttons. Clipboard operations start on
+//! the first key-down so they use the original content, owner and focus.
+use super::*;
+use gpui::{Pixels, ScrollHandle};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    Collect,
+    Listen,
+    Search,
+    Category,
+    Media,
+    Clear,
+    History,
+    Recognize,
+    KeepText,
+    CopyText,
+    Preview,
+    Pin,
+    Remove,
+    Copy,
+}
+
+pub(super) struct Navigation {
+    handles: Vec<(Stop, FocusHandle)>,
+    pub(super) scroll: ScrollHandle,
+}
+
+impl Navigation {
+    pub(super) fn new(search: FocusHandle, cx: &mut Context<Panel>) -> Self {
+        use Stop::*;
+        let handles = [
+            Collect, Listen, Search, Category, Media, Clear, History, Recognize, KeepText,
+            CopyText, Preview, Pin, Remove, Copy,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, stop)| {
+            let handle = if stop == Search {
+                search.clone()
+            } else {
+                cx.focus_handle()
+            };
+            (stop, handle.tab_index(index as isize + 1).tab_stop(true))
+        })
+        .collect();
+        Self {
+            handles,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub(super) fn handle(&self, stop: Stop) -> &FocusHandle {
+        &self.handles[stop as usize].1
+    }
+
+    pub(super) fn focused(&self, w: &Window) -> Option<Stop> {
+        self.handles
+            .iter()
+            .find_map(|(stop, handle)| handle.is_focused(w).then_some(*stop))
+    }
+
+    pub(super) fn track(&self, stop: Stop, element: Stateful<Div>) -> Stateful<Div> {
+        element
+            .track_focus(self.handle(stop))
+            // Mouse presses must not change the focus snapshot taken for a
+            // copy, or cancel the user's active query/selection.
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .border_1()
+            .focus_visible(|style| style.border_color(rgb(0xd87908)))
+    }
+    pub(super) fn button(
+        &self,
+        stop: Stop,
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+        active: bool,
+    ) -> Stateful<Div> {
+        let bg = if active { 0x1759ae } else { 0xe9eff6 };
+        self.track(stop, super::button(id, label, active).border_color(rgb(bg)))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Destination {
+    Original,
+    Recognition,
+    Native,
+}
+
+fn activation(stop: Stop, key: &str) -> Destination {
+    match (stop, key) {
+        (Stop::CopyText, "enter" | "space") => Destination::Recognition,
+        (Stop::Copy, "enter" | "space") | (Stop::Search | Stop::History, "enter") => {
+            Destination::Original
+        }
+        _ => Destination::Native,
+    }
+}
+
+fn category_at(category: Category, key: &str) -> Option<Category> {
+    let n = Category::TABS.len();
+    let index = match key {
+        "left" => (category as usize + n - 1) % n,
+        "right" => (category as usize + 1) % n,
+        "home" => 0,
+        "end" => n - 1,
+        _ => return None,
+    };
+    Some(Category::TABS[index])
+}
+
+fn preview_offset(key: &str, current: Pixels, viewport: Pixels, maximum: Pixels) -> Pixels {
+    // Retain a line of context when moving through a long OCR result.
+    let page = (viewport - px(24.)).max(px(1.));
+    match key {
+        "home" => px(0.),
+        "end" => -maximum,
+        "pageup" => current + page,
+        "pagedown" => current - page,
+        _ => current,
+    }
+    .clamp(-maximum.max(px(0.)), px(0.))
+}
+
+impl Panel {
+    pub(super) fn move_from_key(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_ready(cx) || self.rows.is_empty() {
+            return;
+        }
+        if !matches!(self.nav.focused(w), Some(Stop::Search | Stop::History)) {
+            self.invalidate_intent();
+            self.confirming = false;
+            w.focus(self.nav.handle(Stop::History), cx);
+            // Bring the existing selection into view first, without skipping
+            // the first result after changing a category.
+            self.move_by(0, cx);
+            return;
+        }
+        self.move_by(step, cx);
+    }
+
+    // Returning true bypasses the panel's global accelerators. A native
+    // button must still receive the bubbling event for its keyboard click.
+    pub(super) fn navigate(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if key == "tab" && (!modifiers.modified() || modifiers == Modifiers::shift()) {
+            cx.stop_propagation();
+            if !event.is_held && self.search_ready(cx) {
+                self.invalidate_intent();
+                self.confirming = false;
+                if modifiers.shift {
+                    w.focus_prev(cx)
+                } else {
+                    w.focus_next(cx)
+                }
+                if matches!(
+                    self.nav.focused(w),
+                    Some(Stop::Recognize | Stop::KeepText | Stop::CopyText)
+                ) {
+                    // The OCR buttons are inside the scrollable image preview.
+                    self.nav.scroll.set_offset(Default::default());
+                }
+                cx.notify();
+            }
+            return true;
+        }
+        if modifiers.modified() {
+            return false;
+        }
+        let Some(stop) = self.nav.focused(w) else {
+            return true;
+        };
+        if matches!(key, "enter" | "space") {
+            let target = activation(stop, key);
+            if target != Destination::Native {
+                cx.stop_propagation();
+                if !event.is_held
+                    && let Some(action) = self.copy_action(target == Destination::Recognition)
+                {
+                    self.copy_now(action, CopyMode::Standard, w, cx);
+                }
+            } else if event.is_held && stop != Stop::Search {
+                cx.stop_propagation();
+            }
+            return true;
+        }
+        if stop == Stop::Category
+            && let Some(category) = category_at(self.category, key)
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.select_category(category, cx);
+            }
+            return true;
+        }
+        if !matches!(key, "pageup" | "pagedown")
+            && !(stop == Stop::History && matches!(key, "home" | "end"))
+        {
+            return false;
+        }
+        cx.stop_propagation();
+        if !self.search_ready(cx) || self.rows.is_empty() {
+            return true;
+        }
+        if self.preview {
+            if matches!(stop, Stop::Recognize | Stop::KeepText | Stop::CopyText) {
+                self.invalidate_intent();
+                w.focus(self.nav.handle(Stop::History), cx);
+            }
+            let scroll = &self.nav.scroll;
+            let mut position = scroll.offset();
+            position.y = preview_offset(
+                key,
+                position.y,
+                scroll.bounds().size.height,
+                scroll.max_offset().y,
+            );
+            scroll.set_offset(position);
+            cx.notify();
+        } else {
+            let bounds = self.list.viewport_bounds();
+            let visible = (self.list.logical_scroll_top().item_ix..self.rows.len())
+                .map_while(|i| self.list.bounds_for_item(i))
+                .take_while(|r| r.top() < bounds.bottom())
+                .filter(|r| r.bottom() > bounds.top())
+                .count();
+            let page = visible.saturating_sub(1).max(1) as isize;
+            let delta = match key {
+                "home" => -(self.rows.len() as isize),
+                "end" => self.rows.len() as isize,
+                "pageup" => -page,
+                _ => page,
+            };
+            self.move_from_key(delta, w, cx);
+        }
+        true
+    }
+}
+
+#[test]
+fn keyboard_a_clipboard_actions_categories_and_preview_pages() {
+    use Destination::*;
+    for button in [
+        Stop::Collect,
+        Stop::Listen,
+        Stop::Category,
+        Stop::Media,
+        Stop::Clear,
+        Stop::Recognize,
+        Stop::KeepText,
+        Stop::Preview,
+        Stop::Pin,
+        Stop::Remove,
+    ] {
+        for key in ["enter", "space"] {
+            assert_eq!(activation(button, key), Native);
+        }
+    }
+    assert_eq!(activation(Stop::Search, "space"), Native);
+    assert_eq!(activation(Stop::Search, "enter"), Original);
+    assert_eq!(activation(Stop::History, "enter"), Original);
+    assert_eq!(activation(Stop::CopyText, "space"), Recognition);
+    assert_eq!(activation(Stop::Copy, "enter"), Original);
+    assert!(category_at(Category::All, "left") == Some(Category::Pinned));
+    assert!(category_at(Category::Pinned, "right") == Some(Category::All));
+    assert!(category_at(Category::Files, "home") == Some(Category::All));
+    let scroll = |key, y| preview_offset(key, px(y), px(200.), px(230.));
+    assert_eq!(scroll("pagedown", 0.), px(-176.));
+    assert_eq!(scroll("pagedown", -176.), px(-230.));
+    assert_eq!(scroll("pageup", -16.), px(0.));
+    assert_eq!(scroll("home", -230.), px(0.));
+    assert_eq!(scroll("end", 0.), px(-230.));
+}
