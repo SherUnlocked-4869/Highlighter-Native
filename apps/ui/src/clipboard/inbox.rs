@@ -157,15 +157,10 @@ impl Panel {
                     Ack::Rejected
                 };
             }
-            Ok(Arrival::Collect(item, open)) => {
-                if self.accepts_category(&item) {
-                    self.history
-                        .insert_direct(item, &self.query)
-                        .map(|id| (id, open))
-                } else {
-                    Err("与当前分类不符，切到「全部」后请重新发送")
-                }
-            }
+            Ok(Arrival::Collect(item, open)) => self
+                .history
+                .insert_direct_in(item, &self.query, self.category)
+                .map(|id| (id, open)),
             Err(reason) => Err(reason),
         };
         let (id, open) = match stored {

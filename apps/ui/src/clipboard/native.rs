@@ -7,6 +7,10 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     ptr::{null, null_mut},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 use windows_sys::{
     Win32::{
@@ -35,6 +39,45 @@ const CLASS: *const u16 = w!("Highlighter.Native.ClipboardSession");
 
 pub(super) fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
+}
+
+// Only the panel owns the read permission. A queued worker must not keep
+// permission alive after stop, clear, a change of mode or window destruction.
+#[derive(Default)]
+pub(super) struct ReadAccess(Arc<AtomicU32>);
+
+#[derive(Clone)]
+pub(super) struct ReadRequest {
+    access: Weak<AtomicU32>,
+    sequence: u32,
+}
+
+impl ReadAccess {
+    pub(super) fn requests(&self) -> impl Fn(u32) -> ReadRequest + use<> {
+        let access = Arc::downgrade(&self.0);
+        move |sequence| ReadRequest {
+            access: access.clone(),
+            sequence,
+        }
+    }
+
+    fn published(&self, sequence: u32) {
+        if sequence != 0 {
+            self.0.store(sequence, Ordering::Release);
+        }
+    }
+}
+
+impl ReadRequest {
+    pub(super) fn active(&self) -> bool {
+        self.access.upgrade().is_some_and(|excluded| {
+            self.sequence == 0 || self.sequence != excluded.load(Ordering::Acquire)
+        })
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        self.active().then_some(()).ok_or("已取消收录")
+    }
 }
 
 struct Watch {
@@ -388,7 +431,7 @@ impl Media {
     }
 }
 
-fn check_formats() -> Result<Media, &'static str> {
+fn check_formats(request: &ReadRequest) -> Result<Media, &'static str> {
     let mut hints = Media::default();
     let mut format = 0;
     let mut name = [0u16; 256];
@@ -413,8 +456,9 @@ fn check_formats() -> Result<Media, &'static str> {
             }
             let name = String::from_utf16(&name[..n as usize]).map_err(|_| PRIVATE)?;
             if !allow_format(&name, || {
-                with_bytes(format, |data| Ok(data.starts_with(&1u32.to_le_bytes())))
-                    .unwrap_or(false)
+                request.active()
+                    && with_bytes(format, |data| Ok(data.starts_with(&1u32.to_le_bytes())))
+                        .unwrap_or(false)
             }) {
                 return Err(PRIVATE);
             }
@@ -439,30 +483,38 @@ fn decode(bytes: &[u8]) -> Result<String, &'static str> {
     Err(INVALID)
 }
 
-pub(super) fn collect(expected: u32, media: bool) -> Result<Content, &'static str> {
+pub(super) fn collect(request: &ReadRequest, media: bool) -> Result<Content, &'static str> {
     // Keep the sequence from the user's action or notification, even when
     // this work was queued and a different owner has copied in the meantime.
+    request.check()?;
+    let expected = request.sequence;
     let owner = unsafe { GetClipboardOwner() };
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
     let window = Window::new()?;
+    request.check()?;
     let opened = open(&window)?;
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
-    let format =
-        check_formats()?.choose(media, |id| unsafe { IsClipboardFormatAvailable(id) != 0 })?;
+    let format = check_formats(request)?
+        .choose(media, |id| unsafe { IsClipboardFormatAvailable(id) != 0 })?;
     // Reading a delayed-rendered policy flag can itself change the sequence.
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
-    let content = match format {
-        FILES => Content::Files(with_bytes(FILES, formats::read_files)?),
-        DIB => Content::Image(with_bytes(DIB, Bitmap::from_dib)?),
-        TEXT => Content::Text(with_bytes(TEXT, decode)?),
-        _ => return Err("不支持此格式"),
-    };
+    request.check()?;
+    let content = with_bytes(format, |bytes| {
+        // GetClipboardData may have waited on delayed rendering.
+        request.check()?;
+        match format {
+            FILES => formats::read_files(bytes).map(Content::Files),
+            DIB => Bitmap::from_dib(bytes).map(Content::Image),
+            TEXT => decode(bytes).map(Content::Text),
+            _ => Err("不支持此格式"),
+        }
+    })?;
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
@@ -546,6 +598,7 @@ pub(super) fn publish(
     expected: &CopyTarget,
     panel: &gpui::Window,
     private: bool,
+    listening: Option<&ReadAccess>,
 ) -> Result<(), &'static str> {
     expected.verify(panel)?;
     let policy = platform_win::ClipboardPolicy::prepare(private)?;
@@ -566,13 +619,46 @@ pub(super) fn publish(
             expected.panel_active(panel) && !SetClipboardData(format, block.0).is_null()
         })?;
         std::mem::forget(block); // The OS owns it only after SetClipboardData succeeds.
-        opened.finish()
+        // Capture our exact sequence under the lock. A different application
+        // can copy immediately after CloseClipboard and must never be excluded.
+        if let Some(access) = listening {
+            access.published(sequence());
+        }
+        opened.finish()?;
+        // Windows may synthesize a companion format when closing. Only
+        // acknowledge the final sequence while our private owner still holds it.
+        if let Some(access) = listening {
+            let final_sequence = sequence();
+            if unchanged(final_sequence, window.0) {
+                access.published(final_sequence);
+            }
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interaction_a_listener_ignores_own_write_and_rejects_old_jobs_after_restart() {
+        let access = ReadAccess::default();
+        let request = access.requests();
+        let ours = request(43);
+        let next = request(44);
+        assert!(ours.active() && next.active());
+        access.published(43);
+        assert!(!ours.active() && next.active());
+        access.published(0);
+        assert!(!ours.active());
+        let queued = next.clone();
+        drop(access);
+        let fresh = ReadAccess::default();
+        assert!(queued.check().is_err() && next.check().is_err());
+        assert!(!request(44).active());
+        assert!(fresh.requests()(43).active());
+    }
 
     #[test]
     fn intent_guard_preserves_original_owner_sequence_panel_and_focus() {

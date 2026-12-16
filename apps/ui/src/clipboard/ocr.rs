@@ -83,7 +83,7 @@ impl Panel {
             return false;
         };
         self.extracted = Some(text);
-        self.ocr_note = Some("已显示本次会话的识别文字，复制仍使用原图");
+        self.ocr_note = Some("已显示本次会话的识别文字，Enter 复制原图");
         true
     }
 
@@ -138,7 +138,7 @@ impl Panel {
                             let text = Arc::<str>::from(text);
                             this.ocr_note =
                                 Some(if this.history.remember_ocr(request.id, text.clone()) {
-                                    "已识别，可按文字搜索此图。复制仍使用原图"
+                                    "已识别，可按文字搜索此图。Enter 复制原图"
                                 } else {
                                     "识字缓存已满，离开预览前可点「收录识别文字」"
                                 });

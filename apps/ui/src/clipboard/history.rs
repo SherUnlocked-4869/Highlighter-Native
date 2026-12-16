@@ -80,6 +80,50 @@ fn title(text: &str) -> String {
         .collect()
 }
 
+// One temporary buffer for the entire query. Do not keep a second copy of
+// clipboard text, file paths or recognized text in the history.
+struct Search {
+    query: String,
+    verbatim: bool,
+    scratch: String,
+}
+impl Search {
+    fn new(query: &str) -> Self {
+        let query = query.trim().to_lowercase();
+        // Chinese and numeric searches need no conversion. The combining
+        // dot can also be produced by the lowercase expansion of capital İ.
+        let verbatim = !query.chars().any(|c| c.is_lowercase() || c == '\u{307}');
+        Self {
+            query,
+            verbatim,
+            scratch: String::new(),
+        }
+    }
+
+    fn contains(&mut self, text: &str) -> bool {
+        let exact = text.contains(&self.query);
+        if self.verbatim || exact {
+            return exact;
+        }
+        self.scratch.clear();
+        if text.is_ascii() {
+            if !self.query.is_ascii() {
+                return false;
+            }
+            self.scratch.push_str(text);
+            self.scratch.make_ascii_lowercase();
+        } else if text.contains('Σ') {
+            // Final sigma is contextual and cannot use per-character casing.
+            return text.to_lowercase().contains(&self.query);
+        } else {
+            self.scratch.reserve(text.len());
+            self.scratch
+                .extend(text.chars().flat_map(char::to_lowercase));
+        }
+        self.scratch.contains(&self.query)
+    }
+}
+
 pub(super) struct Item {
     pub id: usize,
     pub content: Content,
@@ -146,19 +190,16 @@ impl Item {
             cost,
         })
     }
-    fn matches(&self, q: &str) -> bool {
-        q.is_empty()
-            || self.detail.to_lowercase().contains(q)
+    fn matches(&self, search: &mut Search) -> bool {
+        search.query.is_empty()
+            || search.contains(&self.detail)
             || match &self.content {
-                Content::Text(t) => t.to_lowercase().contains(q),
+                Content::Text(t) => search.contains(t),
                 Content::Image(_) => {
-                    self.preview.contains(q)
-                        || self
-                            .ocr
-                            .as_ref()
-                            .is_some_and(|text| text.to_lowercase().contains(q))
+                    self.preview.contains(&search.query)
+                        || self.ocr.as_ref().is_some_and(|text| search.contains(text))
                 }
-                Content::Files(paths) => paths.iter().any(|s| s.to_lowercase().contains(q)),
+                Content::Files(paths) => paths.iter().any(|s| search.contains(s)),
             }
     }
 }
@@ -210,12 +251,12 @@ impl History {
         query: &str,
         category: Category,
     ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
-        let query = query.trim().to_lowercase();
+        let mut search = Search::new(query);
         let mut counts = [0; Category::TABS.len()];
         let mut rows = Vec::with_capacity(self.len());
         // Search the full content just once, even for pinned items that count
         // towards three tabs. The order still comes from the session history.
-        for item in self.items.iter().filter(|item| item.matches(&query)) {
+        for item in self.items.iter().filter(|item| item.matches(&mut search)) {
             counts[Category::All as usize] += 1;
             counts[item.kind() as usize] += 1;
             counts[Category::Pinned as usize] += usize::from(item.pinned);
@@ -230,14 +271,9 @@ impl History {
             .iter()
             .find(|v| v.cost == incoming.cost && v.content == incoming.content)
     }
-    pub fn accepts(&self, category: Category, incoming: &Item) -> bool {
-        // A duplicate keeps the original pin. Only that tab needs to compare
-        // payloads before the actual insertion.
-        if category == Category::Pinned {
-            self.duplicate(incoming).unwrap_or(incoming).pinned
-        } else {
-            category.matches(incoming)
-        }
+    #[cfg(test)]
+    fn accepts(&self, category: Category, incoming: &Item) -> bool {
+        category.matches(self.duplicate(incoming).unwrap_or(incoming))
     }
     fn take(&mut self, id: usize) -> Option<Item> {
         let index = self.items.iter().position(|item| item.id == id)?;
@@ -299,18 +335,23 @@ impl History {
             None,
         )
     }
+    #[cfg(test)]
+    fn insert_direct(&mut self, incoming: Item, query: &str) -> Result<usize, &'static str> {
+        self.insert_direct_in(incoming, query, Category::All)
+    }
     // A direct offer must be immediately visible and must never evict data
     // the user already has in the panel, even if it is not pinned.
-    pub(super) fn insert_direct(
+    pub(super) fn insert_direct_in(
         &mut self,
         incoming: Item,
         query: &str,
+        category: Category,
     ) -> Result<usize, &'static str> {
         self.store(
             incoming,
             |_| true,
             "面板已满，移除部分条目后请重新发送",
-            Some(query),
+            Some((query, category)),
         )
     }
     fn store(
@@ -318,16 +359,19 @@ impl History {
         mut incoming: Item,
         kept: impl Fn(&Item) -> bool,
         full: &'static str,
-        query: Option<&str>,
+        filter: Option<(&str, Category)>,
     ) -> Result<usize, &'static str> {
-        // A duplicate may only match via the previous recognition result.
+        // The same duplicate supplies both its pin and its recognition result.
+        // Verify pixel equality only once, before mutating the history.
         let existing = self.duplicate(&incoming);
-        if let Some(query) = query
-            && !existing
-                .unwrap_or(&incoming)
-                .matches(&query.trim().to_lowercase())
-        {
-            return Err("不符合当前搜索，清除搜索词后请重新发送");
+        if let Some((query, category)) = filter {
+            let visible = existing.unwrap_or(&incoming);
+            if !category.matches(visible) {
+                return Err("与当前分类不符，切到「全部」后请重新发送");
+            }
+            if !visible.matches(&mut Search::new(query)) {
+                return Err("不符合当前搜索，清除搜索词后请重新发送");
+            }
         }
         if let Some(id) = existing.map(|item| item.id) {
             let item = self.take(id).unwrap();

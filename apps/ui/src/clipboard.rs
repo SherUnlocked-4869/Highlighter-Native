@@ -35,7 +35,7 @@ enum CopyMode {
     Minimize,
 }
 impl CopyMode {
-    fn mouse(shift: bool) -> Self {
+    fn with_shift(shift: bool) -> Self {
         if shift {
             Self::SkipHistory
         } else {
@@ -52,17 +52,50 @@ impl CopyMode {
     }
 }
 struct CopyIntent {
-    row: RowAction,
+    action: CopyAction,
     mode: CopyMode,
     focus: FocusHandle,
     target: native::CopyTarget,
 }
 // GPUI carries pending mouse-down state across frames by element ID. Bind
 // footer controls to the whole interaction, including an A -> B -> A change.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RowAction {
     id: usize,
     revision: u64,
+}
+
+// A recognition result is bound to a particular preview, even if the user
+// returns to the same row. It must never fall back to copying the image.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CopyAction {
+    row: RowAction,
+    recognized: Option<preview::Request>,
+}
+impl CopyAction {
+    fn valid(
+        self,
+        selected: Option<usize>,
+        intent: u64,
+        preview: Option<preview::Request>,
+    ) -> bool {
+        self.row.valid(selected, intent)
+            && self
+                .recognized
+                .is_none_or(|source| source.id == self.row.id && Some(source) == preview)
+    }
+    fn content(self, item: &Item, text: Option<&str>) -> Option<Content> {
+        if self.row.id != item.id {
+            return None;
+        }
+        match self.recognized {
+            None => Some(item.content.clone()),
+            Some(source) if source.id == item.id && matches!(item.content, Content::Image(_)) => {
+                Some(Content::Text(text?.to_owned()))
+            }
+            _ => None,
+        }
+    }
 }
 impl RowAction {
     fn key(self, name: &'static str) -> gpui::ElementId {
@@ -100,7 +133,7 @@ struct Panel {
     preview_revision: u64,
     #[cfg(feature = "input-probe")]
     on_ocr: Option<async_channel::Sender<media_probe::Request>>,
-    generation: u64,
+    read_access: native::ReadAccess,
 }
 
 pub(super) fn launch() {
@@ -182,12 +215,17 @@ pub(super) fn launch() {
     });
 }
 
-async fn read(sequence: u32, media: bool, cx: &gpui::AsyncApp) -> Result<Item, &'static str> {
+async fn read(
+    request: native::ReadRequest,
+    media: bool,
+    cx: &gpui::AsyncApp,
+) -> Result<Item, &'static str> {
     cx.background_spawn(async move {
-        if sequence == 0 || native::sequence() != sequence {
-            return Err("剪贴板已变化，已跳过");
+        let content = native::collect(&request, media)?;
+        if !request.active() {
+            return Err("已取消收录");
         }
-        Item::new(native::collect(sequence, media)?)
+        Item::new(content)
     })
     .await
 }
@@ -256,7 +294,7 @@ impl Panel {
             preview_revision: 0,
             #[cfg(feature = "input-probe")]
             on_ocr: None,
-            generation: 0,
+            read_access: native::ReadAccess::default(),
         }
     }
     fn invalidate_intent(&mut self) {
@@ -279,9 +317,6 @@ impl Panel {
     }
     fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
         self.rebuild(prefer, false, cx)
-    }
-    fn accepts_category(&self, item: &Item) -> bool {
-        self.history.accepts(self.category, item)
     }
     fn search_ready(&self, cx: &App) -> bool {
         let search = self.search.read(cx);
@@ -394,30 +429,34 @@ impl Panel {
         self.invalidate_intent();
         self.reading = true;
         self.confirming = false;
-        let generation = self.generation;
         let media = self.media;
         let seq = native::sequence();
+        let requests = self.read_access.requests();
+        let request = requests(seq);
         self.status = "正在读取剪贴板…";
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = read(seq, media, cx).await;
+            let result = read(request.clone(), media, cx).await;
             let _ = this.update(cx, |this, cx| {
-                this.reading = false;
-                if this.generation == generation {
+                if request.active() {
+                    this.reading = false;
                     this.apply(seq, result, cx);
                 }
-                cx.notify();
             });
         })
         .detach();
+    }
+    fn stop_reads(&mut self) {
+        self.read_access = native::ReadAccess::default();
+        self.recording.take();
+        self.reading = false;
     }
     fn toggle_media(&mut self, cx: &mut Context<Self>) {
         if self.search.read(cx).composing() {
             return;
         }
         self.invalidate_intent();
-        self.generation += 1;
-        self.recording.take();
+        self.stop_reads();
         self.media = !self.media;
         self.confirming = false;
         self.status = if self.media {
@@ -432,27 +471,31 @@ impl Panel {
             return;
         }
         self.invalidate_intent();
-        self.generation += 1;
         self.confirming = false;
-        if self.recording.take().is_some() {
+        if self.recording.is_some() {
+            self.stop_reads();
             self.status = "已停止记录，现有条目保留到关窗";
         } else {
             let (tx, rx) = async_channel::bounded(1);
             match native::listen(tx) {
                 Err(e) => self.status = e,
                 Ok(listener) => {
-                    let generation = self.generation;
+                    let requests = self.read_access.requests();
                     let media = self.media;
                     let reading = Rc::new(Cell::new(false));
                     let in_flight = reading.clone();
                     let events = cx.spawn(async move |this, cx| {
                         while let Ok(seq) = rx.recv().await {
+                            let request = requests(seq);
+                            if !request.active() {
+                                continue;
+                            }
                             in_flight.set(true);
-                            let result = read(seq, media, cx).await;
+                            let result = read(request.clone(), media, cx).await;
                             in_flight.set(false);
                             if this
                                 .update(cx, |this, cx| {
-                                    if this.generation == generation {
+                                    if request.active() && seq == native::sequence() {
                                         this.apply(seq, result, cx);
                                     }
                                 })
@@ -493,42 +536,43 @@ impl Panel {
             }
             return;
         }
-        let action: fn(&mut Self, &mut Window, &mut Context<Self>) =
-            match event.keystroke.key.as_str() {
-                "f" if modifiers == Modifiers::control() => Self::focus_search,
-                "c" if modifiers == Modifiers::control_shift() => |this, w, cx| {
-                    if let Some(id) = this.selected {
-                        this.copy_now(id, CopyMode::SkipHistory, w, cx);
-                    }
-                },
-                "enter" if modifiers == Modifiers::control() => |this, w, cx| {
-                    if let Some(id) = this.selected {
-                        this.copy_now(id, CopyMode::Minimize, w, cx);
-                    }
-                },
-                "enter" if !modifiers.modified() => |this, w, cx| {
-                    if let Some(id) = this.selected {
-                        this.copy_now(id, CopyMode::Standard, w, cx);
-                    }
-                },
-                "escape" if !modifiers.modified() => |this, w, cx| {
-                    if this.preview {
-                        this.toggle_preview(cx);
-                    } else {
-                        w.remove_window();
-                    }
-                },
-                "delete" if modifiers == Modifiers::control() => |this, _, cx| this.remove(cx),
-                "delete" if modifiers == Modifiers::control_shift() => |this, _, cx| this.clear(cx),
-                "d" if modifiers == Modifiers::control() => |this, _, cx| this.pin(cx),
-                "p" if modifiers == Modifiers::control() => |this, _, cx| this.toggle_preview(cx),
-                "i" if modifiers == Modifiers::control() => |this, _, cx| this.collect(cx),
-                "m" if modifiers == Modifiers::control_shift() => {
-                    |this, _, cx| this.toggle_media(cx)
+        let key = event.keystroke.key.as_str();
+        let copy = match key {
+            "t" if modifiers == Modifiers::control() || modifiers == Modifiers::control_shift() => {
+                Some((true, CopyMode::with_shift(modifiers.shift)))
+            }
+            "c" if modifiers == Modifiers::control_shift() => Some((false, CopyMode::SkipHistory)),
+            "enter" if modifiers == Modifiers::control() => Some((false, CopyMode::Minimize)),
+            "enter" if !modifiers.modified() => Some((false, CopyMode::Standard)),
+            _ => None,
+        };
+        if let Some((text, mode)) = copy {
+            cx.stop_propagation();
+            if !event.is_held
+                && let Some(action) = self.copy_action(text)
+            {
+                self.copy_now(action, mode, w, cx);
+            }
+            return;
+        }
+        let action: fn(&mut Self, &mut Window, &mut Context<Self>) = match key {
+            "f" if modifiers == Modifiers::control() => Self::focus_search,
+            "escape" if !modifiers.modified() => |this, w, cx| {
+                if this.preview {
+                    this.toggle_preview(cx);
+                } else {
+                    w.remove_window();
                 }
-                "h" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle(cx),
-                _ => return,
-            };
+            },
+            "delete" if modifiers == Modifiers::control() => |this, _, cx| this.remove(cx),
+            "delete" if modifiers == Modifiers::control_shift() => |this, _, cx| this.clear(cx),
+            "d" if modifiers == Modifiers::control() => |this, _, cx| this.pin(cx),
+            "p" if modifiers == Modifiers::control() => |this, _, cx| this.toggle_preview(cx),
+            "i" if modifiers == Modifiers::control() => |this, _, cx| this.collect(cx),
+            "m" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle_media(cx),
+            "h" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle(cx),
+            _ => return,
+        };
         cx.stop_propagation();
         if !event.is_held {
             action(self, w, cx);
@@ -554,11 +598,71 @@ impl Panel {
         self.confirming = false;
         cx.notify();
     }
-    fn arm_copy(&mut self, id: usize, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
+    fn copy_action(&self, text: bool) -> Option<CopyAction> {
+        let row = RowAction {
+            id: self.selected?,
+            revision: self.intent,
+        };
+        let recognized = if text {
+            self.extracted.as_ref()?;
+            Some(self.visible_preview()?)
+        } else {
+            None
+        };
+        Some(CopyAction { row, recognized })
+    }
+    fn copy_button(action: CopyAction, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (key, label, hint) = if action.recognized.is_some() {
+            (
+                "copy-ocr",
+                "复制文字",
+                "复制识别文字，Ctrl+T，按住 Shift 可请求跳过历史",
+            )
+        } else {
+            (
+                "copy",
+                "复制",
+                "复制原条目，按住 Shift 点击以标记跳过历史，Ctrl+Enter 复制并最小化",
+            )
+        };
+        button(action.row.key(key), label, true)
+            .aria_label(hint)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
+                    this.arm_copy(action, CopyMode::with_shift(event.modifiers.shift), w, cx)
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    // The sibling button also observes releases outside it.
+                    if this
+                        .pending_copy
+                        .as_ref()
+                        .is_some_and(|p| p.action == action)
+                    {
+                        this.pending_copy = None;
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, event, w, cx| match event {
+                gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_) => {
+                    this.copy_now(action, CopyMode::Standard, w, cx)
+                }
+                gpui::ClickEvent::Mouse(mouse) => this.release_copy(
+                    action,
+                    CopyMode::with_shift(mouse.up.modifiers.shift),
+                    w,
+                    cx,
+                ),
+            }))
+    }
+    fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
         let search = self.search.read(cx);
         if self.publishing
-            || self.selected != Some(id)
+            || !action.valid(self.selected, self.intent, self.visible_preview())
             || search.composing()
             || search.query() != self.query
         {
@@ -568,10 +672,7 @@ impl Panel {
         match native::CopyTarget::capture(w) {
             Ok(target) => {
                 self.pending_copy = Some(CopyIntent {
-                    row: RowAction {
-                        id,
-                        revision: self.intent,
-                    },
+                    action,
                     mode,
                     focus,
                     target,
@@ -585,24 +686,32 @@ impl Panel {
     }
     fn copy_current(&self, request: &CopyIntent, w: &Window, cx: &App) -> bool {
         let search = self.search.read(cx);
-        request.row.valid(self.selected, self.intent)
+        request
+            .action
+            .valid(self.selected, self.intent, self.visible_preview())
             && request.focus.is_focused(w)
             && !search.composing()
             && search.query() == self.query
     }
-    fn copy_now(&mut self, id: usize, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
+    fn copy_now(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         if self.pending_copy.is_none() {
-            self.arm_copy(id, mode, w, cx);
-            self.release_copy(id, mode, w, cx);
+            self.arm_copy(action, mode, w, cx);
+            self.release_copy(action, mode, w, cx);
         }
     }
-    fn release_copy(&mut self, id: usize, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
+    fn release_copy(
+        &mut self,
+        action: CopyAction,
+        mode: CopyMode,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         // Never re-arm on mouse-up. A changed selection, focus or composition
         // may have invalidated the original press even if it now looks identical.
         let Some(request) = self.pending_copy.take() else {
             return;
         };
-        if request.row.id != id || !self.copy_current(&request, w, cx) {
+        if request.action != action || !self.copy_current(&request, w, cx) {
             return;
         }
         if request.mode != mode {
@@ -615,8 +724,11 @@ impl Panel {
             cx.notify();
             return;
         }
-        if let Some(item) = self.history.get(id) {
-            let content = item.content.clone();
+        if let Some(content) = self
+            .history
+            .get(action.row.id)
+            .and_then(|item| action.content(item, self.extracted.as_deref()))
+        {
             self.publishing = true;
             self.status = "正在准备复制…";
             self.confirming = false;
@@ -629,8 +741,10 @@ impl Panel {
                     this.publishing = false;
                     if this.copy_current(&request, w, cx) {
                         let private = request.mode == CopyMode::SkipHistory;
-                        let published =
-                            prepared.and_then(|p| native::publish(p, &request.target, w, private));
+                        let listening = this.recording.as_ref().map(|_| &this.read_access);
+                        let published = prepared.and_then(|p| {
+                            native::publish(p, &request.target, w, private, listening)
+                        });
                         if request.mode.should_minimize(published, || {
                             this.copy_current(&request, w, cx) && request.target.panel_active(w)
                         }) {
@@ -638,6 +752,8 @@ impl Panel {
                         }
                         this.status = published.err().unwrap_or(if private {
                             "已复制并标记跳过历史"
+                        } else if action.recognized.is_some() {
+                            "已复制识别文字，未新增条目"
                         } else {
                             "已复制到系统剪贴板"
                         });
@@ -688,8 +804,7 @@ impl Panel {
             return;
         }
         // Stop pending collection as well as removing the visible rows.
-        self.generation += 1;
-        self.recording.take();
+        self.stop_reads();
         self.history.clear_unpinned();
         self.status = "已停止记录并清空未置顶条目";
         self.refresh(self.selected, cx);
@@ -947,12 +1062,12 @@ impl Render for Panel {
                                                 })),
                                             )
                                         })
-                                        .when(self.extracted.is_some(), |row| {
+                                        .when_some(self.copy_action(true), |row, action| {
                                             row.child(
                                                 button(
                                                     ("keep-ocr", self.preview_revision),
                                                     "收录识别文字",
-                                                    true,
+                                                    false,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if preview_revision == this.preview_revision {
@@ -960,6 +1075,7 @@ impl Render for Panel {
                                                     }
                                                 })),
                                             )
+                                            .child(Self::copy_button(action, cx))
                                         }),
                                 )
                                 .when_some(self.ocr_note, |v, note| {
@@ -1126,40 +1242,13 @@ impl Render for Panel {
                                 },
                             )),
                         )
-                        .child(
-                            button("copy", "复制", true)
-                                .aria_label(
-                                    "复制，按住 Shift 点击以标记跳过历史，Ctrl+Enter 复制并最小化",
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(
-                                        move |this, event: &gpui::MouseDownEvent, w, cx| {
-                                            this.arm_copy(
-                                                id,
-                                                CopyMode::mouse(event.modifiers.shift),
-                                                w,
-                                                cx,
-                                            )
-                                        },
-                                    ),
-                                )
-                                .on_mouse_up_out(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, _| this.pending_copy = None),
-                                )
-                                .on_click(cx.listener(move |this, event, w, cx| match event {
-                                    gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_) => {
-                                        this.copy_now(id, CopyMode::Standard, w, cx)
-                                    }
-                                    gpui::ClickEvent::Mouse(mouse) => this.release_copy(
-                                        id,
-                                        CopyMode::mouse(mouse.up.modifiers.shift),
-                                        w,
-                                        cx,
-                                    ),
-                                })),
-                        )
+                        .child(Self::copy_button(
+                            CopyAction {
+                                row: action,
+                                recognized: None,
+                            },
+                            cx,
+                        ))
                     }),
             )
             .child(
@@ -1168,7 +1257,11 @@ impl Render for Panel {
                     .flex_col()
                     .text_sm()
                     .text_color(rgb(0x526880))
-                    .child("Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史")
+                    .child(if self.extracted.is_some() {
+                        "Enter 复制原图    Ctrl+T 复制识别文字    Ctrl+Shift+T 文字跳过历史"
+                    } else {
+                        "Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史"
+                    })
                     .child(if self.preview {
                         "Ctrl+1–5 分类    Ctrl+F 搜索    ↑↓ 切换    Esc 返回列表"
                     } else {
@@ -1176,6 +1269,47 @@ impl Render for Panel {
                     }),
             )
     }
+}
+
+#[test]
+fn interaction_a_ocr_copy_is_bound_to_one_preview_and_never_publishes_pixels() {
+    let image = formats::Bitmap::from_session_pixels(1, 1, vec![8, 12, 22, 0]).unwrap();
+    let mut item = Item::new(Content::Image(image)).unwrap();
+    item.id = 7;
+    let row = RowAction { id: 7, revision: 4 };
+    let preview = preview::Request { id: 7, revision: 2 };
+    let recognized = CopyAction {
+        row,
+        recognized: Some(preview),
+    };
+    let original = CopyAction {
+        row,
+        recognized: None,
+    };
+    let lines = "第一行\r\n第二行🧪";
+    assert!(recognized.valid(Some(7), 4, Some(preview)));
+    assert!(!recognized.valid(Some(7), 4, None));
+    assert!(!recognized.valid(
+        Some(7),
+        4,
+        Some(preview::Request {
+            revision: 3,
+            ..preview
+        })
+    ));
+    assert!(!recognized.valid(Some(8), 4, Some(preview)));
+    assert!(!recognized.valid(Some(7), 5, Some(preview)));
+    assert!(recognized.content(&item, None).is_none());
+    assert_eq!(
+        recognized.content(&item, Some(lines)),
+        Some(Content::Text(lines.into()))
+    );
+    assert_eq!(
+        original.content(&item, Some(lines)),
+        Some(item.content.clone())
+    );
+    assert!(CopyMode::with_shift(true) == CopyMode::SkipHistory);
+    assert!(CopyMode::with_shift(false) == CopyMode::Standard);
 }
 
 #[test]

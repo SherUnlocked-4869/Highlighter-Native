@@ -1,5 +1,9 @@
 //! In-memory clipboard formats. No filesystem access or platform handles here.
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    hash::{DefaultHasher, Hasher},
+    sync::Arc,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Content {
@@ -25,12 +29,23 @@ pub(super) const MAX_DIB_BYTES: usize = (INFO + MAX_PIXELS as usize * 4).next_mu
 const BAD_IMAGE: &str = "图片格式不支持或数据不完整";
 const LARGE_IMAGE: &str = "图片超过 900 万像素";
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub(crate) struct Bitmap {
     width: u32,
     height: u32,
+    fingerprint: u64,
     // Share a single allocation across history, preview and asynchronous copy.
     pixels: Arc<Vec<u8>>,
+}
+
+impl PartialEq for Bitmap {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && (Arc::ptr_eq(&self.pixels, &other.pixels)
+                || (self.fingerprint == other.fingerprint
+                    && self.pixels.as_slice() == other.pixels.as_slice()))
+    }
 }
 
 impl fmt::Debug for Bitmap {
@@ -43,6 +58,30 @@ impl fmt::Debug for Bitmap {
 }
 
 impl Bitmap {
+    fn from_bgra(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        // Both intake workers arrive here after normalizing orientation and
+        // alpha. Sample at most 64 KiB, including the first and last blocks.
+        // Matching samples never prove equality, even for small images.
+        const BLOCK: usize = 64;
+        const SAMPLES: usize = 1024;
+        let mut hash = DefaultHasher::new();
+        if pixels.len() <= BLOCK * SAMPLES {
+            hash.write(&pixels);
+        } else {
+            let span = (pixels.len() - BLOCK) as u64;
+            for index in 0..SAMPLES as u64 {
+                let start = (index * span / (SAMPLES as u64 - 1)) as usize;
+                hash.write(&pixels[start..start + BLOCK]);
+            }
+        }
+        Self {
+            width,
+            height,
+            fingerprint: hash.finish(),
+            pixels: Arc::new(pixels),
+        }
+    }
+
     pub(crate) fn width(&self) -> u32 {
         self.width
     }
@@ -85,11 +124,7 @@ impl Bitmap {
                 b[3] = 255;
             }
         }
-        Ok(Self {
-            width,
-            height,
-            pixels: Arc::new(pixels),
-        })
+        Ok(Self::from_bgra(width, height, pixels))
     }
 
     pub(crate) fn from_dib(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -149,11 +184,7 @@ impl Bitmap {
                 pixel[3] = 255;
             }
         }
-        Ok(Self {
-            width,
-            height,
-            pixels: Arc::new(pixels),
-        })
+        Ok(Self::from_bgra(width, height, pixels))
     }
 
     pub(super) fn dib_size(&self) -> usize {
@@ -247,6 +278,54 @@ pub(super) fn write_files(files: &[String]) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interaction_a_sample_collision_never_inherits_a_pin_or_searchable_ocr() {
+        use super::super::history::{Category, History, Item};
+        let mut pixels = vec![0; 128 * 1024];
+        pixels[3] = 1; // Normalized away as a reserved byte.
+        let first = Bitmap::from_session_pixels(256, 128, pixels).unwrap();
+        let mut dib = vec![0; first.dib_size()];
+        first.write_dib(&mut dib);
+        let same = Bitmap::from_dib(&dib).unwrap();
+        assert!(!Arc::ptr_eq(&first.pixels, &same.pixels));
+        assert_eq!(first, same);
+        assert_eq!(first, first.clone());
+        let mut changed = first.pixels().to_vec();
+        changed[80] = 1; // Between the first and second sampled blocks.
+        let collision = Bitmap::from_bgra(256, 128, changed);
+        assert_eq!(first.fingerprint, collision.fingerprint);
+        assert_ne!(first, collision);
+
+        let item = |bitmap| Item::new(Content::Image(bitmap)).unwrap();
+        let mut history = History::default();
+        let id = history.insert(item(first)).unwrap();
+        history.pin(id);
+        let ocr = format!("{} ECHO ΟΣ İ", "本地".repeat(1024));
+        assert!(history.remember_ocr(id, ocr.into()));
+        assert!(
+            history
+                .insert_direct_in(item(collision.clone()), "", Category::Pinned)
+                .is_err()
+        );
+        assert!(
+            history
+                .insert_direct_in(item(collision), "echo", Category::Image)
+                .is_err()
+        );
+        assert_eq!(
+            history
+                .insert_direct_in(item(same), "echo", Category::Pinned)
+                .unwrap(),
+            id
+        );
+        let other = history.add("A".repeat(16_384) + "ECHO").unwrap();
+        for query in ["本地", "ος", "\u{307}"] {
+            assert_eq!(history.filtered(query), [id]);
+        }
+        assert_eq!(history.filtered("echo"), [id, other]);
+        assert_eq!(history.len(), 2);
+    }
 
     #[test]
     fn session_pixels_reuse_buffer_and_flip_odd_height_in_place() {
