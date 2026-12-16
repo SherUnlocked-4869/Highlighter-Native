@@ -1,0 +1,339 @@
+//! Providers are read only on settings edits and explicit AI actions.
+//! No selected passage or conversation is included in persisted settings.
+mod store;
+use highlighter_host::home::AiPreference;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use url::{Host, Url};
+use zeroize::Zeroize;
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub protocol: String,
+    pub enabled: bool,
+    #[serde(skip)]
+    pub has_api_key: bool,
+    pub api_key: String,
+    pub models: Vec<Model>,
+    pub headers: BTreeMap<String, String>,
+}
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub feature: String,
+    pub provider_id: String,
+    pub model: String,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSettings {
+    pub providers: Vec<Provider>,
+    pub assignments: Vec<Assignment>,
+}
+const FEATURES: [&str; 5] = [
+    "chat",
+    "translation",
+    "ocr-translate",
+    "toolbar:translate",
+    "toolbar:explain",
+];
+impl Default for ModelSettings {
+    fn default() -> Self {
+        let model = "deepseek-v4-flash";
+        Self {
+            providers: vec![Provider {
+                id: "deepseek".into(),
+                name: "DeepSeek".into(),
+                base_url: "https://api.deepseek.com".into(),
+                protocol: "openai-chat".into(),
+                enabled: true,
+                models: vec![Model {
+                    id: model.into(),
+                    name: "DeepSeek V4 Flash".into(),
+                }],
+                ..Default::default()
+            }],
+            assignments: FEATURES
+                .into_iter()
+                .map(|feature| Assignment {
+                    feature: feature.into(),
+                    provider_id: "deepseek".into(),
+                    model: model.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Defaults {
+    pub max_tokens: u32,
+    pub temperature: f64,
+    pub target_language: String,
+}
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            max_tokens: 4096,
+            temperature: 0.7,
+            target_language: "中文".into(),
+        }
+    }
+}
+pub fn defaults() -> Result<Defaults, String> {
+    store::load(AiPreference::Defaults)
+}
+pub fn save_defaults(value: &Defaults) -> Result<(), String> {
+    if value.max_tokens == 0
+        || !(0.0..=2.0).contains(&value.temperature)
+        || !["中文", "英文", "日文", "韩文", "繁体中文"].contains(&value.target_language.as_str())
+    {
+        return Err("请填写有效的默认参数".into());
+    }
+    store::save(AiPreference::Defaults, value)
+}
+
+pub const SOURCE: [&str; 5] = ["自动识别", "中文", "日文", "英文", "韩文"];
+pub const TARGET: [&str; 3] = ["中文", "日文", "英文"];
+pub const LEVELS: [&str; 4] = ["off", "low", "high", "max"];
+pub const LIMITS: [usize; 4] = [3, 5, 10, 20];
+pub const DEFAULT_TRANSLATE_PROMPT: &str = "你是一个专业的翻译助手。请按照设置的语言方向翻译用户输入的文本，只输出翻译结果，不要添加任何额外说明或解释。";
+pub const DEFAULT_EXPLAIN_PROMPT: &str = "你是一个知识渊博的解说专家。请对用户提供的文本进行深入分析和解读：\n\n### 核心要点\n先用一句话概括核心内容。\n\n### 详细解释\n对文本中的关键概念、术语、背景进行详细解释，帮助用户全面理解。如果涉及专业知识，请进行通俗易懂的说明。\n\n### 延伸知识\n补充相关的背景信息、实际应用场景或有趣的引申知识点。\n\n请使用中文回答，内容充实但不冗长，层次分明。";
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Toolbar {
+    pub source: usize,
+    pub target: usize,
+    pub translate: String,
+    pub explain: String,
+    pub translation_thinking: usize,
+    pub explanation_thinking: usize,
+    pub follow_up: bool,
+    pub limit: usize,
+}
+impl Default for Toolbar {
+    fn default() -> Self {
+        Self {
+            source: 0,
+            target: 0,
+            translate: DEFAULT_TRANSLATE_PROMPT.into(),
+            explain: DEFAULT_EXPLAIN_PROMPT.into(),
+            translation_thinking: 0,
+            explanation_thinking: 2,
+            follow_up: true,
+            limit: 2,
+        }
+    }
+}
+impl Toolbar {
+    fn validate(&self) -> Result<(), String> {
+        if self.source >= SOURCE.len()
+            || self.target >= TARGET.len()
+            || self.limit >= LIMITS.len()
+            || self.translation_thinking >= LEVELS.len()
+            || self.explanation_thinking >= LEVELS.len()
+        {
+            return Err("划词设置无效".into());
+        }
+        for text in [&self.translate, &self.explain] {
+            if text.trim().is_empty() || text.encode_utf16().count() > 6000 {
+                return Err("提示词不能为空，最多 6000 个字符".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn save(&self) -> Result<(), String> {
+        self.validate()?;
+        store::save(AiPreference::Toolbar, self)
+    }
+}
+pub fn toolbar() -> Result<Toolbar, String> {
+    let settings: Toolbar = store::load(AiPreference::Toolbar)?;
+    settings.validate()?;
+    Ok(settings)
+}
+pub fn conversation() -> (bool, usize) {
+    toolbar()
+        .map(|v| (v.follow_up, LIMITS[v.limit]))
+        .unwrap_or((false, 0))
+}
+
+fn local(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain("localhost")) => true,
+        _ => false,
+    }
+}
+fn endpoint(base: &str) -> Result<Url, String> {
+    let url = Url::parse(base.trim()).map_err(|_| "请填写完整的 API 地址")?;
+    if base.len() > 2048
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+        || base.chars().any(char::is_control)
+        || !(url.scheme() == "https" || url.scheme() == "http" && local(&url))
+    {
+        return Err("请填写不含凭据、参数或片段的 HTTPS 地址，仅本机允许 HTTP".into());
+    }
+    Ok(url)
+}
+
+fn valid_header(name: &str, value: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+.^_|~-".contains(&b))
+        && !matches!(
+            lower.as_str(),
+            "authorization"
+                | "proxy-authorization"
+                | "cookie"
+                | "set-cookie"
+                | "host"
+                | "connection"
+                | "content-length"
+                | "transfer-encoding"
+                | "content-type"
+                | "accept-encoding"
+                | "api-key"
+                | "x-api-key"
+                | "__proto__"
+                | "constructor"
+                | "prototype"
+        )
+        && !lower.split('-').any(|word| {
+            matches!(
+                word,
+                "token" | "secret" | "credential" | "password" | "apikey"
+            )
+        })
+        && !value.trim().is_empty()
+        && value.chars().count() <= 256
+        && value
+            .chars()
+            .all(|c| matches!(c,'\t'|' '..='~'|'\u{a0}'..='\u{ff}'))
+}
+
+// Keep unmasked keys out of the page's retained state and out of errors.
+struct Secrets(ModelSettings);
+impl Drop for Secrets {
+    fn drop(&mut self) {
+        for p in &mut self.0.providers {
+            p.api_key.zeroize();
+        }
+    }
+}
+impl Secrets {
+    fn load() -> Result<Self, String> {
+        store::load(AiPreference::Providers).map(Self)
+    }
+    fn masked(mut self) -> ModelSettings {
+        for p in &mut self.0.providers {
+            p.has_api_key = !p.api_key.is_empty();
+            p.api_key.zeroize();
+        }
+        std::mem::take(&mut self.0)
+    }
+    fn merge(&self, provider: &mut Provider) -> Result<(), String> {
+        let base = endpoint(&provider.base_url)?;
+        provider.base_url = base.as_str().trim_end_matches('/').to_owned();
+        if provider.api_key.is_empty()
+            && let Some(old) = self
+                .0
+                .providers
+                .iter()
+                .find(|p| p.id == provider.id && !p.api_key.is_empty())
+        {
+            if endpoint(&old.base_url)?.as_str().trim_end_matches('/') != provider.base_url {
+                return Err("API 地址已更改，请重新填写 API 密钥".into());
+            }
+            provider.api_key.clone_from(&old.api_key);
+        }
+        if provider.api_key.len() > 512 || !provider.api_key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("API 密钥包含无效字符或超出长度".into());
+        }
+        if !matches!(
+            provider.protocol.as_str(),
+            "openai-chat" | "openai-responses"
+        ) {
+            return Err("请选择可用的 API 协议".into());
+        }
+        let mut headers = HashSet::new();
+        if provider.headers.len() > 10
+            || provider
+                .headers
+                .iter()
+                .any(|(k, v)| !valid_header(k, v) || !headers.insert(k.to_ascii_lowercase()))
+        {
+            return Err("请检查自定义请求头，最多 10 项，不能包含凭据或重复名称".into());
+        }
+        Ok(())
+    }
+}
+pub fn models() -> Result<ModelSettings, String> {
+    Secrets::load().map(Secrets::masked)
+}
+pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
+    if value.providers.len() > 20 {
+        return Err("最多添加 20 个供应商".into());
+    }
+    let old = Secrets::load()?;
+    let mut next = Secrets(value.clone());
+    let mut ids = HashSet::new();
+    for p in &mut next.0.providers {
+        if p.id.is_empty()
+            || p.id.len() > 64
+            || !p
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !ids.insert(p.id.clone())
+            || p.name.trim().is_empty()
+            || p.name.chars().count() > 100
+        {
+            return Err("供应商名称或标识无效，标识不能重复".into());
+        }
+        old.merge(p)?;
+        let mut models = HashSet::new();
+        if p.models.len() > 100
+            || p.models.iter().any(|v| {
+                v.id.trim().is_empty()
+                    || v.id.chars().count() > 256
+                    || v.id.chars().any(char::is_control)
+                    || v.name.chars().count() > 256
+                    || !models.insert(&v.id)
+            })
+        {
+            return Err("请检查模型 ID 和名称，每个供应商最多 100 个模型且 ID 不能重复".into());
+        }
+    }
+    let mut seen = HashSet::new();
+    for item in &next.0.assignments {
+        if !FEATURES.contains(&item.feature.as_str())
+            || !seen.insert(&item.feature)
+            || !next
+                .0
+                .providers
+                .iter()
+                .any(|p| p.id == item.provider_id && p.models.iter().any(|m| m.id == item.model))
+        {
+            return Err("请检查功能模型分配，所选模型不存在或功能重复".into());
+        }
+    }
+    store::save(AiPreference::Providers, &next.0)?;
+    Ok(next.masked())
+}

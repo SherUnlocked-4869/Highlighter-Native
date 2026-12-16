@@ -1,6 +1,31 @@
 //! The home window and tray share the host's session and shortcut registrations.
 use super::*;
 
+/// Per-user DPAPI envelopes, scoped to settings for this application.
+#[derive(Clone, Copy)]
+pub enum AiPreference {
+    Providers,
+    Defaults,
+    Toolbar,
+}
+impl AiPreference {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Providers => "AIProvidersV1",
+            Self::Defaults => "AIDefaultsV1",
+            Self::Toolbar => "AIToolbarV1",
+        }
+    }
+    pub fn load(self) -> Result<Option<Vec<u8>>, ()> {
+        preferences::binary(self.key(), 2 * 1024 * 1024)
+    }
+    pub fn save(self, sealed: &[u8]) -> bool {
+        !sealed.is_empty()
+            && sealed.len() <= 2 * 1024 * 1024
+            && preferences::set_binary(self.key(), sealed)
+    }
+}
+
 pub const COMMAND: u32 = WM_APP + 28;
 pub const STATUS: usize = 0;
 pub const CLIP_SETTINGS: usize = 1 << 24;

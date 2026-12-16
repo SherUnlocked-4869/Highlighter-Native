@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod ai;
 mod clipboard;
 #[cfg(feature = "frame-probe")]
 mod frames;
