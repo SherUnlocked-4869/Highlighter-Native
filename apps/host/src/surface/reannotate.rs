@@ -175,7 +175,7 @@ impl Session {
                 && SetMapMode(dc, MM_ANISOTROPIC as i32) != 0
                 && SetWindowExtEx(dc, src.w, src.h, null_mut()) != 0
                 && SetViewportExtEx(dc, view.w, view.h, null_mut()) != 0
-                && SetViewportOrgEx(dc, view.x, view.y, null_mut()) != 0
+                && OffsetViewportOrgEx(dc, view.x, view.y, null_mut()) != 0
                 && c.editor.paint_from(dc, c.dc, src, false);
             RestoreDC(dc, saved) != 0 && ok
         }

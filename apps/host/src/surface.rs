@@ -793,12 +793,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 return HTTRANSPARENT as isize;
             }
+            WM_ERASEBKGND => return 1,
             WM_PAINT => {
                 reannotate::shape(hwnd);
                 let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(hwnd, &mut ps);
+                let display = BeginPaint(hwnd, &mut ps);
                 let mut notice = None;
                 update(hwnd, |c| {
+                    let dc = c.paint_target(display, ps.rcPaint);
                     c.paints += 1;
                     if c.editing && !c.pinned && !c.editor.busy() {
                         output_style::enforce_budget(c);
@@ -828,7 +830,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         let view = c.image_view();
                         let saved = SaveDC(dc);
                         if saved != 0 {
-                            SetViewportOrgEx(dc, view.x, view.y, null_mut());
+                            OffsetViewportOrgEx(dc, view.x, view.y, null_mut());
                             notice = c.notices.paint(dc, view, 4, c.editor.status);
                             RestoreDC(dc, saved);
                         }
@@ -840,6 +842,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             c.editor.status,
                         );
                     }
+                    c.present(display, dc, ps.rcPaint);
                 });
                 EndPaint(hwnd, &ps);
                 if let Some(message) = notice {

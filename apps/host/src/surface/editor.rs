@@ -16,6 +16,7 @@ mod tests;
 
 mod objects;
 mod paint;
+mod patch;
 mod toolbar;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;
@@ -161,6 +162,7 @@ pub(super) struct Editor {
     pub hover_tool: Option<Action>,
     pub strip_dpi: i32,
     strip_cache: RefCell<Option<toolbar::CachedStrip>>,
+    patch: Option<patch::Buffer>,
     pub adjusting: Option<resize::Drag>,
     pub pin_gesture: Option<pin::Gesture>,
     pub pin: pin::Info,

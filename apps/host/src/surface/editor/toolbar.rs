@@ -286,6 +286,22 @@ fn round(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
     }
 }
 
+fn tip_bounds(screen: Area, bar: Area, r: RECT, width: i32) -> RECT {
+    let w = (width + 20).min(screen.w);
+    let left = ((r.left + r.right - w) / 2).clamp(0, (screen.w - w).max(0));
+    let top = if bar.y >= 34 {
+        bar.y - 33
+    } else {
+        (bar.y + bar.h + 5).min(screen.h - 28)
+    };
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + 28,
+    }
+}
+
 fn tooltip(dc: HDC, screen: Area, bar: Area, r: RECT, label: &str) {
     unsafe {
         let mut label = wide(label);
@@ -293,19 +309,7 @@ fn tooltip(dc: HDC, screen: Area, bar: Area, r: RECT, label: &str) {
         if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
             return;
         }
-        let w = (size.cx + 20).min(screen.w);
-        let left = ((r.left + r.right - w) / 2).clamp(0, (screen.w - w).max(0));
-        let top = if bar.y >= 34 {
-            bar.y - 33
-        } else {
-            (bar.y + bar.h + 5).min(screen.h - 28)
-        };
-        let mut bounds = RECT {
-            left,
-            top,
-            right: left + w,
-            bottom: top + 28,
-        };
+        let mut bounds = tip_bounds(screen, bar, r, size.cx);
         round(dc, bounds, 0x2b2520, 0x5c5148, 10);
         SetTextColor(dc, 0xffffff);
         DrawTextW(
@@ -554,12 +558,49 @@ impl Canvas {
             })
     }
 
+    fn invalidate_hover(&self, hwnd: HWND, action: Option<Action>) {
+        let Some(action) = action else {
+            return;
+        };
+        let dirty = |r: RECT| unsafe {
+            InvalidateRect(hwnd, &r, 0);
+        };
+        if action == Action::SkipHistory {
+            for a in self.history_bounds().into_iter().flatten() {
+                dirty(RECT {
+                    left: a.x,
+                    top: a.y,
+                    right: a.x + a.w,
+                    bottom: a.y + a.h,
+                });
+            }
+            return;
+        }
+        let layout = self.strip();
+        if let Some(&(_, label, rect)) = layout.items.iter().find(|(a, _, _)| *a == action) {
+            dirty(rect);
+            // A conservative bound for the fixed 18 px caption font avoids
+            // acquiring another DC to measure text on every mouse transition.
+            let width = label.chars().count() as i32 * 24;
+            dirty(tip_bounds(self.screen, layout.outer, rect, width));
+        }
+    }
+
     pub(in crate::surface) fn hover_button(&mut self, hwnd: HWND, p: Pt) {
         if self.editor.sample.is_some() && (p.0 < 0 || p.1 < 0 || self.control_cursor(p).is_some())
         {
-            self.editor.sample = None;
-            unsafe {
-                InvalidateRect(hwnd, null_mut(), 0);
+            if let Some(((x, y), _)) = self.editor.sample.take() {
+                let left = (x + 18).min(self.screen.w - 370).max(0);
+                let top = if y > 50 { y - 34 } else { y + 24 };
+                let bounds = RECT {
+                    left,
+                    top,
+                    right: left + 520,
+                    bottom: top + 32,
+                };
+                unsafe {
+                    InvalidateRect(hwnd, &bounds, 0);
+                }
             }
         }
         if self.pinned || !self.editing || self.editor.busy() || self.editor.adjusting.is_some() {
@@ -573,24 +614,24 @@ impl Canvas {
         if self.editor.hover_tool == hover {
             return;
         }
+        let previous = self.editor.hover_tool;
+        self.invalidate_hover(hwnd, previous);
+        if hover == Some(Action::SkipHistory) {
+            self.invalidate_hover(hwnd, hover);
+        }
         self.editor.hover_tool = hover;
+        self.invalidate_hover(hwnd, hover);
+        if previous == Some(Action::SkipHistory) {
+            self.invalidate_hover(hwnd, previous);
+        }
         unsafe {
-            if hover.is_some() {
+            if hover.is_some() && previous.is_none() {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as _,
                     dwFlags: TME_LEAVE,
                     hwndTrack: hwnd,
                     dwHoverTime: 0,
                 });
-            }
-            if let Some(a) = self.strip_bounds() {
-                let dirty = RECT {
-                    left: 0,
-                    top: a.y - 200,
-                    right: self.screen.w,
-                    bottom: a.y + a.h + 200,
-                };
-                InvalidateRect(hwnd, &dirty, 0);
             }
         }
     }
@@ -631,9 +672,15 @@ impl Canvas {
                 .map_or(self.editor.style.color, |item| item.style.color);
             let mut hint = None;
             for &(action, label, mut r) in &layout.items {
+                let hover = self.editor.hover_tool == Some(action);
+                if hover && self.editor.pressed.is_none() {
+                    hint = Some((r, label));
+                }
+                if RectVisible(dc, &r) == 0 {
+                    continue;
+                }
                 let selected = self.editor.active(action)
                     || (action == Action::OutputStyle && self.output_panel.is_some());
-                let hover = self.editor.hover_tool == Some(action);
                 let fill = if action == Action::Copy {
                     Some(if hover { 0xc27420 } else { 0xaf6218 })
                 } else if selected || self.editor.pressed == Some(action) {
@@ -664,9 +711,6 @@ impl Canvas {
                         &mut r,
                         DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
                     );
-                }
-                if hover && self.editor.pressed.is_none() {
-                    hint = Some((r, label));
                 }
             }
             history::paint(self, dc);

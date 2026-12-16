@@ -403,8 +403,14 @@ impl Editor {
             if saved == 0 {
                 return false;
             }
-            let mut ok = (!crop || SetViewportOrgEx(dc, -a.x, -a.y, null_mut()) != 0)
-                && IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h) > 1;
+            let mapped = !crop || SetViewportOrgEx(dc, -a.x, -a.y, null_mut()) != 0;
+            let clip = IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h);
+            // A toolbar-only repaint need not intersect any image pixels.
+            // A failed clipping call or an empty export still fails closed.
+            if !crop && clip == NULLREGION {
+                return RestoreDC(dc, saved) != 0;
+            }
+            let mut ok = mapped && clip > 1;
             // Solid redactions always have the final say, irrespective of z-order.
             for mask in [false, true] {
                 for item in (0..self.items.len())
