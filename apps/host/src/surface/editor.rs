@@ -14,6 +14,7 @@ const FULL: &str = "标注已满，可先撤销上一步";
 #[path = "editor_tests.rs"]
 mod tests;
 
+mod damage;
 mod objects;
 mod paint;
 mod patch;
