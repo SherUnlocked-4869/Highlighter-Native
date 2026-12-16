@@ -214,22 +214,20 @@ impl Home {
 
     fn pin_settings(&self, cx: &Context<Self>) -> Div {
         let step = self.capture_form.pin_step;
-        let label = format!("{step}%");
-        let select = control("pin-zoom-step", label, false)
+        const LABELS: [&str; prefs::PIN_ZOOM_STEPS.len()] =
+            ["5%", "10%", "15%", "20%", "25%", "50%"];
+        let current = prefs::PIN_ZOOM_STEPS
+            .iter()
+            .position(|&s| s == step)
+            .unwrap_or(1);
+        let select = control("pin-zoom-step", LABELS[current], false)
             .aria_label(format!("贴图滚轮缩放步进，{step}%"))
             .w(px(128.))
             .justify_between()
             .child(icon("\u{e70d}").text_size(px(11.)))
-            .on_click(cx.listener(|home, _, w, cx| {
+            .on_click(cx.listener(move |home, _, w, cx| {
                 let steps = prefs::PIN_ZOOM_STEPS;
-                let current = steps
-                    .iter()
-                    .position(|&s| s == home.capture_form.pin_step)
-                    .unwrap_or(1);
-                let labels = steps.map(|s| format!("{s}%"));
-                let Some(index) =
-                    toolbar::choose(&labels.each_ref().map(String::as_str), current, w)
-                else {
+                let Some(index) = toolbar::choose(&LABELS, current, w) else {
                     return;
                 };
                 if prefs::set_pin_zoom_step(steps[index]) {
