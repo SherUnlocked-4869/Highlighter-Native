@@ -55,6 +55,7 @@ pub(super) enum Action {
     Collect,
     Recognize,
     Ocr,
+    Translate,
     CopyText,
     PlainText,
     HideText,

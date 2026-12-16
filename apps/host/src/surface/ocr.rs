@@ -2,6 +2,8 @@
 //! Text and geometry stay in the process and are bound to the original pin.
 use super::*;
 use std::sync::mpsc::{self, Receiver};
+mod translate;
+pub(crate) use translate::set_translator;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,
@@ -11,11 +13,6 @@ use windows::{
 
 pub(crate) const READY: u32 = WM_APP + 49;
 const ERROR: &str = "识字失败，原图已保留";
-const BUTTONS: [(Action, &str, i32); 3] = [
-    (Action::CopyText, "复制全部", 84),
-    (Action::PlainText, "纯文本", 68),
-    (Action::HideText, "隐藏", 48),
-];
 struct ResultText {
     text: String,
     lines: Vec<(Area, Vec<u16>)>,
@@ -25,12 +22,16 @@ struct Job {
     pin: HWND,
     id: u64,
     reply: Receiver<Answer>,
+    translate: bool,
 }
 thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 
 #[derive(Default)]
 pub(super) struct View {
     result: Option<ResultText>,
+    translated: Option<ResultText>,
+    show_translation: bool,
+    translating: bool,
     visible: bool,
     plain: HWND,
     loading: bool,
@@ -40,12 +41,87 @@ impl View {
     pub(super) fn ready(&self) -> bool {
         self.result.is_some()
     }
+    fn displayed(&self) -> Option<&ResultText> {
+        if self.show_translation {
+            self.translated.as_ref().or(self.result.as_ref())
+        } else {
+            self.result.as_ref()
+        }
+    }
+    pub(super) fn switch_label(&self) -> Option<(Action, &'static str)> {
+        self.translated.as_ref()?;
+        Some(if self.show_translation {
+            (Action::Ocr, "查看原文")
+        } else {
+            (Action::Translate, "查看译文")
+        })
+    }
+    fn buttons(&self, width: i32) -> [(Action, &'static str, i32); 4] {
+        if self.translated.is_none() && !self.translating {
+            // Preserve the original OCR controls and their click targets.
+            return [
+                (Action::CopyText, "复制全部", 84),
+                (
+                    Action::PlainText,
+                    if self.plain.is_null() {
+                        "纯文本"
+                    } else {
+                        "原图"
+                    },
+                    68,
+                ),
+                (Action::HideText, "隐藏", 48),
+                (Action::Translate, "翻译", 52),
+            ];
+        }
+        let (switch, label) = self.switch_label().unwrap_or((
+            Action::Translate,
+            if self.translating {
+                "正在翻译…"
+            } else {
+                "翻译"
+            },
+        ));
+        let compact = width < 324;
+        let label = if !compact {
+            label
+        } else if self.translating {
+            "翻译中"
+        } else if self.show_translation {
+            "原文"
+        } else if self.translated.is_some() {
+            "译文"
+        } else {
+            "翻译"
+        };
+        let plain = if !self.plain.is_null() {
+            "原图"
+        } else if self.show_translation {
+            if compact {
+                "全文"
+            } else {
+                "查看完整译文"
+            }
+        } else {
+            "纯文本"
+        };
+        [
+            (switch, label, if compact { 60 } else { 92 }),
+            (
+                Action::CopyText,
+                if compact { "复制" } else { "复制全部" },
+                if compact { 48 } else { 84 },
+            ),
+            (Action::PlainText, plain, if compact { 60 } else { 100 }),
+            (Action::HideText, "隐藏", 48),
+        ]
+    }
     pub(super) fn button(&self, screen: Area, (x, y): Pt) -> Option<Action> {
         if !self.visible || !self.ready() || !(0..30).contains(&y) {
             return None;
         }
         let mut left = 0;
-        for (action, _, w) in BUTTONS {
+        for (action, _, w) in self.buttons(screen.w) {
             if left + w > screen.w {
                 break;
             }
@@ -73,7 +149,7 @@ impl View {
                 SetBkColor(dc, 0x302118);
                 SetTextColor(dc, 0xffffff);
                 TextOutW(dc, 4, 4, w!("正在识字…"), 5);
-            } else if let Some(result) = &self.result {
+            } else if let Some(result) = self.displayed() {
                 let scale =
                     |v: i32, src: i32, dst: i32| (v as i64 * dst as i64 / src.max(1) as i64) as i32;
                 if self.plain.is_null() {
@@ -101,7 +177,7 @@ impl View {
                     }
                 }
                 let mut left = 0;
-                for (action, label, width) in BUTTONS {
+                for (_, label, width) in self.buttons(screen.w) {
                     if left + width > screen.w {
                         break;
                     }
@@ -114,11 +190,6 @@ impl View {
                     SetDCBrushColor(dc, 0x35271c);
                     FillRect(dc, &r, GetStockObject(DC_BRUSH));
                     SetTextColor(dc, 0xffffff);
-                    let label = if action == Action::PlainText && !self.plain.is_null() {
-                        "原图"
-                    } else {
-                        label
-                    };
                     DrawTextW(
                         dc,
                         wide(label).as_mut_ptr(),
@@ -204,17 +275,19 @@ fn recognize(image: Snapshot) -> Answer {
             right = right.max((r.X + r.Width).ceil() as i32).min(w as i32);
             bottom = bottom.max((r.Y + r.Height).ceil() as i32).min(h as i32);
         }
-        if x < right && y < bottom {
-            out.lines.push((
-                Area {
-                    x,
-                    y,
-                    w: right - x,
-                    h: bottom - y,
-                },
-                text.encode_utf16().collect(),
-            ));
-        }
+        // Even an OCR line without valid word boxes participates in plain
+        // text and translation. Never shift the next row onto its coordinates.
+        let area = if x < right && y < bottom {
+            Area {
+                x,
+                y,
+                w: right - x,
+                h: bottom - y,
+            }
+        } else {
+            Area::default()
+        };
+        out.lines.push((area, text.encode_utf16().collect()));
     }
     if out.text.is_empty() {
         return Err("没有识别到文字，原图已保留");
@@ -233,20 +306,54 @@ fn notice(hwnd: HWND, text: &'static str) {
     }
 }
 
-pub(super) fn start(hwnd: HWND) {
+fn refresh_text(hwnd: HWND) {
+    let plain = CANVASES.with_borrow(|all| {
+        let view = &all.get(&hwnd)?.editor.recognition;
+        if view.plain.is_null() {
+            return None;
+        }
+        Some((view.plain, wide(&view.displayed()?.text)))
+    });
+    unsafe {
+        if let Some((edit, text)) = plain {
+            SetWindowTextW(edit, text.as_ptr());
+        }
+        InvalidateRect(hwnd, null_mut(), 0);
+    }
+}
+
+pub(super) fn start(hwnd: HWND, translate: bool) {
+    complete();
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };
     if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready())) {
-        update(hwnd, |c| c.editor.recognition.visible = true);
-        unsafe {
-            InvalidateRect(hwnd, null_mut(), 0);
+        if !translate {
+            translate::cancel(hwnd);
+        }
+        update(hwnd, |c| {
+            let view = &mut c.editor.recognition;
+            view.visible = true;
+            view.show_translation = translate && view.translated.is_some();
+        });
+        refresh_text(hwnd);
+        if translate {
+            translate::start(hwnd, id);
         }
         return;
     }
-    complete();
-    if JOB.with_borrow(|job| job.is_some()) {
-        return notice(hwnd, "正在识别图片，请稍后再试");
+    if let Some(same) = JOB.with_borrow_mut(|job| {
+        let pending = job.as_mut()?;
+        let same = pending.pin == hwnd && pending.id == id;
+        if same {
+            pending.translate = translate;
+        }
+        Some(same)
+    }) {
+        if !same {
+            notice(hwnd, "正在识别图片，请稍后再试");
+        }
+        return;
     }
     let image = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
@@ -277,6 +384,7 @@ pub(super) fn start(hwnd: HWND) {
         pin: hwnd,
         id,
         reply,
+        translate,
     }));
     update(hwnd, |c| {
         c.editor.recognition.loading = true;
@@ -288,8 +396,13 @@ pub(super) fn start(hwnd: HWND) {
 }
 
 pub(crate) fn complete() {
+    translate::poll();
     let Some((job, result)) = JOB.with_borrow_mut(|slot| {
-        let result = slot.as_ref()?.reply.try_recv().ok()?;
+        let result = match slot.as_ref()?.reply.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err(ERROR),
+        };
         Some((slot.take()?, result))
     }) else {
         return;
@@ -314,10 +427,16 @@ pub(crate) fn complete() {
     });
     if let Some(reason) = error {
         notice(job.pin, reason);
+    } else if job.translate {
+        translate::start(job.pin, job.id);
     }
     unsafe {
         InvalidateRect(job.pin, null_mut(), 0);
     }
+}
+
+pub(super) fn detach(hwnd: HWND) {
+    translate::cancel(hwnd);
 }
 
 pub(super) fn close_text(hwnd: HWND) {
@@ -348,9 +467,13 @@ pub(super) fn action(hwnd: HWND, action: Action) {
     if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() {
         return;
     }
-    let Some((text, edit)) = CANVASES.with_borrow(|all| {
+    let Some((text, edit, translated)) = CANVASES.with_borrow(|all| {
         let view = &all.get(&hwnd)?.editor.recognition;
-        Some((view.result.as_ref()?.text.clone(), view.plain))
+        Some((
+            view.displayed()?.text.clone(),
+            view.plain,
+            view.show_translation,
+        ))
     }) else {
         return;
     };
@@ -359,9 +482,14 @@ pub(super) fn action(hwnd: HWND, action: Action) {
             hwnd,
             dib::Packed::text(hwnd, &text)
                 .err()
-                .unwrap_or("已复制识别文字"),
+                .unwrap_or(if translated {
+                    "已复制译文"
+                } else {
+                    "已复制识别文字"
+                }),
         ),
         Action::HideText => {
+            translate::cancel(hwnd);
             close_text(hwnd);
             update(hwnd, |c| c.editor.recognition.visible = false);
         }

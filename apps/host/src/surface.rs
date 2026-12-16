@@ -10,6 +10,7 @@ mod ocr;
 #[cfg(feature = "session-probe")]
 pub(crate) mod overlap;
 mod pin;
+pub(crate) use ocr::set_translator;
 pub(super) use ocr::{READY as OCR_READY, complete as complete_ocr};
 pub(super) use pin::{
     RECOVER as PIN_RECOVER,
@@ -205,6 +206,7 @@ impl Canvas {
                 } else {
                     wide(match self.editor.auto_action {
                         Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
+                        Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
                         Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
                         Some(Action::Copy) => "拖动框选后复制    Esc 取消",
                         Some(Action::Pin) => "拖动框选后贴图    Esc 取消",
@@ -303,6 +305,7 @@ fn output(action: Action) -> bool {
             | Action::PinCopy
             | Action::Split
             | Action::Ocr
+            | Action::Translate
             | Action::CopyText
             | Action::Pdf
             | Action::Table
@@ -374,6 +377,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         Action::Copy
                             | Action::Save
                             | Action::Ocr
+                            | Action::Translate
                             | Action::Table
                             | Action::Split
                             | Action::CopyText
@@ -461,9 +465,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 });
                 SetTimer(hwnd, FEEDBACK, 2200, None);
             }
-            Action::Ocr if pin::interactive_id(hwnd).is_some() => ocr::start(hwnd),
+            Action::Ocr | Action::Translate if pin::interactive_id(hwnd).is_some() => {
+                ocr::start(hwnd, action == Action::Translate);
+            }
             Action::CopyText | Action::PlainText | Action::HideText => ocr::action(hwnd, action),
-            Action::Pin | Action::PinCopy | Action::Ocr => {
+            Action::Pin | Action::PinCopy | Action::Ocr | Action::Translate => {
                 // Non-activating lab windows use Enter to exercise in-memory pinning.
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                     && !session::foreground(hwnd)
@@ -524,10 +530,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     }
                     pin::change(hwnd, pin::Request::Place(area));
-                    if action == Action::Ocr && pin::interactive_id(hwnd).is_some() {
+                    if matches!(action, Action::Ocr | Action::Translate)
+                        && pin::interactive_id(hwnd).is_some()
+                    {
                         InvalidateRect(hwnd, null_mut(), 0);
                         UpdateWindow(hwnd);
-                        ocr::start(hwnd);
+                        ocr::start(hwnd, action == Action::Translate);
                     }
                 }
             }
@@ -1105,6 +1113,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
+                ocr::detach(hwnd);
                 session::detach(hwnd);
                 export::detach(hwnd);
                 pin::recovery::release(hwnd, true);
@@ -1181,6 +1190,7 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         c.editor.auto_action = match command {
             REGION_PIN => Some(Action::Pin),
             REGION_OCR => Some(Action::Ocr),
+            REGION_TRANSLATE => Some(Action::Translate),
             REGION_TABLE => Some(Action::Table),
             REGION_COPY => Some(Action::Copy),
             REGION_FAST | REGION_SAVE_AS => {
