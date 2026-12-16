@@ -1,6 +1,9 @@
 //! One recyclable thumbnail shared by the capture and presentation threads.
 //! A late preview drops its own sample and never holds up the encoder.
 use super::{WIDTH, chart, marker};
+#[path = "replay.rs"]
+mod replay;
+pub(super) use replay::play;
 use std::{
     io::{self, Write},
     ptr::null_mut,
@@ -30,19 +33,22 @@ impl Drop for Window {
     }
 }
 impl Window {
-    fn open(chart: RECT) -> io::Result<Self> {
+    fn open(chart: Option<RECT>) -> io::Result<Self> {
         let screen =
             platform_win::secondary().ok_or(io::Error::other("preview requires secondary"))?;
-        let x = (chart.left + chart.right - W as i32) / 2;
-        let y = chart.bottom + 12;
+        let (x, y) = match chart {
+            Some(chart) => ((chart.left + chart.right - W as i32) / 2, chart.bottom + 12),
+            None => (
+                (screen.left + screen.right - W as i32) / 2,
+                (screen.top + screen.bottom - H as i32) / 2,
+            ),
+        };
         if x < screen.left
             || x + W as i32 > screen.right
             || y < screen.top
             || y + H as i32 > screen.bottom
         {
-            return Err(io::Error::other(
-                "no room for preview below chart on secondary",
-            ));
+            return Err(io::Error::other("no room for preview on secondary"));
         }
         unsafe {
             // Reuse the producer's nonactivating window class.
@@ -77,7 +83,23 @@ impl Window {
             Ok(window)
         }
     }
+    fn pump(&self) -> io::Result<()> {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if IsWindow(self.0) == 0 {
+                return Err(io::Error::other("preview window closed"));
+            }
+        }
+        Ok(())
+    }
     fn paint(&self, pixels: &[u32]) -> io::Result<()> {
+        if pixels.len() != W * H {
+            return Err(io::Error::other("incomplete preview buffer"));
+        }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as _,
@@ -129,21 +151,12 @@ fn present(
     queue: Receiver<Frame>,
     recycle: SyncSender<Vec<u32>>,
 ) -> io::Result<Vec<u128>> {
-    let window = Window::open(chart)?;
+    let window = Window::open(Some(chart))?;
     recycle.send(vec![0; W * H]).map_err(io::Error::other)?;
     let mut costs = Vec::new();
     let mut last = None;
     loop {
-        unsafe {
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if IsWindow(window.0) == 0 {
-                return Err(io::Error::other("preview window closed"));
-            }
-        }
+        window.pump()?;
         let frame = match queue.recv_timeout(Duration::from_millis(40)) {
             Ok(frame) => frame,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,

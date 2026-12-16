@@ -320,6 +320,11 @@ fn take(
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, path, second] = args.as_slice()
+        && flag == "--replay-prefix"
+    {
+        return preview::play(Path::new(path), second.parse().map_err(io::Error::other)?);
+    }
     if let [flag, dir, output] = args.as_slice()
         && flag == "--recover-prefix"
     {
@@ -347,7 +352,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "--short | --preview | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR | --recover-prefix DIR NEW.webm",
+                "--short | --preview | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR | --recover-prefix DIR NEW.webm | --replay-prefix partial-NAME.webm SECOND",
             ));
         }
     };

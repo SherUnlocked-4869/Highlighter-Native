@@ -20,6 +20,21 @@ use windows_sys::{
 };
 
 pub(super) const CLASS: *const u16 = w!("Highlighter.Motion.Secondary");
+pub(super) fn register_class() -> io::Result<HINSTANCE> {
+    unsafe {
+        let inst = GetModuleHandleW(null_mut());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            lpszClassName: CLASS,
+            hInstance: inst,
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(inst)
+    }
+}
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
@@ -74,16 +89,7 @@ impl Canvas {
             ));
         }
         unsafe {
-            let inst = GetModuleHandleW(null_mut());
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(proc),
-                lpszClassName: CLASS,
-                hInstance: inst,
-                ..Default::default()
-            };
-            if RegisterClassW(&wc) == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            let inst = register_class()?;
             let hwnd = CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 CLASS,

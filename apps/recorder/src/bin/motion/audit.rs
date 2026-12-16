@@ -245,6 +245,12 @@ pub fn existing(dir: &Path) -> io::Result<()> {
         ));
     }
     let guard = Guard::start(None)?;
+    let fps = video_rate(&guard, &dir.join("capture.webm"))?;
+    println!("audit_fps={fps} preroll_s=1 audio=synthetic");
+    check(&guard, &dir, &mut io::stdout(), fps, None)
+}
+
+pub(super) fn video_rate(guard: &Guard, path: &Path) -> io::Result<u32> {
     let probe = guard.output(
         Command::new("ffprobe")
             .creation_flags(0x08000000)
@@ -258,15 +264,16 @@ pub fn existing(dir: &Path) -> io::Result<()> {
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height,avg_frame_rate",
+                "stream=codec_name,width,height,avg_frame_rate",
                 "-of",
                 "default=nw=1",
             ])
-            .arg(dir.join("capture.webm")),
+            .arg(path),
     )?;
     let out = String::from_utf8_lossy(&probe.stdout);
     let field = |key: &str| out.lines().find_map(|line| line.strip_prefix(key));
     if !probe.status.success()
+        || !matches!(field("codec_name="), Some("av1" | "vp8"))
         || field("width=") != Some("1920")
         || field("height=") != Some("1080")
     {
@@ -277,8 +284,7 @@ pub fn existing(dir: &Path) -> io::Result<()> {
         .and_then(|n| n.parse().ok())
         .filter(|f| matches!(f, 5 | 16 | 24 | 30 | 60))
         .ok_or(io::Error::other("unexpected rate"))?;
-    println!("audit_fps={fps} preroll_s=1 audio=synthetic");
-    check(&guard, &dir, &mut io::stdout(), fps, None)
+    Ok(fps)
 }
 
 #[test]

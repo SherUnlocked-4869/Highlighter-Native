@@ -77,6 +77,7 @@ cargo build --workspace --release --locked
 | `motion-lab.exe --30m` | 在独立证据目录运行，创建 motion-PID 子目录。`--2h` 需额外预留磁盘和解码时间。等 result.txt 末尾成功后才可用 `--audit motion-PID` 只读复核 |
 | `motion-lab.exe --inspect-prefix motion-PID` | [仅检查已失败的录制](docs/benchmarks/motion/failed-prefix.md)。只读取日志、完整 WebM 数据块和包数，保留原件及失败判定 |
 | `motion-lab.exe --recover-prefix motion-PID dist/partial-PID.webm` | [恢复动态录制副本](docs/benchmarks/motion/recovered-prefix.md)。仅接收已失败图卡目录，目标必须在该目录外、尚不存在且与工作目录同卷。需要 FFmpeg、ffprobe 和硬链接支持 |
+| `motion-lab.exe --replay-prefix dist/partial-PID.webm 1280` | 从第 1,280 秒起在副屏静音回放最多 3 秒。仅用于工作目录或其 dist 下可信的 `partial-*.webm` 动态图卡副本。秒数取 1–7200，0 至 1 秒为预热 |
 | `audio-probe.exe --av-fixture` | 无需音频设备，用图卡和合成信号测试 10 次暂停及 4 种音轨组合 |
 
 **仅在明确要使用实际音频设备时**，`audio-probe.exe --mix-volatile` 和 `--av-volatile` 会读取系统回环与麦克风。两者都在内存中处理声音，不保存或回放真实音频。后者另生成无声的测试图卡视频。实机录音的语义和物理同步需单独确认。
