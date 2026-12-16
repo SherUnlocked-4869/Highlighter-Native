@@ -4,6 +4,7 @@ mod edges;
 mod editor;
 mod export;
 mod pin;
+mod precision;
 mod save;
 use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
@@ -156,12 +157,17 @@ impl Canvas {
             if saved == 0 {
                 return false;
             }
-            if !crop {
-                let label = wide(if self.editing {
-                    "F2 画笔    F3 矩形    F4 箭头    F5 遮挡    直接输入文字    Ctrl+Z 撤销    Ctrl+Y 重做    Ctrl+S 保存到程序旁的 Screenshots    Esc 退出"
+            if !crop && !self.editor.hide_tools {
+                let label = if self.editing {
+                    wide(&format!(
+                        "{} × {}    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    直接输入文字    Ctrl+S 保存    Esc 退出",
+                        a.w, a.h
+                    ))
                 } else {
-                    "拖动框选    回车贴图    Ctrl+C 复制    Esc 退出"
-                });
+                    wide(
+                        "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车贴图    Ctrl+C 复制    Esc 退出",
+                    )
+                };
                 dib::select_caption_font(dc);
                 SetBkColor(dc, 0x302118);
                 SetTextColor(dc, 0xffffff);
@@ -170,6 +176,9 @@ impl Canvas {
                 SetDCPenColor(dc, 0x00ad64);
                 SelectObject(dc, GetStockObject(NULL_BRUSH));
                 Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);
+                if let Some(start) = self.anchor {
+                    self.magnify(dc, start);
+                }
             }
             let mut ok = self.editor.paint(dc, a, crop);
             if !self.caption.is_empty() {
@@ -194,10 +203,14 @@ impl Canvas {
 }
 const FEEDBACK: usize = 101;
 fn execute(hwnd: HWND, action: Action) {
+    dispatch(hwnd, action, None)
+}
+fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>) {
     let ready = CANVASES.with_borrow(|all| {
         all.get(&hwnd).is_some_and(|c| {
             c.editing
                 && c.pass.interactive()
+                && !c.editor.composing
                 && !c.editor.busy()
                 && (!c.pinned || matches!(action, Action::Copy | Action::Save))
         })
@@ -221,7 +234,8 @@ fn execute(hwnd: HWND, action: Action) {
                     export::start(hwnd);
                     return;
                 }
-                let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
+                let prior = copy_start
+                    .unwrap_or_else(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
                 let packed = if prior.0 == 0 {
                     Err("无法核对剪贴板，未复制")
                 } else {
@@ -327,6 +341,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         drag = true
                     } else if let Some(action) = c.button(p) {
                         c.editor.pressed = Some(action);
+                        c.editor.copy_start = None;
+                        if action == Action::Copy
+                            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
+                            && GetForegroundWindow() == hwnd
+                        {
+                            c.editor.copy_start =
+                                Some((GetClipboardSequenceNumber(), GetClipboardOwner()));
+                        }
                     } else if c.editing {
                         let a = c.selection;
                         if (a.x..a.x + a.w).contains(&p.0) && (a.y..a.y + a.h).contains(&p.1) {
@@ -346,6 +368,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_MOUSEMOVE | WM_LBUTTONUP => {
                 let mut redraw = false;
                 let mut run = None;
+                let mut copy_start = None;
                 update(hwnd, |c| {
                     if let Some(start) = c.anchor {
                         c.selection = area(start, p, c.screen);
@@ -356,6 +379,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         }
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
+                        copy_start = c.editor.copy_start.take();
                     } else if c.editor.extend(p, msg == WM_LBUTTONUP) {
                         redraw = true;
                     }
@@ -363,17 +387,34 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if msg == WM_LBUTTONUP && GetCapture() == hwnd {
                     ReleaseCapture();
                 }
-                if let Some(action) = run {
-                    execute(hwnd, action);
+                if let Some(action) = run
+                    && (action != Action::Copy || copy_start.is_some())
+                {
+                    dispatch(hwnd, action, copy_start);
                 }
                 if redraw {
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
             WM_CAPTURECHANGED | WM_CANCELMODE => update(hwnd, |c| {
-                c.anchor = None;
+                if c.anchor.take().is_some() {
+                    c.selection = Area::default();
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
                 c.editor.cancel()
             }),
+            WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
+                update(hwnd, |c| {
+                    c.editor.composing = msg == WM_IME_STARTCOMPOSITION
+                });
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            WM_KEYDOWN
+                if CANVASES
+                    .with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.composing)) =>
+            {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
             WM_KEYDOWN if wp == VK_ESCAPE as usize => {
                 DestroyWindow(hwnd);
             }
@@ -382,6 +423,23 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_KEYDOWN if wp == VK_F3 as usize => execute(hwnd, Action::Pick(Tool::Box)),
             WM_KEYDOWN if wp == VK_F4 as usize => execute(hwnd, Action::Pick(Tool::Arrow)),
             WM_KEYDOWN if wp == VK_F5 as usize => execute(hwnd, Action::Pick(Tool::Mask)),
+            WM_KEYDOWN
+                if matches!(
+                    wp as u16,
+                    VK_F6 | VK_F7 | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
+                ) =>
+            {
+                if wp != VK_F7 as usize || lp & (1 << 30) == 0 {
+                    update(hwnd, |c| {
+                        c.reframe(wp as u16, GetKeyState(VK_SHIFT.into()) < 0)
+                    });
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+            WM_CHAR if wp == 1 && GetKeyState(VK_CONTROL.into()) < 0 => {
+                update(hwnd, |c| c.reframe(VK_A, false));
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
             WM_CHAR if matches!(wp, 3 | 19 | 25 | 26) && GetKeyState(VK_CONTROL.into()) < 0 => {
                 if matches!(wp, 3 | 19) && lp & (1 << 30) != 0 {
                     return 0;

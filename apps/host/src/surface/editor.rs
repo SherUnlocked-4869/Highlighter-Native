@@ -60,9 +60,15 @@ pub(super) struct Editor {
     drawing: bool,
     pub tool: Tool,
     pub pressed: Option<Action>,
+    pub copy_start: Option<(u32, HWND)>,
+    pub hide_tools: bool,
+    pub composing: bool,
     pub status: Option<&'static str>,
 }
 impl Editor {
+    pub fn marked(&self) -> bool {
+        self.cursor != 0 || self.pending.is_some()
+    }
     pub fn busy(&self) -> bool {
         self.drawing || self.pressed.is_some()
     }
@@ -108,6 +114,7 @@ impl Editor {
     }
     pub fn cancel(&mut self) {
         self.pressed = None;
+        self.copy_start = None;
         self.pending = None;
         self.drawing = false;
     }
@@ -264,7 +271,7 @@ pub(super) fn buttons(a: Area, screen: Area) -> impl Iterator<Item = (Action, &'
 }
 impl Canvas {
     pub(super) fn button(&self, (x, y): Pt) -> Option<Action> {
-        if self.pinned || !self.editing {
+        if self.pinned || !self.editing || self.editor.hide_tools {
             return None;
         }
         buttons(self.selection, self.screen).find_map(|(action, _, r)| {
@@ -272,7 +279,7 @@ impl Canvas {
         })
     }
     pub(super) fn toolbar(&self, dc: HDC) {
-        if self.pinned || !self.editing {
+        if self.pinned || !self.editing || self.editor.hide_tools {
             return;
         }
         unsafe {
