@@ -2,6 +2,8 @@
 use super::*;
 use platform_win::selection::Target;
 use ui_process::TimedChild;
+mod focus;
+pub(super) use focus::Foreground;
 mod relay;
 pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_image};
 #[cfg(feature = "session-probe")]
@@ -88,6 +90,7 @@ impl Toolbar {
 #[derive(Default)]
 pub(super) struct Tools {
     clipboard: Option<UiChild>,
+    focus: Option<focus::Request>,
     clipboard_key: Option<bool>,
     selection: Option<bool>,
     toolbar: Option<Toolbar>,
@@ -123,6 +126,7 @@ impl Tools {
     }
 
     pub fn stop(&mut self, hwnd: HWND) {
+        focus::stop(self, hwnd);
         for (id, state) in [
             (SELECTION_ID, self.selection),
             (CLIPBOARD_ID, self.clipboard_key),
@@ -176,9 +180,21 @@ fn toggle(
     }
 }
 
-pub(super) fn action(hwnd: HWND, action: usize) {
+pub(crate) fn surface_notice(message: &'static str) {
+    // A synchronous WM_PAINT may arrive during another host operation.
+    // Dropping a secondary status hint is preferable to re-entering STATE.
+    let _ = STATE.try_with(|state| {
+        if let Ok(mut s) = state.try_borrow_mut()
+            && let Some(tools) = s.tools.as_mut()
+        {
+            tools.notice = Some(message);
+        }
+    });
+}
+
+pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
     if action == CLIPBOARD {
-        open_clipboard();
+        open_clipboard(previous);
         return;
     }
     let icon = STATE.with_borrow_mut(|s| {
@@ -188,6 +204,7 @@ pub(super) fn action(hwnd: HWND, action: usize) {
             SELECTION_KEY => {
                 let notice = toggle(hwnd, SELECTION_ID, MODS, VK_F8, &mut tools.selection);
                 if tools.selection != Some(true) {
+                    focus::cancel_lookup(tools, hwnd);
                     if let Some(bar) = &mut tools.toolbar {
                         bar.next = NextToolbar::Dismiss;
                         bar.dismiss_if_ready();
@@ -233,62 +250,22 @@ pub(super) fn show_clipboard(lp: isize) {
                 .is_some_and(|t| t.clipboard_key == Some(true))
         })
     {
-        open_clipboard();
+        open_clipboard(None);
     }
 }
 
-fn open_clipboard() {
-    let result = clipboard();
-    STATE.with_borrow_mut(|s| {
-        if let Some(tools) = s.tools.as_mut() {
-            tools.notice = result.err();
-        }
-    });
-}
-
-fn clipboard() -> Result<(), &'static str> {
-    let (pid, fresh) = STATE.with_borrow_mut(|s| {
+fn open_clipboard(previous: Option<Foreground>) {
+    // Capture the caller before process creation can give the user time to switch away.
+    let requested = Instant::now();
+    let origin = Foreground::current();
+    let panel = STATE.with_borrow_mut(|s| {
         let tools = s.tools.as_mut().ok_or("当前模式不可用")?;
-        tools.ensure_panel(false)
-    })?;
-    if fresh {
-        return Ok(());
-    }
-    reveal(pid)
-}
-
-fn reveal(pid: u32) -> Result<(), &'static str> {
-    // Never activate an identically titled window belonging to another PID.
-    // Keep the state borrow out of focus/restore operations.
-    let mut window = null_mut();
-    unsafe {
-        loop {
-            window = FindWindowExW(null_mut(), window, null_mut(), w!("Highlighter · 剪贴板"));
-            if window.is_null() {
-                return Err("剪贴板窗口正在准备中");
-            }
-            let owned = || {
-                let mut actual = 0;
-                GetWindowThreadProcessId(window, &mut actual) != 0
-                    && actual == pid
-                    && STATE.with_borrow(|s| {
-                        s.tools
-                            .as_ref()
-                            .and_then(|t| t.clipboard.as_ref())
-                            .is_some_and(|child| child.id() == pid && !child.exited())
-                    })
-            };
-            if !owned() || IsWindowVisible(window) == 0 {
-                continue;
-            }
-            if IsIconic(window) != 0 {
-                ShowWindowAsync(window, SW_RESTORE);
-            }
-            if !owned() || SetForegroundWindow(window) == 0 {
-                return Err("剪贴板已打开，未能切换到前台");
-            }
-            return Ok(());
-        }
+        tools.notice = None;
+        tools.ensure_panel().map(|pid| (s.icon.hWnd, pid))
+    });
+    match panel {
+        Ok((host, pid)) => focus::open(host, pid, origin, previous, requested),
+        Err(message) => surface_notice(message),
     }
 }
 
@@ -308,6 +285,7 @@ pub(super) fn select(lp: isize) {
         let Some(tools) = s.tools.as_mut() else {
             return;
         };
+        focus::cancel_lookup(tools, s.icon.hWnd);
         if let Some(bar) = tools.toolbar.as_mut().filter(|bar| bar.child.running()) {
             bar.next = request;
             bar.dismiss_if_ready();

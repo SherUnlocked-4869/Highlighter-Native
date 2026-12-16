@@ -66,7 +66,7 @@ impl Session {
         }
     }
 
-    fn finish(&mut self, hwnd: HWND, id: usize) -> Option<bool> {
+    fn finish(&mut self, hwnd: HWND, id: usize, allow_suspend: bool) -> Option<bool> {
         let Phase::Waiting {
             window,
             token,
@@ -79,7 +79,7 @@ impl Session {
             return None;
         }
         self.phase = Phase::Idle;
-        Some(may_suspend)
+        Some(may_suspend && allow_suspend)
     }
 
     fn detach(&mut self, hwnd: HWND) {
@@ -148,6 +148,12 @@ fn submit(hwnd: HWND, action: ImageAction) {
         Err(reason) => return feedback(hwnd, reason),
         Ok(token) => token,
     };
+    // A save started *after* submission already calls changed. Cover the
+    // opposite ordering too, even if the PNG job finishes before the receipt.
+    let keep_source = export::needs_feedback(hwnd);
+    if keep_source {
+        changed(hwnd);
+    }
     let image = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render));
     let queued = match image {
         None => Err("无法生成选区图片，未收录"),
@@ -155,9 +161,11 @@ fn submit(hwnd: HWND, action: ImageAction) {
         Some(image) => crate::tools::send_image(hwnd, token, image, action),
     };
     if let Err(reason) = queued {
-        complete(hwnd, token, Err(reason));
+        complete(hwnd, token, Err(reason), false);
     } else if action == ImageAction::Collect {
         feedback(hwnd, "正在收图，原窗口保持打开");
+    } else if keep_source {
+        feedback(hwnd, "正在收录识字，原窗口保持打开");
     } else {
         feedback(hwnd, "正在收录识字，成功后可从托盘恢复此窗口");
     }
@@ -165,8 +173,14 @@ fn submit(hwnd: HWND, action: ImageAction) {
 
 // Returning true permits the host to bring the panel forward. Never steal
 // focus after the user has started another edit or closed the source window.
-pub(super) fn complete(hwnd: HWND, token: usize, result: Result<(), &'static str>) -> bool {
-    let Some(may_suspend) = SESSION.with_borrow_mut(|s| s.finish(hwnd, token)) else {
+pub(super) fn complete(
+    hwnd: HWND,
+    token: usize,
+    result: Result<(), &'static str>,
+    allow_suspend: bool,
+) -> bool {
+    let Some(may_suspend) = SESSION.with_borrow_mut(|s| s.finish(hwnd, token, allow_suspend))
+    else {
         return false;
     };
     let Some(ready) = CANVASES.with_borrow(|all| {
@@ -215,6 +229,42 @@ pub(super) fn suspended() -> Option<HWND> {
     Some(hwnd)
 }
 
+fn show_source(hwnd: HWND, command: SHOW_WINDOW_CMD) {
+    unsafe {
+        ShowWindow(hwnd, command);
+        if placement::current(hwnd).is_some() && IsWindowVisible(hwnd) == 0 {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+    }
+}
+
+pub(super) fn restore_after_failed_reveal(hwnd: HWND) {
+    if suspended() != Some(hwnd) || secondary().is_none() {
+        return;
+    }
+    let Some((area, pinned)) = placement::current(hwnd) else {
+        return;
+    };
+    if unsafe { IsWindow(hwnd) == 0 } || (!pinned && !placement::ready(hwnd, area)) {
+        return;
+    }
+    // Do not steal focus from the user's new target. Keep manual recovery
+    // available unless this exact suspended window has really become visible.
+    show_source(hwnd, SW_SHOWNOACTIVATE);
+    if suspended() == Some(hwnd) && unsafe { IsWindowVisible(hwnd) != 0 } {
+        detach(hwnd);
+        feedback(hwnd, "未能切换到剪贴板，已恢复原窗口");
+    }
+}
+
 pub(super) fn resume() -> bool {
     let Some(hwnd) = suspended() else {
         return false;
@@ -232,18 +282,7 @@ pub(super) fn resume() -> bool {
             DestroyWindow(hwnd);
             return true;
         }
-        ShowWindow(hwnd, SW_SHOW);
-        if placement::current(hwnd).is_some() && IsWindowVisible(hwnd) == 0 {
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
-            );
-        }
+        show_source(hwnd, SW_SHOW);
         if placement::current(hwnd).is_some() {
             if IsWindowVisible(hwnd) != 0 {
                 SetForegroundWindow(hwnd);
@@ -255,6 +294,41 @@ pub(super) fn resume() -> bool {
         }
     }
     true
+}
+
+#[test]
+fn focused_a_pin_notice_and_late_receipt() {
+    let mut s = Session::default();
+    let mut a = 0_u8;
+    let mut b = 0_u8;
+    let source = (&raw mut a).cast();
+    let other = (&raw mut b).cast();
+    let crop = Area {
+        x: 0,
+        y: 0,
+        w: 400,
+        h: 100,
+    };
+    let small = Area {
+        w: 100,
+        h: 25,
+        ..crop
+    };
+    let text = SIZE { cx: 96, cy: 21 };
+    assert!(Notices::fits(small, 4, text));
+    assert!(!Notices::fits(small, 4, SIZE { cx: 97, ..text }));
+    assert!(!Notices::fits(small, 5, text));
+    assert!(Notices::fits(crop, 48, text));
+
+    let old = s.begin(source, crop, ImageAction::Recognize).unwrap();
+    assert_eq!(s.finish(source, old, false), Some(false));
+    let current = s.begin(source, crop, ImageAction::Recognize).unwrap();
+    assert_eq!(s.finish(source, old, false), None);
+    s.changed(other);
+    assert_eq!(s.finish(source, current, true), Some(true));
+    let saving = s.begin(source, crop, ImageAction::Recognize).unwrap();
+    s.changed(source);
+    assert_eq!(s.finish(source, saving, true), Some(false));
 }
 
 #[test]
@@ -274,17 +348,17 @@ fn session_pipe_capture_acknowledgment() {
     assert!(s.begin(hwnd, Area { w: 3001, ..a }, action).is_err());
     let old = s.begin(hwnd, a, action).unwrap();
     assert!(s.begin(different, a, action).is_err());
-    assert_eq!(s.finish(different, old), None);
+    assert_eq!(s.finish(different, old, true), None);
     s.detach(hwnd);
     let next = s.begin(hwnd, a, action).unwrap();
     assert_ne!(old, next);
-    assert_eq!(s.finish(hwnd, old), None);
+    assert_eq!(s.finish(hwnd, old, true), None);
     s.changed(hwnd);
-    assert_eq!(s.finish(hwnd, next), Some(false));
-    assert_eq!(s.finish(hwnd, next), None);
+    assert_eq!(s.finish(hwnd, next, true), Some(false));
+    assert_eq!(s.finish(hwnd, next, true), None);
     let current = s.begin(hwnd, a, action).unwrap();
     s.changed(different);
-    assert_eq!(s.finish(hwnd, current), Some(true));
+    assert_eq!(s.finish(hwnd, current, true), Some(true));
     s.phase = Phase::Suspended(hwnd);
     assert!(s.begin(different, a, action).is_err());
     s.detach(hwnd);

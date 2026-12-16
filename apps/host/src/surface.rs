@@ -61,6 +61,7 @@ struct Canvas {
     screen: Area,    // Physical window bounds, including any explicit pin zoom.
     selection: Area, // Source pixels. Pins retain their original flattened crop.
     zoom: zoom::Zoom,
+    notices: Notices,
     anchor: Option<Pt>,
     editor: Editor,
     editing: bool,
@@ -135,6 +136,7 @@ impl Canvas {
                 screen,
                 selection: Area::default(),
                 zoom: zoom::Zoom::default(),
+                notices: Notices::default(),
                 anchor: None,
                 editor: Editor::default(),
                 editing: false,
@@ -209,6 +211,51 @@ impl Canvas {
         }
     }
 }
+
+// Keep the save error readable even if the panel replies on the next message.
+// Notices belong to one live window and never enter the snapshot paint path.
+#[derive(Default)]
+struct Notices {
+    save_error: Option<&'static str>,
+    forwarded: Option<&'static str>,
+}
+
+impl Notices {
+    fn fits(area: Area, y: i32, size: SIZE) -> bool {
+        size.cx > 0 && size.cy > 0 && size.cx <= area.w - 4 && size.cy <= area.h - y
+    }
+
+    fn paint(
+        &mut self,
+        dc: HDC,
+        area: Area,
+        mut y: i32,
+        status: Option<&'static str>,
+    ) -> Option<&'static str> {
+        let mut fallback = None;
+        for text in [self.save_error, status].into_iter().flatten() {
+            let label = wide(text);
+            let n = label.len() as i32 - 1;
+            let mut size = SIZE::default();
+            unsafe {
+                dib::select_caption_font(dc);
+                SetBkColor(dc, 0x302118);
+                SetTextColor(dc, 0xffffff);
+                if GetTextExtentPoint32W(dc, label.as_ptr(), n, &mut size) != 0
+                    && Self::fits(area, y, size)
+                    && TextOutW(dc, 4, y, label.as_ptr(), n) != 0
+                {
+                    y += size.cy + 2;
+                } else {
+                    fallback.get_or_insert(text);
+                }
+            }
+        }
+        let previous = std::mem::replace(&mut self.forwarded, fallback);
+        fallback.filter(|&text| previous != Some(text))
+    }
+}
+
 const FEEDBACK: usize = 101;
 const SHIFT_HELD: usize = 0x0004; // MK_SHIFT for mouse messages
 const CTRL_HELD: usize = 0x0008; // MK_CONTROL for mouse messages
@@ -355,6 +402,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     // or repaint a covered label above the redaction layer.
                     pin.editing = true;
                     pin.pinned = true;
+                    pin.notices = std::mem::take(&mut c.notices);
                     target = Some(pin.screen);
                     *c = pin;
                 });
@@ -411,6 +459,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
+                let mut notice = None;
                 update(hwnd, |c| {
                     c.paints += 1;
                     if !c.paint_window(dc) {
@@ -420,25 +469,24 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         c.editor.status = Some("标注绘制失败，已隐藏画面");
                     }
                     c.toolbar(dc);
-                    if let Some(msg) = c.editor.status {
-                        let label = wide(msg);
-                        dib::select_caption_font(dc);
-                        SetBkColor(dc, 0x302118);
-                        SetTextColor(dc, 0xffffff);
-                        TextOutW(
-                            dc,
-                            4,
-                            if c.pinned { 4 } else { 48 },
-                            label.as_ptr(),
-                            label.len() as i32 - 1,
-                        );
-                    }
+                    notice = c.notices.paint(
+                        dc,
+                        c.screen,
+                        if c.pinned { 4 } else { 48 },
+                        c.editor.status,
+                    );
                 });
                 EndPaint(hwnd, &ps);
+                if let Some(message) = notice {
+                    crate::tools::surface_notice(message);
+                }
             }
             WM_TIMER if wp == FEEDBACK => {
                 KillTimer(hwnd, FEEDBACK);
-                update(hwnd, |c| c.editor.status = None);
+                update(hwnd, |c| {
+                    c.editor.status = None;
+                    c.notices = Notices::default();
+                });
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_TIMER if wp == export::TIMER => export::progress(hwnd),
@@ -757,8 +805,17 @@ pub(super) fn has_suspended() -> bool {
     session::suspended().is_some()
 }
 
-pub(super) fn recognized(hwnd: HWND, token: usize, result: Result<(), &'static str>) -> bool {
-    session::complete(hwnd, token, result)
+pub(super) fn recognized(
+    hwnd: HWND,
+    token: usize,
+    result: Result<(), &'static str>,
+    may_suspend: bool,
+) -> bool {
+    session::complete(hwnd, token, result, may_suspend)
+}
+
+pub(super) fn restore_after_failed_reveal(hwnd: HWND) {
+    session::restore_after_failed_reveal(hwnd);
 }
 
 pub fn open(owner: HWND, quiet: bool) {

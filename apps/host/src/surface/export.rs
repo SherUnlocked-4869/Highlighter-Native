@@ -31,8 +31,19 @@ fn write(image: Snapshot) -> Outcome {
     save::png(image, &directory).map(|_| ())
 }
 
-fn feedback(hwnd: HWND, message: &'static str) {
-    update(hwnd, |c| c.editor.status = Some(message));
+pub(super) fn needs_feedback(hwnd: HWND) -> bool {
+    ACTIVE.with_borrow(|job| job.as_ref().is_some_and(|j| j.window == hwnd))
+        || CANVASES.with_borrow(|all| {
+            all.get(&hwnd)
+                .is_some_and(|c| c.notices.save_error.is_some())
+        })
+}
+
+fn feedback(hwnd: HWND, result: Outcome, message: &'static str) {
+    update(hwnd, |c| {
+        c.notices.save_error = result.err();
+        c.editor.status = result.ok().map(|_| message);
+    });
     unsafe {
         InvalidateRect(hwnd, null_mut(), 0);
         SetTimer(hwnd, FEEDBACK, 2800, None);
@@ -73,7 +84,7 @@ fn begin(hwnd: HWND) -> Outcome {
 }
 
 pub(super) fn start(hwnd: HWND) {
-    feedback(hwnd, begin(hwnd).err().unwrap_or("正在保存 PNG…"));
+    feedback(hwnd, begin(hwnd), "正在保存 PNG…");
 }
 
 pub(super) fn progress(hwnd: HWND) {
@@ -84,12 +95,7 @@ pub(super) fn progress(hwnd: HWND) {
             KillTimer(hwnd, TIMER);
         }
         let result = job.worker.join().unwrap_or(Err("保存线程异常结束"));
-        feedback(
-            hwnd,
-            result
-                .err()
-                .unwrap_or("PNG 已保存到程序旁的 Screenshots 文件夹"),
-        );
+        feedback(hwnd, result, "PNG 已保存到程序旁的 Screenshots 文件夹");
     }
 }
 

@@ -298,7 +298,7 @@ impl Pins {
             platform_win::session::ImageAction::Recognize,
         )
         .inspect_err(|&reason| {
-            session::complete(hwnd, token, Err(reason));
+            session::complete(hwnd, token, Err(reason), false);
         })
     }
 

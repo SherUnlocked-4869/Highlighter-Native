@@ -31,7 +31,7 @@ fn panel_window(pid: u32) -> Result<HWND, &'static str> {
 
 pub fn session_probe() -> Result<(), &'static str> {
     let mut tools = Tools::default();
-    let (pid, _) = tools.ensure_panel(true)?;
+    let pid = tools.ensure_panel()?;
     let link = tools.relay.panel.take().ok_or("launch")?;
     let mut pipe = link.connect().map_err(|_| "panel handshake")?;
     let ack = pipe

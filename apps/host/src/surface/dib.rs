@@ -288,6 +288,7 @@ fn session_pixels_snapshot_handoff() {
                 h: 2,
             },
             zoom: zoom::Zoom::default(),
+            notices: Notices::default(),
             anchor: None,
             editor: Editor::default(),
             editing: true,

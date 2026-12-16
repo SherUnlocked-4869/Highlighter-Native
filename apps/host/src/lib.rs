@@ -250,6 +250,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
                 && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0
         };
         let mut action = 0;
+        let mut previous = None;
         if valid && show {
             let mut point = POINT::default();
             GetCursorPos(&mut point);
@@ -262,6 +263,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
                 point.x = (screen.left + screen.right) / 2;
                 point.y = (screen.top + screen.bottom) / 2;
             }
+            previous = tools::Foreground::current();
             SetForegroundWindow(hwnd);
             action = TrackPopupMenu(
                 m,
@@ -283,7 +285,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
             0 => {}
-            other => tools::action(hwnd, other),
+            other => tools::action(hwnd, other, previous),
         }
         if !valid {
             0

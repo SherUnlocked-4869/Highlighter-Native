@@ -93,6 +93,7 @@ enum Source {
     Editor {
         hwnd: HWND,
         token: usize,
+        action: ImageAction,
     },
 }
 
@@ -267,18 +268,22 @@ impl Relay {
 }
 
 impl Tools {
-    pub(super) fn ensure_panel(&mut self, passive: bool) -> Result<(u32, bool), &'static str> {
+    pub(super) fn ensure_panel(&mut self) -> Result<u32, &'static str> {
         secondary().ok_or("没有可用副屏")?;
         if let Some(child) = self.clipboard.as_ref().filter(|c| !c.exited()) {
-            return Ok((child.id(), false));
+            return Ok(child.id());
         }
         if self.relay.pending.is_some() {
             return Err(BUSY);
         }
-        let mut args = vec!["--secondary", "--clipboard", "--session-pipe"];
-        if passive {
-            args.push("--session-passive");
-        }
+        // The child must never activate itself after slow initialization.
+        // Only a still-current host request may bring its panel forward.
+        let args = [
+            "--secondary",
+            "--clipboard",
+            "--session-pipe",
+            "--session-passive",
+        ];
         let mut child = child_path("highlighter-native.exe")
             .and_then(|exe| UiChild::spawn(&exe, &args, true))
             .map_err(|_| "无法启动剪贴板")?;
@@ -286,14 +291,14 @@ impl Tools {
         let pid = child.id();
         self.relay.panel = Some(Link::Fresh(handles));
         self.clipboard = Some(child);
-        Ok((pid, true))
+        Ok(pid)
     }
 
     fn submit(&mut self, host: HWND, source: Source, payload: Payload) -> Result<(), &'static str> {
         if self.relay.pending.is_some() {
             return Err(BUSY);
         }
-        let (pid, _) = self.ensure_panel(true)?;
+        let pid = self.ensure_panel()?;
         let link = self
             .relay
             .panel
@@ -346,7 +351,11 @@ pub(crate) fn send_image(
         let tools = s.tools.as_mut().ok_or("仅托盘模式支持图片收录")?;
         tools.submit(
             s.icon.hWnd,
-            Source::Editor { hwnd, token },
+            Source::Editor {
+                hwnd,
+                token,
+                action,
+            },
             Payload::Screenshot(image, action),
         )
     })
@@ -449,31 +458,27 @@ pub(crate) fn poll(host: HWND) {
                 })
                 && target.accepts(Target::current())
             {
-                let notice = reveal(pending.pid).err();
-                STATE.with_borrow_mut(|s| {
-                    if let Some(tools) = &mut s.tools {
-                        tools.notice = notice;
-                    }
-                });
+                focus::lookup(host, pending.pid, target, pending.until);
             }
             if let Some(ack) = ack {
                 let _ = reply.try_send(ack);
             }
         }
-        Source::Editor { hwnd, token } => {
+        Source::Editor {
+            hwnd,
+            token,
+            action,
+        } => {
             let result = match ack {
                 Some(Ack::Stored) => Ok(()),
                 Some(Ack::Busy) => Err(BUSY),
                 Some(Ack::Rejected) => Err("请查看剪贴板的分类、搜索条件或剩余容量"),
                 None => Err(UNKNOWN),
             };
-            if surface::recognized(hwnd, token, result) {
-                let notice = reveal(pending.pid).err();
-                STATE.with_borrow_mut(|s| {
-                    if let Some(tools) = &mut s.tools {
-                        tools.notice = notice;
-                    }
-                });
+            if action == ImageAction::Recognize && result.is_ok() {
+                focus::recognize(host, pending.pid, hwnd, token, pending.until);
+            } else {
+                surface::recognized(hwnd, token, result, false);
             }
         }
     }
