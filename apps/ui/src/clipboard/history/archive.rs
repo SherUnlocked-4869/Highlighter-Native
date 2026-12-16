@@ -140,7 +140,7 @@ impl Meta {
             Content::Saved(text) => {
                 let original = text.original().map_err(|_| bad())?;
                 let bytes = self.save(root, &original)?;
-                text.committed(self.path(root));
+                text.committed(self.path(root), &original);
                 return Ok(bytes);
             }
             Content::Text(t) => {

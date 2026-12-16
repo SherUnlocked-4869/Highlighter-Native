@@ -8,6 +8,7 @@ pub(super) struct Sheet {
     pub(super) initial_status: &'static str,
     text: SharedString,
     load: Option<Task<()>>,
+    pub(super) saving: Option<Task<()>>,
     error: Option<&'static str>,
     lines: usize,
     truncated: bool,

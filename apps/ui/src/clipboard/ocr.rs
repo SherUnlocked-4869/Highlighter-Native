@@ -182,15 +182,37 @@ impl Panel {
         .detach();
     }
     pub(super) fn keep_text(&mut self, id: usize, cx: &mut Context<Self>) {
-        if !self.preview || self.selected != Some(id) {
+        if !self.preview || self.selected != Some(id) || self.sheet.saving.is_some() {
             return;
         }
         let Some(text) = &self.extracted else {
             return;
         };
-        match Item::new(Content::Text(text.to_string()))
-            .and_then(|item| self.history.insert_preserving(item, Some(id)))
-        {
+        let text = text.clone();
+        let revision = self.preview_revision;
+        self.sheet.saving = Some(cx.spawn(async move |panel, cx| {
+            let mut prepared = cx
+                .background_spawn(async move { Item::new(Content::Text(text.to_string())) })
+                .await;
+            if let Ok(item) = &mut prepared {
+                item.verify_duplicate(&panel, cx).await;
+            }
+            let _ = panel.update(cx, |this, cx| {
+                if this.preview_revision != revision || this.selected != Some(id) || !this.preview {
+                    return;
+                }
+                this.sheet.saving.take();
+                this.store_text(id, prepared, cx);
+            });
+        }));
+    }
+    fn store_text(
+        &mut self,
+        id: usize,
+        prepared: Result<Item, &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        match prepared.and_then(|item| self.history.insert_preserving(item, Some(id))) {
             Ok(new_id) => {
                 self.refresh(Some(new_id), cx);
                 self.status = if self.selected == Some(new_id) {

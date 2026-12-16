@@ -1,11 +1,11 @@
 //! The V1 .dat file remains the source of truth. Only the small, encrypted
 //! summaries in this exact generation of records.bin may be used for display.
 use super::*;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub(super) const FILE: &str = "summaries.bin";
-const MAGIC: &[u8; 8] = b"HLNSUM01";
-const HEADER: usize = 8 + 4 + 4 + 4 + 1 + 32 + 2;
+const MAGIC: &[u8; 8] = b"HLNSUM02";
+const HEADER: usize = 8 + 4 + 4 + 4 + 1 + 32 + 2 + 16;
 const PREVIEW_BYTES: usize = 110 * 4;
 const UNAVAILABLE: &str = "无法读取原记录，历史已保留";
 
@@ -46,6 +46,7 @@ struct Inner {
     cost: usize,
     preview: Arc<str>,
     digest: [u8; 32],
+    letters: OnceLock<u128>,
     backing: Mutex<Backing>,
 }
 
@@ -59,6 +60,36 @@ impl PartialEq for Record {
 impl Eq for Record {}
 
 impl Record {
+    // A missing bit rules out a record without touching its file. Collisions
+    // only result in another normal substring check. Fold both lowercase
+    // sigma forms together because the final form depends on surrounding text.
+    pub(in crate::clipboard) fn letters(text: &str) -> u128 {
+        let mut bits = 0;
+        for c in text.chars().flat_map(char::to_lowercase) {
+            let c = if c == 'ς' { 'σ' } else { c };
+            let bit = (c as u32).wrapping_mul(0x9e37_79b9) >> 25;
+            bits |= 1u128 << bit;
+            if bits == u128::MAX {
+                break;
+            }
+        }
+        bits
+    }
+    fn mask(value: &Content) -> u128 {
+        match value {
+            Content::Text(text) => Self::letters(text),
+            Content::Files(paths) => paths
+                .iter()
+                .fold(0, |bits, path| bits | Self::letters(path)),
+            _ => u128::MAX,
+        }
+    }
+    pub(in crate::clipboard) fn possible(&self, query: u128) -> bool {
+        self.0
+            .letters
+            .get()
+            .is_none_or(|letters| query & *letters == query)
+    }
     pub(in crate::clipboard::history) fn offload(
         item: &mut Item,
         path: Option<PathBuf>,
@@ -70,8 +101,12 @@ impl Record {
             Content::Files(paths) => paths.len(),
             _ => return None,
         };
+        let letters = OnceLock::new();
         let backing = match path {
-            Some(path) => Backing::Stored(path),
+            Some(path) => {
+                let _ = letters.set(Self::mask(&item.content));
+                Backing::Stored(path)
+            }
             None => Backing::Pending(std::mem::replace(
                 &mut item.content,
                 Content::Text(String::new()),
@@ -84,6 +119,7 @@ impl Record {
             cost: item.cost,
             preview: item.preview.clone(),
             digest,
+            letters,
             backing: Mutex::new(backing),
         })));
         Some(())
@@ -109,7 +145,8 @@ impl Record {
             .lock()
             .map_or(true, |backing| matches!(*backing, Backing::Pending(_)))
     }
-    pub(super) fn committed(&self, path: PathBuf) {
+    pub(super) fn committed(&self, path: PathBuf, original: &Content) {
+        let _ = self.0.letters.set(Self::mask(original));
         if let Ok(mut backing) = self.0.backing.lock() {
             *backing = Backing::Stored(path);
         }
@@ -168,6 +205,14 @@ impl Table {
         self.0.extend_from_slice(&entry.digest);
         self.0
             .extend_from_slice(&(entry.preview.len() as u16).to_le_bytes());
+        self.0.extend_from_slice(
+            &entry
+                .letters
+                .get()
+                .copied()
+                .unwrap_or(u128::MAX)
+                .to_le_bytes(),
+        );
         self.0.extend_from_slice(entry.preview.as_bytes());
     }
     pub(super) fn save(self, root: &Path, index: &[u8]) -> usize {
@@ -212,6 +257,7 @@ pub(super) fn load(root: &Path, index: &[u8]) -> io::Result<(Records, usize)> {
         };
         let digest = header[21..53].try_into().unwrap();
         let len = u16::from_le_bytes(header[53..55].try_into().unwrap()) as usize;
+        let letters = u128::from_le_bytes(header[55..71].try_into().unwrap());
         let (raw, rest) = rest.split_at_checked(len).ok_or_else(bad)?;
         let preview = std::str::from_utf8(raw).map_err(|_| bad())?;
         if id == 0
@@ -234,6 +280,7 @@ pub(super) fn load(root: &Path, index: &[u8]) -> io::Result<(Records, usize)> {
             cost,
             preview: preview.into(),
             digest,
+            letters: OnceLock::from(letters),
             backing: Mutex::new(Backing::Stored(root.join(format!("{id:016x}.dat")))),
         }));
         records.insert(id, (record, bytes));

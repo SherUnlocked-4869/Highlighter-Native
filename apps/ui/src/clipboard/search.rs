@@ -51,7 +51,7 @@ fn find(record: &Record, query: &str) -> Result<Option<Hit>, &'static str> {
     // Preview generation replaces control characters with spaces. Only use
     // it as a complete search key if that substitution cannot affect the hit.
     let preview = record.preview();
-    if !query.contains(' ') && !query.contains(char::is_control) {
+    if !query.contains(' ') && !query.contains(char::is_control) && !preview.contains('Σ') {
         let hit = Hit::find(&preview, query);
         if hit.is_some() || (record.kind() != Category::Files && record.count() <= 110) {
             return Ok(hit);
@@ -66,9 +66,13 @@ fn find(record: &Record, query: &str) -> Result<Option<Hit>, &'static str> {
 
 fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Results {
     let mut out = Results::default();
+    let letters = Record::letters(query);
     for (id, record) in records {
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        if !record.possible(letters) {
+            continue;
         }
         match find(&record, query) {
             Ok(Some(hit)) => {
