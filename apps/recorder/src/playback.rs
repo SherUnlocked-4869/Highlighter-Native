@@ -9,7 +9,7 @@ use std::{
 use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 // Keep the decoder confined to the lab's local capture/repair outputs.
-fn source() -> io::Result<String> {
+pub fn source() -> io::Result<String> {
     let path = std::env::args()
         .nth(2)
         .ok_or(io::Error::other("specify a recording"))?;
@@ -25,7 +25,10 @@ fn source() -> io::Result<String> {
     {
         return Err(io::Error::other("expected a local lab recording"));
     }
-    Ok(path)
+    relative
+        .to_str()
+        .map(str::to_owned)
+        .ok_or(io::Error::other("invalid project path"))
 }
 fn decode(path: &str, seconds: u32, options: &[&str]) -> io::Result<Vec<u8>> {
     let result = ffmpeg()

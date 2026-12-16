@@ -2,6 +2,7 @@
 mod capture;
 use platform_win::{secondary, wide};
 mod playback;
+mod recovery;
 use std::{
     cell::Cell,
     fs,
@@ -235,6 +236,8 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
     let root = format!(".tmp-record-{}", std::process::id());
     fs::create_dir(&root)?;
     let path = format!("{root}/capture.webm");
+    let mut journal = recovery::Journal::create(&root)?;
+    println!("recording={path}");
     let mut enc = ffmpeg()
         .args([
             "-f",
@@ -285,6 +288,7 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
     let mut paused = Duration::ZERO;
     let mut late = 0;
     let mut pauses = 0;
+    let mut submitted = 0;
     let result = (|| -> io::Result<()> {
         for n in 0..seconds * FPS {
             if n > 0 && n.is_multiple_of(seconds * FPS / 11) && pauses < 10 {
@@ -307,6 +311,10 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
                 late += 1;
             }
             pipe.write_all(frame)?;
+            submitted = n + 1;
+            if submitted.is_multiple_of(FPS) {
+                journal.checkpoint(&path, submitted)?;
+            }
         }
         Ok(())
     })();
@@ -319,7 +327,23 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
         drop(s);
     }
     drop(chart);
-    let status = enc.wait()?;
+    let stop = Instant::now();
+    let status = loop {
+        if let Some(status) = enc.try_wait()? {
+            break status;
+        }
+        if stop.elapsed() > Duration::from_secs(10) {
+            let _ = enc.kill();
+            enc.wait()?;
+            journal.checkpoint(&path, submitted)?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "encoder shutdown timed out",
+            ));
+        }
+        sleep(Duration::from_millis(5));
+    };
+    journal.checkpoint(&path, submitted)?;
     result?;
     if let Some(&(_, origin, _, _)) = stamps.first() {
         let mut file = fs::File::create_new(format!("{root}/timing.csv"))?;
@@ -335,17 +359,7 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
         paused.as_millis()
     );
     if interrupt {
-        let restored = format!("{root}/restored.webm");
-        if !ffmpeg()
-            .args(["-i", &path, "-map", "0", "-c", "copy", &restored])
-            .status()?
-            .success()
-        {
-            return Err(io::Error::other("repair failed"));
-        }
-        verify(&restored)?;
-        let recovered = playback::verified_prefix(&restored)?;
-        let submitted = seconds * FPS;
+        let recovered = recovery::restore(&path, Some(submitted))?;
         let missing = submitted
             .checked_sub(recovered)
             .ok_or(io::Error::other("unexpected extra frames"))?;
@@ -366,6 +380,11 @@ fn main() -> io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("--replay") => playback::replay(),
         Some("--sync") => playback::sync(),
+        Some("--recover") => {
+            let recovered = recovery::restore(&playback::source()?, None)?;
+            println!("verified_ids={recovered}");
+            Ok(())
+        }
         Some("--short") => run(4, false, None),
         Some("--interrupt") => run(7, true, None),
         Some("--wgc-interrupt") => run(7, true, Some(false)),
@@ -374,7 +393,7 @@ fn main() -> io::Result<()> {
         Some("--wgc-region") => run(4, false, Some(true)),
         Some("--wgc-ten-minutes") => run(600, false, Some(false)),
         _ => Err(io::Error::other(
-            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes | --wgc-interrupt",
+            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes | --wgc-interrupt | --recover FILE",
         )),
     }
 }
