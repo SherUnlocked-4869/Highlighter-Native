@@ -6,6 +6,22 @@ use std::ops::Range;
 
 pub(super) const PAGE: usize = 50;
 pub(super) const VIEW: usize = 3 * PAGE;
+
+struct PreviewHint;
+impl Render for PreviewHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .rounded_md()
+            .shadow_sm()
+            .bg(rgb(0x263440))
+            .text_size(px(12.))
+            .text_color(rgb(0xffffff))
+            .child("Space 预览，Space 或 Esc 关闭")
+    }
+}
+
 pub(super) struct Grid {
     cols: usize,
     height: i32,
@@ -191,14 +207,19 @@ impl Panel {
         let id = item.id;
         let current = self.selected == Some(id);
         let weak = owner.clone();
+        let image = item.thumbnail.is_some();
+        let description = gpui::SharedString::from(if image {
+            item.image_label(false)
+        } else {
+            item.text_label(true)
+        });
         let row = div()
             .id(("clip", id))
             .role(Role::ListItem)
-            .aria_label(item.preview.clone())
-            .aria_description(if item.pinned {
-                format!("已置顶，{}", item.detail)
-            } else {
-                item.detail.clone()
+            .when(image, |r| r.aria_label(description.clone()))
+            .when(!image, |r| {
+                r.aria_label(item.preview.clone())
+                    .aria_description(description.clone())
             })
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.rows.len())
@@ -269,6 +290,7 @@ impl Panel {
                 .h(px(self.grid.height as f32))
                 .rounded_md()
                 .aria_keyshortcuts("Space")
+                .tooltip(|_, cx| cx.new(|_| PreviewHint).into())
                 .border_2()
                 .border_color(rgb(if current { 0x1759ae } else { 0xdce4ee }))
                 .child(gpui::img(thumb).size_full())
@@ -315,11 +337,7 @@ impl Panel {
                             .text_size(px(11.))
                             .text_ellipsis()
                             .text_color(rgb(0x576a80))
-                            .child(format!(
-                                "{}{}",
-                                if item.pinned { "已置顶  ·  " } else { "" },
-                                item.detail
-                            )),
+                            .child(description),
                     ),
             )
     }

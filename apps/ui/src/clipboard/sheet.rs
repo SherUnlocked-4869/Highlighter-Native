@@ -129,8 +129,6 @@ impl Panel {
             .max_h(gpui::relative(0.62))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
             .bg(rgb(0xffffff))
             .border_t_1()
             .border_color(rgb(0xd5dfe9))
@@ -138,11 +136,33 @@ impl Panel {
             .child(
                 div()
                     .flex()
-                    .gap_2()
                     .flex_none()
-                    .text_size(px(11.))
-                    .child(item.stamp())
-                    .child(div().text_ellipsis().child(item.detail_label())),
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(18.))
+                    .pt(px(9.))
+                    .pb(px(7.))
+                    .border_b_1()
+                    .border_color(rgb(0xe5ebf2))
+                    .font_family("Consolas")
+                    .text_color(rgb(0x576a80))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded_md()
+                            .bg(rgb(0xf0f4f8))
+                            .text_size(px(10.5))
+                            .child(item.stamp()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(9.5))
+                            .text_ellipsis()
+                            .child(item.detail_label()),
+                    ),
             )
             .child(
                 div()
@@ -150,7 +170,12 @@ impl Panel {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.nav.scroll)
-                    .text_size(px(12.))
+                    .px(px(18.))
+                    .pt(px(10.))
+                    .pb(px(12.))
+                    .font_family("Consolas")
+                    .text_size(px(11.5))
+                    .line_height(px(19.))
                     .child(self.selectable(cx)),
             )
             .when(self.sheet.truncated, |d| {
