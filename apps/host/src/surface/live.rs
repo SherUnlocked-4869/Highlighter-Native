@@ -58,6 +58,13 @@ impl Live {
     fn stop(&mut self, hwnd: HWND, state: State) {
         self.worker = None;
         self.state = state;
+        if state == State::Protected {
+            self.ready = false;
+            self.last_time = None;
+            update(hwnd, |c| unsafe {
+                PatBlt(c.dc, 0, 0, c.selection.w, c.selection.h, BLACKNESS);
+            });
+        }
         unsafe {
             KillTimer(hwnd, RETRY);
             if state == State::Retry {
@@ -82,7 +89,10 @@ fn room(hwnd: HWND) -> bool {
         all.iter()
             .filter(|(h, v)| {
                 **h != hwnd
-                    && !matches!(v.state, State::Static | State::Closed | State::Unavailable)
+                    && !matches!(
+                        v.state,
+                        State::Static | State::Closed | State::Unavailable | State::Protected
+                    )
             })
             .count()
             < 2
@@ -136,7 +146,7 @@ fn refresh(hwnd: HWND) {
     let status = source.status();
     let room = room(hwnd);
     edit(hwnd, |l| {
-        if id != l.id || matches!(l.state, State::Closed | State::Static) {
+        if id != l.id || matches!(l.state, State::Closed | State::Static | State::Protected) {
             return;
         }
         if l.sleeping || l.locked {
@@ -184,6 +194,7 @@ pub(super) fn allow(hwnd: HWND, action: Action) -> bool {
     true
 }
 pub(super) fn freeze(hwnd: HWND) -> bool {
+    let mut closed = false;
     let result = edit(hwnd, |l| {
         if l.state == State::Static {
             return true;
@@ -191,11 +202,15 @@ pub(super) fn freeze(hwnd: HWND) -> bool {
         if l.blocked() || !l.ready {
             return false;
         }
+        closed = l.state == State::Closed;
         l.stop(hwnd, State::Static);
         l.hover = false;
         l.pressed = None;
         true
     });
+    if closed {
+        remove(hwnd);
+    }
     if result == Some(false) {
         notice(hwnd, "尚无可用画面，无法转为静态");
         return false;
@@ -295,7 +310,11 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: Pt) -> bool {
                 }
                 !matches!(
                     l.state,
-                    State::Closed | State::Static | State::Unavailable | State::Retry
+                    State::Closed
+                        | State::Static
+                        | State::Unavailable
+                        | State::Retry
+                        | State::Protected
                 ) && !l.paused
                     && !l.sleeping
                     && !l.hidden

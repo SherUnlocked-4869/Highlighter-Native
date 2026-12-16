@@ -78,6 +78,15 @@ pub(super) struct Worker {
     wake: mpsc::SyncSender<()>,
     thread: thread::Thread,
 }
+// A cancelled session can still be releasing driver resources. Count it until
+// its capture thread exits, even if a rate change already dropped the handle.
+static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+struct Slot;
+impl Drop for Slot {
+    fn drop(&mut self) {
+        ALLOCATED.fetch_sub(1, Ordering::Release);
+    }
+}
 impl Drop for Worker {
     fn drop(&mut self) {
         self.delivery.stopped.store(true, Ordering::Release);
@@ -88,6 +97,12 @@ impl Drop for Worker {
 impl Worker {
     pub(super) fn open(hwnd: usize, source: Source, rate: u32) -> Result<Self, State> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
+        ALLOCATED
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < 2).then_some(n + 1)
+            })
+            .map_err(|_| State::Retry)?;
+        let slot = Slot;
         let delivery = Arc::new(Delivery {
             hwnd,
             serial: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -100,6 +115,10 @@ impl Worker {
         let handle = thread::Builder::new()
             .name("live-pin".into())
             .spawn(move || {
+                let _slot = slot;
+                if out.stopped.load(Ordering::Acquire) {
+                    return;
+                }
                 if let Err(state) = capture(&out, source, rate, tx, rx) {
                     out.post(Err(state));
                 }
