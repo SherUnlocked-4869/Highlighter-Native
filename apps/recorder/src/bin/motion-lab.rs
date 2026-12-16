@@ -2,6 +2,9 @@
 //! the raster to 1920x1080 before encoding. Never requests a monitor or audio endpoint.
 #[path = "motion/chart.rs"]
 mod chart;
+#[path = "motion/guard.rs"]
+mod guard;
+use guard::Guard;
 #[path = "../wgc.rs"]
 mod wgc;
 use std::{
@@ -38,7 +41,7 @@ fn ffmpeg() -> Command {
         .args(["-nostdin", "-n", "-loglevel", "error", "-xerror"]);
     cmd
 }
-fn encoder(soft: bool) -> io::Result<(&'static str, Vec<&'static str>)> {
+fn encoder(guard: &Guard, soft: bool) -> io::Result<(&'static str, Vec<&'static str>)> {
     let hard = vec![
         "-c:v",
         "av1_nvenc",
@@ -54,18 +57,21 @@ fn encoder(soft: bool) -> io::Result<(&'static str, Vec<&'static str>)> {
         "5M",
     ];
     if !soft
-        && ffmpeg()
-            .args([
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=1920x1080:r=60",
-                "-frames:v",
-                "4",
-            ])
-            .args(&hard)
-            .args(["-f", "null", "-"])
-            .status()?
+        && guard
+            .spawn(
+                ffmpeg()
+                    .args([
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=c=black:s=1920x1080:r=60",
+                        "-frames:v",
+                        "4",
+                    ])
+                    .args(&hard)
+                    .args(["-f", "null", "-"]),
+            )?
+            .wait()?
             .success()
     {
         return Ok(("av1_nvenc", hard));
@@ -91,22 +97,23 @@ fn encoder(soft: bool) -> io::Result<(&'static str, Vec<&'static str>)> {
 
 // Decode the marker strip without resampling the timeline. Count a repeated
 // previous frame against the loss budget at every missing slot.
-fn verify(path: &Path, fps: u32, count: u32) -> io::Result<u32> {
-    let mut child = ffmpeg()
-        .arg("-i")
-        .arg(path)
-        .args([
-            "-an",
-            "-vf",
-            "crop=1080:2:0:64,format=gray",
-            "-fps_mode",
-            "passthrough",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .spawn()?;
+fn verify(guard: &Guard, path: &Path, fps: u32, count: u32) -> io::Result<u32> {
+    let mut child = guard.spawn(
+        ffmpeg()
+            .arg("-i")
+            .arg(path)
+            .args([
+                "-an",
+                "-vf",
+                "crop=1080:2:0:64,format=gray",
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped()),
+    )?;
     let mut pipe = child.stdout.take().unwrap();
     let result = (|| {
         let mut row = [0; 2160];
@@ -114,6 +121,9 @@ fn verify(path: &Path, fps: u32, count: u32) -> io::Result<u32> {
         let mut previous = WARMUP;
         for slot in 0..count + fps {
             pipe.read_exact(&mut row)?;
+            if slot.is_multiple_of(fps) {
+                guard.progress();
+            }
             let id = marker(|x| row[x]).ok_or(io::Error::other("invalid decoded marker"))?;
             if slot < fps {
                 if id != WARMUP {
@@ -149,17 +159,18 @@ fn verify(path: &Path, fps: u32, count: u32) -> io::Result<u32> {
 
 // Decode a common half-second window including 200 ms before the pulse.
 // Only the synthetic track is tested. A missing flash is a failure.
-fn check_sync(path: &Path, log: &mut File, fps: u32, second: u32) -> io::Result<()> {
+fn check_sync(guard: &Guard, path: &Path, log: &mut File, fps: u32, second: u32) -> io::Result<()> {
     let segment = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let out = ffmpeg()
-            .arg("-ss")
-            .arg(format!("{}.800", second - 1))
-            .arg("-i")
-            .arg(path)
-            .args(["-t", "0.5"])
-            .args(args)
-            .arg("pipe:1")
-            .output()?;
+        let out = guard.output(
+            ffmpeg()
+                .arg("-ss")
+                .arg(format!("{}.800", second - 1))
+                .arg("-i")
+                .arg(path)
+                .args(["-t", "0.5"])
+                .args(args)
+                .arg("pipe:1"),
+        )?;
         if !out.status.success() {
             return Err(io::Error::other("sync decode failed"));
         }
@@ -201,7 +212,8 @@ fn check_sync(path: &Path, log: &mut File, fps: u32, second: u32) -> io::Result<
 
 fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Result<()> {
     let count = fps * seconds;
-    let (codec, args) = encoder(soft)?;
+    let guard = Guard::start(Some(log.try_clone()?))?;
+    let (codec, args) = encoder(&guard, soft)?;
     writeln!(
         log,
         "codec={codec} fps={fps} counted_s={seconds} preroll_s=1 audio=synthetic"
@@ -216,44 +228,45 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
     let path = dir.join("capture.webm");
     let mut times = io::BufWriter::new(File::create_new(dir.join("frames.csv"))?);
     writeln!(times, "slot,source_us,ready_us,write_us,missed_before")?;
-    let mut enc = ffmpeg()
-        .args([
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "bgra",
-            "-video_size",
-            "1080x1920",
-            "-framerate",
-            &fps.to_string(),
-            "-i",
-            "pipe:0",
-            "-f",
-            "lavfi",
-            "-i",
-            r"aevalsrc=0.2*sin(2*PI*880*t)*lt(mod(t\,1)\,0.016):s=48000",
-            "-filter_threads",
-            "2",
-            "-vf",
-            "transpose=clock,format=yuv420p",
-        ])
-        .args(args)
-        .args([
-            "-g",
-            &fps.to_string(),
-            "-c:a",
-            "libopus",
-            "-cluster_time_limit",
-            "100",
-            "-flush_packets",
-            "1",
-            "-shortest",
-            "-t",
-            &(seconds + 1).to_string(),
-        ])
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .spawn()?;
+    let mut enc = guard.spawn(
+        ffmpeg()
+            .args([
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "bgra",
+                "-video_size",
+                "1080x1920",
+                "-framerate",
+                &fps.to_string(),
+                "-i",
+                "pipe:0",
+                "-f",
+                "lavfi",
+                "-i",
+                r"aevalsrc=0.2*sin(2*PI*880*t)*lt(mod(t\,1)\,0.016):s=48000",
+                "-filter_threads",
+                "2",
+                "-vf",
+                "transpose=clock,format=yuv420p",
+            ])
+            .args(args)
+            .args([
+                "-g",
+                &fps.to_string(),
+                "-c:a",
+                "libopus",
+                "-cluster_time_limit",
+                "100",
+                "-flush_packets",
+                "1",
+                "-shortest",
+                "-t",
+                &(seconds + 1).to_string(),
+            ])
+            .arg(&path)
+            .stdin(Stdio::piped()),
+    )?;
     let mut pipe = enc.stdin.take().unwrap();
     let mut received = 0;
     let result = (|| -> io::Result<()> {
@@ -288,6 +301,7 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
             received += 1;
             slot = id + 1;
             if slot / (fps * 10) > (id - gap) / (fps * 10) {
+                guard.progress();
                 times.flush()?;
                 writeln!(
                     log,
@@ -318,7 +332,7 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         return Err(io::Error::other("encoding failed"));
     }
     let drawn = drawn?;
-    let missing = verify(&path, fps, count)?;
+    let missing = verify(&guard, &path, fps, count)?;
     if missing != count - received {
         return Err(io::Error::other("decoded loss differs from input"));
     }
@@ -327,8 +341,8 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         "drawn={drawn} received={received} slots={count} decoded_missing={missing} loss_pct={:.5}",
         100.0 * missing as f64 / count as f64
     )?;
-    check_sync(&path, log, fps, 1)?;
-    check_sync(&path, log, fps, seconds)?;
+    check_sync(&guard, &path, log, fps, 1)?;
+    check_sync(&guard, &path, log, fps, seconds)?;
     if missing * 200 >= count {
         return Err(io::Error::other("loss >= 0.5%"));
     }
