@@ -5,6 +5,10 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+// Lifecycle hints only. Neither message can authorize a selection or a copy.
+pub const TOOLBAR_READY: u32 = WM_APP + 46;
+pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     pub window: usize,

@@ -158,9 +158,11 @@ fn run() -> Option<()> {
     }
     platform_win::initialize().ok()?;
     let target = Target::current()?;
-    let mut pipe = match launch(&args, target)? {
-        Launch::Plain => None,
-        Launch::Session => Pipe::connect(Kind::Text).ok(),
+    let hosted = launch(&args, target)? == Launch::Session;
+    let mut pipe = if hosted {
+        Pipe::connect(Kind::Text).ok()
+    } else {
+        None
     };
     if Instant::now() >= until || !target.accepts(Target::current()) {
         return None;
@@ -184,6 +186,19 @@ fn run() -> Option<()> {
         target,
         pipe.is_some(),
     )?;
+    if hosted {
+        unsafe {
+            let host = FindWindowW(platform_win::HOST, std::ptr::null());
+            if !host.is_null() {
+                PostMessageW(
+                    host,
+                    platform_win::selection::TOOLBAR_READY,
+                    bar.0 as usize,
+                    0,
+                );
+            }
+        }
+    }
     let choice = bar.choose(target, until)?;
     if choice.action == Action::Close || (choice.action == Action::Collect && choice.private) {
         return None;

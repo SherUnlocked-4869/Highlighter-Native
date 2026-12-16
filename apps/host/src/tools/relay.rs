@@ -209,10 +209,12 @@ impl Relay {
         target: Target,
     ) -> io::Result<TimedChild> {
         let handles = Handles::take(&mut child)?;
-        let owner = child.expire_at(until)?;
+        let host = host as usize;
+        let owner = child.expire_at(until, move |pid| unsafe {
+            PostMessageW(host as HWND, TOOLBAR_EXITED, pid as usize, 0);
+        })?;
         let running = Box::new(owner.running_check());
         let (tx, rx) = sync_channel(1);
-        let host = host as usize;
         thread::Builder::new()
             .name("selection-receipt".into())
             .spawn(move || {

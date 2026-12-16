@@ -180,6 +180,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_PAINT => {
                 draw(hwnd);
             }
+            platform_win::selection::DISMISS_TOOLBAR => {
+                // Ignore a refresh during a committed click, including any
+                // reentrant delivery while the clipboard is open. Feedback
+                // is safe to dismiss once the action has finished.
+                let view = VIEW.get();
+                if view.result.is_none() || view.status.is_some() {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+            }
             WM_CLOSE | WM_CANCELMODE | WM_RBUTTONUP | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
             | WM_DPICHANGED => {
                 let mut view = VIEW.get();

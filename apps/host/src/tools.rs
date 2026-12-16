@@ -15,13 +15,82 @@ pub(super) const SELECTION_ID: i32 = 2;
 pub(super) const CLIPBOARD_ID: i32 = 3;
 const MODS: u32 = MOD_CONTROL | MOD_SHIFT;
 const TOOLBAR_LIMIT: Duration = Duration::from_secs(20);
+const RESELECT_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const TOOLBAR_EXITED: u32 = WM_APP + 48;
+
+// One slot, no text. A later invalid hotkey or disabling the binding also
+// discards an earlier request that is still waiting for the old process.
+#[derive(Default)]
+enum NextToolbar {
+    #[default]
+    Idle,
+    Dismiss,
+    Replace(Target, Instant),
+}
+
+impl NextToolbar {
+    fn hotkey(target: Option<Target>, now: Instant) -> Self {
+        target.map_or(Self::Dismiss, |t| Self::Replace(t, now + RESELECT_LIMIT))
+    }
+
+    fn take_fresh(
+        &mut self,
+        enabled: bool,
+        now: Instant,
+        current: impl FnOnce() -> Option<Target>,
+    ) -> Option<Target> {
+        match std::mem::take(self) {
+            Self::Replace(target, until) if enabled && now < until && target.accepts(current()) => {
+                Some(target)
+            }
+            _ => None,
+        }
+    }
+}
+
+struct Toolbar {
+    child: TimedChild,
+    window: usize,
+    next: NextToolbar,
+}
+
+impl Toolbar {
+    fn owns(&self, window: HWND) -> bool {
+        let mut pid = 0;
+        let mut class = [0u16; 64];
+        unsafe {
+            if window.is_null()
+                || GetWindowThreadProcessId(window, &mut pid) == 0
+                || pid != self.child.pid
+            {
+                return false;
+            }
+            let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+            len > 0
+                && class[..len as usize]
+                    .iter()
+                    .copied()
+                    .eq("Highlighter.Native.SelectionToolbar".encode_utf16())
+                && self.child.running()
+        }
+    }
+
+    fn dismiss_if_ready(&self) {
+        let window = self.window as HWND;
+        if !matches!(self.next, NextToolbar::Idle) && self.owns(window) {
+            unsafe {
+                PostMessageW(window, selection::DISMISS_TOOLBAR, 0, 0);
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Tools {
     clipboard: Option<UiChild>,
     clipboard_key: Option<bool>,
     selection: Option<bool>,
-    toolbar: Option<TimedChild>,
+    toolbar: Option<Toolbar>,
     relay: relay::Relay,
     notice: Option<&'static str>,
 }
@@ -117,9 +186,15 @@ pub(super) fn action(hwnd: HWND, action: usize) {
         tools.notice = match action {
             SCREENSHOT_KEY => toggle(hwnd, KEY, 0, VK_F1, &mut s.hotkey),
             SELECTION_KEY => {
-                tools.toolbar.take();
-                tools.relay.cancel_toolbar();
-                toggle(hwnd, SELECTION_ID, MODS, VK_F8, &mut tools.selection)
+                let notice = toggle(hwnd, SELECTION_ID, MODS, VK_F8, &mut tools.selection);
+                if tools.selection != Some(true) {
+                    if let Some(bar) = &mut tools.toolbar {
+                        bar.next = NextToolbar::Dismiss;
+                        bar.dismiss_if_ready();
+                    }
+                    tools.relay.cancel_toolbar();
+                }
+                notice
             }
             CLIPBOARD_KEY => toggle(hwnd, CLIPBOARD_ID, MODS, VK_F9, &mut tools.clipboard_key),
             _ => return None,
@@ -227,32 +302,116 @@ pub(super) fn select(lp: isize) {
     {
         return;
     }
-    let until = Instant::now() + TOOLBAR_LIMIT;
-    let Some(target) = Target::current() else {
-        return;
-    };
-    // Selection always starts from the hotkey, never the popup menu. The
-    // child rechecks this snapshot before reading the selection.
+    let now = Instant::now();
+    let request = NextToolbar::hotkey(Target::current(), now);
     STATE.with_borrow_mut(|s| {
         let Some(tools) = s.tools.as_mut() else {
             return;
         };
-        if tools.selection != Some(true) || tools.toolbar.as_ref().is_some_and(TimedChild::running)
+        if let Some(bar) = tools.toolbar.as_mut().filter(|bar| bar.child.running()) {
+            bar.next = request;
+            bar.dismiss_if_ready();
+            return;
+        }
+        tools.toolbar.take();
+        tools.launch_toolbar(s.icon.hWnd, request);
+    });
+}
+
+pub(super) fn toolbar_ready(window: HWND) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(bar) = s.tools.as_mut().and_then(|t| t.toolbar.as_mut())
+            && bar.owns(window)
         {
+            bar.window = window as usize;
+            bar.dismiss_if_ready();
+        }
+    });
+}
+
+pub(super) fn toolbar_exited(hwnd: HWND, pid: usize) {
+    STATE.with_borrow_mut(|s| {
+        let Some(tools) = s.tools.as_mut() else {
+            return;
+        };
+        // Posted messages are hints. A stale exit cannot consume a newer
+        // toolbar's request or replace a still-running process.
+        let Some(bar) = tools
+            .toolbar
+            .take_if(|bar| bar.child.pid as usize == pid && !bar.child.running())
+        else {
+            return;
+        };
+        tools.launch_toolbar(hwnd, bar.next);
+    });
+}
+
+impl Tools {
+    fn launch_toolbar(&mut self, host: HWND, mut next: NextToolbar) {
+        self.relay.cancel_toolbar();
+        let Some(target) = next.take_fresh(
+            self.selection == Some(true),
+            Instant::now(),
+            Target::current,
+        ) else {
+            return;
+        };
+        if secondary().is_none() {
+            self.notice = Some("副屏不可用");
             return;
         }
-        if secondary().is_none() || !target.accepts(Target::current()) {
-            tools.notice = Some("副屏不可用或前台已切换");
-            return;
-        }
+        let until = Instant::now() + TOOLBAR_LIMIT;
         let args = target.session_args();
-        tools.relay.cancel_toolbar();
         let launched = child_path("selection-toolbar.exe")
             .and_then(|exe| UiChild::spawn(&exe, &args.each_ref().map(String::as_str), true))
-            .and_then(|child| tools.relay.toolbar(s.icon.hWnd, child, until, target));
-        tools.notice = launched.is_err().then_some("无法启动划词工具栏");
-        tools.toolbar = launched.ok();
-    });
+            .and_then(|child| self.relay.toolbar(host, child, until, target));
+        self.notice = launched.is_err().then_some("无法启动划词工具栏");
+        self.toolbar = launched.ok().map(|child| Toolbar {
+            child,
+            window: 0,
+            next: NextToolbar::Idle,
+        });
+    }
+}
+
+#[test]
+fn live_tools_reselection_consumes_only_the_latest_valid_hotkey_once() {
+    let start = Instant::now();
+    let original = Target {
+        window: 40,
+        pid: 2,
+        thread: 3,
+        focus: 4,
+        sequence: 5,
+        owner: 0,
+    };
+    let latest = Target {
+        focus: 9,
+        ..original
+    };
+    let later = start + Duration::from_millis(100);
+    let mut next = NextToolbar::default();
+    for (target, now) in [(original, start), (latest, later)] {
+        next = NextToolbar::hotkey(Some(target), now);
+    }
+    // The first deadline has passed. The second request is still fresh.
+    let at = start + RESELECT_LIMIT;
+    assert!(next.take_fresh(true, at, || Some(latest)) == Some(latest));
+    let unexpected = || -> Option<Target> { panic!("no authorized hotkey") };
+    assert!(next.take_fresh(true, at, unexpected).is_none());
+    let pending = || NextToolbar::hotkey(Some(latest), later);
+    assert!(pending().take_fresh(false, at, unexpected).is_none());
+    assert!(
+        pending()
+            .take_fresh(true, later + RESELECT_LIMIT, unexpected)
+            .is_none()
+    );
+    assert!(pending().take_fresh(true, at, || Some(original)).is_none());
+    assert!(
+        NextToolbar::hotkey(None, later)
+            .take_fresh(true, at, unexpected)
+            .is_none()
+    );
 }
 
 #[test]

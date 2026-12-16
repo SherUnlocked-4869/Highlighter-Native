@@ -26,15 +26,21 @@ pub(super) struct UiChild {
 
 // One short-lived waiter per toolbar, never a resident poll loop. Both
 // cancellation and timeout close the same job, never one from a later launch.
-pub(super) struct TimedChild(Arc<Mutex<Option<OwnedHandle>>>);
+pub(super) struct TimedChild {
+    pub pid: u32,
+    process: Arc<OwnedHandle>,
+    job: Arc<Mutex<Option<OwnedHandle>>>,
+}
 impl TimedChild {
     pub fn running(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        // Closing the job requests termination. Only a signalled process
+        // handle proves that the old UI has gone away.
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) != WAIT_OBJECT_0 }
     }
     // A slow panel launch must never keep a cancelled toolbar alive. Observe
     // the original job, even if a new toolbar has since been launched.
     pub fn running_check(&self) -> impl Fn() -> bool + Send + 'static {
-        let job = Arc::downgrade(&self.0);
+        let job = Arc::downgrade(&self.job);
         move || {
             job.upgrade()
                 .is_some_and(|j| j.lock().unwrap_or_else(|e| e.into_inner()).is_some())
@@ -43,7 +49,7 @@ impl TimedChild {
 }
 impl Drop for TimedChild {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.job.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
@@ -235,21 +241,37 @@ impl UiChild {
         self.process.as_raw_handle()
     }
 
-    pub fn expire_at(self, until: Instant) -> io::Result<TimedChild> {
-        let owner = TimedChild(Arc::new(Mutex::new(Some(self.job))));
-        let lease = owner.0.clone();
-        let process = self.process;
+    pub fn expire_at(
+        self,
+        until: Instant,
+        exited: impl FnOnce(u32) + Send + 'static,
+    ) -> io::Result<TimedChild> {
+        let pid = self.pid;
+        let owner = TimedChild {
+            pid,
+            process: Arc::new(self.process),
+            job: Arc::new(Mutex::new(Some(self.job))),
+        };
+        let lease = owner.job.clone();
+        let process = owner.process.clone();
         std::thread::Builder::new()
             .name("toolbar-lifetime".into())
             .spawn(move || {
                 let ms = until.saturating_duration_since(Instant::now()).as_millis();
-                unsafe {
+                let done = unsafe {
                     WaitForSingleObject(
                         process.as_raw_handle(),
                         ms.min(u128::from(u32::MAX - 1)) as u32,
-                    );
-                }
+                    ) == WAIT_OBJECT_0
+                };
                 lease.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if done
+                    || unsafe {
+                        WaitForSingleObject(process.as_raw_handle(), 1000) == WAIT_OBJECT_0
+                    }
+                {
+                    exited(pid);
+                }
             })?;
         Ok(owner)
     }

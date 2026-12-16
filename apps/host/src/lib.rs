@@ -315,6 +315,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             tools::ARRIVAL => tools::incoming(hwnd),
             tools::RECEIPT => tools::poll(hwnd),
+            selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
+            tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
             WM_HOTKEY if wp == KEY as usize && tools::matches(lp, 0, VK_F1) => {
                 let (registered, quiet) =
