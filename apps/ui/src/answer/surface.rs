@@ -2,7 +2,7 @@ use super::*;
 use gpui::{Animation, AnimationExt as _, Div, MouseButton, Stateful};
 use text::Part;
 
-const LINE: u32 = 0xd9e2eb;
+pub(super) const LINE: u32 = 0xd9e2eb;
 const MUTED: u32 = 0x647486;
 const PRIMARY: u32 = 0x1663a6;
 const SOFT: u32 = 0xe7f2ff;
@@ -232,8 +232,14 @@ impl Answer {
                         .child(body),
                 );
             }
-            if !turn.answer.text.is_empty() {
-                reply = reply.child(self.body(Part::Result(i), cx));
+            if turn.answer.has_content() {
+                reply = reply.child(
+                    div()
+                        .id(("markdown", i))
+                        .w_full()
+                        .min_w_0()
+                        .child(self.body(Part::Result(i), cx)),
+                );
             }
             let note = match &turn.status {
                 Status::Failed(reason) => Some((reason.clone(), DANGER)),
@@ -295,8 +301,8 @@ impl Answer {
         let busy = self.busy();
         let reason = if busy { None } else { self.unavailable() };
         let can_type = !busy && reason.is_none();
-        let can_quote = !busy && self.selected_answer().is_some();
-        let can_retry = !busy && self.turns.len() > 1;
+        let can_quote = can_type && self.selected_answer().is_some();
+        let can_retry = !busy && self.turns.len() > 1 && self.route.disabled.is_none();
         let can_copy = self.turns.iter().any(|turn| !turn.raw.is_empty());
         let hint = self.notice.map(str::to_owned).or(reason);
         let mut edit = div()

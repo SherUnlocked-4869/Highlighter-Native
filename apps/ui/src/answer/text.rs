@@ -5,14 +5,20 @@ use gpui::{
     Div, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, SharedString, StyledText,
     TextLayout,
 };
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
+mod blocks;
+mod render;
+use blocks::Block;
+use render::Region;
 
 #[derive(Default)]
 pub(super) struct Document {
     pub(super) text: SharedString,
     spans: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, String)>,
+    blocks: Vec<Block>,
+    streaming: bool,
 }
 
 #[derive(Default)]
@@ -20,6 +26,7 @@ struct Markdown {
     text: String,
     spans: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, String)>,
+    blocks: Vec<Block>,
 }
 
 fn markdown_link(line: &str) -> Option<(&str, &str, &str)> {
@@ -130,52 +137,18 @@ impl Document {
         }
     }
 
+    pub(super) fn has_content(&self) -> bool {
+        !self.text.is_empty() || !self.blocks.is_empty()
+    }
+
     pub(super) fn markdown(raw: &str, streaming: bool) -> Self {
-        let mut md = Markdown::default();
-        let mut code = false;
-        for mut line in raw.lines() {
-            if line.trim_start().starts_with("```") {
-                code = !code;
-                continue;
-            }
-            if !md.text.is_empty() {
-                md.text.push('\n');
-            }
-            let mut base = HighlightStyle::default();
-            if code {
-                base.background_color = Some(rgb(0xeff3f7).into());
-                md.styled(line, base);
-                continue;
-            }
-            let heading = line.trim_start_matches('#');
-            if (1..=4).contains(&(line.len() - heading.len())) && heading.starts_with(' ') {
-                base.font_weight = Some(gpui::FontWeight::SEMIBOLD);
-                line = heading.trim_start();
-            } else if let Some(body) = line.strip_prefix("> ") {
-                base.color = Some(rgb(0x637486).into());
-                md.text.push_str("│  ");
-                line = body;
-            } else if let Some(body) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-                md.text.push_str("  •  ");
-                line = body;
-            } else if line == "---" {
-                line = "───────────────────";
-            }
-            md.inline(line, base);
-        }
-        if streaming && !md.text.is_empty() {
-            md.styled(
-                "▏",
-                HighlightStyle {
-                    color: Some(rgb(0x155fb0).into()),
-                    ..Default::default()
-                },
-            );
-        }
+        let md = Markdown::parse(raw);
         Self {
             text: md.text.into(),
             spans: md.spans,
             links: md.links,
+            blocks: md.blocks,
+            streaming,
         }
     }
 }
@@ -192,7 +165,7 @@ pub(super) struct Selection {
     part: Part,
     anchor: usize,
     end: usize,
-    layout: Option<TextLayout>,
+    layout: Option<Rc<[Region]>>,
 }
 
 impl Selection {
@@ -290,30 +263,17 @@ impl Answer {
                 return None;
             };
             doc.text.get(range.clone()).filter(|s| !s.is_empty())?;
-            Some((
-                range,
-                HighlightStyle {
-                    background_color: Some(rgb(0xb6d9ff).into()),
-                    ..Default::default()
-                },
-            ))
+            Some(range)
         });
-        let mut styled = StyledText::new(doc.text.clone());
-        if selected.is_some() {
-            styled = styled.with_highlights(gpui::combine_highlights(
-                doc.spans.iter().cloned(),
-                selected,
-            ));
-        } else if !doc.spans.is_empty() {
-            styled = styled.with_highlights(doc.spans.iter().cloned());
-        }
-        let layout = styled.layout().clone();
-        div().cursor_text().child(styled).on_mouse_down(
+        let (body, layout) = doc.render(selected);
+        body.cursor_text().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                 let Some(doc) = this.doc(part) else { return };
                 let text = &doc.text;
-                let hit = offset(&layout, text, e.position);
+                let Some((hit, _)) = render::hit(&layout, text, e.position) else {
+                    return;
+                };
                 let mut anchor = hit;
                 let mut end = hit;
                 if e.click_count >= 3 {
@@ -356,10 +316,15 @@ impl Answer {
         let Some(doc) = self.doc(s.part) else {
             return;
         };
-        let end = offset(layout, &doc.text, pos);
+        let Some((end, inside)) = render::hit(layout, &doc.text, pos) else {
+            if released && let Some(s) = &mut self.selection {
+                s.layout = None;
+            }
+            return;
+        };
         if released
             && end == s.anchor
-            && layout.bounds().contains(&pos)
+            && inside
             && let Some((_, link)) = doc.links.iter().find(|(range, _)| range.contains(&end))
         {
             cx.open_url(link);
