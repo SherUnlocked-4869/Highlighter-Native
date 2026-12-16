@@ -2,7 +2,14 @@
 
 以[第 7–9 节](rust-rewrite-decision-2026-12-16.md#7-怎样证明性能和交互真的改善)为验收依据。每批分别记录实现、自动化和实机。未测不计通过。
 
-## 接续入口 · 阶段 A 三项工具第三版
+## 接续入口 · 阶段 A 三项工具第四版
+
+2026-12-16 · [复制保护和多张贴图恢复](benchmarks/tool-gestures.md) · [操作说明](tools-guide.txt) · [新会话交接](handoff.md)。代码截至 `b229ec8`，本地入口 `dist/Highlighter-Native-0.1.0-tools4-win-x64/highlighter-host.exe`。**阶段 A 未整体验收。**
+
+- 截图取消过期的手势。多张穿透贴图共用 Ctrl+Shift+F10，也可从托盘恢复鼠标操作。划词从热键到面板转发复核原始焦点。面板从按下到复制检查原条目、窗口、控件、序号和剪贴板所有者。
+- 6 项新增无窗口用例通过，三个 release 目标编译通过。定向严格 Clippy 覆盖复制保护，早于共用恢复键变更。本批没有实机输入或系统剪贴板验证，旧记录不外推。
+
+## 阶段 A 三项工具第三版
 
 2026-12-16 · [直接收录与一次性验证](benchmarks/session-transfer.md) · [操作说明](tools-guide.txt) · [新会话交接](handoff.md)。代码截至 `e6c4e98`，解压版入口 `dist/Highlighter-Native-0.1.0-tools3-win-x64/highlighter-host.exe`。**阶段 A 未整体验收。**
 
