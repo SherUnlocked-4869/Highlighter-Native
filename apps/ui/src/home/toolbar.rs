@@ -26,8 +26,6 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
     }
 }
 
-const ENGINES: [&str; 3] = ["Bing", "百度", "Google"];
-
 pub(crate) fn choose(names: &[&str], current: usize, w: &Window) -> Option<usize> {
     let hwnd = handle(w)?;
     let mut point = Default::default();
@@ -64,7 +62,12 @@ pub(crate) fn choose(names: &[&str], current: usize, w: &Window) -> Option<usize
 }
 
 impl Home {
-    fn apply_toolbar(&mut self, next: ToolbarSettings, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_toolbar(
+        &mut self,
+        next: ToolbarSettings,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if next == self.toolbar {
             return;
         }
@@ -164,28 +167,6 @@ impl Home {
             }
             page = page.child(item);
         }
-        let engine = self.toolbar.engine as usize;
-        page.child(title("内置功能设置")).child(
-            row()
-                .child(
-                    div()
-                        .flex_1()
-                        .child("搜索引擎")
-                        .child(note("“搜索”功能使用系统默认浏览器打开")),
-                )
-                .child(
-                    control("engine", ENGINES[engine], false)
-                        .w(px(114.))
-                        .justify_between()
-                        .child("⌄")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(index) = choose(&ENGINES, engine, w) {
-                                let mut next = this.toolbar;
-                                next.engine = index as u8;
-                                this.apply_toolbar(next, w, cx);
-                            }
-                        })),
-                ),
-        )
+        self.prompt_settings(page.child(title("内置功能设置")), cx)
     }
 }

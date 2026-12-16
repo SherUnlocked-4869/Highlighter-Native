@@ -135,6 +135,30 @@ fn value<'a>(field: &'a Field, cx: &'a App) -> &'a str {
 }
 
 impl Models {
+    pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.load_error.is_some() {
+            return;
+        }
+        match tab {
+            1 => {
+                self.parameters = None;
+                if !self.cards.is_empty() && self.features.is_none() {
+                    self.notice = self.open_features(cx).err().unwrap_or_default();
+                }
+            }
+            2 => {
+                if self.parameters.is_none() {
+                    self.notice = self.open_defaults(w, cx).err().unwrap_or_default();
+                }
+            }
+            _ => {
+                self.parameters = None;
+                self.features = None;
+                self.notice.clear();
+            }
+        }
+        cx.notify();
+    }
     pub(super) fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
         let (saved, load_error) = match ai::models() {
             Ok(settings) => (settings, None),
@@ -327,35 +351,16 @@ impl Render for Models {
         let tabs = line()
             .my(px(8.))
             .child(
-                control("models-providers", "供应商", !features && !defaults).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.parameters = None;
-                        this.features = None;
-                        this.notice.clear();
-                        cx.notify();
-                    }),
-                ),
+                control("models-providers", "供应商", !features && !defaults)
+                    .on_click(cx.listener(|this, _, w, cx| this.show(0, w, cx))),
             )
             .child(
-                control("models-features", "功能模型", features).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.parameters = None;
-                        if !this.cards.is_empty() && this.features.is_none() {
-                            this.notice = this.open_features(cx).err().unwrap_or_default();
-                        }
-                        cx.notify();
-                    },
-                )),
+                control("models-features", "功能模型", features)
+                    .on_click(cx.listener(|this, _, w, cx| this.show(1, w, cx))),
             )
             .child(
-                control("models-defaults", "默认参数", defaults).on_click(cx.listener(
-                    |this, _, w, cx| {
-                        if this.parameters.is_none() {
-                            this.notice = this.open_defaults(w, cx).err().unwrap_or_default();
-                            cx.notify();
-                        }
-                    },
-                )),
+                control("models-defaults", "默认参数", defaults)
+                    .on_click(cx.listener(|this, _, w, cx| this.show(2, w, cx))),
             );
         let content = if let Some(parameters) = &self.parameters {
             parameters.view(cx)

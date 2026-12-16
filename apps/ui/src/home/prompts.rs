@@ -1,0 +1,253 @@
+use super::*;
+use crate::ai;
+use toolbar::choose;
+
+pub(super) struct Prompts {
+    settings: Result<ai::Toolbar, String>,
+    translate: Entity<input::TextInput>,
+    explain: Entity<input::TextInput>,
+    notice: Option<Result<&'static str, String>>,
+}
+impl Prompts {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let settings = ai::toolbar();
+        let mut field = |label, index, content| {
+            let field = input::field(cx, w, label, "", index, content);
+            field.update(cx, |v, _| v.multiline(4));
+            cx.observe(&field, |this, _, cx| {
+                if let Some(p) = this.prompts.as_mut()
+                    && p.notice.take().is_some()
+                {
+                    cx.notify();
+                }
+            })
+            .detach();
+            field
+        };
+        let translate = field(
+            "翻译提示词",
+            5,
+            settings
+                .as_ref()
+                .map(|s| s.translate.clone())
+                .unwrap_or_default(),
+        );
+        let explain = field(
+            "解释提示词",
+            6,
+            settings
+                .as_ref()
+                .map(|s| s.explain.clone())
+                .unwrap_or_default(),
+        );
+        Self {
+            settings,
+            translate,
+            explain,
+            notice: None,
+        }
+    }
+}
+const THINKING: [&str; 4] = ["关", "低", "高", "最高"];
+const ENGINES: [&str; 3] = ["Bing", "百度", "Google"];
+const TURNS: [&str; 4] = ["3 轮", "5 轮", "10 轮", "20 轮"];
+
+impl Home {
+    fn edit_prompts(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut ai::Toolbar),
+        message: &'static str,
+    ) {
+        let Some(p) = &mut self.prompts else {
+            return;
+        };
+        let Ok(current) = &p.settings else {
+            return;
+        };
+        let mut next = current.clone();
+        update(&mut next);
+        p.notice = Some(match next.save() {
+            Ok(()) => {
+                p.settings = Ok(next);
+                Ok(message)
+            }
+            Err(e) => Err(e),
+        });
+        cx.notify();
+    }
+
+    fn prompt_settings(&self, mut page: Div, cx: &mut Context<Self>) -> Div {
+        let Some(p) = &self.prompts else {
+            return page;
+        };
+        let s = match &p.settings {
+            Ok(s) => s,
+            Err(e) => {
+                return page.child(row().child(note(e.clone()).flex_1()).child(
+                    control("reload-prompts", "重新加载", false).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.prompts = Some(Prompts::new(w, cx));
+                            cx.notify();
+                        },
+                    )),
+                ));
+            }
+        };
+        for (label, hint, field) in [
+            ("翻译提示词", "用于划词工具栏的“翻译”功能", &p.translate),
+            ("解释提示词", "用于划词工具栏的“解释”功能", &p.explain),
+        ] {
+            page = page.child(
+                row()
+                    .child(div().w(px(162.)).child(label).child(note(hint)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .border_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_color(rgb(0xd7e1ec))
+                            .child(field.clone()),
+                    ),
+            );
+        }
+        for (id, label, hint, names, current) in [
+            (
+                0usize,
+                "翻译思考强度",
+                "“翻译”功能请求 AI 时的思考深度，关闭时响应更快",
+                &THINKING[..],
+                s.translation_thinking,
+            ),
+            (
+                1,
+                "翻译原语言",
+                "“翻译”功能的源语言，自动识别适合大多数场景",
+                &ai::SOURCE[..],
+                s.source,
+            ),
+            (
+                2,
+                "翻译目标语言",
+                "“翻译”功能的结果输出语言",
+                &ai::TARGET[..],
+                s.target,
+            ),
+            (
+                3,
+                "解释思考强度",
+                "“解释”功能请求 AI 时的思考深度，强度越高分析越深入",
+                &THINKING[..],
+                s.explanation_thinking,
+            ),
+            (
+                4,
+                "搜索引擎",
+                "“搜索”功能使用系统默认浏览器打开",
+                &ENGINES[..],
+                self.toolbar.engine as usize,
+            ),
+            (
+                5,
+                "追问轮数",
+                "单次会话最多追问几轮，超出后需重新划词",
+                &TURNS[..],
+                s.limit,
+            ),
+        ] {
+            if id == 5 {
+                page = page.child(title("划词追问")).child(
+                    row()
+                        .child(div().flex_1().child("追问开关").child(note(
+                            "在结果窗口底部显示输入区，可就该结果继续提问。关闭后仍可翻译与解释。",
+                        )))
+                        .child(
+                            switch("follow-up", "追问开关", s.follow_up).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.edit_prompts(
+                                        cx,
+                                        |v| v.follow_up = !v.follow_up,
+                                        "追问开关已更新",
+                                    );
+                                },
+                            )),
+                        ),
+                );
+            }
+            let enabled = id != 5 || s.follow_up;
+            let button = control(("selection-options", id), names[current], false)
+                .aria_label(label)
+                .w(px(114.))
+                .justify_between()
+                .child("⌄")
+                .when(!enabled, |v| {
+                    v.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
+                })
+                .when(enabled, |v| {
+                    v.on_click(cx.listener(move |this, _, w, cx| {
+                        let Some(next) = choose(names, current, w) else {
+                            return;
+                        };
+                        if next == current {
+                            return;
+                        }
+                        if id == 4 {
+                            let mut toolbar = this.toolbar;
+                            toolbar.engine = next as u8;
+                            this.apply_toolbar(toolbar, w, cx);
+                        } else {
+                            this.edit_prompts(
+                                cx,
+                                |v| match id {
+                                    0 => v.translation_thinking = next,
+                                    1 => v.source = next,
+                                    2 => v.target = next,
+                                    3 => v.explanation_thinking = next,
+                                    _ => v.limit = next,
+                                },
+                                "设置已更新",
+                            );
+                        }
+                    }))
+                });
+            page = page.child(
+                row()
+                    .child(div().flex_1().child(label).child(note(hint)))
+                    .child(button),
+            );
+        }
+        page.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(10.))
+                .mt(px(10.))
+                .children(p.notice.iter().map(|message| match message {
+                    Ok(text) => note(*text),
+                    Err(error) => note(error.clone()).text_color(rgb(0xad342f)),
+                }))
+                .child(
+                    control("save-selection", "保存划词工具设置", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            let Some(p) = this.prompts.as_ref() else {
+                                return;
+                            };
+                            let translate = p.translate.read(cx).query().trim().to_owned();
+                            let explain = p.explain.read(cx).query().trim().to_owned();
+                            this.edit_prompts(
+                                cx,
+                                |v| {
+                                    v.translate = translate;
+                                    v.explain = explain;
+                                },
+                                "划词工具设置已保存",
+                            );
+                        },
+                    )),
+                ),
+        )
+    }
+}

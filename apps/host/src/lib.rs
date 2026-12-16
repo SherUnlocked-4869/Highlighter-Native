@@ -40,7 +40,7 @@ const UI_IDLE: u32 = WM_APP + 20;
 const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
 const RECOVER_PINS: usize = 9;
-const RESTORE_ANSWER: usize = 14;
+const RESTORE_ANSWER: usize = 101;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.

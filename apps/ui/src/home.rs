@@ -75,6 +75,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 
 mod history;
 mod models;
+mod prompts;
 mod recorder;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
@@ -138,6 +139,7 @@ struct Home {
     states: usize,
     toolbar: ToolbarSettings,
     models: Option<Entity<models::Models>>,
+    prompts: Option<prompts::Prompts>,
     clips: history::Controls,
     draft: Option<u32>,
     page: usize,
@@ -276,6 +278,9 @@ impl Home {
                     (0, 2, "快捷键"),
                     (1, 0, "搜索引擎"),
                     (1, 0, "功能与顺序"),
+                    (1, 0, "翻译提示词与语言方向"),
+                    (1, 0, "解释提示词与思考强度"),
+                    (1, 0, "划词追问"),
                     (1, 0, "跳转 · 打开链接"),
                     (1, 0, "单行复制、查历史和收录"),
                     (2, 0, "启用剪贴板历史"),
@@ -291,8 +296,8 @@ impl Home {
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
                     (4, 0, "供应商与 API 密钥"),
-                    (4, 0, "功能模型"),
-                    (4, 0, "默认参数"),
+                    (4, 1, "功能模型"),
+                    (4, 2, "默认参数"),
                 ] {
                     if name.to_lowercase().contains(&query) {
                         this.hits.push((page, tab, name));
@@ -307,6 +312,7 @@ impl Home {
             states: 0,
             toolbar: ToolbarSettings::default(),
             models: None,
+            prompts: None,
             clips: history::Controls::new(w, cx),
             draft: None,
             page: 0,
@@ -393,6 +399,9 @@ impl Home {
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.page = page;
+        if page == 1 && self.prompts.is_none() {
+            self.prompts = Some(prompts::Prompts::new(w, cx));
+        }
         if page == 4 && self.models.is_none() {
             let models = cx.new(|cx| models::Models::new(w, cx));
             cx.subscribe_in(&models, w, |this, _, _: &models::OpenToolbar, w, cx| {
@@ -400,6 +409,11 @@ impl Home {
             })
             .detach();
             self.models = Some(models);
+        }
+        if page == 4
+            && let Some(models) = &self.models
+        {
+            models.update(cx, |models, cx| models.show(tab, w, cx));
         }
         if page == 2 {
             self.refresh_counts(w);
