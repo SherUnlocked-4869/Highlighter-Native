@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod surface;
 use platform_win::*;
 use std::{
     cell::RefCell,
@@ -60,6 +61,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
             return 0;
         }
         let valid = AppendMenuW(m, MF_STRING, 1, w!("在副屏打开 Highlighter")) != 0
+            && AppendMenuW(m, MF_STRING, 4, w!("副屏截图与贴图")) != 0
             && AppendMenuW(m, MF_GRAYED, 2, label) != 0
             && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0;
         let mut action = 0;
@@ -92,6 +94,7 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         DestroyMenu(m);
         match action {
             1 => open_ui(),
+            4 => surface::open(hwnd, false),
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
@@ -115,7 +118,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             PROBE => return menu(hwnd, false),
             TRAY if lp as u32 == WM_RBUTTONUP => return menu(hwnd, true),
             TRAY if lp as u32 == WM_LBUTTONDBLCLK => open_ui(),
-            REOPEN | WM_HOTKEY => open_ui(),
+            REOPEN => open_ui(),
+            WM_HOTKEY if !STATE.with_borrow(|s| s.bench) => surface::open(hwnd, false),
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 let icon = STATE.with_borrow(|s| s.icon);
@@ -132,9 +136,16 @@ fn main() {
         std::process::exit(1)
     }
     let flag = |name: &str| std::env::args_os().any(|a| a == name);
-    let bench = flag("--bench");
+    let lifecycle = flag("--lifecycle");
+    let bench = flag("--bench") || lifecycle;
+    if flag("--surface-smoke") {
+        surface::smoke();
+        return;
+    }
     let class = if bench { TEST_HOST } else { HOST };
-    let name = if bench {
+    let name = if lifecycle {
+        w!("Local\\Highlighter.Native.A.Lifecycle")
+    } else if bench {
         w!("Local\\Highlighter.Native.A.Bench")
     } else {
         w!("Local\\Highlighter.Native.A.Host")

@@ -76,10 +76,16 @@ pub fn wide(s: &str) -> Vec<u16> {
 // Only address the benchmark instance owned by this launch.
 pub fn probe(pid: u32, close: bool) -> Option<usize> {
     unsafe {
-        let hwnd = FindWindowW(TEST_HOST, null_mut());
+        let mut hwnd = null_mut();
         let mut actual = 0;
-        if hwnd.is_null() || GetWindowThreadProcessId(hwnd, &mut actual) == 0 || actual != pid {
-            return None;
+        loop {
+            hwnd = FindWindowExW(null_mut(), hwnd, TEST_HOST, null_mut());
+            if hwnd.is_null() {
+                return None;
+            }
+            if GetWindowThreadProcessId(hwnd, &mut actual) != 0 && actual == pid {
+                break;
+            }
         }
         let mut reply = 0;
         let msg = if close { WM_CLOSE } else { PROBE };

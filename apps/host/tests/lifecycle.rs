@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 fn lifecycle() {
     let launch = || {
         Command::new(env!("CARGO_BIN_EXE_highlighter-host"))
-            .arg("--bench")
+            .arg("--lifecycle")
             .spawn()
             .unwrap()
     };
@@ -21,7 +21,7 @@ fn lifecycle() {
                 RegisterHotKey(null_mut(), 55, MOD_CONTROL | MOD_SHIFT, VK_F11.into()) != 0
             };
         let mut child = Command::new(env!("CARGO_BIN_EXE_highlighter-host"))
-            .arg("--bench")
+            .arg("--lifecycle")
             .args(conflict.then_some("--test-hotkey"))
             .spawn()
             .unwrap();
