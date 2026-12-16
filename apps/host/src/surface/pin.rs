@@ -1,8 +1,10 @@
 //! Keep the recovery shortcut until the window accepts pointer input again.
 use super::*;
 mod badge;
+mod frame;
 pub(super) mod recovery;
 pub(super) use badge::move_badge;
+pub(super) use frame::{paint_frame, shape};
 
 #[derive(Default)]
 pub(super) struct Info {
@@ -11,6 +13,7 @@ pub(super) struct Info {
     opacity: u8,
     wheel: i32,
     badge: HWND,
+    frame: Option<frame::Shape>,
 }
 
 fn new_id() -> u64 {
@@ -23,6 +26,7 @@ pub(super) fn renew(previous: &Info) -> Info {
     Info {
         id: new_id(),
         opacity: previous.opacity,
+        frame: previous.frame,
         ..Default::default()
     }
 }
@@ -58,6 +62,7 @@ fn apply_opacity(hwnd: HWND, value: u8, through: bool) -> bool {
 fn set_opacity(hwnd: HWND, value: u8) {
     if interactive_id(hwnd).is_some() && apply_opacity(hwnd, value, false) {
         update(hwnd, |c| c.editor.pin.opacity = value);
+        shape(hwnd);
         unsafe {
             InvalidateRect(hwnd, null_mut(), 0);
         }
@@ -437,6 +442,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
                     apply_opacity(hwnd, opacity(hwnd), false);
                 }
             }
+            shape(hwnd);
             let message = match (request, mode) {
                 (Request::Enable, Mode::Interactive) if conflict => Some("恢复键不可用，未穿透"),
                 (Request::Enable, Mode::Interactive) => Some("未能开启穿透"),

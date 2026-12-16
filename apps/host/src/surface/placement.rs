@@ -159,6 +159,7 @@ pub(super) fn display_changed(hwnd: HWND, a: Area, pinned: bool, suggested: Opti
                 SWP_NOACTIVATE | SWP_NOZORDER,
             ) != 0
         {
+            pin::shape(hwnd);
             InvalidateRect(hwnd, null_mut(), 0);
             return;
         }
