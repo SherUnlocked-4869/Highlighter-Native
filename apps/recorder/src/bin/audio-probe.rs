@@ -1,4 +1,6 @@
-// WASAPI device test. Count packets and clock changes; never read or store the sample bytes.
+// Metadata only by default. Only --mix-volatile inspects samples in memory.
+#[path = "audio/mix.rs"]
+mod mix;
 use std::{
     ptr::null_mut,
     thread::sleep,
@@ -18,22 +20,41 @@ struct Stream {
     discontinuities: u32,
     first: Option<u64>,
     last: u64,
+    track: Option<mix::Track>,
+    invalid: u64,
 }
 impl Stream {
-    fn open(loopback: bool) -> Result<Self> {
+    fn open(loopback: bool, volatile: bool) -> Result<Self> {
         unsafe {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let endpoint = devices
                 .GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole)?;
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
-            let format = client.GetMixFormat()?;
+            let target = WAVEFORMATEX {
+                wFormatTag: 1,
+                nChannels: 2,
+                nSamplesPerSec: mix::RATE,
+                nAvgBytesPerSec: 4 * mix::RATE,
+                nBlockAlign: 4,
+                wBitsPerSample: 16,
+                cbSize: 0,
+            };
+            let format = if volatile {
+                &target as *const WAVEFORMATEX
+            } else {
+                client.GetMixFormat()?
+            };
             let rate = (*format).nSamplesPerSec;
             let channels = (*format).nChannels;
             let init = client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                if loopback {
+                (if loopback {
                     AUDCLNT_STREAMFLAGS_LOOPBACK
+                } else {
+                    0
+                }) | if volatile {
+                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
                 } else {
                     0
                 },
@@ -42,7 +63,9 @@ impl Stream {
                 format,
                 None,
             );
-            CoTaskMemFree(Some(format.cast()));
+            if !volatile {
+                CoTaskMemFree(Some(format.cast()));
+            }
             init?;
             let capture = client.GetService()?;
             client.Start()?;
@@ -56,6 +79,8 @@ impl Stream {
                 discontinuities: 0,
                 first: None,
                 last: 0,
+                track: volatile.then(mix::Track::default),
+                invalid: 0,
             })
         }
     }
@@ -63,18 +88,54 @@ impl Stream {
         unsafe {
             while self.capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut count, mut flags, mut time) = (null_mut(), 0, 0, 0);
-                self.capture
-                    .GetBuffer(&mut data, &mut count, &mut flags, None, Some(&mut time))?;
+                let mut position = 0;
+                self.capture.GetBuffer(
+                    &mut data,
+                    &mut count,
+                    &mut flags,
+                    Some(&mut position),
+                    Some(&mut time),
+                )?;
+                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+                let valid = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
+                let copied = if let Some(track) = &mut self.track
+                    && valid
+                    && count > 0
+                {
+                    if silent {
+                        track.packet(time, position, count as usize, None)
+                    } else if data.is_null()
+                        || !data.cast::<[i16; 2]>().is_aligned()
+                        || count > mix::RATE
+                    {
+                        Err(std::io::Error::other("invalid device packet"))
+                    } else {
+                        // The requested shared-mode format is exactly interleaved stereo PCM16.
+                        let samples =
+                            std::slice::from_raw_parts(data.cast::<[i16; 2]>(), count as usize);
+                        track.packet(time, position, count as usize, Some(samples))
+                    }
+                } else {
+                    Ok(())
+                };
                 self.capture.ReleaseBuffer(count)?;
+                if let Err(e) = copied {
+                    return Err(windows::core::Error::new(
+                        windows::core::HRESULT(0x80004005u32 as i32),
+                        e.to_string(),
+                    ));
+                }
                 if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
                     self.discontinuities += 1;
                 }
-                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                if silent {
                     self.silent += count as u64;
                 }
-                if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
+                if valid {
                     self.first.get_or_insert(time);
                     self.last = time;
+                } else {
+                    self.invalid += count as u64;
                 }
                 self.frames += count as u64;
             }
@@ -82,6 +143,15 @@ impl Stream {
         Ok(())
     }
     fn report(&self, name: &str) {
+        if let Some(track) = &self.track {
+            println!(
+                "{name} gap_frames={} overlap_frames={} invalid_time_frames={} max_clock_error_us={:.1}",
+                track.gaps,
+                track.overlaps,
+                self.invalid,
+                track.max_clock_error as f64 / 10.
+            );
+        }
         println!(
             "{name} rate={} channels={} frames={} silent_flag_frames={} discontinuities={} packet_span_ms={}",
             self.rate,
@@ -100,10 +170,10 @@ impl Drop for Stream {
         }
     }
 }
-fn check(mic: bool) -> Result<()> {
-    let mut render = Stream::open(true)?;
+fn check(mic: bool, volatile: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut render = Stream::open(true, volatile)?;
     let mut input = if mic {
-        Some(Stream::open(false)?)
+        Some(Stream::open(false, volatile)?)
     } else {
         None
     };
@@ -117,21 +187,34 @@ fn check(mic: bool) -> Result<()> {
     }
     render.report("loopback");
     if let Some(stream) = input {
-        stream.report("microphone")
+        stream.report("microphone");
+        if let (Some(a), Some(b)) = (&render.track, &stream.track) {
+            let stats = mix::mix(a, b, [0.5, 0.5], |s| {
+                std::hint::black_box(s);
+            })?;
+            println!(
+                "paired_frames={} total_frames={} microphone_offset_frames={} limited_frames={}",
+                stats.paired, stats.total, stats.offset, stats.limited
+            );
+            if stats.paired == 0 {
+                return Err("no common timestamp window".into());
+            }
+        }
     }
     Ok(())
 }
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     platform_win::initialize()?;
-    let mic = match std::env::args().nth(1).as_deref() {
-        Some("--loopback") => false,
-        Some("--loopback-and-mic") => true,
-        _ => return Err("select --loopback or --loopback-and-mic".into()),
+    let (mic, volatile) = match std::env::args().nth(1).as_deref() {
+        Some("--loopback") => (false, false),
+        Some("--loopback-and-mic") => (true, false),
+        Some("--mix-volatile") => (true, true),
+        _ => return Err("select --loopback, --loopback-and-mic or --mix-volatile".into()),
     };
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
     }
-    let result = check(mic);
+    let result = check(mic, volatile);
     unsafe {
         CoUninitialize();
     }
