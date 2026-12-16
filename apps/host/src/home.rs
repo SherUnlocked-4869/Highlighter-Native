@@ -25,6 +25,18 @@ pub(crate) fn clipboard_fallback() -> bool {
     preferences::get("SelectionClipboardFallback") == Some(1)
 }
 pub const CLIP_STATS: u32 = WM_APP + 54;
+
+// One value keeps the two logical client dimensions in sync. This is a
+// presentation preference, independent of history or listener settings.
+const CLIP_PANEL_SIZE: &str = "ClipboardPanelSize";
+pub fn clipboard_panel_size() -> Option<(u16, u16)> {
+    let value = preferences::get(CLIP_PANEL_SIZE)?;
+    Some((value as u16, (value >> 16) as u16))
+}
+pub fn save_clipboard_panel_size(width: u16, height: u16) -> bool {
+    preferences::set(CLIP_PANEL_SIZE, u32::from(width) | (u32::from(height) << 16))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardLimits {
     pub ordinary: usize,

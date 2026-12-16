@@ -18,6 +18,7 @@ mod ocr;
 #[cfg(feature = "input-probe")]
 mod overlap;
 mod paste;
+mod placement;
 mod preview;
 #[cfg(feature = "input-probe")]
 mod probe;
@@ -222,17 +223,13 @@ pub(super) fn launch() {
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let display_id = Some(display.id());
-        let area = display.visible_bounds().size;
-        let panel_size = size(px(480.).min(area.width), px(640.).min(area.height));
-        let mut bounds = Bounds::centered(display_id, panel_size, cx);
-        bounds.origin.y =
-            display.visible_bounds().origin.y + (area.height - panel_size.height) / 3.;
+        let (bounds, minimum) = placement::opening(display.visible_bounds());
         let opening = cx.open_window(
             WindowOptions {
                 display_id,
                 focus: !probe && !media_probe && !passive,
                 show: !passive,
-                window_min_size: Some(size(px(380.).min(area.width), px(420.).min(area.height))),
+                window_min_size: Some(minimum),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Highlighter · 剪贴板".into()),
@@ -242,6 +239,10 @@ pub(super) fn launch() {
                 ..Default::default()
             },
             move |w, cx| {
+                crate::window_frame::install(w);
+                if !probe && !media_probe {
+                    crate::window_frame::on_resized(w, placement::remember);
+                }
                 cx.new(|cx| {
                     let mut panel = Panel::new(w, cx);
                     panel.session = passive;
@@ -359,6 +360,7 @@ impl Panel {
                 this.presentation = this.presentation.wrapping_add(1);
                 this.paste_feedback.take();
                 if std::mem::take(&mut this.parked) {
+                    placement::restore(w, this.presentation, cx);
                     this.release_task.take();
                     if matches!(
                         this.status,

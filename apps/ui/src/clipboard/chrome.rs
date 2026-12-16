@@ -49,6 +49,8 @@ impl Panel {
         let active = self.pinned_only;
         let top = div()
             .h(px(52.))
+            .flex_none()
+            .window_control_area(gpui::WindowControlArea::Drag)
             .flex()
             .items_center()
             .gap(px(6.))
@@ -61,7 +63,6 @@ impl Panel {
                     .items_center()
                     .gap(px(10.))
                     .h_full()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -92,11 +93,13 @@ impl Panel {
                     },
                     false,
                 ))
+                .occlude()
                 .aria_keyshortcuts("Control+Shift+H")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .child(
                 quiet(self.nav.button(Stop::Close, "close", "×", false))
+                    .occlude()
                     .w(px(32.))
                     .h(px(32.))
                     .text_size(px(18.))
