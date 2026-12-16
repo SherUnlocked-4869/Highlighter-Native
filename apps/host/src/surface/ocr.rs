@@ -17,6 +17,27 @@ use windows::{
 
 pub(crate) const READY: u32 = WM_APP + 49;
 const ERROR: &str = "识字失败，原图已保留";
+pub(super) fn allowed(translate: bool) -> Result<(), &'static str> {
+    use crate::settings::{OCR, TRANSLATION, enabled};
+    if !enabled(OCR) {
+        return Err("文字识别已关闭，请在「通用」启用");
+    }
+    if translate && !enabled(TRANSLATION) {
+        return Err("翻译已关闭，请在「通用」启用");
+    }
+    Ok(())
+}
+fn permit(hwnd: HWND, translate: bool) -> bool {
+    if let Err(message) = allowed(translate) {
+        if placement::current(hwnd).is_some_and(|(area, _)| area.w < 260 || area.h < 32) {
+            crate::tools::surface_notice(message);
+        } else {
+            notice(hwnd, message);
+        }
+        return false;
+    }
+    true
+}
 struct ResultText {
     text: String,
     lines: Vec<(Area, Vec<u16>)>,
@@ -281,6 +302,7 @@ impl Drop for Apartment {
 }
 
 fn engine() -> Result<(Apartment, OcrEngine), &'static str> {
+    allowed(false)?;
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
     }
@@ -444,7 +466,7 @@ fn refresh_text(hwnd: HWND) {
 // Only the explicit menu action retries a completely failed document.
 // Switching views never starts a second request or loses a manual edit.
 pub(super) fn retry_failed(hwnd: HWND) {
-    if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() {
+    if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() || allowed(true).is_err() {
         return;
     }
     update(hwnd, |c| {
@@ -464,6 +486,9 @@ pub(super) fn retry_failed(hwnd: HWND) {
 
 pub(super) fn run(hwnd: HWND, action: Action) {
     let translate = action == Action::Translate;
+    if !permit(hwnd, translate) {
+        return;
+    }
     let annotate = action == Action::Annotate;
     complete();
     let Some(id) = pin::interactive_id(hwnd) else {
@@ -532,6 +557,9 @@ fn launch(
     annotate: bool,
     region: Option<Area>,
 ) {
+    if !permit(hwnd, translate) {
+        return;
+    }
     let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
     let (tx, reply) = mpsc::sync_channel(1);
     if std::thread::Builder::new()

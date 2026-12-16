@@ -178,14 +178,18 @@ impl Gallery {
                     return;
                 }
             }
-            let (result, missed, enabled) = cx
+            let (result, missed, disabled) = cx
                 .background_spawn(async {
-                    (gallery::list(), gallery::missed(), gallery::enabled())
+                    (
+                        gallery::list(),
+                        gallery::missed(),
+                        gallery::index_access().err(),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
-                this.index.enabled = enabled;
+                this.index.disabled = disabled;
                 match result {
                     Ok(items) => {
                         let keep: HashSet<_> = items.iter().map(|v| v.id().to_owned()).collect();

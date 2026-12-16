@@ -4,7 +4,7 @@ use super::{Snapshot, dib, export, save};
 use crate::preferences;
 mod index;
 mod rows;
-pub use index::{Ocr, matches_text};
+pub use index::{Ocr, index_access, matches_text};
 use std::{
     fs,
     io::{self, Read, Write},

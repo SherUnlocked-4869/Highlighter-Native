@@ -35,6 +35,9 @@ impl Frame {
 }
 
 pub(super) fn begin(hwnd: HWND) {
+    if !permit(hwnd, false) {
+        return;
+    }
     complete();
     if JOB.with_borrow(|slot| slot.is_some()) {
         return notice(hwnd, "正在识别图片，请稍后再试");

@@ -18,7 +18,12 @@ impl Ocr {
 const HEADER: usize = 24;
 const MAX_BYTES: u64 = HEADER as u64 + 60_000;
 const FAIL: u32 = u32::MAX;
-const OFF: &str = "截图历史已关闭，未识别";
+pub fn index_access() -> Result<(), &'static str> {
+    if !enabled() {
+        return Err("截图历史已关闭，未识别");
+    }
+    super::super::ocr::allowed(false)
+}
 
 impl Item {
     fn stamp(&self, path: &Path) -> Option<[u8; 20]> {
@@ -123,9 +128,7 @@ impl Item {
             Ok(())
         })
         .map_err(|_| "无法读取历史截图")?;
-        if !enabled() {
-            return Err(OFF);
-        }
+        index_access()?;
         super::super::ocr::history_text(w, h, gray)
     }
 
@@ -134,15 +137,11 @@ impl Item {
         static ACTIVE: Mutex<()> = Mutex::new(());
         let _job = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         const GONE: &str = "截图已删除或变更";
-        if !enabled() {
-            return Err(OFF);
-        }
+        index_access()?;
         let path = self.original().ok_or(GONE)?;
         let stamp = self.stamp(&path).ok_or(GONE)?;
         let result = self.recognize();
-        if !enabled() {
-            return Err(OFF);
-        }
+        index_access()?;
         if self.stamp(&path) != Some(stamp) {
             return Err(GONE);
         }

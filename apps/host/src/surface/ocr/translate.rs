@@ -28,6 +28,9 @@ thread_local! {
 }
 
 fn reason(message: String) -> Fault {
+    if let Err(disabled) = allowed(true) {
+        return disabled;
+    }
     if message.contains("配置") || message.contains("禁用") {
         UNCONFIGURED
     } else if message.contains("目标语言") {
@@ -116,6 +119,9 @@ fn submit(
 }
 
 pub(super) fn start(hwnd: HWND, id: u64) {
+    if !permit(hwnd, true) {
+        return;
+    }
     let Some(source) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let view = &c.editor.recognition;
@@ -147,6 +153,7 @@ pub(super) fn start(hwnd: HWND, id: u64) {
 }
 
 pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
+    allowed(true)?;
     let (text, target) = CANVASES
         .with_borrow(|all| {
             let c = all.get(&hwnd)?;

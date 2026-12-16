@@ -166,6 +166,13 @@ impl Translation<'_> {
     }
 
     fn complete(&self, messages: &[Value]) -> Result<String, String> {
+        use crate::settings::{OCR, TRANSLATION, enabled};
+        if !enabled(OCR) {
+            return Err("文字识别已关闭，请在「通用」启用".into());
+        }
+        if !enabled(TRANSLATION) {
+            return Err("翻译已关闭，请在「通用」启用".into());
+        }
         if self.cancel.load(Ordering::Acquire) || self.started.elapsed() > TIME_LIMIT {
             return Err(UNREADABLE.into());
         }

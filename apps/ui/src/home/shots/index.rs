@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub(super) struct State {
-    pub(super) enabled: bool,
+    pub(super) disabled: Option<&'static str>,
     pub(super) hits: HashSet<String>,
     pub(super) searching: bool,
     cancel: Arc<AtomicBool>,
@@ -47,12 +47,12 @@ impl State {
         if n == 0 {
             return None;
         }
-        let off = if self.enabled {
-            ""
-        } else {
-            " · 截图历史已关闭"
-        };
-        Some((format!("{n} 条截图还没有文字索引{off}"), self.enabled))
+        let mut label = format!("{n} 条截图还没有文字索引");
+        if let Some(reason) = self.disabled {
+            label.push_str(" · ");
+            label.push_str(reason);
+        }
+        Some((label, self.disabled.is_none()))
     }
 }
 
@@ -112,8 +112,8 @@ impl Gallery {
         if self.busy {
             return;
         }
-        if !self.index.enabled {
-            self.message = "截图历史已关闭，未识别".into();
+        if let Some(reason) = self.index.disabled {
+            self.message = reason.into();
             cx.notify();
             return;
         }
@@ -154,16 +154,16 @@ impl Gallery {
                 if this.upgrade().is_none() {
                     return;
                 }
-                let (status, result, enabled) = cx
+                let (status, result, disabled) = cx
                     .background_spawn(async move {
                         let result = item.index_text();
-                        (item.ocr, result, gallery::enabled())
+                        (item.ocr, result, gallery::index_access().err())
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     this.index.running = false;
                     this.index.pending.remove(&id);
-                    this.index.enabled = enabled;
+                    this.index.disabled = disabled;
                     if let Some(current) = this.items.iter_mut().find(|i| i.id() == id) {
                         current.ocr = status;
                         match result {
@@ -175,7 +175,7 @@ impl Gallery {
                             Err(e) => this.message = e.into(),
                         }
                     }
-                    if !enabled {
+                    if disabled.is_some() {
                         this.index.jobs.clear();
                         this.index.pending.clear();
                     }
