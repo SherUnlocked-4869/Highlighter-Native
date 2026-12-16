@@ -270,7 +270,7 @@ impl Layout {
                     Tool::Collect => Action::Collect,
                     _ => Action::Custom(tool),
                 };
-                let width = (46 + label.chars().count() as i32 * 14).max(70);
+                let width = (46 + label.chars().count() as i32 * 14).clamp(70, 126);
                 if x > 23 && x + width > self.wrap_at {
                     x = 23;
                     y += 34

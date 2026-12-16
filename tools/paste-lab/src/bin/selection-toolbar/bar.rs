@@ -11,7 +11,11 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::WM_MOUSELEAVE,
+            Controls::{
+                ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TOOLTIPS_CLASSW,
+                TTF_SUBCLASS, TTM_ACTIVATE, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+                WM_MOUSELEAVE,
+            },
             HiDpi::*,
             Input::{KeyboardAndMouse::*, *},
             WindowsAndMessaging::*,
@@ -119,9 +123,9 @@ fn color(rgb: u32) -> u32 {
     rgb.swap_bytes() >> 8
 }
 // Draw the same 16-unit paths as the copy, search and open buttons.
-fn icon(dc: HDC, action: Action, layout: Layout, area: Area, ink: u32) {
+fn icon(dc: HDC, action: Action, layout: Layout, area: Area, left: i32, ink: u32) {
     let px = |n| layout.px(n);
-    let x = |n: i32| area.0 + px(12) + (px(15) * n + 8) / 16;
+    let x = |n: i32| left + (px(15) * n + 8) / 16;
     let y = |n: i32| (area.1 + area.3 - px(15)) / 2 + (px(15) * n + 8) / 16;
     unsafe {
         let pen = CreatePen(PS_SOLID, px(1).max(1), color(ink));
@@ -232,33 +236,45 @@ fn draw(hwnd: HWND) -> bool {
     let px = |n| view.layout.px(n);
     unsafe {
         let mut paint = PAINTSTRUCT::default();
-        let dc = BeginPaint(hwnd, &mut paint);
-        if dc.is_null() {
+        let target = BeginPaint(hwnd, &mut paint);
+        if target.is_null() {
             return false;
         }
+        let (width, height) = (view.layout.width(), view.layout.height());
+        let buffer = CreateCompatibleDC(target);
+        let bitmap = CreateCompatibleBitmap(target, width, height);
+        let old_bitmap = if !buffer.is_null() && !bitmap.is_null() {
+            SelectObject(buffer, bitmap)
+        } else {
+            null_mut()
+        };
+        let dc = if old_bitmap.is_null() { target } else { buffer };
         let brush = GetStockObject(DC_BRUSH);
         let old_brush = SelectObject(dc, brush);
-        let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-        let font = CreateFontW(
-            -px(12),
-            0,
-            0,
-            0,
-            FW_MEDIUM as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            w!("Microsoft YaHei UI"),
-        );
+        let old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+        let font_for = |weight| {
+            CreateFontW(
+                -px(12),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                w!("Microsoft YaHei UI"),
+            )
+        };
+        let font = font_for(FW_MEDIUM as i32);
+        let emphasis = font_for(FW_SEMIBOLD as i32);
         let old_font = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as _);
-        let label = |s: &str, Area(left, top, right, bottom): Area, ink| {
-            let text = platform_win::wide(s);
+        let label = |text: &[u16], Area(left, top, right, bottom): Area, ink| {
             let mut rect = RECT {
                 left,
                 top,
@@ -274,32 +290,39 @@ fn draw(hwnd: HWND) -> bool {
                 let h = DrawTextW(dc, text.as_ptr(), -1, &mut measure, flags | DT_CALCRECT);
                 rect.top += (bottom - top - h).max(0) / 2;
             } else {
-                flags |= DT_SINGLELINE | DT_VCENTER;
+                flags |= DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
             }
             DrawTextW(dc, text.as_ptr(), -1, &mut rect, flags) != 0
         };
         SetDCBrushColor(dc, color(0x202632));
-        let mut drawn = FillRect(
+        FillRect(
             dc,
             &RECT {
                 left: 0,
                 top: 0,
-                right: view.layout.width(),
-                bottom: view.layout.height(),
+                right: width,
+                bottom: height,
             },
             brush,
-        ) != 0;
+        );
+        SetDCPenColor(dc, color(0x536075));
+        let mut drawn = RoundRect(dc, 0, 0, width, height, px(36), px(36)) != 0;
+        SetDCPenColor(dc, color(0x3b4555));
+        MoveToEx(dc, px(13), px(1), null_mut());
+        LineTo(dc, width - px(13), px(1));
         if let Some(status) = view.status {
             drawn &= label(
-                status,
-                Area(px(5), 0, view.layout.width() - px(5), view.layout.height()),
+                &platform_win::wide(status),
+                Area(px(5), 0, width - px(5), height),
                 0xf3f6fb,
             );
         } else {
+            SelectObject(dc, GetStockObject(NULL_PEN));
             SetDCBrushColor(dc, color(0x304946));
-            RoundRect(dc, px(6), px(14), px(18), px(26), px(7), px(7));
+            RoundRect(dc, px(6), px(14), px(18), px(26), px(8), px(8));
             SetDCBrushColor(dc, color(0x79dfd0));
-            RoundRect(dc, px(9), px(17), px(15), px(23), px(3), px(3));
+            RoundRect(dc, px(9), px(17), px(15), px(23), px(4), px(4));
+            SelectObject(dc, GetStockObject(DC_PEN));
             let mut previous = None;
             for (action, area, text) in view.layout.buttons() {
                 if previous == Some(area.1) {
@@ -310,8 +333,8 @@ fn draw(hwnd: HWND) -> bool {
                         &RECT {
                             left: area.0 - px(6),
                             right: area.0 - px(5),
-                            top: middle - px(7),
-                            bottom: middle + px(7),
+                            top: middle - px(8),
+                            bottom: middle + px(8),
                         },
                         brush,
                     );
@@ -326,23 +349,51 @@ fn draw(hwnd: HWND) -> bool {
                     (true, _, _) => 0x79dfd0,
                     (false, true, true) => 0x49566a,
                     (false, true, false) => 0x394559,
-                    _ => 0x202632,
+                    _ => 0x2a323f,
                 };
                 SetDCBrushColor(dc, color(fill));
-                drawn &= RoundRect(dc, area.0, area.1, area.2, area.3, px(12), px(12)) != 0;
+                SetDCPenColor(dc, color(if hover && !primary { 0x556379 } else { fill }));
+                drawn &= RoundRect(dc, area.0, area.1, area.2, area.3, px(20), px(20)) != 0;
                 let ink = if primary { 0x102832 } else { 0xf3f6fb };
-                icon(dc, action, view.layout, area, ink);
+                SelectObject(dc, if primary { emphasis } else { font });
+                let wide = platform_win::wide(text);
+                let mut measured = SIZE::default();
+                let available = area.2 - area.0 - px(42);
+                let label_width = if GetTextExtentPoint32W(
+                    dc,
+                    wide.as_ptr(),
+                    wide.len() as i32 - 1,
+                    &mut measured,
+                ) != 0
+                {
+                    measured.cx.min(available)
+                } else {
+                    available
+                };
+                let left = (area.0 + area.2 - px(20) - label_width) / 2;
+                icon(dc, action, view.layout, area, left, ink);
                 drawn &= label(
-                    text,
-                    Area(area.0 + px(32), area.1, area.2 - px(10), area.3),
+                    &wide,
+                    Area(left + px(20), area.1, left + px(20) + label_width, area.3),
                     ink,
                 );
             }
         }
         SelectObject(dc, old_font);
         DeleteObject(font);
+        DeleteObject(emphasis);
         SelectObject(dc, old_pen);
         SelectObject(dc, old_brush);
+        if !old_bitmap.is_null() {
+            drawn &= BitBlt(target, 0, 0, width, height, buffer, 0, 0, SRCCOPY) != 0;
+            SelectObject(buffer, old_bitmap);
+        }
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        if !buffer.is_null() {
+            DeleteDC(buffer);
+        }
         EndPaint(hwnd, &paint) != 0
             && drawn
             && paint.rcPaint.left < paint.rcPaint.right
@@ -366,6 +417,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     unsafe {
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as _,
+            WM_SETCURSOR if lp as u16 == HTCLIENT as u16 => {
+                let mut cursor = POINT::default();
+                let view = VIEW.get();
+                let button = view.status.is_none()
+                    && view.result.is_none()
+                    && GetCursorPos(&mut cursor) != 0
+                    && ScreenToClient(hwnd, &mut cursor) != 0
+                    && view.layout.hit(cursor.x, cursor.y).is_some();
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if button { IDC_HAND } else { IDC_ARROW },
+                ));
+                return 1;
+            }
             WM_ERASEBKGND => return 1,
             WM_PAINT => {
                 draw(hwnd);
@@ -381,8 +446,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     ShowWindow(hwnd, SW_HIDE);
                 }
             }
-            WM_CLOSE | WM_CANCELMODE | WM_RBUTTONUP | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
-            | WM_DPICHANGED => {
+            WM_CLOSE | WM_CANCELMODE | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+            | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
                 let mut view = VIEW.get();
                 view.result = Some(Choice::CANCEL);
                 view.pressed = None;
@@ -465,7 +530,67 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-pub(super) struct Bar(pub HWND);
+// The popup belongs to the strip, and is destroyed together with its owner.
+// Keep the label pointers valid until after DestroyWindow returns.
+struct Tooltips {
+    hwnd: HWND,
+    _labels: Vec<Vec<u16>>,
+}
+
+impl Tooltips {
+    fn attach(owner: HWND, layout: Layout) -> Option<Self> {
+        unsafe {
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_BAR_CLASSES,
+            });
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                TOOLTIPS_CLASSW,
+                null(),
+                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                0,
+                0,
+                0,
+                0,
+                owner,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut labels = Vec::new();
+            for (index, (_, Area(left, top, right, bottom), label)) in layout.buttons().enumerate()
+            {
+                let mut text = platform_win::wide(label);
+                let info = TTTOOLINFOW {
+                    cbSize: size_of::<TTTOOLINFOW>() as u32,
+                    uFlags: TTF_SUBCLASS,
+                    hwnd: owner,
+                    uId: index + 1,
+                    rect: RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    lpszText: text.as_mut_ptr(),
+                    ..Default::default()
+                };
+                SendMessageW(hwnd, TTM_ADDTOOLW, 0, &info as *const _ as LPARAM);
+                labels.push(text);
+            }
+            Some(Self {
+                hwnd,
+                _labels: labels,
+            })
+        }
+    }
+}
+
+pub(super) struct Bar(pub HWND, Option<Tooltips>);
 impl Drop for Bar {
     fn drop(&mut self) {
         unsafe {
@@ -590,7 +715,7 @@ impl Bar {
             }
             let class = WNDCLASSW {
                 hInstance: GetModuleHandleW(null()),
-                hCursor: LoadCursorW(null_mut(), IDC_HAND),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 lpszClassName: w!("Highlighter.Native.SelectionToolbar"),
                 lpfnWndProc: procedure,
                 ..Default::default()
@@ -603,7 +728,7 @@ impl Bar {
                 ..VIEW.get()
             });
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
                 class.lpszClassName,
                 w!("划词工具"),
                 WS_POPUP,
@@ -619,14 +744,21 @@ impl Bar {
             if hwnd.is_null() {
                 return None;
             }
-            let bar = Self(hwnd);
+            let bar = Self(hwnd, Tooltips::attach(hwnd, layout));
+            if SetLayeredWindowAttributes(hwnd, 0, 245, LWA_ALPHA) == 0 {
+                SetWindowLongW(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) & !(WS_EX_LAYERED as i32),
+                );
+            }
             let region = CreateRoundRectRgn(
                 0,
                 0,
                 layout.width() + 1,
                 layout.height() + 1,
-                layout.px(18),
-                layout.px(18),
+                layout.px(36),
+                layout.px(36),
             );
             if !region.is_null() && SetWindowRgn(hwnd, region, 0) == 0 {
                 DeleteObject(region);
@@ -682,6 +814,8 @@ impl Bar {
             WM_CLOSE,
             WM_CANCELMODE,
             WM_RBUTTONUP,
+            WM_MOUSEWHEEL,
+            WM_MOUSEHWHEEL,
             WM_DISPLAYCHANGE,
             WM_SETTINGCHANGE,
             WM_DPICHANGED,
@@ -719,6 +853,9 @@ impl Bar {
             ..VIEW.get()
         });
         unsafe {
+            if let Some(tips) = &self.1 {
+                SendMessageW(tips.hwnd, TTM_ACTIVATE, 0, 0);
+            }
             InvalidateRect(self.0, null(), 0);
         }
         let until = Instant::now() + Duration::from_millis(650);
