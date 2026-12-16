@@ -35,7 +35,7 @@ impl Tools {
         let selection = label("划词快捷键", "Ctrl+Shift+F8", self.selection);
         let clipboard = label("剪贴板快捷键", "Ctrl+Shift+F9", self.clipboard_key);
         unsafe {
-            AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("文字剪贴板")) != 0
+            AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("剪贴板")) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
                 && AppendMenuW(menu, MF_STRING, SCREENSHOT_KEY, f1.as_ptr()) != 0
                 && AppendMenuW(menu, MF_STRING, SELECTION_KEY, selection.as_ptr()) != 0
@@ -173,7 +173,7 @@ fn clipboard() -> Result<(), &'static str> {
         tools.clipboard = Some(
             child_path("highlighter-native.exe")
                 .and_then(|exe| UiChild::spawn(&exe, &["--secondary", "--clipboard"], false))
-                .map_err(|_| "无法启动文字剪贴板")?,
+                .map_err(|_| "无法启动剪贴板")?,
         );
         Ok(None)
     })?;

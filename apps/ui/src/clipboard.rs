@@ -1,11 +1,15 @@
-//! An independent, opt-in text session. No listener exists at startup.
+//! An independent opt-in session. No listener exists at startup.
+mod formats;
 mod history;
 mod native;
+mod ocr;
 #[cfg(feature = "input-probe")]
 mod probe;
 use super::*;
+use formats::Content;
 use gpui::{Div, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
-use history::History;
+use history::{History, Item};
+use std::sync::Arc;
 
 actions!(clips, [Older, Newer]);
 
@@ -23,9 +27,16 @@ struct Panel {
     status: &'static str,
     recording: Option<Recording>,
     reading: bool,
+    media: bool,
+    publishing: bool,
+    intent: u64,
     pending_copy: Option<(usize, u32)>,
     confirming: bool,
     preview: bool,
+    large: Option<Arc<gpui::RenderImage>>,
+    recognizing: bool,
+    extracted: Option<String>,
+    preview_revision: u64,
     generation: u64,
 }
 
@@ -88,20 +99,34 @@ pub(super) fn launch() {
     });
 }
 
-async fn read(sequence: u32, cx: &gpui::AsyncApp) -> Result<String, &'static str> {
+async fn read(sequence: u32, media: bool, cx: &gpui::AsyncApp) -> Result<Item, &'static str> {
     cx.background_spawn(async move {
         if sequence == 0 || native::sequence() != sequence {
             return Err("剪贴板已变化，已跳过");
         }
-        native::collect(sequence)
+        Item::new(native::collect(sequence, media)?)
     })
     .await
 }
 
 impl Panel {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = input::field(cx, w, "搜索本次收录", "搜索文字…", 1, String::new());
+        let search = input::field(
+            cx,
+            w,
+            "搜索本次收录",
+            "搜索文字、图片尺寸或文件路径…",
+            1,
+            String::new(),
+        );
         w.focus(&search.focus_handle(cx), cx);
+        cx.observe_window_activation(w, |this, w, _| {
+            if !w.is_window_active() {
+                this.invalidate_copy();
+                this.confirming = false;
+            }
+        })
+        .detach();
         cx.observe(&search, |this, field, cx| {
             let input = field.read(cx);
             if !input.composing() && input.query() != this.query {
@@ -120,16 +145,49 @@ impl Panel {
             status: "仅保存在内存中，关窗即清空",
             recording: None,
             reading: false,
+            media: false,
+            intent: 0,
+            publishing: false,
             pending_copy: None,
             confirming: false,
             preview: false,
+            large: None,
+            recognizing: false,
+            extracted: None,
+            preview_revision: 0,
             generation: 0,
         }
     }
-    fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
+    fn invalidate_copy(&mut self) {
+        self.intent += 1;
         self.pending_copy = None;
+    }
+    fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_revision += 1;
+        self.extracted = None;
+        if let Some(large) = self.large.take() {
+            cx.drop_image(large, None);
+        }
+        if self.preview
+            && let Some(item) = self.selected.and_then(|id| self.history.get(id))
+            && let Content::Image(img) = &item.content
+        {
+            self.large = Some(history::scaled(img, 768));
+        }
+    }
+    fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
+        self.rebuild(prefer, false, cx)
+    }
+    fn rebuild(&mut self, prefer: Option<usize>, retain_preview: bool, cx: &mut Context<Self>) {
+        self.invalidate_copy();
         self.confirming = false;
-        self.preview = false;
+        if !retain_preview {
+            self.preview = false;
+            self.sync_preview(cx);
+        }
+        for thumb in self.history.retired.drain(..) {
+            cx.drop_image(thumb, None);
+        }
         let rows = self.history.filtered(&self.query);
         self.selected = prefer
             .filter(|id| rows.contains(id))
@@ -141,15 +199,16 @@ impl Panel {
         self.rows = Rc::new(rows);
         cx.notify();
     }
-    fn apply(&mut self, seq: u32, result: Result<String, &'static str>, cx: &mut Context<Self>) {
+    fn apply(&mut self, seq: u32, result: Result<Item, &'static str>, cx: &mut Context<Self>) {
         self.confirming = false;
         if native::sequence() != seq {
             self.status = "内容已更新，跳过旧请求";
         } else {
-            match result.and_then(|text| self.history.add(text)) {
+            let keep = self.selected.filter(|_| self.preview);
+            match result.and_then(|item| self.history.insert_preserving(item, keep)) {
                 Ok(id) => {
                     self.status = "已收录到本次会话";
-                    self.refresh(Some(id), cx);
+                    self.rebuild(keep.or(Some(id)), keep.is_some(), cx);
                 }
                 Err(reason) => self.status = reason,
             }
@@ -160,14 +219,20 @@ impl Panel {
         if self.reading || self.search.read(cx).composing() {
             return;
         }
+        if self.recording.is_some() {
+            self.status = "记录中，请先停止记录再手动收录";
+            cx.notify();
+            return;
+        }
         self.reading = true;
         self.confirming = false;
         let generation = self.generation;
+        let media = self.media;
         let seq = native::sequence();
-        self.status = "正在读取文字…";
+        self.status = "正在读取剪贴板…";
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = read(seq, cx).await;
+            let result = read(seq, media, cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
                 if this.generation == generation {
@@ -178,8 +243,23 @@ impl Panel {
         })
         .detach();
     }
-    fn toggle(&mut self, cx: &mut Context<Self>) {
+    fn toggle_media(&mut self, cx: &mut Context<Self>) {
         if self.search.read(cx).composing() {
+            return;
+        }
+        self.generation += 1;
+        self.recording.take();
+        self.media = !self.media;
+        self.confirming = false;
+        self.status = if self.media {
+            "已启用图片和文件列表，记录已关闭"
+        } else {
+            "只收文字，记录已关闭"
+        };
+        cx.notify();
+    }
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.search.read(cx).composing() || self.reading {
             return;
         }
         self.generation += 1;
@@ -192,9 +272,10 @@ impl Panel {
                 Err(e) => self.status = e,
                 Ok(listener) => {
                     let generation = self.generation;
+                    let media = self.media;
                     let events = cx.spawn(async move |this, cx| {
                         while let Ok(seq) = rx.recv().await {
-                            let result = read(seq, cx).await;
+                            let result = read(seq, media, cx).await;
                             if this
                                 .update(cx, |this, cx| {
                                     if this.generation == generation {
@@ -211,7 +292,11 @@ impl Panel {
                         _listener: listener,
                         _events: events,
                     });
-                    self.status = "只收录开启后复制的文字，关窗即清空";
+                    self.status = if media {
+                        "正在收录新复制的文字、图片与文件列表"
+                    } else {
+                        "正在收录新复制的文字"
+                    };
                 }
             }
         }
@@ -243,6 +328,9 @@ impl Panel {
                 "d" if modifiers == Modifiers::control() => |this, _, cx| this.pin(cx),
                 "p" if modifiers == Modifiers::control() => |this, _, cx| this.toggle_preview(cx),
                 "i" if modifiers == Modifiers::control() => |this, _, cx| this.collect(cx),
+                "m" if modifiers == Modifiers::control_shift() => {
+                    |this, _, cx| this.toggle_media(cx)
+                }
                 "h" if modifiers == Modifiers::control_shift() => |this, _, cx| this.toggle(cx),
                 _ => return,
             };
@@ -262,21 +350,47 @@ impl Panel {
             .unwrap_or_default()
             .saturating_add_signed(step)
             .min(self.rows.len() - 1);
-        self.selected = Some(self.rows[index]);
+        if self.selected != Some(self.rows[index]) {
+            self.invalidate_copy();
+            self.selected = Some(self.rows[index]);
+            self.sync_preview(cx);
+        }
         self.list.scroll_to_reveal_item(index);
         self.confirming = false;
         cx.notify();
     }
     fn copy(&mut self, id: usize, seq: u32, cx: &mut Context<Self>) {
-        if self.search.read(cx).composing() || self.selected != Some(id) {
+        if self.search.read(cx).composing() || self.selected != Some(id) || self.publishing {
             return;
         }
         if let Some(item) = self.history.get(id) {
-            self.status = native::publish(&item.text, seq)
-                .err()
-                .unwrap_or("已复制完整文字");
+            let content = item.content.clone();
+            let intent = self.intent;
+            self.publishing = true;
+            self.status = "正在准备复制…";
             self.confirming = false;
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let prepared = cx
+                    .background_spawn(async move { native::prepare(&content) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.publishing = false;
+                    if this.intent == intent
+                        && this.selected == Some(id)
+                        && !this.search.read(cx).composing()
+                    {
+                        this.status = prepared
+                            .and_then(|p| native::publish(p, seq))
+                            .err()
+                            .unwrap_or("已复制到系统剪贴板");
+                    } else if this.status == "正在准备复制…" {
+                        this.status = "操作已变化，未复制";
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
     fn pin(&mut self, cx: &mut Context<Self>) {
@@ -290,6 +404,7 @@ impl Panel {
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_some() && !self.search.read(cx).composing() {
             self.preview = !self.preview;
+            self.sync_preview(cx);
             self.confirming = false;
             cx.notify();
         }
@@ -353,7 +468,7 @@ impl Render for Panel {
         div()
             .id("clipboard")
             .role(Role::Application)
-            .aria_label("文字剪贴板")
+            .aria_label("会话剪贴板")
             .key_context("ClipboardPanel")
             .size_full()
             .flex()
@@ -371,11 +486,19 @@ impl Render for Panel {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(22.)).h(px(6.)).rounded_full().bg(rgb(0xffc847)))
-                    .child(div().text_xl().child("文字剪贴板"))
+                    .child(div().text_xl().child("剪贴板"))
                     .child(div().flex_1())
                     .child(
-                        button("collect", "收录当前文字", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.collect(cx))),
+                        button(
+                            "collect",
+                            if self.media {
+                                "收录当前内容"
+                            } else {
+                                "收录当前文字"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.collect(cx))),
                     )
                     .child(
                         button(
@@ -412,6 +535,18 @@ impl Render for Panel {
                         " · 未监听"
                     })
                     .child(div().flex_1())
+                    .child(
+                        button(
+                            "media",
+                            if self.media {
+                                "图片和文件已启用"
+                            } else {
+                                "启用图片和文件"
+                            },
+                            self.media,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_media(cx))),
+                    )
                     .when(self.history.len() > 0, |row| {
                         row.child(
                             button(
@@ -438,7 +573,7 @@ impl Render for Panel {
                     .overflow_hidden()
                     .id("clip-list")
                     .role(Role::List)
-                    .aria_label("收录的文字")
+                    .aria_label("本次收录")
                     .when(rows.is_empty(), |v| {
                         v.flex()
                             .flex_col()
@@ -446,11 +581,11 @@ impl Render for Panel {
                             .justify_center()
                             .gap_2()
                             .child(if self.history.len() > 0 {
-                                "没有匹配的文字"
+                                "没有匹配的条目"
                             } else if recording {
                                 "等待下一次复制"
                             } else {
-                                "还没有收录文字"
+                                "还没有收录内容"
                             })
                             .child(div().text_sm().text_color(rgb(0x61738b)).child(
                                 if self.history.len() > 0 {
@@ -461,14 +596,74 @@ impl Render for Panel {
                             ))
                     })
                     .when_some(preview, |v, item| {
-                        v.child(
-                            div()
-                                .id(("preview", item.id))
-                                .size_full()
-                                .p_4()
-                                .overflow_y_scroll()
-                                .child(item.text.replace("\r\n", "\n").replace('\r', "\n")),
-                        )
+                        let body = div()
+                            .id(("preview", item.id))
+                            .size_full()
+                            .p_4()
+                            .overflow_y_scroll();
+                        let id = item.id;
+                        v.child(match &item.content {
+                            Content::Text(t) => {
+                                body.child(t.replace("\r\n", "\n").replace('\r', "\n"))
+                            }
+                            Content::Files(paths) => body
+                                .child(div().text_sm().text_color(rgb(0x536982)).mb_2().child(
+                                    "仅保存路径，未读取文件。复制后粘贴时由目标应用访问文件。",
+                                ))
+                                .child(paths.join("\n")),
+                            Content::Image(_) => body
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(item.preview.clone())
+                                        .child(div().flex_1())
+                                        .when(self.extracted.is_none(), |row| {
+                                            row.child(
+                                                button(
+                                                    "ocr",
+                                                    if self.recognizing {
+                                                        "正在识别…"
+                                                    } else {
+                                                        "本机识字"
+                                                    },
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.recognize(id, cx)
+                                                })),
+                                            )
+                                        })
+                                        .when(self.extracted.is_some(), |row| {
+                                            row.child(
+                                                button("keep-ocr", "收录识别文字", true).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.keep_text(id, cx)
+                                                    }),
+                                                ),
+                                            )
+                                        }),
+                                )
+                                .when_some(self.large.clone(), |v, image| {
+                                    v.child(
+                                        gpui::img(image)
+                                            .w_full()
+                                            .h(px(if self.extracted.is_some() {
+                                                166.
+                                            } else {
+                                                313.
+                                            }))
+                                            .flex_none(),
+                                    )
+                                })
+                                .when_some(self.extracted.clone(), |v, text| {
+                                    v.child(div().flex_none().child(text.replace("\r\n", "\n")))
+                                }),
+                        })
                     })
                     .when(!rows.is_empty() && preview.is_none(), |v| {
                         v.child(
@@ -490,8 +685,8 @@ impl Render for Panel {
                                     .aria_label(item.preview.clone())
                                     .aria_selected(current)
                                     .flex()
-                                    .flex_col()
-                                    .gap_1()
+                                    .items_center()
+                                    .gap_3()
                                     .px_4()
                                     .py_3()
                                     .cursor_pointer()
@@ -501,22 +696,46 @@ impl Render for Panel {
                                     .hover(move |s| {
                                         s.bg(rgb(if current { 0xdcecff } else { 0xf3f7fb }))
                                     })
+                                    .when_some(item.thumbnail.clone(), |v, thumb| {
+                                        v.child(
+                                            gpui::img(thumb)
+                                                .w(px(74.))
+                                                .h(px(54.))
+                                                .flex_none()
+                                                .rounded_md(),
+                                        )
+                                    })
                                     .child(
                                         div()
-                                            .text_base()
-                                            .text_ellipsis()
-                                            .child(item.preview.clone()),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .text_ellipsis()
+                                                    .child(item.preview.clone()),
+                                            )
+                                            .child(
+                                                div().text_sm().text_color(rgb(0x576a80)).child(
+                                                    format!(
+                                                        "{}{}",
+                                                        if item.pinned {
+                                                            "已置顶  ·  "
+                                                        } else {
+                                                            ""
+                                                        },
+                                                        item.detail
+                                                    ),
+                                                ),
+                                            ),
                                     )
-                                    .child(div().text_sm().text_color(rgb(0x576a80)).child(
-                                        format!(
-                                            "{}{} 字符",
-                                            if item.pinned { "已置顶  ·  " } else { "" },
-                                            item.count
-                                        ),
-                                    ))
                                     .on_click(move |_, w, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             if this.rows.get(index) == Some(&id) {
+                                                this.invalidate_copy();
                                                 this.selected = Some(id);
                                                 this.confirming = false;
                                                 w.focus(&this.search.focus_handle(cx), cx);

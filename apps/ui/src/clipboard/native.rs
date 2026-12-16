@@ -1,5 +1,6 @@
 //! Opt-in session clipboard. The message window emits only sequence numbers.
 //! Reads and writes are explicit operations, with no retries or persistence.
+use super::formats::{self, Bitmap, Content};
 use async_channel::Sender;
 use std::{
     cell::RefCell,
@@ -15,7 +16,9 @@ use windows_sys::{
     core::w,
 };
 
+const DIB: u32 = 8; // CF_DIB
 const TEXT: u32 = 13; // CF_UNICODETEXT
+const FILES: u32 = 15; // CF_HDROP
 const LIMIT: usize = 32_768;
 const CHANGED: &str = "剪贴板已变化，请重新操作";
 const PRIVATE: &str = "内容标记为私密，已跳过";
@@ -172,7 +175,16 @@ fn with_bytes<T>(
         if handle.is_null() {
             return Err("无法读取剪贴板数据");
         }
-        let len = GlobalSize(handle).min((LIMIT + 1) * 2);
+        let size = GlobalSize(handle);
+        // Reject oversized media before locking. Never interpret a truncated
+        // file list as a smaller successful collection.
+        let len = match format {
+            FILES if size > formats::MAX_DROP_BYTES => return Err("文件列表超过 256 KiB"),
+            DIB if size > formats::MAX_DIB_BYTES => return Err("图片数据过大"),
+            FILES | DIB => size,
+            TEXT => size.min((LIMIT + 1) * 2),
+            _ => size.min(4), // DWORD policy flags
+        };
         if len == 0 {
             return Err("剪贴板数据无效");
         }
@@ -213,7 +225,74 @@ fn allow_format(name: &str, flag: impl FnOnce() -> bool) -> bool {
     }
 }
 
-fn check_formats() -> Result<(), &'static str> {
+// Registered file/image formats may coexist with fallback text. Do not
+// silently collect a path, URL or description in place of unsupported media.
+#[derive(Default)]
+struct Media {
+    files: bool,
+    image: bool,
+}
+impl Media {
+    fn note(&mut self, format: u32, name: &str) {
+        let lower = name.to_ascii_lowercase();
+        self.files |= format == FILES
+            || matches!(
+                lower.as_str(),
+                "filename"
+                    | "filenamew"
+                    | "filegroupdescriptor"
+                    | "filegroupdescriptorw"
+                    | "filecontents"
+                    | "shell idlist array"
+                    | "text/uri-list"
+            );
+        // CF_BITMAP, METAFILEPICT, TIFF, DIB, ENHMETAFILE, DIBV5 and display variants.
+        self.image |= matches!(format, 2 | 3 | 6 | DIB | 14 | 17 | 0x82 | 0x83 | 0x8e)
+            || lower.starts_with("image/")
+            || matches!(
+                lower.as_str(),
+                "png"
+                    | "jfif"
+                    | "jpeg"
+                    | "jpg"
+                    | "gif"
+                    | "webp"
+                    | "svg"
+                    | "bmp"
+                    | "bitmap"
+                    | "dib"
+                    | "tiff"
+                    | "heic"
+                    | "avif"
+            );
+    }
+    fn choose(&self, media: bool, available: impl Fn(u32) -> bool) -> Result<u32, &'static str> {
+        if media {
+            if available(FILES) {
+                return Ok(FILES);
+            }
+            if self.files {
+                return Err("仅支持 Unicode 文件列表");
+            }
+            if available(DIB) {
+                return Ok(DIB);
+            }
+            if self.image {
+                return Err("仅支持未压缩的 DIB 图片");
+            }
+        }
+        if available(TEXT) {
+            Ok(TEXT)
+        } else if media {
+            Err("没有可收录的文字、图片或文件列表")
+        } else {
+            Err("剪贴板中没有文本")
+        }
+    }
+}
+
+fn check_formats() -> Result<Media, &'static str> {
+    let mut hints = Media::default();
     let mut format = 0;
     let mut name = [0u16; 256];
     for _ in 0..128 {
@@ -222,12 +301,13 @@ fn check_formats() -> Result<(), &'static str> {
             format = EnumClipboardFormats(format);
             if format == 0 {
                 return if GetLastError() == 0 {
-                    Ok(())
+                    Ok(hints)
                 } else {
                     Err(PRIVATE)
                 };
             }
             if format < 0xc000 {
+                hints.note(format, "");
                 continue;
             }
             let n = GetClipboardFormatNameW(format, name.as_mut_ptr(), name.len() as i32);
@@ -241,6 +321,7 @@ fn check_formats() -> Result<(), &'static str> {
             }) {
                 return Err(PRIVATE);
             }
+            hints.note(format, &name);
         }
     }
     Err(PRIVATE)
@@ -261,7 +342,7 @@ fn decode(bytes: &[u8]) -> Result<String, &'static str> {
     Err(INVALID)
 }
 
-pub(super) fn collect(expected: u32) -> Result<String, &'static str> {
+pub(super) fn collect(expected: u32, media: bool) -> Result<Content, &'static str> {
     // Keep the sequence from the user's action or notification, even when
     // this work was queued and a different owner has copied in the meantime.
     let owner = unsafe { GetClipboardOwner() };
@@ -273,20 +354,23 @@ pub(super) fn collect(expected: u32) -> Result<String, &'static str> {
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
-    if unsafe { IsClipboardFormatAvailable(TEXT) } == 0 {
-        return Err("剪贴板中没有文本");
-    }
-    check_formats()?;
+    let format =
+        check_formats()?.choose(media, |id| unsafe { IsClipboardFormatAvailable(id) != 0 })?;
     // Reading a delayed-rendered policy flag can itself change the sequence.
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
-    let text = with_bytes(TEXT, decode)?;
+    let content = match format {
+        FILES => Content::Files(with_bytes(FILES, formats::read_files)?),
+        DIB => Content::Image(with_bytes(DIB, Bitmap::from_dib)?),
+        TEXT => Content::Text(with_bytes(TEXT, decode)?),
+        _ => return Err("不支持此格式"),
+    };
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
     opened.finish()?;
-    Ok(text)
+    Ok(content)
 }
 
 fn encode(text: &str) -> Result<Vec<u16>, &'static str> {
@@ -306,15 +390,22 @@ impl Drop for Block {
     }
 }
 
-pub(super) fn publish(text: &str, expected: u32) -> Result<(), &'static str> {
-    let owner = unsafe { GetClipboardOwner() };
-    if !unchanged(expected, owner) {
-        return Err(CHANGED);
-    }
-    let units = encode(text)?;
-    let window = Window::new()?;
+pub(super) struct Prepared {
+    format: u32,
+    block: Block,
+}
+// SAFETY: Only prepare_block constructs this type, after unlocking its private
+// movable HGLOBAL. No pointer or HWND crosses threads. The single owner either
+// frees the allocation or transfers it to Windows via SetClipboardData.
+unsafe impl Send for Prepared {}
+
+fn prepare_block(
+    format: u32,
+    size: usize,
+    write: impl FnOnce(&mut [u8]),
+) -> Result<Prepared, &'static str> {
     unsafe {
-        let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, units.len() * 2);
+        let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
         if handle.is_null() {
             return Err("无法准备复制内容");
         }
@@ -323,7 +414,7 @@ pub(super) fn publish(text: &str, expected: u32) -> Result<(), &'static str> {
         if data.is_null() {
             return Err("无法锁定复制内容");
         }
-        std::ptr::copy_nonoverlapping(units.as_ptr(), data.cast(), units.len());
+        write(std::slice::from_raw_parts_mut(data.cast(), size));
         // The private movable block has exactly one lock. A zero return is
         // success only when GetLastError is also zero.
         SetLastError(0);
@@ -331,6 +422,36 @@ pub(super) fn publish(text: &str, expected: u32) -> Result<(), &'static str> {
             return Err("无法准备复制内容");
         }
 
+        Ok(Prepared { format, block })
+    }
+}
+
+pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
+    match content {
+        Content::Text(text) => {
+            let units = encode(text)?;
+            prepare_block(TEXT, units.len() * 2, |out| {
+                for (pair, unit) in out.as_chunks_mut::<2>().0.iter_mut().zip(units) {
+                    *pair = unit.to_le_bytes();
+                }
+            })
+        }
+        Content::Image(image) => prepare_block(DIB, image.dib_size(), |out| image.write_dib(out)),
+        Content::Files(files) => {
+            let bytes = formats::write_files(files)?;
+            prepare_block(FILES, bytes.len(), |out| out.copy_from_slice(&bytes))
+        }
+    }
+}
+
+pub(super) fn publish(prepared: Prepared, expected: u32) -> Result<(), &'static str> {
+    let owner = unsafe { GetClipboardOwner() };
+    if !unchanged(expected, owner) {
+        return Err(CHANGED);
+    }
+    let window = Window::new()?;
+    let Prepared { format, block } = prepared;
+    unsafe {
         let opened = open(&window)?;
         if !unchanged(expected, owner) {
             return Err(CHANGED);
@@ -338,7 +459,7 @@ pub(super) fn publish(text: &str, expected: u32) -> Result<(), &'static str> {
         if EmptyClipboard() == 0 {
             return Err("无法清空剪贴板");
         }
-        if GetClipboardOwner() != window.0 || SetClipboardData(TEXT, handle).is_null() {
+        if GetClipboardOwner() != window.0 || SetClipboardData(format, block.0).is_null() {
             return Err("剪贴板已清空，写入失败");
         }
         std::mem::forget(block); // The OS owns it only after SetClipboardData succeeds.
@@ -349,6 +470,24 @@ pub(super) fn publish(text: &str, expected: u32) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_clip_priority_and_unsupported_sources() {
+        let mut hints = Media::default();
+        assert_eq!(hints.choose(false, |id| id == TEXT), Ok(TEXT));
+        assert_eq!(hints.choose(true, |id| id == TEXT), Ok(TEXT));
+        for (format, name) in [(17, ""), (0xc000, "PNG"), (0xc001, "image/webp")] {
+            let mut image = Media::default();
+            image.note(format, name);
+            assert!(image.choose(true, |id| id == TEXT).is_err());
+        }
+        hints.note(DIB, "");
+        assert_eq!(hints.choose(true, |id| id != FILES), Ok(DIB));
+        hints.note(0xc002, "FileGroupDescriptorW");
+        assert!(hints.choose(true, |id| id != FILES).is_err());
+        assert_eq!(hints.choose(true, |_| true), Ok(FILES));
+        assert_eq!(hints.choose(false, |_| true), Ok(TEXT));
+    }
 
     #[test]
     fn bounded_terminated_utf16_round_trip() {

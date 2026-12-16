@@ -21,7 +21,7 @@ pub(super) fn step(view: Entity<Panel>, w: &mut Window, cx: &mut App, n: usize) 
                         r.size.height > px(0.) && v.list.viewport_bounds().contains(&r.center())
                     })
             }
-            2 => item.is_some_and(|i| i.text.starts_with("演示")),
+            2 => item.is_some_and(|i| i.preview.starts_with("演示")),
             3 => item.is_some_and(|i| i.pinned) && v.rows.first().copied() == v.selected,
             4 => v.preview,
             5 => !v.preview,

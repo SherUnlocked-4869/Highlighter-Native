@@ -1,0 +1,304 @@
+//! In-memory clipboard formats. No filesystem access or platform handles here.
+use std::{fmt, sync::Arc};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Content {
+    Text(String),
+    Image(Bitmap),
+    Files(Vec<String>),
+}
+
+impl fmt::Debug for Content {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(_) => f.write_str("Text(..)"),
+            Self::Image(image) => fmt::Debug::fmt(image, f),
+            Self::Files(files) => f.debug_tuple("Files").field(&files.len()).finish(),
+        }
+    }
+}
+
+const INFO: usize = 40; // BITMAPINFOHEADER
+const MAX_PIXELS: u32 = 9_000_000;
+// GlobalSize may include unused allocation space after the packed DIB.
+pub(super) const MAX_DIB_BYTES: usize = (INFO + MAX_PIXELS as usize * 4).next_multiple_of(4096);
+const BAD_IMAGE: &str = "图片格式不支持或数据不完整";
+const LARGE_IMAGE: &str = "图片超过 900 万像素";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Bitmap {
+    width: u32,
+    height: u32,
+    // Share a single allocation across history, preview and asynchronous copy.
+    pixels: Arc<Vec<u8>>,
+}
+
+impl fmt::Debug for Bitmap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bitmap")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Bitmap {
+    pub(crate) fn width(&self) -> u32 {
+        self.width
+    }
+    pub(crate) fn height(&self) -> u32 {
+        self.height
+    }
+    pub(crate) fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub(crate) fn from_dib(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() > MAX_DIB_BYTES {
+            return Err(LARGE_IMAGE);
+        }
+        let (header, body) = bytes.split_first_chunk::<INFO>().ok_or(BAD_IMAGE)?;
+        let width = i32::from_le_bytes(header[4..8].try_into().unwrap());
+        let signed_height = i32::from_le_bytes(header[8..12].try_into().unwrap());
+        let depth = u16::from_le_bytes(header[14..16].try_into().unwrap());
+        let declared = u32::from_le_bytes(header[20..24].try_into().unwrap()) as usize;
+        if header[..4] != (INFO as u32).to_le_bytes()
+            || width <= 0
+            || signed_height == 0
+            || header[12..14] != 1u16.to_le_bytes()
+            || !matches!(depth, 24 | 32)
+            || header[16..20] != [0; 4] // BI_RGB
+            || header[32..40] != [0; 8]
+        // No palette before the pixels.
+        {
+            return Err(BAD_IMAGE);
+        }
+        let width = width as u32;
+        let height = signed_height.unsigned_abs();
+        let count = width
+            .checked_mul(height)
+            .filter(|&n| n <= MAX_PIXELS)
+            .ok_or(LARGE_IMAGE)? as usize;
+        // Each padded row is at most width * 4. Both the source and BGRA
+        // destination are bounded by count * 4 before allocating either.
+        let row = width as usize * usize::from(depth / 8);
+        let stride = row.next_multiple_of(4);
+        let size = stride * height as usize;
+        if (declared != 0 && declared != size) || body.len() < size {
+            return Err(BAD_IMAGE);
+        }
+        let mut pixels = Vec::with_capacity(count * 4);
+        for y in 0..height as usize {
+            let src_y = if signed_height < 0 {
+                y
+            } else {
+                height as usize - 1 - y
+            };
+            let start = src_y * stride;
+            let source = &body[start..start + row];
+            if depth == 32 {
+                pixels.extend_from_slice(source);
+            } else {
+                for &[b, g, r] in source.as_chunks::<3>().0 {
+                    pixels.extend_from_slice(&[b, g, r, 255]);
+                }
+            }
+        }
+        // The reserved high byte in BI_RGB is not an alpha channel.
+        if depth == 32 {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels: Arc::new(pixels),
+        })
+    }
+
+    pub(super) fn dib_size(&self) -> usize {
+        INFO + self.pixels.len()
+    }
+
+    // Write directly to the private block, without a second full-size copy.
+    pub(super) fn write_dib(&self, bytes: &mut [u8]) {
+        let (header, body) = bytes.split_at_mut(INFO);
+        header.fill(0);
+        header[..4].copy_from_slice(&(INFO as u32).to_le_bytes());
+        header[4..8].copy_from_slice(&self.width.to_le_bytes());
+        header[8..12].copy_from_slice(&self.height.to_le_bytes());
+        header[12..14].copy_from_slice(&1u16.to_le_bytes());
+        header[14..16].copy_from_slice(&32u16.to_le_bytes());
+        header[20..24].copy_from_slice(&(self.pixels.len() as u32).to_le_bytes());
+        let row = self.width as usize * 4;
+        for (dst, src) in body
+            .chunks_exact_mut(row)
+            .zip(self.pixels.chunks_exact(row).rev())
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+const DROP: usize = 20; // DROPFILES
+pub(super) const MAX_DROP_BYTES: usize = 256 * 1024;
+const MAX_FILES: usize = 128;
+const MAX_PATH_UNITS: usize = 32_767;
+const BAD_DROP: &str = "文件列表无效或超出上限";
+
+pub(super) fn read_files(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
+    if bytes.len() > MAX_DROP_BYTES || !bytes.len().is_multiple_of(2) {
+        return Err(BAD_DROP);
+    }
+    let (header, _) = bytes.split_first_chunk::<DROP>().ok_or(BAD_DROP)?;
+    let offset = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+    if offset < DROP || !offset.is_multiple_of(2) || header[16..] != 1u32.to_le_bytes() {
+        return Err(BAD_DROP);
+    }
+    let list = bytes.get(offset..).ok_or(BAD_DROP)?;
+    let mut files = Vec::new();
+    let mut path = Vec::new();
+    let mut units = list.as_chunks::<2>().0.iter();
+    while let Some(&pair) = units.next() {
+        let unit = u16::from_le_bytes(pair);
+        if unit == 0 {
+            if path.is_empty() {
+                // The extra NUL ends a non-empty list. Accept zeroed allocation padding.
+                if files.is_empty() || units.any(|&pair| pair != [0; 2]) {
+                    return Err(BAD_DROP);
+                }
+                return Ok(files);
+            }
+            files.push(String::from_utf16(&path).map_err(|_| BAD_DROP)?);
+            path.clear();
+        } else if files.len() >= MAX_FILES || path.len() >= MAX_PATH_UNITS {
+            return Err(BAD_DROP);
+        } else {
+            path.push(unit);
+        }
+    }
+    Err(BAD_DROP)
+}
+
+pub(super) fn write_files(files: &[String]) -> Result<Vec<u8>, &'static str> {
+    if files.is_empty() || files.len() > MAX_FILES {
+        return Err(BAD_DROP);
+    }
+    let mut bytes = vec![0; DROP];
+    bytes[..4].copy_from_slice(&(DROP as u32).to_le_bytes());
+    bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
+    for path in files {
+        if path.is_empty() {
+            return Err(BAD_DROP);
+        }
+        for (index, unit) in path.encode_utf16().enumerate() {
+            // Reserve this unit and both NULs before growing the buffer.
+            if unit == 0 || index >= MAX_PATH_UNITS || bytes.len() > MAX_DROP_BYTES - 6 {
+                return Err(BAD_DROP);
+            }
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0; 2]);
+    }
+    bytes.extend_from_slice(&[0; 2]);
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(depth: u16, height: i32, data: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; INFO];
+        bytes[..4].copy_from_slice(&(INFO as u32).to_le_bytes());
+        bytes[4..8].copy_from_slice(&1i32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&height.to_le_bytes());
+        bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
+        bytes[14..16].copy_from_slice(&depth.to_le_bytes());
+        bytes.extend_from_slice(data);
+        bytes
+    }
+
+    #[test]
+    fn media_clip_dib_order_padding_and_opaque_round_trip() {
+        let expected = [1, 2, 3, 255, 4, 5, 6, 255];
+        let top = sample(24, -2, &[1, 2, 3, 77, 4, 5, 6, 88]);
+        let bottom = sample(32, 2, &[4, 5, 6, 0, 1, 2, 3, 99]);
+        let image = Bitmap::from_dib(&top).unwrap();
+        assert_eq!((image.width(), image.height()), (1, 2));
+        assert_eq!(image.pixels(), expected);
+        assert_eq!(Bitmap::from_dib(&bottom).unwrap(), image);
+        assert_eq!(image.pixels().as_ptr(), image.clone().pixels().as_ptr());
+        let mut published = vec![0xaa; image.dib_size()];
+        image.write_dib(&mut published);
+        assert_eq!(&published[INFO..], &[4, 5, 6, 255, 1, 2, 3, 255]);
+        assert_eq!(Bitmap::from_dib(&published).unwrap(), image);
+        assert!(!format!("{:?}", Content::Image(image)).contains("255"));
+    }
+
+    #[test]
+    fn media_clip_dib_rejects_invalid_lengths_and_layouts() {
+        let valid = sample(32, 1, &[0; 4]);
+        for len in 0..valid.len() {
+            assert!(Bitmap::from_dib(&valid[..len]).is_err());
+        }
+        for (offset, value) in [
+            (0, 124i32),
+            (4, -1),
+            (4, 9_000_001),
+            (8, 0),
+            (8, i32::MIN),
+            (12, 0),
+            (16, 3),
+            (20, 8),
+            (32, 1),
+        ] {
+            let mut bytes = valid.clone();
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(Bitmap::from_dib(&bytes).is_err());
+        }
+        assert!(Bitmap::from_dib(&sample(16, 1, &[0; 4])).is_err());
+    }
+
+    #[test]
+    fn media_clip_files_preserve_strings_and_redact_debug() {
+        let paths = vec![
+            r"X:\测试\原文😀 .TXT".to_owned(),
+            r"\\sample\共享\é.txt".to_owned(),
+        ];
+        let mut bytes = write_files(&paths).unwrap();
+        assert_eq!(&bytes[..4], &20u32.to_le_bytes());
+        assert_eq!(&bytes[16..20], &1u32.to_le_bytes());
+        assert_eq!(&bytes[bytes.len() - 4..], &[0; 4]);
+        assert_eq!(read_files(&bytes).unwrap(), paths);
+        bytes.extend_from_slice(&[0; 8]);
+        assert_eq!(read_files(&bytes).unwrap(), paths);
+        for content in [Content::Files(paths), Content::Text("原文".to_owned())] {
+            assert!(!format!("{content:?}").contains("原文"));
+        }
+    }
+
+    #[test]
+    fn media_clip_files_reject_bad_offsets_terminators_and_limits() {
+        let valid = write_files(&["x".into()]).unwrap();
+        assert!(read_files(&valid[..valid.len() - 2]).is_err());
+        for (offset, value) in [(0, 18u32), (0, 21), (0, u32::MAX), (16, 0)] {
+            let mut bytes = valid.clone();
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(read_files(&bytes).is_err());
+        }
+        let mut invalid = valid;
+        invalid[DROP..DROP + 2].copy_from_slice(&0xd800u16.to_le_bytes());
+        assert!(read_files(&invalid).is_err());
+        let mut full = write_files(&vec!["x".to_owned(); MAX_FILES]).unwrap();
+        assert_eq!(read_files(&full).unwrap().len(), MAX_FILES);
+        full.truncate(full.len() - 2);
+        full.extend_from_slice(&[b'y', 0, 0, 0, 0, 0]);
+        assert!(read_files(&full).is_err());
+        assert!(write_files(&["x\0y".into()]).is_err());
+        assert!(write_files(&["x".repeat(MAX_PATH_UNITS + 1)]).is_err());
+        assert!(write_files(&vec!["x".repeat(MAX_PATH_UNITS); 4]).is_err());
+        assert!(read_files(&vec![0; MAX_DROP_BYTES + 2]).is_err());
+    }
+}

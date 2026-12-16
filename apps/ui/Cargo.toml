@@ -11,6 +11,8 @@ input-probe = []
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+image = { version = "=0.25.10", default-features = false }
+windows = { version = "=0.62.2", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT"] }
 unicode-segmentation = "1.14"
 platform-win.workspace = true
 async-channel = "2.5"

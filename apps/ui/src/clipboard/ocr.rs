@@ -1,0 +1,129 @@
+//! OCR is a user action on one in-memory bitmap. No file or clipboard access.
+use super::*;
+use formats::Bitmap;
+use windows::{
+    Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+    Media::Ocr::OcrEngine,
+    Storage::Streams::DataWriter,
+    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+};
+
+struct Runtime;
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        unsafe {
+            RoUninitialize();
+        }
+    }
+}
+
+fn recognize_bitmap(image: Bitmap) -> Result<String, &'static str> {
+    const ERROR: &str = "本机识别失败，原图已保留";
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
+    }
+    let _runtime = Runtime;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        .map_err(|_| "未找到可用的 Windows OCR 语言")?;
+    let limit = OcrEngine::MaxImageDimension().map_err(|_| ERROR)?;
+    let (width, height) = (image.width(), image.height());
+    if width.max(height) > limit {
+        return Err("超过本机识别尺寸限制，请缩小截图范围");
+    }
+    let data = DataWriter::new().map_err(|_| ERROR)?;
+    let mut gray = vec![0; width as usize];
+    for row in image.pixels().chunks_exact(width as usize * 4) {
+        for (v, &[b, g, r, _]) in gray.iter_mut().zip(row.as_chunks::<4>().0) {
+            *v = ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29 + 128) >> 8) as u8;
+        }
+        data.WriteBytes(&gray).map_err(|_| ERROR)?;
+    }
+    drop(image);
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &data.DetachBuffer().map_err(|_| ERROR)?,
+        BitmapPixelFormat::Gray8,
+        width as i32,
+        height as i32,
+    )
+    .map_err(|_| ERROR)?;
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .and_then(|op| op.join())
+        .map_err(|_| ERROR)?;
+    let lines = result.Lines().map_err(|_| ERROR)?;
+    let mut text = String::new();
+    for n in 0..lines.Size().map_err(|_| ERROR)? {
+        let line = lines.GetAt(n).and_then(|v| v.Text()).map_err(|_| ERROR)?;
+        if n > 0 {
+            text.push_str("\r\n");
+        }
+        text.push_str(&line.to_string());
+        if text.len() > 3 * 32768 {
+            return Err("识别文字超长，请缩小范围");
+        }
+    }
+    if text.trim().is_empty() {
+        return Err("没有识别到文字，原图已保留");
+    }
+    if text.contains('\0') || text.encode_utf16().count() > 32768 {
+        return Err("文字超长或格式异常，原图已保留");
+    }
+    Ok(text)
+}
+
+impl Panel {
+    pub(super) fn recognize(&mut self, id: usize, cx: &mut Context<Self>) {
+        if self.recognizing || !self.preview || self.selected != Some(id) {
+            return;
+        }
+        let Some(Content::Image(image)) = self.history.get(id).map(|v| &v.content) else {
+            return;
+        };
+        let image = image.clone();
+        let revision = self.preview_revision;
+        self.recognizing = true;
+        self.confirming = false;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { recognize_bitmap(image) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.recognizing = false;
+                if this.preview && this.selected == Some(id) && this.preview_revision == revision {
+                    match result {
+                        Ok(text) => {
+                            this.extracted = Some(text);
+                            this.status = "已识别，复制按钮仍复制原图";
+                        }
+                        Err(reason) => this.status = reason,
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn keep_text(&mut self, id: usize, cx: &mut Context<Self>) {
+        if !self.preview || self.selected != Some(id) {
+            return;
+        }
+        let Some(text) = &self.extracted else {
+            return;
+        };
+        match Item::new(Content::Text(text.clone()))
+            .and_then(|item| self.history.insert_preserving(item, Some(id)))
+        {
+            Ok(new_id) => {
+                self.refresh(Some(new_id), cx);
+                self.status = if self.selected == Some(new_id) {
+                    "已另存文字，原图已保留"
+                } else {
+                    "已收录文字，清空搜索词可查看"
+                };
+            }
+            Err(reason) => self.status = reason,
+        }
+        cx.notify();
+    }
+}
