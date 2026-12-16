@@ -374,6 +374,8 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         w!("Local\\Highlighter.Native.A.Boundary")
     } else if layout {
         w!("Local\\Highlighter.Native.A.Layout")
+    } else if soak && flag("--smoke") {
+        w!("Local\\Highlighter.Native.A.SoakSmoke")
     } else if soak {
         w!("Local\\Highlighter.Native.A.Soak")
     } else if lifecycle {

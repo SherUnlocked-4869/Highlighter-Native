@@ -3,6 +3,7 @@ mod disk;
 mod gpu;
 mod layout;
 mod soak;
+mod soak_audit;
 use std::{
     io::{self, Write},
     process::Command,
@@ -279,6 +280,7 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [v] if v == "soak" || v == "soak-smoke" => soak::run(v == "soak-smoke"),
+        [v, path] if v == "audit-soak" => soak_audit::run(std::path::Path::new(path)),
         [v] if v == "warm" => layout::warm(),
         [v] if v == "warm-cycles" => layout::warm_cycles(),
         [v] if v == "warm-boundary" => layout::warm_boundary(),
@@ -300,7 +302,7 @@ fn main() -> io::Result<()> {
             false,
         ),
         _ => Err(io::Error::other(
-            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | warm-boundary | soak | soak-smoke",
+            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | warm-boundary | soak | soak-smoke | audit-soak FILE.csv",
         )),
     }
 }

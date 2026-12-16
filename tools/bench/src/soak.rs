@@ -45,10 +45,14 @@ pub fn run(smoke: bool) -> io::Result<()> {
     writeln!(state, "duration_s={seconds} start_unix={stamp}")?;
     let job = job()?;
     let exe = std::env::current_exe()?.with_file_name("highlighter-host.exe");
-    let mut child = Command::new(exe)
+    let mut launch = Command::new(exe);
+    launch
         .args(["--bench", "--soak"])
-        .creation_flags(0x08000000)
-        .spawn()?;
+        .creation_flags(0x08000000);
+    if smoke {
+        launch.arg("--smoke");
+    }
+    let mut child = launch.spawn()?;
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
         let error = io::Error::last_os_error();
         let _ = child.kill();
