@@ -8,6 +8,7 @@ pub(super) struct Prompts {
     pub(super) scroll: gpui::ScrollHandle,
     pub(super) translate: Entity<input::TextInput>,
     pub(super) explain: Entity<input::TextInput>,
+    persist: bool,
     pub(super) notice: Option<Result<&'static str, String>>,
 }
 impl Prompts {
@@ -57,6 +58,7 @@ impl Prompts {
             settings,
             translate,
             explain,
+            persist: ai::transcript::enabled(),
             notice: None,
         }
     }
@@ -231,6 +233,32 @@ impl Home {
                     .child(button),
             );
         }
+        page = page.child(
+            row()
+                .child(div().flex_1().child("保存对话到本地").child(note(
+                    "把已完成的划词对话存到本机，重启后仍可从托盘打开。关闭时会删除已保存的内容。",
+                )))
+                .child(
+                    switch("save-conversations", "保存对话到本地", p.persist).on_click(
+                        cx.listener(|this, _, w, cx| {
+                            let Some(p) = this.prompts.as_mut() else {
+                                return;
+                            };
+                            let enable = !p.persist;
+                            let status =
+                                Self::request(w, if enable { PERSIST_ON } else { PERSIST_OFF });
+                            p.persist = ai::transcript::enabled();
+                            p.notice = Some(match status {
+                                1 if p.persist => Ok("将保存最近 20 条划词对话"),
+                                1 => Ok("已关闭保存并删除本地对话"),
+                                2 => Err("已关闭保存，部分本地对话未能删除。请稍后重试".into()),
+                                _ => Err("暂时无法更新对话保存设置，请稍后重试".into()),
+                            });
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        );
         self.custom_cards(page, cx).child(
             div()
                 .flex()

@@ -18,6 +18,8 @@ pub const CLIP_MANAGER: usize = 23;
 pub const CLIP_OWNER: usize = 24;
 pub const OPEN_MODELS: usize = 25;
 pub const RELOAD_CUSTOM: usize = 27;
+pub const PERSIST_ON: usize = 28;
+pub const PERSIST_OFF: usize = 29;
 pub const CLIP_STATS: u32 = WM_APP + 54;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardLimits {
@@ -329,6 +331,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         CLIP_OWNER => return (unsafe { GetForegroundWindow() } == window) as isize,
         CLIP_SAVE => tools::sync_clipboard(),
         RELOAD_CUSTOM => return tools::reload_custom(host) as isize,
+        PERSIST_ON | PERSIST_OFF => return crate::ai::transcript::toggle(command == PERSIST_ON),
         TOOLBAR_GET => return tools::toolbar_settings(host, None),
         c if c & !0xffff_ffff == TOOLBAR_SET => {
             return tools::toolbar_settings(host, Some(c as u32));
