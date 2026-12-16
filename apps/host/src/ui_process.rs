@@ -8,6 +8,8 @@ use std::{
     },
     path::Path,
     ptr::{null, null_mut},
+    sync::{Arc, Mutex},
+    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -20,6 +22,20 @@ pub(super) struct UiChild {
     job: OwnedHandle,
     pub stdin: Option<PipeWriter>,
     pub stdout: Option<PipeReader>,
+}
+
+// One short-lived waiter per toolbar, never a resident poll loop. Both
+// cancellation and timeout close the same job, never one from a later launch.
+pub(super) struct TimedChild(Arc<Mutex<Option<OwnedHandle>>>);
+impl TimedChild {
+    pub fn running(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+impl Drop for TimedChild {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
 }
 
 fn create_job() -> io::Result<OwnedHandle> {
@@ -203,6 +219,25 @@ impl UiChild {
 
     pub fn id(&self) -> u32 {
         self.pid
+    }
+
+    pub fn expire_at(self, until: Instant) -> io::Result<TimedChild> {
+        let owner = TimedChild(Arc::new(Mutex::new(Some(self.job))));
+        let lease = owner.0.clone();
+        let process = self.process;
+        std::thread::Builder::new()
+            .name("toolbar-lifetime".into())
+            .spawn(move || {
+                let ms = until.saturating_duration_since(Instant::now()).as_millis();
+                unsafe {
+                    WaitForSingleObject(
+                        process.as_raw_handle(),
+                        ms.min(u128::from(u32::MAX - 1)) as u32,
+                    );
+                }
+                lease.lock().unwrap_or_else(|e| e.into_inner()).take();
+            })?;
+        Ok(owner)
     }
 
     pub fn exited(&self) -> bool {

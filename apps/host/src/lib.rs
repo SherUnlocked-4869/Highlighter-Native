@@ -1,4 +1,5 @@
 mod surface;
+mod tools;
 mod ui_process;
 use platform_win::*;
 use std::{
@@ -121,6 +122,7 @@ struct Host {
     icon: NOTIFYICONDATAW,
     restored: u32,
     hotkey: Option<bool>,
+    tools: Option<tools::Tools>,
     child: Option<UiChild>,
     embedded: Option<async_channel::Sender<()>>,
     warm_signal: Option<Warm>,
@@ -214,7 +216,10 @@ fn menu(hwnd: HWND, show: bool) -> isize {
         }
         let valid = AppendMenuW(m, MF_STRING, 1, w!("在副屏打开 Highlighter")) != 0
             && AppendMenuW(m, MF_STRING, 4, w!("副屏截图与贴图")) != 0
-            && AppendMenuW(m, MF_GRAYED, 2, label) != 0
+            && STATE.with_borrow(|s| match &s.tools {
+                Some(tools) => tools.append(m, status),
+                None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
+            })
             && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0;
         let mut action = 0;
         if valid
@@ -250,7 +255,8 @@ fn menu(hwnd: HWND, show: bool) -> isize {
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
-            _ => {}
+            0 => {}
+            _ => tools::action(hwnd, action as usize),
         }
         if !valid {
             0
@@ -291,13 +297,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_TIMER if wp == REAP_TIMER => {
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
             }
-            WM_HOTKEY if wp == KEY as usize && (lp as u32 >> 16) == VK_F1 as u32 => {
+            WM_HOTKEY if wp == KEY as usize && tools::matches(lp, 0, VK_F1) => {
                 let (registered, quiet) =
-                    STATE.with_borrow(|s| (s.hotkey == Some(true) && !s.bench, s.layout));
+                    STATE.with_borrow(|s| (s.hotkey == Some(true) && s.tools.is_some(), s.layout));
                 if registered || quiet {
                     surface::open(hwnd, quiet);
                 }
             }
+            WM_HOTKEY if wp == tools::SELECTION_ID as usize => tools::select(lp),
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 let icon = STATE.with_borrow(|s| s.icon);
@@ -426,9 +433,10 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if hwnd.is_null() {
             std::process::exit(4)
         }
+        let real_tray = !bench && !layout && !flag("--test-hotkey");
         let key = if flag("--test-hotkey") {
             Some((MOD_CONTROL | MOD_SHIFT, VK_F11))
-        } else if flag("--f1") && !bench {
+        } else if flag("--f1") && real_tray {
             Some((0, VK_F1))
         } else {
             None
@@ -457,6 +465,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             icon,
             restored,
             hotkey,
+            tools: real_tray.then(tools::Tools::default),
             child: None,
             embedded,
             warm: flag("--warm"),
@@ -480,13 +489,19 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if hotkey == Some(true) {
+        let mut state = STATE.take();
+        if state.hotkey == Some(true) {
             UnregisterHotKey(hwnd, KEY);
         }
-        Shell_NotifyIconW(NIM_DELETE, &icon);
+        if let Some(tools) = state.tools.as_mut() {
+            tools.stop(hwnd);
+        }
+        Shell_NotifyIconW(NIM_DELETE, &state.icon);
         DestroyWindow(hwnd);
-        let mut state = STATE.take();
         state.warm_signal.take();
+        if let Some(tools) = state.tools.take() {
+            tools.close();
+        }
         if let Some(child) = state.child.take() {
             close_child(child);
         }
