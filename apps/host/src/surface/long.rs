@@ -51,7 +51,6 @@ struct State {
     height: usize,
     preview: Option<Preview>,
     copy_start: Option<(u32, HWND)>,
-    skip: bool,
 }
 thread_local! {static ACTIVE:RefCell<Option<State>>=const{RefCell::new(None)};}
 
@@ -260,7 +259,7 @@ fn act(hwnd: HWND, b: Button) {
                 None
             };
             change(hwnd, |s| {
-                s.request(Request::Export(b, values, path, s.skip));
+                s.request(Request::Export(b, values, path));
             });
         }
     }
@@ -338,7 +337,6 @@ fn ready(hwnd: HWND) {
             return;
         }
         Reply::Output(action, w, h, bytes) => {
-            let skip = change(hwnd, |s| s.skip).unwrap_or(true);
             let result = if action == Button::Pin {
                 let owner = crate::STATE.with_borrow(|s| s.icon.hWnd);
                 let origin =
@@ -347,7 +345,7 @@ fn ready(hwnd: HWND) {
                     });
                 origin
                     .is_some_and(|origin| {
-                        pin_pixels(owner, hwnd, w as i32, h as i32, &bytes, Some(origin), skip)
+                        pin_pixels(owner, hwnd, w as i32, h as i32, &bytes, Some(origin), false)
                     })
                     .then_some(())
                     .ok_or("无法创建贴图，请保存为文件")
@@ -356,7 +354,7 @@ fn ready(hwnd: HWND) {
                 prior.ok_or("复制已取消").and_then(|before| {
                     dib::Packed::from_top_down(w, h, &bytes)
                         .ok_or("无法分配图片内存")?
-                        .publish(hwnd, before, skip)
+                        .publish(hwnd, before, false)
                 })
             };
             if let Err(e) = result {
@@ -365,10 +363,9 @@ fn ready(hwnd: HWND) {
                     s.status = e.into();
                 });
             } else {
-                if !skip {
-                    gallery::Frame::Bytes(w as u32, h as u32, bytes, true)
-                        .submit(gallery::Source::Long);
-                }
+                // Long capture starts a distinct session, governed by the global switch.
+                gallery::Frame::Bytes(w as u32, h as u32, bytes, true)
+                    .submit(gallery::Source::Long);
                 unsafe {
                     DestroyWindow(hwnd);
                 }
@@ -613,8 +610,6 @@ fn open(area: Area, source: HWND) -> Result<(), &'static str> {
                 height: 0,
                 preview: None,
                 copy_start: None,
-                skip: CANVASES
-                    .with_borrow(|all| all.get(&source).is_none_or(|c| c.editor.skip_history)),
             })
         };
         let Some(state) = init() else {
