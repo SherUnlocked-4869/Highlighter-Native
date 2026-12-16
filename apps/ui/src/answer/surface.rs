@@ -146,14 +146,20 @@ impl Answer {
                     .mb(px(18.))
                     .child(
                         div()
-                            .id("source")
-                            .px(px(14.))
-                            .max_h(px(93.6))
-                            .overflow_y_scroll()
-                            .text_size(px(13.))
-                            .line_height(px(23.4))
-                            .text_color(rgb(0x4a596c))
-                            .child(self.body(Part::Source, cx)),
+                            .relative()
+                            .child(
+                                div()
+                                    .id("source")
+                                    .px(px(14.))
+                                    .max_h(px(93.6))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.source_scroll)
+                                    .text_size(px(13.))
+                                    .line_height(px(23.4))
+                                    .text_color(rgb(0x4a596c))
+                                    .child(self.body(Part::Source, cx)),
+                            )
+                            .child(scroll::bar(&self.source_scroll, cx)),
                     ),
             );
         for (i, turn) in self.turns.iter().enumerate() {
@@ -245,7 +251,12 @@ impl Answer {
                         .text_size(px(12.))
                         .text_color(rgb(MUTED))
                         .child(header)
-                        .child(body),
+                        .child(
+                            div()
+                                .relative()
+                                .child(body)
+                                .when(!expanded, |v| v.child(scroll::bar(&turn.preview, cx))),
+                        ),
                 );
             }
             if turn.answer.has_content() {
@@ -456,23 +467,35 @@ impl Render for Answer {
             .capture_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, w, cx| {
                 if event.dragging() && w.is_window_active() {
-                    this.extend(event.position, false, cx);
+                    this.drag_to(event.position, false, cx);
+                } else {
+                    this.scrollbar = None;
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                    this.extend(event.position, true, cx)
+                    this.drag_to(event.position, true, cx)
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                    this.extend(event.position, true, cx)
+                    this.drag_to(event.position, true, cx)
                 }),
             )
             .child(self.header(cx))
-            .child(self.content(w, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.content(w, cx))
+                    .child(scroll::bar(&self.scroll, cx)),
+            )
             .child(self.composer(w, cx))
     }
 }

@@ -17,6 +17,7 @@ use std::{
 use text::{Document, Selection};
 
 mod native;
+mod scroll;
 mod surface;
 mod text;
 
@@ -163,6 +164,8 @@ struct Answer {
     reset_copy: Option<Task<()>>,
     selection: Option<Selection>,
     scroll: ScrollHandle,
+    source_scroll: ScrollHandle,
+    scrollbar: Option<scroll::Drag>,
     follow_stream: bool,
     pinned: bool,
     reclaim: Option<Task<()>>,
@@ -257,6 +260,8 @@ impl Answer {
             reset_copy: None,
             selection: None,
             scroll: ScrollHandle::new(),
+            source_scroll: ScrollHandle::new(),
+            scrollbar: None,
             follow_stream: true,
             pinned: false,
             reclaim: None,
@@ -664,6 +669,7 @@ impl Answer {
                 }
             }
             "a" if mods.control => self.select_all(cx),
+            _ if !mods.alt && !mods.platform && self.scroll_key(key, mods.shift, cx) => (),
             "tab" if !self.busy() && self.unavailable().is_none() => {
                 w.focus(&self.input.focus_handle(cx), cx);
             }
