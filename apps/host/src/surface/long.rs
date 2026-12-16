@@ -243,7 +243,9 @@ fn act(hwnd: HWND, b: Button) {
                 .into();
             });
             refresh(hwnd);
-            let path = if b == Button::Save {
+            let choose = b == Button::Save
+                || (b == Button::Fast && matches!(crate::settings::output::preferred(), Ok(None)));
+            let path = if choose {
                 match export::file::choose_named(hwnd, "png", true) {
                     Ok(Some(path)) => Some(path),
                     other => {

@@ -1,9 +1,10 @@
-//! Only the user-selected image export folder. Empty means the existing
-//! Screenshots default; selecting a folder never relocates capture history.
+//! User-selected image export folder and the last successful PNG save-as.
+//! Both are independent of the managed screenshot history directory.
 use crate::preferences;
 use std::path::{Component, PathBuf, Prefix};
 
 const KEY: &str = "ScreenshotExportDirectory";
+const LAST: &str = "LastScreenshotDirectory";
 const MAX_UNITS: usize = 32_766;
 
 fn parse(text: &str) -> Result<Option<PathBuf>, &'static str> {
@@ -39,19 +40,42 @@ fn parse(text: &str) -> Result<Option<PathBuf>, &'static str> {
     Ok(Some(path))
 }
 
-pub fn configured() -> Result<Option<PathBuf>, &'static str> {
+fn load(key: &str) -> Result<Option<PathBuf>, &'static str> {
     let Some(data) =
-        preferences::binary(KEY, MAX_UNITS * 3).map_err(|_| "无法读取截图导出目录，请重新设置")?
+        preferences::binary(key, MAX_UNITS * 3).map_err(|_| "无法读取截图导出目录，请重新设置")?
     else {
         return Ok(None);
     };
     parse(std::str::from_utf8(&data).map_err(|_| "截图导出目录无效，请重新设置")?)
 }
 
+pub fn configured() -> Result<Option<PathBuf>, &'static str> {
+    load(KEY)
+}
+
+pub fn preferred() -> Result<Option<PathBuf>, &'static str> {
+    match load(LAST)? {
+        Some(path) => Ok(Some(path)),
+        None => configured(),
+    }
+}
+
+// Only after a successful explicit PNG save. A cancelled dialog, history
+// output, PDF, or automatic copy must never redirect subsequent saves.
+pub(crate) fn remember(folder: &std::path::Path) {
+    let Some(text) = folder.to_str() else {
+        return;
+    };
+    if parse(text).is_ok() && preferred().ok().flatten().as_deref() != Some(folder) {
+        let _ = preferences::set_binary(LAST, text.as_bytes());
+    }
+}
+
 pub fn save(value: &str) -> Result<(), &'static str> {
     let value = value.trim();
     parse(value)?;
-    if !preferences::set_binary(KEY, value.as_bytes()) {
+    // A new manual selection supersedes a previous Save As location.
+    if !preferences::set_binary(LAST, &[]) || !preferences::set_binary(KEY, value.as_bytes()) {
         return Err("无法保存截图导出目录，请检查当前账户权限");
     }
     Ok(())

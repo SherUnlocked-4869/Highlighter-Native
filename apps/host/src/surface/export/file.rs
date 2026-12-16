@@ -51,7 +51,7 @@ pub(in crate::surface) fn choose_named(
     // This only seeds the PNG picker. The user's final choice still wins,
     // and cancelling the dialog neither creates a folder nor changes settings.
     let capture_dir = if ext == "png" {
-        crate::settings::output::configured()
+        crate::settings::output::preferred()
             .ok()
             .flatten()
             .map(|path| {
@@ -152,6 +152,12 @@ pub(crate) fn write_to(
     if result.is_err() || fs::rename(&temp, &path).is_err() {
         let _ = fs::remove_file(temp);
         return Err("保存失败，请检查文件占用和目录权限");
+    }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        crate::settings::output::remember(parent);
     }
     Ok(())
 }

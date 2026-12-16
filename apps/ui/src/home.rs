@@ -373,6 +373,9 @@ impl Home {
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.refresh(w);
+                if this.page == 3 {
+                    this.folders[Folder::Export as usize].refresh_destination(w, cx);
+                }
             } else {
                 this.cancel_recording(w);
             }
@@ -729,6 +732,9 @@ impl Home {
         }
         if page == 2 {
             self.refresh_counts(w);
+        }
+        if page == 3 {
+            self.folders[Folder::Export as usize].refresh_destination(w, cx);
         }
         if page == 8 {
             self.system.show();

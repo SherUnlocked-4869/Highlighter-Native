@@ -34,7 +34,7 @@ pub(super) struct Output {
 impl Output {
     pub(super) fn new(kind: Folder, w: &mut Window, cx: &mut Context<Home>) -> Self {
         let path = match kind {
-            Folder::Export => directory::configured(),
+            Folder::Export => directory::preferred(),
             Folder::History => gallery::history_directory()
                 .map(Some)
                 .ok_or("无法读取截图历史存储目录"),
@@ -45,7 +45,7 @@ impl Output {
             Err(message) => (String::new(), Some(message)),
         };
         let hint = if kind == Folder::Export {
-            "Screenshots"
+            "请选择保存目录"
         } else {
             "请选择本地目录"
         };
@@ -61,6 +61,23 @@ impl Output {
             saved,
             error,
             picking: false,
+        }
+    }
+
+    pub(super) fn refresh_destination(&mut self, w: &mut Window, cx: &mut App) {
+        if self.picking
+            || self.error.is_some()
+            || self.path.read(cx).query() != self.saved
+            || self.path.focus_handle(cx).is_focused(w)
+        {
+            return;
+        }
+        if let Ok(Some(path)) = directory::preferred()
+            && let Some(value) = path.to_str()
+            && value != self.saved
+        {
+            self.display(value, w, cx);
+            self.saved = value.to_owned();
         }
     }
 
@@ -154,9 +171,9 @@ impl Home {
         let detail = if kind == Folder::History {
             "切换目录后，原有截图留在原目录，切回即可查看。"
         } else if folder.saved.is_empty() {
-            "未自定义时使用程序目录下的 Screenshots 文件夹"
+            "首次保存时选择位置，之后记住上次保存目录。"
         } else {
-            "当前使用自定义目录"
+            "另存为 PNG 后，快速保存将使用上次选择的目录。"
         };
         let label = general::label(kind.title(), detail).when_some(folder.error, |d, error| {
             d.child(note(error).text_color(rgb(0xb33137)))

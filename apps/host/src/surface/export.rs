@@ -23,7 +23,7 @@ fn write(image: &Snapshot) -> Outcome {
 
 pub(crate) fn directory() -> Result<std::path::PathBuf, &'static str> {
     #[cfg(not(test))]
-    let directory = match crate::settings::output::configured()? {
+    let directory = match crate::settings::output::preferred()? {
         Some(path) => path,
         None => std::env::current_exe()
             .map_err(|_| "无法确定截图目录")?
@@ -31,6 +31,12 @@ pub(crate) fn directory() -> Result<std::path::PathBuf, &'static str> {
     };
     #[cfg(test)]
     let directory = super::capture_probe::staging().join("Screenshots");
+    prepare_directory(directory)
+}
+
+pub(super) fn prepare_directory(
+    directory: std::path::PathBuf,
+) -> Result<std::path::PathBuf, &'static str> {
     // A typed folder can have missing parents. Never silently save to a
     // different location when the configured destination is unavailable.
     fs::create_dir_all(&directory).map_err(|_| "无法创建截图导出目录，请检查路径和权限")?;
@@ -153,7 +159,9 @@ pub(super) fn start(hwnd: HWND) {
     let fast = CANVASES
         .with_borrow(|all| all.get(&hwnd)?.editor.fast_save)
         .unwrap_or_else(|| crate::STATE.with_borrow(|s| s.fast_save));
-    if fast || !session::foreground(hwnd) {
+    if (fast && !matches!(crate::settings::output::preferred(), Ok(None)))
+        || !session::foreground(hwnd)
+    {
         feedback(hwnd, begin(hwnd, None, false), "正在保存 PNG…");
     } else {
         dialog(hwnd, false);
