@@ -14,7 +14,7 @@ pub(super) struct Features {
     labels: Vec<(String, String, String)>,
 }
 
-fn available(model: &Model, feature: &str) -> bool {
+pub(super) fn available(model: &Model, feature: &str) -> bool {
     if matches!(
         feature,
         "translation" | "ocr-translate" | "toolbar:translate"
@@ -70,22 +70,27 @@ pub(super) fn repair(providers: &[Provider], assignments: &mut Vec<Assignment>) 
     });
 }
 
+pub(super) fn labels() -> Result<Vec<(String, String, String)>, String> {
+    let mut labels: Vec<_> = FEATURES
+        .into_iter()
+        .map(|(key, label, desc)| (key.to_owned(), label.to_owned(), desc.to_owned()))
+        .collect();
+    let settings = ai::toolbar()?;
+    labels.extend(settings.custom.iter().map(|action| {
+        (
+            action.feature(),
+            format!("划词 · {}", action.name),
+            format!("自定义划词功能“{}”", action.name),
+        )
+    }));
+    Ok(labels)
+}
+
 impl Models {
     pub(super) fn open_features(&mut self, cx: &App) -> Result<(), String> {
         let providers = self.providers(cx)?;
         let previous = self.assignments.as_ref().unwrap_or(&self.saved.assignments);
-        let mut labels: Vec<_> = FEATURES
-            .into_iter()
-            .map(|(key, label, desc)| (key.to_owned(), label.to_owned(), desc.to_owned()))
-            .collect();
-        let settings = ai::toolbar()?;
-        labels.extend(settings.custom.iter().map(|action| {
-            (
-                action.feature(),
-                format!("划词 · {}", action.name),
-                format!("自定义划词功能“{}”", action.name),
-            )
-        }));
+        let labels = labels()?;
         let rows = labels
             .iter()
             .map(|(feature, _, _)| {

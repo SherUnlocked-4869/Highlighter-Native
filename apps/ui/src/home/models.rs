@@ -7,6 +7,8 @@ mod defaults;
 mod dialog;
 mod editor;
 mod features;
+mod plans;
+mod wizard;
 
 type Field = Entity<input::TextInput>;
 const MAX_MODELS: usize = 100;
@@ -257,10 +259,13 @@ impl Models {
             || self.cards.len() != self.saved.providers.len();
         let mut view = stack()
             .child(
-                line().justify_between().child(bold("供应商")).child(
-                    control("add-provider", "＋ 添加供应商", !editing)
-                        .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
-                ),
+                line()
+                    .child(bold("供应商").flex_1())
+                    .child(self.plan_button(cx))
+                    .child(
+                        control("add-provider", "＋ 添加供应商", !editing)
+                            .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
+                    ),
             )
             .child(note(
                 "列表默认只显示名称，点击展开后配置显示名称、API 地址、API 协议、密钥和模型目录。",
@@ -300,6 +305,24 @@ impl Models {
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis(),
+                )
+                .when(!card.base.preset_id.is_empty(), |v| v.child(plans::badge()))
+                .when(
+                    !card.base.preset_id.is_empty()
+                        && !card
+                            .editor
+                            .as_ref()
+                            .map_or(card.base.models_verified, |e| e.models_verified),
+                    |v| {
+                        v.child(
+                            note("目录未验证")
+                                .text_color(rgb(0xa7640c))
+                                .bg(rgb(0xfff4dc))
+                                .px_2()
+                                .py_1()
+                                .rounded_md(),
+                        )
+                    },
                 )
                 .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
                 .child(note(status))
@@ -369,6 +392,7 @@ impl Render for Models {
                 .p_4()
                 .items_center()
                 .child(note("暂无供应商，请点击“添加供应商”创建。"))
+                .child(self.plan_button(cx))
                 .child(
                     control("first-provider", "添加供应商", true)
                         .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),

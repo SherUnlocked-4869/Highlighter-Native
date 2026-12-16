@@ -16,6 +16,7 @@ const PRESETS: [(&str, &str); 7] = [
 pub(super) enum Dialog {
     Add(FocusHandle),
     Import(Catalog),
+    Plan(wizard::Wizard),
 }
 
 pub(super) struct Catalog {
@@ -84,6 +85,9 @@ impl Models {
         else {
             return;
         };
+        if let Some(plan) = plans::get(&provider.preset_id) {
+            models = plan.filter(models, 2000);
+        }
         let mut existing = editor.ids(cx);
         let remaining = MAX_MODELS.saturating_sub(existing.len());
         models.retain(|m| !m.id.is_empty() && existing.insert(m.id.clone()));
@@ -124,7 +128,11 @@ impl Models {
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, m)| catalog.selected.contains(&i).then_some(m));
+            let old_count = editor.ids(cx).len();
             editor.append(additions, w, cx);
+            if editor.ids(cx).len() > old_count {
+                editor.models_verified = true;
+            }
         }
         cx.notify();
     }
@@ -164,9 +172,13 @@ impl Dialog {
                                 )
                         }))
                     }));
-                ("添加供应商", stack().track_focus(focus).child(choices))
+                (
+                    "添加供应商".to_owned(),
+                    stack().track_focus(focus).child(choices),
+                )
             }
-            Self::Import(catalog) => ("获取可用模型", catalog.view(w, cx)),
+            Self::Import(catalog) => ("获取可用模型".to_owned(), catalog.view(w, cx)),
+            Self::Plan(wizard) => wizard.view(w, cx),
         };
         body = panel()
             .p(px(18.))
@@ -196,7 +208,12 @@ impl Dialog {
             .justify_center()
             .bg(gpui::rgba(0x13263666))
             .child(body)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if let Some(Dialog::Plan(wizard)) = &this.dialog
+                    && wizard.key(event, w, cx)
+                {
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     if let Some(Dialog::Import(catalog)) = &this.dialog
                         && catalog.filter.read(cx).composing()

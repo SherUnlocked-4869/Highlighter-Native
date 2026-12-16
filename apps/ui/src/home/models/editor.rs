@@ -112,6 +112,8 @@ pub(super) struct Editor {
     models: Vec<ModelRow>,
     selected: String,
     pending: Option<bool>,
+    pub(super) models_verified: bool,
+    preset_id: String,
     pub(super) feedback: String,
 }
 
@@ -163,6 +165,8 @@ impl Editor {
                 .collect(),
             selected: String::new(),
             pending: None,
+            models_verified: base.models_verified,
+            preset_id: base.preset_id.clone(),
             feedback: String::new(),
         }
     }
@@ -201,6 +205,11 @@ impl Editor {
         }
         Ok(Provider {
             id: base.id.clone(),
+            preset_id: self.preset_id.clone(),
+            models_verified: !self.preset_id.is_empty()
+                && self.models_verified
+                && same
+                && base.protocol == PROTOCOLS[self.protocol].0,
             name: name.to_owned(),
             base_url,
             protocol: PROTOCOLS[self.protocol].0.to_owned(),
@@ -316,7 +325,9 @@ impl Editor {
     pub(super) fn view(&self, i: usize, cx: &mut Context<Models>) -> Div {
         let enabled = ["启用", "停用"];
         let expanded = self.advanced;
-        let restore = defaults(value(&self.url, cx));
+        let restore = plans::get(&self.preset_id)
+            .map(|plan| plan.fallback)
+            .unwrap_or_else(|| defaults(value(&self.url, cx)));
         let models: Vec<_> = self
             .models
             .iter()
