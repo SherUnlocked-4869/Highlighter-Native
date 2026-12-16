@@ -270,6 +270,7 @@ pub(crate) fn title(text: &'static str) -> Div {
 }
 impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::window_frame::install(w);
         let search = input::field(cx, w, "搜索设置", "搜索设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
         let shot_limit = input::field(
