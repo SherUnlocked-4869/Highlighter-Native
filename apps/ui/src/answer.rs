@@ -158,7 +158,6 @@ struct Answer {
     focus: FocusHandle,
     buttons: surface::Buttons,
     input: Entity<input::TextInput>,
-    rows: usize,
     pending: Option<Pending>,
     notice: Option<String>,
     copy_label: &'static str,
@@ -205,7 +204,7 @@ impl Answer {
         let focus = cx.focus_handle();
         let buttons = surface::Buttons::new(cx);
         let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 2, String::new());
-        input.update(cx, |edit, _| edit.multiline(1));
+        input.update(cx, |edit, _| edit.composer());
         cx.observe_in(&input, w, |this, edit, w, cx| {
             let field = edit.read(cx);
             if field.composing() {
@@ -216,14 +215,6 @@ impl Answer {
             if clipped.len() != text.len() {
                 this.replace_input(&clipped.to_owned(), w, cx);
                 return;
-            }
-            let rows = (1 + text.bytes().filter(|b| *b == b'\n').count()).min(4);
-            if rows != this.rows {
-                this.rows = rows;
-                edit.update(cx, |field, cx| {
-                    field.set_rows(rows);
-                    cx.notify();
-                });
             }
             cx.notify();
         })
@@ -256,7 +247,6 @@ impl Answer {
             focus,
             buttons,
             input,
-            rows: 1,
             pending: None,
             notice: None,
             copy_label: COPY,

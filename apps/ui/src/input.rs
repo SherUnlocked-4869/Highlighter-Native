@@ -12,8 +12,10 @@ use gpui::{
 
 use unicode_segmentation::*;
 
+mod composer;
 mod edit;
 mod lines;
+pub(crate) use composer::draft;
 use edit::{Change, Composition, Value};
 
 #[cfg(feature = "input-probe")]
@@ -203,6 +205,9 @@ impl TextInput {
         } else {
             self.move_to(index, window, cx)
         }
+        if let Some(lines) = &mut self.lines {
+            lines.set_pointer_edge(event.position, index);
+        }
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
@@ -216,11 +221,11 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            self.select_to(
-                self.index_for_mouse_position(event.position, window),
-                window,
-                cx,
-            );
+            let index = self.index_for_mouse_position(event.position, window);
+            self.select_to(index, window, cx);
+            if let Some(lines) = &mut self.lines {
+                lines.set_pointer_edge(event.position, index);
+            }
         }
     }
 
@@ -269,6 +274,9 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        if let Some(lines) = &mut self.lines {
+            lines.tail = None;
+        }
         self.value.selected_range = offset..offset;
         self.value.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -346,6 +354,9 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        if let Some(lines) = &mut self.lines {
+            lines.tail = None;
+        }
         if self.value.selection_reversed {
             self.value.selected_range.start = offset
         } else {
@@ -792,13 +803,19 @@ impl Render for TextInput {
                     container
                         .capture_key_down(cx.listener(Self::line_key))
                         .on_scroll(cx.listener(Self::line_scroll))
-                        .child(
-                            div()
-                                .h(px(24. * lines.rows as f32 + 8.))
-                                .w_full()
-                                .p(px(4.))
-                                .child(lines::editor(cx.entity())),
-                        )
+                        .map(|container| {
+                            if lines.flow.is_some() {
+                                container.child(composer::field(cx.entity(), false))
+                            } else {
+                                container.child(
+                                    div()
+                                        .h(px(24. * lines.rows as f32 + 8.))
+                                        .w_full()
+                                        .p(px(4.))
+                                        .child(lines::editor(cx.entity())),
+                                )
+                            }
+                        })
                 } else {
                     container.child(
                         div()

@@ -377,7 +377,7 @@ impl Answer {
             .flex_1()
             .min_w_0()
             .relative()
-            .px(px(5.))
+            .px(px(10.))
             .border_1()
             .rounded(px(10.))
             .border_color(rgb(if self.input.focus_handle(cx).is_focused(w) {
@@ -397,21 +397,7 @@ impl Answer {
                 }),
             );
         } else {
-            let draft = self.input.read(cx).query();
-            edit = edit.h(px(24. * self.rows as f32 + 10.)).opacity(0.6).child(
-                div()
-                    .absolute()
-                    .left(px(9.))
-                    .top(px(6.))
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .text_color(rgb(if draft.is_empty() { 0x8a97a7 } else { 0x223344 }))
-                    .child(if draft.is_empty() {
-                        PLACEHOLDER.to_owned()
-                    } else {
-                        draft.to_owned()
-                    }),
-            );
+            edit = edit.opacity(0.6).child(input::draft(self.input.clone()));
         }
         let send = button(
             "send",
