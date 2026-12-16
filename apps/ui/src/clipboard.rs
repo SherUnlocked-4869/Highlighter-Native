@@ -1,0 +1,600 @@
+//! An independent, opt-in text session. No listener exists at startup.
+mod history;
+mod native;
+#[cfg(feature = "input-probe")]
+mod probe;
+use super::*;
+use gpui::{Div, MouseButton, Stateful, Task};
+use history::History;
+
+actions!(
+    clips,
+    [
+        Older, Newer, CopyClip, CloseClips, TogglePin, Collect, Listen, Preview, RemoveClip,
+        ClearClips
+    ]
+);
+
+struct Recording {
+    _listener: native::Listener,
+    _events: Task<()>,
+}
+struct Panel {
+    search: Entity<input::TextInput>,
+    query: String,
+    history: History,
+    rows: Rc<Vec<usize>>,
+    list: ListState,
+    selected: Option<usize>,
+    status: &'static str,
+    recording: Option<Recording>,
+    reading: bool,
+    pending_copy: Option<(usize, u32)>,
+    confirming: bool,
+    preview: bool,
+    generation: u64,
+}
+
+pub(super) fn launch() {
+    gpui_platform::application().run(|cx: &mut App| {
+        let probe =
+            cfg!(feature = "input-probe") && std::env::args_os().any(|a| a == "--clipboard-probe");
+        let primary = cx.primary_display().map(|d| d.id());
+        let Some(display) = cx
+            .displays()
+            .into_iter()
+            .find(|d| primary.is_some() && Some(d.id()) != primary)
+        else {
+            cx.quit();
+            return;
+        };
+        input::bind(cx);
+        cx.bind_keys([
+            KeyBinding::new("down", Older, Some("ClipboardPanel")),
+            KeyBinding::new("up", Newer, Some("ClipboardPanel")),
+            KeyBinding::new("enter", CopyClip, Some("ClipboardPanel")),
+            KeyBinding::new("ctrl-d", TogglePin, Some("ClipboardPanel")),
+            KeyBinding::new("ctrl-p", Preview, Some("ClipboardPanel")),
+            KeyBinding::new("ctrl-delete", RemoveClip, Some("ClipboardPanel")),
+            KeyBinding::new("ctrl-shift-delete", ClearClips, Some("ClipboardPanel")),
+            KeyBinding::new("ctrl-i", Collect, Some("ClipboardPanel")),
+            KeyBinding::new("ctrl-shift-h", Listen, Some("ClipboardPanel")),
+            KeyBinding::new("escape", CloseClips, Some("ClipboardPanel")),
+        ]);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let display_id = Some(display.id());
+        let area = display.bounds().size;
+        let bounds = Bounds::centered(
+            display_id,
+            size(px(640.).min(area.width), px(700.).min(area.height)),
+            cx,
+        );
+        let opening = cx.open_window(
+            WindowOptions {
+                display_id,
+                focus: !probe,
+                window_min_size: Some(size(px(520.).min(area.width), px(440.).min(area.height))),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Highlighter · 剪贴板".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |w, cx| {
+                cx.new(|cx| {
+                    let panel = Panel::new(w, cx);
+                    #[cfg(feature = "input-probe")]
+                    if probe {
+                        let view = cx.entity();
+                        w.on_next_frame(move |w, cx| probe::step(view, w, cx, 0));
+                    }
+                    panel
+                })
+            },
+        );
+        cx.spawn(async move |cx| {
+            if opening.await.is_err() {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}
+
+async fn read(sequence: u32, cx: &gpui::AsyncApp) -> Result<String, &'static str> {
+    cx.background_spawn(async move {
+        if sequence == 0 || native::sequence() != sequence {
+            return Err("剪贴板已变化，已跳过");
+        }
+        native::collect(sequence)
+    })
+    .await
+}
+
+impl Panel {
+    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = input::field(cx, w, "搜索本次收录", "搜索文字…", 1, String::new());
+        w.focus(&search.focus_handle(cx), cx);
+        cx.observe(&search, |this, field, cx| {
+            let input = field.read(cx);
+            if !input.composing() && input.query() != this.query {
+                this.query = input.query().to_owned();
+                this.refresh(None, cx);
+            }
+        })
+        .detach();
+        Self {
+            search,
+            query: String::new(),
+            history: History::default(),
+            rows: Rc::default(),
+            list: ListState::new(0, ListAlignment::Top, px(128.)),
+            selected: None,
+            status: "仅保存在内存中，关窗即清空",
+            recording: None,
+            reading: false,
+            pending_copy: None,
+            confirming: false,
+            preview: false,
+            generation: 0,
+        }
+    }
+    fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
+        self.pending_copy = None;
+        self.confirming = false;
+        self.preview = false;
+        let rows = self.history.filtered(&self.query);
+        self.selected = prefer
+            .filter(|id| rows.contains(id))
+            .or_else(|| rows.first().copied());
+        self.list.reset(rows.len());
+        if let Some(index) = rows.iter().position(|&id| Some(id) == self.selected) {
+            self.list.scroll_to_reveal_item(index);
+        }
+        self.rows = Rc::new(rows);
+        cx.notify();
+    }
+    fn apply(&mut self, seq: u32, result: Result<String, &'static str>, cx: &mut Context<Self>) {
+        if native::sequence() != seq {
+            self.status = "内容已更新，跳过旧请求";
+        } else {
+            match result.and_then(|text| self.history.add(text)) {
+                Ok(id) => {
+                    self.status = "已收录到本次会话";
+                    self.refresh(Some(id), cx);
+                }
+                Err(reason) => self.status = reason,
+            }
+        }
+        cx.notify();
+    }
+    fn collect(&mut self, cx: &mut Context<Self>) {
+        if self.reading || self.search.read(cx).composing() {
+            return;
+        }
+        self.reading = true;
+        let generation = self.generation;
+        let seq = native::sequence();
+        self.status = "正在读取文字…";
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = read(seq, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = false;
+                if this.generation == generation {
+                    this.apply(seq, result, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.search.read(cx).composing() {
+            return;
+        }
+        self.generation += 1;
+        self.confirming = false;
+        if self.recording.take().is_some() {
+            self.status = "已停止记录，现有条目保留到关窗";
+        } else {
+            let (tx, rx) = async_channel::bounded(1);
+            match native::listen(tx) {
+                Err(e) => self.status = e,
+                Ok(listener) => {
+                    let generation = self.generation;
+                    let events = cx.spawn(async move |this, cx| {
+                        while let Ok(seq) = rx.recv().await {
+                            let result = read(seq, cx).await;
+                            if this
+                                .update(cx, |this, cx| {
+                                    if this.generation == generation {
+                                        this.apply(seq, result, cx);
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                    self.recording = Some(Recording {
+                        _listener: listener,
+                        _events: events,
+                    });
+                    self.status = "只收录开启后复制的文字，关窗即清空";
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn move_by(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.search.read(cx).composing() || self.rows.is_empty() {
+            return;
+        }
+        let index = self
+            .rows
+            .iter()
+            .position(|&id| Some(id) == self.selected)
+            .unwrap_or_default()
+            .saturating_add_signed(step)
+            .min(self.rows.len() - 1);
+        self.selected = Some(self.rows[index]);
+        self.list.scroll_to_reveal_item(index);
+        self.confirming = false;
+        cx.notify();
+    }
+    fn copy(&mut self, id: usize, seq: u32, cx: &mut Context<Self>) {
+        if self.search.read(cx).composing() || self.selected != Some(id) {
+            return;
+        }
+        if let Some(item) = self.history.get(id) {
+            self.status = native::publish(&item.text, seq)
+                .err()
+                .unwrap_or("已复制完整文字");
+            self.confirming = false;
+            cx.notify();
+        }
+    }
+    fn pin(&mut self, cx: &mut Context<Self>) {
+        if !self.search.read(cx).composing()
+            && let Some(id) = self.selected
+        {
+            self.history.pin(id);
+            self.refresh(Some(id), cx);
+        }
+    }
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_some() && !self.search.read(cx).composing() {
+            self.preview = !self.preview;
+            self.confirming = false;
+            cx.notify();
+        }
+    }
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        if !self.search.read(cx).composing()
+            && let Some(id) = self.selected
+        {
+            self.history.remove(id);
+            self.status = "已从本次会话移除";
+            self.refresh(None, cx);
+        }
+    }
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.search.read(cx).composing() || self.history.len() == 0 {
+            return;
+        }
+        if !self.confirming {
+            self.confirming = true;
+            self.status = "再次点击清空，置顶条目会保留";
+            cx.notify();
+            return;
+        }
+        // Stop pending collection as well as removing the visible rows.
+        self.generation += 1;
+        self.recording.take();
+        self.history.clear_unpinned();
+        self.status = "已停止记录并清空未置顶条目";
+        self.refresh(self.selected, cx);
+    }
+}
+
+fn button(id: &'static str, label: &'static str, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .text_sm()
+        .flex_none()
+        .bg(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
+        .text_color(rgb(if active { 0xffffff } else { 0x234260 }))
+        .hover(move |v| v.bg(rgb(if active { 0x104a94 } else { 0xd8e5f4 })))
+        .child(label)
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let recording = self.recording.is_some();
+        let selected = self.selected;
+        let owner = cx.entity().downgrade();
+        let rows = self.rows.clone();
+        let pinned = selected
+            .and_then(|id| self.history.get(id))
+            .is_some_and(|v| v.pinned);
+        let preview = selected
+            .filter(|_| self.preview)
+            .and_then(|id| self.history.get(id));
+        div()
+            .id("clipboard")
+            .role(Role::Application)
+            .aria_label("文字剪贴板")
+            .key_context("ClipboardPanel")
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_5()
+            .gap_3()
+            .bg(rgb(0xf6f8fb))
+            .text_color(rgb(0x152d47))
+            .on_action(cx.listener(|this, _: &Older, _, cx| this.move_by(1, cx)))
+            .on_action(cx.listener(|this, _: &Newer, _, cx| this.move_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &CopyClip, _, cx| {
+                if let Some(id) = this.selected {
+                    this.copy(id, native::sequence(), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Collect, _, cx| this.collect(cx)))
+            .on_action(cx.listener(|this, _: &Listen, _, cx| this.toggle(cx)))
+            .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.pin(cx)))
+            .on_action(cx.listener(|this, _: &Preview, _, cx| this.toggle_preview(cx)))
+            .on_action(cx.listener(|this, _: &RemoveClip, _, cx| this.remove(cx)))
+            .on_action(cx.listener(|this, _: &ClearClips, _, cx| this.clear(cx)))
+            .on_action(cx.listener(|this, _: &CloseClips, w, cx| {
+                if this.preview {
+                    this.toggle_preview(cx);
+                } else if !this.search.read(cx).composing() {
+                    w.remove_window();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(22.)).h(px(6.)).rounded_full().bg(rgb(0xffc847)))
+                    .child(div().text_xl().child("文字剪贴板"))
+                    .child(div().flex_1())
+                    .child(
+                        button("collect", "收录当前文字", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.collect(cx))),
+                    )
+                    .child(
+                        button(
+                            "listen",
+                            if recording {
+                                "停止记录"
+                            } else {
+                                "记录新复制"
+                            },
+                            !recording,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .border_1()
+                    .border_color(rgb(0x92afd3))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(self.search.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(rgb(0x536982))
+                    .child(format!("{} / {} 条", rows.len(), self.history.len()))
+                    .child(if recording {
+                        " · 正在记录"
+                    } else {
+                        " · 未监听"
+                    })
+                    .child(div().flex_1())
+                    .when(self.history.len() > 0, |row| {
+                        row.child(
+                            button(
+                                "clear",
+                                if self.confirming {
+                                    "确认清空"
+                                } else {
+                                    "清空未置顶"
+                                },
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_lg()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xdce4ee))
+                    .overflow_hidden()
+                    .id("clip-list")
+                    .role(Role::List)
+                    .aria_label("收录的文字")
+                    .when(rows.is_empty(), |v| {
+                        v.flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(if self.history.len() > 0 {
+                                "没有匹配的文字"
+                            } else if recording {
+                                "等待下一次复制"
+                            } else {
+                                "还没有收录文字"
+                            })
+                            .child(div().text_sm().text_color(rgb(0x61738b)).child(
+                                if self.history.len() > 0 {
+                                    "试试其他关键词"
+                                } else {
+                                    "收录一条，或开启记录后到其他应用复制"
+                                },
+                            ))
+                    })
+                    .when_some(preview, |v, item| {
+                        v.child(
+                            div()
+                                .id(("preview", item.id))
+                                .size_full()
+                                .p_4()
+                                .overflow_y_scroll()
+                                .child(item.text.replace("\r\n", "\n").replace('\r', "\n")),
+                        )
+                    })
+                    .when(!rows.is_empty() && preview.is_none(), |v| {
+                        v.child(
+                            list(self.list.clone(), move |index, _, cx| {
+                                let Some(view) = owner.upgrade() else {
+                                    return div().into_any_element();
+                                };
+                                let Some(&id) = rows.get(index) else {
+                                    return div().into_any_element();
+                                };
+                                let Some(item) = view.read(cx).history.get(id) else {
+                                    return div().into_any_element();
+                                };
+                                let current = selected == Some(id);
+                                let weak = owner.clone();
+                                div()
+                                    .id(("clip", id))
+                                    .role(Role::ListItem)
+                                    .aria_label(item.preview.clone())
+                                    .aria_selected(current)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .px_4()
+                                    .py_3()
+                                    .cursor_pointer()
+                                    .border_b_1()
+                                    .border_color(rgb(0xe5ebf2))
+                                    .bg(rgb(if current { 0xe3efff } else { 0xffffff }))
+                                    .hover(move |s| {
+                                        s.bg(rgb(if current { 0xdcecff } else { 0xf3f7fb }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_ellipsis()
+                                            .child(item.preview.clone()),
+                                    )
+                                    .child(div().text_sm().text_color(rgb(0x576a80)).child(
+                                        format!(
+                                            "{}{} 字符",
+                                            if item.pinned { "已置顶  ·  " } else { "" },
+                                            item.count
+                                        ),
+                                    ))
+                                    .on_click(move |_, w, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            if this.rows.get(index) == Some(&id) {
+                                                this.selected = Some(id);
+                                                this.confirming = false;
+                                                w.focus(&this.search.focus_handle(cx), cx);
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .into_any_element()
+                            })
+                            .size_full(),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(rgb(0x536982))
+                            .child(self.status),
+                    )
+                    .when_some(selected, |v, id| {
+                        v.child(
+                            button("preview", if self.preview { "列表" } else { "预览" }, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.selected == Some(id) {
+                                        this.toggle_preview(cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            button("pin", if pinned { "取消置顶" } else { "置顶" }, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.selected == Some(id) {
+                                        this.pin(cx);
+                                    }
+                                })),
+                        )
+                        .child(button("delete", "移除", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.selected == Some(id) {
+                                    this.remove(cx);
+                                }
+                            },
+                        )))
+                        .child(
+                            button("copy", "复制", true)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, _| {
+                                        this.pending_copy = Some((id, native::sequence()))
+                                    }),
+                                )
+                                .on_click(cx.listener(move |this, event, _, cx| {
+                                    if matches!(
+                                        event,
+                                        gpui::ClickEvent::Keyboard(_) | gpui::ClickEvent::Touch(_)
+                                    ) {
+                                        this.pending_copy = None;
+                                        this.copy(id, native::sequence(), cx);
+                                    } else if let Some((saved, seq)) = this.pending_copy.take()
+                                        && saved == id
+                                    {
+                                        this.copy(id, seq, cx);
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x526880))
+                    .child(if self.preview {
+                        "↑↓ 切换     Enter 复制     Esc 返回列表"
+                    } else {
+                        "↑↓ 选择    Ctrl+P 预览    Enter 复制    Ctrl+D 置顶    Esc 关闭并清空"
+                    }),
+            )
+    }
+}

@@ -1995,6 +1995,7 @@ dependencies = [
  "highlighter-host",
  "platform-win",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

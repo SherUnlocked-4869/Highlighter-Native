@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod clipboard;
 #[cfg(feature = "frame-probe")]
 mod frames;
 mod input;
@@ -641,6 +642,10 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1)
     };
+    if std::env::args_os().any(|arg| arg == "--clipboard") {
+        clipboard::launch();
+        return;
+    }
     let inline = std::env::args_os().any(|arg| arg == "--embedded");
     let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
     let secondary = inline
