@@ -105,6 +105,7 @@ impl Panel {
                 // The original panel starts a new search on each opening.
                 // Leave the history, filters, listener and archive intact.
                 self.query = String::new();
+                self.scan = search::Scan::default();
                 self.search.update(cx, |input, cx| {
                     let end = input.query().encode_utf16().count();
                     if end != 0 || input.composing() {

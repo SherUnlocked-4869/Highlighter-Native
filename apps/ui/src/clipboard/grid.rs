@@ -49,7 +49,7 @@ struct Labels {
     hit: Option<Hit>,
 }
 impl Labels {
-    fn new(item: &Item, image: bool, query: &str) -> Self {
+    fn new(item: &Item, image: bool, query: &str, scan: &search::Scan) -> Self {
         let description = if image {
             item.image_label(false)
         } else {
@@ -63,12 +63,16 @@ impl Labels {
                 Content::Text(text) => Hit::find(text, &query),
                 Content::Files(paths) => Hit::find(&item.preview, &query)
                     .or_else(|| paths.iter().find_map(|path| Hit::find(path, &query))),
+                Content::Saved(_) => scan
+                    .hit(item.id)
+                    .cloned()
+                    .or_else(|| Hit::find(&item.preview, &query)),
                 _ => None,
             }
         };
         Self {
             description: description.into(),
-            preview: item.preview.clone().into(),
+            preview: item.preview.to_string().into(),
             hit,
         }
     }
@@ -87,13 +91,14 @@ impl Labels {
     }
 }
 
-struct Hit {
+#[derive(Clone)]
+pub(super) struct Hit {
     fragment: SharedString,
     hit: Range<usize>,
 }
 
 impl Hit {
-    fn find(text: &str, query: &str) -> Option<Self> {
+    pub(super) fn find(text: &str, query: &str) -> Option<Self> {
         let folded = text.to_lowercase();
         let start = folded.find(query)?;
         let end = start + query.len();
@@ -325,9 +330,11 @@ impl Panel {
             return;
         }
         let mut top = self.item_anchor();
-        let (rows, _) = self
-            .history
-            .filter_view(&self.query, self.category, self.pinned_only);
+        let (rows, _) =
+            self.history
+                .filter_view(&self.query, self.category, self.pinned_only, |id| {
+                    self.scan.matches(id)
+                });
         let old_start = self.limit.saturating_sub(self.rows.len());
         if rows.get(old_start..self.limit) != Some(self.rows.as_slice()) {
             if self.recent.is_some() {
@@ -352,6 +359,7 @@ impl Panel {
         self.invalidate_intent();
         self.reset_grid();
         self.scroll_anchor(top);
+        self.page_fragments(cx);
         cx.notify();
     }
     pub(super) fn item_anchor(&self) -> ListOffset {
@@ -398,6 +406,15 @@ impl Panel {
                 .get(*id)
                 .is_some_and(|item| item.thumbnail.is_some())
         }));
+        self.layout_grid();
+    }
+    pub(super) fn wait_for_search(&mut self) {
+        // Keep existing thumbnails during the short search debounce. No old
+        // hitboxes or row offsets may remain actionable while the list is empty.
+        self.tile_jobs.waiting.clear();
+        self.rows = Rc::default();
+        self.grid.images.clear();
+        self.grid.clear_labels();
         self.layout_grid();
     }
     // The page did not change on resize. Repack its existing image flags only,
@@ -476,7 +493,7 @@ impl Panel {
         let mut labels = self.grid.labels.borrow_mut();
         let label = labels
             .entry(id)
-            .or_insert_with(|| Labels::new(item, image, &self.query));
+            .or_insert_with(|| Labels::new(item, image, &self.query, &self.scan));
         let description = label.description.clone();
         let row = div()
             .id(("clip", id))

@@ -856,6 +856,7 @@ fn prepare_block(
 
 pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
     match content {
+        Content::Saved(record) => prepare(&record.original()?),
         Content::Text(text) => {
             let units = encode(text)?;
             prepare_block(TEXT, units.len() * 2, |out| {

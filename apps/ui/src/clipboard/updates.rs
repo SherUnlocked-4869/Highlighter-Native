@@ -130,6 +130,7 @@ impl Panel {
                     self.sync_preview(cx);
                 }
                 self.reset_grid();
+                self.page_fragments(cx);
                 if !self.rows.is_empty() {
                     self.scroll_anchor(anchor);
                 }
@@ -152,9 +153,18 @@ impl Panel {
         {
             return;
         }
+        if self.search_saved(change, cx) {
+            return;
+        }
+        self.show_results(change, cx);
+    }
+
+    pub(super) fn show_results(&mut self, change: Change, cx: &mut Context<Self>) {
         let (matches, counts) =
             self.history
-                .filter_view(&self.query, self.category, self.pinned_only);
+                .filter_view(&self.query, self.category, self.pinned_only, |id| {
+                    self.scan.matches(id)
+                });
         self.counts = counts;
         let top = self.item_anchor();
         let index_of = |id| matches.iter().position(|&row| row == id);
@@ -210,6 +220,7 @@ impl Panel {
         if !self.rows.is_empty() {
             self.scroll_anchor(update.anchor);
         }
+        self.page_fragments(cx);
         cx.notify();
     }
 

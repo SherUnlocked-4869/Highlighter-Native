@@ -22,6 +22,7 @@ mod placement;
 mod preview;
 #[cfg(feature = "input-probe")]
 mod probe;
+mod search;
 mod sheet;
 mod updates;
 use super::*;
@@ -131,6 +132,7 @@ struct Panel {
     search: Entity<input::TextInput>,
     nav: Navigation,
     query: String,
+    scan: search::Scan,
     category: Category,
     pinned_only: bool,
     counts: [usize; Category::TABS.len()],
@@ -424,6 +426,7 @@ impl Panel {
             search,
             nav,
             query: String::new(),
+            scan: search::Scan::default(),
             category: Category::All,
             pinned_only: false,
             counts: [0; Category::TABS.len()],
@@ -1292,7 +1295,7 @@ impl Render for Panel {
         for old in self.history.retired.drain(..) {
             cx.drop_image(old, Some(&mut *window));
         }
-        self.prepare_sheet();
+        self.prepare_sheet(cx);
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
         let pinned = selected
@@ -1341,7 +1344,8 @@ impl Render for Panel {
                     .track_focus(self.nav.handle(Stop::History))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .focus_visible(|s| s.border_color(rgb(0x1759ae)))
-                    .when(rows.is_empty(), |v| {
+                    .when(rows.is_empty() && self.scan.busy(),|v|v.flex().items_center().justify_center().child("正在搜索…"))
+                    .when(rows.is_empty() && !self.scan.busy(), |v| {
                         v.flex()
                             .flex_col()
                             .items_center()

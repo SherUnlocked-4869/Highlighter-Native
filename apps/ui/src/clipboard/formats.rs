@@ -10,6 +10,7 @@ pub(crate) enum Content {
     Text(String),
     Image(Bitmap),
     Archived(super::history::archive::Photo),
+    Saved(super::history::archive::Record),
     Files(Vec<String>),
 }
 
@@ -33,6 +34,7 @@ impl fmt::Debug for Content {
             Self::Text(_) => f.write_str("Text(..)"),
             Self::Image(image) => fmt::Debug::fmt(image, f),
             Self::Archived(_) => f.write_str("Archived(..)"),
+            Self::Saved(_) => f.write_str("Saved(..)"),
             Self::Files(files) => f.debug_tuple("Files").field(&files.len()).finish(),
         }
     }
@@ -265,7 +267,7 @@ impl Bitmap {
 
 const DROP: usize = 20; // DROPFILES
 pub(super) const MAX_DROP_BYTES: usize = 256 * 1024;
-const MAX_FILES: usize = 128;
+pub(super) const MAX_FILES: usize = 128;
 const MAX_PATH_UNITS: usize = 32_767;
 const BAD_DROP: &str = "文件列表无效或超出上限";
 

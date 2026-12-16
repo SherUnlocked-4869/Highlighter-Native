@@ -17,8 +17,11 @@ use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 const MAGIC: &[u8; 8] = b"HLNCLP01";
 const INDEX: &str = "records.bin";
 mod photos;
+mod records;
 mod sources;
 pub(crate) use photos::Photo;
+pub(crate) use records::Record;
+pub(super) use records::fingerprint;
 pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -134,6 +137,12 @@ impl Meta {
         let mut record = Vec::new();
         record.extend_from_slice(&self.id.to_le_bytes());
         match payload {
+            Content::Saved(text) => {
+                let original = text.original().map_err(|_| bad())?;
+                let bytes = self.save(root, &original)?;
+                text.committed(self.path(root));
+                return Ok(bytes);
+            }
             Content::Text(t) => {
                 record.push(1);
                 record.extend_from_slice(t.as_bytes());
@@ -200,6 +209,7 @@ impl Archive {
             batch.items.iter().rev().map(|(meta, _)| meta.id),
         );
         let mut index = MAGIC.to_vec();
+        let mut records = records::Table::default();
         let mut sources = sources::Names::default();
         index.extend_from_slice(&batch.next.to_le_bytes());
         let mut current = HashSet::new();
@@ -212,6 +222,9 @@ impl Archive {
                         .store(meta.path(&self.root), photo, bytes, batch.tile_budget);
                 }
             }
+            if let Content::Saved(record) = &payload {
+                records.append(record, self.files[&meta.id]);
+            }
             index.extend_from_slice(&meta.id.to_le_bytes());
             index.extend_from_slice(&meta.stamp.to_le_bytes());
             index.push(meta.pinned as u8);
@@ -220,6 +233,7 @@ impl Archive {
         }
         let committed = write(&self.root.join(INDEX), &index, &[])?;
         let source_bytes = sources.save(&self.root, committed.data());
+        let record_bytes = records.save(&self.root, committed.data());
         let mut failed = false;
         self.files.retain(|id, _| {
             if current.contains(id) {
@@ -243,6 +257,7 @@ impl Archive {
         }
         Ok(committed.data().len()
             + source_bytes?
+            + record_bytes
             + self.files.values().sum::<usize>()
             + table
             + self.cache.size())
@@ -276,6 +291,7 @@ impl Writer {
         let entries = || h.items.iter().filter(|item| item.recorded != 0);
         let tile_budget = h.storage.thumbnails_mib << 20;
         if receipt.is_none()
+            && h.disk.load(Ordering::Relaxed) != usize::MAX
             && self.tile_budget == tile_budget
             && entries().map(Meta::of).eq(self.last.iter().cloned())
         {
@@ -326,6 +342,9 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
         let now = now();
         let (mut names, source_bytes) = sources::load(&root, &encrypted).unwrap_or_default();
         let (cache, mut table) = photos::Cache::load(&root, &encrypted).unwrap_or_default();
+        let (mut summaries, mut summary_bytes) =
+            records::load(&root, &encrypted).unwrap_or_default();
+        let mut rebuild_summaries = false;
         archive.cache = cache;
         let mut migrated = false;
         let mut resident = 0;
@@ -352,8 +371,18 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             }
             let (mut item, bytes) = match archive.cache.get(&root, meta) {
                 Some((content, bytes)) => (meta.item(content)?, bytes),
+                None if summaries.contains_key(&id) => {
+                    let (record, bytes) = summaries.remove(&id).ok_or_else(bad)?;
+                    (meta.item(Content::Saved(record))?, bytes)
+                }
                 None => meta.load(&root)?,
             };
+            // Legacy V1 records are decoded one by one and immediately shed
+            // their payload. Repairing the optional summary never rewrites V1.
+            if matches!(item.content, Content::Text(_) | Content::Files(_)) {
+                Record::offload(&mut item, Some(meta.path(&root))).ok_or_else(bad)?;
+                rebuild_summaries = true;
+            }
             // A pre-cache V1 archive is migrated one image at a time on the
             // inbox worker. Neither records.bin nor its originals are rewritten.
             if let Content::Image(image) = &item.content
@@ -370,7 +399,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             }
             archive.files.insert(id, bytes);
             let image = item.thumbnail.is_some();
-            if item.resident() {
+            if image && item.resident() {
                 resident += item.cost;
                 if resident > MAX_PIXELS {
                     return Err(bad());
@@ -378,10 +407,16 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             }
             let used = h.used(image);
             *used += item.cost;
-            if !image && *used > MAX_BYTES {
-                return Err(bad());
-            }
             h.items.push(item);
+        }
+        if rebuild_summaries || summary_bytes == 0 && root.join(records::FILE).exists() {
+            let mut table = records::Table::default();
+            for item in &h.items {
+                if let Content::Saved(record) = &item.content {
+                    table.append(record, archive.files[&item.id]);
+                }
+            }
+            summary_bytes = table.save(&root, &encrypted);
         }
         if table == 0 && (migrated || root.join("pictures.bin").exists()) {
             archive.cache.discard_orphans(&root);
@@ -400,11 +435,15 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
                 + source_bytes
                 + archive.files.values().sum::<usize>()
                 + table
+                + summary_bytes
                 + archive.cache.size(),
             Ordering::Relaxed,
         );
-    } else if root.join("pictures.bin").exists() {
-        archive.cache.discard_orphans(&root);
+    } else {
+        if root.join("pictures.bin").exists() {
+            archive.cache.discard_orphans(&root);
+        }
+        let _ = fs::remove_file(root.join(records::FILE));
     }
     // Rollback builds write only records.bin. A missing or stale source file
     // must not prevent loading the verified originals or their pin state.

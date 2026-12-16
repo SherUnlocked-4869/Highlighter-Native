@@ -182,12 +182,13 @@ pub(super) struct Item {
     pub pinned: bool,
     recorded: u64,
     pub(super) source: Option<Arc<str>>,
-    pub preview: String,
+    pub preview: Arc<str>,
     pub detail: String,
     pub thumbnail: Thumbnail,
     pub ocr: Option<Arc<str>>,
     cost: usize,
-    verified: Option<archive::Photo>,
+    digest: Option<[u8; 32]>,
+    verified: Option<Content>,
 }
 fn link(value: &str) -> bool {
     let Some((scheme, rest)) = value.trim().split_once("://") else {
@@ -202,7 +203,7 @@ fn link(value: &str) -> bool {
 
 impl Item {
     pub(super) fn image_label(&self, preview: bool) -> String {
-        let mut parts = vec![self.preview.clone()];
+        let mut parts = vec![self.preview.to_string()];
         if !preview && let Some(source) = &self.source {
             parts.push(source.to_string());
         }
@@ -229,11 +230,15 @@ impl Item {
         if self.pinned && !row {
             parts.push("已置顶".into());
         }
-        if row
-            && let Content::Files(paths) = &self.content
-            && paths.len() > 1
-        {
-            parts.push(format!("{} 个文件", paths.len()));
+        if row {
+            let count = match &self.content {
+                Content::Files(paths) => paths.len(),
+                Content::Saved(record) if record.kind() == Category::Files => record.count(),
+                _ => 0,
+            };
+            if count > 1 {
+                parts.push(format!("{count} 个文件"));
+            }
         }
         if let Some(source) = &self.source {
             parts.push(source.to_string());
@@ -266,59 +271,77 @@ impl Item {
             Content::Text(_) => Category::Text,
             Content::Image(_) | Content::Archived(_) => Category::Image,
             Content::Files(_) => Category::Files,
+            Content::Saved(record) => record.kind(),
         }
     }
     pub fn new(content: Content) -> Result<Self, &'static str> {
-        let (cost, preview, detail, thumbnail) = match &content {
-            Content::Text(text) => {
-                if text.trim().is_empty() {
-                    return Err("已跳过空白文字");
-                }
-                (
-                    text.len(),
-                    title(text),
-                    format!(
-                        "{}  ·  {} 字符",
-                        if link(text) { "链接" } else { "文本" },
-                        text.chars().count()
-                    ),
-                    Thumbnail::default(),
-                )
-            }
-            Content::Files(paths) => {
-                let head = paths.first().ok_or("未找到文件路径")?;
-                let name = head
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or(head);
-                (
-                    paths.iter().map(String::len).sum(),
-                    title(name),
-                    format!("文件列表  ·  {} 项", paths.len()),
-                    Thumbnail::default(),
-                )
-            }
-            Content::Image(_) | Content::Archived(_) => {
-                let (width, height, source) = match &content {
-                    Content::Image(img) => (img.width(), img.height(), Some(img.clone())),
-                    Content::Archived(photo) => {
-                        let (width, height) = photo.size();
-                        (width, height, None)
+        let (cost, preview, detail, thumbnail): (usize, Arc<str>, String, Thumbnail) =
+            match &content {
+                Content::Text(text) => {
+                    if text.trim().is_empty() {
+                        return Err("已跳过空白文字");
                     }
-                    _ => unreachable!(),
-                };
-                let bytes = width as usize * height as usize * 4;
-                (
-                    bytes,
-                    format!("图片  {width} × {height}"),
-                    format!("位图  ·  {:.1} MiB", bytes as f64 / 1048576.),
-                    Thumbnail::new(source),
-                )
-            }
-        };
+                    (
+                        text.len(),
+                        title(text).into(),
+                        format!(
+                            "{}  ·  {} 字符",
+                            if link(text) { "链接" } else { "文本" },
+                            text.chars().count()
+                        ),
+                        Thumbnail::default(),
+                    )
+                }
+                Content::Files(paths) => {
+                    let head = paths.first().ok_or("未找到文件路径")?;
+                    let name = head
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(head);
+                    (
+                        paths.iter().map(String::len).sum(),
+                        title(name).into(),
+                        format!("文件列表  ·  {} 项", paths.len()),
+                        Thumbnail::default(),
+                    )
+                }
+                Content::Saved(record) => {
+                    let count = record.count();
+                    let detail = match record.kind() {
+                        Category::Text => format!("文本  ·  {count} 字符"),
+                        Category::Link => format!("链接  ·  {count} 字符"),
+                        Category::Files => format!("文件列表  ·  {count} 项"),
+                        _ => return Err("无法读取原记录，历史已保留"),
+                    };
+                    (
+                        record.cost(),
+                        record.preview(),
+                        detail,
+                        Thumbnail::default(),
+                    )
+                }
+                Content::Image(_) | Content::Archived(_) => {
+                    let (width, height, source) = match &content {
+                        Content::Image(img) => (img.width(), img.height(), Some(img.clone())),
+                        Content::Archived(photo) => {
+                            let (width, height) = photo.size();
+                            (width, height, None)
+                        }
+                        _ => unreachable!(),
+                    };
+                    let bytes = width as usize * height as usize * 4;
+                    (
+                        bytes,
+                        format!("图片  {width} × {height}").into(),
+                        format!("位图  ·  {:.1} MiB", bytes as f64 / 1048576.),
+                        Thumbnail::new(source),
+                    )
+                }
+            };
         Ok(Self {
             id: 0,
+            digest: archive::fingerprint(&content),
             content,
             pinned: false,
             recorded: 0,
@@ -341,6 +364,7 @@ impl Item {
                         || self.ocr.as_ref().is_some_and(|text| search.contains(text))
                 }
                 Content::Files(paths) => paths.iter().any(|s| search.contains(s)),
+                Content::Saved(_) => false,
             }
     }
 
@@ -359,15 +383,17 @@ impl Item {
         panel: &gpui::WeakEntity<super::Panel>,
         cx: &mut gpui::AsyncApp,
     ) {
-        let Content::Image(image) = &self.content else {
-            return;
-        };
         let Ok(candidates) = panel.update(cx, |view, _| {
             view.history
                 .items
                 .iter()
-                .filter_map(|item| match &item.content {
-                    Content::Archived(photo) if photo.candidate(image) => Some(photo.clone()),
+                .filter_map(|item| match (&item.content, &self.content) {
+                    (Content::Archived(photo), Content::Image(image)) if photo.candidate(image) => {
+                        Some(item.content.clone())
+                    }
+                    (Content::Saved(record), _) if record.candidate(self) => {
+                        Some(item.content.clone())
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -377,20 +403,28 @@ impl Item {
         if candidates.is_empty() {
             return;
         }
-        let image = image.clone();
+        let original = self.content.clone();
         self.verified = cx
             .background_spawn(async move {
                 candidates
                     .into_iter()
-                    .find(|photo| photo.original().is_ok_and(|data| data == image))
+                    .find(|candidate| match (candidate, &original) {
+                        (Content::Archived(photo), Content::Image(image)) => {
+                            photo.original().is_ok_and(|data| &data == image)
+                        }
+                        (Content::Saved(record), _) => {
+                            record.original().is_ok_and(|data| data == original)
+                        }
+                        _ => false,
+                    })
             })
             .await;
     }
     fn resident(&self) -> bool {
         match &self.content {
             Content::Archived(photo) => photo.pending(),
-            Content::Image(_) => true,
-            _ => false,
+            Content::Saved(record) => record.pending(),
+            _ => true,
         }
     }
 }
@@ -405,6 +439,7 @@ pub(super) struct History {
     pub(super) disk: Arc<AtomicUsize>,
     next_expiration: u64,
     next: usize,
+    pub(super) saved_revision: u64,
     bytes: usize,
     pixels: usize,
     pub retired: Vec<Arc<RenderImage>>,
@@ -532,6 +567,11 @@ impl History {
             if !persistent {
                 return;
             }
+            if matches!(item.content, Content::Text(_) | Content::Files(_)) {
+                if archive::Record::offload(item, None).is_some() {
+                    self.saved_revision = self.saved_revision.wrapping_add(1);
+                }
+            }
             if let Content::Image(image) = &item.content
                 && let Some(photo) = archive::Photo::new(id, image)
             {
@@ -597,22 +637,32 @@ impl History {
         query: &str,
         category: Category,
     ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
-        self.filter_view(query, category, false)
+        self.filter_view(query, category, false, |_| false)
+    }
+    pub(super) fn records(&self) -> Vec<(usize, archive::Record)> {
+        self.items
+            .iter()
+            .filter_map(|item| match &item.content {
+                Content::Saved(record) => Some((item.id, record.clone())),
+                _ => None,
+            })
+            .collect()
     }
     pub fn filter_view(
         &self,
         query: &str,
         category: Category,
         pinned_only: bool,
+        saved_match: impl Fn(usize) -> bool,
     ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
         let mut search = Search::new(query);
         let mut counts = [0; Category::TABS.len()];
         let mut rows = Vec::with_capacity(self.len());
-        for item in self
-            .items
-            .iter()
-            .filter(|item| (!pinned_only || item.pinned) && item.matches(&mut search))
-        {
+        for item in self.items.iter().filter(|item| {
+            (!pinned_only || item.pinned)
+                && (item.matches(&mut search)
+                    || matches!(item.content, Content::Saved(_)) && saved_match(item.id))
+        }) {
             counts[Category::All as usize] += 1;
             counts[item.kind() as usize] += 1;
             if category.matches(item) {
@@ -622,10 +672,10 @@ impl History {
         (rows, counts)
     }
     fn duplicate(&self, incoming: &Item) -> Option<&Item> {
-        self.items
-            .iter()
-            .find(|v| v.cost == incoming.cost && (v.content == incoming.content ||
-                matches!(&v.content, Content::Archived(photo) if Some(photo) == incoming.verified.as_ref())))
+        self.items.iter().find(|v| {
+            v.cost == incoming.cost
+                && (v.content == incoming.content || Some(&v.content) == incoming.verified.as_ref())
+        })
     }
     #[cfg(test)]
     fn accepts(&self, category: Category, incoming: &Item) -> bool {
@@ -756,7 +806,12 @@ impl History {
             if !category.matches(visible) {
                 return Err("与当前分类不符，切到「全部」后请重新发送");
             }
-            if !visible.matches(&mut Search::new(query)) {
+            let searchable = if matches!(visible.content, Content::Saved(_)) {
+                &incoming
+            } else {
+                visible
+            };
+            if !searchable.matches(&mut Search::new(query)) {
                 return Err("不符合当前搜索，清除搜索词后请重新发送");
             }
         }
@@ -782,8 +837,8 @@ impl History {
             .iter()
             .filter(|v| {
                 v.thumbnail.is_some() == image
-                    && (kept(v) || matches!(v.content, Content::Archived(_)))
-                    && (!image || v.resident())
+                    && (kept(v) || matches!(v.content, Content::Archived(_) | Content::Saved(_)))
+                    && v.resident()
             })
             .map(|v| v.cost)
             .sum();
@@ -795,20 +850,17 @@ impl History {
         {
             return Err(full);
         }
-        let mut resident = if image {
-            self.items
-                .iter()
-                .filter(|v| v.resident())
-                .map(|v| v.cost)
-                .sum()
-        } else {
-            self.bytes
-        };
+        let mut resident: usize = self
+            .items
+            .iter()
+            .filter(|v| v.thumbnail.is_some() == image && v.resident())
+            .map(|v| v.cost)
+            .sum();
         while resident + incoming.cost > limit {
             let Some(old) = self.items.iter().rev().find(|v| {
                 !kept(v)
                     && v.thumbnail.is_some() == image
-                    && !matches!(v.content, Content::Archived(_))
+                    && !matches!(v.content, Content::Archived(_) | Content::Saved(_))
             }) else {
                 break;
             };

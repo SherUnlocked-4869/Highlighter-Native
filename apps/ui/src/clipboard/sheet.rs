@@ -7,6 +7,8 @@ pub(super) struct Sheet {
     pub(super) ocr: Option<bool>,
     pub(super) initial_status: &'static str,
     text: SharedString,
+    load: Option<Task<()>>,
+    error: Option<&'static str>,
     lines: usize,
     truncated: bool,
     anchor: usize,
@@ -16,6 +18,19 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
+    fn fill(&mut self, text: &str) {
+        // Only the read-only detail is bounded. Copy and paste use the original.
+        let end = if self.ocr.is_none() {
+            text.floor_char_boundary(64 * 1024)
+        } else {
+            text.len()
+        };
+        self.truncated = end < text.len();
+        self.text = text[..end].replace("\r\n", "\n").replace('\r', "\n").into();
+        if self.ocr.is_some() {
+            self.lines = self.text.lines().count();
+        }
+    }
     // The detail may hold 64 KiB and OCR may be even longer. Keep the last
     // wrap width during a drag, then reflow once at the final client width.
     pub(super) fn reflow(&mut self, resizing: bool, scroll: &gpui::ScrollHandle) {
@@ -34,8 +49,12 @@ impl Sheet {
 }
 
 impl Panel {
-    pub(super) fn prepare_sheet(&mut self) {
-        if !self.preview || !self.sheet.text.is_empty() {
+    pub(super) fn prepare_sheet(&mut self, cx: &mut Context<Self>) {
+        if !self.preview
+            || !self.sheet.text.is_empty()
+            || self.sheet.load.is_some()
+            || self.sheet.error.is_some()
+        {
             return;
         }
         let Some(item) = self.selected.and_then(|id| self.history.get(id)) else {
@@ -43,6 +62,37 @@ impl Panel {
         };
         let files;
         let text: &str = match &item.content {
+            Content::Saved(record) => {
+                let record = record.clone();
+                let id = item.id;
+                let revision = self.preview_revision;
+                self.sheet.load = Some(cx.spawn(async move |panel, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            match record.original()? {
+                                Content::Text(text) => Ok(text),
+                                Content::Files(paths) => Ok(paths.join("\n")),
+                                _ => Err("无法读取原记录，历史已保留"),
+                            }
+                        })
+                        .await;
+                    let _ = panel.update(cx, |panel, cx| {
+                        if !panel.preview
+                            || panel.preview_revision != revision
+                            || panel.selected != Some(id)
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(text) => panel.sheet.fill(&text),
+                            Err(reason) => panel.sheet.error = Some(reason),
+                        }
+                        panel.sheet.load.take();
+                        cx.notify();
+                    });
+                }));
+                return;
+            }
             Content::Image(_) | Content::Archived(_) if self.sheet.ocr.is_some() => {
                 let Some(text) = &self.extracted else { return };
                 text
@@ -54,17 +104,7 @@ impl Panel {
                 &files
             }
         };
-        // Only the read-only detail is bounded. Copy and paste use the original.
-        let end = if self.sheet.ocr.is_none() {
-            text.floor_char_boundary(64 * 1024)
-        } else {
-            text.len()
-        };
-        self.sheet.truncated = end < text.len();
-        self.sheet.text = text[..end].replace("\r\n", "\n").replace('\r', "\n").into();
-        if self.sheet.ocr.is_some() {
-            self.sheet.lines = self.sheet.text.lines().count();
-        }
+        self.sheet.fill(text);
     }
 
     pub(super) fn selected_text(&self) -> Option<String> {
@@ -190,7 +230,11 @@ impl Panel {
                     .font_family("Consolas")
                     .text_size(px(11.5))
                     .line_height(px(19.))
-                    .child(self.selectable(cx)),
+                    .when(self.sheet.load.is_some(), |d| d.child("正在读取…"))
+                    .when_some(self.sheet.error, |d, reason| d.child(reason))
+                    .when(!self.sheet.text.is_empty(), |d| {
+                        d.child(self.selectable(cx))
+                    }),
             )
             .when(self.sheet.truncated, |d| {
                 d.child(home::note("详情仅显示前 64 KiB，复制时保留完整原文。"))
