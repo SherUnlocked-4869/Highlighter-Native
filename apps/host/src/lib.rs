@@ -2,8 +2,9 @@ mod surface;
 use platform_win::*;
 use std::{
     cell::RefCell,
+    io::Write,
     os::windows::process::CommandExt,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     ptr::null_mut,
 };
 use windows_sys::{
@@ -24,6 +25,8 @@ struct Host {
     hotkey: Option<bool>,
     child: Option<Child>,
     embedded: Option<async_channel::Sender<()>>,
+    warm_signal: Option<async_channel::Sender<()>>,
+    warm: bool,
     bench: bool,
 }
 thread_local! {static STATE:RefCell<Host>=RefCell::new(Host::default());}
@@ -33,11 +36,16 @@ fn open_ui() {
         return;
     }
     STATE.with_borrow_mut(|s| {
-        if s.bench
-            || s.child
-                .as_mut()
-                .is_some_and(|p| !matches!(p.try_wait(), Ok(Some(_))))
+        if s.bench {
+            return;
+        }
+        if s.child
+            .as_mut()
+            .is_some_and(|p| !matches!(p.try_wait(), Ok(Some(_))))
         {
+            if let Some(tx) = &s.warm_signal {
+                let _ = tx.try_send(());
+            }
             return;
         }
         if let Some(tx) = &s.embedded {
@@ -45,11 +53,25 @@ fn open_ui() {
             return;
         }
         if let Ok(path) = std::env::current_exe() {
-            s.child = Command::new(path.with_file_name("highlighter-native.exe"))
-                .arg("--secondary")
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .ok();
+            let mut cmd = Command::new(path.with_file_name("highlighter-native.exe"));
+            cmd.arg("--secondary").creation_flags(CREATE_NO_WINDOW);
+            s.warm_signal = None;
+            if s.warm {
+                cmd.arg("--warm-ui").stdin(Stdio::piped());
+            }
+            s.child = cmd.spawn().ok();
+            if let Some(mut pipe) = s.child.as_mut().and_then(|p| p.stdin.take()) {
+                // Private, inherited, one-way wakeup only. EOF ends the UI along with its owner.
+                let (tx, rx) = async_channel::bounded(1);
+                s.warm_signal = Some(tx);
+                std::thread::spawn(move || {
+                    while rx.recv_blocking().is_ok() {
+                        if pipe.write_all(b"A1").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
         }
     })
 }
@@ -275,6 +297,8 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             hotkey,
             child: None,
             embedded,
+            warm: flag("--warm"),
+            warm_signal: None,
             bench,
         });
         if Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
@@ -290,7 +314,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         Shell_NotifyIconW(NIM_DELETE, &icon);
         DestroyWindow(hwnd);
-        if let Some(child) = STATE.take().child {
+        let mut state = STATE.take();
+        state.warm_signal.take();
+        if let Some(child) = state.child.take() {
             close_child(child);
         }
         CloseHandle(lock);

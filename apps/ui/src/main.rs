@@ -209,6 +209,7 @@ fn main() {
         std::process::exit(1)
     };
     let inline = std::env::args_os().any(|arg| arg == "--embedded");
+    let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
     let secondary = inline || std::env::args_os().any(|arg| arg == "--secondary");
     let commands = if inline {
         let (tx, rx) = async_channel::bounded(1);
@@ -216,6 +217,19 @@ fn main() {
         if rx.recv_blocking().is_err() {
             return;
         }
+        Some(rx)
+    } else if warm {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut pipe = std::io::stdin().lock();
+            let mut signal = [0; 2];
+            while pipe.read_exact(&mut signal).is_ok() && signal == *b"A1" {
+                if tx.send_blocking(()).is_err() {
+                    break;
+                }
+            }
+        });
         Some(rx)
     } else {
         None
@@ -229,6 +243,25 @@ fn main() {
         ]);
         if let Some(commands) = commands {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
+            if warm {
+                let mut expiry = None;
+                cx.on_window_closed(move |cx, _| {
+                    if cx.windows().is_empty() {
+                        let timer = cx
+                            .background_executor()
+                            .timer(std::time::Duration::from_secs(60));
+                        expiry.replace(cx.spawn(async move |cx| {
+                            timer.await;
+                            cx.update(|cx| {
+                                if cx.windows().is_empty() {
+                                    cx.quit()
+                                }
+                            });
+                        }));
+                    }
+                })
+                .detach();
+            }
             cx.spawn(async move |cx| {
                 while commands.recv().await.is_ok() {
                     cx.update(|cx| {

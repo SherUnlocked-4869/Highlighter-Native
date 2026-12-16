@@ -37,9 +37,15 @@ fn wait_window(pid: u32, host: bool) -> io::Result<HWND> {
     Err(io::Error::other("visible window timed out"))
 }
 
-fn measure(inline: bool, round: u32) -> io::Result<()> {
+fn measure(inline: bool, round: u32, warm: bool) -> io::Result<()> {
     let screen = secondary().ok_or(io::Error::other("no secondary"))?;
-    let label = if inline { "inline" } else { "split" };
+    let label = if inline {
+        "inline"
+    } else if warm {
+        "warm"
+    } else {
+        "split"
+    };
     let path = std::env::current_exe()?.with_file_name(if inline {
         "highlighter-native.exe"
     } else {
@@ -49,6 +55,7 @@ fn measure(inline: bool, round: u32) -> io::Result<()> {
         .creation_flags(0x08000000)
         .arg("--layout-probe")
         .args(inline.then_some("--embedded"))
+        .args(warm.then_some("--warm"))
         .spawn()?;
     let pid = child.id();
     let result = unsafe {
@@ -89,13 +96,24 @@ fn measure(inline: bool, round: u32) -> io::Result<()> {
                 PostMessageW(window, WM_CLOSE, 0, 0);
                 sleep(Duration::from_millis(600));
                 let closed = snapshot(pid)?;
-                if IsWindow(window) != 0 || closed.processes != 1 {
+                if IsWindow(window) != 0 || closed.processes != if warm { 2 } else { 1 } {
                     return Err(io::Error::other("window still present"));
                 }
                 println!(
                     "{label},{round},{attempt},{elapsed},{},{},{},{}",
                     base.private, opened.private, closed.private, opened.processes
                 );
+            }
+            if warm {
+                sleep(Duration::from_secs(61));
+                let end = snapshot(pid)?;
+                println!(
+                    "after_61s_private_bytes={} processes={}",
+                    end.private, end.processes
+                );
+                if end.processes != 1 {
+                    return Err(io::Error::other("UI did not expire"));
+                }
             }
             Ok(())
         })()
@@ -121,8 +139,11 @@ pub fn compare(rounds: u32) -> io::Result<()> {
     println!("mode,round,attempt,visible_us,before_bytes,opened_bytes,closed_bytes,process_count");
     for round in 0..rounds {
         let first = round % 2 == 0;
-        measure(first, round)?;
-        measure(!first, round)?;
+        measure(first, round, false)?;
+        measure(!first, round, false)?;
     }
     Ok(())
+}
+pub fn warm() -> io::Result<()> {
+    measure(false, 0, true)
 }
