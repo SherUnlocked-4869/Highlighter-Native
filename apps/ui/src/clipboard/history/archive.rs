@@ -16,6 +16,7 @@ use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
 const MAGIC: &[u8; 8] = b"HLNCLP01";
 const INDEX: &str = "records.bin";
+mod sources;
 pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -28,18 +29,23 @@ fn bad() -> io::Error {
 
 struct Blob(CRYPT_INTEGER_BLOB);
 impl Blob {
-    fn transform(input: &[u8], seal: bool) -> io::Result<Self> {
+    fn transform(input: &[u8], seal: bool, entropy: &[u8]) -> io::Result<Self> {
         let src = CRYPT_INTEGER_BLOB {
             cbData: input.len().try_into().map_err(|_| bad())?,
             pbData: input.as_ptr().cast_mut(),
         };
         let mut dst = Self(CRYPT_INTEGER_BLOB::default());
+        let extra = CRYPT_INTEGER_BLOB {
+            cbData: entropy.len().try_into().map_err(|_| bad())?,
+            pbData: entropy.as_ptr().cast_mut(),
+        };
+        let extra: *const CRYPT_INTEGER_BLOB = if entropy.is_empty() { null() } else { &extra };
         let ok = unsafe {
             if seal {
                 CryptProtectData(
                     &src,
                     null(),
-                    null(),
+                    extra,
                     null(),
                     null(),
                     CRYPTPROTECT_UI_FORBIDDEN,
@@ -49,7 +55,7 @@ impl Blob {
                 CryptUnprotectData(
                     &src,
                     null_mut(),
-                    null(),
+                    extra,
                     null(),
                     null(),
                     CRYPTPROTECT_UI_FORBIDDEN,
@@ -73,7 +79,7 @@ impl Drop for Blob {
         }
     }
 }
-fn read(path: &Path, limit: usize) -> io::Result<(Blob, usize)> {
+fn read(path: &Path, limit: usize, entropy: &[u8]) -> io::Result<(Blob, Vec<u8>)> {
     let mut encrypted = Vec::new();
     fs::File::open(path)?
         .take(limit as u64 + 8193)
@@ -81,14 +87,14 @@ fn read(path: &Path, limit: usize) -> io::Result<(Blob, usize)> {
     if encrypted.len() > limit + 8192 {
         return Err(bad());
     }
-    let b = Blob::transform(&encrypted, false)?;
+    let b = Blob::transform(&encrypted, false, entropy)?;
     if b.data().len() > limit {
         return Err(bad());
     }
-    Ok((b, encrypted.len()))
+    Ok((b, encrypted))
 }
-fn write(path: &Path, data: &[u8]) -> io::Result<usize> {
-    let blob = Blob::transform(data, true)?;
+fn write(path: &Path, data: &[u8], entropy: &[u8]) -> io::Result<Blob> {
+    let blob = Blob::transform(data, true, entropy)?;
     let stage = path.with_extension(format!("{}.pending", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .create_new(true)
@@ -100,14 +106,15 @@ fn write(path: &Path, data: &[u8]) -> io::Result<usize> {
     if result.is_err() {
         let _ = fs::remove_file(stage);
     }
-    result.map(|_| blob.data().len())
+    result.map(|_| blob)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Meta {
     id: usize,
     stamp: u64,
     pinned: bool,
+    source: Option<Arc<str>>,
 }
 impl Meta {
     fn of(item: &Item) -> Self {
@@ -115,12 +122,13 @@ impl Meta {
             id: item.id,
             stamp: item.recorded,
             pinned: item.pinned,
+            source: item.source.clone(),
         }
     }
-    fn path(self, root: &Path) -> PathBuf {
+    fn path(&self, root: &Path) -> PathBuf {
         root.join(format!("{:016x}.dat", self.id))
     }
-    fn save(self, root: &Path, payload: &Content) -> io::Result<usize> {
+    fn save(&self, root: &Path, payload: &Content) -> io::Result<usize> {
         let mut record = Vec::new();
         record.extend_from_slice(&self.id.to_le_bytes());
         match payload {
@@ -138,10 +146,12 @@ impl Meta {
                 img.write_dib(&mut record[9..]);
             }
         }
-        write(&self.path(root), &record)
+        Ok(write(&self.path(root), &record, &[])?.data().len())
     }
-    fn load(self, root: &Path) -> io::Result<(Item, usize)> {
-        let (blob, bytes_on_disk) = read(&self.path(root), formats::MAX_DIB_BYTES + 9)?;
+    fn load(&self, root: &Path) -> io::Result<(Item, usize)> {
+        let (blob, encrypted) = read(&self.path(root), formats::MAX_DIB_BYTES + 9, &[])?;
+        let bytes_on_disk = encrypted.len();
+        drop(encrypted);
         let data = blob.data();
         if data.len() < 10 || data[..8] != self.id.to_le_bytes() {
             return Err(bad());
@@ -159,6 +169,7 @@ impl Meta {
         item.id = self.id;
         item.pinned = self.pinned;
         item.recorded = self.stamp;
+        item.source = self.source.clone();
         Ok((item, bytes_on_disk))
     }
 }
@@ -176,6 +187,7 @@ impl Archive {
     fn save(&mut self, batch: Batch) -> io::Result<usize> {
         fs::create_dir_all(&self.root)?;
         let mut index = MAGIC.to_vec();
+        let mut sources = sources::Names::default();
         index.extend_from_slice(&batch.next.to_le_bytes());
         let mut current = HashSet::new();
         for (meta, payload) in batch.items {
@@ -186,9 +198,11 @@ impl Archive {
             index.extend_from_slice(&meta.id.to_le_bytes());
             index.extend_from_slice(&meta.stamp.to_le_bytes());
             index.push(meta.pinned as u8);
+            sources.append(&meta);
             current.insert(meta.id);
         }
-        let index_bytes = write(&self.root.join(INDEX), &index)?;
+        let committed = write(&self.root.join(INDEX), &index, &[])?;
+        let source_bytes = sources.save(&self.root, committed.data());
         let mut failed = false;
         self.files.retain(|id, _| {
             if current.contains(id) {
@@ -207,7 +221,7 @@ impl Archive {
         if failed {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(index_bytes + self.files.values().sum::<usize>())
+        Ok(committed.data().len() + source_bytes? + self.files.values().sum::<usize>())
     }
 }
 
@@ -235,7 +249,7 @@ impl Writer {
     }
     fn enqueue(&mut self, h: &History, receipt: Option<Sender<bool>>) {
         let entries = || h.items.iter().filter(|item| item.recorded != 0);
-        if receipt.is_none() && entries().map(Meta::of).eq(self.last.iter().copied()) {
+        if receipt.is_none() && entries().map(Meta::of).eq(self.last.iter().cloned()) {
             return;
         }
         self.last = entries().map(Meta::of).collect();
@@ -268,7 +282,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let mut last = Vec::new();
     let path = root.join(INDEX);
     if path.try_exists()? {
-        let (blob, index_bytes) = read(&path, 16 + MAX_INDEX * 17)?;
+        let (blob, encrypted) = read(&path, 16 + MAX_INDEX * 17, &[])?;
         let data = blob.data();
         if data.len() < 16 || data[..8] != *MAGIC || (data.len() - 16) % 17 != 0 {
             return Err(bad());
@@ -278,6 +292,7 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             return Err(bad());
         }
         let now = now();
+        let (mut names, source_bytes) = sources::load(&root, &encrypted).unwrap_or_default();
         let mut ordinary = 0;
         for row in data[16..].chunks_exact(17) {
             let id = usize::from_le_bytes(row[..8].try_into().unwrap());
@@ -289,8 +304,10 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
                 id,
                 stamp,
                 pinned: row[16] == 1,
+                source: names.remove(&(id, stamp)),
             };
             last.push(meta);
+            let meta = last.last().unwrap();
             if !meta.pinned {
                 if now.saturating_sub(stamp) >= limits.days * 86400 || ordinary >= limits.ordinary {
                     continue;
@@ -308,9 +325,14 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             h.items.push(item);
         }
         h.disk.store(
-            index_bytes + archive.files.values().sum::<usize>(),
+            encrypted.len() + source_bytes + archive.files.values().sum::<usize>(),
             Ordering::Relaxed,
         );
+    }
+    // Rollback builds write only records.bin. A missing or stale source file
+    // must not prevent loading the verified originals or their pin state.
+    if !h.items.iter().any(|item| item.source.is_some()) {
+        let _ = sources::remove(&root);
     }
     h.apply_limits(limits);
     let disk = h.disk.clone();

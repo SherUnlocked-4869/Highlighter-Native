@@ -286,11 +286,13 @@ async fn read(
     cx: &gpui::AsyncApp,
 ) -> Result<Item, &'static str> {
     cx.background_spawn(async move {
-        let content = native::collect(&request, options)?;
+        let (content, source) = native::collect(&request, options)?;
         if !request.active() {
             return Err("已取消收录");
         }
-        Item::new(content)
+        let mut item = Item::new(content)?;
+        item.source = source;
+        Ok(item)
     })
     .await
 }
@@ -530,10 +532,15 @@ impl Panel {
                 self.refresh(self.selected, cx);
             }
             let keep = self.selected.filter(|_| background);
-            match result.and_then(|item| self.history.insert_preserving(item, keep)) {
-                Ok(id) => {
-                    if matches!(origin, ReadOrigin::Listener) && self.archive.is_some() {
-                        self.history.recorded(id);
+            match result.and_then(|item| {
+                let source = item.source.clone();
+                self.history
+                    .insert_preserving(item, keep)
+                    .map(|id| (id, source))
+            }) {
+                Ok((id, source)) => {
+                    if matches!(origin, ReadOrigin::Listener) {
+                        self.history.recorded(id, source, self.archive.is_some());
                     }
                     let interrupted = self.publishing || self.pending_copy.is_some();
                     let change = if background {

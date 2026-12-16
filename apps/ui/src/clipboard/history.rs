@@ -172,6 +172,7 @@ pub(super) struct Item {
     pub content: Content,
     pub pinned: bool,
     recorded: u64,
+    pub(super) source: Option<Arc<str>>,
     pub preview: String,
     pub detail: String,
     pub thumbnail: Thumbnail,
@@ -192,6 +193,9 @@ fn link(value: &str) -> bool {
 impl Item {
     pub(super) fn image_label(&self, preview: bool) -> String {
         let mut parts = vec![self.preview.clone()];
+        if !preview && let Some(source) = &self.source {
+            parts.push(source.to_string());
+        }
         if let Some(time) = super::native::recorded_time(self.recorded) {
             parts.push(if preview {
                 format!("创建于 {time}")
@@ -199,20 +203,39 @@ impl Item {
                 time
             });
         }
+        if preview && let Some(source) = &self.source {
+            parts.push(source.to_string());
+        }
         if self.pinned {
             parts.push("已置顶".into());
         }
         parts.join(" · ")
     }
     pub(super) fn detail_label(&self) -> String {
+        self.text_label(false)
+    }
+    pub(super) fn text_label(&self, row: bool) -> String {
         let mut parts = Vec::new();
         if self.pinned {
             parts.push("已置顶".into());
         }
+        if row
+            && let Content::Files(paths) = &self.content
+            && paths.len() > 1
+        {
+            parts.push(format!("{} 个文件", paths.len()));
+        }
+        if let Some(source) = &self.source {
+            parts.push(source.to_string());
+        }
         if let Some(time) = super::native::recorded_time(self.recorded) {
             parts.push(time);
         }
-        parts.push(if self.cost >= 1024 {
+        parts.push(if self.cost >= 1024 * 1024 {
+            format!("{:.1} MiB", self.cost as f64 / 1048576.)
+        } else if self.cost >= 10 * 1024 {
+            format!("{:.0} KiB", self.cost as f64 / 1024.)
+        } else if self.cost >= 1024 {
             format!("{:.1} KiB", self.cost as f64 / 1024.)
         } else {
             format!("{} B", self.cost)
@@ -281,6 +304,7 @@ impl Item {
             content,
             pinned: false,
             recorded: 0,
+            source: None,
             preview,
             detail,
             thumbnail,
@@ -401,8 +425,14 @@ impl History {
     pub(super) fn expire(&mut self) -> bool {
         self.next_expiration <= archive::now() && self.apply_limits(self.limits)
     }
-    pub(super) fn recorded(&mut self, id: usize) {
+    pub(super) fn recorded(&mut self, id: usize, source: Option<Arc<str>>, persistent: bool) {
         if let Some(item) = self.items.iter_mut().find(|v| v.id == id) {
+            // A duplicate may be copied from a different application. Unknown
+            // provenance must clear the prior association, even in the same second.
+            item.source = source;
+            if !persistent {
+                return;
+            }
             item.recorded = archive::now();
             self.next_expiration = self
                 .next_expiration

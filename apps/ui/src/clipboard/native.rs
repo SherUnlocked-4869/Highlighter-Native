@@ -695,15 +695,30 @@ fn decode(bytes: &[u8]) -> Result<String, &'static str> {
     Err(INVALID)
 }
 
-fn source_name(owner: HWND) -> Option<String> {
+fn owner_process(owner: HWND) -> Option<(u32, u32)> {
+    if owner.is_null() {
+        return None;
+    }
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(owner, &mut pid) };
+    (pid != 0 && thread != 0).then_some((pid, thread))
+}
+
+pub(super) fn valid_source(name: &str) -> bool {
+    (5..=128).contains(&name.len())
+        && name.ends_with(".exe")
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        && name.to_lowercase() == name
+}
+
+fn source_name(pid: u32) -> Option<Arc<str>> {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     unsafe {
-        let mut pid = 0;
-        if owner.is_null() || GetWindowThreadProcessId(owner, &mut pid) == 0 || pid == 0 {
-            return None;
-        }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
             return None;
@@ -719,14 +734,15 @@ fn source_name(owner: HWND) -> Option<String> {
             .get(..n as usize)?
             .rsplit(|c| *c == 92 || *c == 47)
             .next()?;
-        if exe.is_empty() {
-            return None;
-        }
-        Some(String::from_utf16(exe).ok()?.to_lowercase())
+        let name = String::from_utf16(exe).ok()?.to_lowercase();
+        valid_source(&name).then(|| Arc::from(name))
     }
 }
 
-pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'static str> {
+pub(super) fn collect(
+    request: &ReadRequest,
+    options: u32,
+) -> Result<(Content, Option<Arc<str>>), &'static str> {
     // Keep the sequence from the user's action or notification, even when
     // this work was queued and a different owner has copied in the meantime.
     request.check()?;
@@ -735,16 +751,20 @@ pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'
     if !unchanged(expected, owner) {
         return Err(CHANGED);
     }
+    // The foreground application may already have changed. Attribute only
+    // to a stable clipboard owner, never to the focused window or its title.
+    let identity = owner_process(owner);
+    let source = identity.and_then(|(pid, _)| source_name(pid));
     if !request.exclusions.is_empty() {
-        let source = source_name(owner).ok_or("剪贴板来源无法识别，已跳过")?;
-        if request.exclusions.contains(&source) {
+        let source = source.as_deref().ok_or("剪贴板来源无法识别，已跳过")?;
+        if request.exclusions.iter().any(|name| name == source) {
             return Err("已跳过排除应用的内容");
         }
     }
     let window = Window::new()?;
     request.check()?;
     let opened = open(&window)?;
-    if !unchanged(expected, owner) {
+    if !unchanged(expected, owner) || identity != owner_process(owner) {
         return Err(CHANGED);
     }
     let format = check_formats(request)?
@@ -760,7 +780,7 @@ pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'
         return Err("已跳过未开启的类型");
     }
     // Reading a delayed-rendered policy flag can itself change the sequence.
-    if !unchanged(expected, owner) {
+    if !unchanged(expected, owner) || identity != owner_process(owner) {
         return Err(CHANGED);
     }
     request.check()?;
@@ -774,11 +794,11 @@ pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'
             _ => Err("不支持此格式"),
         }
     })?;
-    if !unchanged(expected, owner) {
+    if !unchanged(expected, owner) || identity != owner_process(owner) {
         return Err(CHANGED);
     }
     opened.finish()?;
-    Ok(content)
+    Ok((content, source))
 }
 
 fn encode(text: &str) -> Result<Vec<u16>, &'static str> {
