@@ -70,7 +70,10 @@ impl Canvas {
         if display.is_null() || width <= 0 || height <= 0 {
             return None;
         }
-        if self.pinned || !self.editing {
+        // Before the selection is committed, the mask is also multi-pass:
+        // a solid fill followed by AlphaBlend and the magnifier. Showing
+        // any one of those passes directly makes the swept edge flash.
+        if self.pinned {
             return self.paint_layers(hwnd, display, dirty);
         }
         // Keep narrow strips in one transfer. A large selection or a full

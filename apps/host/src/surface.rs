@@ -1028,8 +1028,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         {
                             if c.editor.tool == Tool::Text {
                                 c.editor.begin_text(a, p, wp & SHIFT_HELD != 0);
-                            } else {
-                                c.editor.begin(p);
+                            } else if c.begin_stroke(hwnd, p) {
+                                return;
                             }
                         }
                         InvalidateRect(hwnd, null_mut(), 0);
@@ -1132,14 +1132,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         // Text placement only changes the image on release.
                         redraw = done;
                     } else {
-                        let a = c.selection;
-                        redraw = c.editor.extend(
-                            (
-                                source_point.0.clamp(a.x, a.x + (a.w - 1).max(0)),
-                                source_point.1.clamp(a.y, a.y + (a.h - 1).max(0)),
-                            ),
-                            done,
-                        );
+                        redraw = c.extend_stroke(hwnd, source_point, done);
                     }
                     if redraw && !done && c.editor.previewing_annotation() {
                         c.invalidate_annotation(hwnd, before);

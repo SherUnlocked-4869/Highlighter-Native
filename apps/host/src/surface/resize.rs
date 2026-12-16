@@ -122,6 +122,15 @@ impl Canvas {
             && !self.editor.hide_tools
     }
 
+    pub(super) fn invalidate_handles(&self, hwnd: HWND) {
+        for side in HANDLES {
+            let r = handle(self.selection, self.screen, side);
+            unsafe {
+                InvalidateRect(hwnd, &r, 0);
+            }
+        }
+    }
+
     pub(super) fn handles(&self, dc: HDC, a: Area) {
         unsafe {
             SelectObject(dc, GetStockObject(WHITE_BRUSH));

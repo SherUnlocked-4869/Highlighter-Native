@@ -558,7 +558,7 @@ impl Canvas {
             })
     }
 
-    fn invalidate_hover(&self, hwnd: HWND, action: Option<Action>) {
+    pub(super) fn invalidate_hover(&self, hwnd: HWND, action: Option<Action>) {
         let Some(action) = action else {
             return;
         };

@@ -60,6 +60,10 @@ impl Editor {
             (None, Some(drag)) => (&drag.preview, false),
             _ => return None,
         };
+        self.item_damage(crop, item, drawing)
+    }
+
+    fn item_damage(&self, crop: Area, item: &Shape, drawing: bool) -> Option<Area> {
         let mut damage = item.paint_bounds(crop, drawing)?;
         if matches!(item.tool, Tool::Mask | Tool::Mosaic) {
             // A redaction covering even part of a lens source switches the
@@ -85,7 +89,82 @@ impl Editor {
 }
 
 impl Canvas {
+    // Return true when the partial update replaces the full-window redraw.
+    pub(in crate::surface) fn begin_stroke(&mut self, hwnd: HWND, point: Pt) -> bool {
+        let first = self.adjustable();
+        let local = self.editor.reedit.is_none() && self.editor.selected.is_none();
+        if local {
+            // The history toggle disappears while dragging. Invalidate its
+            // old position while the pre-stroke layout is still available.
+            self.invalidate_hover(hwnd, Some(Action::SkipHistory));
+        }
+        self.editor.begin(point);
+        if !local || self.editor.draft.is_none() {
+            return false;
+        }
+        if first {
+            self.invalidate_handles(hwnd);
+            let caption = RECT {
+                left: 0,
+                top: 0,
+                right: self.screen.w,
+                bottom: 48,
+            };
+            unsafe {
+                InvalidateRect(hwnd, &caption, 0);
+            }
+        }
+        let bounds = self.editor.annotation_damage(self.selection);
+        self.invalidate_changes(hwnd, bounds, bounds);
+        true
+    }
+
+    // Include the release point even if no WM_MOUSEMOVE preceded it.
+    // Editor::extend moves the draft into the document on commit.
+    pub(in crate::surface) fn extend_stroke(&mut self, hwnd: HWND, p: Pt, done: bool) -> bool {
+        let a = self.selection;
+        let point = (
+            p.0.clamp(a.x, a.x + (a.w - 1).max(0)),
+            p.1.clamp(a.y, a.y + (a.h - 1).max(0)),
+        );
+        let e = &self.editor;
+        if !done
+            || e.draft.is_none()
+            || e.reedit.is_some()
+            || e.selected.is_some()
+            || e.status.is_some()
+        {
+            return self.editor.extend(point, done);
+        }
+        let before = e.annotation_damage(a);
+        let count = e.items.len();
+        let undo = e.cursor == 0;
+        let redo = !e.redo.is_empty();
+        if !self.editor.extend(point, true) {
+            return false;
+        }
+        let Some(item) = self.editor.items.get(count) else {
+            return true;
+        };
+        let after = self.editor.item_damage(a, item, true);
+        self.invalidate_changes(hwnd, before, after);
+        if !self.editor.hide_tools {
+            self.invalidate_hover(hwnd, Some(Action::SkipHistory));
+            if undo {
+                self.invalidate_hover(hwnd, Some(Action::Undo));
+            }
+            if redo {
+                self.invalidate_hover(hwnd, Some(Action::Redo));
+            }
+        }
+        false
+    }
+
     pub(in crate::surface) fn invalidate_annotation(&self, hwnd: HWND, before: Option<Area>) {
+        self.invalidate_changes(hwnd, before, self.editor.annotation_damage(self.selection));
+    }
+
+    fn invalidate_changes(&self, hwnd: HWND, before: Option<Area>, after: Option<Area>) {
         let invalidate = |a: Area| {
             let mut r = self.view_point(RECT {
                 left: a.x,
@@ -99,7 +178,7 @@ impl Canvas {
                 InvalidateRect(hwnd, &r, 0);
             }
         };
-        match (before, self.editor.annotation_damage(self.selection)) {
+        match (before, after) {
             (Some(from), Some(to)) => {
                 invalidate(from);
                 if from != to {
