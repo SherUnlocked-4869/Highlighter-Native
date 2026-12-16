@@ -361,7 +361,7 @@ fn position(old: &Canvas, new: &mut Canvas) {
 
 // Recognition uses a separate, undecorated result. The editor's shaped
 // window must not be converted to a pin or orphan the hidden original.
-pub(super) fn recognize(hwnd: HWND, translate: bool) -> bool {
+pub(super) fn recognize(hwnd: HWND, action: Action) -> bool {
     let view = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let v = c.editor.reedit.as_ref()?.view;
@@ -396,7 +396,7 @@ pub(super) fn recognize(hwnd: HWND, translate: bool) -> bool {
         if pin::interactive_id(window).is_some() {
             DestroyWindow(hwnd);
             SetForegroundWindow(window);
-            ocr::start(window, translate);
+            ocr::run(window, action);
         }
     }
     true

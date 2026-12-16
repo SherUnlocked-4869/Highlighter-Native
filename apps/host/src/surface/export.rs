@@ -106,6 +106,22 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     }
 }
 
+pub(super) fn save_marked(hwnd: HWND, image: Snapshot) {
+    let Some(id) = pin::interactive_id(hwnd) else {
+        return;
+    };
+    match file::choose(hwnd, false) {
+        Ok(Some(path)) if session::foreground(hwnd) && pin::interactive_id(hwnd) == Some(id) => {
+            let result = document_job(hwnd, "标注图已保存", move || {
+                file::write(image, path, false).map(|_| None)
+            });
+            feedback(hwnd, result, "正在保存标注图…");
+        }
+        Err(message) => feedback(hwnd, Err(message), ""),
+        _ => {}
+    }
+}
+
 pub(super) fn save_document(hwnd: HWND, path: std::path::PathBuf, text: String) {
     use std::io::Write;
     let result = document_job(hwnd, "文档已保存", move || {

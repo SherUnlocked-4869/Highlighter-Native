@@ -182,7 +182,7 @@ pub(super) fn allow(hwnd: HWND, action: Action) -> bool {
     if action == Action::Close {
         return true;
     }
-    if matches!(action, Action::Ocr | Action::Translate) {
+    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate) {
         return freeze(hwnd);
     }
     if edit(hwnd, |l| {

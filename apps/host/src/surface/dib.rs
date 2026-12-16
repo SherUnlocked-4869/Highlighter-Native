@@ -98,6 +98,54 @@ impl Snapshot {
         Self::build(canvas, true, false)
     }
 
+    pub(super) fn marked(canvas: &Canvas) -> Option<Self> {
+        if !canvas.pinned {
+            return None;
+        }
+        let image = Self::render(canvas)?;
+        unsafe {
+            let dc = MemoryDc(CreateCompatibleDC(canvas.dc));
+            if dc.0.is_null() {
+                return None;
+            }
+            let old = SelectObject(dc.0, image.bmp);
+            if old.is_null() {
+                return None;
+            }
+            let drawn = ocr::paint_marked(dc.0, canvas);
+            let detached = SelectObject(dc.0, old) == image.bmp;
+            if !drawn || !detached || GdiFlush() == 0 {
+                return None;
+            }
+        }
+        Some(image)
+    }
+
+    pub(super) fn region(canvas: &Canvas, area: Area) -> Option<Self> {
+        let r = canvas.selection;
+        if !canvas.pinned
+            || area.x < 0
+            || area.y < 0
+            || area.w < 1
+            || area.h < 1
+            || area.x + area.w > r.w
+            || area.y + area.h > r.h
+        {
+            return None;
+        }
+        let mut cropped = Canvas::allocate(
+            Area {
+                x: area.x + r.x,
+                y: area.y + r.y,
+                ..area
+            },
+            Some(canvas.dc),
+        )?;
+        cropped.selection = Area { x: 0, y: 0, ..area };
+        cropped.premultiplied = canvas.premultiplied;
+        Self::render(&cropped)
+    }
+
     pub(super) fn recognition(canvas: &Canvas) -> Option<Self> {
         Self::build(canvas, false, true)
     }
@@ -329,7 +377,10 @@ impl Packed {
     }
 
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
-        let image = Snapshot::finished(canvas)?;
+        Self::pack(Snapshot::finished(canvas)?)
+    }
+
+    pub(super) fn pack(image: Snapshot) -> Option<Self> {
         let (_, _, bytes) = image.frame();
         let header_bytes = if image.alpha {
             size_of::<BITMAPV5HEADER>()

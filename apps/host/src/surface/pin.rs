@@ -122,6 +122,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         );
         AppendMenuW(menu, MF_STRING, 8, w!("识字"));
         AppendMenuW(menu, MF_STRING, 14, w!("翻译"));
+        AppendMenuW(menu, MF_STRING, 19, w!("文字标注"));
         AppendMenuW(menu, MF_STRING, 12, w!("表格识别"));
         AppendMenuW(menu, MF_STRING, 18, w!("二维码识别"));
         AppendMenuW(menu, MF_STRING, 13, w!("拆图…"));
@@ -198,6 +199,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             return;
         }
         match command {
+            19 => execute(hwnd, Action::Annotate),
             17 if live::freeze(hwnd) => reannotate::open(hwnd),
             200..=207 => live::command(hwnd, command as usize),
             1 => execute(hwnd, Action::Copy),

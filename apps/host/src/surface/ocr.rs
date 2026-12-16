@@ -2,9 +2,11 @@
 //! Geometry stays bound to the pin. Its optional review child receives text only.
 use super::*;
 use std::sync::mpsc::{self, Receiver};
+mod marks;
 mod overlay;
 mod paragraphs;
 mod review;
+mod scan;
 mod translate;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
@@ -25,6 +27,8 @@ struct Job {
     id: u64,
     reply: Receiver<Answer>,
     translate: bool,
+    annotate: bool,
+    region: Option<Area>,
 }
 thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 
@@ -39,6 +43,11 @@ pub(super) struct View {
     visible: bool,
     plain: HWND,
     loading: bool,
+    marks: marks::Marks,
+    scan: Option<scan::Frame>,
+    supplements: usize,
+    hovered: bool,
+    hot: Option<Action>,
 }
 
 impl View {
@@ -123,21 +132,56 @@ impl View {
             (Action::HideText, "隐藏", 48),
         ]
     }
+    fn controls(&self, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
+        let marking = self.marks.active();
+        let buttons = if marking && screen.w < 380 && screen.h < 120 {
+            [
+                (Action::Annotate, "退出", 46),
+                (Action::ScanText, "补识别", 58),
+                (Action::CopyMarked, "复制", 46),
+                (Action::SaveMarked, "保存", 46),
+            ]
+        } else if marking {
+            [
+                (Action::Annotate, "退出文字标注", 104),
+                (Action::ScanText, "局部补识别", 92),
+                (Action::CopyMarked, "复制标注图", 92),
+                (Action::SaveMarked, "保存标注图", 92),
+            ]
+        } else {
+            self.buttons(screen.w)
+        };
+        let mut left = 0;
+        let mut top = 0;
+        buttons
+            .into_iter()
+            .chain((!marking).then_some((Action::Annotate, "文字标注", 80)))
+            .filter_map(move |(action, label, width)| {
+                if left + width > screen.w && left != 0 {
+                    if screen.h < 90 {
+                        return None;
+                    }
+                    top += 30;
+                    left = 0;
+                }
+                let r = RECT {
+                    left,
+                    top,
+                    right: (left + width).min(screen.w),
+                    bottom: top + 30,
+                };
+                left += width;
+                (top < screen.h).then_some((action, label, r))
+            })
+    }
+
     pub(super) fn button(&self, screen: Area, (x, y): Pt) -> Option<Action> {
-        if !self.visible || !self.ready() || !(0..30).contains(&y) {
+        if !self.visible || !self.ready() || self.loading || self.scan.is_some() {
             return None;
         }
-        let mut left = 0;
-        for (action, _, w) in self.buttons(screen.w) {
-            if left + w > screen.w {
-                break;
-            }
-            if (left..left + w).contains(&x) {
-                return Some(action);
-            }
-            left += w;
-        }
-        None
+        self.controls(screen).find_map(|(action, _, r)| {
+            ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
+        })
     }
 
     pub(super) fn paint(&self, dc: HDC, screen: Area, source: Area, image: Area) {
@@ -160,21 +204,35 @@ impl View {
                 if self.plain.is_null() {
                     SetDCBrushColor(dc, 0xfff3e4);
                     SetTextColor(dc, 0x582d15);
-                    overlay::paint(dc, screen, image, source, result, self);
-                }
-                let mut left = 0;
-                for (_, label, width) in self.buttons(screen.w) {
-                    if left + width > screen.w {
-                        break;
+                    if !self.show_translation && (self.marks.active() || self.marks.has_marks()) {
+                        marks::paint(dc, screen, image, source, result, self);
+                    } else {
+                        overlay::paint(dc, screen, image, source, result, self);
                     }
-                    let mut r = RECT {
-                        left,
-                        top: 0,
-                        right: left + width,
-                        bottom: 30,
-                    };
-                    SetDCBrushColor(dc, 0x35271c);
+                }
+                if let Some(scan) = &self.scan {
+                    scan.paint(dc, screen);
+                    RestoreDC(dc, saved);
+                    return;
+                }
+                let tools = self.hovered || !self.plain.is_null();
+                for (action, label, mut r) in self.controls(screen).filter(|_| tools) {
+                    SetDCBrushColor(dc, 0x262120);
                     FillRect(dc, &r, GetStockObject(DC_BRUSH));
+                    r.left += 2;
+                    r.right -= 1;
+                    r.top += 3;
+                    r.bottom -= 3;
+                    let fill = if self.hot == Some(action) {
+                        0x886449
+                    } else {
+                        0x433735
+                    };
+                    SetDCBrushColor(dc, fill);
+                    SetDCPenColor(dc, fill);
+                    SelectObject(dc, GetStockObject(DC_PEN));
+                    SelectObject(dc, GetStockObject(DC_BRUSH));
+                    RoundRect(dc, r.left, r.top, r.right, r.bottom, 8, 8);
                     SetTextColor(dc, 0xffffff);
                     DrawTextW(
                         dc,
@@ -183,7 +241,6 @@ impl View {
                         &mut r,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
-                    left += width;
                 }
                 if let Some((done, total)) = self.progress {
                     let label = if screen.w < 166 {
@@ -331,18 +388,29 @@ fn refresh_text(hwnd: HWND) {
     }
 }
 
-pub(super) fn start(hwnd: HWND, translate: bool) {
+pub(super) fn run(hwnd: HWND, action: Action) {
+    let translate = action == Action::Translate;
+    let annotate = action == Action::Annotate;
     complete();
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };
     if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready())) {
+        if annotate {
+            close_text(hwnd);
+        }
         // Switching between source and translation changes only the view.
         // A pending batch and a manual correction must survive the switch.
         update(hwnd, |c| {
             let view = &mut c.editor.recognition;
             view.visible = true;
             view.show_translation = translate && (view.translated.is_some() || view.translating);
+            view.scan = None;
+            if annotate && !view.marks.active() {
+                view.marks.enable();
+            } else if view.marks.active() {
+                view.marks.disable();
+            }
         });
         refresh_text(hwnd);
         if translate {
@@ -355,6 +423,7 @@ pub(super) fn start(hwnd: HWND, translate: bool) {
         let same = pending.pin == hwnd && pending.id == id;
         if same {
             pending.translate = translate;
+            pending.annotate = annotate;
         }
         Some(same)
     }) {
@@ -372,6 +441,17 @@ pub(super) fn start(hwnd: HWND, translate: bool) {
     let Some(image) = image else {
         return notice(hwnd, "无法生成识字图片，请将选区缩小到 900 万像素以内");
     };
+    launch(hwnd, id, image, translate, annotate, None);
+}
+
+fn launch(
+    hwnd: HWND,
+    id: u64,
+    image: Snapshot,
+    translate: bool,
+    annotate: bool,
+    region: Option<Area>,
+) {
     let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
     let (tx, reply) = mpsc::sync_channel(1);
     if std::thread::Builder::new()
@@ -393,6 +473,8 @@ pub(super) fn start(hwnd: HWND, translate: bool) {
         id,
         reply,
         translate,
+        annotate,
+        region,
     }));
     update(hwnd, |c| {
         c.editor.recognition.loading = true;
@@ -426,10 +508,32 @@ pub(crate) fn complete() {
     update(job.pin, |c| {
         let view = &mut c.editor.recognition;
         view.loading = false;
+        if let Some(area) = job.region {
+            // Keep stable indices for marks, translation and open review
+            // cards. A local rescan must not resend the existing document.
+            if view.visible && view.marks.active() {
+                if let Err(reason) = scan::merge(view, area, result) {
+                    error = Some(reason);
+                }
+            }
+            return;
+        }
         match result {
             Ok(text) => {
                 view.result = Some(text);
                 view.visible = true;
+                if job.annotate {
+                    view.marks.enable();
+                }
+            }
+            Err(reason) if job.annotate && reason.starts_with("没有识别到文字") => {
+                view.result = Some(ResultText {
+                    text: String::new(),
+                    lines: Vec::new(),
+                });
+                view.visible = true;
+                view.marks.enable();
+                error = Some("未识别到文字，可框选局部补识别");
             }
             Err(reason) => error = Some(reason),
         }
@@ -453,6 +557,7 @@ pub(super) fn close_text(hwnd: HWND) {
     review::close(hwnd);
     let mut edit = null_mut();
     update(hwnd, |c| {
+        c.editor.recognition.scan = None;
         edit = std::mem::take(&mut c.editor.recognition.plain)
     });
     if !edit.is_null() {
@@ -463,13 +568,20 @@ pub(super) fn close_text(hwnd: HWND) {
 }
 
 pub(super) fn resize_text(hwnd: HWND) {
-    if let Some((edit, a)) = CANVASES.with_borrow(|all| {
+    if let Some((edit, a, top)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let edit = c.editor.recognition.plain;
-        (!edit.is_null()).then_some((edit, c.screen))
+        let top = c
+            .editor
+            .recognition
+            .controls(c.screen)
+            .map(|(_, _, r)| r.bottom)
+            .max()
+            .unwrap_or(30);
+        (!edit.is_null()).then_some((edit, c.screen, top))
     }) {
         unsafe {
-            MoveWindow(edit, 0, 30, a.w, (a.h - 30).max(1), 1);
+            MoveWindow(edit, 0, top, a.w, (a.h - top).max(1), 1);
         }
     }
 }
@@ -478,7 +590,12 @@ pub(super) fn review_hit(hwnd: HWND, point: Pt, double: bool) -> bool {
     let Some(index) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let view = &c.editor.recognition;
-        if !view.visible || !view.plain.is_null() || view.translating || point.1 < 30 {
+        if !view.visible
+            || !view.plain.is_null()
+            || view.translating
+            || view.marks.active()
+            || view.button(c.screen, point).is_some()
+        {
             return None;
         }
         overlay::hit(c.screen, c.pin_view(), c.selection, view, point, double)
@@ -515,6 +632,7 @@ pub(super) fn action(hwnd: HWND, action: Action) {
                 }),
         ),
         Action::HideText => {
+            update(hwnd, |c| c.editor.recognition.marks.disable());
             translate::cancel(hwnd);
             close_text(hwnd);
             update(hwnd, |c| c.editor.recognition.visible = false);
@@ -566,5 +684,118 @@ pub(super) fn action(hwnd: HWND, action: Action) {
     }
     unsafe {
         InvalidateRect(hwnd, null_mut(), 0);
+    }
+}
+
+pub(super) fn mark_action(hwnd: HWND, action: Action) {
+    if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() {
+        return;
+    }
+    if action == Action::ScanText {
+        scan::begin(hwnd);
+        return;
+    }
+    let prior = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };
+    let image = CANVASES.with_borrow(|all| Snapshot::marked(all.get(&hwnd)?));
+    let Some(image) = image else {
+        return notice(hwnd, "无法生成标注图");
+    };
+    if action == Action::SaveMarked {
+        export::save_marked(hwnd, image);
+    } else if action == Action::CopyMarked {
+        let result = dib::Packed::pack(image)
+            .ok_or("无法准备标注图")
+            .and_then(|data| data.publish(hwnd, prior, false));
+        notice(hwnd, result.err().unwrap_or("已复制标注图"));
+    }
+}
+
+pub(super) fn paint_marked(dc: HDC, c: &Canvas) -> bool {
+    let view = &c.editor.recognition;
+    let Some(result) = view.result.as_ref() else {
+        return false;
+    };
+    marks::paint_export(
+        dc,
+        Area {
+            x: 0,
+            y: 0,
+            ..c.selection
+        },
+        result,
+        view,
+    );
+    true
+}
+
+pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: Pt) -> bool {
+    const LEAVE: u32 = 0x02a3;
+    if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | LEAVE) {
+        let changed = CANVASES.with(|all| {
+            let mut all = all.try_borrow_mut().ok()?;
+            let c = all.get_mut(&hwnd)?;
+            if !c.pinned || !c.pass.interactive() {
+                return None;
+            }
+            let v = &mut c.editor.recognition;
+            let inside =
+                msg != LEAVE && (0..c.screen.w).contains(&p.0) && (0..c.screen.h).contains(&p.1);
+            let hot = if inside { v.button(c.screen, p) } else { None };
+            if inside == v.hovered && hot == v.hot {
+                return None;
+            }
+            let entered = inside && !v.hovered;
+            v.hovered = inside;
+            v.hot = hot;
+            Some((entered, v.visible))
+        });
+        if let Some((entered, visible)) = changed {
+            unsafe {
+                if entered {
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    });
+                }
+                if visible {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+        }
+    }
+    if !matches!(
+        msg,
+        WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_MOUSEWHEEL
+            | WM_SETCURSOR
+            | WM_KEYDOWN
+            | WM_KEYUP
+            | WM_CANCELMODE
+            | WM_CAPTURECHANGED
+            | WM_KILLFOCUS
+            | WM_SIZE
+    ) {
+        return false;
+    }
+    let Some(scanning) = CANVASES.with(|all| {
+        let all = all.try_borrow().ok()?;
+        let c = all.get(&hwnd)?;
+        let view = &c.editor.recognition;
+        (c.pinned && c.pass.interactive() && view.visible && view.marks.active())
+            .then_some(view.scan.is_some())
+    }) else {
+        return false;
+    };
+    if scanning {
+        scan::event(hwnd, msg, wp, p)
+    } else {
+        marks::event(hwnd, msg, wp, lp, p)
     }
 }

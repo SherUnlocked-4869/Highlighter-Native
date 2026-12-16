@@ -333,6 +333,9 @@ fn output(action: Action) -> bool {
             | Action::Qr
             | Action::Long
             | Action::Document
+            | Action::Annotate
+            | Action::CopyMarked
+            | Action::SaveMarked
             | Action::Convert(_)
             | Action::Ocr
             | Action::Translate
@@ -412,6 +415,10 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             | Action::Ocr
                             | Action::Translate
                             | Action::Table
+                            | Action::Annotate
+                            | Action::ScanText
+                            | Action::CopyMarked
+                            | Action::SaveMarked
                             | Action::Split
                             | Action::Qr
                             | Action::CopyText
@@ -435,8 +442,8 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     {
         return;
     }
-    if matches!(action, Action::Ocr | Action::Translate)
-        && reannotate::recognize(hwnd, action == Action::Translate)
+    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate)
+        && reannotate::recognize(hwnd, action)
     {
         return;
     }
@@ -547,11 +554,21 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 });
                 SetTimer(hwnd, FEEDBACK, 2200, None);
             }
-            Action::Ocr | Action::Translate if pin::interactive_id(hwnd).is_some() => {
-                ocr::start(hwnd, action == Action::Translate);
+            Action::Ocr | Action::Translate | Action::Annotate
+                if pin::interactive_id(hwnd).is_some() =>
+            {
+                ocr::run(hwnd, action);
+            }
+            Action::ScanText | Action::CopyMarked | Action::SaveMarked => {
+                ocr::mark_action(hwnd, action)
             }
             Action::CopyText | Action::PlainText | Action::HideText => ocr::action(hwnd, action),
-            Action::Pin | Action::PinCopy | Action::Ocr | Action::Translate | Action::LivePin => {
+            Action::Pin
+            | Action::PinCopy
+            | Action::Ocr
+            | Action::Translate
+            | Action::Annotate
+            | Action::LivePin => {
                 // Non-activating lab windows use Enter to exercise in-memory pinning.
                 if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0
                     && !session::foreground(hwnd)
@@ -582,11 +599,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         c.editor.status = Some("无法创建贴图");
                         return;
                     };
-                    let painted = if matches!(action, Action::Ocr | Action::Translate) {
-                        c.editor.mask_source(pin.dc, c.dc, a)
-                    } else {
-                        c.editor.paint_from(pin.dc, c.dc, a, true)
-                    };
+                    let painted =
+                        if matches!(action, Action::Ocr | Action::Translate | Action::Annotate) {
+                            c.editor.mask_source(pin.dc, c.dc, a)
+                        } else {
+                            c.editor.paint_from(pin.dc, c.dc, a, true)
+                        };
                     if !painted || GdiFlush() == 0 {
                         c.editor.status = Some("无法绘制标注");
                         return;
@@ -641,12 +659,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     {
                         live::start(hwnd, id, source);
                     }
-                    if matches!(action, Action::Ocr | Action::Translate)
+                    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate)
                         && pin::interactive_id(hwnd).is_some()
                     {
                         InvalidateRect(hwnd, null_mut(), 0);
                         UpdateWindow(hwnd);
-                        ocr::start(hwnd, action == Action::Translate);
+                        ocr::run(hwnd, action);
                     }
                 }
             }
@@ -695,8 +713,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         {
             SetFocus(hwnd);
         }
+        if ocr::event(hwnd, msg, wp, lp, p) {
+            return (msg == WM_SETCURSOR) as isize;
+        }
         if long_view::event(hwnd, msg, wp, p) {
             return 0;
+        }
+        if msg == WM_MOUSEMOVE || msg == 0x02a3 {
+            update(hwnd, |c| {
+                c.hover_button(hwnd, if msg == WM_MOUSEMOVE { p } else { (-1, -1) })
+            });
         }
         match msg {
             WM_SETCURSOR
@@ -860,6 +886,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let Some(button) = CANVASES.with_borrow(|all| {
                     let c = all.get(&hwnd)?;
                     let button = c.button(p);
+                    if !c.pinned
+                        && c.editing
+                        && button.is_none()
+                        && c.strip_bounds().is_some_and(|bar| {
+                            (bar.x..bar.x + bar.w).contains(&p.0)
+                                && (bar.y..bar.y + bar.h).contains(&p.1)
+                        })
+                    {
+                        return None;
+                    }
                     if !c.pass.interactive()
                         || c.editor.composing
                         || c.editor.busy()
@@ -1511,7 +1547,7 @@ fn pin_pixels(
     pin::interactive_id(hwnd).is_some()
 }
 
-fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
+fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
     let a = c.screen;
 
     unsafe {
@@ -1548,6 +1584,8 @@ fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
             return null_mut();
         }
         let activate = !quiet && !c.pinned;
+        c.editor.strip_dpi =
+            windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).clamp(96, 480) as i32;
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
         if !reannotate::shape(hwnd) {
             DestroyWindow(hwnd);

@@ -266,6 +266,14 @@ pub(super) fn paint(
                 }
             }
         });
+        // Locally rescanned lines are not sent to the provider merely
+        // because a translation was already open.
+        let covered = output
+            .paragraphs
+            .iter()
+            .map(|p| p.lines.len())
+            .sum::<usize>();
+        fallback.extend(covered..result.lines.len());
         dib::select_caption_font(dc);
         for i in fallback {
             line(i);
