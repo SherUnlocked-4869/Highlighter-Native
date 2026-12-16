@@ -236,7 +236,10 @@ impl Home {
         let sidebar = if width < px(840.) { px(188.) } else { px(224.) };
         let narrow = width - sidebar - px(48.) < px(560.);
         let shortcuts = self.tab == 2;
-        let mut list = div().flex().flex_col().gap(px(10.));
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(if general::compact() { 5. } else { 10. }));
         for (cmd, label, detail, mark) in COMMANDS {
             if !shortcuts && self.tab != command_tab(cmd) {
                 continue;
@@ -252,14 +255,14 @@ impl Home {
             let mut row = div()
                 .group("quick-row")
                 .flex_none()
-                .min_h(px(48.))
+                .min_h(px(if general::compact() { 38. } else { 48. }))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .py(px(5.))
                 .px(px(10.))
                 .border_1()
-                .rounded(px(13.))
+                .rounded(general::radius())
                 .border_color(rgb(LINE))
                 .bg(rgb(0xffffff))
                 .text_size(px(14.))

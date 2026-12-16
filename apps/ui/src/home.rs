@@ -78,15 +78,18 @@ mod chrome;
 mod shots;
 use highlighter_host::gallery;
 mod custom;
+mod general;
+use general::rgb;
 mod history;
 mod models;
 mod prompts;
 mod recorder;
 mod search;
+mod system;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 9] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
@@ -94,6 +97,8 @@ const PAGES: [(&str, &str); 7] = [
     ("AI 与模型", "\u{e977}"),
     ("关于", "\u{e946}"),
     ("截图历史", "\u{e81c}"),
+    ("通用", "\u{e713}"),
+    ("系统与数据", "\u{e950}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const COMMANDS: [(usize, &str, &str, &str); KEY_COMMANDS.len()] = [
@@ -200,6 +205,8 @@ fn command_tab(command: usize) -> usize {
 struct Home {
     states: usize,
     rail_model: Option<String>,
+    general: general::General,
+    system: system::System,
     shots: Option<Entity<shots::Gallery>>,
     keep_shots: bool,
     shot_limit: Entity<input::TextInput>,
@@ -235,6 +242,9 @@ fn icon(text: &'static str) -> Div {
         .text_color(rgb(0x486783))
         .child(text)
 }
+pub(crate) fn input_background() -> gpui::Rgba {
+    rgb(0xffffff)
+}
 pub(crate) fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.))
@@ -259,7 +269,11 @@ pub(crate) fn control(
         .rounded_md()
         .text_size(px(12.5))
         .border_1()
-        .text_color(rgb(if enabled { 0xffffff } else { 0x244362 }))
+        .text_color(if enabled {
+            general::on_accent()
+        } else {
+            rgb(0x244362)
+        })
         .bg(rgb(if enabled { 0x155fb0 } else { 0xfafcfe }))
         .border_color(rgb(if enabled { 0x155fb0 } else { 0xd7e1ec }))
         .hover(move |v| v.bg(rgb(if enabled { 0x104f95 } else { 0xe3edf7 })))
@@ -280,7 +294,7 @@ fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> State
         .px(px(3.))
         .when(on, |v| v.justify_end())
         .bg(rgb(if on { 0x155fb0 } else { 0xb7c3d2 }))
-        .child(div().size(px(15.)).rounded_full().bg(rgb(0xffffff)))
+        .child(div().size(px(15.)).rounded_full().bg(gpui::rgb(0xffffff)))
         .flex_none()
 }
 fn row() -> Div {
@@ -288,11 +302,11 @@ fn row() -> Div {
         .flex()
         .items_center()
         .gap(px(8.))
-        .min_h(px(48.))
+        .min_h(px(if general::compact() { 38. } else { 48. }))
         .px(px(10.))
         .py(px(5.))
         .flex_none()
-        .rounded_lg()
+        .rounded(general::radius())
         .bg(rgb(0xffffff))
         .border_1()
         .border_color(rgb(0xe0e6ee))
@@ -433,8 +447,30 @@ impl Home {
                     (4, 0, "供应商与 API 密钥"),
                     (4, 1, "功能模型"),
                     (4, 2, "默认参数"),
+                    (7, 0, "主题"),
+                    (7, 0, "主色"),
+                    (7, 0, "圆角"),
+                    (7, 0, "紧凑布局"),
+                    (7, 0, "界面缩放"),
+                    (7, 0, "开机自动启动"),
+                    (7, 0, "启用系统托盘"),
+                    (7, 0, "游戏模式"),
+                    (7, 0, "运行日志"),
+                    (7, 0, "文本识别"),
+                    (7, 0, "翻译"),
+                    (7, 0, "AI"),
+                    (8, 0, "软件数据目录"),
+                    (8, 0, "预览诊断信息"),
+                    (8, 0, "导出诊断包"),
+                    (8, 0, "清除截图历史"),
+                    (8, 0, "恢复默认设置"),
                 ] {
                     let keywords = match name {
+                        "主题" => "外观 深色 浅色 跟随系统",
+                        "主色" | "圆角" | "紧凑布局" => "外观",
+                        "开机自动启动" => "启动与托盘 开机自启 登录",
+                        "文本识别" | "翻译" | "AI" if page == 7 => "功能模块 插件",
+                        "导出诊断包" => "本地诊断 ZIP",
                         "启用划词工具栏" => "自动划词",
                         "翻译原语言" | "翻译目标语言" => "语言方向 自动检测",
                         "排除应用" => "隐私 忽略应用",
@@ -459,6 +495,8 @@ impl Home {
         let mut home = Self {
             states: 0,
             rail_model: Self::rail_model(),
+            general: general::General::new(),
+            system: system::System::default(),
             shots: None,
             keep_shots: gallery::enabled(),
             shot_limit,
@@ -553,7 +591,7 @@ impl Home {
         if self.states & 128 != 0
             && !matches!(cmd, CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | LONG_DIRECTION)
         {
-            self.message = Some("游戏模式已开启，请先在托盘关闭");
+            self.message = Some("请先在「通用」或托盘关闭游戏模式");
         } else {
             let answer = Self::request(w, cmd);
             if answer == 0 {
@@ -572,7 +610,7 @@ impl Home {
         self.cancel_recording(w);
         let sequence = unsafe { GetClipboardSequenceNumber() };
         self.message = if self.states & 128 != 0 {
-            Some("游戏模式已开启，请先在托盘关闭")
+            Some("请先在「通用」或托盘关闭游戏模式")
         } else if sequence == 0 || unsafe { IsClipboardFormatAvailable(13) } == 0 {
             Some("剪贴板没有可解释的文本")
         } else if Self::request(w, CLIP_OWNER) == 0 {
@@ -598,6 +636,7 @@ impl Home {
     }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
+        self.save_radius(cx);
         self.highlight = None;
         self.delay = None;
         if self.page == 4
@@ -634,6 +673,9 @@ impl Home {
         if page == 2 {
             self.refresh_counts(w);
         }
+        if page == 8 {
+            self.system.show();
+        }
         self.tab = tab;
         self.message = None;
         self.hits.clear();
@@ -654,9 +696,9 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for page in [0, 6, 1, 2, 3, 4, 5] {
+        for page in [0, 6, 1, 2, 7, 3, 4, 8, 5] {
             let (label, mark) = PAGES[page];
-            if matches!(page, 1 | 3 | 6) {
+            if matches!(page, 1 | 7 | 6) {
                 nav = nav.child(
                     div()
                         .pt(px(16.))
@@ -681,7 +723,7 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .h(px(40.))
+                    .h(px(if general::compact() { 34. } else { 40. }))
                     .my(px(2.))
                     .when(page == 5, |v| {
                         v.mt(px(14.)).border_t_1().border_color(rgb(0xd9e2ee))
@@ -795,7 +837,10 @@ impl Home {
         self.draft.unwrap_or((self.states >> 16) as u32 & 31)
     }
     fn settings(&self, cx: &mut Context<Self>) -> Div {
-        let box_ = div().flex().flex_col().gap(px(8.));
+        let box_ = div()
+            .flex()
+            .flex_col()
+            .gap(px(if general::compact() { 4. } else { 8. }));
         match self.page {
             1 => self.toolbar_page(box_, cx),
             2 => self.clipboard_page(box_, cx),
@@ -864,6 +909,8 @@ impl Home {
                         ),
                 ),
             4 => box_.children(self.models.iter().cloned()),
+            7 => self.general_page(box_, cx),
+            8 => self.system_page(box_, cx),
             _ => box_
                 .child(title("Highlighter"))
                 .child(note(format!("Highlighter Native  {VERSION}"))),
@@ -873,9 +920,10 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        general::apply(self.general.appearance, w);
         let heading = PAGES[self.page].0;
         let mut page = div()
-            .id(("page", self.page * 3 + self.tab))
+            .id(("page", self.page * 8 + self.tab))
             .flex_1()
             .min_h_0()
             .w_full()
@@ -909,7 +957,9 @@ impl Render for Home {
         let rail = if self.states == 0 {
             Some("托盘暂时无响应")
         } else if self.states & 128 != 0 {
-            Some("游戏模式已开启，截图和快捷键已暂停")
+            self.message.or(Some(
+                "游戏模式已开启，截图和快捷键已暂停。可在「通用」或托盘关闭。",
+            ))
         } else {
             self.message
         };

@@ -16,6 +16,8 @@ impl Home {
             1 => self.prompts.as_ref().map(|p| &p.scroll),
             2 => Some(&self.clipboard_scroll),
             3 => Some(&self.capture_scroll),
+            7 => Some(&self.general.scroll),
+            8 => Some(&self.system.scroll),
             _ => None,
         }
     }

@@ -795,7 +795,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0xffffff))
+            .bg(crate::home::input_background())
             .line_height(px(if self.compact { 24. } else { 30. }))
             .text_size(px(if self.compact { 13. } else { 16. }))
             .map(|container| {

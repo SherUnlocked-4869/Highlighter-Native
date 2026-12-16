@@ -1,0 +1,361 @@
+use super::*;
+use highlighter_host::settings::{self as prefs, Appearance, Switch};
+use std::cell::Cell;
+
+const THEMES: [&str; 3] = ["跟随系统", "浅色", "深色"];
+const MODULES: [(Switch, &str, &str); 3] = [
+    (
+        prefs::OCR,
+        "文本识别",
+        "截图文字提取、二维码扫描、表格和剪贴板图片识别。",
+    ),
+    (prefs::TRANSLATION, "翻译", "截图识别翻译和划词翻译。"),
+    (
+        prefs::AI,
+        "AI",
+        "划词解释、追问、自定义 AI 功能和图片理解。",
+    ),
+];
+
+// The home UI runs in its own GPUI process. All of its subviews use this
+// snapshot, including menus drawn after the parent has returned from render.
+thread_local! {
+    static PALETTE: Cell<Option<(Appearance,bool)>> = const { Cell::new(None) };
+}
+pub(super) fn apply(theme: Appearance, w: &Window) {
+    let dark = match theme.theme {
+        1 => false,
+        2 => true,
+        _ => matches!(
+            w.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        ),
+    };
+    PALETTE.set(Some((theme, dark)));
+}
+pub(super) fn compact() -> bool {
+    PALETTE.get().is_some_and(|(a, _)| a.compact)
+}
+pub(super) fn radius() -> gpui::Pixels {
+    px(PALETTE.get().map_or(13, |(a, _)| a.radius) as f32)
+}
+fn luma(c: u32) -> u32 {
+    ((c >> 16) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000
+}
+pub(super) fn rgb(c: u32) -> gpui::Rgba {
+    let Some((a, dark)) = PALETTE.get() else {
+        return gpui::rgb(c);
+    };
+    let color = if matches!(c, 0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0) {
+        a.accent
+    } else if !dark {
+        c
+    } else {
+        match c {
+            0xffffff | 0xfcfdff | 0xfafcfe => 0x222c39,
+            0xf7f9fc | 0xeef3f9 => 0x151d27,
+            0xe0ecfa | 0xe5f1ff | 0xe3edf7 | 0xe3edf9 => 0x294768,
+            0xb42318 | 0xb72d28 => 0xff968c,
+            0x36865e => 0x69c99a,
+            0xc17e21 => 0xf2b75c,
+            _ => match luma(c) {
+                238.. => 0x283443,
+                190.. => 0x425267,
+                144.. => 0x71869d,
+                84.. => 0xb1c1d3,
+                _ => 0xe2eaf4,
+            },
+        }
+    };
+    gpui::rgb(color)
+}
+pub(super) fn on_accent() -> gpui::Rgba {
+    gpui::rgb(
+        if PALETTE.get().is_some_and(|(a, _)| luma(a.accent) > 150) {
+            0x132338
+        } else {
+            0xffffff
+        },
+    )
+}
+
+pub(super) struct General {
+    pub(super) appearance: Appearance,
+    pub(super) scroll: gpui::ScrollHandle,
+    start: bool,
+    tray: bool,
+    log: bool,
+    modules: [bool; 3],
+    track: Rc<Cell<Bounds<gpui::Pixels>>>,
+    dragging: bool,
+}
+impl General {
+    pub(super) fn new() -> Self {
+        Self {
+            appearance: Appearance::load(),
+            scroll: Default::default(),
+            start: prefs::auto_start(),
+            tray: prefs::enabled(prefs::TRAY),
+            log: prefs::enabled(prefs::LOG),
+            modules: MODULES.map(|(key, _, _)| prefs::enabled(key)),
+            track: Rc::default(),
+            dragging: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum OptionId {
+    Compact,
+    Start,
+    Tray,
+    Game,
+    Log,
+    Module(usize),
+}
+
+pub(super) fn label(name: &'static str, detail: &'static str) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .text_size(px(14.))
+        .child(name)
+        .when(!detail.is_empty(), |d| d.child(note(detail)))
+}
+impl Home {
+    fn preference(&mut self, id: OptionId, on: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let ok = match id {
+            OptionId::Start => prefs::set_auto_start(on),
+            OptionId::Tray | OptionId::Game => {
+                let cmd = match (id, on) {
+                    (OptionId::Game, true) => GAME_ON,
+                    (OptionId::Game, false) => GAME_OFF,
+                    (_, true) => TRAY_ON,
+                    _ => TRAY_OFF,
+                };
+                let ok = Self::request(w, cmd) != 0;
+                self.refresh(w);
+                ok
+            }
+            OptionId::Compact => prefs::set(prefs::COMPACT, on),
+            OptionId::Log => prefs::set(prefs::LOG, on),
+            OptionId::Module(index) => prefs::set(MODULES[index].0, on),
+        };
+        if ok {
+            match id {
+                OptionId::Start => self.general.start = on,
+                OptionId::Tray => self.general.tray = on,
+                OptionId::Game => (),
+                OptionId::Compact => self.general.appearance.compact = on,
+                OptionId::Log => self.general.log = on,
+                OptionId::Module(index) => self.general.modules[index] = on,
+            }
+        }
+        self.message = (!ok).then_some("设置未能保存，请检查程序位置或当前账户权限");
+        cx.notify();
+    }
+
+    fn toggle_row(
+        &self,
+        id: OptionId,
+        name: &'static str,
+        detail: &'static str,
+        on: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.spot(name, row()).child(label(name, detail)).child(
+            switch(name, name, on)
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, w, cx| this.preference(id, !on, w, cx))),
+        )
+    }
+    fn drag_radius(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        let bounds = self.general.track.get();
+        if bounds.size.width > px(0.) {
+            self.general.appearance.radius =
+                (((x - bounds.left()) / bounds.size.width).clamp(0., 1.) * 20.).round() as u32;
+            cx.notify();
+        }
+    }
+    pub(super) fn save_radius(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.general.dragging) {
+            return;
+        }
+        if !Appearance::set_radius(self.general.appearance.radius) {
+            self.general.appearance = Appearance::load();
+            self.message = Some("无法保存圆角");
+        }
+        cx.notify();
+    }
+    fn radius_slider(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let track = self.general.track.clone();
+        let ratio = self.general.appearance.radius as f32 / 20.;
+        div()
+            .id("corner-radius")
+            .w(px(148.))
+            .h(px(32.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                    this.general.dragging = true;
+                    this.drag_radius(e.position.x, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
+                if this.general.dragging && e.pressed_button == Some(MouseButton::Left) {
+                    this.drag_radius(e.position.x, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.save_radius(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.save_radius(cx)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(rgb(0xd8e4f2))
+                    .child(
+                        gpui::canvas(move |bounds, _, _| track.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .h_full()
+                            .w(gpui::relative(ratio))
+                            .rounded_full()
+                            .bg(rgb(0x155fb0)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative(ratio))
+                            .ml(px(-7.))
+                            .top(px(-5.))
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(rgb(0x155fb0)),
+                    ),
+            )
+    }
+
+    pub(super) fn general_page(&self, container: Div, cx: &Context<Self>) -> Div {
+        let a = self.general.appearance;
+        let mut page = container
+            .child(note("外观、界面、启动与托盘、功能模块。"))
+            .child(title("外观"))
+            .child(
+                self.spot("主题", row())
+                    .child(label("主题", "跟随系统、浅色或深色"))
+                    .child(
+                        control("theme", THEMES[a.theme as usize], false)
+                            .w(px(124.))
+                            .justify_between()
+                            .child(icon("\u{e70d}").text_size(px(10.)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if let Some(next) = toolbar::choose(&THEMES, a.theme as usize, w) {
+                                    if Appearance::set_theme(next as u32) {
+                                        this.general.appearance.theme = next as u32;
+                                        this.message = None;
+                                    } else {
+                                        this.message = Some("无法保存主题");
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                self.spot("主色", row())
+                    .child(label("主色", "主界面按钮和选中状态"))
+                    .child(
+                        div()
+                            .id("main-color")
+                            .role(Role::Button)
+                            .aria_label("选择主色")
+                            .tab_index(0)
+                            .h(px(28.))
+                            .w(px(48.))
+                            .p(px(3.))
+                            .border_1()
+                            .border_color(rgb(0xd7e1ec))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .child(div().size_full().rounded_sm().bg(gpui::rgb(a.accent)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if let Some(color) =
+                                    handle(w).and_then(|owner| prefs::pick_accent(owner, a.accent))
+                                {
+                                    if Appearance::set_accent(color) {
+                                        this.general.appearance.accent = color;
+                                        this.message = None;
+                                    } else {
+                                        this.message = Some("无法保存主色");
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                self.spot("圆角", row())
+                    .child(label("圆角", ""))
+                    .child(note(a.radius.to_string()))
+                    .child(self.radius_slider(cx)),
+            )
+            .child(self.toggle_row(OptionId::Compact, "紧凑布局", "", a.compact, cx))
+            .child(title("界面"))
+            .child(
+                self.spot("界面缩放", row())
+                    .child(label("界面缩放", "使用系统 DPI 与窗口缩放"))
+                    .child("自动"),
+            )
+            .child(title("启动与托盘"))
+            .child(self.toggle_row(OptionId::Start, "开机自动启动", "", self.general.start, cx))
+            .child(self.toggle_row(
+                OptionId::Tray,
+                "启用系统托盘",
+                "关闭后，关闭主窗口将退出应用。",
+                self.general.tray,
+                cx,
+            ))
+            .child(self.toggle_row(
+                OptionId::Game,
+                "游戏模式",
+                "暂停全局快捷键、划词工具以及截图唤出入口。",
+                self.states & 128 != 0,
+                cx,
+            ))
+            .child(self.toggle_row(
+                OptionId::Log,
+                "运行日志",
+                "仅在本机记录启动、退出、托盘和游戏模式变更。",
+                self.general.log,
+                cx,
+            ))
+            .child(title("功能模块"));
+        for (i, (_, name, detail)) in MODULES.iter().copied().enumerate() {
+            page = page.child(self.toggle_row(
+                OptionId::Module(i),
+                name,
+                detail,
+                self.general.modules[i],
+                cx,
+            ));
+        }
+        page
+    }
+}
