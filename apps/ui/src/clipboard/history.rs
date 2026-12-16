@@ -2,7 +2,7 @@
 pub(super) mod archive;
 use super::formats::{Bitmap, Content};
 use gpui::RenderImage;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use highlighter_host::home::ClipboardLimits;
 #[cfg(test)]
@@ -128,6 +128,36 @@ impl Search {
     }
 }
 
+// The source is a cheap shared reference to the original pixels. Only rows
+// drawn by the virtual list need a GPUI image or an atlas allocation. Keep
+// image membership stable when discarding the disposable display copy.
+struct ImageTile {
+    source: Bitmap,
+    rendered: OnceLock<Arc<RenderImage>>,
+}
+
+#[derive(Default)]
+pub(super) struct Thumbnail(Option<Box<ImageTile>>);
+
+impl Thumbnail {
+    fn new(source: &Bitmap) -> Self {
+        Self(Some(Box::new(ImageTile {
+            source: source.clone(),
+            rendered: OnceLock::new(),
+        })))
+    }
+    pub(super) fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+    pub(super) fn as_ref(&self) -> Option<&Arc<RenderImage>> {
+        let tile = self.0.as_ref()?;
+        Some(tile.rendered.get_or_init(|| scaled(&tile.source, 240)))
+    }
+    fn release(&mut self) -> Option<Arc<RenderImage>> {
+        self.0.as_mut()?.rendered.take()
+    }
+}
+
 pub(super) struct Item {
     pub id: usize,
     pub content: Content,
@@ -135,7 +165,7 @@ pub(super) struct Item {
     recorded: u64,
     pub preview: String,
     pub detail: String,
-    pub thumbnail: Option<Arc<RenderImage>>,
+    pub thumbnail: Thumbnail,
     pub ocr: Option<Arc<str>>,
     cost: usize,
 }
@@ -181,7 +211,7 @@ impl Item {
                         if link(text) { "链接" } else { "文本" },
                         text.chars().count()
                     ),
-                    None,
+                    Thumbnail::default(),
                 )
             }
             Content::Files(paths) => {
@@ -195,7 +225,7 @@ impl Item {
                     paths.iter().map(String::len).sum(),
                     title(name),
                     format!("文件列表  ·  {} 项", paths.len()),
-                    None,
+                    Thumbnail::default(),
                 )
             }
             Content::Image(img) => {
@@ -204,7 +234,7 @@ impl Item {
                     bytes,
                     format!("图片  {} × {}", img.width(), img.height()),
                     format!("位图  ·  {:.1} MiB", bytes as f64 / 1048576.),
-                    Some(scaled(img, 240)),
+                    Thumbnail::new(img),
                 )
             }
         };
@@ -246,6 +276,14 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn release_thumbnails(&mut self) {
+        self.retired.extend(
+            self.items
+                .iter_mut()
+                .filter_map(|item| item.thumbnail.release()),
+        );
+    }
+
     pub(super) fn counts(&self) -> usize {
         let pins = self.items.partition_point(|item| item.pinned);
         (1usize << 32) | (pins << 16) | (self.items.len() - pins)
@@ -271,9 +309,11 @@ impl History {
                 next = next.min(expires);
                 return true;
             }
-            if let Some(image) = item.thumbnail.take() {
+            if item.thumbnail.is_some() {
                 self.pixels -= item.cost;
-                self.retired.push(image);
+                if let Some(image) = item.thumbnail.release() {
+                    self.retired.push(image);
+                }
             } else {
                 self.bytes -= item.cost;
             }
@@ -372,7 +412,7 @@ impl History {
     }
     pub fn remove(&mut self, id: usize) -> Option<Item> {
         let mut item = self.take(id)?;
-        if let Some(thumb) = item.thumbnail.take() {
+        if let Some(thumb) = item.thumbnail.release() {
             self.retired.push(thumb);
         }
         Some(item)
@@ -412,9 +452,11 @@ impl History {
         } else {
             self.items.partition_point(|i| i.pinned)
         };
-        for item in self.items.drain(start..) {
-            if let Some(thumb) = item.thumbnail {
-                self.retired.push(thumb);
+        for mut item in self.items.drain(start..) {
+            if item.thumbnail.is_some() {
+                if let Some(thumb) = item.thumbnail.release() {
+                    self.retired.push(thumb);
+                }
                 self.pixels -= item.cost;
             } else {
                 self.bytes -= item.cost;

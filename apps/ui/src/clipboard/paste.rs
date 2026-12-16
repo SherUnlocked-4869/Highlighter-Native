@@ -72,6 +72,29 @@ impl Panel {
         if self.session
             && let Some(hwnd) = home::handle(w)
         {
+            if !std::mem::replace(&mut self.parked, true) {
+                self.history.release_thumbnails();
+                for image in self.history.retired.drain(..) {
+                    cx.drop_image(image, Some(&mut *w));
+                }
+                // The original panel starts a new search on each opening.
+                // Leave the history, filters, listener and archive intact.
+                self.query = String::new();
+                self.search.update(cx, |input, cx| {
+                    let end = input.query().encode_utf16().count();
+                    if end != 0 || input.composing() {
+                        input.replace_text_in_range(Some(0..end), "", w, cx);
+                    }
+                });
+                self.rows = Rc::default();
+                self.selected = None;
+                self.recent = None;
+                self.more = false;
+                self.limit = grid::PAGE;
+                self.grid = grid::Grid::new(w);
+                self.list = Self::history_list(cx);
+                cx.notify();
+            }
             Destination::clear(hwnd);
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);

@@ -119,6 +119,7 @@ impl RowAction {
 struct Panel {
     window: gpui::AnyWindowHandle,
     session: bool,
+    parked: bool,
     search: Entity<input::TextInput>,
     nav: Navigation,
     query: String,
@@ -235,6 +236,7 @@ pub(super) fn launch() {
                 cx.new(|cx| {
                     let mut panel = Panel::new(w, cx);
                     panel.session = passive;
+                    panel.parked = passive;
                     if session {
                         match inbox::start(cx, passive && !cfg!(feature = "input-probe")) {
                             Ok(task) => panel._inbox = Some(task),
@@ -302,6 +304,9 @@ impl Panel {
         // Dynamic controls disappear after actions such as OCR completion,
         // removing the last row or leaving a preview. Restore a reachable stop.
         cx.on_focus_lost(w, |this, w, cx| {
+            if this.parked {
+                return;
+            }
             this.invalidate_intent();
             this.confirming = false;
             let fallback = if this.selected.is_some() {
@@ -332,6 +337,16 @@ impl Panel {
                 }
                 cx.notify();
             } else if this.session {
+                if std::mem::take(&mut this.parked) {
+                    // A direct lookup or screenshot can arrive before the
+                    // host brings this window forward. Keep its selection.
+                    if let Some(request) = this.visible_preview() {
+                        this.request_preview(request, cx);
+                    } else {
+                        this.refresh(None, cx);
+                    }
+                    cx.notify();
+                }
                 w.focus(&this.search.focus_handle(cx), cx);
             }
         })
@@ -353,6 +368,7 @@ impl Panel {
         Self {
             window: w.window_handle(),
             session: false,
+            parked: false,
             search,
             nav,
             query: String::new(),
@@ -1139,6 +1155,11 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> 
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.parked {
+            // A hidden listener can receive notifications and render frames.
+            // Never recreate image tiles or the list until activation.
+            return div().id("clipboard").size_full().bg(rgb(0xf6f8fb));
+        }
         let recording = self.recording.is_some();
         let selected = self.selected;
         let revision = self.intent;
@@ -1230,7 +1251,7 @@ impl Render for Panel {
                                 .child(div().flex().items_center().gap_2().child(div().flex_1().text_sm().child("图片预览"))
                                     .child(button(("preview-close",preview_revision),"×",false).aria_label("关闭预览")
                                         .on_click(cx.listener(move|this,_,_,cx|if this.preview_revision==preview_revision{this.toggle_preview(cx);}))))
-                                .when_some(self.large.clone().or_else(||item.thumbnail.clone()),|v,image|v.child(
+                                .when_some(self.large.clone().or_else(||item.thumbnail.as_ref().cloned()),|v,image|v.child(
                                     gpui::img(image).w_full().h(px(if self.extracted.is_some(){145.}else{240.})).flex_none()))
                                 .child(div().text_size(px(11.)).text_color(rgb(0x536982)).child(item.preview.clone()))
                                 .child(self.image_actions(id,preview_revision,cx))

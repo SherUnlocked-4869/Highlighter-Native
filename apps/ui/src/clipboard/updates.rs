@@ -95,6 +95,18 @@ impl Panel {
         if let Some((writer, _)) = &mut self.archive {
             writer.queue(&self.history);
         }
+        for thumb in self.history.retired.drain(..) {
+            cx.drop_image(thumb, None);
+        }
+        // Hidden sessions still update counts and persist opted-in records.
+        // Delay filtering and layout, except for an explicit preview or query.
+        if self.parked
+            && !self.preview
+            && self.query.is_empty()
+            && matches!(change, Change::Background(_) | Change::Select(None))
+        {
+            return;
+        }
         let (matches, counts) =
             self.history
                 .filter_view(&self.query, self.category, self.pinned_only);
@@ -136,9 +148,6 @@ impl Panel {
         if !update.keep_preview {
             self.preview = false;
             self.sync_preview(cx);
-        }
-        for thumb in self.history.retired.drain(..) {
-            cx.drop_image(thumb, None);
         }
         if rows != *self.rows {
             self.rows = Rc::new(rows);

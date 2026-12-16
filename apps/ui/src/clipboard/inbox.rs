@@ -12,13 +12,13 @@ enum Arrival {
 
 enum Display {
     Text,
-    Recognize(Arc<gpui::RenderImage>),
+    Recognize,
     Background,
 }
 
 impl Arrival {
-    // The worker owns the wire buffer. Decode the image and build both display
-    // sizes here, before handing the immutable result to the UI thread.
+    // The worker owns the wire buffer. Display images are requested only when
+    // the panel activates, independently of the original pixels used by OCR.
     fn prepare(offer: Offer) -> Result<Self, &'static str> {
         let (content, open) = match offer {
             Offer::Search(_) | Offer::OpenLink(_) | Offer::Answer(..) => {
@@ -37,9 +37,7 @@ impl Arrival {
                 let image = formats::Bitmap::from_session_pixels(width, height, pixels)?;
                 let open = match action {
                     ImageAction::Collect => Display::Background,
-                    ImageAction::Recognize => {
-                        Display::Recognize(history::scaled(&image, PREVIEW_EDGE))
-                    }
+                    ImageAction::Recognize => Display::Recognize,
                 };
                 (Content::Image(image), open)
             }
@@ -220,15 +218,19 @@ impl Panel {
             Display::Text => {
                 let first = self.selected.is_none();
                 self.rebuild(Change::Background(id), cx);
-                if first {
+                if first && self.selected.is_some() {
                     self.preview = true;
                 }
                 self.status = "已收录划词原文";
             }
-            Display::Recognize(preview) => {
+            Display::Recognize => {
                 self.refresh(Some(id), cx);
                 self.preview = true;
-                self.large = Some(preview);
+                if !self.parked
+                    && let Some(request) = self.visible_preview()
+                {
+                    self.request_preview(request, cx);
+                }
                 self.status = "图片已收录。如原窗口已隐藏，可从托盘或 F1 恢复";
                 if !self.restore_ocr(id) {
                     self.recognize(id, cx);

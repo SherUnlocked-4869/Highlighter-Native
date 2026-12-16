@@ -229,7 +229,7 @@ impl Panel {
                     cx.notify();
                 });
             });
-        if let Some(thumb) = item.thumbnail.clone() {
+        if let Some(thumb) = item.thumbnail.as_ref().cloned() {
             let weak = owner.clone();
             return row
                 .on_mouse_down(MouseButton::Right, move |event, w, cx| {
