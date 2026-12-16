@@ -165,9 +165,9 @@ impl Home {
                     self.results_scroll.scroll_to_item(self.active);
                 }
                 "enter" if !self.hits.is_empty() => {
-                    let (page, tab, _) =
+                    let (page, tab, name) =
                         self.hits.get(self.active).copied().unwrap_or(self.hits[0]);
-                    self.navigate(page, tab, w, cx);
+                    self.open_hit(page, tab, name, w, cx);
                 }
                 _ => return,
             }

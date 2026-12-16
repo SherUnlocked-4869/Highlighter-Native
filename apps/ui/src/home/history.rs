@@ -23,6 +23,17 @@ pub(super) struct Controls {
     dragging: bool,
 }
 impl Controls {
+    pub(super) fn input_for(&self, name: &str) -> Option<&Entity<input::TextInput>> {
+        match name {
+            "普通记录数量上限" => Some(&self.limit),
+            "普通记录保留天数" => Some(&self.days),
+            "排除应用" => Some(&self.excluded),
+            _ => BUDGETS
+                .iter()
+                .position(|(title, _)| title.strip_suffix("（MiB）") == Some(name))
+                .map(|i| &self.budgets[i]),
+        }
+    }
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let policy = ClipboardPolicy::load().ok();
         let limits = policy.as_ref().map(|p| p.limits).unwrap_or_default();
@@ -402,11 +413,11 @@ impl Home {
         }
         let enabled = self.states & ((ENABLED as usize) << 16) != 0;
         let summary = self.clips.summary(enabled);
-        view.child(numeric("普通记录数量上限","100–5000",&self.clips.limit))
-            .child(numeric("普通记录保留天数","1–365",&self.clips.days))
+        view.child(self.spot("普通记录数量上限", numeric("普通记录数量上限","100–5000",&self.clips.limit)))
+            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数","1–365",&self.clips.days)))
             .children(BUDGETS.into_iter().zip(&self.clips.budgets)
-                .map(|((name, range), field)| numeric(name, range, field)))
-            .child(row().child(div().flex_1().child("隐藏后释放面板"))
+                .map(|((name, range), field)| self.spot(name.trim_end_matches("（MiB）"), numeric(name, range, field))))
+            .child(self.spot("隐藏后释放面板", row()).child(div().flex_1().child("隐藏后释放面板"))
                 .child(control("release-clips",DELAYS[self.clips.release],false)
                     .w(px(108.)).justify_between().child(icon("\u{e70d}").text_size(px(10.)))
                     .on_click(cx.listener(|this,_,w,cx|{
@@ -416,18 +427,18 @@ impl Home {
                             cx.notify();
                         }
                     }))))
-            .child(row()
+            .child(self.spot("排除应用", row())
                 .child(div().flex_1().child("排除应用").child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
                 .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec)).rounded_md().overflow_hidden()
                     .child(self.clips.excluded.clone())))
             .child(div().flex().justify_end().child(control("save-clips","保存设置",true)
                 .on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
-            .child(row().child(div().flex_1().child("剪贴板历史").child(note(summary)))
+            .child(self.spot("打开历史面板", row()).child(div().flex_1().child("剪贴板历史").child(note(summary)))
                 .child(control("open-clips","打开历史面板",false)
                     .when(!enabled, |d| d.opacity(0.5).cursor_default())
                     .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.send(CLIPBOARD,w,cx)))))
                 .child(control("refresh-clips","刷新",false).on_click(cx.listener(|this,_,w,cx|{this.refresh_counts(w);cx.notify()}))))
-            .child(div().flex().gap(px(8.)).justify_end()
+            .child(self.spot("清空普通记录", div().flex().gap(px(8.)).justify_end())
                     .child(control("clear-ordinary","清空普通记录",false)
                         .when(!enabled, |d| d.opacity(0.5).cursor_default())
                         .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.clear_records(false,w,cx)))))
@@ -435,7 +446,7 @@ impl Home {
                         .when(!enabled, |d| d.opacity(0.5).cursor_default())
                         .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.clear_records(true,w,cx))))))
             .child(row().child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx)))
-            .child(title("容量与保留"))
+            .child(self.spot("容量与保留", title("容量与保留")))
             .child(self.clips.capacity_card(enabled))
             .child(self.preview_limit(cx))
     }
@@ -467,6 +478,17 @@ fn tile(label: &'static str, value: String, info: String) -> Div {
 }
 
 impl Controls {
+    pub(super) fn input_for(&self, name: &str) -> Option<&Entity<input::TextInput>> {
+        match name {
+            "普通记录数量上限" => Some(&self.limit),
+            "普通记录保留天数" => Some(&self.days),
+            "排除应用" => Some(&self.excluded),
+            _ => BUDGETS
+                .iter()
+                .position(|(title, _)| title.strip_suffix("（MiB）") == Some(name))
+                .map(|i| &self.budgets[i]),
+        }
+    }
     fn summary(&self, enabled: bool) -> String {
         if !enabled {
             return "启用后管理已保存记录。".into();

@@ -114,7 +114,7 @@ impl Home {
             ("解释提示词", "用于划词工具栏的“解释”功能", &p.explain),
         ] {
             page = page.child(
-                row()
+                self.spot(label, row())
                     .child(div().w(px(162.)).child(label).child(note(hint)))
                     .child(
                         div()
@@ -174,7 +174,7 @@ impl Home {
         ] {
             if id == 5 {
                 page = page.child(title("划词追问")).child(
-                    row()
+                    self.spot("划词追问", row())
                         .child(div().flex_1().child("追问开关").child(note(
                             "在结果窗口底部显示输入区，可就该结果继续提问。关闭后仍可翻译与解释。",
                         )))
@@ -228,13 +228,13 @@ impl Home {
                     }))
                 });
             page = page.child(
-                row()
+                self.spot(label, row())
                     .child(div().flex_1().child(label).child(note(hint)))
                     .child(button),
             );
         }
         page = page.child(
-            row()
+            self.spot("保存对话到本地", row())
                 .child(div().flex_1().child("保存对话到本地").child(note(
                     "把已完成的划词对话存到本机，重启后仍可从托盘打开。关闭时会删除已保存的内容。",
                 )))

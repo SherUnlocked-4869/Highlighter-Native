@@ -1,0 +1,109 @@
+//! A search hit identifies an existing control. Never activate it when
+//! navigating to it, including the two clipboard deletion controls.
+use super::*;
+use std::{cell::Cell, time::Duration};
+
+pub(super) struct Highlight {
+    label: &'static str,
+    pending: Rc<Cell<bool>>,
+    _expiry: gpui::Task<()>,
+}
+
+impl Home {
+    pub(super) fn settings_scroll(&self) -> Option<&gpui::ScrollHandle> {
+        match self.page {
+            0 => self.quick_scroll.get(self.tab),
+            1 => self.prompts.as_ref().map(|p| &p.scroll),
+            2 => Some(&self.clipboard_scroll),
+            3 => Some(&self.capture_scroll),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_hit(
+        &mut self,
+        page: usize,
+        tab: usize,
+        name: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(page, tab, w, cx);
+        if self.settings_scroll().is_none()
+            || name == PAGES[page].0
+            || (page == 0 && name == "快捷键")
+        {
+            return;
+        }
+        let label = match (page, name) {
+            (1, "跳转 · 打开链接") => "跳转",
+            (2, "记录文本和链接") => "记录文本与链接",
+            (2, "记录图片") => "记录静态图片",
+            (2, "记录文件") => "记录复制的文件（仅保存路径）",
+            (2, "清空全部记录（含置顶）") => "清空普通记录",
+            (_, name) => name,
+        };
+        let field = match (page, label) {
+            (1, "翻译提示词") => self.prompts.as_ref().map(|p| &p.translate),
+            (1, "解释提示词") => self.prompts.as_ref().map(|p| &p.explain),
+            (2, _) => self.clips.input_for(label),
+            (3, "历史数量上限") => Some(&self.shot_limit),
+            _ => None,
+        };
+        if let Some(input) = field {
+            w.focus(&input.focus_handle(cx), cx);
+        }
+        let timer = cx.background_executor().timer(Duration::from_millis(1800));
+        let expiry = cx.spawn_in(w, async move |home, cx| {
+            timer.await;
+            let _ = home.update_in(cx, |home, _, cx| {
+                home.highlight = None;
+                cx.notify();
+            });
+        });
+        self.highlight = Some(Highlight {
+            label,
+            pending: Rc::new(Cell::new(true)),
+            _expiry: expiry,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn spot(&self, label: &str, row: Div) -> Div {
+        let Some(hit) = self.highlight.as_ref().filter(|h| h.label == label) else {
+            return row;
+        };
+        let Some(scroll) = self.settings_scroll() else {
+            return row;
+        };
+        let row = row.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd));
+        if !hit.pending.get() {
+            return row;
+        }
+        // Resolve against the newly laid out row instead of counting rows.
+        // Reordering, DPI changes and multiline prompts all change its bounds.
+        let pending = Rc::downgrade(&hit.pending);
+        let scroll = scroll.clone();
+        row.on_children_prepainted(move |children, w, _| {
+            let Some(first) = children.first() else {
+                return;
+            };
+            let Some(flag) = pending.upgrade() else {
+                return;
+            };
+            if !flag.replace(false) {
+                return;
+            }
+            let mut offset = scroll.offset();
+            offset.y += scroll.bounds().center().y - first.center().y;
+            let scroll = scroll.clone();
+            let live = pending.clone();
+            w.on_next_frame(move |w, _| {
+                if live.upgrade().is_some() {
+                    scroll.set_offset(offset);
+                    w.refresh();
+                }
+            });
+        })
+    }
+}

@@ -264,6 +264,7 @@ impl Home {
                 .bg(rgb(0xffffff))
                 .text_size(px(14.))
                 .hover(|s| s.bg(rgb(0xf2f6fb)).border_color(rgb(0xcdd8e5)));
+            row = self.spot(label, row);
             if shortcuts {
                 row = row.child(mark).child(div().flex_1().min_w_0().child(label));
             } else {

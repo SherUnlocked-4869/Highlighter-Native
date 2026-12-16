@@ -188,7 +188,7 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(title("功能与顺序"))
+                    .child(self.spot("功能与顺序", title("功能与顺序")))
                     .child(note("拖动项目或使用箭头调整")),
             );
         let buttons = self.ordered_tools();
@@ -212,7 +212,8 @@ impl Home {
                     )
                 },
             );
-            let mut item = row()
+            let mut item = self
+                .spot(tool.label(), row())
                 .id(("tool-order", tool as usize))
                 .when(movable, |v| {
                     v.on_drag(DragTool(tool, label.clone()), |drag, _, _, cx| {

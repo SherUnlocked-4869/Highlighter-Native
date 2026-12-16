@@ -230,7 +230,7 @@ impl Home {
                     .items_center()
                     .justify_between()
                     .mt(px(8.))
-                    .child(title("自定义 AI 功能"))
+                    .child(self.spot("自定义 AI 功能", title("自定义 AI 功能")))
                     .child(
                         control("add-custom", "添加功能", false)
                             .when(full, |v| v.opacity(0.45).cursor(gpui::CursorStyle::Arrow))

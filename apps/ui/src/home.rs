@@ -82,6 +82,7 @@ mod history;
 mod models;
 mod prompts;
 mod recorder;
+mod search;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
@@ -203,6 +204,10 @@ struct Home {
     keep_shots: bool,
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
+    quick_scroll: [gpui::ScrollHandle; TABS.len()],
+    clipboard_scroll: gpui::ScrollHandle,
+    capture_scroll: gpui::ScrollHandle,
+    highlight: Option<search::Highlight>,
     delay: Option<Entity<input::TextInput>>,
     delay_error: bool,
     delay_toast: Option<(u16, gpui::Task<()>)>,
@@ -380,14 +385,24 @@ impl Home {
                 }
                 for (page, tab, name) in [
                     (0, 2, "快捷键"),
+                    (1, 0, "启用划词工具栏"),
+                    (1, 0, "剪贴板兼容模式"),
                     (1, 0, "搜索引擎"),
                     (1, 0, "功能与顺序"),
-                    (1, 0, "翻译提示词与语言方向"),
-                    (1, 0, "解释提示词与思考强度"),
+                    (1, 0, "翻译提示词"),
+                    (1, 0, "解释提示词"),
+                    (1, 0, "翻译原语言"),
+                    (1, 0, "翻译目标语言"),
+                    (1, 0, "翻译思考强度"),
+                    (1, 0, "解释思考强度"),
                     (1, 0, "划词追问"),
+                    (1, 0, "追问轮数"),
+                    (1, 0, "保存对话到本地"),
                     (1, 0, "自定义 AI 功能"),
                     (1, 0, "跳转 · 打开链接"),
-                    (1, 0, "单行复制、查历史和收录"),
+                    (1, 0, "单行复制"),
+                    (1, 0, "查历史"),
+                    (1, 0, "收录"),
                     (2, 0, "启用剪贴板历史"),
                     (2, 0, "暂停记录"),
                     (2, 0, "记录文本和链接"),
@@ -397,6 +412,9 @@ impl Home {
                     (2, 0, "普通记录保留天数"),
                     (2, 0, "容量与保留"),
                     (2, 0, "排除应用"),
+                    (2, 0, "打开历史面板"),
+                    (2, 0, "清空普通记录"),
+                    (2, 0, "清空全部记录（含置顶）"),
                     (3, 0, "截图时包含主界面"),
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
@@ -405,6 +423,8 @@ impl Home {
                     (3, 0, "历史数量上限"),
                     (6, 0, "截图标签与搜索"),
                     (6, 0, "批量导出和删除截图"),
+                    (6, 0, "导出 PDF"),
+                    (6, 0, "识别图中文字"),
                     (2, 0, "隐藏后释放面板"),
                     (2, 0, "原件容量上限"),
                     (2, 0, "磁盘软上限"),
@@ -414,7 +434,16 @@ impl Home {
                     (4, 1, "功能模型"),
                     (4, 2, "默认参数"),
                 ] {
-                    add(page, tab, name, "");
+                    let keywords = match name {
+                        "启用划词工具栏" => "自动划词",
+                        "翻译原语言" | "翻译目标语言" => "语言方向 自动检测",
+                        "排除应用" => "隐私 忽略应用",
+                        "打开历史面板" => "刷新",
+                        "搜索引擎" => "Bing 百度 Google",
+                        "识别图中文字" => "OCR 索引",
+                        _ => "",
+                    };
+                    add(page, tab, name, keywords);
                 }
                 entries.sort_by_key(|v| v.0);
                 this.hits.extend(
@@ -434,6 +463,10 @@ impl Home {
             keep_shots: gallery::enabled(),
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
+            quick_scroll: Default::default(),
+            clipboard_scroll: gpui::ScrollHandle::new(),
+            capture_scroll: gpui::ScrollHandle::new(),
+            highlight: None,
             delay: None,
             delay_error: false,
             delay_toast: None,
@@ -565,6 +598,7 @@ impl Home {
     }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
+        self.highlight = None;
         self.delay = None;
         if self.page == 4
             && page != 4
@@ -737,7 +771,7 @@ impl Home {
         } else {
             self.states & (1 << bit) != 0
         };
-        row()
+        self.spot(name, row())
             .child(
                 div()
                     .flex_1()
@@ -788,9 +822,9 @@ impl Home {
                     15,
                     cx,
                 ))
-                .child(self.direction(cx))
+                .child(self.spot("长截图默认方向", self.direction(cx)))
                 .child(
-                    row()
+                    self.spot("记录截图历史", row())
                         .child(
                             div()
                                 .flex_1()
@@ -812,7 +846,7 @@ impl Home {
                         ),
                 )
                 .child(
-                    row()
+                    self.spot("历史数量上限", row())
                         .child(
                             div()
                                 .flex_1()
@@ -849,12 +883,8 @@ impl Render for Home {
             .mx_auto()
             .when(self.page != 6, |v| v.overflow_y_scroll())
             .when(self.page == 6, |v| v.flex().flex_col())
-            .when(self.page == 1, |page| {
-                if let Some(p) = &self.prompts {
-                    page.track_scroll(&p.scroll)
-                } else {
-                    page
-                }
+            .when_some(self.settings_scroll(), |page, scroll| {
+                page.track_scroll(scroll)
             })
             .p(px(24.))
             .child(
@@ -958,7 +988,7 @@ impl Render for Home {
                                         .child(div().flex_1().child(name))
                                         .child(note(PAGES[page].0))
                                         .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.navigate(page, tab, w, cx)
+                                            this.open_hit(page, tab, name, w, cx)
                                         }))
                                 },
                             )),
