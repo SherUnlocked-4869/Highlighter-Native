@@ -1,5 +1,6 @@
 // Stage A. Monitor capture is opt-in and only the verified chart can leave memory.
 mod capture;
+mod disk_fault;
 use platform_win::{secondary, wide};
 mod playback;
 mod recovery;
@@ -223,6 +224,52 @@ fn verify(path: &str) -> io::Result<()> {
 fn scheduled(frame: u32) -> Duration {
     Duration::from_secs_f64(frame as f64 / FPS as f64)
 }
+fn encoder(seconds: u32) -> Command {
+    let mut cmd = ffmpeg();
+    cmd.args([
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "bgra",
+        "-video_size",
+        "640x360",
+        "-framerate",
+        "15",
+        "-i",
+        "pipe:0",
+        "-f",
+        "lavfi",
+        "-i",
+        "aevalsrc=0.2*sin(2*PI*880*t)*lt(mod(t\\,1)\\,0.067):s=48000",
+        "-c:v",
+        "libvpx",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-threads",
+        "2",
+        "-lag-in-frames",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "15",
+        "-c:a",
+        "libopus",
+        // Limit the span of one unflushed cluster. Encoder and pipe queues
+        // can still lose frames, so measure the decoded prefix after repair.
+        "-cluster_time_limit",
+        "50",
+        "-flush_packets",
+        "1",
+        "-shortest",
+        "-t",
+        &seconds.to_string(),
+    ])
+    .stdin(Stdio::piped());
+    cmd
+}
 fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
     let _runtime = monitor.map(|_| capture::Runtime::start()).transpose()?;
     let mut chart = Chart::new()?;
@@ -238,51 +285,7 @@ fn run(seconds: u32, interrupt: bool, monitor: Option<bool>) -> io::Result<()> {
     let path = format!("{root}/capture.webm");
     let mut journal = recovery::Journal::create(&root)?;
     println!("recording={path}");
-    let mut enc = ffmpeg()
-        .args([
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "bgra",
-            "-video_size",
-            "640x360",
-            "-framerate",
-            "15",
-            "-i",
-            "pipe:0",
-            "-f",
-            "lavfi",
-            "-i",
-            "aevalsrc=0.2*sin(2*PI*880*t)*lt(mod(t\\,1)\\,0.067):s=48000",
-            "-c:v",
-            "libvpx",
-            "-deadline",
-            "realtime",
-            "-cpu-used",
-            "8",
-            "-threads",
-            "2",
-            "-lag-in-frames",
-            "0",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            "15",
-            "-c:a",
-            "libopus",
-            // Limit the span of one unflushed cluster. Encoder and pipe queues
-            // can still lose frames, so measure the decoded prefix after repair.
-            "-cluster_time_limit",
-            "50",
-            "-flush_packets",
-            "1",
-            "-shortest",
-            "-t",
-            &seconds.to_string(),
-            &path,
-        ])
-        .stdin(Stdio::piped())
-        .spawn()?;
+    let mut enc = encoder(seconds).arg(&path).spawn()?;
     let mut pipe = enc.stdin.take().unwrap();
     let start = Instant::now();
     let mut paused = Duration::ZERO;
@@ -380,6 +383,7 @@ fn main() -> io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("--replay") => playback::replay(),
         Some("--sync") => playback::sync(),
+        Some("--disk-fault") => disk_fault::run(),
         Some("--recover") => {
             let recovered = recovery::restore(&playback::source()?, None)?;
             println!("verified_ids={recovered}");
@@ -393,7 +397,7 @@ fn main() -> io::Result<()> {
         Some("--wgc-region") => run(4, false, Some(true)),
         Some("--wgc-ten-minutes") => run(600, false, Some(false)),
         _ => Err(io::Error::other(
-            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes | --wgc-interrupt | --recover FILE",
+            "--short | --interrupt | --ten-minutes | --wgc-window | --wgc-region | --wgc-ten-minutes | --wgc-interrupt | --recover FILE | --disk-fault [BYTES]",
         )),
     }
 }
