@@ -41,9 +41,21 @@ struct Line {
 impl Line {
     fn vertical(&self) -> bool {
         self.area.h * 2 > self.area.w * 3
+            && self
+                .text
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .nth(1)
+                .is_some()
     }
     fn side(&self) -> i32 {
-        self.area.w.min(self.area.h)
+        if self.area.w <= 0 || self.area.h <= 0 {
+            0
+        } else if self.vertical() {
+            self.area.w
+        } else {
+            self.area.h
+        }
     }
     fn kind(&self, typical: f32) -> Kind {
         let text = self.text.trim();
@@ -110,7 +122,7 @@ fn columns(lines: &[Line], mut order: Vec<usize>, vertical: bool, typical: f32) 
                 return overlap * 5 >= r.w.min(start.w) * 3;
             }
             overlap * 2 > r.w.min(start.w)
-                && (r.x - start.x) as f32 <= typical * 1.5
+                && (r.x - start.x) as f32 <= typical * 2.25
                 && !col.iter().any(|&j| {
                     let prev = lines[j].area;
                     ((r.y + r.h).min(prev.y + prev.h) - r.y.max(prev.y)) as f32 > typical * 0.35
@@ -153,27 +165,48 @@ fn groups(lines: &[Line]) -> Vec<Paragraph> {
         let typical = (sides[(sides.len() - 1) / 2] + sides[sides.len() / 2]) as f32 * 0.5;
         for mut col in columns(lines, order, vertical, typical) {
             col.sort_by_key(|&i| (lines[i].area.y, lines[i].area.x));
-            let mut previous = None::<Area>;
+            let mut previous = None::<usize>;
             let mut kind = Kind::Body;
             let mut first = false;
             for i in col {
                 let next = &lines[i];
                 let r = next.area;
                 let next_kind = next.kind(typical);
-                let continuation = previous.is_some_and(|p| {
+                let continuation = previous.is_some_and(|prev| {
+                    let p = lines[prev].area;
+                    let tail = lines[prev].text.trim_end();
                     let gap = (r.y - p.y - p.h) as f32;
                     let indent = (p.x - r.x) as f32;
+                    let baseline = if vertical {
+                        typical
+                    } else {
+                        ((r.h + p.h) as f32 * 0.5).clamp(typical * 0.7, typical * 1.3)
+                    };
+                    let punctuation =
+                        tail.ends_with(['。', '！', '？', '!', '?', '.', ':', '：', ';', '；']);
+                    let short = p.w * 5 < r.w * 3 || (p.w as f32) < baseline * 4.;
+                    let sentence_continues = !vertical
+                        && !punctuation
+                        && (tail.ends_with(['-', '‐', '\u{ad}', ',', '，', '、', '('])
+                            || (!short && next.text.trim_start().starts_with(char::is_lowercase))
+                            || (!short && tail.chars().next_back().is_some_and(cjk)));
+                    if !vertical
+                        && ((short && punctuation)
+                            || (short && gap > baseline * 0.5 && !sentence_continues))
+                    {
+                        return false;
+                    }
                     next_kind == Kind::Body
                         && matches!(kind, Kind::Body | Kind::List)
-                        && gap >= -typical * 0.18
-                        && gap <= typical * 0.8
-                        && (indent.abs() <= typical * 0.5
+                        && gap >= -baseline * 0.25
+                        && gap <= baseline * if sentence_continues { 1.18 } else { 0.8 }
+                        && (indent.abs() <= baseline * if sentence_continues { 0.85 } else { 0.5 }
                             || (!vertical
                                 && first
                                 && if kind == Kind::List {
-                                    indent < 0. && -indent <= typical * 1.25
+                                    indent < 0. && -indent <= baseline * 2.25
                                 } else {
-                                    indent > 0. && indent <= typical * 1.5
+                                    indent > 0. && indent <= baseline * 2.25
                                 }))
                 });
                 if continuation && let Some(group) = groups.last_mut() {
@@ -185,7 +218,7 @@ fn groups(lines: &[Line]) -> Vec<Paragraph> {
                     kind = next_kind;
                     first = true;
                 }
-                previous = Some(r);
+                previous = Some(i);
             }
         }
     }
@@ -203,17 +236,26 @@ fn cjk(c: char) -> bool {
     matches!(c,'\u{3040}'..='\u{30ff}'|'\u{3400}'..='\u{9fff}'|'\u{ac00}'..='\u{d7af}'
         |'\u{f900}'..='\u{faff}'|'\u{20000}'..='\u{323af}')
 }
+fn append(text: &mut String, part: &str) {
+    let line = part.trim();
+    if line.is_empty() {
+        return;
+    }
+    if text.ends_with('\u{ad}') {
+        text.pop();
+    } else if let (Some(last), Some(first)) = (text.chars().next_back(), line.chars().next())
+        && !matches!(last, '-' | '‐' | '‑' | '(' | '[' | '“' | '（')
+        && !"，。；：！？、）》】,.;:!?)]".contains(first)
+        && !((cjk(last) || "，。！？；：、）》】".contains(last)) && cjk(first))
+    {
+        text.push(' ');
+    }
+    text.push_str(line);
+}
 fn combine(group: &Paragraph, lines: &[Line]) -> String {
     let mut text = String::new();
     for &i in &group.lines {
-        let line = lines[i].text.trim();
-        if let (Some(last), Some(first)) = (text.chars().next_back(), line.chars().next())
-            && !matches!(last, '-' | '‐' | '‑')
-            && !(cjk(last) && cjk(first))
-        {
-            text.push(' ');
-        }
-        text.push_str(line);
+        append(&mut text, &lines[i].text);
     }
     text
 }
@@ -229,11 +271,42 @@ pub(super) fn segment(text: &str, out: &mut Vec<String>) -> Range<usize> {
             pending.clear();
             units = 0;
         }
-        if size > MAX_SEGMENT && sentence.trim().encode_utf16().count() > MAX_SEGMENT {
-            // Partial sentences cannot produce a reliable paragraph. Avoid
-            // paying to translate its other segments only to discard them.
-            out.truncate(start);
-            return start..start;
+        if size > MAX_SEGMENT {
+            // OCR sometimes drops all sentence punctuation. Prefer word
+            // boundaries, then graphemes for an unbroken token. A paragraph
+            // is still published only when all its pieces are present.
+            for word in sentence.split_word_bounds() {
+                let n = word.encode_utf16().count();
+                if units + n > MAX_SEGMENT {
+                    if !pending.trim().is_empty() {
+                        out.push(pending.trim().to_owned());
+                    }
+                    pending.clear();
+                    units = 0;
+                }
+                if n <= MAX_SEGMENT {
+                    pending.push_str(word);
+                    units += n;
+                    continue;
+                }
+                for grapheme in word.graphemes(true) {
+                    let n = grapheme.encode_utf16().count();
+                    if n > MAX_SEGMENT {
+                        out.truncate(start);
+                        return start..start;
+                    }
+                    if units + n > MAX_SEGMENT {
+                        if !pending.trim().is_empty() {
+                            out.push(pending.trim().to_owned());
+                        }
+                        pending.clear();
+                        units = 0;
+                    }
+                    pending.push_str(grapheme);
+                    units += n;
+                }
+            }
+            continue;
         }
         pending.push_str(sentence);
         units += size;
@@ -300,11 +373,13 @@ pub(super) fn joined(pieces: &[String]) -> Option<String> {
     {
         return None;
     }
-    Some(
-        pieces
-            .join(" ")
-            .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " "),
-    )
+    let mut text = String::new();
+    for piece in pieces {
+        for line in piece.split(['\r', '\n', '\u{2028}', '\u{2029}']) {
+            append(&mut text, line);
+        }
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 impl Translation {
