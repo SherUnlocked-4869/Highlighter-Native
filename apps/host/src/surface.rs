@@ -1,6 +1,7 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
 mod dib;
 mod edges;
+mod placement;
 pub use edges::edges;
 use platform_win::{secondary, wide};
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
@@ -61,7 +62,11 @@ thread_local! {static CANVASES: RefCell<HashMap<HWND,Canvas>>=RefCell::new(HashM
 impl Canvas {
     fn allocate(screen: Area, source: Option<HDC>) -> Option<Self> {
         let Area { x, y, w, h } = screen;
-        if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 33_554_432 {
+        if w <= 0
+            || h <= 0
+            || i64::from(w) * i64::from(h) > 33_554_432
+            || (source.is_none() && !placement::on_secondary(screen))
+        {
             return None;
         }
         unsafe {
@@ -233,7 +238,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     }
                 });
                 if drag {
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                    placement::drag(hwnd, p);
                 } else if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0 {
                     SetCapture(hwnd);
                 }
@@ -363,8 +368,42 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
-            WM_DISPLAYCHANGE => {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            WM_GETDPISCALEDSIZE if lp != 0 => {
+                let Some((a, true)) = placement::current(hwnd) else {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                };
+                // Native borderless popup. The DIB already defines its pixel size.
+                (lp as *mut SIZE).write(SIZE { cx: a.w, cy: a.h });
+                return 1;
+            }
+            WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                if let Some((a, pinned)) = placement::current(hwnd) {
+                    let suggested = if msg == WM_DPICHANGED {
+                        (lp as *const RECT).as_ref().copied()
+                    } else {
+                        None
+                    };
+                    placement::display_changed(hwnd, a, pinned, suggested);
+                }
+            }
+            WM_WINDOWPOSCHANGING if lp != 0 => {
+                let result = DefWindowProcW(hwnd, msg, wp, lp);
+                if let Some((a, pinned)) = placement::current(hwnd) {
+                    placement::constrain(hwnd, a, pinned, &mut *(lp as *mut WINDOWPOS));
+                }
+                return result;
+            }
+            WM_WINDOWPOSCHANGED if lp != 0 => {
+                let position = &*(lp as *const WINDOWPOS);
+                if position.flags & SWP_NOMOVE == 0 {
+                    update(hwnd, |c| {
+                        if c.pinned {
+                            c.screen.x = position.x;
+                            c.screen.y = position.y;
+                        }
+                    });
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_DESTROY => {
                 UnregisterHotKey(hwnd, 3);
@@ -419,6 +458,11 @@ fn show(owner: HWND, quiet: bool, c: Canvas) {
             null_mut(),
         );
         if hwnd.is_null() {
+            return;
+        }
+        // A monitor may disappear while copying the desktop or creating the HWND.
+        if !placement::ready(hwnd, a) {
+            DestroyWindow(hwnd);
             return;
         }
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
