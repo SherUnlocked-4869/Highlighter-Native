@@ -102,6 +102,65 @@ fn synthetic(screen: Area) -> Canvas {
     }
 }
 
+#[test]
+fn live_tools_positioned_labels_and_redaction_survive_flattening() {
+    // Synthetic DIBs only. Exercise an offset crop, two labels and one mask.
+    let mut c = synthetic(Area {
+        x: 0,
+        y: 0,
+        w: WIDTH,
+        h: HEIGHT,
+    });
+    c.selection = CROP;
+    c.editing = true;
+    c.editor.tool = Tool::Text;
+    let pixels = |c: &Canvas| {
+        dib::Packed::render(c)
+            .unwrap()
+            .inspect(|bytes| bytes[40..].to_vec())
+            .unwrap()
+    };
+    let base = pixels(&c);
+    c.type_label('甲' as usize);
+    let initial = pixels(&c);
+    assert!(initial != base);
+    let place = |c: &mut Canvas, p, another| {
+        c.editor.begin_text(CROP, (88, 69), another);
+        assert!(c.editor.place_text(CROP, p, false, &mut c.caption));
+        assert!(c.editor.place_text(CROP, p, true, &mut c.caption));
+    };
+    place(&mut c, (112, 74), false);
+    let first = pixels(&c);
+    assert!(first != initial);
+    c.editor.revise(false, &mut c.caption);
+    assert!(pixels(&c) == initial);
+    c.editor.revise(true, &mut c.caption);
+    place(&mut c, (318, 154), true);
+    assert!(c.caption.is_empty() && pixels(&c) == first);
+    c.editor.revise(false, &mut c.caption);
+    assert_eq!(c.caption, ['甲' as u16]);
+    c.editor.revise(true, &mut c.caption);
+    c.type_label('乙' as usize);
+    let both = pixels(&c);
+    assert!(both != first);
+    c.editor.begin_text(CROP, (625, 320), false);
+    c.editor.cancel();
+    assert!(pixels(&c) == both);
+    c.editor.tool = Tool::Mask;
+    c.editor.begin((432, 208));
+    c.editor.extend((300, 140), true);
+    let masked = pixels(&c);
+    c.type_label('丙' as usize);
+    assert!(pixels(&c) == masked);
+    let offset = ((CROP.h - 1 - (155 - CROP.y)) * CROP.w + (319 - CROP.x)) as usize * 4;
+    assert_eq!(&masked[offset..offset + 4], &[0, 0, 0, 255]);
+    let mut pin = Canvas::allocate(CROP, Some(c.dc)).unwrap();
+    pin.selection = Area { x: 0, y: 0, ..CROP };
+    assert!(c.editor.paint(pin.dc, CROP, true, &c.caption));
+    pin.pinned = true;
+    assert!(pixels(&pin) == masked);
+}
+
 struct Window(HWND);
 impl Drop for Window {
     fn drop(&mut self) {

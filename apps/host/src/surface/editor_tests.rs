@@ -152,7 +152,7 @@ fn editor_composite_undo_and_pin_pixels() {
         }
         let mut pin = Canvas::allocate(a, Some(c.dc)).unwrap();
         pin.selection = Area { x: 0, y: 0, ..a };
-        assert!(c.editor.paint(pin.dc, a, true));
+        assert!(c.editor.paint(pin.dc, a, true, &c.caption));
         assert!(snapshot(&pin) == layers[3]);
         for (action, _, r) in buttons(a, c.screen) {
             assert!(r.left >= 0 && r.right <= c.screen.w && r.top >= 0 && r.bottom <= c.screen.h);

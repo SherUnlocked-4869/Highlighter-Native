@@ -5,6 +5,7 @@ mod dib;
 mod edges;
 mod editor;
 mod export;
+mod ime;
 #[cfg(feature = "session-probe")]
 pub(crate) mod overlap;
 mod pin;
@@ -170,7 +171,7 @@ impl Canvas {
             if !crop && !self.editor.hide_tools {
                 let label = if self.editing {
                     wide(&format!(
-                        "{} × {}    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    直接输入文字    Ctrl+S 保存    Esc 退出",
+                        "{} × {}    F8 文字定位    Shift+单击 新增文字    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+S 保存    Esc 退出",
                         a.w, a.h
                     ))
                 } else {
@@ -190,24 +191,8 @@ impl Canvas {
                     self.magnify(dc, start);
                 }
             }
-            let mut ok = self.editor.paint(dc, a, crop);
-            if !self.caption.is_empty() {
-                let x = a.x - src.x;
-                let y = a.y - src.y;
-                IntersectClipRect(dc, x, y, x + a.w, y + a.h);
-                SetBkColor(dc, 0x1644cd);
-                SetTextColor(dc, 0xffffff);
-                dib::select_caption_font(dc);
-                ok &= TextOutW(
-                    dc,
-                    x + 6,
-                    y + 6,
-                    self.caption.as_ptr(),
-                    self.caption.len() as _,
-                ) != 0;
-            }
-            RestoreDC(dc, saved);
-            ok
+            let ok = self.editor.paint(dc, a, crop, &self.caption);
+            RestoreDC(dc, saved) != 0 && ok
         }
     }
 }
@@ -250,6 +235,11 @@ fn interrupt(hwnd: HWND, msg: u32) {
     update(hwnd, |c| {
         if c.anchor.take().is_some() {
             c.selection = Area::default();
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }
+        if c.editor.busy() {
             unsafe {
                 InvalidateRect(hwnd, null_mut(), 0);
             }
@@ -332,7 +322,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         c.editor.status = Some("无法创建贴图");
                         return;
                     };
-                    if !c.editor.paint(pin.dc, a, true) {
+                    if !c.editor.paint(pin.dc, a, true, &c.caption) || GdiFlush() == 0 {
                         c.editor.status = Some("无法绘制标注");
                         return;
                     }
@@ -342,7 +332,8 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         y: c.screen.y + a.y,
                         ..a
                     };
-                    pin.caption = std::mem::take(&mut c.caption);
+                    // The pin contains the flattened pixels only. Never retain
+                    // or repaint a covered label above the redaction layer.
                     pin.editing = true;
                     pin.pinned = true;
                     target = Some(pin.screen);
@@ -394,7 +385,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let dc = BeginPaint(hwnd, &mut ps);
                 update(hwnd, |c| {
                     c.paints += 1;
-                    c.draw(dc, c.pinned);
+                    if !c.draw(dc, c.pinned) {
+                        // Do not leave an unmasked base image in the dirty region
+                        // if painting any annotation failed.
+                        FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
+                        c.editor.status = Some("标注绘制失败，已隐藏画面");
+                    }
                     c.toolbar(dc);
                     if let Some(msg) = c.editor.status {
                         let label = wide(msg);
@@ -454,7 +450,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if c.editing {
                         let a = c.selection;
                         if (a.x..a.x + a.w).contains(&p.0) && (a.y..a.y + a.h).contains(&p.1) {
-                            c.editor.begin(p);
+                            if c.editor.tool == Tool::Text {
+                                c.editor.begin_text(a, p, wp & SHIFT_HELD != 0);
+                            } else {
+                                c.editor.begin(p);
+                            }
                         }
                         InvalidateRect(hwnd, null_mut(), 0);
                     } else {
@@ -482,7 +482,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
                         copy_start = c.editor.copy_start.take();
-                    } else if c.editor.extend(p, msg == WM_LBUTTONUP) {
+                    } else if c.editor.place_text(
+                        c.selection,
+                        p,
+                        msg == WM_LBUTTONUP,
+                        &mut c.caption,
+                    ) || c.editor.extend(p, msg == WM_LBUTTONUP)
+                    {
                         redraw = true;
                     }
                 });
@@ -516,6 +522,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_INPUTLANGCHANGE => {
                 session::changed(hwnd);
                 interrupt(hwnd, msg);
+                if msg == WM_IME_STARTCOMPOSITION
+                    && let Some(caret) =
+                        CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Canvas::text_caret))
+                {
+                    ime::position(hwnd, caret);
+                }
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_KEYDOWN
@@ -547,6 +559,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_KEYDOWN if wp == VK_F3 as usize => execute(hwnd, Action::Pick(Tool::Box)),
             WM_KEYDOWN if wp == VK_F4 as usize => execute(hwnd, Action::Pick(Tool::Arrow)),
             WM_KEYDOWN if wp == VK_F5 as usize => execute(hwnd, Action::Pick(Tool::Mask)),
+            WM_KEYDOWN if wp == VK_F8 as usize && GetKeyState(VK_CONTROL.into()) >= 0 => {
+                execute(hwnd, Action::Pick(Tool::Text))
+            }
             WM_KEYDOWN
                 if matches!(
                     wp as u16,
@@ -576,7 +591,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| {
                     if c.editing && !c.pinned {
                         session::changed(hwnd);
-                        c.editor.text(&mut c.caption, wp);
+                        c.type_label(wp);
                     }
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
@@ -737,6 +752,7 @@ fn exercise(index: usize, keep: bool) -> (HWND, u128, u128) {
         if keep {
             SendMessageW(h, WM_CHAR, (48 + index) as _, 0);
         }
+        let typed = CANVASES.with_borrow(|m| m[&h].caption.first() == Some(&('中' as u16)));
         let pin_start = std::time::Instant::now();
         SendMessageW(h, WM_KEYDOWN, VK_RETURN as _, 0);
         UpdateWindow(h);
@@ -750,7 +766,8 @@ fn exercise(index: usize, keep: bool) -> (HWND, u128, u128) {
                 && r.top == screen.top + 100
                 && r.right - r.left == 500
                 && r.bottom - r.top == 250
-                && c.caption.first() == Some(&('中' as u16))
+                && typed
+                && c.caption.is_empty()
                 && GetPixel(c.dc, 200, 100) == 0x1644cd;
         });
         if !keep {
@@ -897,7 +914,15 @@ pub fn pin_lab() {
                 all.values()
                     .all(|v| v.pinned && v.screen.w == 500 && v.screen.h == 250)
             );
-            let labels: std::collections::HashSet<_> = all.values().map(|v| &v.caption).collect();
+            // Compare the flattened index glyphs instead of retaining their text.
+            let labels: std::collections::HashSet<_> = all
+                .values()
+                .map(|v| {
+                    (6..28)
+                        .flat_map(|y| (24..35).map(move |x| unsafe { GetPixel(v.dc, x, y) }))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
             assert_eq!(labels.len(), 10);
             all.values().map(|v| v.paints).sum::<u64>()
         })

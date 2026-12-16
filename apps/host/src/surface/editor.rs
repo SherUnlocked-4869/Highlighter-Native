@@ -1,6 +1,8 @@
 //! The editor owns one immutable bitmap. Undo stores only drawing commands
 //! and short text revisions. Pins flatten the visible strokes once, on commit.
 use super::*;
+#[path = "labels.rs"]
+mod labels;
 
 const MAX_EDITS: usize = 2048;
 const MAX_POINTS: usize = 65_536;
@@ -18,6 +20,7 @@ pub(super) enum Tool {
     Box,
     Arrow,
     Mask,
+    Text,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
@@ -29,11 +32,12 @@ pub(super) enum Action {
     Pin,
     Recognize,
 }
-const BUTTONS: [(Action, &str); 10] = [
+const BUTTONS: [(Action, &str); 11] = [
     (Action::Pick(Tool::Pen), "画笔"),
     (Action::Pick(Tool::Box), "矩形"),
     (Action::Pick(Tool::Arrow), "箭头"),
     (Action::Pick(Tool::Mask), "遮挡"),
+    (Action::Pick(Tool::Text), "文字"),
     (Action::Undo, "撤销"),
     (Action::Redo, "重做"),
     (Action::Copy, "复制"),
@@ -44,12 +48,14 @@ const BUTTONS: [(Action, &str); 10] = [
 enum Edit {
     Ink(Tool, Vec<POINT>),
     Caption(Vec<u16>),
+    Move(Option<Pt>),
+    Stamp(Option<Pt>, Vec<u16>),
 }
 impl Edit {
     fn points(&self) -> usize {
         match self {
             Self::Ink(_, p) => p.len(),
-            Self::Caption(_) => 0,
+            _ => 0,
         }
     }
 }
@@ -60,6 +66,8 @@ pub(super) struct Editor {
     points: usize,
     pending: Option<u16>,
     drawing: bool,
+    text_origin: Option<Pt>,
+    placing: Option<(Pt, bool)>,
     pub tool: Tool,
     pub pressed: Option<Action>,
     pub copy_start: Option<CopyPress>,
@@ -72,7 +80,7 @@ impl Editor {
         self.cursor != 0 || self.pending.is_some()
     }
     pub fn busy(&self) -> bool {
-        self.drawing || self.pressed.is_some()
+        self.drawing || self.placing.is_some() || self.pressed.is_some()
     }
     fn push(&mut self, edit: Edit) -> bool {
         if self.cursor >= MAX_EDITS || self.points + edit.points() > MAX_POINTS {
@@ -87,6 +95,7 @@ impl Editor {
         true
     }
     pub fn begin(&mut self, p: Pt) {
+        debug_assert!(self.tool != Tool::Text);
         self.pending = None;
         let a = POINT { x: p.0, y: p.1 };
         let b = POINT { x: p.0 + 1, ..a };
@@ -119,6 +128,7 @@ impl Editor {
         self.copy_start = None;
         self.pending = None;
         self.drawing = false;
+        self.placing = None;
     }
     pub fn revise(&mut self, redo: bool, caption: &mut Vec<u16>) {
         if self.busy() {
@@ -142,8 +152,14 @@ impl Editor {
             self.cursor -= 1;
             self.points -= change.points();
         }
-        if let Edit::Caption(saved) = change {
-            std::mem::swap(caption, saved);
+        match change {
+            Edit::Caption(saved) => std::mem::swap(caption, saved),
+            Edit::Move(origin) => std::mem::swap(&mut self.text_origin, origin),
+            Edit::Stamp(origin, saved) => {
+                std::mem::swap(&mut self.text_origin, origin);
+                std::mem::swap(caption, saved);
+            }
+            Edit::Ink(..) => {}
         }
         self.status = None;
     }
@@ -180,8 +196,9 @@ impl Editor {
             *caption = next;
         }
     }
-    pub fn paint(&self, dc: HDC, a: Area, crop: bool) -> bool {
-        if self.points == 0 {
+    pub fn paint(&self, dc: HDC, a: Area, crop: bool, caption: &[u16]) -> bool {
+        let caret = !crop && !self.hide_tools && self.tool == Tool::Text;
+        if self.cursor == 0 && caption.is_empty() && !caret {
             return true;
         }
         unsafe {
@@ -189,26 +206,23 @@ impl Editor {
             if saved == 0 {
                 return false;
             }
-            let pen = CreatePen(PS_SOLID, 4, 0x1644cd);
-            let ok = !pen.is_null()
+            let pen = if self.points == 0 {
+                null_mut()
+            } else {
+                CreatePen(PS_SOLID, 4, 0x1644cd)
+            };
+            let active = &self.changes[..self.cursor];
+            let ok = (self.points == 0 || (!pen.is_null()
                 && !SelectObject(dc, pen).is_null()
-                && !SelectObject(dc, GetStockObject(NULL_BRUSH)).is_null()
+                && !SelectObject(dc, GetStockObject(NULL_BRUSH)).is_null()))
                 && (!crop || SetViewportOrgEx(dc, -a.x, -a.y, null_mut()) != 0)
                 && IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h) > 1
-                && self.changes[..self.cursor].iter().all(|op| match op {
-                    Edit::Caption(_) => true,
+                && active.iter().all(|op| match op {
+                    Edit::Ink(Tool::Mask, _) => true,
                     Edit::Ink(tool, path) => {
                         let (p, q) = (path[0], path[1]);
                         match tool {
-                            Tool::Mask => {
-                                let mask = RECT {
-                                    left: p.x.min(q.x),
-                                    top: p.y.min(q.y),
-                                    right: p.x.max(q.x) + 1,
-                                    bottom: p.y.max(q.y) + 1,
-                                };
-                                FillRect(dc, &mask, GetStockObject(BLACK_BRUSH)) != 0
-                            }
+                            Tool::Mask | Tool::Text => false,
                             Tool::Pen => Polyline(dc, path.as_ptr(), path.len() as i32) != 0,
                             Tool::Box => {
                                 Rectangle(
@@ -230,7 +244,21 @@ impl Editor {
                                 Polyline(dc, arrow.as_ptr(), arrow.len() as i32) != 0
                             }
                         }
-                    }
+                    },
+                    _ => true,
+                })
+                && self.paint_labels(dc, a, caption, caret)
+                // A mask must cover *all* annotations, even later text and ink.
+                && active.iter().all(|op| {
+                    let Edit::Ink(Tool::Mask, path) = op else { return true };
+                    let (p, q) = (path[0], path[1]);
+                    let mask = RECT {
+                        left: p.x.min(q.x),
+                        top: p.y.min(q.y),
+                        right: p.x.max(q.x) + 1,
+                        bottom: p.y.max(q.y) + 1,
+                    };
+                    FillRect(dc, &mask, GetStockObject(BLACK_BRUSH)) != 0
                 });
             let restored = RestoreDC(dc, saved) != 0;
             if !pen.is_null() {
@@ -244,7 +272,7 @@ impl Editor {
 // Use the same physical bounds for painting and hit testing. Reserve no
 // part of the saved bitmap for controls, even on a full-screen selection.
 pub(super) fn buttons(a: Area, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
-    // Keep the original 594px envelope. The four-character label gets two slots.
+    // The four-character label gets two slots. Fit small screens as a unit.
     let slots = BUTTONS.len() as i32 + 1;
     let w = 54.min((screen.w - 16).max(0) / slots);
     let width = w * slots;
