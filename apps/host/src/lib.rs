@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod home;
 pub mod image_pin;
 #[cfg(feature = "session-probe")]
@@ -6,12 +7,6 @@ mod preferences;
 mod surface;
 pub mod table;
 pub use surface::split::write_block;
-
-pub fn set_translator(
-    translate: fn(&[String], &std::sync::atomic::AtomicBool) -> Result<Vec<String>, String>,
-) {
-    surface::set_translator(translate);
-}
 
 mod tools;
 mod tray;

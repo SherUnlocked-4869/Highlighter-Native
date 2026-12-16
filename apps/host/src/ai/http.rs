@@ -82,7 +82,7 @@ fn headers(provider: &Provider, post: bool) -> Result<Zeroizing<Vec<u16>>, Strin
         text.push_str(
             &value
                 .replace("\x24{sessionId}", session)
-                .replace("\x24{appVersion}", crate::VERSION),
+                .replace("\x24{appVersion}", env!("CARGO_PKG_VERSION")),
         );
         text.push_str("\r\n");
     }

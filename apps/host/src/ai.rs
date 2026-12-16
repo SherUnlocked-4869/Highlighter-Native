@@ -2,14 +2,14 @@
 //! No selected passage or conversation is included in persisted settings.
 mod http;
 mod ocr;
-pub use ocr::translate_ocr;
+pub(crate) use ocr::translate_ocr;
 mod store;
 mod stream;
-use highlighter_host::home::AiPreference;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
+use store::AiPreference;
 pub use stream::answer;
 use url::{Host, Url};
 use zeroize::Zeroize;
@@ -172,7 +172,7 @@ pub fn conversation() -> (bool, usize) {
         .unwrap_or((false, 0))
 }
 
-pub(crate) fn local(url: &Url) -> bool {
+pub fn local(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -180,7 +180,7 @@ pub(crate) fn local(url: &Url) -> bool {
         _ => false,
     }
 }
-pub(crate) fn endpoint(base: &str) -> Result<Url, String> {
+pub fn endpoint(base: &str) -> Result<Url, String> {
     let url = Url::parse(base.trim()).map_err(|_| "请填写完整的 API 地址")?;
     if base.len() > 2048
         || !url.has_host()
@@ -197,7 +197,7 @@ pub(crate) fn endpoint(base: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub(crate) fn valid_header(name: &str, value: &str) -> bool {
+pub fn valid_header(name: &str, value: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !name.is_empty()
         && name.len() <= 64
@@ -441,15 +441,8 @@ pub fn open_models_if_missing(tool: platform_win::selection::Tool) -> bool {
         _ => return false,
     };
     if let Ok(value) = models()
-        && let Some(item) = value
-            .assignments
-            .iter()
-            .find(|item| item.feature == feature)
-        && let Some(p) = value
-            .providers
-            .iter()
-            .find(|p| p.id == item.provider_id && p.enabled)
-        && p.models.iter().any(|m| m.id == item.model)
+        && let Some((p, _)) = value.selected(feature)
+        && p.enabled
         && let Ok(url) = endpoint(&p.base_url)
         && (p.has_api_key || local(&url))
     {
@@ -463,12 +456,7 @@ pub fn open_models_if_missing(tool: platform_win::selection::Tool) -> bool {
         let mut pid = 0;
         GetWindowThreadProcessId(host, &mut pid);
         AllowSetForegroundWindow(pid);
-        PostMessageW(
-            host,
-            platform_win::REOPEN,
-            highlighter_host::home::OPEN_MODELS,
-            0,
-        ) != 0
+        PostMessageW(host, platform_win::REOPEN, crate::home::OPEN_MODELS, 0) != 0
     }
 }
 
@@ -484,7 +472,7 @@ impl ModelSettings {
     }
 }
 impl Model {
-    pub(crate) fn translation_only(&self) -> bool {
+    pub fn translation_only(&self) -> bool {
         let identity = format!("{} {}", self.id, self.name).to_ascii_lowercase();
         ["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
             .into_iter()

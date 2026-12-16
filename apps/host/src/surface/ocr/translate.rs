@@ -2,20 +2,14 @@
 //! pin's immutable recognition result, never from the provider.
 use super::*;
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-type Translator = fn(&[String], &AtomicBool) -> Result<Vec<String>, String>;
-static TRANSLATOR: OnceLock<Translator> = OnceLock::new();
 const FAILED: &str = "翻译失败，已保留原文";
 const UNCONFIGURED: &str = "请先配置翻译模型，已保留原文";
 const MAX_JOBS: usize = 2;
 const MAX_UNITS: usize = 96 * 1024;
-
-pub(crate) fn set_translator(f: Translator) {
-    let _ = TRANSLATOR.set(f);
-}
 
 struct Pending {
     hwnd: HWND,
@@ -27,11 +21,7 @@ thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 
-fn translate(
-    provider: Translator,
-    source: Vec<(Area, Vec<u16>)>,
-    cancelled: &AtomicBool,
-) -> Answer {
+fn translate(source: Vec<(Area, Vec<u16>)>, cancelled: &AtomicBool) -> Answer {
     if cancelled.load(Ordering::Acquire) {
         return Err(FAILED);
     }
@@ -39,7 +29,13 @@ fn translate(
         .iter()
         .map(|(_, text)| String::from_utf16_lossy(text))
         .collect::<Vec<_>>();
-    let values = provider(&lines, cancelled).map_err(|_| FAILED)?;
+    let values = crate::ai::translate_ocr(&lines, cancelled).map_err(|reason| {
+        if reason.contains("配置") || reason.contains("禁用") {
+            UNCONFIGURED
+        } else {
+            FAILED
+        }
+    })?;
     if cancelled.load(Ordering::Acquire)
         || values.len() != source.len()
         || values.iter().all(|s| s.trim().is_empty())
@@ -89,9 +85,6 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     }) else {
         return;
     };
-    let Some(&provider) = TRANSLATOR.get() else {
-        return notice(hwnd, UNCONFIGURED);
-    };
     // A cancelled request still owns a slot until its transport exits.
     if PENDING.with_borrow(|jobs| jobs.len() >= MAX_JOBS) {
         return notice(hwnd, "正在翻译其他贴图，请稍后再试");
@@ -103,8 +96,8 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     if std::thread::Builder::new()
         .name("pin-translation".into())
         .spawn(move || {
-            let answer = std::panic::catch_unwind(|| translate(provider, source, &stop))
-                .unwrap_or(Err(FAILED));
+            let answer =
+                std::panic::catch_unwind(|| translate(source, &stop)).unwrap_or(Err(FAILED));
             if send.send(answer).is_ok() {
                 unsafe { PostMessageW(owner as HWND, READY, 0, 0) };
             }

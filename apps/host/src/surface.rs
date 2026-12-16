@@ -10,7 +10,6 @@ mod ocr;
 #[cfg(feature = "session-probe")]
 pub(crate) mod overlap;
 mod pin;
-pub(crate) use ocr::set_translator;
 pub(super) use ocr::{READY as OCR_READY, complete as complete_ocr};
 pub(super) use pin::{
     RECOVER as PIN_RECOVER,

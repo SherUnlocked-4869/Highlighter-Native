@@ -20,10 +20,7 @@ fn available(model: &Model, feature: &str) -> bool {
     ) {
         return true;
     }
-    let name = format!("{} {}", model.id, model.name).to_ascii_lowercase();
-    !["hunyuan-mt", "hy-mt", "qwen-mt", "mt-7b"]
-        .iter()
-        .any(|&part| name.contains(part))
+    !model.translation_only()
 }
 
 fn provider_label(p: &Provider) -> String {

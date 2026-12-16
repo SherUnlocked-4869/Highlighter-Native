@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-mod ai;
+use highlighter_host::ai;
 mod answer;
 mod clipboard;
 #[cfg(feature = "frame-probe")]
@@ -711,7 +711,6 @@ fn main() {
         });
     // Running the UI executable by hand must enter the same single-instance
     // route as the installed shortcut. Only the host creates a home child.
-    highlighter_host::set_translator(ai::translate_ocr);
     if !secondary && !home {
         highlighter_host::run(None);
         return;

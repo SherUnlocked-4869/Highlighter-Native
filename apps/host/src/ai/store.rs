@@ -1,6 +1,6 @@
 //! Replace one complete setting at a time. A missing record may use defaults,
 //! but a corrupt or undecryptable record must never be treated as missing.
-use highlighter_host::home::AiPreference;
+use crate::preferences;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     io,
@@ -8,6 +8,31 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 use zeroize::{Zeroize, Zeroizing};
+
+/// Per-user DPAPI envelopes, scoped to settings for this application.
+#[derive(Clone, Copy)]
+pub(super) enum AiPreference {
+    Providers,
+    Defaults,
+    Toolbar,
+}
+impl AiPreference {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Providers => "AIProvidersV1",
+            Self::Defaults => "AIDefaultsV1",
+            Self::Toolbar => "AIToolbarV1",
+        }
+    }
+    fn load(self) -> Result<Option<Vec<u8>>, ()> {
+        preferences::binary(self.key(), 2 * 1024 * 1024)
+    }
+    fn save(self, sealed: &[u8]) -> bool {
+        !sealed.is_empty()
+            && sealed.len() <= 2 * 1024 * 1024
+            && preferences::set_binary(self.key(), sealed)
+    }
+}
 
 struct Blob(CRYPT_INTEGER_BLOB);
 impl Blob {

@@ -3,7 +3,6 @@
 use super::*;
 use std::sync::mpsc::{self, Receiver};
 mod translate;
-pub(crate) use translate::set_translator;
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,

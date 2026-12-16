@@ -10,9 +10,6 @@ input-probe = ["windows-sys/Win32_UI_Controls", "dep:windows-future", "highlight
 
 [dependencies]
 gpui.workspace = true
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
-url = "=2.5.9"
 zeroize = "=1.9.2"
 gpui_platform.workspace = true
 raw-window-handle = "=0.6.2"
@@ -23,4 +20,4 @@ unicode-segmentation = "1.14"
 platform-win.workspace = true
 async-channel = "2.5"
 highlighter-host = {path = "../host"}
-windows-sys = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_Networking_WinHttp", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
