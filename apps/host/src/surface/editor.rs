@@ -45,6 +45,17 @@ impl Tool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parameter {
+    Fill(u8),
+    Dash(u8),
+    Radius(i32),
+    StartHead,
+    EndHead,
+    Alpha(u8),
+    Bold,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Pick(Tool),
     Undo,
@@ -72,6 +83,8 @@ pub(super) enum Action {
     Palette,
     Color(u32),
     Width(i32),
+    Param(Parameter),
+    SkipHistory,
     Delete,
     Layer(i32),
     Arrange,
@@ -141,6 +154,9 @@ pub(super) struct Editor {
     pub tool: Tool,
     pub auto_action: Option<Action>,
     pub fast_save: Option<bool>,
+    pub skip_history: bool,
+    pub skip_history_locked: bool,
+    width_wheel: i32,
     pub pressed: Option<Action>,
     pub hover_tool: Option<Action>,
     pub strip_dpi: i32,
@@ -199,6 +215,8 @@ impl Editor {
             output: self.output,
             auto_action: self.auto_action,
             fast_save: self.fast_save,
+            skip_history: self.skip_history,
+            skip_history_locked: self.skip_history_locked,
             ..Self::default()
         };
     }
@@ -263,6 +281,10 @@ impl Editor {
         self.selected = None;
         self.text_origin = None;
         self.tool = tool;
+        self.width_wheel = 0;
+        if tool != Tool::Select {
+            self.style = Style::load(tool);
+        }
         self.status = match tool {
             Tool::Watermark => Some("输入水印文字，回车完成"),
             Tool::Lens => Some("拖选需要放大的区域，选择工具可移动放大框"),
@@ -279,18 +301,16 @@ impl Editor {
             self.status = Some(FULL);
             return;
         }
-        let mut item = Shape::new(self.tool, self.style, p);
-        if self.tool == Tool::Highlight && self.style == Style::default() {
-            item.style.color = 0x00ccff;
-        }
+        let mut item = Shape::new(self.tool, self.drawing_style(), p);
         if self.tool == Tool::Serial {
             self.next_serial += 1;
             item.text = self.next_serial.to_string().encode_utf16().collect();
+            let radius = item.style.serial_radius();
             item.rect = Area {
-                x: p.0 - 15,
-                y: p.1 - 15,
-                w: 31,
-                h: 31,
+                x: p.0 - radius,
+                y: p.1 - radius,
+                w: 2 * radius + 1,
+                h: 2 * radius + 1,
             };
             self.commit(Edit::Insert(self.items.len(), item));
             self.selected = None;
@@ -333,6 +353,7 @@ impl Editor {
         self.drag = None;
         if self.current().is_some_and(|s| s.tool == Tool::Text) {
             self.tool = Tool::Text;
+            self.style = Style::load(Tool::Text);
             self.pending = None;
             return true;
         }

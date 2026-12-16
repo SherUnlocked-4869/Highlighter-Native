@@ -459,9 +459,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 editor::menu(hwnd, action)
             }
             Action::OutputStyle => output_style::toggle(hwnd),
-            Action::Color(_) | Action::Width(_) | Action::Delete | Action::Layer(_) => {
-                update(hwnd, |c| c.editor.modify(action))
-            }
+            Action::Color(_)
+            | Action::Width(_)
+            | Action::Param(_)
+            | Action::Delete
+            | Action::Layer(_) => update(hwnd, |c| c.modify_annotation(action)),
+            Action::SkipHistory => update(hwnd, |c| c.editor.skip_history = !c.editor.skip_history),
             Action::Close => {
                 DestroyWindow(hwnd);
                 return;
@@ -849,7 +852,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_MOUSEWHEEL if wp & 0xffff == 0 && GetKeyState(VK_MENU.into()) >= 0 => {
-                zoom::wheel(hwnd, p, (wp >> 16) as i16);
+                let delta = (wp >> 16) as i16;
+                if placement::current(hwnd).is_some_and(|(_, pinned)| pinned) {
+                    zoom::wheel(hwnd, p, delta);
+                } else if WindowFromPoint(POINT { x: p.0, y: p.1 }) == hwnd {
+                    update(hwnd, |c| {
+                        if c.step_width(delta) {
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                    });
+                }
             }
             WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
                 pin::opacity_wheel(hwnd, p, (wp >> 16) as i16);

@@ -4,12 +4,155 @@ use super::*;
 pub(super) struct Style {
     pub color: u32,
     pub width: i32,
+    pub fill: u8,
+    pub dash: u8,
+    pub radius: i32,
+    pub start_head: bool,
+    pub end_head: bool,
+    pub alpha: u8,
+    pub bold: bool,
+    pub dpi: i32,
 }
 impl Default for Style {
     fn default() -> Self {
         Self {
             color: 0x303bff,
             width: 4,
+            fill: 0,
+            dash: 0,
+            radius: 0,
+            start_head: false,
+            end_head: true,
+            alpha: 28,
+            bold: false,
+            dpi: 96,
+        }
+    }
+}
+
+impl Tool {
+    fn style_key(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Box => "CaptureStyle.Rect",
+            Self::Ellipse => "CaptureStyle.Ellipse",
+            Self::Arrow => "CaptureStyle.Arrow",
+            Self::Line => "CaptureStyle.Line",
+            Self::Pen => "CaptureStyle.Pen",
+            Self::Highlight => "CaptureStyle.Highlight",
+            Self::Text => "CaptureStyle.Text",
+            Self::Serial => "CaptureStyle.Serial",
+            Self::Mosaic => "CaptureStyle.Blur",
+            _ => return None,
+        })
+    }
+}
+
+impl Style {
+    // Only explicit user changes are persisted. No drawing coordinates,
+    // selection contents or text are part of this fixed-size record.
+    pub(super) fn load(tool: Tool) -> Self {
+        let mut style = Self::default();
+        if tool == Tool::Highlight {
+            style.color = 0x00ccff;
+        }
+        if tool == Tool::Watermark {
+            style.color = 0xffffff;
+        }
+        let Some(key) = tool.style_key() else {
+            return style;
+        };
+        let Ok(Some(record)) = crate::preferences::binary(key, 10) else {
+            return style;
+        };
+        if let [1, r, g, b, width, fill, dash, radius, flags, alpha] = record[..] {
+            style.color = u32::from_le_bytes([r, g, b, 0]);
+            if matches!(width, 2 | 4 | 8) {
+                style.width = width.into();
+            }
+            if fill <= 2 {
+                style.fill = fill;
+            }
+            if dash <= 2 {
+                style.dash = dash;
+            }
+            if matches!(radius, 0 | 4 | 8) {
+                style.radius = radius.into();
+            }
+            style.start_head = flags & 1 != 0;
+            style.end_head = flags & 2 != 0;
+            style.bold = flags & 4 != 0;
+            if matches!(alpha, 18 | 28 | 45) {
+                style.alpha = alpha;
+            }
+        }
+        style
+    }
+    fn store(self, tool: Tool) {
+        let Some(key) = tool.style_key() else {
+            return;
+        };
+        let [r, g, b, _] = self.color.to_le_bytes();
+        let flags =
+            (self.start_head as u8) | ((self.end_head as u8) << 1) | ((self.bold as u8) << 2);
+        crate::preferences::set_binary(
+            key,
+            &[
+                1,
+                r,
+                g,
+                b,
+                self.width as u8,
+                self.fill,
+                self.dash,
+                self.radius as u8,
+                flags,
+                self.alpha,
+            ],
+        );
+    }
+    pub(super) fn scaled(self, n: i32) -> i32 {
+        (n * self.dpi + 48) / 96
+    }
+    pub(super) fn text_size(self) -> i32 {
+        self.scaled(self.width * 5).max(14)
+    }
+    pub(super) fn serial_radius(self) -> i32 {
+        self.scaled(self.width * 3).max(12)
+    }
+    pub(super) fn thickness(self, tool: Tool) -> i32 {
+        match tool {
+            Tool::Highlight => self.scaled(self.width * 4).max(14),
+            Tool::Mosaic => self.scaled(self.width * 6).max(18),
+            _ => self.scaled(self.width).max(1),
+        }
+    }
+    pub(super) fn active(self, p: Parameter) -> bool {
+        use Parameter::*;
+        match p {
+            Fill(v) => self.fill == v,
+            Dash(v) => self.dash == v,
+            Radius(v) => self.radius == v,
+            Alpha(v) => self.alpha == v,
+            StartHead => self.start_head,
+            EndHead => self.end_head,
+            Bold => self.bold,
+        }
+    }
+    fn apply(&mut self, action: Action, displayed: Style) {
+        use Parameter::*;
+        match action {
+            Action::Color(c) => self.color = c,
+            Action::Width(w) if matches!(w, 2 | 4 | 8) => self.width = w,
+            Action::Param(p) => match p {
+                Fill(v) => self.fill = v,
+                Dash(v) => self.dash = v,
+                Radius(v) => self.radius = v,
+                Alpha(v) => self.alpha = v,
+                StartHead => self.start_head = !displayed.start_head,
+                EndHead => self.end_head = !displayed.end_head,
+                Bold => self.bold = !displayed.bold,
+            },
+            _ => {}
         }
     }
 }
@@ -92,10 +235,7 @@ impl Shape {
     }
 
     fn hit(&self, p: Pt) -> bool {
-        let tolerance = match self.tool {
-            Tool::Highlight | Tool::Mosaic => self.style.width * 2 + 3,
-            _ => self.style.width / 2 + 5,
-        };
+        let tolerance = self.style.thickness(self.tool) / 2 + 5;
         if !contains(self.rect, p, tolerance) {
             return false;
         }
@@ -137,6 +277,12 @@ pub(super) struct Drag {
 }
 
 impl Editor {
+    pub(super) fn drawing_style(&self) -> Style {
+        Style {
+            dpi: self.strip_dpi.clamp(96, 768),
+            ..self.style
+        }
+    }
     pub(super) fn current(&self) -> Option<&Shape> {
         self.items.get(self.selected?)
     }
@@ -237,15 +383,25 @@ impl Editor {
     }
 
     pub(in crate::surface) fn modify(&mut self, action: Action) {
-        match action {
-            Action::Color(color) => {
-                self.style.color = color;
-                if let Some(item) = &mut self.watermark {
-                    item.style.color = color;
-                }
+        let displayed = self.current().map_or(self.style, |item| item.style);
+        if matches!(
+            action,
+            Action::Color(_) | Action::Width(_) | Action::Param(_)
+        ) {
+            let tool = self.current().map_or(self.tool, |item| item.tool);
+            let mut memory = if tool == self.tool {
+                self.style
+            } else {
+                Style::load(tool)
+            };
+            memory.apply(action, displayed);
+            memory.store(tool);
+            if self.tool == tool {
+                self.style = memory;
             }
-            Action::Width(width) => self.style.width = width,
-            _ => {}
+            if let Some(item) = self.draft.as_mut().or(self.watermark.as_mut()) {
+                item.style.apply(action, displayed);
+            }
         }
         let Some(i) = self.selected else { return };
         match action {
@@ -260,12 +416,15 @@ impl Editor {
                     self.commit(Edit::Layer(i, to));
                 }
             }
-            Action::Color(_) | Action::Width(_) => {
+            Action::Color(_) | Action::Width(_) | Action::Param(_) => {
                 let mut item = self.items[i].clone();
-                if matches!(action, Action::Color(_)) {
-                    item.style.color = self.style.color;
-                } else {
-                    item.style.width = self.style.width;
+                item.style.apply(action, displayed);
+                if item.tool == Tool::Serial && item.style.width != displayed.width {
+                    let radius = item.style.serial_radius();
+                    item.rect.x += item.rect.w / 2 - radius;
+                    item.rect.y += item.rect.h / 2 - radius;
+                    item.rect.w = radius * 2 + 1;
+                    item.rect.h = radius * 2 + 1;
                 }
                 if item.style != self.items[i].style {
                     self.commit(Edit::Replace(i, item));
@@ -273,5 +432,46 @@ impl Editor {
             }
             _ => {}
         }
+    }
+}
+
+impl Canvas {
+    pub(in crate::surface) fn modify_annotation(&mut self, action: Action) {
+        self.editor.modify(action);
+        if matches!(action, Action::Width(_) | Action::Param(Parameter::Bold)) {
+            self.measure_label();
+        }
+    }
+    pub(in crate::surface) fn step_width(&mut self, delta: i16) -> bool {
+        let e = &mut self.editor;
+        if self.pinned
+            || !self.editing
+            || e.sampling
+            || e.composing
+            || e.drag.is_some()
+            || e.pressed.is_some()
+            || e.adjusting.is_some()
+            || e.placing.is_some()
+            || self.output_panel.is_some()
+            || self.anchor.is_some()
+            || (e.current().is_none() && e.tool.style_key().is_none())
+        {
+            return false;
+        }
+        e.width_wheel += delta as i32;
+        let steps = e.width_wheel / (WHEEL_DELTA as i32);
+        e.width_wheel %= WHEEL_DELTA as i32;
+        let old = e.current().map_or(e.style, |v| v.style).width;
+        let index = match old {
+            2 => 0,
+            8 => 2,
+            _ => 1,
+        };
+        let width = [2, 4, 8][(index + steps).clamp(0, 2) as usize];
+        if width == old {
+            return false;
+        }
+        self.modify_annotation(Action::Width(width));
+        true
     }
 }

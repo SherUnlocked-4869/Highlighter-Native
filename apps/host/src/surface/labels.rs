@@ -5,6 +5,27 @@ fn local(a: Area, p: Pt) -> Pt {
     (p.0.clamp(a.x, a.x + a.w - 1), p.1.clamp(a.y, a.y + a.h - 1))
 }
 
+pub(super) fn font(height: i32, bold: bool) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -height.clamp(6, 512),
+            0,
+            0,
+            0,
+            if bold { 700 } else { 400 },
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            ANTIALIASED_QUALITY.into(),
+            0,
+            w!("Microsoft YaHei UI"),
+        )
+    }
+}
+
 impl Editor {
     pub(in crate::surface) fn begin_text(&mut self, a: Area, p: Pt, another: bool) {
         self.pending = None;
@@ -97,11 +118,12 @@ impl Editor {
             return;
         }
         let mut item = editing.map(|i| self.items[i].clone()).unwrap_or_else(|| {
-            let mut shape = Shape::new(tool, self.style, self.text_origin.unwrap_or((6, 6)));
-            shape.rect.h = 22;
-            if tool == Tool::Watermark && self.style == Style::default() {
-                shape.style.color = 0xffffff;
-            }
+            let mut shape = Shape::new(
+                tool,
+                self.drawing_style(),
+                self.text_origin.unwrap_or((6, 6)),
+            );
+            shape.rect.h = shape.style.text_size();
             shape
         });
         item.text = next.clone();
@@ -125,17 +147,19 @@ impl Editor {
 
     pub(super) fn caret(&self, a: Area) -> RECT {
         let (mut x, mut y) = self.text_origin.unwrap_or((a.x + 6, a.y + 6));
+        let mut height = self.drawing_style().text_size();
         if let Some(item) = self.current().filter(|s| s.tool == Tool::Text) {
             x = item.rect.x + item.rect.w;
             y = item.rect.y;
+            height = item.rect.h;
         }
         x = x.min(a.x + a.w - 2);
-        y = y.min(a.y + (a.h - 22).max(0));
+        y = y.min(a.y + (a.h - height).max(0));
         RECT {
             left: x,
             top: y,
             right: x + 2,
-            bottom: y + 22,
+            bottom: y + height,
         }
     }
 }
@@ -156,6 +180,7 @@ impl Canvas {
             }
             if self.editor.current().is_some_and(|s| s.tool == Tool::Text) {
                 self.editor.tool = Tool::Text;
+                self.editor.style = Style::load(Tool::Text);
             } else {
                 self.editor.pick(Tool::Text);
             }
@@ -170,6 +195,11 @@ impl Canvas {
             self.editor.status = Some("回车应用水印    Esc 取消");
             return;
         }
+        self.measure_label();
+    }
+
+    pub(super) fn measure_label(&mut self) {
+        let a = self.selection;
         let Some(index) = self.editor.selected else {
             return;
         };
@@ -179,18 +209,22 @@ impl Canvas {
         }
         let mut extent = SIZE::default();
         unsafe {
-            let saved = SaveDC(self.dc);
-            if saved == 0 {
+            let font = font(item.style.text_size(), item.style.bold);
+            if font.is_null() {
                 return;
             }
-            dib::select_caption_font(self.dc);
-            let ok = GetTextExtentPoint32W(
-                self.dc,
-                item.text.as_ptr(),
-                item.text.len() as i32,
-                &mut extent,
-            ) != 0;
-            RestoreDC(self.dc, saved);
+            let old = SelectObject(self.dc, font);
+            let ok = !old.is_null()
+                && GetTextExtentPoint32W(
+                    self.dc,
+                    item.text.as_ptr(),
+                    item.text.len() as i32,
+                    &mut extent,
+                ) != 0;
+            if !old.is_null() {
+                SelectObject(self.dc, old);
+            }
+            DeleteObject(font);
             if !ok {
                 return;
             }
@@ -198,6 +232,8 @@ impl Canvas {
         let r = &mut item.rect;
         r.w = extent.cx.max(1);
         r.h = extent.cy.max(1);
+        item.base.w = r.w;
+        item.base.h = r.h;
         r.x = r.x.clamp(a.x, a.x + (a.w - r.w).max(0));
         r.y = r.y.clamp(a.y, a.y + (a.h - r.h).max(0));
         if r.w > a.w || r.h > a.h {

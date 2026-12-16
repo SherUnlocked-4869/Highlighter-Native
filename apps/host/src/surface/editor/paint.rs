@@ -160,26 +160,12 @@ fn label(dc: HDC, item: &Shape) -> bool {
             );
         }
         let size = if item.tool == Tool::Text {
-            r.h
+            ((item.style.text_size() as i64 * r.h as i64) / item.base.h.max(1) as i64).clamp(6, 512)
+                as i32
         } else {
-            r.h * 2 / 3
+            r.h / 2
         };
-        let font = CreateFontW(
-            -size.clamp(6, 512),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.into(),
-            0,
-            0,
-            ANTIALIASED_QUALITY.into(),
-            0,
-            w!("Microsoft YaHei UI"),
-        );
+        let font = labels::font(size, item.tool == Tool::Serial || item.style.bold);
         if font.is_null() {
             return false;
         }
