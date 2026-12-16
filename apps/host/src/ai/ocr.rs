@@ -16,7 +16,7 @@ const REPAIRS: usize = BATCH;
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 const OUTPUT_UNITS: usize = 96 * 1024;
 
-fn extract(value: &Value) -> Option<String> {
+pub(super) fn extract(value: &Value) -> Option<String> {
     if let Some(text) = value["choices"][0]["message"]["content"]
         .as_str()
         .or_else(|| value["output_text"].as_str())

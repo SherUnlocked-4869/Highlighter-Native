@@ -101,7 +101,32 @@ pub(super) fn request(
     cancel: &AtomicBool,
     // None requests the model catalogue. The flag selects the Responses format.
     payload: impl Fn(bool) -> Option<serde_json::Value>,
+    read: impl FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<(), String> {
+    request_bounded(provider, cancel, payload, read, false)
+}
+
+pub(super) fn image_request(
+    provider: &Provider,
+    cancel: &AtomicBool,
+    payload: impl Fn(bool) -> serde_json::Value,
+    read: impl FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<(), String> {
+    request_bounded(
+        provider,
+        cancel,
+        |responses| Some(payload(responses)),
+        read,
+        true,
+    )
+}
+
+fn request_bounded(
+    provider: &Provider,
+    cancel: &AtomicBool,
+    payload: impl Fn(bool) -> Option<serde_json::Value>,
     mut read: impl FnMut(&[u8]) -> Result<bool, String>,
+    image: bool,
 ) -> Result<(), String> {
     if !provider.enabled {
         return Err("该模型供应商已禁用，请前往“模型”启用".into());
@@ -171,10 +196,15 @@ pub(super) fn request(
                 Some(data) => serde_json::to_vec(data).map_err(|_| "请求格式无效")?,
                 None => Vec::new(),
             });
-            if raw.len() > 4 * 1024 * 1024 {
+            let post = body.is_some();
+            drop(body);
+            if image && raw.len() > 20 * 1024 * 1024 + 65536 {
+                return Err("图片过大，请缩小选区".into());
+            }
+            if !image && raw.len() > 4 * 1024 * 1024 {
                 return Err("对话内容过长，请缩短原文或追问".into());
             }
-            let headers = headers(provider, body.is_some())?;
+            let headers = headers(provider, post)?;
             let len = raw.len() as u32;
             let buf = if len == 0 {
                 null()
