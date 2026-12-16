@@ -1,5 +1,6 @@
 // Two disposable in-process Edit controls. Never send keyboard events to the desktop.
 mod selection;
+mod uia;
 use platform_win::{secondary, wide};
 use std::{
     ptr::null_mut,
@@ -193,6 +194,7 @@ fn deliver(parent: HWND, ticket: &mut Option<Ticket>, index: usize, live: bool) 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
+            uia::CONTROL if uia::is_target()=>return uia::control(hwnd,wp,lp),
             WM_DESTROY => PostQuitMessage(0),
             WM_ACTIVATE
                 if wp & 0xffff == WA_INACTIVE as usize && SELECTING.load(Ordering::Relaxed) =>
@@ -256,8 +258,12 @@ unsafe extern "system" fn floating(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform_win::initialize()?;
     let s = secondary().ok_or("secondary required")?;
+    if std::env::args_os().nth(1).is_some_and(|v| v=="--uia"){
+        return uia::probe();
+    }
+    let target=uia::target_mode();
     let overlap = std::env::args_os().any(|v| v == "--overlap");
-    let selecting = std::env::args_os().any(|v| v == "--selection");
+    let selecting = target || std::env::args_os().any(|v| v == "--selection");
     SELECTING.store(selecting, Ordering::Relaxed);
     let smoke = overlap || std::env::args_os().any(|v| v == "--smoke");
     let _runtime = if overlap {
@@ -370,6 +376,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ShowWindow(bar, SW_SHOWNOACTIVATE);
         }
         UpdateWindow(parent);
+        if target {
+            let mut msg=MSG::default();
+            // A crashed controller must not leave a test window behind.
+            if SetTimer(parent,1,45000,None)==0 {return Err("target watchdog".into());}
+            while GetMessageW(&mut msg,null_mut(),0,0)>0{
+                if msg.hwnd==parent && msg.message==WM_TIMER && msg.wParam==1 {break;}
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            DestroyWindow(parent);
+            return Ok(());
+        }
         if selecting && smoke {
             let result = selection::probe(parent, bar);
             DestroyWindow(parent);
