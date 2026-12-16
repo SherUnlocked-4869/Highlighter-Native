@@ -205,14 +205,8 @@ impl Preview {
             }
         };
         // Rotate clockwise like the encoder and sample the center of each 6x6 cell.
-        let source = bgra.as_chunks::<4>().0;
-        for (x, row) in source
-            .chunks_exact(WIDTH as usize)
-            .rev()
-            .skip(3)
-            .step_by(6)
-            .enumerate()
-        {
+        let rows = bgra.as_chunks::<4>().0.as_chunks::<{ WIDTH as usize }>().0;
+        for (x, row) in rows.iter().rev().skip(3).step_by(6).enumerate() {
             for y in 0..H {
                 pixels[y * W + x] = u32::from_le_bytes(row[y * 6 + 3]);
             }
