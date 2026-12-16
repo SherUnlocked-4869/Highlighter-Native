@@ -1,5 +1,7 @@
 //! Stage A only. Independent 1080x1920 Win32 test chart, lossless rotation of
 //! the raster to 1920x1080 before encoding. Never requests a monitor or audio endpoint.
+#[path = "motion/audit.rs"]
+mod audit;
 #[path = "motion/chart.rs"]
 mod chart;
 #[path = "motion/guard.rs"]
@@ -9,7 +11,7 @@ use guard::Guard;
 mod wgc;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::windows::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -93,121 +95,6 @@ fn encoder(guard: &Guard, soft: bool) -> io::Result<(&'static str, Vec<&'static 
             "2200k",
         ],
     ))
-}
-
-// Decode the marker strip without resampling the timeline. Count a repeated
-// previous frame against the loss budget at every missing slot.
-fn verify(guard: &Guard, path: &Path, fps: u32, count: u32) -> io::Result<u32> {
-    let mut child = guard.spawn(
-        ffmpeg()
-            .arg("-i")
-            .arg(path)
-            .args([
-                "-an",
-                "-vf",
-                "crop=1080:2:0:64,format=gray",
-                "-fps_mode",
-                "passthrough",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .stdout(Stdio::piped()),
-    )?;
-    let mut pipe = child.stdout.take().unwrap();
-    let result = (|| {
-        let mut row = [0; 2160];
-        let mut missing = 0;
-        let mut previous = WARMUP;
-        for slot in 0..count + fps {
-            pipe.read_exact(&mut row)?;
-            if slot.is_multiple_of(fps) {
-                guard.progress();
-            }
-            let id = marker(|x| row[x]).ok_or(io::Error::other("invalid decoded marker"))?;
-            if slot < fps {
-                if id != WARMUP {
-                    return Err(io::Error::other("invalid pre-roll"));
-                }
-            } else if id != slot - fps {
-                if id != previous {
-                    return Err(io::Error::other(format!(
-                        "invalid id {id} at slot {}",
-                        slot - fps
-                    )));
-                }
-                missing += 1;
-            }
-            previous = id;
-        }
-        if pipe.read(&mut [0])? != 0 {
-            return Err(io::Error::other("extra decoded frames"));
-        }
-        Ok(missing)
-    })();
-    drop(pipe);
-    if result.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    let missing = result?;
-    if !status.success() {
-        return Err(io::Error::other("decoder failed"));
-    }
-    Ok(missing)
-}
-
-// Decode a common half-second window including 200 ms before the pulse.
-// Only the synthetic track is tested. A missing flash is a failure.
-fn check_sync(guard: &Guard, path: &Path, log: &mut File, fps: u32, second: u32) -> io::Result<()> {
-    let segment = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let out = guard.output(
-            ffmpeg()
-                .arg("-ss")
-                .arg(format!("{}.800", second - 1))
-                .arg("-i")
-                .arg(path)
-                .args(["-t", "0.5"])
-                .args(args)
-                .arg("pipe:1"),
-        )?;
-        if !out.status.success() {
-            return Err(io::Error::other("sync decode failed"));
-        }
-        Ok(out.stdout)
-    };
-    let video = segment(&[
-        "-an",
-        "-vf",
-        "crop=4:4:60:144,format=gray",
-        "-fps_mode",
-        "passthrough",
-        "-f",
-        "rawvideo",
-    ])?;
-    let audio = segment(&["-vn", "-ar", "48000", "-ac", "1", "-f", "s16le"])?;
-    let v = video
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .position(|s| s.iter().all(|&p| p > 200))
-        .ok_or(io::Error::other("missing flash"))? as f64
-        / fps as f64;
-    let a = audio
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .position(|&s| i16::from_le_bytes(s).unsigned_abs() > 1800)
-        .ok_or(io::Error::other("missing audio pulse"))? as f64
-        / 48000.;
-    // Accurate seek begins on the first video frame at or after the requested time.
-    let phase = ((fps as f64 * 0.8).ceil() - fps as f64 * 0.8) / fps as f64;
-    let delta = (a - v - phase) * 1000.;
-    writeln!(log, "pulse_s={second} delta_ms={delta:.3}")?;
-    if delta.abs() > 80. {
-        return Err(io::Error::other("synthetic drift exceeded 80 ms"));
-    }
-    Ok(())
 }
 
 fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Result<()> {
@@ -331,22 +218,7 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
     if !status.success() {
         return Err(io::Error::other("encoding failed"));
     }
-    let drawn = drawn?;
-    let missing = verify(&guard, &path, fps, count)?;
-    if missing != count - received {
-        return Err(io::Error::other("decoded loss differs from input"));
-    }
-    writeln!(
-        log,
-        "drawn={drawn} received={received} slots={count} decoded_missing={missing} loss_pct={:.5}",
-        100.0 * missing as f64 / count as f64
-    )?;
-    check_sync(&guard, &path, log, fps, 1)?;
-    check_sync(&guard, &path, log, fps, seconds)?;
-    if missing * 200 >= count {
-        return Err(io::Error::other("loss >= 0.5%"));
-    }
-    Ok(())
+    audit::check(&guard, dir, log, fps, Some((count, drawn?, received)))
 }
 
 fn take(
@@ -379,6 +251,11 @@ fn take(
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, dir] = args.as_slice()
+        && flag == "--audit"
+    {
+        return audit::existing(Path::new(dir));
+    }
     let (fps, seconds, soft) = match args.first().map(String::as_str) {
         Some("--short") => (60, 10, false),
         Some("--30m") => (60, 1800, false),
@@ -394,7 +271,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "--short | --rate FPS | --software | --30m | --2h",
+                "--short | --rate FPS | --software | --30m | --2h | --audit DIR",
             ));
         }
     };
