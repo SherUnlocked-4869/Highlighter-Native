@@ -3,10 +3,10 @@ use gpui::{Pixels, relative};
 use std::cell::Cell;
 
 const DELAYS: [&str; 3] = ["立即", "1 分钟", "5 分钟"];
-const BUDGETS: [(&str, &str); 3] = [
-    ("原件容量上限（MiB）", "64–1024"),
-    ("磁盘软上限（MiB）", "128–2048"),
-    ("缩略图容量上限（MiB）", "16–256"),
+const BUDGETS: [(&str, &str, i32, i32); 3] = [
+    ("原件容量上限（MiB）", "64–1024", 64, 1024),
+    ("磁盘软上限（MiB）", "128–2048", 128, 2048),
+    ("缩略图容量上限（MiB）", "16–256", 16, 256),
 ];
 pub(super) struct Controls {
     limit: Entity<input::TextInput>,
@@ -30,7 +30,7 @@ impl Controls {
             "排除应用" => Some(&self.excluded),
             _ => BUDGETS
                 .iter()
-                .position(|(title, _)| title.strip_suffix("（MiB）") == Some(name))
+                .position(|(title, ..)| title.strip_suffix("（MiB）") == Some(name))
                 .map(|i| &self.budgets[i]),
         }
     }
@@ -44,7 +44,7 @@ impl Controls {
             storage.thumbnails_mib,
         ];
         let budgets = std::array::from_fn(|i| {
-            let (label, range) = BUDGETS[i];
+            let (label, range, ..) = BUDGETS[i];
             input::field(cx, w, label, range, 4 + i as isize, sizes[i].to_string())
         });
         let names = policy.map(|p| p.excluded.join("\n")).unwrap_or_default();
@@ -142,19 +142,74 @@ impl Controls {
     }
 }
 
-fn numeric(name: &'static str, range: &'static str, field: &Entity<input::TextInput>) -> Div {
-    row()
-        .child(div().flex_1().child(name))
-        .child(note(range))
-        .child(
-            div()
-                .w(px(108.))
-                .border_1()
-                .rounded_md()
-                .border_color(rgb(0xd7e1ec))
-                .overflow_hidden()
-                .child(field.clone()),
-        )
+fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .px(px(18.))
+        .py(px(6.))
+        .rounded(general::radius())
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgb(0xe0e6ee))
+}
+
+fn form_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .min_h(px(if general::compact() { 44. } else { 48. }))
+        .gap(px(14.))
+        .py(px(6.))
+        .text_size(px(14.))
+        .border_b_1()
+        .border_color(rgb(0xe0e6ee))
+}
+
+fn field_label(name: &'static str, field: &Entity<input::TextInput>) -> Stateful<Div> {
+    let field = field.clone();
+    div()
+        .id(name)
+        .flex_1()
+        .min_w_0()
+        .child(name)
+        .on_click(move |_, w, cx| {
+            field.update(cx, |input, cx| input.focus_and_select_all(w, cx));
+        })
+}
+
+fn numeric(name: &'static str, min: i32, max: i32, field: &Entity<input::TextInput>) -> Div {
+    let value = field.clone();
+    form_row().child(field_label(name, field)).child(
+        div()
+            .w(relative(0.45))
+            .max_w(px(220.))
+            .min_w_0()
+            .border_1()
+            .rounded_md()
+            .border_color(rgb(0xd7e1ec))
+            .overflow_hidden()
+            .capture_key_down(move |event: &gpui::KeyDownEvent, w, cx| {
+                let step = match event.keystroke.key.as_str() {
+                    "up" => 1,
+                    "down" => -1,
+                    _ => return,
+                };
+                if value.read(cx).composing() {
+                    return;
+                }
+                value.update(cx, |input, cx| {
+                    let n = input.query().trim().parse::<i32>().unwrap_or(min - step);
+                    let next = n.saturating_add(step).clamp(min, max).to_string();
+                    let end = input.query().encode_utf16().count();
+                    input.replace_text_in_range(Some(0..end), &next, w, cx);
+                });
+                cx.stop_propagation();
+            })
+            .child(field.clone()),
+    )
 }
 
 impl Home {
@@ -175,6 +230,9 @@ impl Home {
         self.clips.counts = self.clips.stats.map(|stats| (stats.ordinary, stats.pinned));
     }
     fn clear_records(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.clips.pending.is_some() {
+            return;
+        }
         let Some(owner) = handle(w) else { return };
         let panel = Self::request(w, CLIP_MANAGER) as HWND;
         if panel.is_null() || self.states & ((ENABLED as usize) << 16) == 0 {
@@ -285,7 +343,10 @@ impl Home {
             return;
         }
         let t = ((x - rail.left()) / rail.size.width).clamp(0., 1.);
-        let text = (100 + (4900. * t).round() as usize).to_string();
+        self.set_limit(100 + (4900. * t).round() as i32, w, cx);
+    }
+    fn set_limit(&mut self, n: i32, w: &mut Window, cx: &mut Context<Self>) {
+        let text = n.clamp(100, 5000).to_string();
         self.clips.limit.update(cx, |field, cx| {
             if field.query() != text && !field.composing() {
                 let n = field.query().encode_utf16().count();
@@ -294,9 +355,8 @@ impl Home {
         });
     }
     fn preview_limit(&self, cx: &mut Context<Self>) -> Div {
-        let Some((ordinary, pins)) = self.clips.counts else {
-            return row().child(note("启用剪贴板历史后可按当前记录数预览。"));
-        };
+        let available = self.clips.counts.is_some();
+        let (ordinary, pins) = self.clips.counts.unwrap_or_default();
         let value = self
             .clips
             .limit
@@ -319,7 +379,8 @@ impl Home {
             .flex_col()
             .gap(px(6.))
             .child(
-                row()
+                form_row()
+                    .border_b(px(0.))
                     .child(
                         div()
                             .flex_1()
@@ -334,29 +395,52 @@ impl Home {
                             .flex()
                             .items_center()
                             .px(px(8.))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
-                                    this.clips.dragging = true;
-                                    this.drag_limit(e.position.x, w, cx);
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, w, cx| {
-                                if this.clips.dragging
-                                    && e.pressed_button == Some(MouseButton::Left)
-                                {
-                                    this.drag_limit(e.position.x, w, cx)
-                                }
-                            }))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| this.clips.dragging = false),
-                            )
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, _| this.clips.dragging = false),
-                            )
+                            .when(!available, |d| d.opacity(0.45))
+                            .when(available, |d| {
+                                d.cursor_pointer()
+                                    .tab_index(0)
+                                    .aria_label("降低数量上限预览")
+                                    .on_key_down(cx.listener(
+                                        move |this, e: &gpui::KeyDownEvent, w, cx| {
+                                            let n = value as i32;
+                                            let next = match e.keystroke.key.as_str() {
+                                                "left" | "down" => n - 1,
+                                                "right" | "up" => n + 1,
+                                                "home" => 100,
+                                                "end" => 5000,
+                                                "pageup" => n + 490,
+                                                "pagedown" => n - 490,
+                                                _ => return,
+                                            };
+                                            this.set_limit(next, w, cx);
+                                            cx.stop_propagation();
+                                        },
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
+                                            this.clips.dragging = true;
+                                            this.drag_limit(e.position.x, w, cx);
+                                        }),
+                                    )
+                                    .on_mouse_move(cx.listener(
+                                        |this, e: &gpui::MouseMoveEvent, w, cx| {
+                                            if this.clips.dragging
+                                                && e.pressed_button == Some(MouseButton::Left)
+                                            {
+                                                this.drag_limit(e.position.x, w, cx)
+                                            }
+                                        },
+                                    ))
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, _| this.clips.dragging = false),
+                                    )
+                                    .on_mouse_up_out(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, _| this.clips.dragging = false),
+                                    )
+                            })
                             .child(
                                 div()
                                     .relative()
@@ -394,32 +478,113 @@ impl Home {
                             ),
                     ),
             )
-            .child(note(format!(
-                "上限 {value}，{effect}，置顶 {pins} 条保留。"
-            )))
+            .child(note(if available {
+                format!("上限 {value}，{effect}，置顶 {pins} 条保留。")
+            } else {
+                "启用剪贴板历史后可按当前记录数预览。".into()
+            }))
     }
+    fn management(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
+        let clearable = enabled && self.clips.pending.is_none();
+        let actions = self
+            .spot("打开历史面板", div().flex().flex_wrap().gap(px(8.)))
+            .child(
+                control("open-clips", "打开历史面板", false)
+                    .when(!enabled, |d| d.opacity(0.5).cursor_default())
+                    .when(enabled, |d| {
+                        d.tab_index(0)
+                            .on_click(cx.listener(|this, _, w, cx| this.send(CLIPBOARD, w, cx)))
+                    }),
+            )
+            .child(
+                control("refresh-clips", "刷新", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.refresh_counts(w);
+                        cx.notify();
+                    })),
+            );
+        let cleanup = self
+            .spot(
+                "清空普通记录",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(rgb(0xe0e6ee))
+                    .pt(px(8.)),
+            )
+            .child(
+                control("clear-ordinary", "清空普通记录", false)
+                    .text_color(rgb(0xb42318))
+                    .border_color(rgb(0xffffff))
+                    .hover(|s| s.bg(rgb(0xffedea)))
+                    .when(!clearable, |d| d.opacity(0.5).cursor_default())
+                    .when(clearable, |d| {
+                        d.tab_index(0).on_click(
+                            cx.listener(|this, _, w, cx| this.clear_records(false, w, cx)),
+                        )
+                    }),
+            )
+            .child(
+                control("clear-all", "清空全部记录（含置顶）", false)
+                    .text_color(rgb(0xb42318))
+                    .border_color(rgb(0xf2c6c0))
+                    .hover(|s| s.bg(rgb(0xffedea)))
+                    .when(!clearable, |d| d.opacity(0.5).cursor_default())
+                    .when(clearable, |d| {
+                        d.tab_index(0)
+                            .on_click(cx.listener(|this, _, w, cx| this.clear_records(true, w, cx)))
+                    }),
+            );
+        card()
+            .py(px(12.))
+            .gap(px(8.))
+            .child(note(self.clips.summary(enabled)))
+            .child(actions)
+            .child(cleanup)
+    }
+
     pub(super) fn clipboard_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
-        let mut view = container.child(note(
-            "本地加密保存文本、链接、静态图片和复制的文件路径。关闭后停止采集并保留历史。",
-        ));
-        for (flag, label, detail) in [
-            (ENABLED, "启用剪贴板历史", "复制敏感内容前请暂停记录。"),
-            (PAUSED, "暂停记录", "暂停期间保留已有记录。"),
-            (TEXT, "记录文本与链接", "包括多行文本和网页地址。"),
-            (IMAGES, "记录静态图片", "保存静态图片。"),
-            (FILES, "记录复制的文件（仅保存路径）", "不读取文件内容。"),
+        let mut settings = card();
+        let draft = self.clipboard_draft();
+        for (flag, label) in [
+            (ENABLED, "启用剪贴板历史"),
+            (PAUSED, "暂停记录"),
+            (TEXT, "记录文本与链接"),
+            (IMAGES, "记录静态图片"),
+            (FILES, "记录复制的文件（仅保存路径）"),
         ] {
-            view = view.child(self.setting(CLIP_SETTINGS | flag as usize, label, detail, 0, cx));
+            let on = draft & flag != 0;
+            let toggle = self
+                .spot(label, form_row())
+                .id(("clip-setting", flag as usize))
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .cursor_pointer()
+                .child(div().flex_1().min_w_0().child(label))
+                .child(switch(("option", CLIP_SETTINGS | flag as usize), label, on))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.draft = Some(this.clipboard_draft() ^ flag);
+                    this.message = None;
+                    cx.notify();
+                }));
+            settings = settings.child(toggle);
         }
         let enabled = self.states & ((ENABLED as usize) << 16) != 0;
-        let summary = self.clips.summary(enabled);
-        view.child(self.spot("普通记录数量上限", numeric("普通记录数量上限","100–5000",&self.clips.limit)))
-            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数","1–365",&self.clips.days)))
+        let settings = settings
+            .child(self.spot("普通记录数量上限", numeric("普通记录数量上限",100,5000,&self.clips.limit)))
+            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数",1,365,&self.clips.days)))
             .children(BUDGETS.into_iter().zip(&self.clips.budgets)
-                .map(|((name, range), field)| self.spot(name.trim_end_matches("（MiB）"), numeric(name, range, field))))
-            .child(self.spot("隐藏后释放面板", row()).child(div().flex_1().child("隐藏后释放面板"))
+                .map(|((name, _, min, max), field)| self.spot(name.trim_end_matches("（MiB）"), numeric(name, min,max,field))))
+            .child(self.spot("隐藏后释放面板", form_row())
+                .child(div().flex_1().min_w_0().child("隐藏后释放面板"))
                 .child(control("release-clips",DELAYS[self.clips.release],false)
-                    .w(px(108.)).justify_between().child(icon("\u{e70d}").text_size(px(10.)))
+                    .w(relative(0.45)).max_w(px(220.)).h(px(if general::compact(){32.}else{36.}))
+                    .justify_between().tab_index(0).child(icon("\u{e70d}").text_size(px(10.)))
                     .on_click(cx.listener(|this,_,w,cx|{
                         if let Some(index)=toolbar::choose(&DELAYS,this.clips.release,w) {
                             this.clips.release=index;
@@ -427,28 +592,26 @@ impl Home {
                             cx.notify();
                         }
                     }))))
-            .child(self.spot("排除应用", row())
-                .child(div().flex_1().child("排除应用").child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
+            .child(self.spot("排除应用", form_row().border_b(px(0.)))
+                .child(field_label("排除应用",&self.clips.excluded)
+                    .child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
                 .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec)).rounded_md().overflow_hidden()
-                    .child(self.clips.excluded.clone())))
+                    .child(self.clips.excluded.clone())));
+        container
+            .child(note("本地加密保存文本、链接、静态图片和复制的文件路径。关闭后停止采集并保留历史。"))
+            .child(note("复制的文件只记录路径，不读取文件内容。复制敏感内容前请先暂停记录，或排除相关应用。"))
+            .child(settings)
             .child(div().flex().justify_end().child(control("save-clips","保存设置",true)
-                .on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
-            .child(self.spot("打开历史面板", row()).child(div().flex_1().child("剪贴板历史").child(note(summary)))
-                .child(control("open-clips","打开历史面板",false)
-                    .when(!enabled, |d| d.opacity(0.5).cursor_default())
-                    .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.send(CLIPBOARD,w,cx)))))
-                .child(control("refresh-clips","刷新",false).on_click(cx.listener(|this,_,w,cx|{this.refresh_counts(w);cx.notify()}))))
-            .child(self.spot("清空普通记录", div().flex().gap(px(8.)).justify_end())
-                    .child(control("clear-ordinary","清空普通记录",false)
-                        .when(!enabled, |d| d.opacity(0.5).cursor_default())
-                        .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.clear_records(false,w,cx)))))
-                    .child(control("clear-all","清空全部记录（含置顶）",false).text_color(rgb(0xb42318))
-                        .when(!enabled, |d| d.opacity(0.5).cursor_default())
-                        .when(enabled, |d| d.on_click(cx.listener(|this,_,w,cx|this.clear_records(true,w,cx))))))
-            .child(row().child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx)))
-            .child(self.spot("容量与保留", title("容量与保留")))
-            .child(self.clips.capacity_card(enabled))
-            .child(self.preview_limit(cx))
+                .tab_index(0).on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
+            .child(self.management(enabled,cx))
+            .child(card().child(form_row().border_b(px(0.)).flex_wrap()
+                .child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx))))
+            .child(card().gap(px(8.)).py(px(12.))
+                .child(self.spot("容量与保留",div().flex().flex_wrap().items_center().gap(px(6.))
+                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child("容量与保留"))
+                    .child(note("数据来自本机历史库的汇总统计，标有「估算」的值为近似值。"))))
+                .child(self.clips.capacity_card(enabled))
+                .child(self.preview_limit(cx)))
     }
 }
 
@@ -478,17 +641,6 @@ fn tile(label: &'static str, value: String, info: String) -> Div {
 }
 
 impl Controls {
-    pub(super) fn input_for(&self, name: &str) -> Option<&Entity<input::TextInput>> {
-        match name {
-            "普通记录数量上限" => Some(&self.limit),
-            "普通记录保留天数" => Some(&self.days),
-            "排除应用" => Some(&self.excluded),
-            _ => BUDGETS
-                .iter()
-                .position(|(title, _)| title.strip_suffix("（MiB）") == Some(name))
-                .map(|i| &self.budgets[i]),
-        }
-    }
     fn summary(&self, enabled: bool) -> String {
         if !enabled {
             return "启用后管理已保存记录。".into();
@@ -510,7 +662,7 @@ impl Controls {
 
     fn capacity_card(&self, enabled: bool) -> Div {
         let Some(stats) = self.stats else {
-            return row().child(note(if enabled {
+            return div().child(note(if enabled {
                 "暂时无法读取容量，请刷新状态后重试。"
             } else {
                 "启用剪贴板历史后显示容量明细。"
@@ -520,21 +672,43 @@ impl Controls {
         let bytes = |n: usize| n << 20;
         let fraction = |n: usize, limit| format!("{:.1}%", 100. * n as f64 / bytes(limit) as f64);
         let pair = |first, second| div().flex().gap(px(8.)).child(first).child(second);
-        let mut card = div().flex().flex_col().gap(px(8.)).flex_none()
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .flex_none()
             .child(pair(
-                tile("普通记录", format!("{} / {}", stats.ordinary, self.saved_limit),
-                    format!("剩余 {} 条", self.saved_limit.saturating_sub(stats.ordinary))),
-                tile("置顶记录", stats.pinned.to_string(), "不占普通上限，不会自动淘汰".into())))
+                tile(
+                    "普通记录",
+                    format!("{} / {}", stats.ordinary, self.saved_limit),
+                    format!(
+                        "剩余 {} 条",
+                        self.saved_limit.saturating_sub(stats.ordinary)
+                    ),
+                ),
+                tile(
+                    "置顶记录",
+                    stats.pinned.to_string(),
+                    "不占普通上限，不会自动淘汰".into(),
+                ),
+            ))
             .child(pair(
-                tile("原件占用", format!("{} / {} MiB", mib(stats.payload), limits.payload_mib),
-                    fraction(stats.payload, limits.payload_mib)),
-                tile("缩略图占用", format!("{} / {} MiB", mib(stats.thumbnails), limits.thumbnails_mib),
-                    fraction(stats.thumbnails, limits.thumbnails_mib))))
-            .child(note("原件按普通与置顶合计。文本与路径另有 1 MiB 内存限制，图片像素另有 64 MiB 限制，可能提前淘汰普通记录。缩略图按当前缓存像素统计。"));
+                tile(
+                    "原件占用",
+                    format!("{} / {} MiB", mib(stats.payload), limits.payload_mib),
+                    fraction(stats.payload, limits.payload_mib),
+                ),
+                tile(
+                    "缩略图占用",
+                    format!("{} / {} MiB", mib(stats.thumbnails), limits.thumbnails_mib),
+                    fraction(stats.thumbnails, limits.thumbnails_mib),
+                ),
+            ))
+            .child(note("原件按普通与置顶记录合计，缩略图按当前缓存像素统计。"));
         if let Some(disk) = stats.disk {
             card = card
                 .child(
-                    row()
+                    form_row()
                         .child(div().flex_1().child("磁盘占用（估算）"))
                         .child(note(format!(
                             "{} / {} MiB（{}）",
@@ -569,7 +743,7 @@ impl Controls {
             None => "本次运行尚未跳过任何复制。".into(),
         }));
         card.child(
-            row()
+            form_row()
                 .items_start()
                 .child(
                     div()
