@@ -2,14 +2,14 @@
 //! selection, or timer-driven redraws.
 use super::*;
 
-const LEVELS: [i32; 15] = [
-    25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
-];
-const NORMAL: usize = 6;
+const MIN_ZOOM: f64 = 0.2;
+const MAX_ZOOM: f64 = 3.;
 
 #[derive(Clone, Copy)]
 pub(super) struct Zoom {
-    level: usize,
+    scale: f64,
+    initial_fit: f64,
+    wheel_factor: f64,
     remainder: i32,
     anchor: Option<(Pt, Area)>,
     sizing: bool,
@@ -18,7 +18,9 @@ pub(super) struct Zoom {
 impl Default for Zoom {
     fn default() -> Self {
         Self {
-            level: NORMAL,
+            scale: 1.,
+            initial_fit: 1.,
+            wheel_factor: 1.1,
             remainder: 0,
             anchor: None,
             sizing: false,
@@ -27,17 +29,21 @@ impl Default for Zoom {
 }
 
 impl Zoom {
+    // Snapshot once when showing a new pin, after any initial image fitting.
+    // Temporary capture canvases never need to read this preference.
+    pub(super) fn configure(&mut self) {
+        self.wheel_factor = 1. + f64::from(crate::settings::pin_zoom_step()) / 100.;
+    }
+
     pub(super) fn fit_image(&mut self, source: Area, work: RECT) -> Area {
-        let width = (work.right - work.left).max(1);
-        let height = (work.bottom - work.top).max(1);
-        let available = (width as f64 / source.w as f64)
+        let width = work.right.saturating_sub(work.left).max(1);
+        let height = work.bottom.saturating_sub(work.top).max(1);
+        let factor = (width as f64 / source.w as f64)
             .min(height as f64 / source.h as f64)
             .min(1.);
-        self.level = LEVELS[..=NORMAL]
-            .iter()
-            .rposition(|v| *v as f64 <= 100. * available)
-            .unwrap_or(0);
-        let factor = available.min(LEVELS[self.level] as f64 / 100.);
+        self.initial_fit = factor;
+        self.scale = factor;
+        self.interrupt();
         let w = ((source.w as f64 * factor).round() as i32).clamp(1, width);
         let h = ((source.h as f64 * factor).round() as i32).clamp(1, height);
         Area {
@@ -72,46 +78,45 @@ impl Zoom {
         if width <= 0 || height <= 0 || view.w <= 0 || view.h <= 0 || source.w < 8 || source.h < 8 {
             return None;
         }
-        let size = |level: usize| {
-            let scale =
-                |length: i32| ((i64::from(length) * i64::from(LEVELS[level]) + 50) / 100) as i32;
-            (scale(source.w), scale(source.h))
-        };
-        let level = if let Some(delta) = delta {
+        let factor = if let Some(delta) = delta {
             let total = self.remainder + i32::from(delta);
             self.remainder = total % WHEEL_DELTA as i32;
             let steps = total / WHEEL_DELTA as i32;
             if steps == 0 {
                 return None;
             }
-            let low = (0..NORMAL)
-                .find(|&i| {
-                    let (w, h) = size(i);
-                    w >= 8 && h >= 8
-                })
-                .unwrap_or(NORMAL);
-            let high = (low..LEVELS.len())
-                .rfind(|&i| {
-                    let (w, h) = size(i);
-                    w <= width && h <= height
-                })
-                .unwrap_or(low);
+            let high = MAX_ZOOM
+                .min(f64::from(width) / f64::from(source.w))
+                .min(f64::from(height) / f64::from(source.h));
+            // Very large imported images can start below 20%. Keep that fit
+            // reachable instead of jumping to the normal minimum on a notch.
+            let low = MIN_ZOOM
+                .max(8. / f64::from(source.w.min(source.h)))
+                .min(self.initial_fit)
+                .min(high);
+            let requested = self.scale * self.wheel_factor.powi(steps);
             // A pin may already exceed this monitor after a drag. An upward
             // notch must never make it smaller, even under the new cap.
-            let requested = self.level.saturating_add_signed(steps as isize);
             if steps > 0 {
-                requested.min(high).max(self.level)
+                requested.min(high).max(self.scale)
             } else {
-                requested.clamp(low, high)
+                requested.clamp(low, high).min(self.scale)
             }
         } else {
             self.end_wheel();
-            NORMAL
+            1.
         };
-        if level == self.level {
+        if factor == self.scale {
             return None;
         }
-        let (w, h) = size(level);
+        self.scale = factor;
+        let size = |length: i32| ((f64::from(length) * factor).round() as i32).max(1);
+        let (w, h) = (size(source.w), size(source.h));
+        // A 5% step may be less than one pixel. Retain the fractional scale
+        // for the next notch without asking User32 to resize an identical view.
+        if (w, h) == (view.w, view.h) {
+            return None;
+        }
         let base = self
             .anchor
             .filter(|&(p, _)| p == point)
@@ -124,7 +129,6 @@ impl Zoom {
             at.saturating_sub((scaled as i32).min(new - 1))
                 .clamp(near, far.saturating_sub(new).max(near))
         };
-        self.level = level;
         self.anchor = Some((point, base));
         Some(Area {
             x: axis(point.0, base.x, base.w, w, work.left, work.right),
