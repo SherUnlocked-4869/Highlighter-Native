@@ -4,6 +4,8 @@
 mod audit;
 #[path = "motion/chart.rs"]
 mod chart;
+#[path = "motion/encoder.rs"]
+mod encoder;
 #[path = "motion/guard.rs"]
 mod guard;
 #[path = "motion/preview.rs"]
@@ -45,60 +47,6 @@ fn ffmpeg() -> Command {
         .args(["-nostdin", "-n", "-loglevel", "error", "-xerror"]);
     cmd
 }
-fn encoder(guard: &Guard, soft: bool) -> io::Result<(&'static str, Vec<&'static str>)> {
-    let hard = vec![
-        "-c:v",
-        "av1_nvenc",
-        "-preset",
-        "p2",
-        "-tune",
-        "ll",
-        "-bf",
-        "0",
-        "-b:v",
-        "2200k",
-        "-maxrate",
-        "5M",
-    ];
-    if !soft
-        && guard
-            .spawn(
-                ffmpeg()
-                    .args([
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "color=c=black:s=1920x1080:r=60",
-                        "-frames:v",
-                        "4",
-                    ])
-                    .args(&hard)
-                    .args(["-f", "null", "-"]),
-            )?
-            .wait()?
-            .success()
-    {
-        return Ok(("av1_nvenc", hard));
-    }
-    Ok((
-        "libvpx",
-        vec![
-            "-c:v",
-            "libvpx",
-            "-deadline",
-            "realtime",
-            "-cpu-used",
-            "8",
-            "-threads",
-            "4",
-            "-lag-in-frames",
-            "0",
-            "-b:v",
-            "2200k",
-        ],
-    ))
-}
-
 fn run(
     dir: &Path,
     log: &mut File,
@@ -109,10 +57,13 @@ fn run(
 ) -> io::Result<()> {
     let count = fps * seconds;
     let guard = Guard::start(Some(log.try_clone()?))?;
-    let (codec, args) = encoder(&guard, soft)?;
+    let selected = encoder::choose(&guard, fps, soft)?;
+    let codec = selected.codec;
+    let args = selected.options;
     writeln!(
         log,
-        "codec={codec} fps={fps} counted_s={seconds} preroll_s=1 audio=synthetic"
+        "codec={codec} fps={fps} counted_s={seconds} preroll_s=1 audio=synthetic encoder_route={}",
+        selected.route
     )?;
     let _runtime = wgc::Runtime::start()?;
     let mut producer = chart::Producer::new(fps, count)?;
@@ -154,11 +105,9 @@ fn run(
                 "lavfi",
                 "-i",
                 r"aevalsrc=0.2*sin(2*PI*880*t)*lt(mod(t\,1)\,0.016):s=48000",
-                "-filter_threads",
-                "2",
-                "-vf",
-                "transpose=clock,format=yuv420p",
             ])
+            .args(encoder::FILTER)
+            .args(["-c:v", codec])
             .args(args)
             .args([
                 "-g",
@@ -253,7 +202,7 @@ fn run(
         let _ = writeln!(log, "preview_failed={e}");
     }
     let status = if result.is_err() || flush.is_err() || drawn.is_err() || presented.is_err() {
-        let status = drain_prefix(&mut enc, Duration::from_secs(2));
+        let status = wait_bounded(&mut enc, Duration::from_secs(2));
         let _ = writeln!(
             log,
             "prefix last_valid={last_valid:?} last_drawn={last_drawn:?} csv_flush={flush:?} chart={drawn:?} encoder={status:?}"
@@ -283,7 +232,7 @@ fn capture_error(cause: io::Error, chart: io::Result<u32>) -> io::Error {
     }
 }
 
-fn drain_prefix(child: &mut Child, grace: Duration) -> io::Result<ExitStatus> {
+fn wait_bounded(child: &mut Child, grace: Duration) -> io::Result<ExitStatus> {
     let deadline = Instant::now() + grace;
     loop {
         match child.try_wait() {
@@ -295,7 +244,7 @@ fn drain_prefix(child: &mut Child, grace: Duration) -> io::Result<ExitStatus> {
                 other?;
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "encoder prefix drain timed out",
+                    "encoder wait timed out",
                 ));
             }
         }
@@ -456,14 +405,14 @@ fn stream_fault_encoder_eof_and_stall() {
     let mut child = spawn();
     child.stdin.take().unwrap().write_all(b"prefix").unwrap();
     assert!(
-        drain_prefix(&mut child, Duration::from_secs(2))
+        wait_bounded(&mut child, Duration::from_secs(2))
             .unwrap()
             .success()
     );
     let mut stalled = spawn();
     let _keep_open = stalled.stdin.take().unwrap();
     assert_eq!(
-        drain_prefix(&mut stalled, Duration::from_millis(50))
+        wait_bounded(&mut stalled, Duration::from_millis(50))
             .unwrap_err()
             .kind(),
         io::ErrorKind::TimedOut
