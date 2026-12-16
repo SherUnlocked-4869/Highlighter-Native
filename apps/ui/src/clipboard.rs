@@ -320,7 +320,11 @@ impl Panel {
         .detach();
         w.focus(&search.focus_handle(cx), cx);
         cx.on_blur(&search.focus_handle(cx), w, |this, _, cx| {
-            this.invalidate_intent();
+            // Opening a tile's menu already cancels the old press and moves
+            // focus to History. Its deferred search blur must not close it.
+            if this.menu.is_none() {
+                this.invalidate_intent();
+            }
             cx.notify();
         })
         .detach();
@@ -882,6 +886,13 @@ impl Panel {
         self.nav
             .button(stop, action.row.key(key), label, !paste)
             .aria_label(hint)
+            .aria_keyshortcuts(if paste {
+                "Control+Enter"
+            } else if action.recognized.is_some() {
+                "Control+T"
+            } else {
+                "Enter"
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
@@ -891,11 +902,14 @@ impl Panel {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, _| {
-                    // The sibling button also observes releases outside it.
+                    // Copy and Paste share a row action. Only the button that
+                    // armed this press may cancel it on an outside release.
                     if this
                         .pending_copy
                         .as_ref()
-                        .is_some_and(|p| p.action == action)
+                        .is_some_and(|p| {
+                            p.action == action && (p.mode == CopyMode::Minimize) == paste
+                        })
                     {
                         this.pending_copy = None;
                     }

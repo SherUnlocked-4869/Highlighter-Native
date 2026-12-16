@@ -16,7 +16,7 @@ enum Action {
     Pin,
 }
 const ACTIONS: [(Action, &str); 3] = [
-    (Action::Ocr, "图片识字"),
+    (Action::Ocr, "提取文字"),
     (Action::Table, "表格识别"),
     (Action::Pin, "贴图"),
 ];
@@ -62,7 +62,8 @@ impl Panel {
         let size = w.viewport_size();
         let height = 32. * ACTIONS.len() as f32 + 8.;
         div()
-            .id("image-actions")
+            .id(("image-actions", self.intent))
+            .occlude()
             .absolute()
             .w(px(168.))
             .p(px(4.))
