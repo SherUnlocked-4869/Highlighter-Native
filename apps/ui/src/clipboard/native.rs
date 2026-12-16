@@ -44,19 +44,25 @@ pub(super) fn sequence() -> u32 {
 // Only the panel owns the read permission. A queued worker must not keep
 // permission alive after stop, clear, a change of mode or window destruction.
 #[derive(Default)]
-pub(super) struct ReadAccess(Arc<AtomicU32>);
+pub(super) struct ReadAccess(Arc<AtomicU32>, Arc<[String]>);
 
 #[derive(Clone)]
 pub(super) struct ReadRequest {
     access: Weak<AtomicU32>,
+    exclusions: Arc<[String]>,
     sequence: u32,
 }
 
 impl ReadAccess {
+    pub(super) fn with_exclusions(exclusions: Vec<String>) -> Self {
+        Self(Arc::default(), exclusions.into())
+    }
     pub(super) fn requests(&self) -> impl Fn(u32) -> ReadRequest + use<> {
         let access = Arc::downgrade(&self.0);
+        let exclusions = self.1.clone();
         move |sequence| ReadRequest {
             access: access.clone(),
+            exclusions: exclusions.clone(),
             sequence,
         }
     }
@@ -514,6 +520,37 @@ fn decode(bytes: &[u8]) -> Result<String, &'static str> {
     Err(INVALID)
 }
 
+fn source_name(owner: HWND) -> Option<String> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    unsafe {
+        let mut pid = 0;
+        if owner.is_null() || GetWindowThreadProcessId(owner, &mut pid) == 0 || pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 1024];
+        let mut n = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut n);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        let exe = path
+            .get(..n as usize)?
+            .rsplit(|c| *c == 92 || *c == 47)
+            .next()?;
+        if exe.is_empty() {
+            return None;
+        }
+        Some(String::from_utf16(exe).ok()?.to_lowercase())
+    }
+}
+
 pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'static str> {
     // Keep the sequence from the user's action or notification, even when
     // this work was queued and a different owner has copied in the meantime.
@@ -522,6 +559,12 @@ pub(super) fn collect(request: &ReadRequest, options: u32) -> Result<Content, &'
     let owner = unsafe { GetClipboardOwner() };
     if !unchanged(expected, owner) {
         return Err(CHANGED);
+    }
+    if !request.exclusions.is_empty() {
+        let source = source_name(owner).ok_or("剪贴板来源无法识别，已跳过")?;
+        if request.exclusions.contains(&source) {
+            return Err("已跳过排除应用的内容");
+        }
     }
     let window = Window::new()?;
     request.check()?;

@@ -244,7 +244,9 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(bad)?)
         .join("Highlighter-Native")
         .join("History-v1");
-    let limits = ClipboardLimits::load();
+    let limits = highlighter_host::home::ClipboardPolicy::load()
+        .map_err(|_| bad())?
+        .limits;
     let mut h = History {
         limits,
         ..History::default()

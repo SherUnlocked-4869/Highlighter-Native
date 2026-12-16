@@ -519,6 +519,18 @@ impl Panel {
             cx.notify();
             return;
         }
+        if self.session {
+            match prefs::ClipboardPolicy::load() {
+                Ok(policy) => {
+                    self.read_access = native::ReadAccess::with_exclusions(policy.excluded)
+                }
+                Err(reason) => {
+                    self.status = reason;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         self.invalidate_intent();
         self.reading = true;
         self.confirming = false;
@@ -631,12 +643,24 @@ impl Panel {
         }
         self.apply_options(options, cx);
     }
-    fn apply_options(&mut self, options: u32, cx: &mut Context<Self>) {
+    fn apply_options(&mut self, mut options: u32, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
         self.stop_reads();
         if self.session {
-            if self.history.apply_limits(prefs::ClipboardLimits::load()) {
+            let policy = match prefs::ClipboardPolicy::load() {
+                Ok(policy) => policy,
+                Err(reason) => {
+                    self.options = 0;
+                    self.media = false;
+                    self.status = reason;
+                    cx.notify();
+                    return;
+                }
+            };
+            options = policy.options;
+            self.read_access = native::ReadAccess::with_exclusions(policy.excluded);
+            if self.history.apply_limits(policy.limits) {
                 self.refresh(self.selected, cx);
             }
             native::publish_counts(self.history.counts());

@@ -39,16 +39,85 @@ impl ClipboardLimits {
             .then_some(Self { ordinary, days })
     }
     pub fn load() -> Self {
-        preferences::get("Clipboard")
-            .and_then(Self::unpack)
+        ClipboardPolicy::load()
+            .map(|p| p.limits)
             .unwrap_or_default()
     }
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipboardPolicy {
+    pub options: u32,
+    pub limits: ClipboardLimits,
+    pub excluded: Vec<String>,
+}
+
+impl ClipboardPolicy {
+    const KEY: &'static str = "ClipboardPolicyV1";
+    pub fn exclusions(text: &str) -> Result<Vec<String>, &'static str> {
+        let mut names = Vec::new();
+        for name in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if names.len() == 100 {
+                return Err("排除应用最多 100 个");
+            }
+            if name.encode_utf16().count() > 128
+                || name.contains(['/', '\\', ':'])
+                || name.chars().any(char::is_control)
+                || name.len() <= 4
+                || !name.ends_with(".exe")
+                || name.to_lowercase() != name
+            {
+                return Err("排除应用每行填写一个小写 .exe 文件名，最多 128 个字符");
+            }
+            if names.iter().any(|entry: &String| entry == name) {
+                return Err("排除应用中有重复的文件名");
+            }
+            names.push(name.to_owned());
+        }
+        Ok(names)
+    }
+    pub fn load() -> Result<Self, &'static str> {
+        const FAILED: &str = "无法读取剪贴板设置，记录已停止";
+        let Some(data) = preferences::binary(Self::KEY, 40_000).map_err(|_| FAILED)? else {
+            let old = preferences::get("Clipboard").unwrap_or(FORMATS);
+            return Ok(Self {
+                options: old & 31,
+                limits: ClipboardLimits::unpack(old).unwrap_or_default(),
+                excluded: Vec::new(),
+            });
+        };
+        let (head, list) = data.split_at_checked(4).ok_or(FAILED)?;
+        let flags = u32::from_le_bytes(head.try_into().map_err(|_| FAILED)?);
+        let excluded = Self::exclusions(std::str::from_utf8(list).map_err(|_| FAILED)?)?;
+        Ok(Self {
+            options: flags & 31,
+            limits: ClipboardLimits::unpack(flags).ok_or(FAILED)?,
+            excluded,
+        })
+    }
+    // Save capture permissions, retention and source exclusions as one value.
+    pub fn save(&self) -> bool {
+        let bits = self.limits.pack(self.options);
+        let list = self.excluded.join("\n");
+        if ClipboardLimits::unpack(bits) != Some(self.limits)
+            || Self::exclusions(&list).as_ref().ok() != Some(&self.excluded)
+        {
+            return false;
+        }
+        let mut data = bits.to_le_bytes().to_vec();
+        data.extend_from_slice(list.as_bytes());
+        preferences::set_binary(Self::KEY, &data)
+    }
+}
 pub fn clipboard_options() -> u32 {
-    preferences::get("Clipboard").unwrap_or(FORMATS) & 31
+    ClipboardPolicy::load().map(|p| p.options).unwrap_or(0)
 }
 pub fn set_clipboard_options(options: u32) -> bool {
-    preferences::set("Clipboard", ClipboardLimits::load().pack(options))
+    let Ok(mut policy) = ClipboardPolicy::load() else {
+        return false;
+    };
+    policy.options = options;
+    policy.save()
 }
 pub fn listening(options: u32) -> bool {
     options & (ENABLED | PAUSED) == ENABLED && options & FORMATS != 0
@@ -166,23 +235,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         STATUS => {}
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
         CLIP_COUNTS => return tools::clipboard_counts(),
-        c if c & !0xffff_ffff == CLIP_SAVE => {
-            let value = c as u32;
-            if ClipboardLimits::unpack(value).is_none()
-                || (value & ENABLED != 0 && value & FORMATS == 0)
-                || !preferences::set("Clipboard", value)
-            {
-                return 0;
-            }
-            tools::sync_clipboard();
-        }
-        c if c & !31 == CLIP_SETTINGS => {
-            let options = (c & 31) as u32;
-            if !set_clipboard_options(options) {
-                return 0;
-            }
-            tools::sync_clipboard();
-        }
+        CLIP_SAVE => tools::sync_clipboard(),
         TOOLBAR_GET => return tools::toolbar_settings(host, None),
         c if c & !0xffff_ffff == TOOLBAR_SET => {
             return tools::toolbar_settings(host, Some(c as u32));

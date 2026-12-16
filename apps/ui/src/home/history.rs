@@ -5,13 +5,18 @@ use std::cell::Cell;
 pub(super) struct Controls {
     limit: Entity<input::TextInput>,
     days: Entity<input::TextInput>,
+    excluded: Entity<input::TextInput>,
     counts: Option<(usize, usize)>,
     rail: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
 }
 impl Controls {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        let limits = ClipboardLimits::load();
+        let policy = ClipboardPolicy::load().ok();
+        let limits = policy.as_ref().map(|p| p.limits).unwrap_or_default();
+        let names = policy.map(|p| p.excluded.join("\n")).unwrap_or_default();
+        let excluded = input::field(cx, w, "排除应用", "", 4, names);
+        excluded.update(cx, |editor, _| editor.multiline(4));
         let limit = input::field(
             cx,
             w,
@@ -28,7 +33,7 @@ impl Controls {
             3,
             limits.days.to_string(),
         );
-        for field in [&limit, &days] {
+        for field in [&limit, &days, &excluded] {
             field.update(cx, |input, _| input.compact = true);
             cx.observe(field, |home, _, cx| {
                 home.message = None;
@@ -39,10 +44,22 @@ impl Controls {
         Self {
             limit,
             days,
+            excluded,
             counts: None,
             rail: Rc::default(),
             dragging: false,
         }
+    }
+    fn policy(&self, options: u32, cx: &App) -> Result<ClipboardPolicy, &'static str> {
+        let field = self.excluded.read(cx);
+        if field.composing() || self.limit.read(cx).composing() || self.days.read(cx).composing() {
+            return Err("请先完成输入");
+        }
+        Ok(ClipboardPolicy {
+            options,
+            limits: self.limits(cx)?,
+            excluded: ClipboardPolicy::exclusions(field.query())?,
+        })
     }
     fn limits(&self, cx: &App) -> Result<ClipboardLimits, &'static str> {
         let ordinary = self
@@ -94,7 +111,7 @@ impl Home {
             cx.notify();
             return;
         }
-        let next = match self.clips.limits(cx) {
+        let next = match self.clips.policy(value, cx) {
             Ok(limits) => limits,
             Err(e) => {
                 self.message = Some(e);
@@ -102,8 +119,14 @@ impl Home {
                 return;
             }
         };
-        let previous = ClipboardLimits::load();
-        if next.ordinary < previous.ordinary || next.days < previous.days {
+        let Ok(previous) = ClipboardPolicy::load() else {
+            self.message = Some("剪贴板设置读取失败，已保留原有设置");
+            cx.notify();
+            return;
+        };
+        if next.limits.ordinary < previous.limits.ordinary
+            || next.limits.days < previous.limits.days
+        {
             let answer = w.prompt(
                 gpui::PromptLevel::Warning,
                 "降低上限可能清理普通记录。置顶记录不会自动删除。继续保存？",
@@ -114,27 +137,26 @@ impl Home {
             cx.spawn_in(w, async move |home, cx| {
                 if let Ok(0) = answer.await {
                     let _ = home.update_in(cx, |this, w, cx| {
-                        if this.clips.limits(cx) == Ok(next) && this.clipboard_draft() == value {
-                            this.commit_clipboard(next, value, w, cx)
+                        if this.clips.policy(this.clipboard_draft(), cx).as_ref() == Ok(&next) {
+                            this.commit_clipboard(next, w, cx)
                         }
                     });
                 }
             })
             .detach();
         } else {
-            self.commit_clipboard(next, value, w, cx);
+            self.commit_clipboard(next, w, cx);
         }
     }
-    fn commit_clipboard(
-        &mut self,
-        limits: ClipboardLimits,
-        options: u32,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let status = Self::request(w, CLIP_SAVE | limits.pack(options) as usize);
-        if status == 0 {
+    fn commit_clipboard(&mut self, policy: ClipboardPolicy, w: &Window, cx: &mut Context<Self>) {
+        if !policy.save() {
             self.message = Some("剪贴板设置未保存");
+            cx.notify();
+            return;
+        }
+        let status = Self::request(w, CLIP_SAVE);
+        if status == 0 {
+            self.message = Some("设置已保存，托盘未响应，当前记录状态未确认");
         } else {
             self.states = status;
             self.draft = None;
@@ -281,6 +303,10 @@ impl Home {
         };
         view.child(numeric("普通记录数量上限","100–5000",&self.clips.limit))
             .child(numeric("普通记录保留天数","1–365",&self.clips.days))
+            .child(row()
+                .child(div().flex_1().child("排除应用").child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
+                .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec)).rounded_md().overflow_hidden()
+                    .child(self.clips.excluded.clone())))
             .child(div().flex().justify_end().child(control("save-clips","保存设置",true)
                 .on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
             .child(row().child(div().flex_1().child("剪贴板历史").child(note(summary)))

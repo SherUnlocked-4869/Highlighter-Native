@@ -22,6 +22,40 @@ pub(crate) fn get(key: &str) -> Option<u32> {
     }
 }
 pub(crate) fn set(key: &str, value: u32) -> bool {
+    write_value(key, REG_DWORD, &value.to_le_bytes())
+}
+pub(crate) fn set_binary(key: &str, data: &[u8]) -> bool {
+    write_value(key, REG_BINARY, data)
+}
+pub(crate) fn binary(key: &str, max: usize) -> Result<Option<Vec<u8>>, ()> {
+    let key = wide(key);
+    let mut size = 0;
+    unsafe {
+        let query = |data, len| {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                ROOT,
+                key.as_ptr(),
+                RRF_RT_REG_BINARY,
+                null_mut(),
+                data,
+                len,
+            )
+        };
+        match query(null_mut(), &mut size) {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(None),
+            ERROR_SUCCESS if size as usize <= max => {}
+            _ => return Err(()),
+        }
+        let mut data = vec![0u8; size as usize];
+        if query(data.as_mut_ptr().cast(), &mut size) != ERROR_SUCCESS {
+            return Err(());
+        }
+        data.truncate(size as usize);
+        Ok(Some(data))
+    }
+}
+fn write_value(key: &str, kind: u32, data: &[u8]) -> bool {
     let mut handle = null_mut();
     unsafe {
         if RegCreateKeyExW(
@@ -42,9 +76,9 @@ pub(crate) fn set(key: &str, value: u32) -> bool {
             handle,
             wide(key).as_ptr(),
             0,
-            REG_DWORD,
-            value.to_le_bytes().as_ptr(),
-            4,
+            kind,
+            data.as_ptr(),
+            data.len() as u32,
         );
         RegCloseKey(handle);
         result == ERROR_SUCCESS
