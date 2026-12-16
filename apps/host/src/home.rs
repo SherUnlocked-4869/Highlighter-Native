@@ -8,6 +8,18 @@ pub const CLIPBOARD: usize = 5;
 pub const SCREENSHOT_KEY: usize = 6;
 pub const SELECTION_KEY: usize = 7;
 pub const CLIPBOARD_KEY: usize = 8;
+pub const REGION_PIN: usize = 9;
+pub const REGION_OCR: usize = 10;
+pub const REGION_COPY: usize = 11;
+pub const REGION_FAST: usize = 12;
+pub const REGION_SAVE_AS: usize = 13;
+pub const REGION_ACTIONS: [(usize, &str); 5] = [
+    (REGION_PIN, "截图贴图"),
+    (REGION_OCR, "截图识字"),
+    (REGION_COPY, "截图复制"),
+    (REGION_FAST, "快速保存"),
+    (REGION_SAVE_AS, "另存为"),
+];
 
 pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     let mut pid = 0;
@@ -23,7 +35,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     match command {
         STATUS => {}
-        CAPTURE if !STATE.with_borrow(|s| s.game_mode) => surface::open(host, false),
+        CAPTURE | REGION_PIN..=REGION_SAVE_AS if !STATE.with_borrow(|s| s.game_mode) => {
+            surface::region(host, command);
+        }
         CLIPBOARD | SCREENSHOT_KEY | SELECTION_KEY | CLIPBOARD_KEY => {
             tools::action(host, command, None)
         }

@@ -192,9 +192,18 @@ impl Canvas {
                         a.w, a.h
                     ))
                 } else {
-                    wide(
-                        "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车复制    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出",
-                    )
+                    wide(match self.editor.auto_action {
+                        Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
+                        Some(Action::Copy) => "拖动框选后复制    Esc 取消",
+                        Some(Action::Pin) => "拖动框选后贴图    Esc 取消",
+                        Some(Action::Save) if self.editor.fast_save == Some(true) => {
+                            "拖动框选后快速保存    Esc 取消"
+                        }
+                        Some(Action::Save) => "拖动框选后另存为    Esc 取消",
+                        _ => {
+                            "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车复制    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出"
+                        }
+                    })
                 };
                 dib::select_caption_font(dc);
                 SetBkColor(dc, 0x302118);
@@ -525,6 +534,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     }
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
     unsafe {
+        if matches!(msg, WM_RBUTTONDOWN | WM_LBUTTONDOWN)
+            && GetForegroundWindow() == hwnd
+            && GetFocus() != hwnd
+            && pin::interactive_id(hwnd).is_some()
+        {
+            SetFocus(hwnd);
+        }
         match msg {
             WM_SETCURSOR
                 if wp == hwnd as usize
@@ -742,7 +758,19 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         redraw = true;
                         if msg == WM_LBUTTONUP {
                             c.anchor = None;
-                            c.editing = c.selection.w >= 8 && c.selection.h >= 8
+                            c.editing = c.selection.w >= 8 && c.selection.h >= 8;
+                            if c.editing {
+                                run = c.editor.auto_action.take();
+                                if run == Some(Action::Copy) {
+                                    copy_start = Some(CopyPress {
+                                        snapshot: (
+                                            GetClipboardSequenceNumber(),
+                                            GetClipboardOwner(),
+                                        ),
+                                        private: wp & SHIFT_HELD != 0,
+                                    });
+                                }
+                            }
                         }
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
@@ -1076,18 +1104,29 @@ pub(super) fn restore_after_failed_reveal(hwnd: HWND) {
 }
 
 pub fn open(owner: HWND, quiet: bool) {
-    capture(owner, quiet, None);
+    capture(owner, quiet, None, crate::home::CAPTURE);
 }
 
 pub(super) fn open_at(owner: HWND, point: Option<POINT>) {
-    capture(owner, false, point);
+    capture(owner, false, point, crate::home::CAPTURE);
 }
 
-fn capture(owner: HWND, quiet: bool, point: Option<POINT>) {
+pub(super) fn region(owner: HWND, command: usize) {
+    capture(owner, false, None, command);
+}
+
+fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
     if !quiet && session::resume() {
         return;
     }
-    if CANVASES.with_borrow(|m| m.values().any(|c| !c.pinned)) {
+    if let Some(existing) =
+        CANVASES.with_borrow(|m| m.iter().find_map(|(&hwnd, c)| (!c.pinned).then_some(hwnd)))
+    {
+        if !quiet {
+            unsafe {
+                SetForegroundWindow(existing);
+            }
+        }
         return;
     }
     let screen = if quiet {
@@ -1108,7 +1147,18 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>) {
         crate::home::show_after_capture(window);
     }
     if let Some(mut c) = canvas {
+        use crate::home::*;
         c.editor.show_picker = !quiet && !crate::STATE.with_borrow(|host| host.hide_picker);
+        c.editor.auto_action = match command {
+            REGION_PIN => Some(Action::Pin),
+            REGION_OCR => Some(Action::Ocr),
+            REGION_COPY => Some(Action::Copy),
+            REGION_FAST | REGION_SAVE_AS => {
+                c.editor.fast_save = Some(command == REGION_FAST);
+                Some(Action::Save)
+            }
+            _ => None,
+        };
         show(owner, quiet, c);
     } else {
         crate::tools::surface_notice("无法截取当前屏幕");
@@ -1152,6 +1202,9 @@ fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
         }
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
         ShowWindow(hwnd, if quiet { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if !quiet {
+            SetForegroundWindow(hwnd);
+        }
         UpdateWindow(hwnd);
         hwnd
     }

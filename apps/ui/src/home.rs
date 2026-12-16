@@ -44,7 +44,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
     let display_id = Some(display.id());
     let bounds = Bounds::centered(
         display_id,
-        size(px(780.).min(area.width), px(590.).min(area.height)),
+        size(px(780.).min(area.width), px(648.).min(area.height)),
         cx,
     );
     let opening = cx.open_window(
@@ -71,7 +71,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 
 struct Home {
     states: usize,
-    stops: [FocusHandle; 5],
+    stops: [FocusHandle; REGION_SAVE_AS - CAPTURE + 1],
 }
 
 impl Home {
@@ -82,8 +82,14 @@ impl Home {
             }
         })
         .detach();
-        let stops =
-            std::array::from_fn(|i| cx.focus_handle().tab_index(i as isize + 1).tab_stop(true));
+        let stops = std::array::from_fn(|i| {
+            let tab = match i + CAPTURE {
+                CAPTURE => 1,
+                REGION_PIN..=REGION_SAVE_AS => i + CAPTURE - REGION_PIN + 2,
+                _ => i + REGION_ACTIONS.len() + 1,
+            };
+            cx.focus_handle().tab_index(tab as isize).tab_stop(true)
+        });
         w.focus(&stops[0], cx);
         let mut home = Self { states: 0, stops };
         home.send(STATUS, w, cx);
@@ -99,7 +105,7 @@ impl Home {
         let mut states = 0;
         if !host.is_null() {
             unsafe {
-                if matches!(command, CAPTURE | CLIPBOARD) {
+                if matches!(command, CAPTURE | CLIPBOARD | REGION_PIN..=REGION_SAVE_AS) {
                     let mut pid = 0;
                     GetWindowThreadProcessId(host, &mut pid);
                     AllowSetForegroundWindow(pid);
@@ -167,6 +173,10 @@ impl Render for Home {
         };
         let row = || div().flex().items_center().gap_3().py_3();
         let note = |text: &'static str| div().text_sm().text_color(rgb(0x536981)).child(text);
+        let mut shortcuts = div().flex().flex_wrap().gap_2().pb_3();
+        for (command, label) in REGION_ACTIONS {
+            shortcuts = shortcuts.child(self.button(command, label, false, cx));
+        }
         let mut bindings = card();
         for (command, title, keys) in [
             (SCREENSHOT_KEY, "截图", "F1"),
@@ -220,6 +230,7 @@ impl Render for Home {
                                     )
                                     .child(self.button(CAPTURE, "开始截图", true, cx)),
                             )
+                            .child(shortcuts)
                             .child(
                                 row()
                                     .child(

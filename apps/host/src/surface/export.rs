@@ -94,7 +94,10 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
 }
 
 pub(super) fn start(hwnd: HWND) {
-    if crate::STATE.with_borrow(|s| s.fast_save) || !session::foreground(hwnd) {
+    let fast = CANVASES
+        .with_borrow(|all| all.get(&hwnd)?.editor.fast_save)
+        .unwrap_or_else(|| crate::STATE.with_borrow(|s| s.fast_save));
+    if fast || !session::foreground(hwnd) {
         feedback(hwnd, begin(hwnd, None, false), "正在保存 PNG…");
     } else {
         dialog(hwnd, false);

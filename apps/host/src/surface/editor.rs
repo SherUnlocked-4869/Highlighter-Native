@@ -117,6 +117,8 @@ pub(super) struct Editor {
     text_origin: Option<Pt>,
     placing: Option<(Pt, bool)>,
     pub tool: Tool,
+    pub auto_action: Option<Action>,
+    pub fast_save: Option<bool>,
     pub pressed: Option<Action>,
     pub adjusting: Option<resize::Drag>,
     pub pin_gesture: Option<pin::Gesture>,
@@ -139,6 +141,8 @@ impl Editor {
             tool: self.tool,
             style: self.style,
             show_picker: self.show_picker,
+            auto_action: self.auto_action,
+            fast_save: self.fast_save,
             ..Self::default()
         };
     }
