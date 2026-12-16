@@ -23,7 +23,11 @@ pub(super) struct Lines {
 }
 impl Lines {
     fn height(&self) -> Pixels {
-        self.flow.as_ref().map_or(HEIGHT, |flow| flow.mode.height())
+        if self.flow.is_some() {
+            composer::HEIGHT
+        } else {
+            HEIGHT
+        }
     }
 
     fn row_at(&self, point: Point<Pixels>) -> usize {
@@ -101,24 +105,9 @@ impl Lines {
 }
 impl TextInput {
     pub(crate) fn composer(&mut self) {
-        self.wrapped(composer::Mode::FollowUp);
-    }
-
-    pub(crate) fn chat_box(&mut self) {
-        self.wrapped(composer::Mode::Chat);
-    }
-
-    pub(crate) fn translation_box(&mut self, read_only: bool) {
-        self.read_only = read_only;
-        self.wrapped(composer::Mode::Translation);
-    }
-
-    fn wrapped(&mut self, mode: composer::Mode) {
         self.multiline(1);
         if let Some(lines) = &mut self.lines {
-            let mut flow = composer::Flow::default();
-            flow.mode = mode;
-            lines.flow = Some(flow);
+            lines.flow = Some(composer::Flow::default());
         }
     }
 
@@ -143,7 +132,7 @@ impl TextInput {
         let mods = event.keystroke.modifiers;
         let text = &self.value.content;
         let pos = self.cursor_offset();
-        if matches!(key, "home" | "end" | "up" | "down" | "pageup" | "pagedown")
+        if matches!(key, "home" | "end" | "up" | "down")
             && !mods.control
             && !mods.alt
             && let Some(lines) = self.lines.as_mut()
@@ -154,16 +143,14 @@ impl TextInput {
             let target = match key {
                 "up" => row.saturating_sub(1),
                 "down" => (row + 1).min(flow.ranges.len() - 1),
-                "pageup" => row.saturating_sub(lines.rows),
-                "pagedown" => (row + lines.rows).min(flow.ranges.len() - 1),
                 _ => row,
             };
             let range = &flow.ranges[target];
             let dest = match key {
                 "home" => current.start,
                 "end" => current.end,
-                "up" | "pageup" if row == target => 0,
-                "down" | "pagedown" if row == target => text.len(),
+                "up" if row == target => 0,
+                "down" if row == target => text.len(),
                 _ => {
                     let column = text[current.start..pos].graphemes(true).count();
                     let fallback = || {
@@ -279,7 +266,7 @@ pub(super) fn paint(
     cx: &mut App,
 ) {
     let handle = input.read(cx).focus_handle.clone();
-    if !locked && !input.read(cx).read_only {
+    if !locked {
         w.handle_input(&handle, ElementInputHandler::new(bounds, input.clone()), cx);
     }
     let focused = !locked && handle.is_focused(w);
@@ -298,7 +285,7 @@ pub(super) fn paint(
         .filter(|_| old.flow.as_ref().is_some_and(|f| f.current(&text)));
     let (rows, active, total) = if let Some(flow) = &flow {
         (
-            flow.visible_rows(bounds.size.height),
+            flow.visible_rows(),
             flow.row(cursor, tail == Some(cursor)),
             flow.ranges.len(),
         )
@@ -314,8 +301,7 @@ pub(super) fn paint(
         .last
         .as_ref()
         .is_none_or(|(old, pos)| *pos != cursor || old != &text)
-        || (flow.is_some()
-            && (old.bounds.size.width != bounds.size.width || old.rows != rows || old.tail != tail))
+        || (flow.is_some() && (old.bounds.size.width != bounds.size.width || old.tail != tail))
     {
         first = first.clamp((active + 1).saturating_sub(rows), active);
     }
