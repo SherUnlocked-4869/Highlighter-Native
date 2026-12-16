@@ -29,6 +29,7 @@ fn messages(
     mt: bool,
 ) -> Result<Vec<Value>, String> {
     let translation = tool == Tool::Translate;
+    let custom = settings.action(tool);
     let source = SOURCE[settings.source];
     let detected = source_code(original);
     let target = if settings.source == 0 && settings.target == 0 && detected == "zh" {
@@ -57,11 +58,19 @@ fn messages(
         let task = if translation {
             format!("划词翻译（{source} → {target}）")
         } else {
-            "划词解释".to_owned()
+            custom.map_or_else(
+                || "划词解释".to_owned(),
+                |a| {
+                    format!(
+                        "自定义指令「{}」\n\n【原始任务的指令】\n{}",
+                        a.name, a.prompt
+                    )
+                },
+            )
         };
         format!(
             "你正在「划词助手」的结果窗口中继续对话。\n用户此前划选了一段文本并执行了「{}」操作，你已回答（见上文助手消息）。\n现在请直接回答用户的追问，可以引用原文或此前的回答，不要重复输出此前的完整回答。\n使用与用户提问相同的语言回答。\n\n【原始任务】{task}",
-            tool.label()
+            custom.map_or_else(|| tool.label(), |a| a.name.as_str())
         )
     } else if translation {
         let mut prompt = format!(
@@ -73,7 +82,7 @@ fn messages(
         }
         prompt
     } else {
-        settings.explain.clone()
+        custom.map_or_else(|| settings.explain.clone(), |a| a.prompt.clone())
     };
     let mut messages = vec![json!({"role":"system","content":system})];
     // Keep the first pair and most recent complete pairs within the
@@ -164,10 +173,17 @@ pub fn answer(
 ) -> Result<String, String> {
     let tool = route.tool;
     let settings = toolbar()?;
-    let (feature, level) = match tool {
-        Tool::Translate => ("toolbar:translate", settings.translation_thinking),
-        Tool::Explain => ("toolbar:explain", settings.explanation_thinking),
-        _ => return Err("该操作不支持划词对话".into()),
+    let feature = route.feature.as_str();
+    let level = match tool {
+        Tool::Translate => settings.translation_thinking,
+        Tool::Explain => settings.explanation_thinking,
+        _ => {
+            settings
+                .action(tool)
+                .filter(|a| a.enabled && a.feature() == feature)
+                .ok_or("自定义功能已停用或删除，请重新划词")?
+                .thinking
+        }
     };
     let saved = Secrets::load()?;
     let missing = "请在“模型 → 功能模型”中为划词功能选择可用模型";

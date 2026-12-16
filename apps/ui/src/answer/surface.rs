@@ -48,7 +48,7 @@ fn button(id: &'static str, hint: &'static str, enabled: bool) -> Stateful<Div> 
 impl Answer {
     fn header(&self, cx: &Context<Self>) -> Div {
         let translate = self.tool == Tool::Translate;
-        let label = self.tool.label();
+        let label = self.route.label.clone();
         let hue = if translate { PRIMARY } else { 0x7042a4 };
         let pin_label = if self.pinned {
             "取消置顶"
@@ -71,16 +71,26 @@ impl Answer {
                     .w(px(20.))
                     .text_size(px(18.))
                     .text_color(rgb(PRIMARY))
-                    .child(if translate { "\u{e774}" } else { "\u{ea80}" }),
+                    .child(if translate {
+                        "\u{e774}"
+                    } else if self.tool.slot().is_some() {
+                        "\u{e734}"
+                    } else {
+                        "\u{ea80}"
+                    }),
             )
             .child(
                 div()
                     .flex_1()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(label),
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(label.clone()),
             )
             .child(
                 div()
+                    .max_w(gpui::relative(0.46))
+                    .text_ellipsis()
                     .px(px(10.))
                     .py(px(3.))
                     .text_size(px(11.))

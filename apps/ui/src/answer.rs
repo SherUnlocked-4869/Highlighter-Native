@@ -20,7 +20,7 @@ pub(super) fn launch() {
     let Ok((tool, source, rect)) = platform_win::session::selection_answer() else {
         return;
     };
-    if !matches!(tool, Tool::Translate | Tool::Explain) || source.trim().is_empty() {
+    if source.trim().is_empty() {
         return;
     }
     let Some(route) = crate::ai::conversation(tool) else {
@@ -468,7 +468,7 @@ impl Answer {
             if let Some(q) = &turn.question {
                 text.push_str(&format!("\n\n【追问 {i}】\n{}\n", q.text.trim()));
             } else {
-                text.push_str(&format!("\n\n【{}】\n", self.tool.label()));
+                text.push_str(&format!("\n\n【{}】\n", self.route.label));
             }
             let content = turn.raw.trim();
             text.push_str(content);

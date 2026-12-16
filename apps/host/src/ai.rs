@@ -5,6 +5,7 @@ mod ocr;
 pub(crate) use ocr::translate_ocr;
 mod store;
 mod stream;
+use platform_win::selection::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -113,9 +114,28 @@ pub const LIMITS: [usize; 4] = [3, 5, 10, 20];
 pub const DEFAULT_TRANSLATE_PROMPT: &str = "你是一个专业的翻译助手。请按照设置的语言方向翻译用户输入的文本，只输出翻译结果，不要添加任何额外说明或解释。";
 pub const DEFAULT_EXPLAIN_PROMPT: &str = "你是一个知识渊博的解说专家。请对用户提供的文本进行深入分析和解读：\n\n### 核心要点\n先用一句话概括核心内容。\n\n### 详细解释\n对文本中的关键概念、术语、背景进行详细解释，帮助用户全面理解。如果涉及专业知识，请进行通俗易懂的说明。\n\n### 延伸知识\n补充相关的背景信息、实际应用场景或有趣的引申知识点。\n\n请使用中文回答，内容充实但不冗长，层次分明。";
 
+pub const CUSTOM_LIMIT: usize = 12;
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomAction {
+    // A compact slot is used in the live toolbar. Assignments and result
+    // windows instead use a permanent ID that survives edits and reordering.
+    pub id: String,
+    pub slot: u8,
+    pub name: String,
+    pub prompt: String,
+    pub thinking: usize,
+    pub enabled: bool,
+    pub position: usize,
+}
+impl CustomAction {
+    pub fn feature(&self) -> String {
+        format!("custom:{}", self.id)
+    }
+}
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Toolbar {
+    pub custom: Vec<CustomAction>,
     pub source: usize,
     pub target: usize,
     pub translate: String,
@@ -128,6 +148,7 @@ pub struct Toolbar {
 impl Default for Toolbar {
     fn default() -> Self {
         Self {
+            custom: Vec::new(),
             source: 0,
             target: 0,
             translate: DEFAULT_TRANSLATE_PROMPT.into(),
@@ -149,12 +170,53 @@ impl Toolbar {
         {
             return Err("划词设置无效".into());
         }
+        let mut slots = HashSet::new();
+        let mut ids = HashSet::new();
+        let mut positions = HashSet::new();
+        for item in &self.custom {
+            if item.slot as usize >= CUSTOM_LIMIT
+                || !slots.insert(item.slot)
+                || item.id.is_empty()
+                || item.id.len() > 64
+                || !item
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                || !ids.insert(&item.id)
+                || item.thinking >= LEVELS.len()
+                || item.position >= 8 + self.custom.len()
+                || !positions.insert(item.position)
+            {
+                return Err("自定义功能的顺序或编号无效".into());
+            }
+            if item.name.trim().is_empty()
+                || item.name.encode_utf16().count() > 16
+                || item.name.chars().any(char::is_control)
+            {
+                return Err("自定义功能名称不能为空，最多 16 个字符".into());
+            }
+            if item.prompt.trim().is_empty()
+                || item.prompt.contains('\0')
+                || item.prompt.encode_utf16().count() > 6000
+            {
+                return Err(format!("请为“{}”填写提示词，最多 6000 个字符", item.name));
+            }
+        }
         for text in [&self.translate, &self.explain] {
             if text.trim().is_empty() || text.encode_utf16().count() > 6000 {
                 return Err("提示词不能为空，最多 6000 个字符".into());
             }
         }
         Ok(())
+    }
+    pub fn action(&self, tool: Tool) -> Option<&CustomAction> {
+        let slot = tool.slot()?;
+        self.custom.iter().find(|a| a.slot == slot)
+    }
+    pub fn ordered(&self) -> Vec<&CustomAction> {
+        let mut items: Vec<_> = self.custom.iter().collect();
+        items.sort_by_key(|v| v.position);
+        items
     }
     pub fn save(&self) -> Result<(), String> {
         self.validate()?;
@@ -165,6 +227,27 @@ pub fn toolbar() -> Result<Toolbar, String> {
     let settings: Toolbar = store::load(AiPreference::Toolbar)?;
     settings.validate()?;
     Ok(settings)
+}
+/// Do not transfer prompts, keys or model identifiers to the toolbar process.
+pub(crate) fn custom_buttons() -> Vec<(Tool, String, usize)> {
+    let Ok(settings) = toolbar() else {
+        return Vec::new();
+    };
+    settings
+        .ordered()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(rank, a)| {
+            if !a.enabled {
+                return None;
+            }
+            Some((
+                Tool::custom(a.slot)?,
+                a.name.clone(),
+                a.position.saturating_sub(rank).min(8),
+            ))
+        })
+        .collect()
 }
 pub fn local(url: &Url) -> bool {
     match url.host() {
@@ -322,9 +405,24 @@ pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
             return Err("请检查模型 ID 和名称，每个供应商最多 100 个模型且 ID 不能重复".into());
         }
     }
+    if next
+        .0
+        .assignments
+        .iter()
+        .any(|a| a.feature.starts_with("custom:"))
+    {
+        let custom: HashSet<_> = toolbar()?
+            .custom
+            .iter()
+            .map(CustomAction::feature)
+            .collect();
+        next.0
+            .assignments
+            .retain(|a| !a.feature.starts_with("custom:") || custom.contains(&a.feature));
+    }
     let mut seen = HashSet::new();
     for item in &next.0.assignments {
-        if !FEATURES.contains(&item.feature.as_str())
+        if (!FEATURES.contains(&item.feature.as_str()) && !item.feature.starts_with("custom:"))
             || !seen.insert(&item.feature)
             || !next
                 .0
@@ -427,7 +525,9 @@ pub fn connect(p: &Provider) -> Result<(), String> {
 /// Bind the result window to one route. A settings change must not forward
 /// the previous conversation to another provider. Never retain the key.
 pub struct Conversation {
-    pub tool: platform_win::selection::Tool,
+    pub tool: Tool,
+    pub label: String,
+    feature: String,
     pub disabled: Option<&'static str>,
     pub limit: usize,
     provider_id: String,
@@ -435,21 +535,24 @@ pub struct Conversation {
     model: String,
     protocol: String,
 }
-pub fn conversation(tool: platform_win::selection::Tool) -> Option<Conversation> {
-    use platform_win::selection::Tool;
+pub fn conversation(tool: Tool) -> Option<Conversation> {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let feature = match tool {
-        Tool::Translate => "toolbar:translate",
-        Tool::Explain => "toolbar:explain",
-        _ => return None,
+    let settings = toolbar().ok();
+    let (feature, label) = match tool {
+        Tool::Translate => ("toolbar:translate".to_owned(), tool.label().to_owned()),
+        Tool::Explain => ("toolbar:explain".to_owned(), tool.label().to_owned()),
+        _ => {
+            let item = settings.as_ref()?.action(tool).filter(|v| v.enabled)?;
+            (item.feature(), item.name.clone())
+        }
     };
     if let Ok(value) = models()
-        && let Some((p, m)) = value.selected(feature)
+        && let Some((p, m)) = value.selected(&feature)
         && p.enabled
+        && (tool == Tool::Translate || !m.translation_only())
         && let Ok(url) = endpoint(&p.base_url)
         && (p.has_api_key || local(&url))
     {
-        let settings = toolbar().ok();
         let disabled = if !settings.as_ref().is_some_and(|v| v.follow_up) {
             Some("划词追问已在设置中关闭")
         } else if m.translation_only() {
@@ -459,6 +562,8 @@ pub fn conversation(tool: platform_win::selection::Tool) -> Option<Conversation>
         };
         return Some(Conversation {
             tool,
+            label,
+            feature,
             disabled,
             limit: settings.map_or(0, |v| LIMITS[v.limit]),
             provider_id: p.id.clone(),
@@ -484,7 +589,16 @@ impl ModelSettings {
         let item = self
             .assignments
             .iter()
-            .find(|item| item.feature == feature)?;
+            .find(|item| item.feature == feature)
+            .or_else(|| {
+                if feature.starts_with("custom:") {
+                    self.assignments
+                        .iter()
+                        .find(|a| a.feature == "toolbar:explain")
+                } else {
+                    None
+                }
+            })?;
         let provider = self.providers.iter().find(|p| p.id == item.provider_id)?;
         let model = provider.models.iter().find(|m| m.id == item.model)?;
         Some((provider, model))
