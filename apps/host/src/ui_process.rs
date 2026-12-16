@@ -230,6 +230,11 @@ impl UiChild {
         self.pid
     }
 
+    #[cfg(feature = "session-probe")]
+    pub fn counters_handle(&self) -> HANDLE {
+        self.process.as_raw_handle()
+    }
+
     pub fn expire_at(self, until: Instant) -> io::Result<TimedChild> {
         let owner = TimedChild(Arc::new(Mutex::new(Some(self.job))));
         let lease = owner.0.clone();

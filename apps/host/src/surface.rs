@@ -5,6 +5,8 @@ mod dib;
 mod edges;
 mod editor;
 mod export;
+#[cfg(feature = "session-probe")]
+pub(crate) mod overlap;
 mod pin;
 pub(super) use pin::{
     RECOVER as PIN_RECOVER,
@@ -665,7 +667,7 @@ pub fn open(owner: HWND, quiet: bool) {
     };
     show(owner, quiet, c);
 }
-fn show(owner: HWND, quiet: bool, c: Canvas) {
+fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
     let a = c.screen;
 
     unsafe {
@@ -694,16 +696,17 @@ fn show(owner: HWND, quiet: bool, c: Canvas) {
             null_mut(),
         );
         if hwnd.is_null() {
-            return;
+            return null_mut();
         }
         // A monitor may disappear while copying the desktop or creating the HWND.
         if !placement::ready(hwnd, a) {
             DestroyWindow(hwnd);
-            return;
+            return null_mut();
         }
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
         ShowWindow(hwnd, if quiet { SW_SHOWNOACTIVATE } else { SW_SHOW });
         UpdateWindow(hwnd);
+        hwnd
     }
 }
 fn exercise(index: usize, keep: bool) -> (HWND, u128, u128) {

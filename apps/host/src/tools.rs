@@ -3,9 +3,9 @@ use super::*;
 use platform_win::selection::Target;
 use ui_process::TimedChild;
 mod relay;
-#[cfg(feature = "session-probe")]
-pub use relay::session_probe;
 pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, recognize};
+#[cfg(feature = "session-probe")]
+pub use relay::{overlap_probe, session_probe};
 
 const CLIPBOARD: usize = 5;
 const SCREENSHOT_KEY: usize = 6;

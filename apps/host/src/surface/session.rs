@@ -2,6 +2,19 @@
 //! state; only the packed selection moves to the clipboard panel transport.
 use super::*;
 
+pub(super) const RETAINED: &str = "已收录到剪贴板面板，当前窗口保留";
+
+#[cfg(feature = "session-probe")]
+pub(super) fn begin_probe(hwnd: HWND) -> Result<usize, &'static str> {
+    if !overlap::synthetic_source(hwnd) {
+        return Err("invalid probe source");
+    }
+    let area = CANVASES
+        .with_borrow(|all| all.get(&hwnd).map(|c| c.selection))
+        .ok_or("missing probe pin")?;
+    SESSION.with_borrow_mut(|s| s.begin(hwnd, area))
+}
+
 #[derive(Default)]
 enum Phase {
     #[default]
@@ -152,7 +165,7 @@ pub(super) fn complete(hwnd: HWND, token: usize, result: Result<(), &'static str
         return false;
     }
     if !unchanged || !ready || !foreground(hwnd) {
-        feedback(hwnd, "已收录到剪贴板面板，当前窗口保留");
+        feedback(hwnd, RETAINED);
         return false;
     }
     // Preserve the original DIB, edit history and pin placement, not a

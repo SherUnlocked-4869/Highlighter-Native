@@ -18,6 +18,10 @@ const BUSY: &str = "剪贴板正在处理其他操作，请稍后再试";
 const UNKNOWN: &str = "未收到回执，请查看剪贴板面板";
 
 #[cfg(feature = "session-probe")]
+mod overlap;
+#[cfg(feature = "session-probe")]
+pub use overlap::overlap_probe;
+#[cfg(feature = "session-probe")]
 mod probe;
 #[cfg(feature = "session-probe")]
 pub use probe::session_probe;

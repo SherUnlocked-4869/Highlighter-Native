@@ -644,6 +644,17 @@ fn main() {
     };
     #[cfg(feature = "input-probe")]
     if std::env::args_os()
+        .skip(1)
+        .eq(["--secondary", "--tools-overlap-probe"])
+    {
+        if let Err(e) = highlighter_host::overlap_probe() {
+            eprintln!("tools overlap failed: {e}");
+            std::process::exit(3);
+        }
+        return;
+    }
+    #[cfg(feature = "input-probe")]
+    if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--session-link-probe")
     {

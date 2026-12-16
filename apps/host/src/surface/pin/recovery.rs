@@ -66,7 +66,16 @@ thread_local! {
     static GROUP: RefCell<Group> = RefCell::default();
 }
 
+#[cfg(feature = "session-probe")]
+pub(in crate::surface) fn idle() -> bool {
+    GROUP.with_borrow(|g| g.receiver.is_none() && g.members.is_empty() && !g.release_pending)
+}
+
 fn unregister(receiver: HWND) -> bool {
+    #[cfg(feature = "session-probe")]
+    if let Some(result) = overlap::simulated(|key| key.unregister(receiver)) {
+        return result;
+    }
     unsafe {
         SetLastError(ERROR_SUCCESS);
         UnregisterHotKey(receiver, RECOVER as i32) != 0
@@ -79,6 +88,12 @@ pub(super) fn acquire(pin: HWND) -> bool {
     // Standalone surface labs run without a tray. Their hotkey stays local.
     let receiver = if owner.is_null() { pin } else { owner };
     GROUP.with_borrow_mut(|group| {
+        #[cfg(feature = "session-probe")]
+        if let Some(result) = overlap::simulated(|key| {
+            key.allows(receiver, pin) && group.acquire(receiver, pin, || key.register())
+        }) {
+            return result;
+        }
         group.cleanup(unregister);
         group.acquire(receiver, pin, || unsafe {
             RegisterHotKey(

@@ -1,7 +1,7 @@
 mod surface;
 mod tools;
 #[cfg(feature = "session-probe")]
-pub use tools::session_probe;
+pub use tools::{overlap_probe, session_probe};
 mod ui_process;
 use platform_win::*;
 use std::{
