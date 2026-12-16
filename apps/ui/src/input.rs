@@ -41,6 +41,7 @@ actions!(
 pub(crate) struct TextInput {
     label: &'static str,
     pub(crate) compact: bool,
+    password: bool,
     focus_handle: FocusHandle,
     value: Value,
     placeholder: SharedString,
@@ -252,14 +253,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.value.selected_range.is_empty() {
+        if !self.password && !self.value.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.value.content[self.value.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.value.selected_range.is_empty() {
+        if !self.password && !self.value.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.value.content[self.value.selected_range.clone()].to_string(),
             ));
@@ -292,14 +293,15 @@ impl TextInput {
         let frame = self.frame.as_ref()?;
         let cursor = self.cursor_offset();
         let fresh;
-        let line: &gpui::LineLayout = if frame.line.text == self.value.content {
+        let display = self.display_text();
+        let line: &gpui::LineLayout = if frame.line.text == display {
             if cursor == frame.cursor {
                 return Some(f(&frame.line, frame.scroll));
             }
             &frame.line
         } else {
             fresh = window.text_system().layout_line(
-                &self.value.content,
+                &display,
                 frame.line.font_size,
                 &[TextRun {
                     len: self.value.content.len(),
@@ -336,7 +338,9 @@ impl TextInput {
             return self.value.content.len();
         }
         self.with_geometry(window, |line, scroll| {
-            line.closest_index_for_x(position.x - bounds.left() + scroll)
+            self.value
+                .content
+                .floor_char_boundary(line.closest_index_for_x(position.x - bounds.left() + scroll))
         })
         .unwrap_or(0)
     }
@@ -408,6 +412,9 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
+        if self.password {
+            return Some("*".repeat(self.value.content[range].encode_utf16().count()));
+        }
         Some(self.value.content[range].to_string())
     }
 
@@ -593,7 +600,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.value.content.clone();
+        let content = input.display_text();
         let selected_range = input.value.selected_range.clone();
         let cursor_offset = input.cursor_offset();
         let style = window.text_style();
@@ -754,7 +761,7 @@ impl Render for TextInput {
             .id("edit")
             .role(gpui::Role::TextInput)
             .aria_label(self.label)
-            .aria_value(self.value.content.clone())
+            .aria_value(self.display_text())
             .aria_placeholder(self.placeholder.clone())
             .flex()
             .key_context("TextInput")
@@ -861,6 +868,7 @@ pub fn field(
             },
             placeholder: placeholder.into(),
             compact: false,
+            password: false,
             composition: None,
             frame: None,
             lines: None,
@@ -869,6 +877,23 @@ pub fn field(
     })
 }
 impl TextInput {
+    pub(crate) fn set_rows(&mut self, n: usize) {
+        if let Some(lines) = &mut self.lines {
+            lines.rows = n.max(1);
+        }
+    }
+    pub(crate) fn set_password(&mut self, enabled: bool) {
+        self.password = enabled;
+        self.frame = None;
+    }
+    fn display_text(&self) -> SharedString {
+        // Shaping and IME ranges use byte offsets into the input document.
+        if self.password {
+            "*".repeat(self.value.content.len()).into()
+        } else {
+            self.value.content.clone()
+        }
+    }
     pub fn query(&self) -> &str {
         &self.value.content
     }
