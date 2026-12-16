@@ -44,7 +44,7 @@ impl Panel {
             }
             parts.join(" · ")
         } else {
-            self.status.to_owned()
+            self.image_status().to_owned()
         };
         let active = self.pinned_only;
         let top = div()

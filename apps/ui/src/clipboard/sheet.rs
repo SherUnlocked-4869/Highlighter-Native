@@ -323,6 +323,15 @@ impl Panel {
             .bg(rgb(0xffffff))
             .border_1()
             .border_color(rgb(0xdce4ee));
+        let loading = !ocr && self.scaling.current(Some(item.id), revision);
+        let picture = if ocr {
+            None
+        } else {
+            self.large
+                .clone()
+                .or_else(|| item.thumbnail.as_ref().cloned())
+        };
+        let failed = !ocr && !loading && picture.is_none();
         let body = if ocr {
             body.px(px(12.))
                 .py(px(10.))
@@ -341,32 +350,44 @@ impl Panel {
                 .justify_center()
                 .p(px(10.))
                 .overflow_hidden()
-                .when_some(
-                    self.large
-                        .clone()
-                        .or_else(|| item.thumbnail.as_ref().cloned()),
-                    |d, image| {
-                        let size = image.size(0);
-                        d.child(
-                            gpui::img(image)
-                                .size_full()
-                                .max_w(px(2. * size.width.0 as f32))
-                                .max_h(px(2. * size.height.0 as f32))
-                                .object_fit(gpui::ObjectFit::Contain),
-                        )
-                    },
-                )
+                .when(loading || failed, |d| d.bg(rgb(0xeff3f8)))
+                .when(failed, |d| {
+                    d.aria_label("缩略图不可用").child(
+                        div()
+                            .font_family("Segoe Fluent Icons")
+                            .text_size(px(18.))
+                            .text_color(rgb(0x98a9ba))
+                            .child("\u{e711}"),
+                    )
+                })
+                .when_some(picture, |d, image| {
+                    let size = image.size(0);
+                    d.child(
+                        gpui::img(image)
+                            .size_full()
+                            .max_w(px(2. * size.width.0 as f32))
+                            .max_h(px(2. * size.height.0 as f32))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                })
         };
         let mut meta = item.image_label(!ocr);
+        if failed {
+            meta.push_str(" · 缩略图不可用");
+        }
         if ocr && self.sheet.lines > 0 {
             meta.push_str(&format!(" · 识别到 {} 行文字", self.sheet.lines));
         }
-        let message = if !ocr && self.recognition.current(Some(item.id), revision) {
+        let message: Option<&str> = if !ocr && self.recognition.current(Some(item.id), revision) {
             Some(self.recognition.ocr_label(item.id, revision))
         } else if let Some(note) = self.ocr_note {
             Some(note)
-        } else if !ocr && (self.image_busy || self.status != self.sheet.initial_status) {
-            Some(self.status)
+        } else if !ocr
+            && (self.image_busy
+                || self.status != self.sheet.initial_status
+                || self.table_notice.is_some())
+        {
+            Some(self.image_status())
         } else {
             None
         };
@@ -377,7 +398,11 @@ impl Panel {
             .gap(px(3.))
             .child(home::note(meta).text_size(px(10.)).text_ellipsis())
             .when_some(message, |d, text| {
-                d.child(home::note(text).text_size(px(9.5)).text_ellipsis())
+                d.child(
+                    home::note(text.to_owned())
+                        .text_size(px(9.5))
+                        .text_ellipsis(),
+                )
             })
             .child(
                 home::note(if ocr {

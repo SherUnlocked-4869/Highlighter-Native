@@ -22,6 +22,14 @@ const ACTIONS: [(Action, &str); 3] = [
 ];
 
 impl Panel {
+    pub(super) fn image_status(&self) -> &str {
+        if self.status == "表格已保存" {
+            self.table_notice.as_deref().unwrap_or(self.status)
+        } else {
+            self.status
+        }
+    }
+
     pub(super) fn menu_key(
         &mut self,
         event: &KeyDownEvent,
@@ -152,6 +160,12 @@ impl Panel {
     fn export_table(&mut self, id: usize, image: Content, w: &mut Window, cx: &mut Context<Self>) {
         use highlighter_host::table::Workbook;
         let revision = self.intent;
+        let previous = if self.preview {
+            self.sheet.initial_status
+        } else {
+            self.status
+        };
+        self.table_notice = None;
         self.image_busy = true;
         self.status = "正在识别表格…";
         cx.spawn_in(w, async move |this, cx| {
@@ -177,10 +191,13 @@ impl Panel {
                         return None;
                     }
                 };
-                let owner = home::handle(w)? as usize;
+                let Some(owner) = home::handle(w) else {
+                    this.status = previous;
+                    return None;
+                };
                 this.file_dialog = true;
                 this.image_busy = true;
-                Some((workbook, owner))
+                Some((workbook, owner as usize))
             }) else {
                 return;
             };
@@ -194,19 +211,28 @@ impl Panel {
                 this.file_dialog = false;
                 this.image_busy = save;
                 this.status = match &path {
-                    Ok(None) => "已取消保存",
+                    Ok(None) => previous,
                     Err(reason) => *reason,
                     Ok(Some(_)) => "正在保存表格…",
                 };
                 cx.notify();
             });
             if let Ok(Some(path)) = path {
+                let name = path
+                    .file_name()
+                    .map(|file| format!("已保存表格：{}", file.to_string_lossy()));
                 let saved = cx
                     .background_spawn(async move { workbook.save(path) })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.image_busy = false;
-                    this.status = saved.err().unwrap_or("表格已保存");
+                    if this.status == "正在保存表格…" {
+                        this.status = saved.err().unwrap_or("表格已保存");
+                        if this.status == "表格已保存" && this.intent == revision && !this.parked
+                        {
+                            this.table_notice = name;
+                        }
+                    }
                     cx.notify();
                 });
             }

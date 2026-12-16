@@ -146,6 +146,7 @@ struct Panel {
     selected: Option<usize>,
     recent: Option<usize>,
     status: &'static str,
+    table_notice: Option<String>,
     recording: Option<Recording>,
     _inbox: Option<Task<()>>,
     reading: bool,
@@ -440,6 +441,7 @@ impl Panel {
             selected: None,
             recent: None,
             status: "历史记录未开启",
+            table_notice: None,
             recording: None,
             _inbox: None,
             reading: false,
@@ -470,6 +472,7 @@ impl Panel {
     }
     fn invalidate_intent(&mut self) {
         self.menu = None;
+        self.table_notice = None;
         self.intent += 1;
         self.pending_copy = None;
     }
