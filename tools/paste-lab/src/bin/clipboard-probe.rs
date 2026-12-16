@@ -1,4 +1,9 @@
 // Dedicated short-lived process. Never switch the interactive desktop. All handles die with it.
+#[path = "clipboard-probe/packet.rs"]
+mod packet;
+#[path = "clipboard-probe/receiver.rs"]
+mod receiver;
+use packet::{Block, FORMATS, Packet};
 use platform_win::wide;
 use std::{
     io,
@@ -13,7 +18,44 @@ use windows_sys::{
     core::w,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    sequence: u32,
+    owner: HWND,
+}
+struct Ticket {
+    target: HWND,
+    stamp: Stamp,
+}
+impl Ticket {
+    fn valid(&self, active: HWND, current: Stamp) -> bool {
+        if self.target != active
+            || self.stamp != current
+            || current.sequence == 0
+            || current.owner.is_null()
+        {
+            return false;
+        }
+        let mut pid = 0;
+        unsafe {
+            IsWindow(active) != 0
+                && GetWindowThreadProcessId(active, &mut pid) != 0
+                && pid == std::process::id()
+        }
+    }
+}
+
+struct Open;
+impl Drop for Open {
+    fn drop(&mut self) {
+        unsafe {
+            CloseClipboard();
+        }
+    }
+}
+
 struct Lab {
+    desktop: HDESK,
     station: HWINSTA,
     name: String,
     edit: [HWND; 2],
@@ -64,6 +106,7 @@ impl Lab {
         unsafe {
             let original = station_name(GetProcessWindowStation())?;
             let access = WINSTA_CREATEDESKTOP
+                | WINSTA_ACCESSGLOBALATOMS
                 | WINSTA_ACCESSCLIPBOARD
                 | WINSTA_READATTRIBUTES
                 | WINSTA_ENUMDESKTOPS;
@@ -72,6 +115,7 @@ impl Lab {
             let mut station =
                 CreateWindowStationW(requested.as_ptr(), CWF_CREATE_ONLY, access as _, null());
             if station.is_null() && GetLastError() == ERROR_ACCESS_DENIED {
+                eprintln!("named station error=5; trying OS-assigned name with CREATE_ONLY");
                 station = CreateWindowStationW(null(), CWF_CREATE_ONLY, access as _, null());
             }
             if station.is_null() {
@@ -99,6 +143,7 @@ impl Lab {
                 return Err(failure("bind desktop"));
             }
             let mut lab = Lab {
+                desktop: desk,
                 station,
                 name,
                 edit: [null_mut(); 2],
@@ -126,74 +171,125 @@ impl Lab {
             Ok(lab)
         }
     }
-    fn publish(&self, text: &str) -> io::Result<u32> {
+    fn stamp(&self) -> io::Result<Stamp> {
         self.verify()?;
-        let value = wide(text);
         unsafe {
-            let mem = GlobalAlloc(GMEM_MOVEABLE, value.len() * 2);
-            if mem.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let dest = GlobalLock(mem);
-            if dest.is_null() {
-                GlobalFree(mem);
-                return Err(io::Error::other("lock"));
-            }
-            std::ptr::copy_nonoverlapping(value.as_ptr(), dest.cast(), value.len());
-            GlobalUnlock(mem);
-            if OpenClipboard(self.edit[0]) == 0 {
-                GlobalFree(mem);
-                return Err(io::Error::other("open"));
-            }
-            let ok = EmptyClipboard() != 0 && !SetClipboardData(13, mem).is_null();
-            CloseClipboard();
-            if !ok {
-                GlobalFree(mem);
-                return Err(io::Error::other("publish"));
-            }
-            Ok(GetClipboardSequenceNumber())
+            Ok(Stamp {
+                sequence: GetClipboardSequenceNumber(),
+                owner: GetClipboardOwner(),
+            })
         }
     }
-    fn paste(&self, pending: &mut Option<(usize, u32)>, active: usize) -> bool {
-        let Some((target, seq)) = pending.take() else {
+    fn open(&self, owner: HWND) -> io::Result<Open> {
+        self.verify()?;
+        let mut pid = 0;
+        unsafe {
+            let thread = GetWindowThreadProcessId(owner, &mut pid);
+            if thread == 0 || pid != std::process::id() || GetThreadDesktop(thread) != self.desktop
+            {
+                return Err(io::Error::other("clipboard window outside private desktop"));
+            }
+            if OpenClipboard(owner) == 0 {
+                return Err(failure("open"));
+            }
+        }
+        Ok(Open)
+    }
+    // Recheck sequence and owner while holding the clipboard lock, before EmptyClipboard.
+    fn publish(&self, owner: HWND, sample: &Packet, prior: Stamp) -> io::Result<Option<Stamp>> {
+        let block = sample.allocate()?;
+        {
+            let _lock = self.open(owner)?;
+            if self.stamp()? != prior {
+                return Ok(None);
+            }
+            unsafe {
+                if EmptyClipboard() == 0 || SetClipboardData(sample.format, block.0).is_null() {
+                    return Err(failure("publish"));
+                }
+                // Ownership passed to Windows only on successful SetClipboardData.
+                std::mem::forget(block);
+            }
+        }
+        let stamp = self.stamp()?;
+        if stamp.sequence == 0
+            || stamp.sequence == prior.sequence
+            || stamp.owner != owner
+            || !self.matches(stamp, sample)
+        {
+            return Err(io::Error::other("unable to verify publication"));
+        }
+        Ok(Some(stamp))
+    }
+    fn matches(&self, stamp: Stamp, sample: &Packet) -> bool {
+        let Ok(_lock) = self.open(stamp.owner) else {
             return false;
         };
-        unsafe {
-            if target != active
-                || GetClipboardSequenceNumber() != seq
-                || IsWindow(self.edit[target]) == 0
-            {
-                return false;
-            }
-            SendMessageW(self.edit[target], WM_PASTE, 0, 0);
-            true
+        self.stamp().ok() == Some(stamp)
+            && sample.matches(unsafe { GetClipboardData(sample.format) })
+    }
+    fn paste(&self, pending: &mut Option<Ticket>, active: HWND) -> io::Result<bool> {
+        let Some(ticket) = pending.take() else {
+            return Ok(false);
+        };
+        if !ticket.valid(active, self.stamp()?) {
+            return Ok(false);
         }
+        unsafe {
+            SendMessageW(active, WM_PASTE, 0, 0);
+        }
+        Ok(true)
     }
     fn check(&self) -> io::Result<()> {
         for i in 0..100 {
-            let target = i % 2;
+            let [target, other] = [self.edit[i % 2], self.edit[1 - i % 2]];
             let text = format!("副屏😀 / A{i}");
             unsafe {
                 for field in self.edit {
                     SetWindowTextW(field, w!(""));
                 }
             }
-            let seq = self.publish(&text)?;
-            let mut pending = Some((target, seq));
-            assert!(!self.paste(&mut Some((target, seq)), 1 - target));
-            assert!(self.paste(&mut pending, target));
-            assert!(!self.paste(&mut pending, target));
-            let old = self.publish("old")?;
-            self.publish("new")?;
-            assert!(!self.paste(&mut Some((target, old)), target));
+            let stamp = self
+                .publish(self.edit[0], &Packet::text(&text), self.stamp()?)?
+                .ok_or(io::Error::other("private text publication cancelled"))?;
+            let mut pending = Some(Ticket { target, stamp });
+            if self.paste(&mut Some(Ticket { target, stamp }), other)?
+                || !self.paste(&mut pending, target)?
+                || self.paste(&mut pending, target)?
+            {
+                return Err(io::Error::other("unexpected EDIT delivery"));
+            }
+            let newer = Packet::text("new");
+            let changed = self
+                .publish(self.edit[1], &newer, stamp)?
+                .ok_or(io::Error::other("second publication cancelled"))?;
+            if self.paste(&mut Some(Ticket { target, stamp }), target)?
+                || !self.matches(changed, &newer)
+            {
+                return Err(io::Error::other("newer copy not preserved"));
+            }
             let mut buf = [0u16; 128];
             unsafe {
-                let n = GetWindowTextW(self.edit[target], buf.as_mut_ptr(), 128);
-                assert_eq!(String::from_utf16_lossy(&buf[..n as _]), text);
-                assert_eq!(GetWindowTextLengthW(self.edit[1 - target]), 0);
+                let n = GetWindowTextW(target, buf.as_mut_ptr(), 128);
+                if String::from_utf16_lossy(&buf[..n as usize]) != text
+                    || GetWindowTextLengthW(other) != 0
+                {
+                    return Err(io::Error::other("EDIT receipt mismatch; no retry"));
+                }
             }
         }
         Ok(())
+    }
+}
+impl Drop for Lab {
+    fn drop(&mut self) {
+        for field in self.edit {
+            if !field.is_null() {
+                unsafe {
+                    DestroyWindow(field);
+                }
+            }
+        }
     }
 }
 fn failure(op: &str) -> io::Error {
@@ -214,15 +310,17 @@ fn reject_shared_stations() {
 }
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
-    let lab = Lab::create()?;
-    lab.check()?;
-    unsafe {
-        for field in lab.edit {
-            DestroyWindow(field);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {
+            let lab = Lab::create()?;
+            lab.check()?;
+            println!(
+                "private_station EDIT WM_PASTE matches=100 target_switch=100 duplicate=100 stale_clipboard=100"
+            );
+            receiver::run(receiver::Store::Private(lab))
         }
+        [arg] if arg == "--memory" => receiver::run(receiver::Store::memory()),
+        _ => Err(io::Error::other("usage: clipboard-probe [--memory]")),
     }
-    println!(
-        "private_station WM_PASTE matches=100 target_switch=100 duplicate=100 stale_clipboard=100"
-    );
-    Ok(())
 }
