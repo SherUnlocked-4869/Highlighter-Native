@@ -90,7 +90,7 @@ const PAGES: [(&str, &str); 6] = [
     ("关于", "\u{e946}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
-const COMMANDS: [(usize, &str, &str, &str); 10] = [
+const COMMANDS: [(usize, &str, &str, &str); 12] = [
     (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
     (
         REGION_PIN,
@@ -105,16 +105,22 @@ const COMMANDS: [(usize, &str, &str, &str); 10] = [
         "\u{e8d2}",
     ),
     (
-        REGION_TRANSLATE,
-        "文本识别翻译",
-        "识别选区文字并在贴图原位显示译文",
-        "\u{e8c1}",
-    ),
-    (
         REGION_TABLE,
         "表格识别",
         "恢复截图中的行列并保存到 Excel",
         "\u{e80a}",
+    ),
+    (
+        REGION_QR,
+        "二维码识别",
+        "扫描二维码内容或打开其中的链接",
+        "\u{ed14}",
+    ),
+    (
+        REGION_TRANSLATE,
+        "文本识别翻译",
+        "识别选区文字并在贴图原位显示译文",
+        "\u{e8c1}",
     ),
     (
         REGION_COPY,
@@ -122,6 +128,7 @@ const COMMANDS: [(usize, &str, &str, &str); 10] = [
         "完成选区后立即复制",
         "\u{e8c8}",
     ),
+    (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
     (
         CLIPBOARD,
         "剪贴板历史",
@@ -142,6 +149,14 @@ const COMMANDS: [(usize, &str, &str, &str); 10] = [
         "\u{e8d2}",
     ),
 ];
+fn command_tab(command: usize) -> usize {
+    match command {
+        CLIPBOARD | REGION_FAST | REGION_SAVE_AS => 1,
+        SELECTION_KEY => 2,
+        _ => 0,
+    }
+}
+
 struct Home {
     states: usize,
     toolbar: ToolbarSettings,
@@ -266,19 +281,9 @@ impl Home {
                         this.hits.push((page, 0, *name));
                     }
                 }
-                for (i, (_, name, desc, _)) in COMMANDS.iter().enumerate() {
+                for (cmd, name, desc, _) in &COMMANDS {
                     if name.contains(&query) || desc.to_lowercase().contains(&query) {
-                        this.hits.push((
-                            0,
-                            if i < 6 {
-                                0
-                            } else if i < 9 {
-                                1
-                            } else {
-                                2
-                            },
-                            *name,
-                        ));
+                        this.hits.push((0, command_tab(*cmd), *name));
                     }
                 }
                 for (page, tab, name) in [
@@ -347,7 +352,8 @@ impl Home {
             }
             if matches!(
                 cmd,
-                CAPTURE | CLIPBOARD | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE | REGION_TRANSLATE
+                CAPTURE | CLIPBOARD | REGION_PIN
+                    ..=REGION_SAVE_AS | REGION_TABLE | REGION_TRANSLATE | REGION_QR | REGION_LONG
             ) {
                 let mut pid = 0;
                 GetWindowThreadProcessId(host, &mut pid);
@@ -547,8 +553,8 @@ impl Home {
                     })),
             )
             .child(title(TABS[self.tab]));
-        for (i, (cmd, label, detail, mark)) in COMMANDS.into_iter().enumerate() {
-            if (self.tab == 0 && i >= 6) || (self.tab == 1 && !(6..9).contains(&i)) {
+        for (cmd, label, detail, mark) in COMMANDS {
+            if self.tab != 2 && self.tab != command_tab(cmd) {
                 continue;
             }
             let launch = div()

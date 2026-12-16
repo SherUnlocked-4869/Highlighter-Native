@@ -3,7 +3,20 @@ use crate::home::{self, KEY_COMMANDS, SHORTCUT_GET, SHORTCUT_SET};
 use crate::preferences;
 
 const N: usize = KEY_COMMANDS.len();
-const IDS: [i32; N] = [KEY, SELECTION_ID, CLIPBOARD_ID, 61, 62, 63, 64, 65, 66, 67];
+const IDS: [i32; N] = [
+    KEY,
+    SELECTION_ID,
+    CLIPBOARD_ID,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+];
 const DEFAULTS: [u32; 3] = [
     (VK_F1 as u32) << 16,
     ((VK_F8 as u32) << 16) | MODS,

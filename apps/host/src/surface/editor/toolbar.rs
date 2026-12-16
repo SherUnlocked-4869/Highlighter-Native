@@ -14,9 +14,6 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Serial), "序号"),
     (Action::Pick(Tool::Watermark), "水印"),
     (Action::Pick(Tool::Lens), "放大镜"),
-    (Action::Ocr, "识字"),
-    (Action::Translate, "翻译"),
-    (Action::Table, "表格"),
     (Action::Sample, "取色"),
     (Action::Palette, "颜色"),
     (Action::Width(2), "2"),
@@ -24,6 +21,11 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Width(8), "8"),
     (Action::Undo, "撤销"),
     (Action::Redo, "重做"),
+    (Action::Long, "长截图"),
+    (Action::Qr, "二维码识别"),
+    (Action::Table, "表格"),
+    (Action::Ocr, "识字"),
+    (Action::Translate, "翻译"),
     (Action::Arrange, "层级"),
     (Action::Delete, "删除"),
     (Action::Collect, "收图"),
@@ -32,6 +34,7 @@ const TOOLS: &[(Action, &str)] = &[
 ];
 const OUTPUT: &[(Action, &str)] = &[
     (Action::Pin, "贴图"),
+    (Action::LivePin, "实时贴图"),
     (Action::Save, "保存"),
     (Action::OutputStyle, "成品样式"),
     (Action::Copy, "复制"),
@@ -215,7 +218,11 @@ pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
 pub(in crate::surface) fn pin_menu(hwnd: HWND) {
     popup(
         hwnd,
-        &[(Action::Pin, "贴图"), (Action::PinCopy, "贴图并复制")],
+        &[
+            (Action::Pin, "贴图"),
+            (Action::PinCopy, "贴图并复制"),
+            (Action::Split, "拆图…"),
+        ],
     );
 }
 

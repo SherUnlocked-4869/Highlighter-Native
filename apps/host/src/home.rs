@@ -230,12 +230,14 @@ pub const TOOLBAR_GET: usize = 1 << 34;
 pub const TOOLBAR_SET: usize = 2 << 34;
 pub const REGION_TABLE: usize = 18;
 pub const REGION_TRANSLATE: usize = 26;
+pub const REGION_QR: usize = 31;
+pub const REGION_LONG: usize = 32;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 10] = [
+pub const KEY_COMMANDS: [usize; 12] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -246,6 +248,8 @@ pub const KEY_COMMANDS: [usize; 10] = [
     REGION_FAST,
     REGION_SAVE_AS,
     REGION_TRANSLATE,
+    REGION_QR,
+    REGION_LONG,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -302,11 +306,13 @@ pub fn chord(code: u32) -> String {
     }
     label
 }
-pub const REGION_ACTIONS: [(usize, &str); 7] = [
+pub const REGION_ACTIONS: [(usize, &str); 9] = [
     (REGION_PIN, "截图贴图"),
     (REGION_OCR, "截图识字"),
     (REGION_TRANSLATE, "截图翻译"),
     (REGION_TABLE, "截图表格识别"),
+    (REGION_QR, "二维码识别"),
+    (REGION_LONG, "长截图"),
     (REGION_COPY, "截图复制"),
     (REGION_FAST, "快速保存"),
     (REGION_SAVE_AS, "另存为"),
@@ -352,7 +358,12 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         c if c >= SHORTCUT_GET => return tools::shortcut_request(host, c),
         INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
-        CAPTURE | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE | REGION_TRANSLATE
+        CAPTURE
+        | REGION_PIN..=REGION_SAVE_AS
+        | REGION_TABLE
+        | REGION_TRANSLATE
+        | REGION_QR
+        | REGION_LONG
             if !STATE.with_borrow(|s| s.game_mode) =>
         {
             surface::region(host, command);
