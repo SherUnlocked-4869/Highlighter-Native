@@ -32,6 +32,7 @@ actions!(
 );
 
 pub(crate) struct TextInput {
+    label: &'static str,
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
@@ -623,6 +624,11 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("edit")
+            .role(gpui::Role::TextInput)
+            .aria_label(self.label)
+            .aria_value(self.content.clone())
+            .aria_placeholder(self.placeholder.clone())
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -681,12 +687,19 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-space", ShowCharacterPalette, Some("TextInput")),
     ]);
 }
-pub fn field(cx: &mut App) -> Entity<TextInput> {
+pub fn field(
+    cx: &mut App,
+    label: &'static str,
+    placeholder: &'static str,
+    index: isize,
+    content: String,
+) -> Entity<TextInput> {
     cx.new(|cx| TextInput {
-        focus_handle: cx.focus_handle().tab_index(1).tab_stop(true),
-        content: "".into(),
-        placeholder: "搜索 10,000 条消息".into(),
-        selected_range: 0..0,
+        focus_handle: cx.focus_handle().tab_index(index).tab_stop(true),
+        label,
+        selected_range: 0..content.len(),
+        content: content.into(),
+        placeholder: placeholder.into(),
         selection_reversed: false,
         marked_range: None,
         last_layout: None,

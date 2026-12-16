@@ -6,6 +6,7 @@ publish.workspace = true
 
 [features]
 frame-probe = ["gpui/profiler"]
+input-probe = []
 
 [dependencies]
 gpui.workspace = true

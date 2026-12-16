@@ -2,10 +2,12 @@
 #[cfg(feature = "frame-probe")]
 mod frames;
 mod input;
+#[cfg(feature = "input-probe")]
+mod input_probe;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, list, prelude::*, px, rgb,
-    size,
+    Role, TitlebarOptions, Toggled, Window, WindowBounds, WindowOptions, actions, div, list,
+    prelude::*, px, rgb, size,
 };
 use std::rc::Rc;
 const NAME: &str = "Highlighter";
@@ -17,7 +19,22 @@ const TOPICS: [(&str, &str); 4] = [
     ("剪贴板", "返回输入框，用键盘选择上一条记录。"),
     ("录屏回放", "核对声音与画面是否同步，检查暂停后的时间轴。"),
 ];
-actions!(lab, [Next, Previous, Toggle]);
+actions!(
+    lab,
+    [
+        Next,
+        Previous,
+        Toggle,
+        Preferences,
+        Save,
+        Cancel,
+        MoveUp,
+        MoveDown,
+        ExtendUp,
+        ExtendDown,
+        CopyRows
+    ]
+);
 fn filtered(query: &str) -> Vec<usize> {
     let q = query.trim();
     let matched = TOPICS.map(|(title, body)| title.contains(q) || body.contains(q));
@@ -30,10 +47,39 @@ struct Workspace {
     compact: bool,
     density: FocusHandle,
     query: String,
+    settings: FocusHandle,
+    messages: FocusHandle,
+    apply: FocusHandle,
+    cancel: FocusHandle,
+    draft: Option<Entity<input::TextInput>>,
+    font_size: u8,
+    invalid: bool,
+    selection: Option<(usize, usize)>,
+}
+fn parse_size(raw: &str) -> Option<u8> {
+    raw.trim().parse().ok().filter(|v| (12..=22).contains(v))
+}
+fn selected_text(rows: &[usize], (a, b): (usize, usize)) -> Option<String> {
+    let mut output = String::new();
+    for &i in rows.get(a.min(b)..=a.max(b))? {
+        if !output.is_empty() {
+            output.push_str("\r\n\r\n");
+        }
+        let (heading, body) = TOPICS[i % TOPICS.len()];
+        output.push_str(heading);
+        output.push_str("\r\n");
+        output.push_str(body);
+    }
+    Some(output)
 }
 impl Workspace {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = input::field(cx);
+        let input = input::field(cx, "搜索消息", "搜索 10,000 条消息", 1, String::new());
+        #[cfg(feature = "input-probe")]
+        if std::env::args_os().any(|a| a == "--input-probe") {
+            let view = cx.entity();
+            window.on_next_frame(move |w, cx| input_probe::step(view, w, cx, 0));
+        }
         #[cfg(feature = "frame-probe")]
         if std::env::args_os().any(|a| a == "--frame-probe") {
             cx.on_next_frame(window, |this, w, cx| {
@@ -48,6 +94,7 @@ impl Workspace {
             }
             this.query = field.query().to_string();
             this.rows = Rc::new(filtered(&this.query));
+            this.selection = None;
             this.list.reset(this.rows.len());
             cx.notify()
         })
@@ -59,7 +106,71 @@ impl Workspace {
             compact: false,
             density: cx.focus_handle().tab_stop(true).tab_index(2),
             query: String::new(),
+            settings: cx.focus_handle().tab_stop(true).tab_index(3),
+            messages: cx.focus_handle().tab_stop(true).tab_index(7),
+            apply: cx.focus_handle().tab_stop(true).tab_index(5),
+            cancel: cx.focus_handle().tab_stop(true).tab_index(6),
+            font_size: 14,
+            draft: None,
+            invalid: false,
+            selection: None,
         }
+    }
+    fn composing(&self, cx: &App) -> bool {
+        self.input.read(cx).composing()
+            || self.draft.as_ref().is_some_and(|d| d.read(cx).composing())
+    }
+    fn preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.composing(cx) {
+            return;
+        }
+        if self.draft.is_none() {
+            self.draft = Some(input::field(
+                cx,
+                "正文字号",
+                "12 至 22",
+                4,
+                self.font_size.to_string(),
+            ));
+        }
+        if let Some(d) = &self.draft {
+            w.focus(&d.focus_handle(cx), cx)
+        }
+        cx.notify()
+    }
+    fn finish(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else { return };
+        if self.composing(cx) {
+            return;
+        }
+        if save {
+            let Some(value) = parse_size(draft.read(cx).query()) else {
+                self.invalid = true;
+                w.focus(&draft.focus_handle(cx), cx);
+                cx.notify();
+                return;
+            };
+            self.font_size = value;
+            self.list.reset(self.rows.len());
+        }
+        self.invalid = false;
+        self.draft = None;
+        w.focus(&self.settings, cx);
+        cx.notify()
+    }
+    fn select(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let (start, cursor) = self.selection.unwrap_or((0, 0));
+        let end = if self.selection.is_none() && !extend {
+            0
+        } else {
+            cursor.saturating_add_signed(delta).min(self.rows.len() - 1)
+        };
+        self.selection = Some((if extend { start } else { end }, end));
+        self.list.scroll_to_reveal_item(end);
+        cx.notify();
     }
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.compact = !self.compact;
@@ -71,8 +182,14 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows.clone();
         let compact = self.compact;
+        let selection = self.selection;
+        let font_size = self.font_size;
+        let workspace = cx.entity().downgrade();
         let focused = self.input.focus_handle(cx).is_focused(window);
         div()
+            .id("workspace")
+            .role(Role::Application)
+            .aria_label("Highlighter")
             .size_full()
             .flex()
             .flex_col()
@@ -81,15 +198,18 @@ impl Render for Workspace {
             .p_6()
             .gap_3()
             .on_action(cx.listener(|this, _: &Next, w, cx| {
-                if !this.input.read(cx).composing() {
+                if !this.composing(cx) {
                     w.focus_next(cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Previous, w, cx| {
-                if !this.input.read(cx).composing() {
+                if !this.composing(cx) {
                     w.focus_prev(cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &Preferences, w, cx| this.preferences(w, cx)))
+            .on_action(cx.listener(|this, _: &Save, w, cx| this.finish(true, w, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, w, cx| this.finish(false, w, cx)))
             .child(
                 div()
                     .flex()
@@ -119,9 +239,18 @@ impl Render for Workspace {
                     .items_center()
                     .justify_between()
                     .child(format!("消息  ·  {} 条", rows.len()))
+                    .child(div().flex_1())
+                    .gap_2()
                     .child(
                         div()
                             .id("density")
+                            .role(Role::Switch)
+                            .aria_label("紧凑布局")
+                            .aria_toggled(if compact {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
                             .key_context("Density")
                             .track_focus(&self.density)
                             .cursor_pointer()
@@ -146,10 +275,135 @@ impl Render for Workspace {
                             } else {
                                 "紧凑布局  ·  关"
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("preferences")
+                            .role(Role::Button)
+                            .aria_label("显示设置")
+                            .track_focus(&self.settings)
+                            .key_context("PreferencesButton")
+                            .rounded_md()
+                            .text_sm()
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(0xe3e9f1))
+                            .border_1()
+                            .border_color(rgb(if self.settings.is_focused(window) {
+                                0x2866cb
+                            } else {
+                                0xe3e9f1
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, w, cx| this.preferences(w, cx)))
+                            .child(format!("字号  ·  {font_size}")),
                     ),
             )
+            .when_some(self.draft.clone(), |root, draft| {
+                root.child(
+                    div()
+                        .id("form")
+                        .role(Role::Group)
+                        .aria_label("显示设置")
+                        .key_context("Form")
+                        .bg(rgb(0xffffff))
+                        .rounded_lg()
+                        .p_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(if self.invalid {
+                                    "请输入 12 至 22 的整数"
+                                } else {
+                                    "正文字号（12–22）"
+                                })
+                                .text_color(rgb(if self.invalid { 0xb52534 } else { 0x234260 })),
+                        )
+                        .child(
+                            div()
+                                .w(px(94.))
+                                .overflow_hidden()
+                                .border_1()
+                                .rounded_md()
+                                .border_color(rgb(if draft.focus_handle(cx).is_focused(window) {
+                                    0x2866cb
+                                } else {
+                                    0xc4cfdd
+                                }))
+                                .child(draft),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("apply")
+                                .track_focus(&self.apply)
+                                .role(Role::Button)
+                                .aria_label("应用字号")
+                                .bg(rgb(0x1759ae))
+                                .text_color(rgb(0xffffff))
+                                .rounded_md()
+                                .px_3()
+                                .py_1()
+                                .cursor_pointer()
+                                .border_2()
+                                .border_color(rgb(if self.apply.is_focused(window) {
+                                    0xffbd30
+                                } else {
+                                    0x1759ae
+                                }))
+                                .on_click(cx.listener(|this, _, w, cx| this.finish(true, w, cx)))
+                                .child("应用"),
+                        )
+                        .child(
+                            div()
+                                .id("cancel")
+                                .track_focus(&self.cancel)
+                                .key_context("CancelButton")
+                                .role(Role::Button)
+                                .aria_label("取消修改")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(if self.cancel.is_focused(window) {
+                                    0x2866cb
+                                } else {
+                                    0xd4dce7
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, w, cx| this.finish(false, w, cx)))
+                                .child("取消"),
+                        ),
+                )
+            })
             .child(
                 div()
+                    .id("messages")
+                    .role(Role::List)
+                    .aria_label("消息列表")
+                    .key_context("Messages")
+                    .track_focus(&self.messages)
+                    .border_1()
+                    .border_color(rgb(if self.messages.is_focused(window) {
+                        0x2866cb
+                    } else {
+                        0xffffff
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.select(1, false, cx)))
+                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.select(-1, false, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.select(1, true, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.select(-1, true, cx)))
+                    .on_action(cx.listener(|this, _: &CopyRows, _, cx| {
+                        if let Some(text) = this
+                            .selection
+                            .and_then(|span| selected_text(&this.rows, span))
+                        {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                    }))
                     .flex_1()
                     .overflow_hidden()
                     .rounded_lg()
@@ -159,9 +413,34 @@ impl Render for Workspace {
                     })
                     .child(
                         list(self.list.clone(), move |index, _, _| {
+                            let view = workspace.clone();
                             let i = rows[index];
+                            let selected = selection
+                                .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&index));
                             let (title, text) = TOPICS[i % 4];
                             div()
+                                .id(("message", i))
+                                .role(Role::ListItem)
+                                .aria_label(format!("{title}，{text}"))
+                                .aria_selected(selected)
+                                .aria_size_of_set(rows.len())
+                                .aria_position_in_set(index + 1)
+                                .when(selected, |row| row.bg(rgb(0xdcecff)))
+                                .on_click(move |event, w, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        if this.rows.get(index) != Some(&i) {
+                                            return;
+                                        }
+                                        w.focus(&this.messages, cx);
+                                        let first = if event.modifiers().shift {
+                                            this.selection.map_or(index, |p| p.0)
+                                        } else {
+                                            index
+                                        };
+                                        this.selection = Some((first, index));
+                                        cx.notify();
+                                    });
+                                })
                                 .w_full()
                                 .flex()
                                 .flex_col()
@@ -178,7 +457,12 @@ impl Render for Workspace {
                                             .child(format!("{:05}", i + 1)),
                                     ),
                                 )
-                                .child(div().text_sm().text_color(rgb(0x465b71)).child(text))
+                                .child(
+                                    div()
+                                        .text_size(px(font_size as f32))
+                                        .text_color(rgb(0x465b71))
+                                        .child(text),
+                                )
                                 .when(!compact && i.is_multiple_of(3), |d| {
                                     d.child(
                                         div()
@@ -196,7 +480,7 @@ impl Render for Workspace {
                 div()
                     .text_sm()
                     .text_color(rgb(0x536479))
-                    .child("Tab 切换焦点     Shift + Tab 返回     空格切换布局"),
+                    .child("Tab 切换焦点     Shift + ↑↓ 连选消息     Ctrl + C 复制"),
             )
     }
 }
@@ -205,6 +489,26 @@ fn search_samples() {
     assert_eq!(filtered("").len(), COUNT);
     assert_eq!(filtered(" 中文 ").len(), 2500);
     assert!(filtered("∅").is_empty());
+}
+#[test]
+fn size_is_bounded() {
+    assert_eq!(parse_size(" 12 "), Some(12));
+    assert_eq!(parse_size("22"), Some(22));
+    for value in ["", "11", "23", "0", "14.5", "256", "中文"] {
+        assert_eq!(parse_size(value), None);
+    }
+}
+#[test]
+fn copy_uses_filtered_order_and_preserves_paragraphs() {
+    let rows = [2, 3, 5];
+    let text = format!(
+        "{}\r\n{}\r\n\r\n{}\r\n{}",
+        TOPICS[3].0, TOPICS[3].1, TOPICS[1].0, TOPICS[1].1
+    );
+    assert_eq!(selected_text(&rows, (2, 1)), Some(text));
+    assert_eq!(selected_text(&rows, (0, 1)), selected_text(&rows, (1, 0)));
+    assert_eq!(selected_text(&rows, (2, 3)), None);
+    assert_eq!(selected_text(&[], (0, 0)), None);
 }
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
@@ -218,8 +522,9 @@ fn main() {
     };
     let inline = std::env::args_os().any(|arg| arg == "--embedded");
     let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
-    let secondary =
-        inline || std::env::args_os().any(|arg| arg == "--secondary" || arg == "--frame-probe");
+    let secondary = inline
+        || std::env::args_os()
+            .any(|arg| arg == "--secondary" || arg == "--frame-probe" || arg == "--input-probe");
     let commands = if inline {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || highlighter_host::run(Some(tx)));
@@ -249,6 +554,15 @@ fn main() {
             KeyBinding::new("tab", Next, None),
             KeyBinding::new("shift-tab", Previous, None),
             KeyBinding::new("space", Toggle, Some("Density")),
+            KeyBinding::new("enter", Preferences, Some("PreferencesButton")),
+            KeyBinding::new("enter", Save, Some("Form")),
+            KeyBinding::new("enter", Cancel, Some("CancelButton")),
+            KeyBinding::new("escape", Cancel, Some("Form")),
+            KeyBinding::new("up", MoveUp, Some("Messages")),
+            KeyBinding::new("down", MoveDown, Some("Messages")),
+            KeyBinding::new("shift-up", ExtendUp, Some("Messages")),
+            KeyBinding::new("shift-down", ExtendDown, Some("Messages")),
+            KeyBinding::new("ctrl-c", CopyRows, Some("Messages")),
         ]);
         if let Some(commands) = commands {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
