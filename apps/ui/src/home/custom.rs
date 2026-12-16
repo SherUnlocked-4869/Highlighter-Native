@@ -91,7 +91,6 @@ impl Home {
         let Some(p) = &mut self.prompts else {
             return false;
         };
-        let changed = p.settings.as_ref().is_ok_and(|s| s.custom != next.custom);
         if let Err(e) = next.save() {
             p.notice = Some(Err(e));
             self.message = Some("请检查划词功能名称和提示词");
@@ -99,7 +98,7 @@ impl Home {
             return false;
         }
         p.settings = Ok(next);
-        self.message = if changed && Self::request(w, RELOAD_CUSTOM) == 0 {
+        self.message = if Self::request(w, RELOAD_CUSTOM) == 0 {
             Some("设置已保存，托盘尚未响应，请重新保存")
         } else if self.toolbar.empty()
             && !p
