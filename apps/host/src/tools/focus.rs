@@ -1,6 +1,7 @@
 //! The panel starts passively. A user request may wait briefly for its HWND
 //! or an asynchronous restore. Only the host can activate it, at most once.
 use super::*;
+use platform_win::paste::Destination;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 const TIMER: usize = 45;
@@ -99,12 +100,11 @@ fn panel(pid: u32) -> Option<Panel> {
             let mut actual = 0;
             if GetWindowThreadProcessId(window, &mut actual) != 0
                 && actual == pid
-                && IsWindowVisible(window) != 0
                 && IsWindowEnabled(window) != 0
             {
                 return Some(Panel {
                     window,
-                    iconic: IsIconic(window) != 0,
+                    iconic: IsIconic(window) != 0 || IsWindowVisible(window) == 0,
                 });
             }
         }
@@ -227,6 +227,20 @@ impl Request {
             return;
         }
         self.follow(window);
+        if let Some(origin) = self.menu_return.or(self.origin)
+            && !matches!(self.intent, Intent::Recognize(..))
+            && origin.pid != self.pid
+        {
+            Destination {
+                window: origin.window as usize,
+                focus: origin.focus as usize,
+                pid: origin.pid,
+                thread: origin.thread,
+            }
+            .set(window);
+        } else {
+            Destination::clear(window);
+        }
         let hidden = if let Intent::Recognize(hwnd, token) = self.intent {
             if !surface::recognized(hwnd, token, Ok(()), true) {
                 return;
@@ -240,6 +254,7 @@ impl Request {
         let activated = (hidden.is_none() || (ready() && Instant::now() < self.until))
             && unsafe { GetForegroundWindow() == window || SetForegroundWindow(window) != 0 };
         if !activated {
+            Destination::clear(window);
             if let Some(hwnd) = hidden {
                 surface::restore_after_failed_reveal(hwnd);
             }
@@ -357,6 +372,17 @@ pub(super) fn open(
     previous: Option<Foreground>,
     requested: Instant,
 ) {
+    if origin.is_some_and(|from| {
+        from.pid == pid && panel(pid).is_some_and(|p| p.window == from.window && !p.iconic)
+    }) {
+        if let Some(from) = origin {
+            Destination::clear(from.window);
+            unsafe {
+                ShowWindowAsync(from.window, SW_HIDE);
+            }
+        }
+        return;
+    }
     Request {
         pid,
         intent: Intent::Open,

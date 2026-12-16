@@ -1,0 +1,142 @@
+//! Pasting is initiated only by an explicit panel action. Never send keys
+//! while the panel, a different process, or another control has focus.
+use super::*;
+use platform_win::{paste::Destination, selection::Target};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+const COPIED: &str = "已复制，原窗口不可用，请手动粘贴";
+const CANCELLED: &str = "剪贴板已变化，已取消粘贴";
+
+fn dispatch(destination: Destination, receipt: &native::Published) -> &'static str {
+    let held = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
+    if [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V]
+        .into_iter()
+        .any(held)
+    {
+        return COPIED;
+    }
+    let key = |vk, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let input = [
+        key(VK_CONTROL, 0),
+        key(VK_V, 0),
+        key(VK_V, KEYEVENTF_KEYUP),
+        key(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    let keys = if held(VK_CONTROL) {
+        &input[1..3]
+    } else {
+        &input[..]
+    };
+    if !destination.valid()
+        || !Target::current().is_some_and(|t| {
+            t.window == destination.window
+                && t.focus == destination.focus
+                && t.thread == destination.thread
+                && t.pid == destination.pid
+        })
+    {
+        return COPIED;
+    }
+    if !receipt.current() {
+        return CANCELLED;
+    }
+    let sent = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
+    if sent == keys.len() as u32 {
+        "已发送粘贴"
+    } else {
+        COPIED
+    }
+}
+
+impl Panel {
+    pub(super) fn hide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.invalidate_intent();
+        self.confirming = false;
+        if self.preview {
+            self.preview = false;
+            self.sync_preview(cx);
+        }
+        if self.session
+            && let Some(hwnd) = home::handle(w)
+        {
+            Destination::clear(hwnd);
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        } else {
+            w.remove_window();
+        }
+    }
+
+    pub(super) fn paste(
+        &mut self,
+        receipt: native::Published,
+        origin: Option<Destination>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = COPIED;
+        let Some(panel) = home::handle(w) else { return };
+        let Some(dest) = origin.filter(|d| self.session && Some(*d) == Destination::get(panel))
+        else {
+            return;
+        };
+        if !receipt.current() {
+            self.status = CANCELLED;
+            return;
+        }
+        let window = dest.window as HWND;
+        if unsafe { GetForegroundWindow() != panel || SetForegroundWindow(window) == 0 } {
+            return;
+        }
+        self.hide(w, cx);
+        // A cross-thread activation can complete after SetForegroundWindow.
+        // Wait only for this single handoff, abandoning it on any other switch.
+        let start = Instant::now();
+        let panel = panel as usize;
+        self.publishing = true;
+        cx.spawn_in(w, async move |this, cx| {
+            let result = loop {
+                let active = unsafe { GetForegroundWindow() } as usize;
+                if !receipt.current() {
+                    break CANCELLED;
+                }
+                if start.elapsed() >= Duration::from_millis(220) {
+                    break COPIED;
+                }
+                if active == dest.window {
+                    if let Some(now) = Target::current() {
+                        if now.focus != dest.focus {
+                            break COPIED;
+                        }
+                        break dispatch(dest, &receipt);
+                    }
+                } else if active != 0 && active != panel {
+                    break COPIED;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(12))
+                    .await;
+            };
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.publishing = false;
+                this.status = result;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

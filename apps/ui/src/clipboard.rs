@@ -11,6 +11,7 @@ mod navigation;
 mod ocr;
 #[cfg(feature = "input-probe")]
 mod overlap;
+mod paste;
 mod preview;
 #[cfg(feature = "input-probe")]
 mod probe;
@@ -60,6 +61,7 @@ struct CopyIntent {
     mode: CopyMode,
     focus: FocusHandle,
     target: native::CopyTarget,
+    origin: Option<platform_win::paste::Destination>,
 }
 // GPUI carries pending mouse-down state across frames by element ID. Bind
 // footer controls to the whole interaction, including an A -> B -> A change.
@@ -111,6 +113,7 @@ impl RowAction {
 }
 struct Panel {
     window: gpui::AnyWindowHandle,
+    session: bool,
     search: Entity<input::TextInput>,
     nav: Navigation,
     query: String,
@@ -214,6 +217,7 @@ pub(super) fn launch() {
             move |w, cx| {
                 cx.new(|cx| {
                     let mut panel = Panel::new(w, cx);
+                    panel.session = passive;
                     if session {
                         match inbox::start(cx) {
                             Ok(task) => panel._inbox = Some(task),
@@ -299,9 +303,15 @@ impl Panel {
         .detach();
         cx.observe_window_activation(w, |this, w, cx| {
             if !w.is_window_active() {
-                this.invalidate_intent();
-                this.confirming = false;
+                if this.session {
+                    this.hide(w, cx);
+                } else {
+                    this.invalidate_intent();
+                    this.confirming = false;
+                }
                 cx.notify();
+            } else if this.session {
+                w.focus(&this.search.focus_handle(cx), cx);
             }
         })
         .detach();
@@ -321,6 +331,7 @@ impl Panel {
         .detach();
         Self {
             window: w.window_handle(),
+            session: false,
             search,
             nav,
             query: String::new(),
@@ -610,7 +621,7 @@ impl Panel {
                 if this.preview {
                     this.toggle_preview(cx);
                 } else {
-                    w.remove_window();
+                    this.hide(w, cx);
                 }
             },
             "delete" if modifiers == Modifiers::control() => |this, _, cx| this.remove(cx),
@@ -682,7 +693,7 @@ impl Panel {
             (
                 "copy",
                 "复制",
-                "复制原条目，按住 Shift 点击以标记跳过历史，Ctrl+Enter 复制并最小化",
+                "复制原条目，按住 Shift 点击以标记跳过历史，Ctrl+Enter 粘贴",
             )
         };
         let stop = if action.recognized.is_some() {
@@ -741,6 +752,7 @@ impl Panel {
                     mode,
                     focus,
                     target,
+                    origin: home::handle(w).and_then(platform_win::paste::Destination::get),
                 })
             }
             Err(reason) => {
@@ -808,18 +820,19 @@ impl Panel {
                         let published = prepared.and_then(|p| {
                             native::publish(p, &request.target, w, private, listening)
                         });
-                        if request.mode.should_minimize(published, || {
-                            this.copy_current(&request, w, cx) && request.target.panel_active(w)
-                        }) {
-                            w.minimize_window();
+                        let paste = request.mode.should_minimize(
+                            published.as_ref().map(|_| ()).map_err(|e| *e),
+                            || this.copy_current(&request, w, cx) && request.target.panel_active(w),
+                        );
+                        match published {
+                            Ok(receipt) if paste => this.paste(receipt, request.origin, w, cx),
+                            Ok(_) if private => this.status = "已复制并标记跳过历史",
+                            Ok(_) if action.recognized.is_some() => {
+                                this.status = "已复制识别文字，未新增条目"
+                            }
+                            Ok(_) => this.status = "已复制到系统剪贴板",
+                            Err(message) => this.status = message,
                         }
-                        this.status = published.err().unwrap_or(if private {
-                            "已复制并标记跳过历史"
-                        } else if action.recognized.is_some() {
-                            "已复制识别文字，未新增条目"
-                        } else {
-                            "已复制到系统剪贴板"
-                        });
                     } else if this.status == "正在准备复制…" {
                         this.status = "操作已变化，未复制";
                     }
@@ -916,7 +929,7 @@ impl Render for Panel {
                 "Enter 复制原图    Ctrl+T 复制识别文字    Ctrl+Shift+T 文字跳过历史"
             }
             Some(Stop::History | Stop::Search) | None => {
-                "Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史"
+                "Enter 复制    Ctrl+Enter 粘贴    Ctrl+Shift+C 跳过历史"
             }
             Some(Stop::CopyText) => "Enter 或空格复制文字    Ctrl+Shift+T 文字跳过历史",
             _ => "Enter 或空格操作当前按钮    Shift+Tab 返回上一处",

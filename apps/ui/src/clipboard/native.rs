@@ -593,13 +593,25 @@ pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
     }
 }
 
+// Keep the private owner alive until a paste has either finished or been cancelled.
+pub(super) struct Published {
+    owner: Window,
+    sequence: u32,
+}
+
+impl Published {
+    pub(super) fn current(&self) -> bool {
+        unchanged(self.sequence, self.owner.0)
+    }
+}
+
 pub(super) fn publish(
     prepared: Prepared,
     expected: &CopyTarget,
     panel: &gpui::Window,
     private: bool,
     listening: Option<&ReadAccess>,
-) -> Result<(), &'static str> {
+) -> Result<Published, &'static str> {
     expected.verify(panel)?;
     let policy = platform_win::ClipboardPolicy::prepare(private)?;
     let window = Window::new()?;
@@ -627,13 +639,17 @@ pub(super) fn publish(
         opened.finish()?;
         // Windows may synthesize a companion format when closing. Only
         // acknowledge the final sequence while our private owner still holds it.
-        if let Some(access) = listening {
-            let final_sequence = sequence();
-            if unchanged(final_sequence, window.0) {
-                access.published(final_sequence);
-            }
+        let result = Published {
+            sequence: sequence(),
+            owner: window,
+        };
+        if !result.current() {
+            return Err(CHANGED);
         }
-        Ok(())
+        if let Some(access) = listening {
+            access.published(result.sequence);
+        }
+        Ok(result)
     }
 }
 

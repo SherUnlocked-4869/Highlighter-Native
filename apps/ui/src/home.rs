@@ -15,7 +15,7 @@ pub(super) fn display(cx: &App) -> Option<Rc<dyn gpui::PlatformDisplay>> {
         .or_else(|| cx.primary_display())
 }
 
-fn handle(window: &Window) -> Option<HWND> {
+pub(super) fn handle(window: &Window) -> Option<HWND> {
     let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
