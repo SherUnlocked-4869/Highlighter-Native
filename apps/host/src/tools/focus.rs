@@ -80,7 +80,7 @@ struct Panel {
     iconic: bool,
 }
 
-fn owns(pid: u32) -> bool {
+pub(crate) fn owns(pid: u32) -> bool {
     STATE.with_borrow(|s| {
         s.tools
             .as_ref()

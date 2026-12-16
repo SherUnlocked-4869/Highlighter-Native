@@ -27,6 +27,27 @@ impl Default for Zoom {
 }
 
 impl Zoom {
+    pub(super) fn fit_image(&mut self, source: Area, work: RECT) -> Area {
+        let width = (work.right - work.left).max(1);
+        let height = (work.bottom - work.top).max(1);
+        let available = (width as f64 / source.w as f64)
+            .min(height as f64 / source.h as f64)
+            .min(1.);
+        self.level = LEVELS[..=NORMAL]
+            .iter()
+            .rposition(|v| *v as f64 <= 100. * available)
+            .unwrap_or(0);
+        let factor = available.min(LEVELS[self.level] as f64 / 100.);
+        let w = ((source.w as f64 * factor).round() as i32).clamp(1, width);
+        let h = ((source.h as f64 * factor).round() as i32).clamp(1, height);
+        Area {
+            x: work.left + (width - w) / 2,
+            y: work.top + (height - h) / 2,
+            w,
+            h,
+        }
+    }
+
     pub(super) fn end_wheel(&mut self) {
         self.remainder = 0;
     }

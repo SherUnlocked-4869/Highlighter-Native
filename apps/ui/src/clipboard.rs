@@ -5,6 +5,7 @@ mod controlled;
 mod formats;
 mod grid;
 mod history;
+mod images;
 mod inbox;
 #[cfg(feature = "input-probe")]
 mod media_probe;
@@ -140,6 +141,8 @@ struct Panel {
     pending_copy: Option<CopyIntent>,
     confirming: bool,
     preview: bool,
+    menu: Option<images::Menu>,
+    image_busy: bool,
     large: Option<Arc<gpui::RenderImage>>,
     scaling: preview::PreviewWork,
     recognition: preview::PreviewWork,
@@ -364,6 +367,8 @@ impl Panel {
             pending_copy: None,
             confirming: false,
             preview: false,
+            menu: None,
+            image_busy: false,
             large: None,
             scaling: preview::PreviewWork::default(),
             recognition: preview::PreviewWork::default(),
@@ -376,6 +381,7 @@ impl Panel {
         }
     }
     fn invalidate_intent(&mut self) {
+        self.menu = None;
         self.intent += 1;
         self.pending_copy = None;
     }
@@ -596,7 +602,7 @@ impl Panel {
         if event.prefer_character_input || self.search.read(cx).composing() {
             return;
         }
-        if self.navigate(event, w, cx) {
+        if self.menu_key(event, w, cx) || self.navigate(event, w, cx) {
             return;
         }
         let modifiers = event.keystroke.modifiers;
@@ -958,6 +964,7 @@ impl Render for Panel {
             .and_then(|id| self.history.get(id));
         div()
             .id("clipboard")
+            .relative()
             .role(Role::Application)
             .aria_label("剪贴板历史")
             .key_context("ClipboardPanel")
@@ -1030,87 +1037,16 @@ impl Render for Panel {
                                     "仅保存路径，未读取文件。复制后粘贴时由目标应用访问文件。",
                                 ))
                                 .child(paths.join("\n")),
-                            Content::Image(_) => body
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(item.preview.clone())
-                                        .child(div().flex_1())
-                                        .when(self.extracted.is_none(), |row| {
-                                            row.child(
-                                                self.nav
-                                                    .button(
-                                                        Stop::Recognize,
-                                                        ("ocr", self.preview_revision),
-                                                        self.recognition
-                                                            .ocr_label(id, self.preview_revision),
-                                                        false,
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if preview_revision
-                                                                == this.preview_revision
-                                                            {
-                                                                this.recognize(id, cx)
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                        })
-                                        .when_some(self.copy_action(true), |row, action| {
-                                            row.child(
-                                                self.nav
-                                                    .button(
-                                                        Stop::KeepText,
-                                                        ("keep-ocr", self.preview_revision),
-                                                        "收录识别文字",
-                                                        false,
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if preview_revision
-                                                                == this.preview_revision
-                                                            {
-                                                                this.keep_text(id, cx)
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                            .child(self.copy_button(action, false, cx))
-                                        }),
-                                )
-                                .when_some(self.ocr_note, |v, note| {
-                                    v.child(
-                                        div()
-                                            .text_sm()
-                                            .flex_none()
-                                            .text_color(rgb(0x536982))
-                                            .child(note),
-                                    )
-                                })
-                                .when_some(
-                                    self.large.clone().or_else(|| item.thumbnail.clone()),
-                                    |v, image| {
-                                        v.child(
-                                            gpui::img(image)
-                                                .w_full()
-                                                .h(px(if self.extracted.is_some() {
-                                                    166.
-                                                } else {
-                                                    313.
-                                                }))
-                                                .flex_none(),
-                                        )
-                                    },
-                                )
-                                .when_some(self.extracted.clone(), |v, text| {
-                                    v.child(div().flex_none().child(text.replace("\r\n", "\n")))
-                                }),
+                            Content::Image(_) => body.flex().flex_col().gap_2()
+                                .child(div().flex().items_center().gap_2().child(div().flex_1().text_sm().child("图片预览"))
+                                    .child(button(("preview-close",preview_revision),"×",false).aria_label("关闭预览")
+                                        .on_click(cx.listener(move|this,_,_,cx|if this.preview_revision==preview_revision{this.toggle_preview(cx);}))))
+                                .when_some(self.large.clone().or_else(||item.thumbnail.clone()),|v,image|v.child(
+                                    gpui::img(image).w_full().h(px(if self.extracted.is_some(){145.}else{240.})).flex_none()))
+                                .child(div().text_size(px(11.)).text_color(rgb(0x536982)).child(item.preview.clone()))
+                                .child(self.image_actions(id,preview_revision,cx))
+                                .when_some(self.ocr_note,|v,note|v.child(div().text_size(px(11.)).flex_none().text_color(rgb(0x536982)).child(note)))
+                                .when_some(self.extracted.clone(),|v,text|v.child(div().text_sm().flex_none().child(text.replace("\r\n","\n")))),
                         })
                     })
                     .when(!rows.is_empty() && preview.is_none(), |v| {
@@ -1127,6 +1063,7 @@ impl Render for Panel {
                     .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
             ))
             .child(self.footer(pinned, revision, cx))
+            .when_some(self.menu,|root,menu|root.child(self.image_menu(menu,window,cx)))
     }
 }
 

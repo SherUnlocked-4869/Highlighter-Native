@@ -85,11 +85,16 @@ thread_local! {static CANVASES: RefCell<HashMap<HWND,Canvas>>=RefCell::new(HashM
 
 impl Canvas {
     fn allocate(screen: Area, source: Option<HDC>) -> Option<Self> {
+        Self::allocate_dib(screen, source, None)
+    }
+
+    fn allocate_dib(screen: Area, source: Option<HDC>, pixels: Option<&[u8]>) -> Option<Self> {
         let Area { x, y, w, h } = screen;
         if w <= 0
             || h <= 0
             || i64::from(w) * i64::from(h) > 33_554_432
-            || (source.is_none() && !placement::on_display(screen))
+            || (pixels.is_none() && source.is_none() && !placement::on_display(screen))
+            || pixels.is_some_and(|bytes| bytes.len() != (w * h * 4) as usize)
         {
             return None;
         }
@@ -115,21 +120,26 @@ impl Canvas {
             let old = SelectObject(dc, bmp);
             let ok = !old.is_null()
                 && !bits.is_null()
-                && BitBlt(
-                    dc,
-                    0,
-                    0,
-                    w,
-                    h,
-                    source.unwrap_or(desktop),
-                    x,
-                    y,
-                    if source.is_some() {
-                        SRCCOPY
-                    } else {
-                        SRCCOPY | CAPTUREBLT
-                    },
-                ) != 0;
+                && if let Some(bytes) = pixels {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), bits.cast::<u8>(), bytes.len());
+                    true
+                } else {
+                    BitBlt(
+                        dc,
+                        0,
+                        0,
+                        w,
+                        h,
+                        source.unwrap_or(desktop),
+                        x,
+                        y,
+                        if source.is_some() {
+                            SRCCOPY
+                        } else {
+                            SRCCOPY | CAPTUREBLT
+                        },
+                    ) != 0
+                };
             ReleaseDC(null_mut(), desktop);
             let result = Self {
                 dc,
@@ -1165,6 +1175,45 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         crate::tools::surface_notice("无法截取当前屏幕");
     }
 }
+pub(super) fn pin_image(owner: HWND, panel: HWND, width: i32, height: i32, pixels: &[u8]) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    unsafe {
+        if GetMonitorInfoW(
+            MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        ) == 0
+        {
+            return false;
+        }
+    }
+    let source = Area {
+        x: 0,
+        y: 0,
+        w: width,
+        h: height,
+    };
+    let Some(mut canvas) = Canvas::allocate_dib(source, None, Some(pixels)) else {
+        return false;
+    };
+    canvas.selection = source;
+    canvas.pinned = true;
+    canvas.editing = true;
+    canvas.screen = canvas.zoom.fit_image(source, info.rcWork);
+    let screen = canvas.screen;
+    if unsafe { GetForegroundWindow() } != panel {
+        return false;
+    }
+    let hwnd = show(owner, false, canvas);
+    if hwnd.is_null() {
+        return false;
+    }
+    pin::change(hwnd, pin::Request::Place(screen));
+    pin::interactive_id(hwnd).is_some()
+}
+
 fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
     let a = c.screen;
 
@@ -1201,9 +1250,10 @@ fn show(owner: HWND, quiet: bool, c: Canvas) -> HWND {
             DestroyWindow(hwnd);
             return null_mut();
         }
+        let activate = !quiet && !c.pinned;
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
-        ShowWindow(hwnd, if quiet { SW_SHOWNOACTIVATE } else { SW_SHOW });
-        if !quiet {
+        ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        if activate {
             SetForegroundWindow(hwnd);
         }
         UpdateWindow(hwnd);

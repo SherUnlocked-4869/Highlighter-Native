@@ -3,6 +3,7 @@ use super::*;
 use platform_win::selection::Target;
 use ui_process::TimedChild;
 mod focus;
+pub(crate) use focus::owns as owns_clipboard;
 mod gesture;
 pub(super) use focus::Foreground;
 pub(super) use gesture::{EVENT as GESTURE, handle as gesture_event};

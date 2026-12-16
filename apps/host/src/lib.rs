@@ -1,4 +1,5 @@
 pub mod home;
+pub mod image_pin;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod surface;
@@ -355,6 +356,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     unsafe {
         match msg {
             PROBE => return menu(hwnd, None),
+            image_pin::REQUEST => {
+                return image_pin::receive(hwnd, wp as HWND, lp as usize) as isize;
+            }
             home::COMMAND => return home::dispatch(hwnd, wp, lp as HWND),
             UI_PID => {
                 return STATE.with_borrow(|s| {

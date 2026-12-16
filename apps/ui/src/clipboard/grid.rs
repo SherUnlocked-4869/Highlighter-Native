@@ -47,6 +47,15 @@ impl Panel {
         let list = ListState::new(0, ListAlignment::Top, px(128.));
         let panel = cx.entity().downgrade();
         list.set_scroll_handler(move |event, _, cx| {
+            if panel.upgrade().is_some_and(|v| v.read(cx).menu.is_some()) {
+                let weak = panel.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    });
+                });
+            }
             if !event.is_scrolled || event.visible_range.end < event.count {
                 return;
             }
@@ -212,7 +221,33 @@ impl Panel {
                 });
             });
         if let Some(thumb) = item.thumbnail.clone() {
+            let weak = owner.clone();
             return row
+                .on_mouse_down(MouseButton::Right, move |event, w, cx| {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.rows.get(index) == Some(&id)
+                            && this.search_ready(cx)
+                            && !this.image_busy
+                            && !this.preview
+                        {
+                            w.focus(this.nav.handle(Stop::History), cx);
+                            this.invalidate_intent();
+                            this.selected = Some(id);
+                            this.confirming = false;
+                            if this.recent == Some(id) {
+                                this.recent = None
+                            }
+                            this.menu = Some(images::Menu {
+                                position: event.position,
+                                id,
+                                active: 0,
+                            });
+                            cx.notify();
+                        }
+                    });
+                })
                 .flex_1()
                 .relative()
                 .h(px(self.grid.height as f32))
