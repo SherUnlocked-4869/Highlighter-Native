@@ -453,7 +453,7 @@ impl Answer {
                         let turn = this.turns.last_mut().unwrap();
                         if !detail.is_empty() {
                             turn.detail = Document::plain(format!("{}{detail}", turn.detail.text));
-                            if !turn.expanded {
+                            if !turn.expanded && this.follow_stream {
                                 turn.preview.scroll_to_bottom();
                             }
                         }

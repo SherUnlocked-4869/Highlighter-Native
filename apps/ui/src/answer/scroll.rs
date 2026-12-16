@@ -99,23 +99,28 @@ pub(super) fn bar(scroll: &ScrollHandle, cx: &Context<Answer>) -> gpui::Div {
 }
 
 impl Answer {
-    // Use pointer movement to extend a drag through clipped source text or
-    // earlier turns. No independent timer is needed while the mouse rests.
-    pub(super) fn scroll_selection(&self, part: text::Part, pos: Point<Pixels>) -> bool {
+    // Give the source and reasoning preview first refusal, then let the
+    // conversation continue scrolling when the inner viewport reaches an end.
+    pub(super) fn scroll_selection(
+        &self,
+        part: text::Part,
+        pos: Point<Pixels>,
+        step: Pixels,
+    ) -> bool {
         let edge = |scroll: &ScrollHandle, nested: bool| {
             let bounds = scroll.bounds();
             if scroll.max_offset().y <= px(0.) || (nested && !bounds.contains(&pos)) {
                 return false;
             }
-            let step = if pos.y < bounds.top() + px(12.) {
-                -px(12.)
+            let delta = if pos.y < bounds.top() + px(12.) {
+                -step
             } else if pos.y > bounds.bottom() - px(12.) {
-                px(12.)
+                step
             } else {
                 return false;
             };
             let old = scroll.offset().y;
-            move_to(scroll, -old + step);
+            move_to(scroll, -old + delta);
             old != scroll.offset().y
         };
         let inner = match part {

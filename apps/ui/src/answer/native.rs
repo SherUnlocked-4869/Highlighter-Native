@@ -155,6 +155,9 @@ impl Answer {
         })
         .detach();
         cx.observe_window_activation(w, |this, w, cx| {
+            if !w.is_window_active() {
+                this.stop_drag();
+            }
             if w.is_window_active() {
                 this.reclaim = None;
                 cx.notify();

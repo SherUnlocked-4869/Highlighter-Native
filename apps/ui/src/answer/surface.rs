@@ -496,6 +496,7 @@ impl Answer {
 
 impl Render for Answer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_drag(w, cx);
         div()
             .size_full()
             .flex()
@@ -511,7 +512,7 @@ impl Render for Answer {
                 if event.dragging() && w.is_window_active() {
                     this.drag_to(event.position, false, cx);
                 } else {
-                    this.scrollbar = None;
+                    this.stop_drag();
                 }
             }))
             .on_mouse_up(

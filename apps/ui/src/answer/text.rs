@@ -5,7 +5,7 @@ use gpui::{
     Div, HighlightStyle, MouseButton, MouseDownEvent, Pixels, Point, SharedString, StyledText,
     TextLayout,
 };
-use std::{ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 mod blocks;
 mod render;
@@ -181,6 +181,20 @@ pub(super) struct Selection {
     end: usize,
     click: bool,
     layout: Option<Rc<[Region]>>,
+    edge: Option<Edge>,
+}
+
+struct Edge {
+    pointer: Point<Pixels>,
+    time: Instant,
+    target: Rc<RefCell<Option<Target>>>,
+}
+
+struct Target {
+    part: Part,
+    layout: Rc<[Region]>,
+    position: Point<Pixels>,
+    distance: Pixels,
 }
 
 impl Selection {
@@ -250,6 +264,7 @@ impl Answer {
             end: 0,
             click: false,
             layout: None,
+            edge: None,
         });
         cx.notify();
     }
@@ -291,6 +306,46 @@ impl Answer {
             .as_ref()
             .and_then(|s| s.range(part, &doc.text));
         let (body, layout) = doc.render(selected);
+        let mut body = body;
+        if let Some(edge) = self.selection.as_ref().and_then(|s| s.edge.as_ref()) {
+            // Only painted text is eligible. Using the content mask excludes
+            // lines clipped inside the source and collapsed reasoning boxes.
+            let target = edge.target.clone();
+            let pointer = edge.pointer;
+            let current = layout.clone();
+            body = body.relative().child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let visible = bounds.intersect(&w.content_mask().bounds);
+                        if current.is_empty()
+                            || visible.size.height <= px(0.)
+                            || visible.size.width <= px(0.)
+                        {
+                            return;
+                        }
+                        let y = pointer.y.clamp(
+                            visible.top(),
+                            (visible.bottom() - px(0.5)).max(visible.top()),
+                        );
+                        let distance = (pointer.y - y).abs();
+                        let mut nearest = target.borrow_mut();
+                        if nearest.as_ref().is_none_or(|item| item.distance > distance) {
+                            *nearest = Some(Target {
+                                part,
+                                layout: current.clone(),
+                                position: gpui::point(pointer.x, y),
+                                distance,
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full(),
+            );
+        }
         let dragging = layout.clone();
         let release = layout.clone();
         body.cursor_text()
@@ -341,12 +396,67 @@ impl Answer {
                         end,
                         click: inside && !e.modifiers.shift && e.click_count == 1,
                         layout: (e.click_count == 1).then(|| layout.clone()),
+                        edge: None,
                     });
                     w.focus(&this.focus, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
+    }
+
+    pub(super) fn stop_drag(&mut self) {
+        self.scrollbar = None;
+        if let Some(selection) = &mut self.selection {
+            selection.layout = None;
+            selection.edge = None;
+        }
+    }
+
+    pub(super) fn prepare_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edge) = self.selection.as_mut().and_then(|s| s.edge.as_mut()) {
+            edge.target = Rc::default();
+            cx.on_next_frame(w, Self::drag_frame);
+        }
+    }
+
+    fn drag_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !w.is_window_active() {
+            self.stop_drag();
+            return;
+        }
+        if self.scrollbar.is_some() {
+            return;
+        }
+        let Some(mut edge) = self.selection.as_mut().and_then(|s| s.edge.take()) else {
+            return;
+        };
+        let Some(selection) = self.selection.as_ref().filter(|s| s.layout.is_some()) else {
+            return;
+        };
+        let mut part = selection.end_part;
+        if let Some(target) = edge.target.take()
+            && let Some(doc) = self.doc(target.part)
+            && let Some((end, _)) = render::hit(&target.layout, &doc.text, target.position)
+            && let Some(s) = &mut self.selection
+        {
+            part = target.part;
+            if s.end_part != part || s.end != end {
+                s.end_part = part;
+                s.end = end;
+                cx.notify();
+            }
+            s.layout = Some(target.layout);
+        }
+        let now = Instant::now();
+        let elapsed = now.duration_since(edge.time).as_secs_f32().min(0.05);
+        if self.scroll_selection(part, edge.pointer, px((elapsed * 560.).max(1.)))
+            && let Some(s) = &mut self.selection
+        {
+            edge.time = now;
+            s.edge = Some(edge);
+            cx.notify();
+        }
     }
 
     // Use the layout under the pointer, not an offscreen or stale layout
@@ -377,6 +487,21 @@ impl Answer {
     }
 
     pub(super) fn extend(&mut self, pos: Point<Pixels>, released: bool, cx: &mut Context<Self>) {
+        if released
+            && let Some(s) = &mut self.selection
+            && let Some(edge) = s.edge.take()
+            && !self.scroll.bounds().contains(&pos)
+            && let Some(target) = edge.target.take()
+            && let Some(doc) = self.doc(target.part)
+            && let Some((end, _)) = render::hit(&target.layout, &doc.text, target.position)
+            && let Some(s) = &mut self.selection
+        {
+            s.end_part = target.part;
+            s.end = end;
+            s.layout = None;
+            cx.notify();
+            return;
+        }
         let Some(s) = &self.selection else {
             return;
         };
@@ -400,13 +525,25 @@ impl Answer {
         {
             cx.open_url(link);
         }
-        if !released && (!s.click || end != s.anchor) && self.scroll_selection(s.end_part, pos) {
-            cx.notify();
-        }
-        if end == s.end && !released {
+        let start = !released
+            && (!s.click || end != s.anchor)
+            && s.edge.is_none()
+            && self.scroll_selection(s.end_part, pos, px(6.));
+        if !start && s.edge.is_none() && end == s.end && !released {
             return;
         }
         if let Some(s) = &mut self.selection {
+            if start {
+                s.edge = Some(Edge {
+                    pointer: pos,
+                    time: Instant::now(),
+                    target: Rc::default(),
+                });
+                self.follow_stream = false;
+                s.click = false;
+            } else if let Some(edge) = &mut s.edge {
+                edge.pointer = pos;
+            }
             if end != s.anchor || s.part != s.end_part {
                 self.follow_stream = false;
                 s.click = false;
