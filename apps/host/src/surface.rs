@@ -1676,9 +1676,6 @@ fn pin_pixels(
 }
 
 fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
-    if c.pinned {
-        c.zoom.configure();
-    }
     let a = c.screen;
 
     unsafe {
