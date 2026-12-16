@@ -4,10 +4,9 @@
 use super::{ffmpeg, playback, verify};
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Read, Seek, Write},
+    io::{self, BufReader, Seek, Write},
     os::windows::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::Path,
 };
 
 #[path = "webm.rs"]
@@ -46,58 +45,8 @@ impl Journal {
     }
 }
 
-// A failed attempt owns only this new subdirectory. Never unlink an existing
-// recording, an older result, or another process's staging area.
-struct Candidate(PathBuf);
-impl Candidate {
-    fn new(input: &Path) -> io::Result<Self> {
-        let dir = input.with_file_name(format!("checking-{}", std::process::id()));
-        fs::create_dir(&dir)?;
-        Ok(Self(dir.join("candidate.webm")))
-    }
-}
-impl Drop for Candidate {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        if let Some(dir) = self.0.parent() {
-            let _ = fs::remove_dir(dir);
-        }
-    }
-}
-
-const COPY_TRACKS: [&str; 6] = ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"];
-
-// One line per stream, independent of clip length. Hash encoded packet
-// payloads, since WebM headers, indexes and interleaving change during remux.
-fn hash_tracks(command: &mut Command) -> &mut Command {
-    command
-        .args(COPY_TRACKS)
-        .args(["-f", "streamhash", "-hash", "sha256", "pipe:1"])
-        .stdout(Stdio::piped())
-}
-
-fn check_tracks(expected: &[u8], actual: &[u8]) -> io::Result<()> {
-    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let mut lines = std::str::from_utf8(expected)
-        .map_err(io::Error::other)?
-        .lines();
-    for label in ["0,v,SHA256=", "1,a,SHA256="] {
-        let hash = lines.next().and_then(|s| s.strip_prefix(label));
-        if !hash.is_some_and(|h| {
-            h.len() == 64
-                && h.bytes().all(|b| b.is_ascii_hexdigit())
-                && !h.eq_ignore_ascii_case(EMPTY)
-        }) {
-            return Err(io::Error::other(
-                "missing recovery packets or invalid stream hash",
-            ));
-        }
-    }
-    if lines.next().is_some() || actual != expected {
-        return Err(io::Error::other("recovered packet payload mismatch"));
-    }
-    Ok(())
-}
+#[path = "remux.rs"]
+mod remux;
 
 pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
     let input = Path::new(path);
@@ -129,41 +78,22 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
         scan.clusters, prefix
     );
     source.rewind()?;
-    let candidate = Candidate::new(input)?;
+    let candidate = remux::Candidate::new(
+        input
+            .parent()
+            .ok_or(io::Error::other("missing recording folder"))?,
+    )?;
     let tmp = candidate
         .0
         .to_str()
         .ok_or(io::Error::other("invalid candidate path"))?;
-    // Fork the demuxed tracks into a hash sink in the same FFmpeg pass.
-    // Only these two fixed-size digests go to stdout while we feed stdin.
-    let mut command = ffmpeg();
-    command
-        .args([
-            "-protocol_whitelist",
-            "pipe",
-            "-f",
-            "matroska",
-            "-i",
-            "pipe:0",
-        ])
-        .args(COPY_TRACKS)
-        .arg(tmp)
-        .stdin(Stdio::piped());
-    let mut remux = hash_tracks(&mut command).spawn()?;
-    let mut pipe = remux.stdin.take().unwrap();
-    let written = io::copy(&mut Read::take(&mut source, prefix), &mut pipe);
-    drop(pipe);
-    let original = remux.wait_with_output()?;
-    if written? != prefix || !original.status.success() {
-        return Err(io::Error::other("repair failed"));
-    }
-    let repaired = hash_tracks(ffmpeg().args(["-xerror", "-i", tmp]))
-        .spawn()?
-        .wait_with_output()?;
-    if !repaired.status.success() {
-        return Err(io::Error::other("cannot read repaired packets"));
-    }
-    check_tracks(&original.stdout, &repaired.stdout)?;
+    remux::copy_verified(
+        &mut source,
+        prefix,
+        tmp,
+        ffmpeg(),
+        std::process::Command::spawn,
+    )?;
     verify(tmp)?;
     let recovered = playback::verified_prefix(tmp)?;
     if submitted.is_some_and(|n| recovered > n) {
@@ -179,8 +109,9 @@ pub fn restore(path: &str, submitted: Option<u32>) -> io::Result<u32> {
 
 #[cfg(test)]
 mod tests {
+    use super::remux::check_tracks;
     use super::*;
-    use std::io::Cursor;
+    use std::{io::Cursor, path::PathBuf};
     const HEADER: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff];
     const BLOCK: &[u8] = &[0x1f, 0x43, 0xb6, 0x75, 0x85, 0x1f, 0x43, 0xb6, 0x75, 0x81];
     #[test]

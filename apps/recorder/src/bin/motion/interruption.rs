@@ -82,7 +82,14 @@ fn packet_counts(
         .ok_or(io::Error::other("missing motion track"))
 }
 
-pub fn inspect(dir: &Path) -> io::Result<()> {
+pub(super) struct Interrupted {
+    pub source: File,
+    pub slots: super::Slots,
+    pub fps: u32,
+    pub prefix: u64,
+}
+
+pub(super) fn open_failed(dir: &Path) -> io::Result<Interrupted> {
     let dir = recording_dir(dir)?;
     let open = |name: &str| {
         File::options()
@@ -140,9 +147,24 @@ pub fn inspect(dir: &Path) -> io::Result<()> {
         size - scan.complete
     );
     source.rewind()?;
+    Ok(Interrupted {
+        source,
+        slots,
+        fps,
+        prefix: scan.complete,
+    })
+}
+
+pub fn inspect(dir: &Path) -> io::Result<()> {
+    let Interrupted {
+        source,
+        slots,
+        fps,
+        prefix,
+    } = open_failed(dir)?;
     let guard = Guard::start(None)?;
-    let (video, audio) = packet_counts(&guard, source.take(scan.complete), scan.complete, fps)?;
-    let logged = u64::from(n + fps);
+    let (video, audio) = packet_counts(&guard, source.take(prefix), prefix, fps)?;
+    let logged = slots.ids.len() as u64 + u64::from(fps);
     println!(
         "video_packets={video} audio_packets={audio} logged_with_preroll={logged} packet_deficit={} packet_excess={} decoded=false",
         logged.saturating_sub(video),

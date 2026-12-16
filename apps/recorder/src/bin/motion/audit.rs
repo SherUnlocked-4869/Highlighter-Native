@@ -12,6 +12,8 @@ use std::{
 mod coverage;
 #[path = "interruption.rs"]
 pub(super) mod interruption;
+#[path = "rescue.rs"]
+pub(super) mod rescue;
 #[path = "timing.rs"]
 mod timing;
 

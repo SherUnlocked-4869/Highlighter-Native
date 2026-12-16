@@ -317,6 +317,11 @@ fn take(
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, dir, output] = args.as_slice()
+        && flag == "--recover-prefix"
+    {
+        return audit::rescue::recover(Path::new(dir), Path::new(output));
+    }
     if let [flag, dir] = args.as_slice() {
         match flag.as_str() {
             "--audit" => return audit::existing(Path::new(dir)),
@@ -339,7 +344,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "--short | --preview | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR",
+                "--short | --preview | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR | --recover-prefix DIR NEW.webm",
             ));
         }
     };
