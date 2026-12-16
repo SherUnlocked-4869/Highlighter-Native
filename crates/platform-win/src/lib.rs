@@ -1,8 +1,9 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("Highlighter Native requires Windows 11 x64");
 
-mod transitions;
 mod clipboard;
+pub mod session;
+mod transitions;
 pub use clipboard::ClipboardPolicy;
 pub use transitions::Opening;
 

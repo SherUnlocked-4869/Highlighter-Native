@@ -1,0 +1,290 @@
+//! Single-flight transfers on the two private handles inherited from UiChild.
+//! A broken exchange invalidates the link. Never replay a possibly stored item.
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::windows::{ffi::OsStringExt, io::BorrowedHandle},
+    path::PathBuf,
+};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+    Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+    System::{Console::*, Pipes::GetNamedPipeServerProcessId, Threading::*},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Kind {
+    Text = 1,
+    Panel = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Ack {
+    Stored = 1,
+    Busy = 2,
+    Rejected = 3,
+}
+
+pub enum Offer {
+    Text(String),
+    Dib(Vec<u8>),
+}
+
+const TEXT: u8 = 1;
+const DIB: u8 = 2;
+const UNITS: usize = 4096;
+const HEADER: usize = 40;
+const MAX_DIB: usize = HEADER + 9_000_000 * 4;
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+fn valid_text(text: &str) -> bool {
+    text.len() <= UNITS * 3
+        && !text.trim().is_empty()
+        && !text.contains('\0')
+        && text.encode_utf16().count() <= UNITS
+}
+
+fn valid_dib(bytes: &[u8]) -> bool {
+    if !(HEADER + 4..=MAX_DIB).contains(&bytes.len()) {
+        return false;
+    }
+    let field = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    let size = (bytes.len() - HEADER) as u32;
+    field(0) == HEADER as u32
+        && field(4).checked_mul(field(8)) == Some(size / 4)
+        && size.is_multiple_of(4)
+        && field(12) == (32 << 16) | 1
+        && field(16) == 0
+        && field(20) == size
+        && bytes[24..HEADER] == [0; 16]
+}
+
+// A command-line switch alone must never route a selection to a terminal,
+// file, or an unrelated process's redirection pipe.
+fn inherited() -> io::Result<(File, File)> {
+    let (input, output) = unsafe {
+        let from_std = |id| -> io::Result<File> {
+            let h = GetStdHandle(id);
+            if h.is_null() || h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_PIPE {
+                return Err(invalid());
+            }
+            Ok(File::from(
+                BorrowedHandle::borrow_raw(h).try_clone_to_owned()?,
+            ))
+        };
+        (from_std(STD_INPUT_HANDLE)?, from_std(STD_OUTPUT_HANDLE)?)
+    };
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    unsafe {
+        use std::os::windows::io::AsRawHandle;
+        let mut pid = 0;
+        if GetNamedPipeServerProcessId(output.as_raw_handle(), &mut pid) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let read = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if read == 0 {
+            return Err(invalid());
+        }
+    }
+    let host =
+        PathBuf::from(std::ffi::OsString::from_wide(&path[..len as usize])).canonicalize()?;
+    let here = std::env::current_exe()?.canonicalize()?;
+    if !["highlighter-host.exe", "highlighter-native.exe"]
+        .iter()
+        .any(|name| {
+            host.parent() == here.parent()
+                && host
+                    .file_name()
+                    .is_some_and(|file| file.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
+        })
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok((input, output))
+}
+
+pub struct Pipe {
+    input: Box<dyn Read + Send>,
+    output: Box<dyn Write + Send>,
+    kind: Kind,
+    sender: bool,
+    serial: Option<u32>,
+    awaiting: Option<u32>,
+}
+
+impl Pipe {
+    pub fn connect(kind: Kind) -> io::Result<Self> {
+        let (input, output) = inherited()?;
+        Self::open(input, output, kind, false)
+    }
+
+    pub fn host(
+        input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+        kind: Kind,
+    ) -> io::Result<Self> {
+        Self::open(input, output, kind, true)
+    }
+
+    fn open(
+        mut input: impl Read + Send + 'static,
+        mut output: impl Write + Send + 'static,
+        kind: Kind,
+        host: bool,
+    ) -> io::Result<Self> {
+        let challenge = [b'H', b'L', 1, kind as u8];
+        let ready = [b'O', b'K', 1, kind as u8];
+        let mut got = [0; 4];
+        if host {
+            output.write_all(&challenge)?;
+            output.flush()?;
+            input.read_exact(&mut got)?;
+            if got != ready {
+                return Err(invalid());
+            }
+        } else {
+            input.read_exact(&mut got)?;
+            if got != challenge {
+                return Err(invalid());
+            }
+            output.write_all(&ready)?;
+            output.flush()?;
+        }
+        Ok(Self {
+            input: Box::new(input),
+            output: Box::new(output),
+            kind,
+            sender: host == (kind == Kind::Panel),
+            serial: Some(1),
+            awaiting: None,
+        })
+    }
+
+    pub fn offer_text(&mut self, text: &str) -> io::Result<Ack> {
+        if !valid_text(text) {
+            return Err(invalid());
+        }
+        self.send(TEXT, text.as_bytes())
+    }
+
+    pub fn offer_dib(&mut self, bytes: &[u8]) -> io::Result<Ack> {
+        if self.kind != Kind::Panel || !valid_dib(bytes) {
+            return Err(invalid());
+        }
+        self.send(DIB, bytes)
+    }
+
+    fn send(&mut self, tag: u8, bytes: &[u8]) -> io::Result<Ack> {
+        if !self.sender {
+            return Err(invalid());
+        }
+        let serial = self.serial.take().ok_or_else(invalid)?;
+        self.output.write_all(&serial.to_le_bytes())?;
+        self.output.write_all(&[tag])?;
+        self.output.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        self.output.write_all(bytes)?;
+        self.output.flush()?;
+        let mut response = [0; 5];
+        self.input.read_exact(&mut response)?;
+        if response[..4] != serial.to_le_bytes() {
+            return Err(invalid());
+        }
+        let ack = match response[4] {
+            1 => Ack::Stored,
+            2 => Ack::Busy,
+            3 => Ack::Rejected,
+            _ => return Err(invalid()),
+        };
+        self.serial = serial.checked_add(1);
+        Ok(ack)
+    }
+
+    pub fn receive(&mut self) -> io::Result<Offer> {
+        if self.sender {
+            return Err(invalid());
+        }
+        let serial = self.serial.take().ok_or_else(invalid)?;
+        let mut header = [0; 9];
+        self.input.read_exact(&mut header)?;
+        if header[..4] != serial.to_le_bytes() {
+            return Err(invalid());
+        }
+        let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
+        let offer = match header[4] {
+            TEXT if (1..=UNITS * 3).contains(&len) => {
+                let mut bytes = vec![0; len];
+                self.input.read_exact(&mut bytes)?;
+                let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+                if !valid_text(&text) {
+                    return Err(invalid());
+                }
+                Offer::Text(text)
+            }
+            DIB if self.kind == Kind::Panel && (HEADER + 4..=MAX_DIB).contains(&len) => {
+                let mut bytes = vec![0; len];
+                self.input.read_exact(&mut bytes)?;
+                if !valid_dib(&bytes) {
+                    return Err(invalid());
+                }
+                Offer::Dib(bytes)
+            }
+            _ => return Err(invalid()),
+        };
+        self.awaiting = Some(serial);
+        Ok(offer)
+    }
+
+    pub fn respond(&mut self, ack: Ack) -> io::Result<()> {
+        let serial = self.awaiting.take().ok_or_else(invalid)?;
+        self.output.write_all(&serial.to_le_bytes())?;
+        self.output.write_all(&[ack as u8])?;
+        self.output.flush()?;
+        self.serial = serial.checked_add(1);
+        Ok(())
+    }
+}
+
+#[test]
+fn session_pipe_rejects_crossed_roles_wrong_receipts_and_oversized_frames() {
+    use io::Cursor;
+    let host = |data: &[u8], kind| Pipe::host(Cursor::new(data.to_vec()), io::sink(), kind);
+    assert!(host(b"OK\x01\x01", Kind::Panel).is_err());
+    let mut panel = host(b"OK\x01\x02\x02\0\0\0\x01", Kind::Panel).unwrap();
+    assert!(!valid_text(&"🖼".repeat(2049)));
+    assert!(!valid_text("a\0b"));
+    assert!(panel.offer_text("内容").is_err());
+    assert!(panel.serial.is_none());
+    for frame in [
+        b"\x02\x2c\0\0\0",
+        b"\x01\xff\xff\xff\xff",
+        b"\x03\x01\0\0\0",
+    ] {
+        let mut data = b"OK\x01\x01\x01\0\0\0".to_vec();
+        data.extend_from_slice(frame);
+        let mut source = host(&data, Kind::Text).unwrap();
+        assert!(matches!(source.receive(), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+        assert!(source.respond(Ack::Stored).is_err());
+    }
+    let (r1, w1) = io::pipe().unwrap();
+    let (r2, w2) = io::pipe().unwrap();
+    let receiver = std::thread::spawn(move || {
+        let mut source = Pipe::host(r1, w2, Kind::Text).unwrap();
+        assert!(matches!(source.receive(), Ok(Offer::Text(s)) if s == " 原文\n🙂"));
+        source.respond(Ack::Busy).unwrap();
+        assert!(source.respond(Ack::Stored).is_err());
+    });
+    let mut toolbar = Pipe::open(r2, w1, Kind::Text, false).unwrap();
+    assert_eq!(toolbar.offer_text(" 原文\n🙂").unwrap(), Ack::Busy);
+    receiver.join().unwrap();
+}
