@@ -217,7 +217,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 });
                 if drag {
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
-                } else {
+                } else if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE == 0 {
                     SetCapture(hwnd);
                 }
             }
@@ -364,7 +364,7 @@ pub fn open(owner: HWND, quiet: bool) {
         };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | if quiet { WS_EX_NOACTIVATE } else { 0 },
             CLASS,
             CLASS,
             WS_POPUP,
@@ -385,7 +385,8 @@ pub fn open(owner: HWND, quiet: bool) {
         UpdateWindow(hwnd);
     }
 }
-pub fn smoke() {
+pub fn smoke(index: usize) {
+    use windows_sys::Win32::System::Threading::*;
     let start = std::time::Instant::now();
     open(null_mut(), true);
     unsafe {
@@ -411,6 +412,8 @@ pub fn smoke() {
         let mut ok = false;
         update(|c| {
             ok = c.pinned
+                && r.left == c.screen.x + 100
+                && r.top == c.screen.y + 100
                 && r.right - r.left == 500
                 && r.bottom - r.top == 250
                 && c.caption == ['中' as u16]
@@ -420,7 +423,12 @@ pub fn smoke() {
         if !ok || CANVAS.with_borrow(Option::is_some) {
             std::process::exit(7)
         }
-        println!("capture_to_update_us={}", elapsed.as_micros());
+        println!(
+            "{index},{},{},{}",
+            elapsed.as_micros(),
+            GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+            GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)
+        );
     }
 }
 

@@ -180,8 +180,11 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
     let flag = |name: &str| std::env::args_os().any(|a| a == name);
     let lifecycle = flag("--lifecycle");
     let bench = flag("--bench") || lifecycle;
-    if flag("--surface-smoke") {
-        surface::smoke();
+    if flag("--surface-smoke") || flag("--surface-stress") {
+        println!("iteration,capture_to_update_us,gdi_objects,user_objects");
+        for index in 0..if flag("--surface-stress") { 100 } else { 1 } {
+            surface::smoke(index);
+        }
         return;
     }
     let layout = flag("--layout-probe");
