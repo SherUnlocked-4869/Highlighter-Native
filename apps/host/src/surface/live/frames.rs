@@ -97,11 +97,16 @@ impl Drop for Worker {
 impl Worker {
     pub(super) fn open(hwnd: usize, source: Source, rate: u32) -> Result<Self, State> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
-        ALLOCATED
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < 2).then_some(n + 1)
-            })
-            .map_err(|_| State::Retry)?;
+        let mut n = ALLOCATED.load(Ordering::Acquire);
+        loop {
+            if n >= 2 {
+                return Err(State::Retry);
+            }
+            match ALLOCATED.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(current) => n = current,
+            }
+        }
         let slot = Slot;
         let delivery = Arc::new(Delivery {
             hwnd,
@@ -119,7 +124,7 @@ impl Worker {
                 if out.stopped.load(Ordering::Acquire) {
                     return;
                 }
-                if let Err(state) = capture(&out, source, rate, tx, rx) {
+                if let Err(state) = capture(Target::Follow(&out, source, rate), tx, rx) {
                     out.post(Err(state));
                 }
             })
@@ -150,21 +155,55 @@ impl Worker {
     }
 }
 
+enum Target<'a> {
+    Follow(&'a Delivery, Source, u32),
+    Snapshot(usize, Instant),
+}
+type Image = (usize, usize, Vec<u8>);
+
+// One focused-window request uses the caller's worker and deadline. Unlike
+// a live pin it reads the full window, including its non-client frame.
+pub(in crate::surface) fn snapshot(hwnd: usize, until: Instant) -> Option<Image> {
+    if Instant::now() >= until {
+        return None;
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    capture(Target::Snapshot(hwnd, until), tx, rx)
+        .ok()
+        .flatten()
+}
+
 fn capture(
-    out: &Delivery,
-    source: Source,
-    rate: u32,
+    target: Target<'_>,
     tx: mpsc::SyncSender<()>,
     rx: mpsc::Receiver<()>,
-) -> Result<(), State> {
+) -> Result<Option<Image>, State> {
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
     }
     let _runtime = Runtime;
-    source.status()?;
+    let (window, source, rate, out, until) = match target {
+        Target::Follow(delivery, src, hz) => {
+            src.status()?;
+            (
+                src.window,
+                Some(src),
+                hz,
+                Some(delivery),
+                Instant::now() + Duration::from_secs(5),
+            )
+        }
+        Target::Snapshot(hwnd, until) => (hwnd, None, 1, None, until),
+    };
+    let stopped = || {
+        out.map_or_else(
+            || Instant::now() >= until,
+            |delivery| delivery.stopped.load(Ordering::Acquire),
+        )
+    };
     let item: GraphicsCaptureItem = unsafe {
         factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?
-            .CreateForWindow(HWND(source.window as _))?
+            .CreateForWindow(HWND(window as _))?
     };
     let size = item.Size()?;
     if !(1..=16384).contains(&size.Width)
@@ -173,7 +212,16 @@ fn capture(
     {
         return Err(State::Unavailable);
     }
-    let crop = source.region(size.Width, size.Height)?;
+    let crop = if let Some(source) = source {
+        source.region(size.Width, size.Height)?
+    } else {
+        super::Area {
+            x: 0,
+            y: 0,
+            w: size.Width,
+            h: size.Height,
+        }
+    };
     let mut device = None;
     let mut context = None;
     unsafe {
@@ -215,14 +263,16 @@ fn capture(
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         &winrt,
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        2,
+        if source.is_some() { 2 } else { 1 },
         size,
     )?;
     let session = pool.CreateCaptureSession(&item)?;
     session.SetIsCursorCaptureEnabled(false)?;
-    let _ = session.SetMinUpdateInterval(TimeSpan {
-        Duration: 10_000_000 / i64::from(rate),
-    });
+    if source.is_some() {
+        let _ = session.SetMinUpdateInterval(TimeSpan {
+            Duration: 10_000_000 / i64::from(rate),
+        });
+    }
     let pending = Arc::new(Mutex::new(None));
     let slot = pending.clone();
     let arrived = tx.clone();
@@ -250,9 +300,9 @@ fn capture(
             Ok(())
         },
     ));
-    let result = (|| -> Result<(), State> {
-        if out.stopped.load(Ordering::Acquire) {
-            return Ok(());
+    let result = (|| -> Result<Option<Image>, State> {
+        if stopped() {
+            return Ok(None);
         }
         session.StartCapture()?;
         let interval = Duration::from_nanos(1_000_000_000 / u64::from(rate));
@@ -260,22 +310,24 @@ fn capture(
         let mut initial = true;
         loop {
             if initial {
-                rx.recv_timeout(Duration::from_secs(5))
+                rx.recv_timeout(until.saturating_duration_since(Instant::now()))
                     .map_err(|_| State::Retry)?;
             } else {
                 rx.recv().map_err(|_| State::Retry)?;
             }
-            if out.stopped.load(Ordering::Acquire) {
-                return Ok(());
+            if stopped() {
+                return Ok(None);
             }
             if let Some(delay) = next.checked_duration_since(Instant::now()) {
                 thread::park_timeout(delay);
             }
-            if out.stopped.load(Ordering::Acquire) {
-                return Ok(());
+            if stopped() {
+                return Ok(None);
             }
             if closed.load(Ordering::Acquire) {
-                source.status()?;
+                if let Some(source) = source {
+                    source.status()?;
+                }
                 return Err(State::Retry);
             }
             let Some(frame) = pending.lock().unwrap_or_else(|e| e.into_inner()).take() else {
@@ -286,7 +338,11 @@ fn capture(
             if (actual.Width, actual.Height) != (size.Width, size.Height) {
                 return Err(State::Retry);
             }
-            let a = source.region(size.Width, size.Height)?;
+            let a = if let Some(source) = source {
+                source.region(size.Width, size.Height)?
+            } else {
+                crop
+            };
             let region = D3D11_BOX {
                 left: a.x as u32,
                 top: a.y as u32,
@@ -306,11 +362,13 @@ fn capture(
             frame.Close()?;
             let row = crop.w as usize * 4;
             let mut bytes = out
-                .mailbox
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .spare
-                .take()
+                .and_then(|out| {
+                    out.mailbox
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .spare
+                        .take()
+                })
                 .unwrap_or_default();
             bytes.resize(row * crop.h as usize, 0);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -330,7 +388,11 @@ fn capture(
                 }
                 context.Unmap(&staging, 0);
             }
-            out.post(Ok(bytes));
+            if let Some(out) = out {
+                out.post(Ok(bytes));
+            } else {
+                return Ok(Some((crop.w as usize, crop.h as usize, bytes)));
+            }
         }
     })();
     let _ = pool.RemoveFrameArrived(token);

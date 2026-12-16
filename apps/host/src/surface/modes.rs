@@ -3,10 +3,22 @@
 use super::*;
 use crate::home::{CAPTURE, REGION_DELAY, REGION_FOCUS, REGION_FULL, REGION_LONG};
 use std::sync::atomic::{AtomicBool, Ordering};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 
 const DELAY: usize = 0x4341;
 static BUSY: AtomicBool = AtomicBool::new(false);
+pub(crate) const FAILURE: u32 = WM_APP + 94;
+
+pub(crate) fn failed(code: usize) {
+    crate::tools::surface_notice(match code {
+        1 => "捕获焦点窗口超时",
+        2 => "窗口或剪贴板已变，未复制",
+        3 => "无法写入剪贴板，未复制",
+        4 => "图片已写入，剪贴板关闭失败",
+        _ => "无法捕获焦点窗口",
+    });
+}
 
 pub(crate) fn append(m: HMENU, game: bool) -> bool {
     unsafe {
@@ -123,19 +135,46 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
                     && std::time::Instant::now() < until
                     && unsafe { IsWindow(host) != 0 }
             };
-            if !valid() {
-                return;
-            }
-            let mut canvas = match Canvas::allocate_dib(rect, BitmapSource::Blank) {
-                Some(c) => c,
-                None => return,
+            let prior = (prior.0, old as HWND);
+            let unchanged = || {
+                valid() && prior == unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) }
             };
-            if unsafe { PrintWindow(target, canvas.dc, 2) } == 0 || !valid() {
-                return;
-            }
-            canvas.selection = Area { x: 0, y: 0, ..rect };
-            if let Some(data) = dib::Packed::render(&canvas) {
-                let _ = data.copy_capture(host, (prior.0, old as HWND), valid);
+            let picture = if unchanged() {
+                printed(target, rect)
+            } else {
+                None
+            };
+            // Resolve exactly the original HWND, even if it is obscured now.
+            // Never use a rectangle from a newly foreground desktop or window.
+            let picture = picture.or_else(|| {
+                if !unchanged() {
+                    return None;
+                }
+                let (w, h, mut pixels) = live::snapshot(target as usize, until)?;
+                if !unchanged() {
+                    return None;
+                }
+                packed(w, h, &mut pixels)
+            });
+            let code = if std::time::Instant::now() >= until {
+                1
+            } else if !unchanged() {
+                2
+            } else if let Some(image) = picture {
+                match image.copy_capture(host, prior, valid) {
+                    Ok(()) => return,
+                    Err("窗口或剪贴板已变，未复制" | "窗口已切换，未复制") => {
+                        2
+                    }
+                    Err("图片已写入，剪贴板关闭失败") => 4,
+                    Err(_) => 3,
+                }
+            } else {
+                0
+            };
+            // Notices are owned by the host thread, not the capture worker.
+            unsafe {
+                PostMessageW(host, FAILURE, code, 0);
             }
         });
     if worker.is_err() {
@@ -144,17 +183,73 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
     }
 }
 
+fn printed(hwnd: HWND, rect: Area) -> Option<dib::Packed> {
+    if unsafe { IsHungAppWindow(hwnd) } != 0 {
+        return None;
+    }
+    let canvas = Canvas::allocate_dib(rect, BitmapSource::Blank)?;
+    unsafe {
+        if PrintWindow(hwnd, canvas.dc, 2) == 0 || GdiFlush() == 0 {
+            return None;
+        }
+        let mut bitmap = DIBSECTION::default();
+        let size = size_of::<DIBSECTION>() as i32;
+        if GetObjectW(canvas.bmp, size, (&raw mut bitmap).cast()) != size
+            || bitmap.dsBm.bmBits.is_null()
+            || bitmap.dsBm.bmWidthBytes != rect.w * 4
+            || bitmap.dsBm.bmHeight.unsigned_abs() != rect.h as u32
+            || bitmap.dsBmih.biBitCount != 32
+        {
+            return None;
+        }
+        // This worker alone owns the top-down DIB until packing has finished.
+        let pixels = std::slice::from_raw_parts_mut(
+            bitmap.dsBm.bmBits.cast::<u8>(),
+            (rect.w * rect.h * 4) as usize,
+        );
+        packed(rect.w as usize, rect.h as usize, pixels)
+    }
+}
+
+fn packed(width: usize, height: usize, pixels: &mut [u8]) -> Option<dib::Packed> {
+    if width == 0 || height == 0 || pixels.len() != width * height * 4 {
+        return None;
+    }
+    // Same near-black threshold as the original 32 x 32 blank-frame check.
+    // Work on the raw BGRA surface, without a PNG encode/decode round trip.
+    let (columns, rows) = (width.min(32), height.min(32));
+    let visible = (0..rows).any(|r| {
+        let y = (2 * r + 1) * height / (2 * rows);
+        (0..columns).any(|c| {
+            let x = (2 * c + 1) * width / (2 * columns);
+            let i = (y * width + x) * 4;
+            pixels[i..i + 3].iter().any(|v| *v > 2)
+        })
+    });
+    if !visible {
+        return None;
+    }
+    for px in pixels.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    dib::Packed::from_top_down(width, height, pixels)
+}
+
 fn bounds(hwnd: HWND) -> Option<(u32, Area)> {
     unsafe {
         let mut rect = RECT::default();
         let mut pid = 0;
         let mut affinity = 0;
+        let mut cloaked = 0u32;
         if hwnd.is_null()
             || GetWindowThreadProcessId(hwnd, &mut pid) == 0
             || pid == 0
             || pid == std::process::id()
             || IsWindowVisible(hwnd) == 0
             || IsIconic(hwnd) != 0
+            || (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4)
+                == 0
+                && cloaked != 0)
             || GetWindowRect(hwnd, &mut rect) == 0
             || (GetWindowDisplayAffinity(hwnd, &mut affinity) != 0 && affinity != WDA_NONE)
         {

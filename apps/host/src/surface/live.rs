@@ -5,6 +5,7 @@ mod controls;
 mod frames;
 mod source;
 pub(super) use controls::{command, menu, paint};
+pub(super) use frames::snapshot;
 pub(super) use source::prepare;
 use source::{Source, Watch};
 
