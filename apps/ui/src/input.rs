@@ -822,7 +822,7 @@ impl Render for TextInput {
                             .h(px(if self.compact { 32. } else { 38. }))
                             .w_full()
                             .p(px(4.))
-                            .bg(white())
+                            .bg(crate::home::input_background())
                             .child(TextElement { input: cx.entity() }),
                     )
                 }

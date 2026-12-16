@@ -324,7 +324,13 @@ impl Home {
                     .child("自动"),
             )
             .child(title("启动与托盘"))
-            .child(self.toggle_row(OptionId::Start, "开机自动启动", "", self.general.start, cx))
+            .child(self.toggle_row(
+                OptionId::Start,
+                "开机自动启动",
+                "登录时启动到托盘。禁用托盘时打开主窗口。",
+                self.general.start,
+                cx,
+            ))
             .child(self.toggle_row(
                 OptionId::Tray,
                 "启用系统托盘",
