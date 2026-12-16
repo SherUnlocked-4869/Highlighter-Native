@@ -6,6 +6,8 @@ mod audit;
 mod chart;
 #[path = "motion/guard.rs"]
 mod guard;
+#[path = "motion/preview.rs"]
+mod preview;
 use guard::Guard;
 #[path = "../wgc.rs"]
 mod wgc;
@@ -97,7 +99,14 @@ fn encoder(guard: &Guard, soft: bool) -> io::Result<(&'static str, Vec<&'static 
     ))
 }
 
-fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Result<()> {
+fn run(
+    dir: &Path,
+    log: &mut File,
+    fps: u32,
+    seconds: u32,
+    soft: bool,
+    preview: bool,
+) -> io::Result<()> {
     let count = fps * seconds;
     let guard = Guard::start(Some(log.try_clone()?))?;
     let (codec, args) = encoder(&guard, soft)?;
@@ -113,6 +122,9 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         (fps >= 60).then_some(Duration::from_millis(4)),
     )
     .map_err(|e| capture_error(e, producer.finish()))?;
+    let mut live = preview
+        .then(|| preview::Preview::start(producer.hwnd))
+        .transpose()?;
     let path = dir.join("capture.webm");
     let mut times = io::BufWriter::new(File::create_new(dir.join("frames.csv"))?);
     writeln!(times, "slot,source_us,ready_us,write_us,missed_before")?;
@@ -199,6 +211,9 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
             )?;
             received += 1;
             slot = id + 1;
+            if let Some(live) = live.as_mut() {
+                live.submit(id, frame)?;
+            }
             if slot / (fps * 10) > (id - gap) / (fps * 10) {
                 guard.progress();
                 times.flush()?;
@@ -233,7 +248,11 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
     }
     drop(src);
     let drawn = producer.finish();
-    let status = if result.is_err() || flush.is_err() || drawn.is_err() {
+    let presented = live.map(|p| p.finish(slot, log)).transpose();
+    if let Err(e) = &presented {
+        let _ = writeln!(log, "preview_failed={e}");
+    }
+    let status = if result.is_err() || flush.is_err() || drawn.is_err() || presented.is_err() {
         let status = drain_prefix(&mut enc, Duration::from_secs(2));
         let _ = writeln!(
             log,
@@ -247,6 +266,7 @@ fn run(dir: &Path, log: &mut File, fps: u32, seconds: u32, soft: bool) -> io::Re
         return Err(capture_error(e, drawn));
     }
     let drawn = drawn?;
+    presented?;
     let status = status?;
     if !status.success() {
         return Err(io::Error::other(format!(
@@ -356,7 +376,7 @@ fn main() -> io::Result<()> {
         }
     }
     let (fps, seconds, soft) = match args.first().map(String::as_str) {
-        Some("--short") => (60, 10, false),
+        Some("--short" | "--preview") => (60, 10, false),
         Some("--30m") => (60, 1800, false),
         Some("--2h") => (60, 7200, false),
         Some("--software") => (60, 10, true),
@@ -370,7 +390,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "--short | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR",
+                "--short | --preview | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR",
             ));
         }
     };
@@ -382,7 +402,7 @@ fn main() -> io::Result<()> {
     let dir = std::path::PathBuf::from(format!("{root}-{}", std::process::id()));
     fs::create_dir(&dir)?;
     let mut log = File::create_new(dir.join("result.txt"))?;
-    let result = run(&dir, &mut log, fps, seconds, soft);
+    let result = run(&dir, &mut log, fps, seconds, soft, args[0] == "--preview");
     writeln!(log, "result={result:?}")?;
     result
 }

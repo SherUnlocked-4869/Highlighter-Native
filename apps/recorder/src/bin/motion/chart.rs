@@ -19,7 +19,7 @@ use windows_sys::{
     core::w,
 };
 
-const CLASS: *const u16 = w!("Highlighter.Motion.Secondary");
+pub(super) const CLASS: *const u16 = w!("Highlighter.Motion.Secondary");
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {

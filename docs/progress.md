@@ -25,7 +25,7 @@
 | A-02 | [跨段选择](benchmarks/text-selection-stage-a.md)、[滚动](benchmarks/text-selection-scroll.md)、[IME 定位](benchmarks/ime-geometry.md)、[回收边界](benchmarks/warm-boundary.md)。[两项显式实验](benchmarks/warm-graphics.md)定向 release 与副屏验证通过。空闲释放图形会话私有提交少 38.2 MiB，重开到筛选多 114.945 ms。单独关闭过渡后快速重开计数可见由 264.455 降至 26.705 ms | 两组仅单样本。真实 IME、读屏、前台帧时、设备故障恢复、长期增长仍待验收 |
 | A-03 | 100 次回收与两批 100 轮 GPUI 联测、[负坐标和复制前 DIB](benchmarks/surface-edges.md)、100 次受控跨进程 UIA。[跨屏贴图](benchmarks/pin-display-transition.md)修正拖动起点、保留物理像素并关闭失效编辑器。宿主编译和新增坐标单测通过 | 实机混合 DPI 拖动与热插拔、真实 F1 至首帧、第三方选区和焦点、实鼠穿透、复制完整链路 |
 | A-04 | OCR 在途 300 次、[三种格式内存投递](benchmarks/clipboard-round3.md)、[两种字体识别](benchmarks/ocr-round3.md)。[七段数字独立判读](benchmarks/ocr-seven-segment.md)两目标编译、3 项新增自动化通过，9 种七段图匹配、24 种普通文字图均拒识 | 原 Windows OCR 七段图 54 次失败保留，真实数码管未验。[144 次窗口站创建](benchmarks/clipboard-station.md)均失败，错误 5 / 183。真实系统粘贴、权限和用户新复制保护仍缺 |
-| A-05 | WGC 窗口、区域、整屏、10 分钟片段、双路音频与[暂停校验](benchmarks/av-pause-2026-12-16.md)、[异常恢复](benchmarks/recovery-2026-12-16.md)、[限额故障](benchmarks/disk-fault-2026-12-16.md)、[动态帧复核](benchmarks/motion-audit-2026-12-16.md) | 真实有声双路及回放、设备切换、物理同步、实际磁盘写满、4K 和预览并行、两小时长录 |
+| A-05 | WGC 窗口、区域、整屏、10 分钟片段、双路音频与[暂停校验](benchmarks/av-pause-2026-12-16.md)、[异常恢复](benchmarks/recovery-2026-12-16.md)、[限额故障](benchmarks/disk-fault-2026-12-16.md)、[动态帧复核](benchmarks/motion-audit-2026-12-16.md)。[1080p60 并行预览](benchmarks/motion/live-preview.md)定向 release 与副屏单次 10 秒实测通过，600 槽缺 1，预览 150 次 | 真实有声双路及回放、设备切换、物理同步、实际磁盘写满、4K、长期预览并行、两小时长录 |
 | A-06 | 初步保留 GPUI、原生特殊窗口、独立可回收 UI。样机压缩包在本地 dist 下 | 上述阻断项通过后再决定是否正式采纳和校准工时。当前没有足够的已验收任务样本，不外推执行速度 |
 
 第二轮格式、全特性严格 Clippy、工作区 debug 和 release 编译及 16 项自动化测试通过。实机证据只适用于各行注明的范围。原版只读，未安装、未推送、未改变用户自启动。

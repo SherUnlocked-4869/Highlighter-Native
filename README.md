@@ -71,6 +71,7 @@ cargo build --workspace --release --locked
 | `hl-recorder.exe --wgc-display` | 4 秒覆盖整个副屏的非激活图卡，逐像素匹配后才送入编码器。仅在脱敏副屏运行 |
 | `hl-recorder.exe --wgc-interrupt` | 强停编码器并检查恢复。另用 `--disk-fault` 模拟写满，或从原工作目录用 `--recover .tmp-record-<PID>\capture.webm` 单独恢复 |
 | `motion-lab.exe --short` | 仅捕获副屏自有 1080×1920 窗口，旋转为 1080p60，合成音轨，1 秒预热加 10 秒计量。另有 `--rate 5/16/24/30/60`（任选其一）或 `--software` |
+| `motion-lab.exe --preview` | [并行实时预览](docs/benchmarks/motion/live-preview.md)。同样的 10 秒录制，副屏图卡下方需额外留出 192 像素，320×180 预览每秒最多 15 帧 |
 | `motion-lab.exe --30m` | 在独立证据目录运行，创建 motion-PID 子目录。`--2h` 需额外预留磁盘和解码时间。等 result.txt 末尾成功后才可用 `--audit motion-PID` 只读复核 |
 | `motion-lab.exe --inspect-prefix motion-PID` | [仅检查已失败的录制](docs/benchmarks/motion/failed-prefix.md)。只读取日志、完整 WebM 数据块和包数，保留原件及失败判定 |
 | `audio-probe.exe --av-fixture` | 无需音频设备，用图卡和合成信号测试 10 次暂停及 4 种音轨组合 |
