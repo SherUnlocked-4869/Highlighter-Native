@@ -6,6 +6,50 @@ use std::sync::Arc;
 const MAX_ITEMS: usize = 80;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_PIXELS: usize = 64 * 1024 * 1024;
+const MAX_OCR_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Category {
+    All,
+    Text,
+    Image,
+    Files,
+    Pinned,
+}
+impl Category {
+    pub const TABS: [Self; 5] = [
+        Self::All,
+        Self::Text,
+        Self::Image,
+        Self::Files,
+        Self::Pinned,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Text => "文字",
+            Self::Image => "图片",
+            Self::Files => "文件",
+            Self::Pinned => "置顶",
+        }
+    }
+
+    pub fn shortcut(key: &str) -> Option<Self> {
+        let [digit @ b'1'..=b'5'] = key.as_bytes() else {
+            return None;
+        };
+        Some(Self::TABS[usize::from(digit - b'1')])
+    }
+
+    fn matches(self, item: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Pinned => item.pinned,
+            kind => item.kind() == kind,
+        }
+    }
+}
 
 // GPUI's RenderImage consumes top-down BGRA. Only sample pixels needed
 // for display, including when the source is a large 4K bitmap.
@@ -43,9 +87,17 @@ pub(super) struct Item {
     pub preview: String,
     pub detail: String,
     pub thumbnail: Option<Arc<RenderImage>>,
+    pub ocr: Option<Arc<str>>,
     cost: usize,
 }
 impl Item {
+    fn kind(&self) -> Category {
+        match self.content {
+            Content::Text(_) => Category::Text,
+            Content::Image(_) => Category::Image,
+            Content::Files(_) => Category::Files,
+        }
+    }
     pub fn new(content: Content) -> Result<Self, &'static str> {
         let (cost, preview, detail, thumbnail) = match &content {
             Content::Text(text) => {
@@ -90,6 +142,7 @@ impl Item {
             preview,
             detail,
             thumbnail,
+            ocr: None,
             cost,
         })
     }
@@ -98,7 +151,13 @@ impl Item {
             || self.detail.to_lowercase().contains(q)
             || match &self.content {
                 Content::Text(t) => t.to_lowercase().contains(q),
-                Content::Image(_) => self.preview.contains(q),
+                Content::Image(_) => {
+                    self.preview.contains(q)
+                        || self
+                            .ocr
+                            .as_ref()
+                            .is_some_and(|text| text.to_lowercase().contains(q))
+                }
                 Content::Files(paths) => paths.iter().any(|s| s.to_lowercase().contains(q)),
             }
     }
@@ -114,19 +173,71 @@ pub(super) struct History {
 }
 
 impl History {
+    // The searchable result belongs to the exact bitmap. Removing an item
+    // frees its budget. Never evict a user item just to cache OCR output.
+    pub fn remember_ocr(&mut self, id: usize, text: Arc<str>) -> bool {
+        let used: usize = self
+            .items
+            .iter()
+            .filter_map(|i| i.ocr.as_ref())
+            .map(|s| s.len())
+            .sum();
+        if text.is_empty() || text.len() > MAX_OCR_BYTES.saturating_sub(used) {
+            return false;
+        }
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id) else {
+            return false;
+        };
+        if item.kind() != Category::Image || item.ocr.is_some() {
+            return false;
+        }
+        item.ocr = Some(text);
+        item.detail.push_str("  ·  已识字");
+        true
+    }
     pub fn get(&self, id: usize) -> Option<&Item> {
         self.items.iter().find(|v| v.id == id)
     }
     pub fn len(&self) -> usize {
         self.items.len()
     }
+    #[cfg(any(test, feature = "input-probe"))]
     pub fn filtered(&self, query: &str) -> Vec<usize> {
+        self.filter(query, Category::All).0
+    }
+    pub fn filter(
+        &self,
+        query: &str,
+        category: Category,
+    ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
         let query = query.trim().to_lowercase();
+        let mut counts = [0; Category::TABS.len()];
+        let mut rows = Vec::with_capacity(self.len());
+        // Search the full content just once, even for pinned items that count
+        // towards three tabs. The order still comes from the session history.
+        for item in self.items.iter().filter(|item| item.matches(&query)) {
+            counts[Category::All as usize] += 1;
+            counts[item.kind() as usize] += 1;
+            counts[Category::Pinned as usize] += usize::from(item.pinned);
+            if category.matches(item) {
+                rows.push(item.id);
+            }
+        }
+        (rows, counts)
+    }
+    fn duplicate(&self, incoming: &Item) -> Option<&Item> {
         self.items
             .iter()
-            .filter(|item| item.matches(&query))
-            .map(|v| v.id)
-            .collect()
+            .find(|v| v.cost == incoming.cost && v.content == incoming.content)
+    }
+    pub fn accepts(&self, category: Category, incoming: &Item) -> bool {
+        // A duplicate keeps the original pin. Only that tab needs to compare
+        // payloads before the actual insertion.
+        if category == Category::Pinned {
+            self.duplicate(incoming).unwrap_or(incoming).pinned
+        } else {
+            category.matches(incoming)
+        }
     }
     fn take(&mut self, id: usize) -> Option<Item> {
         let index = self.items.iter().position(|item| item.id == id)?;
@@ -185,6 +296,7 @@ impl History {
             incoming,
             |v| v.pinned || Some(v.id) == preserve,
             "已达容量上限，请先取消部分置顶",
+            None,
         )
     }
     // A direct offer must be immediately visible and must never evict data
@@ -194,23 +306,30 @@ impl History {
         incoming: Item,
         query: &str,
     ) -> Result<usize, &'static str> {
-        if !incoming.matches(&query.trim().to_lowercase()) {
-            return Err("不符合当前搜索，清除搜索词后请重新发送");
-        }
-        self.store(incoming, |_| true, "面板已满，移除部分条目后请重新发送")
+        self.store(
+            incoming,
+            |_| true,
+            "面板已满，移除部分条目后请重新发送",
+            Some(query),
+        )
     }
     fn store(
         &mut self,
         mut incoming: Item,
         kept: impl Fn(&Item) -> bool,
         full: &'static str,
+        query: Option<&str>,
     ) -> Result<usize, &'static str> {
-        if let Some(id) = self
-            .items
-            .iter()
-            .find(|v| v.cost == incoming.cost && v.content == incoming.content)
-            .map(|item| item.id)
+        // A duplicate may only match via the previous recognition result.
+        let existing = self.duplicate(&incoming);
+        if let Some(query) = query
+            && !existing
+                .unwrap_or(&incoming)
+                .matches(&query.trim().to_lowercase())
         {
+            return Err("不符合当前搜索，清除搜索词后请重新发送");
+        }
+        if let Some(id) = existing.map(|item| item.id) {
             let item = self.take(id).unwrap();
             self.place(item);
             return Ok(id);
@@ -249,6 +368,54 @@ impl History {
         self.place(incoming);
         Ok(id)
     }
+}
+
+#[test]
+fn workflow_a_categories_count_query_matches_and_respect_existing_pins() {
+    let mut history = History::default();
+    let text = history.add("A😀 图片".into()).unwrap();
+    history.add("无关".into()).unwrap();
+    let file = || Item::new(Content::Files(vec!["Z:\\样本\\图片.png".into()])).unwrap();
+    let files = history.insert(file()).unwrap();
+    let pixels = Bitmap::from_session_pixels(1, 1, vec![0; 4]).unwrap();
+    let picture = || Item::new(Content::Image(pixels.clone())).unwrap();
+    let image = history.insert(picture()).unwrap();
+    history.pin(files);
+    let expected = [
+        vec![files, image, text],
+        vec![text],
+        vec![image],
+        vec![files],
+        vec![files],
+    ];
+    for (index, expected) in expected.into_iter().enumerate() {
+        let category = Category::shortcut(&(index + 1).to_string()).unwrap();
+        let (rows, counts) = history.filter(" 图片 ", category);
+        assert_eq!(rows, expected);
+        assert_eq!(counts, [3, 1, 1, 1, 1]);
+    }
+    assert!(Category::shortcut("6").is_none());
+    assert!(history.accepts(Category::Pinned, &file()));
+    assert!(!history.accepts(Category::Image, &file()));
+    assert_eq!(history.insert_direct(file(), "图片").unwrap(), files);
+    history.pin(files);
+    assert!(!history.accepts(Category::Pinned, &file()));
+    let result: Arc<str> = "本地识别 Echo".into();
+    assert!(history.remember_ocr(image, result.clone()));
+    assert_eq!(history.filter("echo", Category::Image).0, [image]);
+    assert!(history.filter("echo", Category::Text).0.is_empty());
+    assert_eq!(history.insert_direct(picture(), "ECHO").unwrap(), image);
+    assert!(Arc::ptr_eq(
+        history.get(image).unwrap().ocr.as_ref().unwrap(),
+        &result
+    ));
+    assert_eq!(history.len(), 4);
+    history.remove(image);
+    assert_eq!(Arc::strong_count(&result), 1);
+    assert!(history.filtered("Echo").is_empty());
+    assert!(history.filter("图片", Category::Pinned).0.is_empty());
+    assert_eq!(history.filter("a😀", Category::All).0, [text]);
+    assert_eq!(history.len(), 3);
 }
 
 #[test]

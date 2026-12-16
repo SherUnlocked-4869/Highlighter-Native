@@ -40,7 +40,7 @@ impl Choice {
     };
 
     pub(super) fn released(self, hit: Option<Action>, private: bool) -> Option<Self> {
-        if self.private != private || (private && self.action == Action::Collect) {
+        if self.private != private || (private && self.action.uses_panel()) {
             return Some(Self::CANCEL);
         }
         (hit == Some(self.action)).then_some(self)
@@ -258,9 +258,9 @@ impl Bar {
         bounds: Area,
         count: usize,
         target: Target,
-        collect: bool,
+        connected: bool,
     ) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, count, collect, Some(proc))?;
+        let bar = Self::prepare(monitor, bounds, count, connected, Some(proc))?;
         target.accepts(Target::current()).then(|| bar.reveal())
     }
 
@@ -282,7 +282,7 @@ impl Bar {
         monitor: Area,
         bounds: Area,
         count: usize,
-        collect: bool,
+        connected: bool,
         procedure: WNDPROC,
     ) -> Option<Self> {
         unsafe {
@@ -306,7 +306,7 @@ impl Bar {
             {
                 return None;
             }
-            let layout = Layout::new(dx as i32, collect);
+            let layout = Layout::new(dx as i32, connected);
             let w = info.rcWork;
             let area = layout.position(Area(w.left, w.top, w.right, w.bottom), bounds)?;
             if !monitor.contains(area) {

@@ -15,8 +15,9 @@ mod preview;
 mod probe;
 use super::*;
 use formats::Content;
-use gpui::{Div, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
-use history::{History, Item};
+use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
+use history::{Category, History, Item};
+use std::cell::Cell;
 use std::sync::Arc;
 
 actions!(clips, [Older, Newer]);
@@ -25,6 +26,7 @@ const PREVIEW_EDGE: u32 = 768;
 struct Recording {
     _listener: native::Listener,
     _events: Task<()>,
+    reading: Rc<Cell<bool>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CopyMode {
@@ -71,8 +73,11 @@ impl RowAction {
     }
 }
 struct Panel {
+    window: gpui::AnyWindowHandle,
     search: Entity<input::TextInput>,
     query: String,
+    category: Category,
+    counts: [usize; Category::TABS.len()],
     history: History,
     rows: Rc<Vec<usize>>,
     list: ListState,
@@ -90,7 +95,7 @@ struct Panel {
     large: Option<Arc<gpui::RenderImage>>,
     scaling: preview::PreviewWork,
     recognition: preview::PreviewWork,
-    extracted: Option<String>,
+    extracted: Option<Arc<str>>,
     ocr_note: Option<&'static str>,
     preview_revision: u64,
     #[cfg(feature = "input-probe")]
@@ -193,7 +198,7 @@ impl Panel {
             cx,
             w,
             "搜索本次收录",
-            "搜索文字、图片尺寸或文件路径…",
+            "搜索文字、图片识字结果、尺寸或路径…  Ctrl+F",
             1,
             String::new(),
         );
@@ -224,8 +229,11 @@ impl Panel {
         })
         .detach();
         Self {
+            window: w.window_handle(),
             search,
             query: String::new(),
+            category: Category::All,
+            counts: [0; Category::TABS.len()],
             history: History::default(),
             rows: Rc::default(),
             list: ListState::new(0, ListAlignment::Top, px(128.)),
@@ -265,26 +273,88 @@ impl Panel {
             cx.drop_image(large, None);
         }
         if let Some(request) = self.visible_preview() {
+            self.restore_ocr(request.id);
             self.request_preview(request, cx);
         }
     }
     fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
         self.rebuild(prefer, false, cx)
     }
+    fn accepts_category(&self, item: &Item) -> bool {
+        self.history.accepts(self.category, item)
+    }
+    fn search_ready(&self, cx: &App) -> bool {
+        let search = self.search.read(cx);
+        !search.composing() && !search.selecting() && search.query() == self.query
+    }
+    fn show_lookup(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        if !platform_win::session::valid_lookup(&text)
+            || !self.search_ready(cx)
+            || self.confirming
+            || self.reading
+            || self.recording.as_ref().is_some_and(|r| r.reading.get())
+            || self.publishing
+            || self.pending_copy.is_some()
+            || self.recognition.busy()
+            || self.scaling.busy()
+        {
+            return false;
+        }
+        // A pipe request has no borrowed window. Use only this panel's handle
+        // to replace the complete field and notify native text services.
+        let end = self.query.encode_utf16().count();
+        if self
+            .window
+            .update(cx, |_, w, cx| {
+                self.search.update(cx, |field, cx| {
+                    field.replace_text_in_range(Some(0..end), &text, w, cx)
+                });
+            })
+            .is_err()
+        {
+            return false;
+        }
+        self.query = text;
+        self.category = Category::All;
+        self.status = "已查找会话历史，未收录划词";
+        self.refresh(None, cx);
+        true
+    }
+    fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        if !self.search_ready(cx) {
+            return;
+        }
+        self.category = category;
+        self.refresh(None, cx);
+    }
+    fn focus_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.search_ready(cx) {
+            self.confirming = false;
+            self.invalidate_intent();
+            self.search
+                .update(cx, |field, cx| field.focus_and_select_all(w, cx));
+            cx.notify();
+        }
+    }
     fn rebuild(&mut self, prefer: Option<usize>, retain_preview: bool, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
-        if !retain_preview {
+        let (rows, counts) = self.history.filter(&self.query, self.category);
+        self.counts = counts;
+        let selected = prefer
+            .filter(|id| rows.contains(id))
+            // A new listener item outside this filter must not move selection.
+            .or_else(|| prefer.and(self.selected).filter(|id| rows.contains(id)))
+            .or_else(|| rows.first().copied());
+        // Unpinning under the pinned filter can remove the previewed row.
+        if !retain_preview || self.selected != selected {
             self.preview = false;
             self.sync_preview(cx);
         }
         for thumb in self.history.retired.drain(..) {
             cx.drop_image(thumb, None);
         }
-        let rows = self.history.filtered(&self.query);
-        self.selected = prefer
-            .filter(|id| rows.contains(id))
-            .or_else(|| rows.first().copied());
+        self.selected = selected;
         self.list.reset(rows.len());
         if let Some(index) = rows.iter().position(|&id| Some(id) == self.selected) {
             self.list.scroll_to_reveal_item(index);
@@ -300,8 +370,12 @@ impl Panel {
             let keep = self.selected.filter(|_| self.preview);
             match result.and_then(|item| self.history.insert_preserving(item, keep)) {
                 Ok(id) => {
-                    self.status = "已收录到本次会话";
                     self.rebuild(keep.or(Some(id)), keep.is_some(), cx);
+                    self.status = if self.rows.contains(&id) {
+                        "已收录到本次会话"
+                    } else {
+                        "已收录，当前筛选未显示"
+                    };
                 }
                 Err(reason) => self.status = reason,
             }
@@ -369,9 +443,13 @@ impl Panel {
                 Ok(listener) => {
                     let generation = self.generation;
                     let media = self.media;
+                    let reading = Rc::new(Cell::new(false));
+                    let in_flight = reading.clone();
                     let events = cx.spawn(async move |this, cx| {
                         while let Ok(seq) = rx.recv().await {
+                            in_flight.set(true);
                             let result = read(seq, media, cx).await;
+                            in_flight.set(false);
                             if this
                                 .update(cx, |this, cx| {
                                     if this.generation == generation {
@@ -387,6 +465,7 @@ impl Panel {
                     self.recording = Some(Recording {
                         _listener: listener,
                         _events: events,
+                        reading,
                     });
                     self.status = if media {
                         "正在收录新复制的文字、图片与文件列表"
@@ -405,8 +484,18 @@ impl Panel {
             return;
         }
         let modifiers = event.keystroke.modifiers;
+        if modifiers == Modifiers::control()
+            && let Some(category) = Category::shortcut(event.keystroke.key.as_str())
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.select_category(category, cx);
+            }
+            return;
+        }
         let action: fn(&mut Self, &mut Window, &mut Context<Self>) =
             match event.keystroke.key.as_str() {
+                "f" if modifiers == Modifiers::control() => Self::focus_search,
                 "c" if modifiers == Modifiers::control_shift() => |this, w, cx| {
                     if let Some(id) = this.selected {
                         this.copy_now(id, CopyMode::SkipHistory, w, cx);
@@ -566,7 +655,7 @@ impl Panel {
             && let Some(id) = self.selected
         {
             self.history.pin(id);
-            // Pinning changes order, not the preview or its OCR ownership.
+            // Keep OCR only if the selected row remains in this category.
             self.rebuild(Some(id), self.preview, cx);
         }
     }
@@ -645,8 +734,8 @@ impl Render for Panel {
             .size_full()
             .flex()
             .flex_col()
-            .p_5()
-            .gap_3()
+            .p_4()
+            .gap_2()
             .bg(rgb(0xf6f8fb))
             .text_color(rgb(0x152d47))
             .on_action(cx.listener(|this, _: &Older, _, cx| this.move_by(1, cx)))
@@ -692,6 +781,48 @@ impl Render for Panel {
                     .rounded_md()
                     .overflow_hidden()
                     .child(self.search.clone()),
+            )
+            .child(
+                div()
+                    .id("clip-categories")
+                    .role(Role::TabList)
+                    .aria_label("按类型筛选会话历史")
+                    .flex()
+                    .gap_1()
+                    .flex_none()
+                    .children(
+                        Category::TABS
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, category)| {
+                                let name = category.name();
+                                let active = self.category == category;
+                                let count = self.counts[category as usize];
+                                div()
+                                    .id((name, revision))
+                                    .role(Role::Tab)
+                                    .aria_selected(active)
+                                    .aria_label(format!("{name}，{count} 条，Ctrl+{}", index + 1))
+                                    .flex()
+                                    .flex_1()
+                                    .justify_center()
+                                    .py_1()
+                                    .rounded_md()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .bg(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
+                                    .text_color(rgb(if active { 0xffffff } else { 0x234260 }))
+                                    .hover(move |v| {
+                                        v.bg(rgb(if active { 0x104a94 } else { 0xd8e5f4 }))
+                                    })
+                                    .child(format!("{name}  {count}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if revision == this.intent {
+                                            this.select_category(category, cx);
+                                        }
+                                    }))
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -767,7 +898,7 @@ impl Render for Panel {
                             })
                             .child(div().text_sm().text_color(rgb(0x61738b)).child(
                                 if self.history.len() > 0 {
-                                    "试试其他关键词"
+                                    "试试其他分类或关键词"
                                 } else {
                                     "收录一条，或开启记录后到其他应用复制"
                                 },
@@ -1039,9 +1170,9 @@ impl Render for Panel {
                     .text_color(rgb(0x526880))
                     .child("Enter 复制    Ctrl+Enter 复制并最小化    Ctrl+Shift+C 跳过历史")
                     .child(if self.preview {
-                        "↑↓ 切换    Esc 返回列表"
+                        "Ctrl+1–5 分类    Ctrl+F 搜索    ↑↓ 切换    Esc 返回列表"
                     } else {
-                        "↑↓ 选择    Ctrl+P 预览    Esc 关闭"
+                        "Ctrl+1–5 分类    Ctrl+F 搜索    ↑↓ 选择    Ctrl+P 预览    Esc 关闭"
                     }),
             )
     }

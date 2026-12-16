@@ -78,6 +78,15 @@ fn recognize_bitmap(
 }
 
 impl Panel {
+    pub(super) fn restore_ocr(&mut self, id: usize) -> bool {
+        let Some(text) = self.history.get(id).and_then(|item| item.ocr.clone()) else {
+            return false;
+        };
+        self.extracted = Some(text);
+        self.ocr_note = Some("已显示本次会话的识别文字，复制仍使用原图");
+        true
+    }
+
     pub(super) fn recognize(&mut self, id: usize, cx: &mut Context<Self>) {
         if !self.preview
             || self.selected != Some(id)
@@ -126,8 +135,14 @@ impl Panel {
                     Completion::Start(next) => return this.run_ocr(next, cx),
                     Completion::Display => match result {
                         Ok(text) => {
+                            let text = Arc::<str>::from(text);
+                            this.ocr_note =
+                                Some(if this.history.remember_ocr(request.id, text.clone()) {
+                                    "已识别，可按文字搜索此图。复制仍使用原图"
+                                } else {
+                                    "识字缓存已满，离开预览前可点「收录识别文字」"
+                                });
                             this.extracted = Some(text);
-                            this.ocr_note = Some("已识别，复制按钮仍复制原图");
                         }
                         Err(reason) => this.ocr_note = Some(reason),
                     },
@@ -144,7 +159,7 @@ impl Panel {
         let Some(text) = &self.extracted else {
             return;
         };
-        match Item::new(Content::Text(text.clone()))
+        match Item::new(Content::Text(text.to_string()))
             .and_then(|item| self.history.insert_preserving(item, Some(id)))
         {
             Ok(new_id) => {
@@ -152,7 +167,7 @@ impl Panel {
                 self.status = if self.selected == Some(new_id) {
                     "已另存文字，原图已保留"
                 } else {
-                    "已收录文字，清空搜索词可查看"
+                    "已收录文字，切到全部并清空搜索词可查看"
                 };
             }
             Err(reason) => self.status = reason,

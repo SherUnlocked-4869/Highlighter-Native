@@ -3,7 +3,7 @@ use super::*;
 use platform_win::selection::Target;
 use ui_process::TimedChild;
 mod relay;
-pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, recognize};
+pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_image};
 #[cfg(feature = "session-probe")]
 pub use relay::{overlap_probe, session_probe};
 

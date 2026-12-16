@@ -811,6 +811,15 @@ impl TextInput {
     pub fn composing(&self) -> bool {
         self.composition.is_some()
     }
+    pub fn selecting(&self) -> bool {
+        self.is_selecting
+    }
+    pub fn focus_and_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.composing() && !self.is_selecting {
+            window.focus(&self.focus_handle, cx);
+            self.select_all(&SelectAll, window, cx);
+        }
+    }
 }
 
 #[cfg(test)]

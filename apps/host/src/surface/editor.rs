@@ -30,9 +30,10 @@ pub(super) enum Action {
     Copy,
     Save,
     Pin,
+    Collect,
     Recognize,
 }
-const BUTTONS: [(Action, &str); 11] = [
+const BUTTONS: [(Action, &str); 12] = [
     (Action::Pick(Tool::Pen), "画笔"),
     (Action::Pick(Tool::Box), "矩形"),
     (Action::Pick(Tool::Arrow), "箭头"),
@@ -43,6 +44,7 @@ const BUTTONS: [(Action, &str); 11] = [
     (Action::Copy, "复制"),
     (Action::Save, "保存"),
     (Action::Pin, "贴图"),
+    (Action::Collect, "收图"),
     (Action::Recognize, "收录识字"),
 ];
 enum Edit {
@@ -70,17 +72,25 @@ pub(super) struct Editor {
     placing: Option<(Pt, bool)>,
     pub tool: Tool,
     pub pressed: Option<Action>,
+    pub adjusting: Option<resize::Drag>,
     pub copy_start: Option<CopyPress>,
     pub hide_tools: bool,
     pub composing: bool,
     pub status: Option<&'static str>,
 }
 impl Editor {
+    pub fn new_selection(&mut self) {
+        *self = Self {
+            tool: self.tool,
+            ..Self::default()
+        };
+    }
+
     pub fn marked(&self) -> bool {
         self.cursor != 0 || self.pending.is_some()
     }
     pub fn busy(&self) -> bool {
-        self.drawing || self.placing.is_some() || self.pressed.is_some()
+        self.drawing || self.placing.is_some() || self.pressed.is_some() || self.adjusting.is_some()
     }
     fn push(&mut self, edit: Edit) -> bool {
         if self.cursor >= MAX_EDITS || self.points + edit.points() > MAX_POINTS {
@@ -129,6 +139,7 @@ impl Editor {
         self.pending = None;
         self.drawing = false;
         self.placing = None;
+        self.adjusting = None;
     }
     pub fn revise(&mut self, redo: bool, caption: &mut Vec<u16>) {
         if self.busy() {
@@ -311,7 +322,8 @@ impl Canvas {
         })
     }
     pub(super) fn toolbar(&self, dc: HDC) {
-        if self.pinned || !self.editing || self.editor.hide_tools {
+        if self.pinned || !self.editing || self.editor.hide_tools || self.editor.adjusting.is_some()
+        {
             return;
         }
         unsafe {
@@ -325,7 +337,8 @@ impl Canvas {
                 let selected = action == Action::Pick(self.editor.tool);
                 let disabled = matches!(action, Action::Undo) && self.editor.cursor == 0
                     || matches!(action, Action::Redo)
-                        && self.editor.cursor == self.editor.changes.len();
+                        && self.editor.cursor == self.editor.changes.len()
+                    || transfer(action) && session::waiting();
                 SetDCBrushColor(
                     dc,
                     if selected {

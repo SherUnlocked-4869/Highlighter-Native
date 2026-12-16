@@ -39,6 +39,7 @@ impl Area {
 pub(super) enum Action {
     Copy,
     SingleLine,
+    Lookup,
     Collect,
     Close,
 }
@@ -52,6 +53,10 @@ pub(super) fn selected(units: &[u16]) -> Option<String> {
 }
 
 impl Action {
+    pub fn uses_panel(self) -> bool {
+        matches!(self, Self::Lookup | Self::Collect)
+    }
+
     pub fn text(self, selection: &str) -> Option<String> {
         match self {
             Self::Copy => Some(selection.to_owned()),
@@ -63,8 +68,8 @@ impl Action {
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
-            // Session collection is never a clipboard operation.
-            Self::Collect | Self::Close => None,
+            // Panel actions never fall through to a clipboard operation.
+            Self::Lookup | Self::Collect | Self::Close => None,
         }
     }
 }
@@ -72,11 +77,11 @@ impl Action {
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     dpi: i32,
-    collect: bool,
+    connected: bool,
 }
 impl Layout {
-    pub const fn new(dpi: i32, collect: bool) -> Self {
-        Self { dpi, collect }
+    pub const fn new(dpi: i32, connected: bool) -> Self {
+        Self { dpi, connected }
     }
 
     pub fn px(self, dip: i32) -> i32 {
@@ -84,7 +89,7 @@ impl Layout {
     }
 
     fn close_left(self) -> i32 {
-        if self.collect { 308 } else { 246 }
+        if self.connected { 308 } else { 246 }
     }
 
     pub fn width(self) -> i32 {
@@ -114,10 +119,16 @@ impl Layout {
     }
     pub fn buttons(self) -> impl Iterator<Item = (Action, i32, i32, &'static str)> {
         let close = self.close_left();
+        // Keep the 344 DIP connected footprint and the original manual layout.
+        let copy_end = if self.connected { 126 } else { 144 };
+        let line_end = if self.connected { 200 } else { 242 };
         [
-            Some((Action::Copy, 86, 144, "复制")),
-            Some((Action::SingleLine, 148, 242, "单行复制")),
-            self.collect.then_some((Action::Collect, 246, 304, "收录")),
+            Some((Action::Copy, 86, copy_end, "复制")),
+            Some((Action::SingleLine, copy_end + 4, line_end, "单行复制")),
+            self.connected
+                .then_some((Action::Lookup, 204, 260, "查历史")),
+            self.connected
+                .then_some((Action::Collect, 264, 304, "收录")),
             Some((Action::Close, close, close + 31, "×")),
         ]
         .into_iter()

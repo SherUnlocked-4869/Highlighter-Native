@@ -10,7 +10,7 @@ mod model;
 mod uia;
 use bar::{Bar, screen};
 use model::{Action, Area, Target};
-use platform_win::session::{Ack, Kind, Pipe};
+use platform_win::session::{Ack, Kind, Pipe, valid_lookup};
 use std::time::{Duration, Instant};
 use windows::Win32::{
     System::Com::*,
@@ -77,6 +77,29 @@ fn collection_status(result: std::io::Result<Ack>) -> &'static str {
         Ok(Ack::Rejected) => "目标变更或面板拒收",
         Ok(Ack::Busy) => "面板忙，未收录",
         Err(_) => "收录结果未确认，未重发",
+    }
+}
+
+fn lookup_history(text: &str, send: impl FnOnce(&str) -> std::io::Result<Ack>) -> &'static str {
+    let query = text.trim();
+    if !valid_lookup(query) {
+        return if query.is_empty() {
+            "请选择非空文字"
+        } else if query.contains([
+            '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ]) {
+            "查历史仅支持单行文字"
+        } else if query.chars().any(char::is_control) {
+            "搜索词不能含控制字符"
+        } else {
+            "搜索词超过 256 个 UTF-16 单元"
+        };
+    }
+    match send(query) {
+        Ok(Ack::Stored) => "已在面板应用搜索",
+        Ok(Ack::Rejected) => "目标变更或面板拒绝搜索",
+        Ok(Ack::Busy) => "面板忙，未搜索",
+        Err(_) => "搜索结果未确认，未重发",
     }
 }
 
@@ -200,20 +223,23 @@ fn run() -> Option<()> {
         }
     }
     let choice = bar.choose(target, until)?;
-    if choice.action == Action::Close || (choice.action == Action::Collect && choice.private) {
+    if choice.action == Action::Close || (choice.action.uses_panel() && choice.private) {
         return None;
     }
     let status = if !selection.unchanged(&client, target, monitor) || screen() != Some(monitor) {
         "复核未通过，请重新选择"
-    } else if choice.action == Action::Collect {
+    } else if choice.action.uses_panel() {
+        let pipe = pipe.as_mut()?;
         if unsafe { IsWindowVisible(bar.0) } == 0
             || !target.accepts(Target::current())
             || Instant::now() >= until
         {
-            "目标已变化或超时，未收录"
+            "目标已变化或超时，已取消"
+        } else if choice.action == Action::Lookup {
+            lookup_history(&selection.text, |query| pipe.lookup(query))
         } else {
             // Send the original once. An interrupted reply may follow a commit.
-            collection_status(pipe.as_mut()?.offer_text(&selection.text))
+            collection_status(pipe.offer_text(&selection.text))
         }
     } else {
         let text = choice.action.text(&selection.text)?;
@@ -232,6 +258,48 @@ fn intersects(a: Area, b: Area) -> bool {
 }
 fn main() {
     let _ = run();
+}
+
+#[test]
+fn workflow_a_history_lookup_is_connected_explicit_and_never_truncated() {
+    use bar::Choice;
+    use model::Layout;
+    let plain = Layout::new(144, false);
+    let connected = Layout::new(144, true);
+    assert!(!plain.buttons().any(|(action, ..)| action.uses_panel()));
+    assert_eq!(connected.width(), connected.px(344));
+    let work = Area(-960, -80, 0, 1120);
+    let selected = Area(-20, -76, -3, -48);
+    let bar = connected.position(work, selected).unwrap();
+    assert!(work.contains(bar) && !intersects(bar, selected));
+    let hit = connected.hit(connected.px(230), connected.px(21));
+    assert_eq!(hit, Some(Action::Lookup));
+    let shifted = Choice {
+        action: Action::Lookup,
+        private: true,
+    };
+    assert_eq!(shifted.released(hit, true).unwrap().action, Action::Close);
+    assert!(Action::Lookup.text("sample").is_none());
+
+    let limit = "😀".repeat(128);
+    let result = lookup_history(&format!(" \t{limit}\r\n"), |query| {
+        assert_eq!(query, limit);
+        Ok(Ack::Stored)
+    });
+    assert_eq!(result, "已在面板应用搜索");
+    let over_limit = format!("{limit}a");
+    for (invalid, expected) in [
+        ("  ", "请选择非空文字"),
+        ("甲\n乙", "查历史仅支持单行文字"),
+        ("甲\u{2028}乙", "查历史仅支持单行文字"),
+        ("甲\t乙", "搜索词不能含控制字符"),
+        (over_limit.as_str(), "搜索词超过 256 个 UTF-16 单元"),
+    ] {
+        assert_eq!(
+            lookup_history(invalid, |_| panic!("invalid query sent")),
+            expected
+        );
+    }
 }
 
 #[test]

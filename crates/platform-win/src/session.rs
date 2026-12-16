@@ -30,17 +30,30 @@ pub enum Ack {
 pub enum Offer {
     Text(String),
     Dib(Dib),
+    // A transient, explicit query. Never insert it into clipboard history.
+    Lookup(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageAction {
+    Recognize,
+    Collect,
 }
 
 /// One validated bottom-up 32-bit BI_RGB image. The fourth byte is reserved.
 /// Transfer ownership of the wire allocation directly to the decoder.
 pub struct Dib {
+    action: ImageAction,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
 }
 
 impl Dib {
+    pub fn action(&self) -> ImageAction {
+        self.action
+    }
+
     pub fn into_parts(self) -> (u32, u32, Vec<u8>) {
         (self.width, self.height, self.pixels)
     }
@@ -48,6 +61,9 @@ impl Dib {
 
 const TEXT: u8 = 1;
 const DIB: u8 = 2;
+const LOOKUP: u8 = 3;
+const COLLECT_DIB: u8 = 4;
+const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
 const HEADER: usize = 40;
 const MAX_DIB: usize = HEADER + 9_000_000 * 4;
@@ -61,6 +77,17 @@ fn valid_text(text: &str) -> bool {
         && !text.trim().is_empty()
         && !text.contains('\0')
         && text.encode_utf16().count() <= UNITS
+}
+
+/// Both peers require the complete single-line query. Normalizing only at
+/// the caller avoids silently searching a prefix or dropping embedded lines.
+pub fn valid_lookup(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= QUERY_UNITS * 3
+        && text.trim() == text
+        && !text.contains(['\u{2028}', '\u{2029}'])
+        && !text.chars().any(char::is_control)
+        && text.encode_utf16().count() <= QUERY_UNITS
 }
 
 fn dimensions(header: &[u8; HEADER], pixel_len: usize) -> io::Result<(u32, u32)> {
@@ -220,13 +247,23 @@ impl Pipe {
         self.write_frame(TEXT, &[], text.as_bytes())?.read()
     }
 
+    /// Stored means the panel applied this query, irrespective of match count.
+    pub fn lookup(&mut self, text: &str) -> io::Result<Ack> {
+        if !valid_lookup(text) {
+            return Err(invalid());
+        }
+        self.write_frame(LOOKUP, &[], text.as_bytes())?.read()
+    }
+
     pub fn offer_dib(&mut self, bytes: &[u8]) -> io::Result<Ack> {
         let (header, pixels) = bytes.split_first_chunk::<HEADER>().ok_or_else(invalid)?;
-        self.write_dib(header, pixels)?.read()
+        self.write_dib(ImageAction::Recognize, header, pixels)?
+            .read()
     }
 
     pub fn begin_image(
         &mut self,
+        action: ImageAction,
         width: u32,
         height: u32,
         pixels: &[u8],
@@ -238,15 +275,24 @@ impl Pipe {
         header[12..14].copy_from_slice(&1u16.to_le_bytes());
         header[14..16].copy_from_slice(&32u16.to_le_bytes());
         header[20..24].copy_from_slice(&(pixels.len() as u32).to_le_bytes());
-        self.write_dib(&header, pixels)
+        self.write_dib(action, &header, pixels)
     }
 
-    fn write_dib(&mut self, header: &[u8; HEADER], pixels: &[u8]) -> io::Result<Receipt<'_>> {
+    fn write_dib(
+        &mut self,
+        action: ImageAction,
+        header: &[u8; HEADER],
+        pixels: &[u8],
+    ) -> io::Result<Receipt<'_>> {
         if self.kind != Kind::Panel {
             return Err(invalid());
         }
         dimensions(header, pixels.len())?;
-        self.write_frame(DIB, header, pixels)
+        let tag = match action {
+            ImageAction::Recognize => DIB,
+            ImageAction::Collect => COLLECT_DIB,
+        };
+        self.write_frame(tag, header, pixels)
     }
 
     fn write_frame(&mut self, tag: u8, prefix: &[u8], bytes: &[u8]) -> io::Result<Receipt<'_>> {
@@ -276,22 +322,34 @@ impl Pipe {
         }
         let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
         let offer = match header[4] {
-            TEXT if (1..=UNITS * 3).contains(&len) => {
+            tag @ (TEXT | LOOKUP) => {
+                let units = if tag == LOOKUP { QUERY_UNITS } else { UNITS };
+                if !(1..=units * 3).contains(&len) {
+                    return Err(invalid());
+                }
                 let mut bytes = vec![0; len];
                 self.input.read_exact(&mut bytes)?;
                 let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-                if !valid_text(&text) {
-                    return Err(invalid());
+                match tag {
+                    LOOKUP if valid_lookup(&text) => Offer::Lookup(text),
+                    TEXT if valid_text(&text) => Offer::Text(text),
+                    _ => return Err(invalid()),
                 }
-                Offer::Text(text)
             }
-            DIB if self.kind == Kind::Panel && (HEADER + 4..=MAX_DIB).contains(&len) => {
+            tag @ (DIB | COLLECT_DIB)
+                if self.kind == Kind::Panel && (HEADER + 4..=MAX_DIB).contains(&len) =>
+            {
                 let mut info = [0; HEADER];
                 self.input.read_exact(&mut info)?;
                 let (width, height) = dimensions(&info, len - HEADER)?;
                 let mut pixels = vec![0; len - HEADER];
                 self.input.read_exact(&mut pixels)?;
                 Offer::Dib(Dib {
+                    action: if tag == DIB {
+                        ImageAction::Recognize
+                    } else {
+                        ImageAction::Collect
+                    },
                     width,
                     height,
                     pixels,
@@ -311,6 +369,31 @@ impl Pipe {
         self.serial = serial.checked_add(1);
         Ok(())
     }
+}
+
+#[test]
+fn workflow_a_transient_lookup_and_collect_only_do_not_become_ocr_or_text() {
+    let (to_host, reply) = io::pipe().unwrap();
+    let (to_panel, frame) = io::pipe().unwrap();
+    let receiver = std::thread::spawn(move || {
+        let mut panel = Pipe::open(to_panel, reply, Kind::Panel, false).unwrap();
+        assert!(matches!(panel.receive(), Ok(Offer::Lookup(s)) if s == "示例🙂"));
+        panel.respond(Ack::Busy).unwrap();
+        let Offer::Dib(image) = panel.receive().unwrap() else {
+            panic!("expected image")
+        };
+        assert_eq!(image.action(), ImageAction::Collect);
+        assert_eq!(image.into_parts(), (1, 1, vec![42, 17, 83, 0]));
+        panel.respond(Ack::Stored).unwrap();
+    });
+    let mut host = Pipe::host(to_host, frame, Kind::Panel).unwrap();
+    assert!(host.lookup("a\nb").is_err());
+    assert_eq!(host.lookup("示例🙂").unwrap(), Ack::Busy);
+    let transfer = host
+        .begin_image(ImageAction::Collect, 1, 1, &[42, 17, 83, 0])
+        .unwrap();
+    assert_eq!(transfer.read().unwrap(), Ack::Stored);
+    receiver.join().unwrap();
 }
 
 #[test]
@@ -339,8 +422,13 @@ fn session_pixels_split_frame_releases_source_before_panel_receipt() {
     let source = (0..257 * 131 * 4)
         .map(|i| (i % 241) as u8)
         .collect::<Vec<_>>();
-    assert!(host.begin_image(258, 131, &source).is_err());
-    let receipt = host.begin_image(257, 131, &source).unwrap();
+    assert!(
+        host.begin_image(ImageAction::Recognize, 258, 131, &source)
+            .is_err()
+    );
+    let receipt = host
+        .begin_image(ImageAction::Recognize, 257, 131, &source)
+        .unwrap();
     drop(source);
     released.send(()).unwrap();
     assert_eq!(receipt.read().unwrap(), Ack::Stored);

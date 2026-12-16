@@ -1,6 +1,7 @@
 //! One explicitly submitted image at a time. The UI thread owns all window
 //! state; only the detached selection bitmap moves to the panel transport.
 use super::*;
+use platform_win::session::ImageAction;
 
 pub(super) const RETAINED: &str = "已收录到剪贴板面板，当前窗口保留";
 
@@ -12,7 +13,7 @@ pub(super) fn begin_probe(hwnd: HWND) -> Result<usize, &'static str> {
     let area = CANVASES
         .with_borrow(|all| all.get(&hwnd).map(|c| c.selection))
         .ok_or("missing probe pin")?;
-    SESSION.with_borrow_mut(|s| s.begin(hwnd, area))
+    SESSION.with_borrow_mut(|s| s.begin(hwnd, area, ImageAction::Recognize))
 }
 
 #[derive(Default)]
@@ -22,7 +23,7 @@ enum Phase {
     Waiting {
         window: HWND,
         token: usize,
-        edited: bool,
+        may_suspend: bool,
     },
     Suspended(HWND),
 }
@@ -34,30 +35,34 @@ struct Session {
 }
 
 impl Session {
-    fn begin(&mut self, window: HWND, a: Area) -> Result<usize, &'static str> {
+    fn begin(&mut self, window: HWND, a: Area, action: ImageAction) -> Result<usize, &'static str> {
         match self.phase {
             Phase::Waiting { .. } => return Err("已有选区正在收录"),
             Phase::Suspended(_) => return Err("请先从托盘恢复上次收录的窗口"),
             Phase::Idle => {}
         }
         if a.w <= 0 || a.h <= 0 || i64::from(a.w) * i64::from(a.h) > 9_000_000 {
-            return Err("收录识字限 900 万像素，请缩小选区");
+            return Err("图片收录限 900 万像素，请缩小选区");
         }
         let token = self.serial.checked_add(1).ok_or("收录次数已达上限")?;
         self.serial = token;
         self.phase = Phase::Waiting {
             window,
             token,
-            edited: false,
+            may_suspend: action == ImageAction::Recognize,
         };
         Ok(token)
     }
 
     fn changed(&mut self, hwnd: HWND) {
-        if let Phase::Waiting { window, edited, .. } = &mut self.phase
+        if let Phase::Waiting {
+            window,
+            may_suspend,
+            ..
+        } = &mut self.phase
             && *window == hwnd
         {
-            *edited = true;
+            *may_suspend = false;
         }
     }
 
@@ -65,7 +70,7 @@ impl Session {
         let Phase::Waiting {
             window,
             token,
-            edited,
+            may_suspend,
         } = self.phase
         else {
             return None;
@@ -74,7 +79,7 @@ impl Session {
             return None;
         }
         self.phase = Phase::Idle;
-        Some(!edited)
+        Some(may_suspend)
     }
 
     fn detach(&mut self, hwnd: HWND) {
@@ -125,13 +130,21 @@ fn feedback(hwnd: HWND, text: &'static str) {
 }
 
 pub(super) fn start(hwnd: HWND) {
+    submit(hwnd, ImageAction::Recognize);
+}
+
+pub(super) fn collect(hwnd: HWND) {
+    submit(hwnd, ImageAction::Collect);
+}
+
+fn submit(hwnd: HWND, action: ImageAction) {
     if !foreground(hwnd) {
         return;
     }
     let Some(area) = CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.selection)) else {
         return;
     };
-    let token = match SESSION.with_borrow_mut(|s| s.begin(hwnd, area)) {
+    let token = match SESSION.with_borrow_mut(|s| s.begin(hwnd, area, action)) {
         Err(reason) => return feedback(hwnd, reason),
         Ok(token) => token,
     };
@@ -139,10 +152,12 @@ pub(super) fn start(hwnd: HWND) {
     let queued = match image {
         None => Err("无法生成选区图片，未收录"),
         Some(_) if !foreground(hwnd) => Err("前台已切换，未收录"),
-        Some(image) => crate::tools::recognize(hwnd, token, image),
+        Some(image) => crate::tools::send_image(hwnd, token, image, action),
     };
     if let Err(reason) = queued {
         complete(hwnd, token, Err(reason));
+    } else if action == ImageAction::Collect {
+        feedback(hwnd, "正在收图，原窗口保持打开");
     } else {
         feedback(hwnd, "正在收录识字，成功后可从托盘恢复此窗口");
     }
@@ -151,7 +166,7 @@ pub(super) fn start(hwnd: HWND) {
 // Returning true permits the host to bring the panel forward. Never steal
 // focus after the user has started another edit or closed the source window.
 pub(super) fn complete(hwnd: HWND, token: usize, result: Result<(), &'static str>) -> bool {
-    let Some(unchanged) = SESSION.with_borrow_mut(|s| s.finish(hwnd, token)) else {
+    let Some(may_suspend) = SESSION.with_borrow_mut(|s| s.finish(hwnd, token)) else {
         return false;
     };
     let Some(ready) = CANVASES.with_borrow(|all| {
@@ -164,7 +179,7 @@ pub(super) fn complete(hwnd: HWND, token: usize, result: Result<(), &'static str
         feedback(hwnd, reason);
         return false;
     }
-    if !unchanged || !ready || !foreground(hwnd) {
+    if !may_suspend || !ready || !foreground(hwnd) {
         feedback(hwnd, RETAINED);
         return false;
     }
@@ -255,22 +270,23 @@ fn session_pipe_capture_acknowledgment() {
         w: 3000,
         h: 3000,
     };
-    assert!(s.begin(hwnd, Area { w: 3001, ..a }).is_err());
-    let old = s.begin(hwnd, a).unwrap();
-    assert!(s.begin(different, a).is_err());
+    let action = ImageAction::Recognize;
+    assert!(s.begin(hwnd, Area { w: 3001, ..a }, action).is_err());
+    let old = s.begin(hwnd, a, action).unwrap();
+    assert!(s.begin(different, a, action).is_err());
     assert_eq!(s.finish(different, old), None);
     s.detach(hwnd);
-    let next = s.begin(hwnd, a).unwrap();
+    let next = s.begin(hwnd, a, action).unwrap();
     assert_ne!(old, next);
     assert_eq!(s.finish(hwnd, old), None);
     s.changed(hwnd);
     assert_eq!(s.finish(hwnd, next), Some(false));
     assert_eq!(s.finish(hwnd, next), None);
-    let current = s.begin(hwnd, a).unwrap();
+    let current = s.begin(hwnd, a, action).unwrap();
     s.changed(different);
     assert_eq!(s.finish(hwnd, current), Some(true));
     s.phase = Phase::Suspended(hwnd);
-    assert!(s.begin(different, a).is_err());
+    assert!(s.begin(different, a, action).is_err());
     s.detach(hwnd);
-    assert!(s.begin(different, a).is_ok());
+    assert!(s.begin(different, a, action).is_ok());
 }

@@ -1,37 +1,47 @@
 //! Explicit host offers are independent of clipboard listening and publishing.
 use super::*;
 use async_channel::{Receiver, Sender, bounded};
-use platform_win::session::{Ack, Kind, Offer, Pipe};
+use platform_win::session::{Ack, ImageAction, Kind, Offer, Pipe};
 use std::{io, os::windows::io::AsRawHandle, thread};
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 
-struct Arrival {
-    item: Item,
-    preview: Option<Arc<gpui::RenderImage>>,
+enum Arrival {
+    Collect(Item, Display),
+    Lookup(String),
+}
+
+enum Display {
+    Text,
+    Recognize(Arc<gpui::RenderImage>),
+    Background,
 }
 
 impl Arrival {
     // The worker owns the wire buffer. Decode the image and build both display
     // sizes here, before handing the immutable result to the UI thread.
     fn prepare(offer: Offer) -> Result<Self, &'static str> {
-        let content = match offer {
+        let (content, open) = match offer {
+            Offer::Lookup(query) => return Ok(Self::Lookup(query)),
             Offer::Text(text) => {
                 if text.contains('\0') || text.encode_utf16().count() > 32_768 {
                     return Err("划词内容过长或格式异常，未收录");
                 }
-                Content::Text(text)
+                (Content::Text(text), Display::Text)
             }
             Offer::Dib(dib) => {
+                let action = dib.action();
                 let (width, height, pixels) = dib.into_parts();
-                Content::Image(formats::Bitmap::from_session_pixels(width, height, pixels)?)
+                let image = formats::Bitmap::from_session_pixels(width, height, pixels)?;
+                let open = match action {
+                    ImageAction::Collect => Display::Background,
+                    ImageAction::Recognize => {
+                        Display::Recognize(history::scaled(&image, PREVIEW_EDGE))
+                    }
+                };
+                (Content::Image(image), open)
             }
         };
-        let item = Item::new(content)?;
-        let preview = match &item.content {
-            Content::Image(image) => Some(history::scaled(image, PREVIEW_EDGE)),
-            _ => None,
-        };
-        Ok(Self { item, preview })
+        Ok(Self::Collect(Item::new(content)?, open))
     }
 }
 
@@ -122,12 +132,14 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Ack {
         let search = self.search.read(cx);
+        let background = matches!(&incoming, Ok(Arrival::Collect(_, Display::Background)));
         if self.confirming
             || self.reading
             || self.publishing
-            || self
-                .recognition
-                .current(self.selected, self.preview_revision)
+            || !background
+                && self
+                    .recognition
+                    .current(self.selected, self.preview_revision)
             || self.pending_copy.is_some()
             || search.composing()
             || search.query() != self.query
@@ -135,11 +147,28 @@ impl Panel {
             // Preserve the current gesture, confirmation or operation status.
             return Ack::Busy;
         }
-        let stored = incoming.and_then(|arrival| {
-            let id = self.history.insert_direct(arrival.item, &self.query)?;
-            Ok((id, arrival.preview))
-        });
-        let (id, preview) = match stored {
+        // A search is never stored or transformed into a collection request.
+        // It cannot consume a history slot, evict an item or start OCR.
+        let stored = match incoming {
+            Ok(Arrival::Lookup(text)) => {
+                return if self.show_lookup(text, cx) {
+                    Ack::Stored
+                } else {
+                    Ack::Rejected
+                };
+            }
+            Ok(Arrival::Collect(item, open)) => {
+                if self.accepts_category(&item) {
+                    self.history
+                        .insert_direct(item, &self.query)
+                        .map(|id| (id, open))
+                } else {
+                    Err("与当前分类不符，切到「全部」后请重新发送")
+                }
+            }
+            Err(reason) => Err(reason),
+        };
+        let (id, open) = match stored {
             Ok(stored) => stored,
             Err(reason) => {
                 self.status = reason;
@@ -147,20 +176,31 @@ impl Panel {
                 return Ack::Rejected;
             }
         };
-        // Reset stale copy intent, retired display images and previous OCR.
-        // This operation does not change the listener, media mode or focus.
-        self.refresh(Some(id), cx);
-        self.preview = true;
-        self.large = preview;
-        if self.large.is_some() {
-            self.status = "已收录图片，从托盘截图或 F1 恢复原窗口";
-            self.recognize(id, cx);
-            if !self.recognition.current(Some(id), self.preview_revision) {
-                // The item is already committed even if OCR cannot be started.
-                self.status = "图片已收录，本机识字未启动";
+        // An explicit background capture must not discard a preview or
+        // invalidate OCR on a different item, even after deduplication.
+        match open {
+            Display::Background => {
+                let keep = self.selected.filter(|_| self.preview);
+                self.rebuild(keep.or(Some(id)), keep.is_some(), cx);
+                self.status = "图片已收录，未启动识字";
             }
-        } else {
-            self.status = "已收录划词原文";
+            Display::Text => {
+                self.refresh(Some(id), cx);
+                self.preview = true;
+                self.status = "已收录划词原文";
+            }
+            Display::Recognize(preview) => {
+                self.refresh(Some(id), cx);
+                self.preview = true;
+                self.large = Some(preview);
+                self.status = "已收录图片，从托盘截图或 F1 恢复原窗口";
+                if !self.restore_ocr(id) {
+                    self.recognize(id, cx);
+                    if !self.recognition.current(Some(id), self.preview_revision) {
+                        self.status = "图片已收录，本机识字未启动";
+                    }
+                }
+            }
         }
         Ack::Stored
     }

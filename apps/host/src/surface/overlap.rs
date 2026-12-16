@@ -291,7 +291,13 @@ impl Pins {
             .with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render))
             .ok_or("pin render")?;
         let token = session::begin_probe(hwnd)?;
-        crate::tools::recognize(hwnd, token, image).inspect_err(|&reason| {
+        crate::tools::send_image(
+            hwnd,
+            token,
+            image,
+            platform_win::session::ImageAction::Recognize,
+        )
+        .inspect_err(|&reason| {
             session::complete(hwnd, token, Err(reason));
         })
     }

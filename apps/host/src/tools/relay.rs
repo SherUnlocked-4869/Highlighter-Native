@@ -1,7 +1,7 @@
 //! Only UI-thread state decides which child receives an item. No HWND message
 //! carries an offer, a pointer, or permission to read the system clipboard.
 use super::*;
-use platform_win::session::{Ack, Kind, Offer, Pipe};
+use platform_win::session::{Ack, ImageAction, Kind, Offer, Pipe};
 use std::{
     io::{self, PipeReader, PipeWriter},
     os::windows::io::AsRawHandle,
@@ -46,7 +46,7 @@ enum Link {
 
 enum Payload {
     Selection(Selection),
-    Screenshot(surface::Snapshot),
+    Screenshot(surface::Snapshot, ImageAction),
 }
 
 impl Link {
@@ -66,12 +66,15 @@ impl Link {
         let result = match payload {
             Payload::Selection(item) => {
                 item.deliver(Target::current(), Instant::now(), |text| {
-                    pipe.offer_text(text)
+                    match item.action {
+                        SelectionAction::Collect => pipe.offer_text(text),
+                        SelectionAction::Lookup => pipe.lookup(text),
+                    }
                 })?
             }
-            Payload::Screenshot(image) => {
+            Payload::Screenshot(image, action) => {
                 let (width, height, pixels) = image.frame();
-                let receipt = pipe.begin_image(width, height, pixels)?;
+                let receipt = pipe.begin_image(action, width, height, pixels)?;
                 // Synchronous pipe write completed. Drop the cropped bitmap
                 // before the panel builds its previews or waits for the UI.
                 drop(image);
@@ -83,8 +86,14 @@ impl Link {
 }
 
 enum Source {
-    Toolbar(SyncSender<Ack>),
-    Editor { hwnd: HWND, token: usize },
+    Toolbar {
+        reply: SyncSender<Ack>,
+        lookup: Option<(u32, Target)>,
+    },
+    Editor {
+        hwnd: HWND,
+        token: usize,
+    },
 }
 
 struct Pending {
@@ -95,7 +104,14 @@ struct Pending {
     worker: thread::JoinHandle<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionAction {
+    Collect,
+    Lookup,
+}
+
 struct Selection {
+    action: SelectionAction,
     text: String,
     reply: SyncSender<Ack>,
     until: Instant,
@@ -137,6 +153,7 @@ fn intent_guard_cold_panel_drops_changed_expired_and_cancelled_selections() {
     let live = Arc::new(AtomicBool::new(true));
     let watch = live.clone();
     let item = Selection {
+        action: SelectionAction::Collect,
         target,
         text: "original".into(),
         reply: sync_channel(1).0,
@@ -221,12 +238,15 @@ impl Relay {
                 let Ok(mut link) = handles.connect(Kind::Text) else {
                     return;
                 };
-                let Ok(Offer::Text(text)) = link.receive() else {
-                    return;
+                let (action, text) = match link.receive() {
+                    Ok(Offer::Text(text)) => (SelectionAction::Collect, text),
+                    Ok(Offer::Lookup(text)) => (SelectionAction::Lookup, text),
+                    _ => return,
                 };
                 let (reply, receipt) = sync_channel(1);
                 if tx
                     .try_send(Selection {
+                        action,
                         text,
                         reply,
                         until,
@@ -316,17 +336,18 @@ impl Tools {
     }
 }
 
-pub(crate) fn recognize(
+pub(crate) fn send_image(
     hwnd: HWND,
     token: usize,
     image: surface::Snapshot,
+    action: ImageAction,
 ) -> Result<(), &'static str> {
     STATE.with_borrow_mut(|s| {
-        let tools = s.tools.as_mut().ok_or("仅托盘模式支持收录识字")?;
+        let tools = s.tools.as_mut().ok_or("仅托盘模式支持图片收录")?;
         tools.submit(
             s.icon.hWnd,
             Source::Editor { hwnd, token },
-            Payload::Screenshot(image),
+            Payload::Screenshot(image, action),
         )
     })
 }
@@ -350,9 +371,26 @@ pub(crate) fn incoming(host: HWND) {
             return;
         }
         let reply = item.reply.clone();
+        let lookup = match item.action {
+            SelectionAction::Collect => None,
+            SelectionAction::Lookup => {
+                let Some(bar) = tools
+                    .toolbar
+                    .as_ref()
+                    .filter(|bar| bar.child.running() && matches!(bar.next, NextToolbar::Idle))
+                else {
+                    let _ = reply.try_send(Ack::Rejected);
+                    return;
+                };
+                Some((bar.child.pid, item.target))
+            }
+        };
         if let Err(reason) = tools.submit(
             host,
-            Source::Toolbar(reply.clone()),
+            Source::Toolbar {
+                reply: reply.clone(),
+                lookup,
+            },
             Payload::Selection(item),
         ) {
             tools.notice = Some(reason);
@@ -393,7 +431,31 @@ pub(crate) fn poll(host: HWND) {
         return;
     };
     match pending.source {
-        Source::Toolbar(reply) => {
+        Source::Toolbar { reply, lookup } => {
+            // Only the explicit lookup action may bring the session forward.
+            // A newer hotkey, focus switch, timeout or lost receipt cancels
+            // activation. The already applied query is never resent.
+            if let (Some((pid, target)), Some(Ack::Stored)) = (lookup, ack)
+                && Instant::now() < pending.until
+                && STATE.with_borrow(|s| {
+                    s.tools.as_ref().is_some_and(|tools| {
+                        tools.selection == Some(true)
+                            && tools.toolbar.as_ref().is_some_and(|bar| {
+                                bar.child.pid == pid
+                                    && bar.child.running()
+                                    && matches!(bar.next, NextToolbar::Idle)
+                            })
+                    })
+                })
+                && target.accepts(Target::current())
+            {
+                let notice = reveal(pending.pid).err();
+                STATE.with_borrow_mut(|s| {
+                    if let Some(tools) = &mut s.tools {
+                        tools.notice = notice;
+                    }
+                });
+            }
             if let Some(ack) = ack {
                 let _ = reply.try_send(ack);
             }
@@ -402,7 +464,7 @@ pub(crate) fn poll(host: HWND) {
             let result = match ack {
                 Some(Ack::Stored) => Ok(()),
                 Some(Ack::Busy) => Err(BUSY),
-                Some(Ack::Rejected) => Err("请查看剪贴板的搜索条件或剩余容量"),
+                Some(Ack::Rejected) => Err("请查看剪贴板的分类、搜索条件或剩余容量"),
                 None => Err(UNKNOWN),
             };
             if surface::recognized(hwnd, token, result) {

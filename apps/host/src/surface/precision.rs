@@ -67,11 +67,13 @@ impl Canvas {
             _ if self.editing => nudge(self.selection, self.screen, key, resize),
             _ => return,
         };
+        self.replace_selection(next);
+    }
+
+    pub(super) fn replace_selection(&mut self, next: Area) {
         if next != self.selection {
             // Never replay a previous crop's redo history on a new target.
-            let tool = self.editor.tool;
-            self.editor = Editor::default();
-            self.editor.tool = tool;
+            self.editor.new_selection();
             self.selection = next;
             self.editing = next.w != 0;
         }
