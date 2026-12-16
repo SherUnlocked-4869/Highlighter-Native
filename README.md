@@ -20,6 +20,8 @@ cargo run --locked -- --secondary
 
 `--version` 输出版本后退出。`--secondary` 将验证窗口放在副屏，找不到副屏时退出。使用 Tab 和 Shift+Tab 切换焦点，空格切换布局。字号为 12–22，Enter 保存，Esc 取消。列表使用 10,000 条合成记录，Shift 点击或 Shift + ↑↓ 连选整条消息。主动按 Ctrl+C 会覆盖系统剪贴板。
 
+在消息正文上按住左键拖动，允许跨消息选择部分文字。拖过列表边沿时自动滚动。空搜索框和长输入均保留输入法定位接口。真实中文候选窗尚待验收。
+
 ## 运行阶段 A 样机
 
 从仓库根目录运行。先构建完整工作区，让同目录下的宿主能找到界面程序。关闭已运行的验证宿主后再切换进程模式。
@@ -49,7 +51,22 @@ cargo build --workspace --release --locked
 | `hl-recorder.exe --wgc-window` | WGC 录制自有窗口 4 秒，`--wgc-ten-minutes` 录制 600 秒。逐帧校验解码后编号，音轨为合成信号 |
 | `hl-recorder.exe --wgc-region` | 仅在脱敏副屏运行。WGC 接收整个副屏，在显卡上裁剪图卡区域，画面与图卡逐像素核对后才送入编码器。图卡被挡住可能超时 |
 | `hl-recorder.exe --replay <文件>` | 副屏静音回放。用 `--sync <文件> <整秒数>` 核对合成音轨和闪光 |
-| `audio-probe.exe --loopback` | WASAPI 两秒包统计。仅 `--loopback-and-mic` 同时打开麦克风，不读取样本内容 |
+| `audio-probe.exe --loopback` | WASAPI 两秒包统计。`--loopback-and-mic` 同时打开麦克风。两种统计模式均不读取样本内容 |
+| `environment.exe` | 输出脱敏的系统、处理器、显卡、驱动、屏幕与电源信息 |
+| `hl-bench.exe warm-boundary` | 33 组并发唤醒与缩短保温期限的边界实验 |
+| `present-probe.exe --series` | 比较 GPUI 消息计数区域实际像素。三轮 30 个新进程及 100 次热操作 |
+| `present-probe.exe --surface-series` | 只向自有窗口发消息，副屏完成 100 次截图、标注、贴图与搜索恢复，未占用 F1 |
+| `highlighter-host.exe --surface-edges` | 检查副屏各边界、首笔、中文字形与复制前的 DIB，不发布到剪贴板 |
+| `paste-lab.exe --uia` | 自有子进程的 UI Automation 选区、原生浮条及受控编辑框回执 |
+| `clipboard-probe.exe --memory` | 进程内文本、图片、文件列表 WM_PASTE 回执。`--diagnose` 仅检查能否新建独立窗口站 |
+| `ocr-bench.exe --cold` | Windows OCR 首次初始化与识别。另用 `--round 1`、`--round 2`、`--round 3` 分轮复测 |
+| `hl-recorder.exe --wgc-display` | 4 秒覆盖整个副屏的非激活图卡，逐像素匹配后才送入编码器。仅在脱敏副屏运行 |
+| `hl-recorder.exe --wgc-interrupt` | 强停编码器并检查恢复。另用 `--disk-fault` 模拟写满，或从原工作目录用 `--recover .tmp-record-<PID>\capture.webm` 单独恢复 |
+| `motion-lab.exe --short` | 仅捕获副屏自有 1080×1920 窗口，旋转为 1080p60，合成音轨，1 秒预热加 10 秒计量。另有 `--rate 5/16/24/30/60`（任选其一）或 `--software` |
+| `motion-lab.exe --30m` | 在独立证据目录运行，创建 motion-PID 子目录。`--2h` 需额外预留磁盘和解码时间。等 result.txt 末尾成功后才可用 `--audit motion-PID` 只读复核 |
+| `audio-probe.exe --av-fixture` | 无需音频设备，用图卡和合成信号测试 10 次暂停及 4 种音轨组合 |
+
+**仅在明确要使用实际音频设备时**，`audio-probe.exe --mix-volatile` 和 `--av-volatile` 会读取系统回环与麦克风。两者都在内存中处理声音，不保存或回放真实音频。后者另生成无声的测试图卡视频。实机录音的语义和物理同步需单独确认。
 
 录制和回放需 PATH 中的 FFmpeg 与 ffprobe，本机验证使用 8.1.1。以上工具只供开发验证。独立性能测量步骤和局限见实测报告。
 
@@ -60,12 +77,14 @@ cargo build --workspace --release --locked
 ```powershell
 cargo build --locked --release -p highlighter-native --features input-probe,frame-probe
 .\target\release\highlighter-native.exe --secondary --input-probe | Out-String
+.\target\release\highlighter-native.exe --secondary --ime-probe | Out-String
+.\target\release\highlighter-native.exe --secondary --selection-probe | Out-String
 .\target\release\highlighter-native.exe --secondary --frame-probe | Out-String
 ```
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
