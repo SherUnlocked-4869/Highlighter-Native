@@ -1,7 +1,9 @@
 // Two disposable in-process Edit controls. Never send keyboard events to the desktop.
+mod paste_guard;
 mod selection;
 mod seven_segment;
 mod uia;
+use paste_guard::{Receipt, Source};
 use platform_win::{secondary, wide};
 use std::{
     ptr::null_mut,
@@ -24,7 +26,7 @@ use windows_sys::{
 const ITEMS: [&str; 3] = ["Highlighter 01", "副屏 · 中文输入", "A😀e\u{301}"];
 const CLASS: *const u16 = w!("Highlighter.Native.PasteLab");
 const FLOAT: *const u16 = w!("Highlighter.Native.Float");
-static ACTIVE: AtomicUsize = AtomicUsize::new(1);
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static SELECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -111,6 +113,12 @@ fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
             100,
         )?;
         let normal = engine.RecognizeAsync(&sample)?.join()?.Text()?;
+        if normal.to_string() != "012345" || digits.as_deref() != Some("012345") {
+            return Err(windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                "initial printed or seven-segment OCR mismatch",
+            ));
+        }
         if let Some(sync) = sync {
             for _ in 0..100 {
                 if sync.ready.recv_timeout(Duration::from_secs(5)).is_err() {
@@ -121,7 +129,7 @@ fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
                     break;
                 }
                 let text = request.join()?.Text()?;
-                if text.to_string().trim() != "012345" {
+                if text.to_string() != "012345" {
                     return Err(windows::core::Error::new(
                         windows::core::HRESULT(0x80004005u32 as i32),
                         "plain OCR mismatch",
@@ -145,7 +153,8 @@ fn next_request(rx: &Receiver<Request>) -> Result<Request, &'static str> {
     while Instant::now() < until {
         unsafe {
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            while Instant::now() < until && PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0
+            {
                 if msg.message == WM_QUIT {
                     return Err("window closed");
                 }
@@ -176,42 +185,54 @@ fn current() -> Ticket {
 }
 static REVISION: AtomicUsize = AtomicUsize::new(0);
 fn deliver(parent: HWND, ticket: &mut Option<Ticket>, index: usize, live: bool) -> bool {
-    let Some(text) = ITEMS.get(index) else {
-        return false;
+    let now = current();
+    let result = if Ticket::consume(ticket, now)
+        && let Some(text) = ITEMS.get(index)
+    {
+        paste_guard::send(parent, now, text, live)
+    } else {
+        Receipt::Refused
     };
-    unsafe {
-        let now = current();
-        if !Ticket::consume(ticket, now) || !matches!(now.field, 1 | 2) {
-            return false;
-        }
-        let edit = GetDlgItem(parent, now.field as _);
-        if edit.is_null() || GetParent(edit) != parent {
-            return false;
-        }
-        if live && (GetForegroundWindow() != parent || GetFocus() != edit) {
-            return false;
-        }
-        SendMessageW(edit, EM_REPLACESEL, 1, wide(text).as_ptr() as _);
-        true
+    if live {
+        result.show(parent);
     }
+    result == Receipt::Confirmed
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
             uia::CONTROL if uia::is_target() => return uia::control(hwnd, wp, lp),
-            WM_DESTROY => PostQuitMessage(0),
-            WM_ACTIVATE
-                if wp & 0xffff == WA_INACTIVE as usize && SELECTING.load(Ordering::Relaxed) =>
-            {
-                selection::dismiss(hwnd);
+            WM_DESTROY => {
+                paste_guard::cancel();
+                PostQuitMessage(0);
+            }
+            WM_ACTIVATE if wp & 0xffff == WA_INACTIVE as usize => {
+                ACTIVE.store(0, Ordering::Relaxed);
+                paste_guard::cancel();
+                if SELECTING.load(Ordering::Relaxed) {
+                    selection::dismiss(hwnd);
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            WM_CANCELMODE => {
+                paste_guard::cancel();
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_COMMAND if (1..=2).contains(&(wp & 0xffff)) => {
-                if (wp >> 16) == EN_SETFOCUS as usize {
-                    ACTIVE.store(wp & 0xffff, Ordering::Relaxed);
+                let id = wp & 0xffff;
+                if lp == 0 || GetDlgItem(hwnd, id as i32) != lp as HWND {
+                    return 0;
+                }
+                if (wp >> 16) == EN_SETFOCUS as usize && GetFocus() == lp as HWND {
+                    paste_guard::cancel();
+                    ACTIVE.store(id, Ordering::Relaxed);
+                }
+                if (wp >> 16) == EN_KILLFOCUS as usize && ACTIVE.load(Ordering::Relaxed) == id {
+                    paste_guard::arm(hwnd, Source::List);
                 }
                 if (wp >> 16) == EN_CHANGE as usize {
+                    paste_guard::cancel();
                     REVISION.fetch_add(1, Ordering::Relaxed);
                 }
                 if SELECTING.load(Ordering::Relaxed)
@@ -220,15 +241,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
                     selection::dismiss(hwnd);
                 }
             }
-            WM_COMMAND if wp & 0xffff == 3 && wp >> 16 == LBN_DBLCLK as usize => {
+            WM_COMMAND if wp & 0xffff == 3 => {
                 let list = GetDlgItem(hwnd, 3);
-                let Some(i) = usize::try_from(SendMessageW(list, LB_GETCURSEL, 0, 0)).ok() else {
+                if list.is_null() || list != lp as HWND {
                     return 0;
-                };
-                let target = current();
-                if GetForegroundWindow() == hwnd && GetFocus() == list {
-                    SetFocus(GetDlgItem(hwnd, target.field as _));
-                    deliver(hwnd, &mut Some(target), i, true);
+                }
+                match (wp >> 16) as u32 {
+                    LBN_KILLFOCUS => paste_guard::cancel(),
+                    LBN_DBLCLK => {
+                        let i = SendMessageW(list, LB_GETCURSEL, 0, 0);
+                        if (0..ITEMS.len() as isize).contains(&i) {
+                            paste_guard::activate(hwnd, Source::List, i as usize);
+                        } else {
+                            paste_guard::cancel();
+                            Receipt::Refused.show(hwnd);
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
@@ -246,13 +275,40 @@ unsafe extern "system" fn floating(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 TextOutW(dc, 10, 6, w!("插入中文样本"), 6);
                 EndPaint(hwnd, &ps);
             }
+            WM_LBUTTONDOWN => {
+                let parent = GetWindow(hwnd, GW_OWNER);
+                if paste_guard::arm(parent, Source::Bar) {
+                    SetCapture(hwnd);
+                    if GetCapture() != hwnd {
+                        paste_guard::cancel();
+                    }
+                }
+            }
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                paste_guard::cancel();
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
             WM_LBUTTONUP => {
                 let parent = GetWindow(hwnd, GW_OWNER);
-                if SELECTING.load(Ordering::Relaxed) {
-                    selection::accept(parent, true);
-                    ShowWindow(hwnd, SW_HIDE);
+                let point = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                let mut bounds = RECT::default();
+                if GetCapture() == hwnd
+                    && GetClientRect(hwnd, &mut bounds) != 0
+                    && PtInRect(&bounds, point) != 0
+                {
+                    paste_guard::activate(parent, Source::Bar, 1);
                 } else {
-                    deliver(parent, &mut Some(current()), 1, true);
+                    paste_guard::cancel();
+                    Receipt::Refused.show(parent);
+                }
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                if SELECTING.load(Ordering::Relaxed) {
+                    selection::dismiss(parent);
                 }
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
@@ -260,14 +316,31 @@ unsafe extern "system" fn floating(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     }
     0
 }
+fn next_message(msg: &mut MSG) -> std::io::Result<bool> {
+    match unsafe { GetMessageW(msg, null_mut(), 0, 0) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+fn smoke_complete(count: usize, paired: Option<usize>, unchanged: bool) -> bool {
+    unchanged && count == 100 && paired.is_none_or(|n| n == count)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform_win::initialize()?;
     let s = secondary().ok_or("secondary required")?;
+    let overlap = std::env::args_os().any(|v| v == "--overlap");
+    if overlap
+        && std::env::args_os().any(|v| v == "--uia" || v == "--uia-target" || v == "--selection")
+    {
+        return Err("OCR overlap cannot be combined with a selection probe".into());
+    }
     if std::env::args_os().nth(1).is_some_and(|v| v == "--uia") {
         return uia::probe();
     }
     let target = uia::target_mode();
-    let overlap = std::env::args_os().any(|v| v == "--overlap");
     let selecting = target || std::env::args_os().any(|v| v == "--selection");
     SELECTING.store(selecting, Ordering::Relaxed);
     let smoke = overlap || std::env::args_os().any(|v| v == "--smoke");
@@ -387,7 +460,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if SetTimer(parent, 1, 45000, None) == 0 {
                 return Err("target watchdog".into());
             }
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            while next_message(&mut msg)? {
                 if msg.hwnd == parent && msg.message == WM_TIMER && msg.wParam == 1 {
                     break;
                 }
@@ -405,9 +478,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let (start, ready) = mpsc::sync_channel(1);
-        let worker =
-            std::thread::spawn(move || recognize(overlap.then_some(LabSync { ready, notify: tx })));
-        if smoke {
+        let (finished, result) = mpsc::sync_channel(1);
+        let _worker = std::thread::spawn(move || {
+            let _ = finished.send(recognize(overlap.then_some(LabSync { ready, notify: tx })));
+        });
+        let complete = if smoke {
             let mut unchanged = GetForegroundWindow() == before;
             let mut count = 0;
             let mut chars = [0u16; 128];
@@ -475,9 +550,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("overlap={paired}/{count}");
             }
             println!("matches={count} stale_cancelled={count} foreground_unchanged={unchanged}");
+            smoke_complete(count, overlap.then_some(paired), unchanged)
         } else {
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            while next_message(&mut msg)? {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 if selecting
@@ -489,9 +565,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     selection::offer(parent, bar);
                 }
             }
-        }
-        let text = worker.join().map_err(|_| "ocr thread")??;
+            true
+        };
+        // A blocked final WinRT operation must not hold this disposable
+        // process open indefinitely after the last window has closed.
+        let text = result
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Disconnected => "OCR worker disconnected",
+                mpsc::RecvTimeoutError::Timeout => "OCR shutdown timeout",
+            })??;
         println!("ocr_result={text:?}");
+        if !complete {
+            return Err("incomplete delivery, foreground change or missing OCR overlap".into());
+        }
     }
     Ok(())
 }
