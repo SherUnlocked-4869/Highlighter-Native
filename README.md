@@ -4,9 +4,25 @@
 
 **0.1.0 · 阶段 A 技术样机，尚未通过整体验收。** 支持独立托盘、GPUI 消息列表、原生副屏截图贴图，以及受控输入与媒体实验。默认不注册热键，不导入旧版数据，不设置自启动。
 
-[开发进度](docs/progress.md) · [第五轮交付与待验收项](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
+[开发进度](docs/progress.md) · [截图、划词与文字剪贴板](docs/benchmarks/desktop-tools.md) · [第五轮](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
 
 [阅读重写方案与分阶段验收标准](docs/rust-rewrite-decision-2026-12-16.md)
+
+## 先试用三项工具
+
+本地便携包 `dist/Highlighter-Native-0.1.0-tools-win-x64.zip`。完整解压到可写的独立文件夹，连接副屏，运行 `highlighter-host.exe`。**右键托盘图标**，菜单显示在副屏。快捷键默认关闭，可逐项启用，只在本次运行生效。保留 `--f1` 启动选项。退出时从托盘菜单选择「退出」。
+
+| 入口 | 用法 |
+|---|---|
+| 副屏截图与贴图 · F1 | 拖动框选时显示放大镜。Ctrl+A 全屏，未标注时用方向键平移、Shift+方向键调大小，F6 重选。F2 画笔、F3 矩形、F4 箭头、F5 实心遮挡，直接输入文字。F7 显示或隐藏工具。Ctrl+Z / Y 撤销或重做，Ctrl+C 复制，Ctrl+S 保存 PNG 到程序旁的 `Screenshots`，Enter 固定贴图，Esc 关闭 |
+| 划词 · Ctrl+Shift+F8 | 在副屏应用中选中文字后按快捷键，浮条提供计数、原文复制和单行复制。没有可确认的非密码选区时不弹出。要求来源支持 Windows UI Automation |
+| 文字剪贴板 · Ctrl+Shift+F9 | 选择「收录当前文字」或主动开启「记录新复制」。输入关键词，↑↓ 选择，Ctrl+P 预览，Enter 复制完整原文，Ctrl+D 切换置顶。Esc 先退出预览，再关窗。包含置顶在内的所有条目随窗口关闭而清除 |
+
+复制会覆盖系统剪贴板。记录功能不能识别所有敏感文本，请仅用脱敏内容试用，勿与旧版同时监听。工具没有向其他应用自动粘贴的功能。仅构建三项工具可用以下命令。
+
+```powershell
+cargo build --release --locked -p highlighter-host -p highlighter-native -p paste-lab --bin highlighter-host --bin highlighter-native --bin selection-toolbar
+```
 
 ## 本地运行
 
@@ -24,7 +40,7 @@ cargo run --locked -- --secondary
 
 ## 运行阶段 A 样机
 
-本地第五轮便携包为 `dist/Highlighter-Native-0.1.0-stage-a5-win-x64.zip`。解压后直接使用同目录的 `highlighter-host.exe`，随包说明见「使用说明.txt」。样机未签名，不替换原版。
+历史第五轮便携包为 `dist/Highlighter-Native-0.1.0-stage-a5-win-x64.zip`，保留独立验证程序，不含上述新增入口。样机未签名，不替换原版。
 
 从仓库根目录运行。先构建完整工作区，让同目录下的宿主能找到界面程序。关闭已运行的验证宿主后再切换进程模式。
 
@@ -33,7 +49,7 @@ cargo build --workspace --release --locked
 .\target\release\highlighter-host.exe
 ```
 
-双击托盘图标打开副屏界面。右键菜单可选副屏截图或退出。`highlighter-host.exe --warm` 让单独的界面进程在关窗后保留 60 秒。`highlighter-native.exe --embedded` 可体验同进程延迟建窗。独立宿主仅在显式传入 `--f1` 时注册 F1，冲突见图标提示。测试环境应避免与旧版同时接管热键。
+双击托盘图标打开副屏示例界面。右键菜单可打开工具或退出。`highlighter-host.exe --warm` 让单独的示例界面进程在关窗后保留 60 秒。`highlighter-native.exe --embedded` 可体验同进程延迟建窗。文字剪贴板始终单独运行。热键冲突见图标和菜单提示，测试环境应避免与旧版同时接管热键。
 
 可选实验 `highlighter-host.exe --warm --trim-gpu` 在关窗 2 秒后释放图形会话，进程继续保温。下次重开需重新创建设备。[副屏实测](docs/benchmarks/warm-graphics.md)显示空闲占用降低，恢复更慢，默认不开启。
 
