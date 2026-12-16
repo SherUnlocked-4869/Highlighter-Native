@@ -35,6 +35,8 @@ cargo build --workspace --release --locked
 
 可选实验 `highlighter-host.exe --warm --trim-gpu` 在关窗 2 秒后释放图形会话，进程继续保温。下次重开需重新创建设备。[副屏实测](docs/benchmarks/warm-graphics.md)显示空闲占用降低，恢复更慢，默认不开启。
 
+保温模式另可加 `--no-transitions` 仅关闭该 GPUI 窗口的 DWM 过渡。诊断入口为 `present-probe.exe --warm-no-transitions`。
+
 截图时拖动选区，再拖动画线或输入文字，按回车固定为贴图。左键拖动贴图，右键开启穿透，Ctrl+Shift+F10 恢复。恢复键占用时不开启穿透。前台 Ctrl+C 覆盖系统剪贴板，Esc 关闭。仅在脱敏桌面操作。
 
 ### 独立实验

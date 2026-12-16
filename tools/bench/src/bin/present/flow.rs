@@ -55,9 +55,13 @@ pub(super) fn reopen(p: &mut Probe) -> io::Result<()> {
 
 /// Cover both a cancelled idle timer and a reopen after GPU release in
 /// a single UI process. The observer is a sibling, outside the sampled tree.
-pub(super) fn warm_graphics() -> io::Result<()> {
+pub(super) fn warm_graphics(no_transitions: bool) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
-    let mut p = Probe::start_with_args(true, &["--warm", "--trim-gpu"])?;
+    let mut args = vec!["--warm", "--trim-gpu"];
+    if no_transitions {
+        args.push("--no-transitions");
+    }
+    let mut p = Probe::start_with_args(true, &args)?;
     let original_pid = p.ui_pid;
     let (empty, filtered) = p.search_references()?;
 
@@ -103,6 +107,10 @@ pub(super) fn warm_graphics() -> io::Result<()> {
             return Err(io::Error::other("foreground stolen"));
         }
         eprintln!("{path} hwnd_us={visible} count_us={initial} filtered_us={interactive}");
+        if no_transitions {
+            // Isolate the immediate reopen from the GPU reattachment cost.
+            break;
+        }
     }
     Ok(())
 }

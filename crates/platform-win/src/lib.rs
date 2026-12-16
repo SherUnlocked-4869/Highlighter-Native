@@ -1,6 +1,9 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("Highlighter Native requires Windows 11 x64");
 
+mod transitions;
+pub use transitions::Opening;
+
 use std::ptr::null_mut;
 use windows_sys::{
     Win32::{

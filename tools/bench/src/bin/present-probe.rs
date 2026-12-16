@@ -279,11 +279,10 @@ impl Probe {
 }
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--warm-graphics")
-    {
-        return flow::warm_graphics();
+    match std::env::args().nth(1).as_deref() {
+        Some("--warm-graphics") => return flow::warm_graphics(false),
+        Some("--warm-no-transitions") => return flow::warm_graphics(true),
+        _ => {}
     }
     let full = std::env::args_os().nth(1).is_some_and(|s| s == "--series");
     let flow = std::env::args_os()

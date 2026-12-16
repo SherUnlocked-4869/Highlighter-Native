@@ -771,6 +771,18 @@ fn open(cx: &mut App, secondary: bool) -> gpui::Task<()> {
         None
     };
     let bounds = Bounds::centered(display_id, size(px(660.), px(740.)), cx);
+    let transitions = if secondary && std::env::args_os().any(|arg| arg == "--no-transitions") {
+        match platform_win::Opening::without_transitions() {
+            Ok(scope) => Some(scope),
+            Err(error) => {
+                eprintln!("Cannot configure window transitions: {error}");
+                cx.quit();
+                return gpui::Task::ready(());
+            }
+        }
+    } else {
+        None
+    };
     let opening = cx.open_window(
         WindowOptions {
             #[cfg(feature = "frame-probe")]
@@ -793,8 +805,16 @@ fn open(cx: &mut App, secondary: bool) -> gpui::Task<()> {
         |window, cx| cx.new(|cx| Workspace::new(window, cx)),
     );
     cx.spawn(async move |cx| {
-        if let Err(error) = opening.await {
+        let result = opening.await;
+        let applied = transitions
+            .as_ref()
+            .is_none_or(platform_win::Opening::applied);
+        drop(transitions);
+        if let Err(error) = result {
             eprintln!("Could not open Highlighter: {error:#}");
+            cx.update(|cx| cx.quit());
+        } else if !applied {
+            eprintln!("Window transition attribute not applied");
             cx.update(|cx| cx.quit());
         } else if !secondary {
             cx.update(|cx| cx.activate(true));

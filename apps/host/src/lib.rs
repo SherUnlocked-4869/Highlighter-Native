@@ -129,6 +129,7 @@ struct Host {
     layout: bool,
     warm: bool,
     trim_gpu: bool,
+    no_transitions: bool,
     bench: bool,
 }
 impl Host {
@@ -186,6 +187,7 @@ fn open_ui(hwnd: HWND) {
             if s.warm {
                 cmd.arg("--warm-ui")
                     .args(s.trim_gpu.then_some("--trim-gpu"))
+                    .args(s.no_transitions.then_some("--no-transitions"))
                     .args(s.layout.then_some("--verify-release"))
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped());
@@ -462,6 +464,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             embedded,
             warm: flag("--warm"),
             trim_gpu: flag("--trim-gpu"),
+            no_transitions: flag("--no-transitions"),
             grace_ms: if layout && flag("--expiry-probe") {
                 350
             } else {
