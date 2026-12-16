@@ -1,0 +1,344 @@
+// Two disposable in-process Edit controls. Never send keyboard events to the desktop.
+use platform_win::{secondary, wide};
+use std::{
+    ptr::null_mut,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{DataExchange::*, LibraryLoader::*},
+        UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+const ITEMS: [&str; 3] = ["Highlighter 01", "副屏 · 中文输入", "A😀e\u{301}"];
+const CLASS: *const u16 = w!("Highlighter.Native.PasteLab");
+const FLOAT: *const u16 = w!("Highlighter.Native.Float");
+static ACTIVE: AtomicUsize = AtomicUsize::new(1);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Ticket {
+    field: usize,
+    sequence: u32,
+    revision: usize,
+}
+impl Ticket {
+    fn consume(pending: &mut Option<Self>, now: Self) -> bool {
+        pending.take() == Some(now)
+    }
+}
+
+fn recognize() -> windows::core::Result<String> {
+    use windows::{
+        Graphics::Imaging::*, Media::Ocr::OcrEngine, Storage::Streams::*, Win32::System::WinRT::*,
+    };
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+    }
+    let result = (|| {
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+        let buf = DataWriter::new()?;
+        let mut image = vec![255u8; 480 * 100];
+        // Fixed seven-segment digits. No captured image is passed to the OCR worker.
+        for (digit, segments) in [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d].into_iter().enumerate() {
+            for (i, (x, y, w, h)) in [
+                (0, 0, 40, 6),
+                (34, 0, 6, 35),
+                (34, 35, 6, 35),
+                (0, 64, 40, 6),
+                (0, 35, 6, 35),
+                (0, 0, 6, 35),
+                (0, 32, 40, 6),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if segments & (1 << i) != 0 {
+                    for r in y..y + h {
+                        let start = (15 + r) * 480 + 50 + digit * 60 + x;
+                        image[start..start + w].fill(0);
+                    }
+                }
+            }
+        }
+        buf.WriteBytes(&image)?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+            &buf.DetachBuffer()?,
+            BitmapPixelFormat::Gray8,
+            480,
+            100,
+        )?;
+        let text = engine.RecognizeAsync(&bitmap)?.join()?.Text()?.to_string();
+        let plain = DataWriter::new()?;
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let bmp = CreateBitmap(480, 100, 1, 1, null_mut());
+            let old = SelectObject(dc, bmp);
+            PatBlt(dc, 0, 0, 480, 100, WHITENESS);
+            let font = CreateFontW(-54, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, w!("Arial"));
+            let previous = SelectObject(dc, font);
+            TextOutW(dc, 45, 14, w!("012345"), 6);
+            for (i, byte) in image.iter_mut().enumerate() {
+                *byte = GetPixel(dc, (i % 480) as _, (i / 480) as _) as u8;
+            }
+            SelectObject(dc, previous);
+            DeleteObject(font);
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+        plain.WriteBytes(&image)?;
+        let sample = SoftwareBitmap::CreateCopyFromBuffer(
+            &plain.DetachBuffer()?,
+            BitmapPixelFormat::Gray8,
+            480,
+            100,
+        )?;
+        let normal = engine.RecognizeAsync(&sample)?.join()?.Text()?;
+        Ok(format!("seven_segment={text} normal={normal}"))
+    })();
+    unsafe {
+        RoUninitialize();
+    }
+    result
+}
+fn current() -> Ticket {
+    Ticket {
+        field: ACTIVE.load(Ordering::Relaxed),
+        sequence: unsafe { GetClipboardSequenceNumber() },
+        revision: REVISION.load(Ordering::Relaxed),
+    }
+}
+static REVISION: AtomicUsize = AtomicUsize::new(0);
+fn deliver(parent: HWND, ticket: &mut Option<Ticket>, index: usize, live: bool) -> bool {
+    let Some(text) = ITEMS.get(index) else {
+        return false;
+    };
+    unsafe {
+        let now = current();
+        if !Ticket::consume(ticket, now) || !matches!(now.field, 1 | 2) {
+            return false;
+        }
+        let edit = GetDlgItem(parent, now.field as _);
+        if edit.is_null() || GetParent(edit) != parent {
+            return false;
+        }
+        if live && (GetForegroundWindow() != parent || GetFocus() != edit) {
+            return false;
+        }
+        SendMessageW(edit, EM_REPLACESEL, 1, wide(text).as_ptr() as _);
+        true
+    }
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    unsafe {
+        match msg {
+            WM_DESTROY => PostQuitMessage(0),
+            WM_COMMAND if (1..=2).contains(&(wp & 0xffff)) => {
+                if (wp >> 16) == EN_SETFOCUS as usize {
+                    ACTIVE.store(wp & 0xffff, Ordering::Relaxed);
+                }
+                if (wp >> 16) == EN_CHANGE as usize {
+                    REVISION.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            WM_COMMAND if wp & 0xffff == 3 && wp >> 16 == LBN_DBLCLK as usize => {
+                let list = GetDlgItem(hwnd, 3);
+                let Some(i) = usize::try_from(SendMessageW(list, LB_GETCURSEL, 0, 0)).ok() else {
+                    return 0;
+                };
+                let target = current();
+                if GetForegroundWindow() == hwnd && GetFocus() == list {
+                    SetFocus(GetDlgItem(hwnd, target.field as _));
+                    deliver(hwnd, &mut Some(target), i, true);
+                }
+            }
+            _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        }
+        0
+    }
+}
+unsafe extern "system" fn floating(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as _,
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                TextOutW(dc, 10, 6, w!("插入中文样本"), 6);
+                EndPaint(hwnd, &ps);
+            }
+            WM_LBUTTONUP => {
+                deliver(GetWindow(hwnd, GW_OWNER), &mut Some(current()), 1, true);
+            }
+            _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+    0
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    platform_win::initialize()?;
+    let s = secondary().ok_or("secondary required")?;
+    let smoke = std::env::args_os().any(|v| v == "--smoke");
+    let x = (s.left + s.right) / 2 - 250;
+    let y = (s.top + s.bottom) / 2 - 180;
+    if x < s.left || y < s.top {
+        return Err("secondary too small".into());
+    }
+    unsafe {
+        let inst = GetModuleHandleW(null_mut());
+        let wc = WNDCLASSW {
+            lpszClassName: CLASS,
+            hInstance: inst,
+            lpfnWndProc: Some(proc),
+            hbrBackground: (COLOR_WINDOW + 1) as _,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let parent = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("Highlighter · 选择目标后双击样本"),
+            WS_CAPTION | WS_SYSMENU,
+            x,
+            y,
+            500,
+            360,
+            null_mut(),
+            null_mut(),
+            inst,
+            null_mut(),
+        );
+        if parent.is_null() {
+            return Err("parent".into());
+        }
+        for id in [1, 2] {
+            let field = CreateWindowExW(
+                WS_EX_CLIENTEDGE,
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+                18,
+                id * 54 - 38,
+                440,
+                42,
+                parent,
+                id as _,
+                inst,
+                null_mut(),
+            );
+            if field.is_null() {
+                return Err("edit".into());
+            }
+        }
+        let list = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            w!("LISTBOX"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | LBS_NOTIFY as u32,
+            18,
+            134,
+            440,
+            118,
+            parent,
+            3 as _,
+            inst,
+            null_mut(),
+        );
+        if list.is_null() {
+            return Err("list".into());
+        }
+        for item in ITEMS {
+            SendMessageW(list, LB_ADDSTRING, 0, wide(item).as_ptr() as _);
+        }
+        RegisterClassW(&WNDCLASSW {
+            lpszClassName: FLOAT,
+            lpfnWndProc: Some(floating),
+            ..wc
+        });
+        let bar = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            FLOAT,
+            w!("插入中文样本"),
+            WS_POPUP | WS_BORDER,
+            x + 280,
+            y + 298,
+            150,
+            36,
+            parent,
+            null_mut(),
+            inst,
+            null_mut(),
+        );
+        if bar.is_null() {
+            return Err("bar".into());
+        }
+        let before = GetForegroundWindow();
+        ShowWindow(parent, SW_SHOWNOACTIVATE);
+        ShowWindow(bar, SW_SHOWNOACTIVATE);
+        UpdateWindow(parent);
+        let worker = std::thread::spawn(recognize);
+        if smoke {
+            let unchanged = GetForegroundWindow() == before;
+            let mut count = 0;
+            let mut chars = [0u16; 128];
+            for i in 0..100 {
+                let id = i % 2 + 1;
+                let dest = GetDlgItem(parent, id);
+                ACTIVE.store(id as _, Ordering::Relaxed);
+                SetWindowTextW(dest, w!(""));
+                let index = i as usize % ITEMS.len();
+                let mut ticket = Some(current());
+                if !deliver(parent, &mut ticket, index, false)
+                    || deliver(parent, &mut ticket, index, false)
+                {
+                    return Err("delivery cancelled".into());
+                }
+                let n = GetWindowTextW(dest, chars.as_mut_ptr(), 128);
+                if String::from_utf16_lossy(&chars[..n as usize]) != ITEMS[index] {
+                    return Err("mismatch".into());
+                }
+                let stale = current();
+                ACTIVE.store((3 - id) as _, Ordering::Relaxed);
+                if deliver(parent, &mut Some(stale), index, false) {
+                    return Err("target changed".into());
+                }
+                count += 1;
+            }
+            DestroyWindow(parent);
+            println!("matches={count} stale_cancelled={count} foreground_unchanged={unchanged}");
+        } else {
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let text = worker.join().map_err(|_| "ocr thread")??;
+        println!("ocr_result={text:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_or_duplicate() {
+    let t = Ticket {
+        field: 1,
+        sequence: 20,
+        revision: 1,
+    };
+    let mut p = Some(t);
+    assert!(Ticket::consume(&mut p, t));
+    assert!(!Ticket::consume(&mut p, t));
+    for other in [
+        Ticket { field: 2, ..t },
+        Ticket { sequence: 21, ..t },
+        Ticket { revision: 2, ..t },
+    ] {
+        assert!(!Ticket::consume(&mut Some(t), other))
+    }
+}
