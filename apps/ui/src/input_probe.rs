@@ -1,6 +1,113 @@
 //! In-process events only. No system-wide keyboard, pointer or clipboard access.
 use super::*;
 use gpui::{EntityInputHandler, Keystroke};
+use gpui::{
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+};
+
+fn pointer(w: &mut Window, cx: &mut App, position: Point<Pixels>, phase: usize, shift: bool) {
+    let modifiers = gpui::Modifiers {
+        shift,
+        ..Default::default()
+    };
+    let event = match phase {
+        0 => PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 1,
+            ..Default::default()
+        }),
+        1 => PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }),
+        _ => PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 1,
+        }),
+    };
+    w.dispatch_event(event, cx);
+}
+
+pub(super) fn selection(view: Entity<Workspace>, w: &mut Window, cx: &mut App, n: usize) {
+    let v = view.read(cx);
+    let frame = &v.body.frame;
+    let count = frame.count();
+    let first = frame.point(0, "在副屏框选一段文字，".len());
+    let emoji = frame.point(1, "固定选区后切换鼠标穿透，检查底图位置。\n".len());
+    let last = frame.point(1, "固定选区后切换鼠标穿透，检查底图位置。\n🖼️".len());
+    let tail_start = frame.point(COUNT - 2, TOPICS[2].1.find("原先").unwrap());
+    let tail_end = frame.point(COUNT - 1, "核对声音".len());
+    let expected = "添加箭头和中文批注。\r\n\r\n固定选区后切换鼠标穿透，检查底图位置。\r\n🖼️";
+    let valid = match n {
+        3 | 6 => v.messages.is_focused(w) && v.copied_messages().as_deref() == Some(expected),
+        9 => v.copied_messages().as_deref() == Some("🖼️"),
+        11 => v.selection == Some((0, 0)) && !v.body.active(),
+        13 => v.selection == Some((0, 1)) && v.copied_messages() == selected_text(&v.rows, (0, 1)),
+        14 => v.selection == Some((0, 0)),
+        16..=18 => tail_start.is_some() && tail_end.is_some() && first.is_none(),
+        19 => v.copied_messages().as_deref() == Some("原先的输入框。\r\n\r\n核对声音"),
+        _ => true,
+    };
+    if !valid
+        || !(1..=32).contains(&count)
+        || (n < 15 && (first.is_none() || emoji.is_none() || last.is_none()))
+    {
+        println!(
+            "failed,step={n},painted={count},rows={:?},text={:?}",
+            v.selection,
+            v.copied_messages()
+        );
+        cx.quit();
+        return;
+    }
+    match n {
+        0..=2 => pointer(w, cx, if n == 0 { first } else { last }.unwrap(), n, false),
+        3..=5 => pointer(
+            w,
+            cx,
+            if n == 3 { last } else { first }.unwrap(),
+            n - 3,
+            false,
+        ),
+        6..=8 => pointer(
+            w,
+            cx,
+            if n == 6 { emoji } else { last }.unwrap(),
+            n - 6,
+            false,
+        ),
+        9 | 10 => pointer(w, cx, first.unwrap(), if n == 9 { 0 } else { 2 }, false),
+        11 | 12 => pointer(w, cx, last.unwrap(), if n == 11 { 0 } else { 2 }, true),
+        13 => {
+            w.dispatch_keystroke(Keystroke::parse("shift-up").unwrap(), cx);
+        }
+        14 => view.update(cx, |this, cx| {
+            this.list.scroll_to_end();
+            cx.notify();
+        }),
+        15 => {}
+        16..=18 => pointer(
+            w,
+            cx,
+            if n == 16 { tail_start } else { tail_end }.unwrap(),
+            n - 16,
+            false,
+        ),
+        19 => {
+            println!("passed,checks=20,rows={COUNT},last_frame_bodies={count}");
+            cx.quit();
+            return;
+        }
+        _ => unreachable!(),
+    }
+    w.refresh();
+    w.on_next_frame(move |w, cx| selection(view, w, cx, n + 1));
+}
 
 pub(super) fn step(view: Entity<Workspace>, w: &mut Window, cx: &mut App, n: usize) {
     let v = view.read(cx);

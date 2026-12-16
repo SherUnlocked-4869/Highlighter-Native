@@ -4,6 +4,7 @@ mod frames;
 mod input;
 #[cfg(feature = "input-probe")]
 mod input_probe;
+mod selection;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,
     Role, TitlebarOptions, Toggled, Window, WindowBounds, WindowOptions, actions, div, list,
@@ -15,8 +16,14 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const COUNT: usize = 10_000;
 const TOPICS: [(&str, &str); 4] = [
     ("截图标注", "在副屏框选一段文字，添加箭头和中文批注。"),
-    ("跨屏贴图", "固定选区后切换鼠标穿透，检查底图位置。"),
-    ("剪贴板", "返回输入框，用键盘选择上一条记录。"),
+    (
+        "跨屏贴图",
+        "固定选区后切换鼠标穿透，检查底图位置。\n🖼️ 拖动贴图时，保留原图像素。",
+    ),
+    (
+        "剪贴板",
+        "返回输入框，用键盘选择上一条记录。连续切换目标时，确认粘贴仍然进入原先的输入框。",
+    ),
     ("录屏回放", "核对声音与画面是否同步，检查暂停后的时间轴。"),
 ];
 actions!(
@@ -55,6 +62,7 @@ struct Workspace {
     font_size: u8,
     invalid: bool,
     selection: Option<(usize, usize)>,
+    body: selection::Selection,
 }
 fn parse_size(raw: &str) -> Option<u8> {
     raw.trim().parse().ok().filter(|v| (12..=22).contains(v))
@@ -68,7 +76,7 @@ fn selected_text(rows: &[usize], (a, b): (usize, usize)) -> Option<String> {
         let (heading, body) = TOPICS[i % TOPICS.len()];
         output.push_str(heading);
         output.push_str("\r\n");
-        output.push_str(body);
+        output.push_str(&body.replace('\n', "\r\n"));
     }
     Some(output)
 }
@@ -90,6 +98,11 @@ impl Workspace {
             }
         }
         #[cfg(feature = "input-probe")]
+        if std::env::args_os().any(|a| a == "--selection-probe") {
+            let view = cx.entity();
+            window.on_next_frame(move |w, cx| input_probe::selection(view, w, cx, 0));
+        }
+        #[cfg(feature = "input-probe")]
         if std::env::args_os().any(|a| a == "--input-probe") {
             let view = cx.entity();
             window.on_next_frame(move |w, cx| input_probe::step(view, w, cx, 0));
@@ -109,6 +122,7 @@ impl Workspace {
             this.query = field.query().to_string();
             this.rows = Rc::new(filtered(&this.query));
             this.selection = None;
+            this.body.clear();
             this.list.reset(this.rows.len());
             cx.notify()
         })
@@ -128,6 +142,7 @@ impl Workspace {
             draft: None,
             invalid: false,
             selection: None,
+            body: selection::Selection::default(),
         }
     }
     fn composing(&self, cx: &App) -> bool {
@@ -173,6 +188,7 @@ impl Workspace {
         cx.notify()
     }
     fn select(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        self.body.clear();
         if self.rows.is_empty() {
             return;
         }
@@ -197,6 +213,7 @@ impl Render for Workspace {
         let rows = self.rows.clone();
         let compact = self.compact;
         let selection = self.selection;
+        let draw_body = self.body.new_frame();
         let font_size = self.font_size;
         let workspace = cx.entity().downgrade();
         let focused = self.input.focus_handle(cx).is_focused(window);
@@ -400,6 +417,40 @@ impl Render for Workspace {
                     .aria_label("消息列表")
                     .key_context("Messages")
                     .track_focus(&self.messages)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
+                            if this.body.begin(event.position, event.modifiers.shift) {
+                                w.focus(&this.messages, cx);
+                                this.selection = None;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if event.dragging() && this.body.extend(event.position, false) {
+                            this.selection = None;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            if this.body.extend(event.position, true) {
+                                this.selection = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            if this.body.extend(event.position, true) {
+                                this.selection = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .border_1()
                     .border_color(rgb(if self.messages.is_focused(window) {
                         0x2866cb
@@ -411,10 +462,7 @@ impl Render for Workspace {
                     .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.select(1, true, cx)))
                     .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.select(-1, true, cx)))
                     .on_action(cx.listener(|this, _: &CopyRows, _, cx| {
-                        if let Some(text) = this
-                            .selection
-                            .and_then(|span| selected_text(&this.rows, span))
-                        {
+                        if let Some(text) = this.copied_messages() {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                         }
                     }))
@@ -445,6 +493,14 @@ impl Render for Workspace {
                                         if this.rows.get(index) != Some(&i) {
                                             return;
                                         }
+                                        if matches!(event, gpui::ClickEvent::Mouse(_))
+                                            && this.body.active()
+                                        {
+                                            return;
+                                        }
+                                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                            this.body.clear();
+                                        }
                                         w.focus(&this.messages, cx);
                                         let first = if event.modifiers().shift {
                                             this.selection.map_or(index, |p| p.0)
@@ -472,10 +528,9 @@ impl Render for Workspace {
                                     ),
                                 )
                                 .child(
-                                    div()
+                                    draw_body(index, text)
                                         .text_size(px(font_size as f32))
-                                        .text_color(rgb(0x465b71))
-                                        .child(text),
+                                        .text_color(rgb(0x465b71)),
                                 )
                                 .when(!compact && i.is_multiple_of(3), |d| {
                                     d.child(
@@ -517,7 +572,10 @@ fn copy_uses_filtered_order_and_preserves_paragraphs() {
     let rows = [2, 3, 5];
     let text = format!(
         "{}\r\n{}\r\n\r\n{}\r\n{}",
-        TOPICS[3].0, TOPICS[3].1, TOPICS[1].0, TOPICS[1].1
+        TOPICS[3].0,
+        TOPICS[3].1,
+        TOPICS[1].0,
+        TOPICS[1].1.replace('\n', "\r\n")
     );
     assert_eq!(selected_text(&rows, (2, 1)), Some(text));
     assert_eq!(selected_text(&rows, (0, 1)), selected_text(&rows, (1, 0)));
@@ -538,8 +596,12 @@ fn main() {
     let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
     let secondary = inline
         || warm
-        || std::env::args_os()
-            .any(|arg| arg == "--secondary" || arg == "--frame-probe" || arg == "--input-probe");
+        || std::env::args_os().any(|arg| {
+            arg == "--secondary"
+                || arg == "--frame-probe"
+                || arg == "--input-probe"
+                || arg == "--selection-probe"
+        });
     let commands = if inline {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || highlighter_host::run(Some(tx)));
