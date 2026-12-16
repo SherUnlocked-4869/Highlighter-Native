@@ -305,6 +305,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_HOTKEY if wp == tools::SELECTION_ID as usize => tools::select(lp),
+            WM_HOTKEY if wp == tools::CLIPBOARD_ID as usize => tools::show_clipboard(lp),
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 let icon = STATE.with_borrow(|s| s.icon);

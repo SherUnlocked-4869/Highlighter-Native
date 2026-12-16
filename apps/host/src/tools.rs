@@ -5,13 +5,16 @@ use ui_process::TimedChild;
 const CLIPBOARD: usize = 5;
 const SCREENSHOT_KEY: usize = 6;
 const SELECTION_KEY: usize = 7;
+const CLIPBOARD_KEY: usize = 8;
 pub(super) const SELECTION_ID: i32 = 2;
+pub(super) const CLIPBOARD_ID: i32 = 3;
 const MODS: u32 = MOD_CONTROL | MOD_SHIFT;
 const TOOLBAR_LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub(super) struct Tools {
     clipboard: Option<UiChild>,
+    clipboard_key: Option<bool>,
     selection: Option<bool>,
     toolbar: Option<TimedChild>,
     notice: Option<&'static str>,
@@ -30,11 +33,13 @@ impl Tools {
     pub fn append(&self, menu: HMENU, screenshot: Option<bool>) -> bool {
         let f1 = label("截图快捷键", "F1", screenshot);
         let selection = label("划词快捷键", "Ctrl+Shift+F8", self.selection);
+        let clipboard = label("剪贴板快捷键", "Ctrl+Shift+F9", self.clipboard_key);
         unsafe {
             AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("文字剪贴板")) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
                 && AppendMenuW(menu, MF_STRING, SCREENSHOT_KEY, f1.as_ptr()) != 0
                 && AppendMenuW(menu, MF_STRING, SELECTION_KEY, selection.as_ptr()) != 0
+                && AppendMenuW(menu, MF_STRING, CLIPBOARD_KEY, clipboard.as_ptr()) != 0
                 && self.notice.is_none_or(|message| {
                     AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
                 })
@@ -43,9 +48,14 @@ impl Tools {
     }
 
     pub fn stop(&mut self, hwnd: HWND) {
-        if self.selection == Some(true) {
-            unsafe {
-                UnregisterHotKey(hwnd, SELECTION_ID);
+        for (id, state) in [
+            (SELECTION_ID, self.selection),
+            (CLIPBOARD_ID, self.clipboard_key),
+        ] {
+            if state == Some(true) {
+                unsafe {
+                    UnregisterHotKey(hwnd, id);
+                }
             }
         }
         self.toolbar.take();
@@ -92,12 +102,7 @@ fn toggle(
 
 pub(super) fn action(hwnd: HWND, action: usize) {
     if action == CLIPBOARD {
-        let result = clipboard();
-        STATE.with_borrow_mut(|s| {
-            if let Some(tools) = s.tools.as_mut() {
-                tools.notice = result.err();
-            }
-        });
+        open_clipboard();
         return;
     }
     let icon = STATE.with_borrow_mut(|s| {
@@ -108,6 +113,7 @@ pub(super) fn action(hwnd: HWND, action: usize) {
                 tools.toolbar.take();
                 toggle(hwnd, SELECTION_ID, MODS, VK_F8, &mut tools.selection)
             }
+            CLIPBOARD_KEY => toggle(hwnd, CLIPBOARD_ID, MODS, VK_F9, &mut tools.clipboard_key),
             _ => return None,
         };
         let status = |binding| match binding {
@@ -116,9 +122,10 @@ pub(super) fn action(hwnd: HWND, action: usize) {
             None => "关",
         };
         let tip = wide(&format!(
-            "Highlighter · F1 {} · 划词 {}",
+            "Highlighter · F1 {} · 划词 {} · 剪贴板 {}",
             status(s.hotkey),
-            status(tools.selection)
+            status(tools.selection),
+            status(tools.clipboard_key)
         ));
         s.icon.szTip.fill(0);
         s.icon.szTip[..tip.len()].copy_from_slice(&tip);
@@ -133,6 +140,27 @@ pub(super) fn action(hwnd: HWND, action: usize) {
 
 fn child_path(name: &str) -> std::io::Result<std::path::PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(name))
+}
+
+pub(super) fn show_clipboard(lp: isize) {
+    if matches(lp, MODS, VK_F9)
+        && STATE.with_borrow(|s| {
+            s.tools
+                .as_ref()
+                .is_some_and(|t| t.clipboard_key == Some(true))
+        })
+    {
+        open_clipboard();
+    }
+}
+
+fn open_clipboard() {
+    let result = clipboard();
+    STATE.with_borrow_mut(|s| {
+        if let Some(tools) = s.tools.as_mut() {
+            tools.notice = result.err();
+        }
+    });
 }
 
 fn clipboard() -> Result<(), &'static str> {
