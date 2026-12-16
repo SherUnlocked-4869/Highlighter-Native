@@ -2009,6 +2009,7 @@ name = "hl-recorder"
 version = "0.1.0"
 dependencies = [
  "platform-win",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 
