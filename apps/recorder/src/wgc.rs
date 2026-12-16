@@ -3,7 +3,9 @@
 use super::{HEIGHT, WIDTH};
 use std::{
     io,
-    sync::{Arc, Mutex, mpsc},
+    marker::PhantomData,
+    rc::Rc,
+    sync::{Arc, Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use windows::{
@@ -29,13 +31,14 @@ use windows_sys::Win32::{
     Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::GetWindowRect,
 };
 
-pub struct Runtime;
+// RoUninitialize must run on the same thread as the matching RoInitialize.
+pub struct Runtime(PhantomData<Rc<()>>);
 impl Runtime {
     pub fn start() -> io::Result<Self> {
         unsafe {
             RoInitialize(RO_INIT_MULTITHREADED)?;
         }
-        Ok(Self)
+        Ok(Self(PhantomData))
     }
 }
 impl Drop for Runtime {
@@ -44,10 +47,55 @@ impl Drop for Runtime {
     }
 }
 
+#[derive(Default)]
+struct Activity {
+    closing: bool,
+    running: usize,
+}
+
+// Revoking an asynchronous event does not cancel a callback already dispatched.
+// Never hold this lock across a WinRT call or while locking the frame slot.
+#[derive(Default)]
+struct CallbackGate {
+    state: Mutex<Activity>,
+    idle: Condvar,
+}
+struct Callback<'a>(&'a CallbackGate);
+impl CallbackGate {
+    fn enter(&self) -> Option<Callback<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closing {
+            return None;
+        }
+        state.running += 1;
+        Some(Callback(self))
+    }
+
+    fn shutdown(&self, unsubscribe: impl FnOnce()) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
+        unsubscribe();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _idle = self
+            .idle
+            .wait_while(state, |s| s.running != 0)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+impl Drop for Callback<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.running -= 1;
+        if state.closing && state.running == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
 pub struct Source {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
     token: i64,
+    callbacks: Arc<CallbackGate>,
     rx: mpsc::Receiver<()>,
     pending: Arc<Mutex<Option<windows::core::Result<Direct3D11CaptureFrame>>>>,
     context: ID3D11DeviceContext,
@@ -57,6 +105,9 @@ pub struct Source {
     output: Vec<u8>,
     last: Option<i64>,
     pub rejected: usize,
+    // Fields drop in declaration order. Keep a balanced WinRT reference alive
+    // through the final COM Release even if the caller ends its outer scope.
+    _runtime: Runtime,
 }
 
 impl Source {
@@ -65,6 +116,7 @@ impl Source {
         monitor: bool,
         cadence: Option<Duration>,
     ) -> io::Result<Self> {
+        let runtime = Runtime::start()?;
         if !GraphicsCaptureSession::IsSupported()? {
             return Err(io::Error::other("WGC not supported"));
         }
@@ -173,10 +225,18 @@ impl Source {
         // leave the latest frame waiting behind a stale one until the next tick.
         let pending = Arc::new(Mutex::new(None));
         let slot = pending.clone();
+        let callbacks = Arc::new(CallbackGate::default());
+        let gate = callbacks.clone();
         let token = pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, _>::new(
             move |sender, _| {
+                let Some(_callback) = gate.enter() else {
+                    return Ok(());
+                };
                 let frame = sender.ok()?.TryGetNextFrame();
-                let previous = slot.lock().unwrap().replace(frame);
+                let previous = slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .replace(frame);
                 if let Some(Ok(old)) = previous {
                     let _ = old.Close();
                 }
@@ -187,6 +247,7 @@ impl Source {
         let source = Self {
             pool,
             token,
+            callbacks,
             session,
             rx,
             pending,
@@ -204,9 +265,35 @@ impl Source {
             output: vec![0; (WIDTH * HEIGHT * 4) as usize],
             last: None,
             rejected: 0,
+            _runtime: runtime,
         };
         source.session.StartCapture()?;
         Ok(source)
+    }
+
+    // Keep all references derived from Surface inside this scope. Even on
+    // failure, the caller returns the frame only after these are released.
+    fn copy_frame(&self, frame: &Direct3D11CaptureFrame) -> io::Result<i64> {
+        let size = frame.ContentSize()?;
+        if size.Width != self.size.Width || size.Height != self.size.Height {
+            return Err(io::Error::other("WGC size changed"));
+        }
+        let stamp = frame.SystemRelativeTime()?.Duration;
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        unsafe {
+            let tex: ID3D11Texture2D = access.GetInterface()?;
+            self.context.CopySubresourceRegion(
+                &self.staging,
+                0,
+                0,
+                0,
+                0,
+                &tex,
+                0,
+                Some(&self.region),
+            );
+        }
+        Ok(stamp)
     }
 
     pub(super) fn next_checked(
@@ -222,35 +309,28 @@ impl Source {
                     self.rejected
                 )));
             }
-            let Some(frame) = self.pending.lock().unwrap().take() else {
+            let Some(frame) = self
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            else {
                 continue;
             };
             let frame = frame?;
-            let size = frame.ContentSize()?;
-            if size.Width != self.size.Width || size.Height != self.size.Height {
-                return Err(io::Error::other("WGC size changed"));
-            }
-            let stamp = frame.SystemRelativeTime()?.Duration;
-            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-            unsafe {
-                let tex: ID3D11Texture2D = access.GetInterface()?;
-                self.context.CopySubresourceRegion(
-                    &self.staging,
-                    0,
-                    0,
-                    0,
-                    0,
-                    &tex,
-                    0,
-                    Some(&self.region),
-                );
-            }
+            let copied = self.copy_frame(&frame);
             frame.Close()?;
+            drop(frame);
+            let stamp = copied?;
             let verified = unsafe {
                 let mut data = D3D11_MAPPED_SUBRESOURCE::default();
                 self.context
                     .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
                 let pitch = data.RowPitch as usize;
+                if data.pData.is_null() || pitch < (WIDTH as usize) * 4 {
+                    self.context.Unmap(&self.staging, 0);
+                    return Err(io::Error::other("invalid mapped WGC texture"));
+                }
                 let bytes =
                     std::slice::from_raw_parts(data.pData.cast::<u8>(), pitch * HEIGHT as usize);
                 let ok = verify(bytes, pitch, &mut self.output);
@@ -267,8 +347,42 @@ impl Source {
 }
 impl Drop for Source {
     fn drop(&mut self) {
-        let _ = self.pool.RemoveFrameArrived(self.token);
+        self.callbacks.shutdown(|| {
+            let _ = self.pool.RemoveFrameArrived(self.token);
+        });
+        let last = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(Ok(frame)) = last {
+            let _ = frame.Close();
+        }
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
+}
+
+#[test]
+fn closing_blocks_late_callbacks_and_drains_an_active_one() {
+    let gate = CallbackGate::default();
+    let active = gate.enter().unwrap();
+    std::thread::scope(|scope| {
+        let (revoked, begin) = mpsc::sync_channel(1);
+        let (done, end) = mpsc::sync_channel(1);
+        let gate = &gate;
+        scope.spawn(move || {
+            gate.shutdown(|| {
+                assert!(gate.enter().is_none());
+                revoked.send(()).unwrap();
+            });
+            done.send(()).unwrap();
+        });
+        begin.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(gate.enter().is_none());
+        assert!(end.try_recv().is_err());
+        drop(active);
+        end.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(gate.enter().is_none());
+    });
 }
