@@ -2,6 +2,7 @@
 mod clipboard;
 #[cfg(feature = "frame-probe")]
 mod frames;
+mod home;
 mod input;
 #[cfg(feature = "input-probe")]
 mod input_probe;
@@ -680,6 +681,7 @@ fn main() {
         return;
     }
     let inline = std::env::args_os().any(|arg| arg == "--embedded");
+    let home = std::env::args_os().any(|arg| arg == "--home-ui");
     let warm = !inline && std::env::args_os().any(|arg| arg == "--warm-ui");
     let secondary = inline
         || warm
@@ -690,6 +692,13 @@ fn main() {
                 || arg == "--ime-probe"
                 || arg == "--selection-probe"
         });
+    // Running the UI executable by hand must enter the same single-instance
+    // route as the installed shortcut. Only the host creates a home child.
+    if !secondary && !home {
+        highlighter_host::run(None);
+        return;
+    }
+    let warm = warm || home;
     let commands = if inline {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || highlighter_host::run(Some(tx)));
@@ -756,7 +765,11 @@ fn main() {
                 })
                 .detach();
             }
-            let initial = open(cx, secondary);
+            let initial = if home {
+                home::open(cx)
+            } else {
+                open(cx, secondary)
+            };
             cx.spawn(async move |cx| {
                 // GPUI registers windows only when the returned Task runs. Await
                 // each request before checking windows() for another wake.
@@ -784,7 +797,18 @@ fn main() {
                             }
                         }
                     }
-                    let pending = cx.update(|cx| cx.windows().is_empty().then(|| open(cx, true)));
+                    let pending = cx.update(|cx| {
+                        if let Some(window) = cx.windows().first() {
+                            if home {
+                                let _ = window.update(cx, |_, w, _| home::restore(w));
+                            }
+                            None
+                        } else if home {
+                            Some(home::open(cx))
+                        } else {
+                            Some(open(cx, true))
+                        }
+                    });
                     if let Some(task) = pending {
                         task.await;
                     }

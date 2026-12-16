@@ -1,3 +1,4 @@
+pub mod home;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod surface;
@@ -167,15 +168,15 @@ impl Host {
 thread_local! {static STATE:RefCell<Host>=RefCell::new(Host::default());}
 
 fn open_ui(hwnd: HWND) {
-    if secondary().is_none() {
-        return;
-    }
     STATE.with_borrow_mut(|s| {
-        if s.bench {
+        if s.bench || (s.layout && secondary().is_none()) {
             return;
         }
         if s.child.as_ref().is_some_and(|p| !p.exited()) {
             if let Some(warm) = &mut s.warm_signal {
+                unsafe {
+                    AllowSetForegroundWindow(s.child.as_ref().unwrap().id());
+                }
                 warm.wake();
                 unsafe {
                     KillTimer(hwnd, REAP_TIMER);
@@ -188,9 +189,13 @@ fn open_ui(hwnd: HWND) {
             return;
         }
         if let Ok(path) = std::env::current_exe() {
-            let mut args = vec!["--secondary"];
+            let mut args = if s.layout {
+                vec!["--secondary"]
+            } else {
+                vec!["--home-ui"]
+            };
             s.warm_signal = None;
-            if s.warm {
+            if s.warm && s.layout {
                 args.push("--warm-ui");
                 args.extend(s.trim_gpu.then_some("--trim-gpu"));
                 args.extend(s.no_transitions.then_some("--no-transitions"));
@@ -200,6 +205,11 @@ fn open_ui(hwnd: HWND) {
             s.child = UiChild::spawn(&program, &args, s.warm)
                 .inspect_err(|error| eprintln!("Could not start owned UI: {error}"))
                 .ok();
+            if let Some(child) = &s.child {
+                unsafe {
+                    AllowSetForegroundWindow(child.id());
+                }
+            }
             if s.warm {
                 s.warm_signal = s
                     .child
@@ -303,7 +313,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     unsafe {
         match msg {
             PROBE => return menu(hwnd, false),
-            SHOW_TOOLS if STATE.with_borrow(|s| s.tools.is_some()) => return menu(hwnd, true),
+            home::COMMAND => return home::dispatch(hwnd, wp, lp as HWND),
             UI_PID => {
                 return STATE.with_borrow(|s| {
                     s.child
@@ -315,7 +325,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             TRAY if lp as u32 == WM_RBUTTONUP => return menu(hwnd, true),
             TRAY if lp as u32 == WM_LBUTTONDBLCLK => open_ui(hwnd),
-            REOPEN => open_ui(hwnd),
+            SHOW_TOOLS | REOPEN => open_ui(hwnd),
             UI_IDLE => STATE.with_borrow_mut(|s| {
                 let now = Instant::now();
                 if let Some(warm) = &mut s.warm_signal
@@ -382,7 +392,7 @@ fn close_child(child: UiChild) {
             return;
         }
     }
-    // Only the owned disposable lab window has no persistent edits.
+    // Only terminate the owned child after its graceful shutdown deadline.
     child.terminate();
 }
 fn installed_icon() -> Option<HICON> {
@@ -432,7 +442,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         return;
     }
     let layout = flag("--layout-probe");
-    let show_tools = !bench && !layout && flag("--show-tools");
+    let show_home = !bench && !layout && !flag("--test-hotkey") && !flag("--start-to-tray");
     let class = if layout {
         LAYOUT_HOST
     } else if bench {
@@ -461,9 +471,18 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             std::process::exit(2)
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let first = FindWindowW(class, null_mut());
-            if !bench && !layout && !first.is_null() {
-                PostMessageW(first, if show_tools { SHOW_TOOLS } else { REOPEN }, 0, 0);
+            if show_home {
+                // A second shortcut can arrive between mutex creation and CreateWindowExW.
+                for _ in 0..40 {
+                    let first = FindWindowW(class, null_mut());
+                    let mut pid = 0;
+                    if !first.is_null() && GetWindowThreadProcessId(first, &mut pid) != 0 {
+                        AllowSetForegroundWindow(pid);
+                        PostMessageW(first, REOPEN, 0, 0);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
             }
             CloseHandle(lock);
             return;
@@ -531,10 +550,12 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             tools: real_tray.then(tools::Tools::default),
             child: None,
             embedded,
-            warm: flag("--warm"),
+            warm: real_tray || flag("--warm"),
             trim_gpu: flag("--trim-gpu"),
             no_transitions: flag("--no-transitions"),
-            grace_ms: if layout && flag("--expiry-probe") {
+            grace_ms: if real_tray {
+                5000
+            } else if layout && flag("--expiry-probe") {
                 350
             } else {
                 60_000
@@ -547,8 +568,8 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
             std::process::exit(5)
         }
-        if show_tools {
-            PostMessageW(hwnd, SHOW_TOOLS, 0, 0);
+        if show_home {
+            PostMessageW(hwnd, REOPEN, 0, 0);
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

@@ -31,7 +31,7 @@ VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-r${REVIS
 !define MUI_UNICON "${ICONFILE}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 Highlighter Native"
-!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · 阶段 A 试用版$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n使用工具需要扩展副屏。更新前请保存内容，并从托盘退出已运行的 Native 版本。"
+!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · 阶段 A 试用版$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n更新前请保存内容，并从托盘退出已运行的 Native 版本。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
@@ -41,10 +41,9 @@ VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-r${REVIS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Highlighter Native 已安装"
-!define MUI_FINISHPAGE_TEXT "启动后，工具菜单会显示在副屏。以后可右键点击托盘里的蓝底黄笔图标，或从开始菜单再次打开。$\r$\n$\r$\n如需快捷键，请在菜单中逐项启用。"
+!define MUI_FINISHPAGE_TEXT "启动后进入 Highlighter 首页。单击托盘图标截图，双击打开主界面，右键打开菜单。$\r$\n$\r$\n可在首页或托盘菜单中启用快捷键。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\highlighter-host.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS "--show-tools"
-!define MUI_FINISHPAGE_RUN_TEXT "启动并显示工具菜单"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 Highlighter Native"
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\使用说明.txt"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "查看使用说明"
@@ -249,11 +248,11 @@ FunctionEnd
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"${DIR}\Uninstall.exe"'
   WriteRegStr HKCU "${UNKEY}" "QuietUninstallString" '"${DIR}\Uninstall.exe" /S'
   CreateDirectory "$SMPROGRAMS\Highlighter Native"
-  CreateShortcut "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk" "${DIR}\highlighter-host.exe" "--show-tools" "${DIR}\Highlighter-Native.ico"
+  CreateShortcut "$SMPROGRAMS\Highlighter Native\Highlighter Native.lnk" "${DIR}\highlighter-host.exe" "" "${DIR}\Highlighter-Native.ico"
   CreateShortcut "$SMPROGRAMS\Highlighter Native\使用说明.lnk" "${DIR}\使用说明.txt"
   ${If} $HasDesktop == 1
   ${AndIf} ${FileExists} "$DESKTOP\Highlighter Native.lnk"
-    CreateShortcut "$DESKTOP\Highlighter Native.lnk" "${DIR}\highlighter-host.exe" "--show-tools" "${DIR}\Highlighter-Native.ico"
+    CreateShortcut "$DESKTOP\Highlighter Native.lnk" "${DIR}\highlighter-host.exe" "" "${DIR}\Highlighter-Native.ico"
   ${EndIf}
 !macroend
 
@@ -351,7 +350,7 @@ Section /o "在桌面创建快捷方式" Desktop
   IfFileExists "$DESKTOP\Highlighter Native.lnk" desktop_done
   ClearErrors
   SetOutPath "$INSTDIR"
-  CreateShortcut "$DESKTOP\Highlighter Native.lnk" "$INSTDIR\highlighter-host.exe" "--show-tools" "$INSTDIR\Highlighter-Native.ico"
+  CreateShortcut "$DESKTOP\Highlighter Native.lnk" "$INSTDIR\highlighter-host.exe" "" "$INSTDIR\Highlighter-Native.ico"
   IfErrors desktop_failed
   WriteRegDWORD HKCU "${UNKEY}" "DesktopShortcut" 1
   IfErrors 0 desktop_done
@@ -369,7 +368,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Main} "当前账户安装，含开始菜单入口、使用说明和卸载程序。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "从桌面直接打开工具菜单。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "从桌面打开主界面。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"

@@ -9,10 +9,7 @@ pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_im
 #[cfg(feature = "session-probe")]
 pub use relay::{overlap_probe, session_probe};
 
-const CLIPBOARD: usize = 5;
-const SCREENSHOT_KEY: usize = 6;
-const SELECTION_KEY: usize = 7;
-const CLIPBOARD_KEY: usize = 8;
+use crate::home::{CLIPBOARD, CLIPBOARD_KEY, SCREENSHOT_KEY, SELECTION_KEY};
 pub(super) const SELECTION_ID: i32 = 2;
 pub(super) const CLIPBOARD_ID: i32 = 3;
 const MODS: u32 = MOD_CONTROL | MOD_SHIFT;
@@ -108,6 +105,15 @@ fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
 }
 
 impl Tools {
+    pub fn bindings(&self, screenshot: Option<bool>) -> isize {
+        let code = |value| match value {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        };
+        64 | code(screenshot) | (code(self.selection) << 2) | (code(self.clipboard_key) << 4)
+    }
+
     pub fn append(&self, menu: HMENU, screenshot: Option<bool>) -> bool {
         let f1 = label("截图快捷键", "F1", screenshot);
         let selection = label("划词快捷键", "Ctrl+Shift+F8", self.selection);
