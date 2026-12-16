@@ -8,7 +8,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub(in crate::surface) struct Writes {
     source: Source,
     history: bool,
-    folder: Option<PathBuf>,
+    // None means no destination. Retain a read error until the clipboard
+    // succeeds, so a broken preference never looks like a successful export.
+    folder: Option<Result<PathBuf, &'static str>>,
     host: usize,
 }
 
@@ -28,7 +30,7 @@ impl Writes {
         let folder = if crate::settings::enabled(crate::settings::AUTO_SAVE_COPY)
             && matches!(source, Source::Region | Source::Focus)
         {
-            crate::settings::output::preferred().ok().flatten()
+            crate::settings::output::preferred().transpose()
         } else {
             None
         };
@@ -98,11 +100,14 @@ impl Writes {
         let history = self.history && enabled();
         let mut saved = None;
         if let Some(folder) = &self.folder {
-            let result = export::prepare_directory(folder.clone()).and_then(|path| {
-                save::write_new_png(&path, false, history, |out| {
-                    save::encode_frame(frame, alpha, top, out)
-                })
-            });
+            let result = folder
+                .clone()
+                .and_then(export::prepare_directory)
+                .and_then(|path| {
+                    save::write_new_png(&path, false, history, |out| {
+                        save::encode_frame(frame, alpha, top, out)
+                    })
+                });
             match result {
                 Ok((_, file)) => saved = Some(file),
                 Err(_) => self.save_failed(),

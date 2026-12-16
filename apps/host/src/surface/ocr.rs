@@ -726,6 +726,9 @@ fn copy_recognized(hwnd: HWND, id: u64, after: AutoCopy) {
     let Some(text) = text else {
         return notice(hwnd, "没有可复制的文字");
     };
+    if after.prior.0 == 0 {
+        return notice(hwnd, "无法核对剪贴板，未复制");
+    }
     let current = || session::foreground(hwnd) && pin::interactive_id(hwnd) == Some(id);
     let result = allowed(false).and_then(|_| {
         dib::Packed::text_if_current(hwnd, &text, after.prior, after.private, current)
