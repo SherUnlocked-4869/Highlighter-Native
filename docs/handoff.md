@@ -1,6 +1,6 @@
 # Highlighter Native 新会话交接
 
-2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。三项工具第二版代码截至 `1602f5e`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[三项工具第二版](benchmarks/tools-media.md)和[操作说明](tools-guide.txt)。
+2026-12-16，香港时间。工作区 `F:\workspace\Highlighter-Native`，分支 `main`。三项工具第三版代码截至 `e6c4e98`。**继续开发阶段 A，尚未整体验收，未进入 B。** 先看[直接收录与验证](benchmarks/session-transfer.md)和[操作说明](tools-guide.txt)。
 
 ## 用户最新要求，优先执行
 
@@ -15,6 +15,8 @@
 - **保持验收标准。** 短测不能代替长稳或物理设备证据。缺失项标为未验收，已有失败保留为失败。继续处理阶段 A 其他独立缺口，全部验收通过后再进 B。
 
 ## 接续优先级
+
+[第三版](benchmarks/session-transfer.md)把截图和划词接到同一个会话面板。Ctrl+Shift+O 交接带标注选区并派发识字，原窗口隐藏后由托盘或已启用的 F1 恢复。划词浮条「收录」只在宿主握手成功后显示。一次只收一项，均不经过系统剪贴板。三个 release 目标和定向严格 Clippy 通过。4 个新定向用例和一次副屏合成文字及图片联调通过。勿重跑 `session_pipe_` 或 `--session-link-probe`。未验证完整的前台点击、托盘转发、隐藏恢复和第三方焦点，不能把收录回执当成 OCR 成功或已粘贴。
 
 1. **截图与贴图**。已有可撤销标注、放大镜、像素微调、实心遮挡、[PNG 输出](benchmarks/screenshot-save.md)及[穿透保护](benchmarks/pin-pass-guard.md)。[副屏编辑与文件解码](benchmarks/capture-gesture.md)的定向命令已成功退出，未留存逐条输出。勿为补日志重跑或重测旧的 200 轮截图基准。后续以真实输入、跨 DPI 物理拖动或新发现的具体问题为准。
 2. **划词工具**。[托盘](benchmarks/tray-tools.md)启用 Ctrl+Shift+F8，按需显示[副屏 UIA 浮条](benchmarks/selection-toolbar.md)。[自有 EDIT 上的真实 UIA](benchmarks/selection-owned-edit.md)已经验证密码拒绝、同文异位和非激活定位。第三方取词和前台焦点需经允许的脱敏环境，不能借正在使用的窗口读取文字。
@@ -53,5 +55,5 @@
 
 - 先核对当前路径、Git 状态和最新提交。只读 [AGENTS.md](../AGENTS.md)、[进度顶部](progress.md)、[第三轮报告](benchmarks/stage-a-round3.md)及[重写方案第 7–9 节](rust-rewrite-decision-2026-12-16.md#7-怎样证明性能和交互真的改善)中与当前任务有关的部分。旧报告记录当时状态，长测结果以本交接和最新日志为准。
 - 仅 Windows 11 x64，Rust、GPUI 0.3.0 和 Windows 原生 API。默认独立 UI 关窗即退。原版 `F:\workspace\Highlighter` 仅供只读核对源码与测试，不改安装、用户数据和自启动，不参考其他分支、废弃方案或 Highlighter-rust。
-- 可见窗口只放副屏，找不到副屏先征得同意。使用脱敏样本与仓库内独立 `.tmp*/`，清理本次临时文件。保留已有 `dist/` 证据和样机，不提交本机数据。当前三项工具为 `dist/Highlighter-Native-0.1.0-tools2-win-x64.zip`。第一版 `tools` 和旧版 `stage-a5` 保留，不覆盖。
+- 可见窗口只放副屏，找不到副屏先征得同意。使用脱敏样本与仓库内独立 `.tmp*/`，清理本次临时文件。保留已有 `dist/` 证据和样机，不提交本机数据。当前三项工具为 `dist/Highlighter-Native-0.1.0-tools3-win-x64.zip`。旧版 `tools2`、`tools` 和 `stage-a5` 保留，不覆盖。
 - 自主实施，按独立功能小粒度本地提交，不推送。更新进度时分开写明代码完成、编译、自动化通过、实机通过、失败及未测。不要只输出计划或再次要求用户选择框架。

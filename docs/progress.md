@@ -2,7 +2,14 @@
 
 以[第 7–9 节](rust-rewrite-decision-2026-12-16.md#7-怎样证明性能和交互真的改善)为验收依据。每批分别记录实现、自动化和实机。未测不计通过。
 
-## 接续入口 · 阶段 A 三项工具第二版
+## 接续入口 · 阶段 A 三项工具第三版
+
+2026-12-16 · [直接收录与一次性验证](benchmarks/session-transfer.md) · [操作说明](tools-guide.txt) · [新会话交接](handoff.md)。代码截至 `e6c4e98`，解压版入口 `dist/Highlighter-Native-0.1.0-tools3-win-x64/highlighter-host.exe`。**阶段 A 未整体验收。**
+
+- Ctrl+Shift+O 把当前带标注选区或可交互贴图送到面板并启动本机识字。符合条件时隐藏原窗，托盘或已启用的 F1 可恢复。划词浮条新加「收录」保留原文。这两条路径不经过系统剪贴板，不写临时文件。
+- 4 项新增定向测试、1 个副屏联合场景、定向严格 Clippy 和三个 release 目标均通过。联合场景只覆盖合成内容、同一子进程内的面板回执、识字派发与关窗。快捷键、真实点击、恢复交互、实际粘贴与跨屏焦点未验收。
+
+## 阶段 A 三项工具第二版
 
 2026-12-16 · [最新验证及缺口](benchmarks/tools-media.md) · [操作说明](tools-guide.txt) · [新会话交接](handoff.md)。代码截至 `1602f5e`。本地解压版入口 `dist/Highlighter-Native-0.1.0-tools2-win-x64/highlighter-host.exe`。**阶段 A 未整体验收。**
 

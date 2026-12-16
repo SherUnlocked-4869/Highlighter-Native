@@ -4,21 +4,23 @@
 
 **0.1.0 · 阶段 A 技术样机，尚未通过整体验收。** 支持独立托盘、GPUI 消息列表、原生副屏截图贴图，以及受控输入与媒体实验。默认不注册热键，不导入旧版数据，不设置自启动。
 
-[开发进度](docs/progress.md) · [截图、划词与剪贴板](docs/benchmarks/tools-media.md) · [第五轮](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
+[开发进度](docs/progress.md) · [截图、划词与剪贴板](docs/benchmarks/session-transfer.md) · [第五轮](docs/benchmarks/stage-a-round5.md) · [第四轮](docs/benchmarks/stage-a-round4.md) · [第三轮](docs/benchmarks/stage-a-round3.md) · [第二轮](docs/benchmarks/stage-a-round2.md) · [首轮](docs/benchmarks/stage-a.md)
 
 [阅读重写方案与分阶段验收标准](docs/rust-rewrite-decision-2026-12-16.md)
 
 ## 先试用三项工具
 
-本地便携包 `dist/Highlighter-Native-0.1.0-tools2-win-x64.zip`。完整解压到可写的独立文件夹，连接副屏，运行 `highlighter-host.exe`。**右键托盘图标**，菜单显示在副屏。快捷键默认关闭，可逐项启用，只在本次运行生效。保留 `--f1` 启动选项。退出时从托盘菜单选择「退出」。
+本地便携包 `dist/Highlighter-Native-0.1.0-tools3-win-x64.zip`。完整解压到可写的独立文件夹，连接副屏，运行 `highlighter-host.exe`。**右键托盘图标**，菜单显示在副屏。快捷键默认关闭，可逐项启用，只在本次运行生效。保留 `--f1` 启动选项。退出时从托盘菜单选择「退出」。
 
 | 入口 | 用法 |
 |---|---|
 | 副屏截图与贴图 · F1 | 拖动框选时显示放大镜。Ctrl+A 全屏，未标注时用方向键平移、Shift+方向键调大小，F6 重选。F2 画笔、F3 矩形、F4 箭头、F5 实心遮挡，直接输入文字。F7 显示或隐藏工具。Ctrl+Z / Y 撤销或重做，Ctrl+C 复制，Ctrl+S 保存 PNG 到程序旁的 `Screenshots`，Enter 固定贴图，Esc 关闭 |
-| 划词 · Ctrl+Shift+F8 | 在副屏应用中选中文字后按快捷键，浮条提供计数、原文复制和单行复制。没有可确认的非密码选区时不弹出。要求来源支持 Windows UI Automation |
+| 划词 · Ctrl+Shift+F8 | 在副屏应用中选中文字后按快捷键，浮条提供计数、原文复制和单行复制。点「收录」将原文送入面板。没有可确认的非密码选区时不弹出。要求来源支持 Windows UI Automation |
 | 剪贴板 · Ctrl+Shift+F9 | Ctrl+I 手动收录，Ctrl+Shift+H 启停记录。默认只收文字，Ctrl+Shift+M 切换是否收录图片和文件列表，切换后如需监听须重新开启。↑↓ 选择，Ctrl+P 预览，Enter 复制，Ctrl+D 切换置顶。Esc 先退出预览，再关窗。包含置顶在内的所有条目随窗口关闭而清除 |
 
-**识别截图文字**。先在面板中启用图片和文件，截图按 Ctrl+C 后回到面板，未监听时按 Ctrl+I 收录。按 Ctrl+P 预览，点击「本机识字」和「收录识别文字」。原图保留，识别文字成为独立条目。文件列表仅记录路径，不访问文件。
+**识别截图文字**。点「收录识字」或在截图和可交互贴图中按 Ctrl+Shift+O，面板会预览带标注的选区并启动本机识字。点「收录识别文字」另存文字，原图保留。若原窗口已隐藏，点托盘「返回截图或贴图」或按已启用的 F1 恢复。
+
+**直接收录**。划词原文和截图共用托盘启动的面板，无须启用监听或图片模式，不改系统剪贴板。面板忙、当前搜索不匹配或容量不足时会拒收，旧条目保留。若未收到回执请先查看面板。文件列表仍只记录路径，不访问文件。
 
 需请求跳过历史时，可在截图、贴图或剪贴板面板按 Ctrl+Shift+C，也可按住 Shift 点击三个工具的复制按钮。排除标记失败时不会降级为普通复制，原剪贴板可能已经清空。其他程序仍可能读取或保存复制内容。详见[操作说明](docs/tools-guide.txt)。
 
