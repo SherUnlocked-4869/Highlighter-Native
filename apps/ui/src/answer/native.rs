@@ -50,11 +50,9 @@ pub(super) fn restore_anchor() -> [i32; 4] {
     ]
 }
 
-pub(super) fn options(cx: &App, [x0, y0, x1, y1]: [i32; 4]) -> Option<WindowOptions> {
-    let anchor = POINT {
-        x: x0.midpoint(x1),
-        y: y0.min(y1),
-    };
+pub(super) fn options(cx: &App, [x, y, _, _]: [i32; 4]) -> Option<WindowOptions> {
+    // The original action window centers on the strip's top-left corner.
+    let anchor = POINT { x, y };
     let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
     let display = cx
         .displays()
@@ -78,7 +76,7 @@ pub(super) fn options(cx: &App, [x0, y0, x1, y1]: [i32; 4]) -> Option<WindowOpti
     let height = preferred.height.min(area.size.height);
     let x = px(anchor.x as f32 / scale) - width / 2.;
     let top = px(anchor.y as f32 / scale);
-    let below = (top + px(48.)).max(px(y0.max(y1) as f32 / scale) + px(12.));
+    let below = top + px(48.);
     let y = if below + height > area.bottom() {
         top - height - px(12.)
     } else {
@@ -166,7 +164,11 @@ impl Answer {
                     unsafe {
                         ShowWindow(hwnd, SW_HIDE);
                     }
-                    this.arm_reclaim(w, cx);
+                    if this.busy() {
+                        this.stop("窗口已隐藏，生成已中断", w, cx);
+                    } else {
+                        this.arm_reclaim(w, cx);
+                    }
                 }
             }
         })

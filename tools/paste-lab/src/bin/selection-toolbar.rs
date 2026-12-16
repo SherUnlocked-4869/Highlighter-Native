@@ -300,8 +300,15 @@ fn run() -> Option<()> {
             }
         } else if let Some(tool) = choice.action.answer() {
             use platform_win::selection::Tool;
-            let Area(l, t, r, b) = selection.bounds;
-            match pipe.answer(tool, &selection.text, [l, t, r, b]) {
+            // Position the result relative to the actual strip, including
+            // monitor-edge clamping. Selection validation above still uses
+            // the original text range and its screen bounds.
+            let mut strip = RECT::default();
+            if unsafe { GetWindowRect(bar.0, &mut strip) } == 0 {
+                return None;
+            }
+            let anchor = [strip.left, strip.top, strip.right, strip.bottom];
+            match pipe.answer(tool, &selection.text, anchor) {
                 Ok(Ack::Stored) => return Some(()),
                 Ok(Ack::Busy) => "请先关闭一个对话窗口",
                 _ if tool == Tool::Translate => "未能打开翻译窗口",

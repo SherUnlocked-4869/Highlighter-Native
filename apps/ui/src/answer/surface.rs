@@ -32,7 +32,7 @@ fn button(id: &'static str, hint: &'static str, enabled: bool) -> Stateful<Div> 
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded(px(10.))
         .border_1()
         .border_color(rgb(LINE))
         .text_color(rgb(MUTED))
@@ -138,7 +138,7 @@ impl Answer {
             )
             .child(
                 div()
-                    .rounded_md()
+                    .rounded(px(10.))
                     .bg(rgb(0xf5f7fa))
                     .py(px(12.))
                     .border_1()
@@ -162,7 +162,7 @@ impl Answer {
                     div().w_full().flex().justify_end().mb(px(18.)).child(
                         div()
                             .max_w(gpui::relative(0.86))
-                            .rounded_md()
+                            .rounded(px(10.))
                             .bg(rgb(SOFT))
                             .border_1()
                             .border_color(rgb(0xc8dcf2))
@@ -197,7 +197,11 @@ impl Answer {
                     .hover(|s| s.bg(rgb(0xeaf0f6)))
                     .child(div().font_family("Segoe Fluent Icons").child("\u{ea80}"))
                     .child(div().flex_1().child("思考过程"))
-                    .child(if expanded { "⌃" } else { "⌄" })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .child(if expanded { "▾" } else { "▸" }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(turn) = this.turns.get_mut(i) {
                             turn.expanded = !turn.expanded;
@@ -222,7 +226,7 @@ impl Answer {
                     div()
                         .mb(px(16.))
                         .bg(rgb(0xf5f8fb))
-                        .rounded_md()
+                        .rounded(px(10.))
                         .overflow_hidden()
                         .border_1()
                         .border_color(rgb(LINE))
@@ -311,7 +315,7 @@ impl Answer {
             .relative()
             .px(px(5.))
             .border_1()
-            .rounded_md()
+            .rounded(px(10.))
             .border_color(rgb(if self.input.focus_handle(cx).is_focused(w) {
                 0x83aedb
             } else {
