@@ -379,6 +379,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             | WM_LBUTTONUP
             | WM_KEYDOWN
             | WM_CHAR
+            | WM_RBUTTONDOWN
             | WM_RBUTTONUP
             | WM_HOTKEY
     ) && session::hidden(hwnd)
@@ -557,7 +558,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
-            WM_CAPTURECHANGED | WM_CANCELMODE => interrupt(hwnd, msg),
+            WM_CAPTURECHANGED => interrupt(hwnd, msg),
+            WM_CANCELMODE => {
+                interrupt(hwnd, msg);
+                // Let Windows cancel an in-progress native caption move too.
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
             WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_INPUTLANGCHANGE => {
                 session::changed(hwnd);
                 interrupt(hwnd, msg);
@@ -647,14 +653,28 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
             }
+            WM_RBUTTONDOWN => {
+                if pin::begin(hwnd, p, pin::Gesture::Pass) {
+                    session::changed(hwnd);
+                    SetCapture(hwnd);
+                    if GetCapture() != hwnd || !pin::focused(hwnd) {
+                        interrupt(hwnd, WM_CANCELMODE);
+                    }
+                }
+            }
             WM_RBUTTONUP | WM_HOTKEY => {
                 if msg == WM_HOTKEY && !pin::recovery::active(hwnd) {
                     return 0;
                 }
                 if let Some(request) = pin::request(msg, wp, lp) {
+                    let enable = request == pin::Request::Enable;
+                    let accepted = !enable || pin::release_pass(hwnd, p);
                     session::changed(hwnd);
                     interrupt(hwnd, msg);
-                    pin::change(hwnd, request);
+                    // Releasing capture can synchronously change focus.
+                    if accepted && (!enable || pin::focused(hwnd)) {
+                        pin::change(hwnd, request);
+                    }
                 }
             }
             WM_GETDPISCALEDSIZE if lp != 0 => {
@@ -1042,7 +1062,9 @@ fn hit_test(pin: HWND) {
         );
         pump(50);
         assert_eq!(WindowFromPoint(point), pin);
-        SendMessageW(pin, WM_RBUTTONUP, 0, 0);
+        // This lab window is intentionally non-activating. Exercise the
+        // transition and real hit testing without imitating a user gesture.
+        pin::change(pin, pin::Request::Enable);
         pump(50);
         let hit = WindowFromPoint(point);
         let through = hit == under;

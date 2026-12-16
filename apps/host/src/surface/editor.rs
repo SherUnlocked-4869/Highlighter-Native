@@ -73,6 +73,7 @@ pub(super) struct Editor {
     pub tool: Tool,
     pub pressed: Option<Action>,
     pub adjusting: Option<resize::Drag>,
+    pub pin_gesture: Option<pin::Gesture>,
     pub copy_start: Option<CopyPress>,
     pub hide_tools: bool,
     pub composing: bool,
@@ -90,7 +91,11 @@ impl Editor {
         self.cursor != 0 || self.pending.is_some()
     }
     pub fn busy(&self) -> bool {
-        self.drawing || self.placing.is_some() || self.pressed.is_some() || self.adjusting.is_some()
+        self.drawing
+            || self.placing.is_some()
+            || self.pressed.is_some()
+            || self.adjusting.is_some()
+            || self.pin_gesture.is_some()
     }
     fn push(&mut self, edit: Edit) -> bool {
         if self.cursor >= MAX_EDITS || self.points + edit.points() > MAX_POINTS {
@@ -140,6 +145,10 @@ impl Editor {
         self.drawing = false;
         self.placing = None;
         self.adjusting = None;
+        // The native move loop owns its guard until WM_NCLBUTTONDOWN returns.
+        if self.pin_gesture == Some(pin::Gesture::Pass) {
+            self.pin_gesture = None;
+        }
     }
     pub fn revise(&mut self, redo: bool, caption: &mut Vec<u16>) {
         if self.busy() {

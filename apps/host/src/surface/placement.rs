@@ -48,11 +48,21 @@ pub(super) fn drag(hwnd: HWND, (x, y): Pt) {
             return;
         }
         // WM_NCLBUTTONDOWN uses signed screen coordinates, including negative origins.
-        let (Ok(x), Ok(y)) = (i16::try_from(point.x), i16::try_from(point.y)) else {
+        let (Ok(sx), Ok(sy)) = (i16::try_from(point.x), i16::try_from(point.y)) else {
             return;
         };
-        let packed = x as u16 as isize | ((y as u16 as isize) << 16);
+        if !pin::begin(hwnd, (x, y), pin::Gesture::Move) {
+            return;
+        }
+        let packed = sx as u16 as isize | ((sy as u16 as isize) << 16);
         SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, packed);
+        // The native move runs a nested message loop. It may even have
+        // closed the original pin by the time it returns.
+        update(hwnd, |c| {
+            if c.editor.pin_gesture == Some(pin::Gesture::Move) {
+                c.editor.pin_gesture = None;
+            }
+        });
     }
 }
 
@@ -140,9 +150,61 @@ fn lock_pixels(a: Area, pinned: bool, pos: &mut WINDOWPOS) -> Area {
     }
 }
 
+// Retain a draggable patch in a real work area, not merely somewhere inside
+// the virtual desktop's bounding rectangle. Small pins can still straddle a seam.
+fn reachable(a: Area, work: RECT) -> Option<Area> {
+    let axis = |start: i32, length: i32, near: i32, far: i32| {
+        if near >= far || length <= 0 {
+            return None;
+        }
+        let grip = (length / 2).clamp(1, 24).min(far.saturating_sub(near));
+        Some(start.clamp((near + grip).saturating_sub(length), far - grip))
+    };
+    Some(Area {
+        x: axis(a.x, a.w, work.left, work.right)?,
+        y: axis(a.y, a.h, work.top, work.bottom)?,
+        ..a
+    })
+}
+
+fn pin_target(a: Area) -> Option<Area> {
+    // The DPI suggestion can be much larger than the fixed-size bitmap.
+    // Choose a monitor using the actual physical extent after lock_pixels.
+    let r = RECT {
+        left: a.x,
+        top: a.y,
+        right: a.x.checked_add(a.w)?,
+        bottom: a.y.checked_add(a.h)?,
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    unsafe {
+        let nearest = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(nearest, &mut info) == 0 {
+            return None;
+        }
+    }
+    reachable(a, info.rcWork)
+}
+
 pub(super) fn constrain(hwnd: HWND, a: Area, pinned: bool, pos: &mut WINDOWPOS) {
     let proposed = lock_pixels(a, pinned, pos);
-    if pos.flags & SWP_HIDEWINDOW != 0 || (pinned && !quiet(hwnd)) {
+    if pos.flags & SWP_HIDEWINDOW != 0 {
+        return;
+    }
+    if pinned && !quiet(hwnd) {
+        // Initial placement already matches the crop exactly. Leave it alone,
+        // including selections over the taskbar, and only bound actual moves.
+        if proposed != a {
+            if let Some(target) = pin_target(proposed) {
+                pos.x = target.x;
+                pos.y = target.y;
+            } else {
+                pos.flags |= SWP_NOMOVE;
+            }
+        }
         return;
     }
     if !on_secondary(proposed) {
@@ -153,6 +215,57 @@ pub(super) fn constrain(hwnd: HWND, a: Area, pinned: bool, pos: &mut WINDOWPOS) 
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
+}
+
+#[test]
+fn interaction_a_pin_movement() {
+    let work = RECT {
+        left: -1920,
+        top: -1080,
+        right: 0,
+        bottom: -40,
+    };
+    let pin = Area {
+        x: -40,
+        y: -160,
+        w: 180,
+        h: 100,
+    };
+    assert_eq!(reachable(pin, work), Some(pin));
+    let mut proposed = WINDOWPOS {
+        x: -2400,
+        y: 200,
+        cx: 360,
+        cy: 200,
+        ..Default::default()
+    };
+    let moved = lock_pixels(pin, true, &mut proposed);
+    assert_eq!((proposed.cx, proposed.cy), (180, 100));
+    assert_eq!(
+        reachable(moved, work),
+        Some(Area {
+            x: -2076,
+            y: -64,
+            ..pin
+        })
+    );
+    let tiny = Area {
+        x: -4,
+        y: -44,
+        w: 8,
+        h: 8,
+    };
+    assert_eq!(reachable(tiny, work), Some(tiny));
+    assert!(reachable(pin, RECT::default()).is_none());
+
+    let mut editor = Editor::default();
+    editor.pin_gesture = Some(pin::Gesture::Pass);
+    assert!(editor.busy());
+    cancel_intent(&mut editor, WM_KILLFOCUS);
+    assert!(editor.pin_gesture.is_none() && !editor.busy());
+    editor.pin_gesture = Some(pin::Gesture::Move);
+    cancel_intent(&mut editor, WM_CAPTURECHANGED);
+    assert!(editor.busy(), "native move loop has not returned yet");
 }
 
 #[test]

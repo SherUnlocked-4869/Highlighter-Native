@@ -6,6 +6,49 @@ pub(crate) const RECOVER: usize = 4;
 const MODIFIERS: u32 = MOD_CONTROL | MOD_SHIFT;
 pub(super) const RECOVER_KEYS: isize = ((VK_F10 as isize) << 16) | MODIFIERS as isize;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Gesture {
+    Move,
+    Pass,
+}
+
+pub(super) fn focused(hwnd: HWND) -> bool {
+    session::foreground(hwnd) && unsafe { GetFocus() == hwnd }
+}
+
+fn accepts(c: &Canvas, p: Pt) -> bool {
+    c.pinned
+        && c.pass.interactive()
+        && !c.editor.composing
+        && (0..c.screen.w).contains(&p.0)
+        && (0..c.screen.h).contains(&p.1)
+}
+
+pub(super) fn begin(hwnd: HWND, p: Pt, gesture: Gesture) -> bool {
+    if !focused(hwnd) || !unsafe { GetCapture() }.is_null() {
+        return false;
+    }
+    CANVASES.with_borrow_mut(|all| {
+        let Some(c) = all.get_mut(&hwnd) else {
+            return false;
+        };
+        if !accepts(c, p) || c.editor.busy() {
+            return false;
+        }
+        c.editor.pin_gesture = Some(gesture);
+        true
+    })
+}
+
+pub(super) fn release_pass(hwnd: HWND, p: Pt) -> bool {
+    focused(hwnd)
+        && unsafe { GetCapture() == hwnd }
+        && CANVASES.with_borrow(|all| {
+            all.get(&hwnd)
+                .is_some_and(|c| c.editor.pin_gesture == Some(Gesture::Pass) && accepts(c, p))
+        })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Mode {
     #[default]
