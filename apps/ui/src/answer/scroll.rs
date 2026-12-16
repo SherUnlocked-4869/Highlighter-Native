@@ -99,6 +99,36 @@ pub(super) fn bar(scroll: &ScrollHandle, cx: &Context<Answer>) -> gpui::Div {
 }
 
 impl Answer {
+    // Use pointer movement to extend a drag through clipped source text or
+    // earlier turns. No independent timer is needed while the mouse rests.
+    pub(super) fn scroll_selection(&self, part: text::Part, pos: Point<Pixels>) -> bool {
+        let edge = |scroll: &ScrollHandle, nested: bool| {
+            let bounds = scroll.bounds();
+            if scroll.max_offset().y <= px(0.) || (nested && !bounds.contains(&pos)) {
+                return false;
+            }
+            let step = if pos.y < bounds.top() + px(12.) {
+                -px(12.)
+            } else if pos.y > bounds.bottom() - px(12.) {
+                px(12.)
+            } else {
+                return false;
+            };
+            let old = scroll.offset().y;
+            move_to(scroll, -old + step);
+            old != scroll.offset().y
+        };
+        let inner = match part {
+            text::Part::Source => edge(&self.source_scroll, true),
+            text::Part::Detail(i) => self
+                .turns
+                .get(i)
+                .is_some_and(|turn| !turn.expanded && edge(&turn.preview, true)),
+            _ => false,
+        };
+        inner || edge(&self.scroll, false)
+    }
+
     pub(super) fn drag_to(&mut self, pos: Point<Pixels>, released: bool, cx: &mut Context<Self>) {
         let Some(drag) = &self.scrollbar else {
             self.extend(pos, released, cx);

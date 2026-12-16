@@ -103,7 +103,7 @@ struct Turn {
     omitted: usize,
     raw: String,
     answer: Document,
-    detail: String,
+    detail: Document,
     expanded: bool,
     preview: ScrollHandle,
     status: Status,
@@ -124,7 +124,7 @@ impl Turn {
             omitted: 0,
             raw: String::new(),
             answer: Document::default(),
-            detail: String::new(),
+            detail: Document::default(),
             expanded: false,
             preview: ScrollHandle::new(),
             status: Status::Streaming,
@@ -459,7 +459,7 @@ impl Answer {
                         }
                         let turn = this.turns.last_mut().unwrap();
                         if !detail.is_empty() {
-                            turn.detail.push_str(&detail);
+                            turn.detail = Document::plain(format!("{}{detail}", turn.detail.text));
                             if !turn.expanded {
                                 turn.preview.scroll_to_bottom();
                             }

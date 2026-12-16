@@ -196,7 +196,7 @@ impl Answer {
                         )),
                 );
             }
-            if !turn.detail.is_empty() {
+            if turn.detail.has_content() {
                 let expanded = turn.expanded;
                 let header = div()
                     .id(("detail", i))
@@ -239,7 +239,7 @@ impl Answer {
                             .overflow_y_scroll()
                             .track_scroll(&turn.preview)
                     })
-                    .child(turn.detail.clone());
+                    .child(self.body(Part::Detail(i), cx));
                 reply = reply.child(
                     div()
                         .mb(px(16.))
@@ -284,7 +284,7 @@ impl Answer {
             }
             if matches!(turn.status, Status::Streaming)
                 && turn.raw.is_empty()
-                && turn.detail.is_empty()
+                && !turn.detail.has_content()
                 && i == 0
             {
                 let label = if self.tool == Tool::Translate {

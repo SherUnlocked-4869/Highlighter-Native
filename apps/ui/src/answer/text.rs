@@ -157,20 +157,56 @@ impl Document {
 pub(super) enum Part {
     Source,
     Question(usize),
+    Detail(usize),
     Result(usize),
     All,
+}
+
+impl Part {
+    fn order(self) -> usize {
+        match self {
+            Self::Source => 0,
+            Self::Question(i) => 3 * i + 1,
+            Self::Detail(i) => 3 * i + 2,
+            Self::Result(i) => 3 * i + 3,
+            Self::All => usize::MAX,
+        }
+    }
 }
 
 pub(super) struct Selection {
     part: Part,
     anchor: usize,
+    end_part: Part,
     end: usize,
+    click: bool,
     layout: Option<Rc<[Region]>>,
 }
 
 impl Selection {
-    fn range(&self) -> Range<usize> {
-        self.anchor.min(self.end)..self.anchor.max(self.end)
+    fn range(&self, part: Part, text: &str) -> Option<Range<usize>> {
+        if text.is_empty() {
+            return None;
+        }
+        if self.part == Part::All {
+            return Some(0..text.len());
+        }
+        let a = (self.part.order(), self.anchor);
+        let b = (self.end_part.order(), self.end);
+        let (first, last) = (a.min(b), a.max(b));
+        let current = part.order();
+        if !(first.0..=last.0).contains(&current) {
+            return None;
+        }
+        let start = if current == first.0 { first.1 } else { 0 };
+        let end = if current == last.0 {
+            last.1
+        } else {
+            text.len()
+        };
+        let range = start..end;
+        text.get(range.clone()).filter(|s| !s.is_empty())?;
+        Some(range)
     }
 }
 
@@ -200,6 +236,7 @@ impl Answer {
         match part {
             Part::Source => Some(&self.source),
             Part::Question(i) => self.turns.get(i)?.question.as_ref(),
+            Part::Detail(i) => Some(&self.turns.get(i)?.detail),
             Part::Result(i) => Some(&self.turns.get(i)?.answer),
             Part::All => None,
         }
@@ -209,7 +246,9 @@ impl Answer {
         self.selection = Some(Selection {
             part: Part::All,
             anchor: 0,
+            end_part: Part::All,
             end: 0,
+            click: false,
             layout: None,
         });
         cx.notify();
@@ -217,22 +256,17 @@ impl Answer {
 
     pub(super) fn selected_text(&self) -> Option<String> {
         let selection = self.selection.as_ref()?;
-        if selection.part == Part::All {
-            let mut parts: Vec<&str> = vec![&self.source.text];
-            for turn in &self.turns {
-                if let Some(question) = &turn.question {
-                    parts.push(question.text.as_ref());
-                }
-                parts.push(turn.answer.text.as_ref());
-            }
-            Some(parts.join("\n\n"))
-        } else {
-            let range = selection.range();
-            if range.is_empty() {
-                return None;
-            }
-            Some(self.doc(selection.part)?.text.get(range)?.to_owned())
-        }
+        let parts = std::iter::once(Part::Source).chain(
+            (0..self.turns.len())
+                .flat_map(|i| [Part::Question(i), Part::Detail(i), Part::Result(i)]),
+        );
+        let selected: Vec<&str> = parts
+            .filter_map(|part| {
+                let text = &self.doc(part)?.text;
+                text.get(selection.range(part, text)?)
+            })
+            .collect();
+        (!selected.is_empty()).then(|| selected.join("\n\n"))
     }
 
     pub(super) fn selected_answer(&self) -> Option<&str> {
@@ -240,13 +274,11 @@ impl Answer {
         let Part::Result(i) = selection.part else {
             return None;
         };
-        let text = self
-            .turns
-            .get(i)?
-            .answer
-            .text
-            .get(selection.range())?
-            .trim();
+        if selection.end_part != selection.part {
+            return None;
+        }
+        let answer = &self.turns.get(i)?.answer.text;
+        let text = answer.get(selection.range(selection.part, answer)?)?.trim();
         (!text.is_empty()).then_some(text)
     }
 
@@ -254,56 +286,94 @@ impl Answer {
         let Some(doc) = self.doc(part) else {
             return div();
         };
-        let selected = self.selection.as_ref().and_then(|s| {
-            let range = if s.part == Part::All {
-                0..doc.text.len()
-            } else if s.part == part {
-                s.range()
-            } else {
-                return None;
-            };
-            doc.text.get(range.clone()).filter(|s| !s.is_empty())?;
-            Some(range)
-        });
+        let selected = self
+            .selection
+            .as_ref()
+            .and_then(|s| s.range(part, &doc.text));
         let (body, layout) = doc.render(selected);
-        body.cursor_text().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                let Some(doc) = this.doc(part) else { return };
-                let text = &doc.text;
-                let Some((hit, _)) = render::hit(&layout, text, e.position) else {
-                    return;
-                };
-                let mut anchor = hit;
-                let mut end = hit;
-                if e.click_count >= 3 {
-                    anchor = text[..hit].rfind('\n').map_or(0, |i| i + 1);
-                    end = text[hit..].find('\n').map_or(text.len(), |i| hit + i);
-                } else if e.click_count == 2 {
-                    if let Some((start, word)) = text
-                        .split_word_bound_indices()
-                        .find(|(start, s)| *start + s.len() > hit)
-                    {
-                        anchor = start;
-                        end = start + word.len();
-                    }
-                } else if e.modifiers.shift
-                    && let Some(s) = &this.selection
-                    && s.part == part
-                {
-                    anchor = s.anchor;
+        let dragging = layout.clone();
+        let release = layout.clone();
+        body.cursor_text()
+            .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, w, cx| {
+                if e.dragging() && w.is_window_active() {
+                    this.drag_over(part, &dragging, e.position, false, cx);
                 }
-                this.selection = Some(Selection {
-                    part,
-                    anchor,
-                    end,
-                    layout: (e.click_count == 1).then(|| layout.clone()),
-                });
-                w.focus(&this.focus, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseUpEvent, _, cx| {
+                    this.drag_over(part, &release, e.position, true, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                    let Some(doc) = this.doc(part) else { return };
+                    let text = &doc.text;
+                    let Some((hit, inside)) = render::hit(&layout, text, e.position) else {
+                        return;
+                    };
+                    let mut start = part;
+                    let mut anchor = hit;
+                    let mut end = hit;
+                    if e.click_count >= 3 {
+                        anchor = text[..hit].rfind('\n').map_or(0, |i| i + 1);
+                        end = text[hit..].find('\n').map_or(text.len(), |i| hit + i);
+                    } else if e.click_count == 2 {
+                        if let Some((start, word)) = text
+                            .split_word_bound_indices()
+                            .find(|(start, s)| *start + s.len() > hit)
+                        {
+                            anchor = start;
+                            end = start + word.len();
+                        }
+                    } else if e.modifiers.shift
+                        && let Some(s) = &this.selection
+                        && s.part != Part::All
+                    {
+                        start = s.part;
+                        anchor = s.anchor;
+                    }
+                    this.selection = Some(Selection {
+                        part: start,
+                        anchor,
+                        end_part: part,
+                        end,
+                        click: inside && !e.modifiers.shift && e.click_count == 1,
+                        layout: (e.click_count == 1).then(|| layout.clone()),
+                    });
+                    w.focus(&this.focus, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+
+    // Use the layout under the pointer, not an offscreen or stale layout
+    // retained from a different turn before a scroll or a streamed update.
+    fn drag_over(
+        &mut self,
+        part: Part,
+        layout: &Rc<[Region]>,
+        pos: Point<Pixels>,
+        released: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrollbar.is_some() {
+            return;
+        }
+        let Some(s) = self.selection.as_mut().filter(|s| s.layout.is_some()) else {
+            return;
+        };
+        if s.end_part != part {
+            s.end_part = part;
+            s.click = false;
+            self.follow_stream = false;
+            cx.notify();
+        }
+        s.layout = Some(layout.clone());
+        self.extend(pos, released, cx);
+        cx.stop_propagation();
     }
 
     pub(super) fn extend(&mut self, pos: Point<Pixels>, released: bool, cx: &mut Context<Self>) {
@@ -313,7 +383,7 @@ impl Answer {
         let Some(layout) = &s.layout else {
             return;
         };
-        let Some(doc) = self.doc(s.part) else {
+        let Some(doc) = self.doc(s.end_part) else {
             return;
         };
         let Some((end, inside)) = render::hit(layout, &doc.text, pos) else {
@@ -323,16 +393,24 @@ impl Answer {
             return;
         };
         if released
+            && s.click
             && end == s.anchor
             && inside
             && let Some((_, link)) = doc.links.iter().find(|(range, _)| range.contains(&end))
         {
             cx.open_url(link);
         }
+        if !released && (!s.click || end != s.anchor) && self.scroll_selection(s.end_part, pos) {
+            cx.notify();
+        }
         if end == s.end && !released {
             return;
         }
         if let Some(s) = &mut self.selection {
+            if end != s.anchor || s.part != s.end_part {
+                self.follow_stream = false;
+                s.click = false;
+            }
             s.end = end;
             if released {
                 s.layout = None;
