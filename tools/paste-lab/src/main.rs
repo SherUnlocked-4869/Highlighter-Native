@@ -1,5 +1,6 @@
 // Two disposable in-process Edit controls. Never send keyboard events to the desktop.
 mod selection;
+mod seven_segment;
 mod uia;
 use platform_win::{secondary, wide};
 use std::{
@@ -83,6 +84,7 @@ fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
             100,
         )?;
         let text = engine.RecognizeAsync(&bitmap)?.join()?.Text()?.to_string();
+        let digits = seven_segment::read(&image, 480, 100);
         let plain = DataWriter::new()?;
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
@@ -127,7 +129,10 @@ fn recognize(sync: Option<LabSync>) -> windows::core::Result<String> {
                 }
             }
         }
-        Ok(format!("seven_segment={text} normal={normal}"))
+        Ok(format!(
+            "seven_segment={} windows_raw={text:?} normal={normal}",
+            digits.as_deref().unwrap_or("unreadable")
+        ))
     })();
     unsafe {
         RoUninitialize();

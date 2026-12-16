@@ -61,6 +61,7 @@ cargo build --workspace --release --locked
 | `paste-lab.exe --uia` | 自有子进程的 UI Automation 选区、原生浮条及受控编辑框回执 |
 | `clipboard-probe.exe --memory` | 进程内文本、图片、文件列表 WM_PASTE 回执。`--diagnose` 仅检查能否新建独立窗口站 |
 | `ocr-bench.exe --cold` | Windows OCR 首次初始化与识别。另用 `--round 1`、`--round 2`、`--round 3` 分轮复测 |
+| `ocr-bench.exe --segments` | 无窗口核对[单行七段数字](docs/benchmarks/ocr-seven-segment.md)和普通文字反例。独立几何判读，无需启用 Windows OCR |
 | `hl-recorder.exe --wgc-display` | 4 秒覆盖整个副屏的非激活图卡，逐像素匹配后才送入编码器。仅在脱敏副屏运行 |
 | `hl-recorder.exe --wgc-interrupt` | 强停编码器并检查恢复。另用 `--disk-fault` 模拟写满，或从原工作目录用 `--recover .tmp-record-<PID>\capture.webm` 单独恢复 |
 | `motion-lab.exe --short` | 仅捕获副屏自有 1080×1920 窗口，旋转为 1080p60，合成音轨，1 秒预热加 10 秒计量。另有 `--rate 5/16/24/30/60`（任选其一）或 `--software` |

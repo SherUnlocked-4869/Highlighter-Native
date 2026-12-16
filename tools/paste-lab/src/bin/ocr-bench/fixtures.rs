@@ -140,7 +140,7 @@ impl Case {
     }
 
     // Seven-segment glyphs are used exclusively by the image generator.
-    fn digital(id: &'static str, text: &'static str) -> Self {
+    pub(super) fn digital(id: &'static str, text: &'static str) -> Self {
         let masks = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
         let mut pixels = vec![255; W * H];
         for (j, digit) in text.bytes().enumerate() {
