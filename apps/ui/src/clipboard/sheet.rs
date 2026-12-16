@@ -50,6 +50,16 @@ impl Sheet {
 }
 
 impl Panel {
+    pub(super) fn detail_id(&self) -> Option<usize> {
+        self.selected.filter(|id| {
+            self.preview
+                && self
+                    .history
+                    .get(*id)
+                    .is_some_and(|entry| !entry.content.image())
+        })
+    }
+
     pub(super) fn prepare_sheet(&mut self, cx: &mut Context<Self>) {
         if !self.preview
             || !self.sheet.text.is_empty()

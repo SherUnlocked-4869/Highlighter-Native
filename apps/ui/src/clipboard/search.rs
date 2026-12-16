@@ -32,6 +32,8 @@ pub(super) struct Scan {
     query: String,
     revision: u64,
     previous: Option<usize>,
+    detail: Option<usize>,
+    filtering: bool,
     results: Results,
     job: Option<Job>,
     page: Option<Job>,
@@ -92,12 +94,18 @@ fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Result
 impl Panel {
     pub(super) fn search_saved(&mut self, change: Change, cx: &mut Context<Self>) -> bool {
         let query = self.query.trim().to_lowercase();
-        if !self.scan.busy()
-            && query == self.scan.query
-            && self.scan.revision == self.history.saved_revision
-            && !self.scan.results.failed
-        {
-            return false;
+        let filtering = matches!(change, Change::Select(None));
+        if query == self.scan.query && self.scan.revision == self.history.saved_revision {
+            if !self.scan.busy() && !self.scan.results.failed {
+                return false;
+            }
+            // The archive scan only uses the query. Category and pinned
+            // filters are applied later by show_results, using live values.
+            if self.scan.busy() && filtering && self.scan.filtering {
+                self.scan.advance = false;
+                cx.notify();
+                return true;
+            }
         }
         if self.scan.busy() && self.selected.is_none() {
             self.selected = self
@@ -105,8 +113,15 @@ impl Panel {
                 .previous
                 .filter(|id| self.history.get(*id).is_some());
         }
+        let detail = self
+            .detail_id()
+            .or(self.scan.detail)
+            .filter(|id| Some(*id) == self.selected && filtering);
         self.scan = Scan::default();
         if query.is_empty() {
+            if detail.is_some() {
+                self.preview = true;
+            }
             return false;
         }
         let records = self.history.records();
@@ -118,6 +133,8 @@ impl Panel {
         self.scan.query = query.clone();
         self.scan.revision = self.history.saved_revision;
         self.scan.previous = self.selected.take();
+        self.scan.detail = detail;
+        self.scan.filtering = filtering;
         self.preview = false;
         self.sync_preview(cx);
         self.wait_for_search();
@@ -138,6 +155,16 @@ impl Panel {
                 }
                 this.scan.job.take();
                 this.selected = this.scan.previous.take();
+                // Only the stable ID survives a filter change. A detail
+                // which is no longer a hit must not reappear or be copied.
+                if this
+                    .scan
+                    .detail
+                    .take()
+                    .is_some_and(|id| Some(id) == this.selected)
+                {
+                    this.preview = true;
+                }
                 if results.failed {
                     this.status = "部分历史暂时无法搜索，记录已保留";
                 }

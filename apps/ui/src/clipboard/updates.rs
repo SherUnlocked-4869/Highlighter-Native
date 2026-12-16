@@ -203,13 +203,17 @@ impl Panel {
                 .filter(|id| !rows.contains(id) && index_of(*id).is_some()),
         };
         let update = change.reconcile(&self.rows, &rows, self.selected, self.recent, top);
+        let keep_detail = matches!(change, Change::Select(None))
+            && self
+                .detail_id()
+                .is_some_and(|id| update.selected == Some(id));
         self.selected = update.selected;
         self.recent = if matches!(change, Change::Remove(_) | Change::Pin(_)) {
             None
         } else {
             outside.or(update.recent)
         };
-        if !update.keep_preview {
+        if !update.keep_preview && !keep_detail {
             self.preview = false;
             self.sync_preview(cx);
         }
