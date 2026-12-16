@@ -1,5 +1,5 @@
 // Adapted from gpui 0.3.0 examples/input.rs, Zed Industries (Apache-2.0).
-// Local changes: Win32 keymap, focus, styling and search accessors. See LICENSE-GPUI.
+// Local changes: Win32 keymap, focus, styling, search, scrolling and IME. See LICENSE-GPUI.
 use std::ops::Range;
 
 use gpui::{
@@ -11,6 +11,9 @@ use gpui::{
 };
 
 use unicode_segmentation::*;
+
+#[cfg(feature = "input-probe")]
+pub(crate) mod ime_probe;
 
 actions!(
     text_input,
@@ -39,9 +42,63 @@ pub(crate) struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
-    last_bounds: Option<Bounds<Pixels>>,
+    frame: Option<InputFrame>,
     is_selecting: bool,
+}
+
+struct InputFrame {
+    line: ShapedLine,
+    bounds: Bounds<Pixels>,
+    font: gpui::Font,
+    scroll: Pixels,
+    cursor: usize,
+    ime_anchor: Option<(Point<Pixels>, f32)>,
+}
+
+const CARET_WIDTH: Pixels = px(2.);
+
+// GPUI's Windows backend supplies UTF-16 offsets. Round a split surrogate
+// forward to the next scalar boundary, and never slice past the actual text.
+fn utf8_range(text: &str, utf16: &Range<usize>) -> Range<usize> {
+    let mut chars = text.chars();
+    let mut units = 0;
+    let mut advance = |target| {
+        while units < target {
+            let Some(ch) = chars.next() else { break };
+            units += ch.len_utf16();
+        }
+        text.len() - chars.as_str().len()
+    };
+    advance(utf16.start)..advance(utf16.end)
+}
+
+fn scroll_to_caret(previous: Pixels, viewport: Pixels, width: Pixels, caret: Pixels) -> Pixels {
+    let visible = (viewport - CARET_WIDTH).max(px(0.));
+    previous
+        .min(width - visible)
+        .min(caret)
+        .max(caret - visible)
+        .max(px(0.))
+}
+
+fn visible_range(
+    bounds: Bounds<Pixels>,
+    scroll: Pixels,
+    start: Pixels,
+    end: Pixels,
+) -> Bounds<Pixels> {
+    let right = if start == end {
+        // Subtracting a large scroll offset can round the caret past the visible edge.
+        (bounds.size.width - CARET_WIDTH).max(px(0.))
+    } else {
+        bounds.size.width
+    };
+    let x = |offset: Pixels| bounds.left() + (offset - scroll).clamp(px(0.), right);
+    let left = x(start);
+    Bounds::new(
+        point(left, bounds.top()),
+        size(x(end) - left, bounds.size.height),
+    )
 }
 
 impl TextInput {
@@ -116,10 +173,11 @@ impl TextInput {
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
 
+        let index = self.index_for_mouse_position(event.position, window);
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(index, window, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(index, window, cx)
         }
     }
 
@@ -134,7 +192,11 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(
+                self.index_for_mouse_position(event.position, window),
+                window,
+                cx,
+            );
         }
     }
 
@@ -184,22 +246,60 @@ impl TextInput {
         }
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if self.content.is_empty() {
-            return 0;
-        }
+    // Native queries can arrive between an edit and the next paint. Never map
+    // new byte offsets through the placeholder or a previous revision.
+    fn with_geometry<T>(
+        &self,
+        window: &Window,
+        f: impl FnOnce(&gpui::LineLayout, Pixels) -> T,
+    ) -> Option<T> {
+        let frame = self.frame.as_ref()?;
+        let cursor = self.cursor_offset();
+        let fresh;
+        let line: &gpui::LineLayout = if frame.line.text == self.content {
+            if cursor == frame.cursor {
+                return Some(f(&frame.line, frame.scroll));
+            }
+            &frame.line
+        } else {
+            fresh = window.text_system().layout_line(
+                &self.content,
+                frame.line.font_size,
+                &[TextRun {
+                    len: self.content.len(),
+                    font: frame.font.clone(),
+                    color: white(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            );
+            &fresh
+        };
+        let scroll = scroll_to_caret(
+            frame.scroll,
+            frame.bounds.size.width,
+            line.width,
+            line.x_for_index(cursor),
+        );
+        Some(f(line, scroll))
+    }
 
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
+    fn index_for_mouse_position(&self, position: Point<Pixels>, window: &Window) -> usize {
+        let Some(bounds) = self.frame.as_ref().map(|frame| frame.bounds) else {
             return 0;
         };
-        if position.y < bounds.top() {
+        if self.content.is_empty() || position.y < bounds.top() {
             return 0;
         }
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.with_geometry(window, |line, scroll| {
+            line.closest_index_for_x(position.x - bounds.left() + scroll)
+        })
+        .unwrap_or(0)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -214,21 +314,6 @@ impl TextInput {
         }
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
-    }
-
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-
-        utf8_offset
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -247,11 +332,12 @@ impl TextInput {
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
+        let start = self.offset_to_utf16(range.start);
+        start..start + self.content[range.clone()].encode_utf16().count()
     }
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+        utf8_range(&self.content, range_utf16)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -396,24 +482,22 @@ impl EntityInputHandler for TextInput {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
+        if self.content.is_empty() {
+            return Some(visible_range(bounds, px(0.), px(0.), px(0.)));
         }
         let range = self.range_from_utf16(&range_utf16);
-        Some(Bounds::from_corners(
-            point(
-                bounds.left() + last_layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + last_layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
-        ))
+        self.with_geometry(window, |line, scroll| {
+            let start = line.x_for_index(range.start);
+            let end = if range.is_empty() {
+                start
+            } else {
+                line.x_for_index(range.end)
+            };
+            visible_range(bounds, scroll, start, end)
+        })
     }
 
     fn selection_bounds_for_range(
@@ -431,17 +515,11 @@ impl EntityInputHandler for TextInput {
     fn character_index_for_point(
         &mut self,
         point: gpui::Point<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-
-        if last_layout.text != self.content {
-            return None;
-        }
-        let utf8_index = last_layout.closest_index_for_x(line_point.x);
-        Some(self.offset_to_utf16(utf8_index))
+        self.frame.as_ref()?.bounds.localize(&point)?;
+        Some(self.offset_to_utf16(self.index_for_mouse_position(point, window)))
     }
 }
 
@@ -450,7 +528,7 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    line: Option<ShapedLine>,
+    frame: Option<InputFrame>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -492,7 +570,7 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let content = input.content.clone();
         let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let cursor_offset = input.cursor_offset();
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
@@ -541,14 +619,27 @@ impl Element for TextElement {
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(cursor);
+        let cursor_pos = if input.content.is_empty() {
+            px(0.)
+        } else {
+            line.x_for_index(cursor_offset)
+        };
+        let previous = input.frame.as_ref().map_or(px(0.), |frame| frame.scroll);
+        let scroll = scroll_to_caret(previous, bounds.size.width, line.width, cursor_pos);
+        let ime_anchor = input.marked_range.as_ref().map(|marked| {
+            let x = line.x_for_index(marked.start);
+            (
+                visible_range(bounds, scroll, x, x).origin,
+                window.scale_factor(),
+            )
+        });
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(2.), bounds.bottom() - bounds.top()),
+                        visible_range(bounds, scroll, cursor_pos, cursor_pos).origin,
+                        size(CARET_WIDTH, bounds.size.height),
                     ),
                     gpui::blue(),
                 )),
@@ -556,15 +647,11 @@ impl Element for TextElement {
         } else {
             (
                 Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
+                    visible_range(
+                        bounds,
+                        scroll,
+                        line.x_for_index(selected_range.start),
+                        line.x_for_index(selected_range.end),
                     ),
                     rgba(0x3311ff30),
                 )),
@@ -572,7 +659,14 @@ impl Element for TextElement {
             )
         };
         PrepaintState {
-            line: Some(line),
+            frame: Some(InputFrame {
+                line,
+                bounds,
+                font: style.font(),
+                scroll,
+                cursor: cursor_offset,
+                ime_anchor,
+            }),
             cursor,
             selection,
         }
@@ -594,29 +688,37 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection)
-        }
-        let line = prepaint.line.take().unwrap();
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .unwrap();
-
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
+        let frame = prepaint.frame.take().unwrap();
+        let focused = focus_handle.is_focused(window);
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if let Some(selection) = prepaint.selection.take() {
+                window.paint_quad(selection)
+            }
+            frame
+                .line
+                .paint(
+                    point(bounds.left() - frame.scroll, bounds.top()),
+                    window.line_height(),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .unwrap();
+            if focused && let Some(cursor) = prepaint.cursor.take() {
+                window.paint_quad(cursor);
+            }
+        });
 
         self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(line);
-            input.last_bounds = Some(bounds);
+            if focused
+                && window.is_window_active()
+                && frame.ime_anchor.is_some()
+                && input.frame.as_ref().and_then(|frame| frame.ime_anchor) != frame.ime_anchor
+            {
+                window.invalidate_character_coordinates();
+            }
+            input.frame = Some(frame);
         });
     }
 }
@@ -702,8 +804,7 @@ pub fn field(
         placeholder: placeholder.into(),
         selection_reversed: false,
         marked_range: None,
-        last_layout: None,
-        last_bounds: None,
+        frame: None,
         is_selecting: false,
     })
 }
@@ -713,5 +814,42 @@ impl TextInput {
     }
     pub fn composing(&self) -> bool {
         self.marked_range.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_queries_cover_surrogates_marks_and_past_end() {
+        let text = "中🧪e\u{301}文";
+        assert_eq!(&text[utf8_range(text, &(1..2))], "🧪");
+        assert_eq!(utf8_range(text, &(2..2)), 7..7);
+        assert_eq!(&text[utf8_range(text, &(3..5))], "e\u{301}");
+        assert_eq!(&text[utf8_range(text, &(5..usize::MAX))], "文");
+        assert_eq!(utf8_range("", &(0..usize::MAX)), 0..0);
+    }
+
+    #[test]
+    fn caret_keeps_existing_scroll_until_it_leaves_the_viewport() {
+        let scroll = |prev, width, caret| scroll_to_caret(px(prev), px(82.), px(width), px(caret));
+        assert_eq!(scroll(0., 200., 200.), px(120.));
+        assert_eq!(scroll(120., 200., 150.), px(120.));
+        assert_eq!(scroll(120., 200., 100.), px(100.));
+        assert_eq!(scroll(120., 125., 125.), px(45.));
+        assert_eq!(scroll(120., 200., 0.), px(0.));
+        assert_eq!(scroll(120., 32., 32.), px(0.));
+    }
+
+    #[test]
+    fn clipping_preserves_window_origin_and_line_height() {
+        let bounds = Bounds::new(point(px(40.), px(17.)), size(px(80.), px(30.)));
+        let rect = |left, right| visible_range(bounds, px(120.), px(left), px(right));
+        assert_eq!(rect(0., 300.), bounds);
+        assert_eq!(rect(124., 134.).origin, point(px(44.), px(17.)));
+        assert_eq!(rect(124., 134.).size, size(px(10.), px(30.)));
+        assert_eq!(rect(0., 0.).origin, bounds.origin);
+        assert_eq!(rect(220., 220.).right() + CARET_WIDTH, bounds.right());
     }
 }

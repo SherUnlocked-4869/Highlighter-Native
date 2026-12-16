@@ -98,6 +98,11 @@ impl Workspace {
             }
         }
         #[cfg(feature = "input-probe")]
+        if std::env::args_os().any(|a| a == "--ime-probe") {
+            let field = input.clone();
+            window.on_next_frame(move |w, cx| input::ime_probe::run(field, w, cx));
+        }
+        #[cfg(feature = "input-probe")]
         if std::env::args_os().any(|a| a == "--selection-probe") {
             let view = cx.entity();
             window.on_next_frame(move |w, cx| input_probe::selection(view, w, cx, 0));
@@ -611,6 +616,7 @@ fn main() {
             arg == "--secondary"
                 || arg == "--frame-probe"
                 || arg == "--input-probe"
+                || arg == "--ime-probe"
                 || arg == "--selection-probe"
         });
     let commands = if inline {
