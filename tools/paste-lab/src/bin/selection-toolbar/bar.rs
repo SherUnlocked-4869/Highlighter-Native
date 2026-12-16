@@ -1,4 +1,4 @@
-use super::model::{Action, Area, Layout, Target};
+use super::model::{Action, Anchor, Area, Layout, Target};
 use super::watch::Source;
 use std::{
     cell::Cell,
@@ -509,13 +509,20 @@ fn interaction_a_interrupted_toolbar_press_cannot_be_rearmed_by_returning() {
 impl Bar {
     pub fn show(
         monitor: Area,
-        bounds: Area,
+        selection: &super::uia::Selection,
         options: usize,
         target: Target,
         connected: bool,
         source: &Source,
     ) -> Option<Self> {
-        let bar = Self::prepare(monitor, bounds, options, connected, Some(proc))?;
+        let bar = Self::prepare_at(
+            monitor,
+            selection.bounds,
+            options,
+            connected,
+            Some(proc),
+            selection.toolbar_anchor(),
+        )?;
         (!bar.cancelled() && source.anchored() && target.accepts(Target::current()))
             .then(|| bar.reveal())
     }
@@ -534,12 +541,24 @@ impl Bar {
         self
     }
 
+    #[cfg(any(test, feature = "overlap-probe"))]
     fn prepare(
         monitor: Area,
         bounds: Area,
         options: usize,
         connected: bool,
         procedure: WNDPROC,
+    ) -> Option<Self> {
+        Self::prepare_at(monitor, bounds, options, connected, procedure, None)
+    }
+
+    fn prepare_at(
+        monitor: Area,
+        bounds: Area,
+        options: usize,
+        connected: bool,
+        procedure: WNDPROC,
+        anchor: Option<Anchor>,
     ) -> Option<Self> {
         unsafe {
             let handle = MonitorFromPoint(
@@ -564,6 +583,7 @@ impl Bar {
             let w = info.rcWork;
             let (layout, area) = Layout::new(dx as i32, connected)
                 .with_options(options)
+                .with_anchor(anchor)
                 .fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;
             if !monitor.contains(area) {
                 return None;

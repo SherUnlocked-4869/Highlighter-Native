@@ -255,7 +255,7 @@ fn run() -> Option<()> {
     }
     let bar = Bar::show(
         monitor,
-        selection.bounds,
+        &selection,
         actions,
         target,
         pipe.is_some(),

@@ -115,11 +115,19 @@ impl Action {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct Anchor {
+    pub start_bottom: i32,
+    pub end_right: i32,
+    pub end_bottom: i32,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Layout {
     dpi: i32,
     connected: bool,
     wrap_at: i32,
     options: usize,
+    anchor: Option<Anchor>,
 }
 impl Layout {
     pub const fn new(dpi: i32, connected: bool) -> Self {
@@ -128,6 +136,7 @@ impl Layout {
             connected,
             wrap_at: i32::MAX,
             options: 0,
+            anchor: None,
         }
     }
 
@@ -137,6 +146,9 @@ impl Layout {
 
     pub fn with_options(self, options: usize) -> Self {
         Self { options, ..self }
+    }
+    pub fn with_anchor(self, anchor: Option<Anchor>) -> Self {
+        Self { anchor, ..self }
     }
 
     pub fn width(self) -> i32 {
@@ -171,13 +183,27 @@ impl Layout {
             i64::from(self.height()),
             i64::from(self.px(8)),
         );
-        let left = i64::from(work.0) + gap;
-        let right = i64::from(work.2) - w - gap;
+        let margin = if self.anchor.is_some() { 0 } else { gap };
+        let left = i64::from(work.0) + margin;
+        let right = i64::from(work.2) - w - margin;
         let top = i64::from(work.1);
         let bottom = i64::from(work.3) - h;
         if right < left || bottom < top || selection.0 >= selection.2 || selection.1 >= selection.3
         {
             return None;
+        }
+        if let Some(anchor) = self.anchor {
+            // UIA provides the actual last line. A multi-line union can end
+            // far past the text, especially on a short final line.
+            let mut x = i64::from(anchor.end_right);
+            let mut y = i64::from(anchor.end_bottom) + i64::from(self.px(4));
+            if anchor.end_bottom > anchor.start_bottom {
+                x -= w;
+            } else if anchor.end_bottom < anchor.start_bottom {
+                y -= h;
+            }
+            let (x, y) = (x.clamp(left, right), y.clamp(top, bottom));
+            return Some(Area(x as i32, y as i32, (x + w) as i32, (y + h) as i32));
         }
         let [l, t, r, b] = [selection.0, selection.1, selection.2, selection.3].map(i64::from);
         let x = (l + (r - l) / 2 - w / 2).clamp(left, right);

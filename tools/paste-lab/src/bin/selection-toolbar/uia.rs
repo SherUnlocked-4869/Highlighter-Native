@@ -1,6 +1,6 @@
 //! Direct UIA selection first. An opted-in host may service one bounded
 //! standard edit selection when UIA cannot expose its text.
-use super::model::{Area, Target, selected};
+use super::model::{Anchor, Area, Target, selected};
 use windows::Win32::{
     System::{
         Com::*,
@@ -192,6 +192,19 @@ fn guarded_text(
 }
 
 impl Selection {
+    pub fn toolbar_anchor(&self) -> Option<Anchor> {
+        let Source::Direct(span) = &self.source else {
+            return None;
+        };
+        let [_, top, _, height] = *span.lines.first()?;
+        let [x, y, w, h] = *span.lines.last()?;
+        Some(Anchor {
+            start_bottom: (top + height) as i32,
+            end_right: (x + w) as i32,
+            end_bottom: (y + h) as i32,
+        })
+    }
+
     pub fn read(client: &IUIAutomation2, target: Target, screen: Area) -> Option<Self> {
         Self::read_matching(client, target, screen, None)
     }
