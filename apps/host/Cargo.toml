@@ -10,6 +10,7 @@ session-probe = []
 [dependencies]
 platform-win.workspace = true
 png = "=0.18.1"
+flate2 = "=1.1.11"
 unicode-segmentation = "1.14"
-windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Ime", "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Ime", "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
 async-channel = "2.5"

@@ -1981,6 +1981,7 @@ name = "highlighter-host"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "flate2",
  "platform-win",
  "png",
  "unicode-segmentation",

@@ -1,5 +1,6 @@
-//! A single PNG in flight for the host. Closing a pin detaches only feedback.
+//! A single image export in flight for the host. Closing a pin detaches only feedback.
 use super::*;
+mod pdf;
 use std::{fs, os::windows::fs::MetadataExt, thread};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -7,6 +8,7 @@ pub(super) const TIMER: usize = 102;
 type Outcome = Result<(), &'static str>;
 struct Job {
     window: HWND,
+    pdf: bool,
     worker: thread::JoinHandle<Outcome>,
 }
 thread_local! {
@@ -50,7 +52,8 @@ fn feedback(hwnd: HWND, result: Outcome, message: &'static str) {
     }
 }
 
-fn begin(hwnd: HWND) -> Outcome {
+fn begin(hwnd: HWND, path: Option<std::path::PathBuf>) -> Outcome {
+    let pdf = path.is_some();
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
             .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
@@ -64,12 +67,15 @@ fn begin(hwnd: HWND) -> Outcome {
         return Err("无法跟踪保存结果，未保存");
     }
     match thread::Builder::new()
-        .name("save-png".into())
-        .spawn(move || write(image))
-    {
+        .name("save-capture".into())
+        .spawn(move || match path {
+            Some(path) => pdf::write(image, path),
+            None => write(image),
+        }) {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
+                pdf,
                 worker,
             }));
             Ok(())
@@ -84,7 +90,24 @@ fn begin(hwnd: HWND) -> Outcome {
 }
 
 pub(super) fn start(hwnd: HWND) {
-    feedback(hwnd, begin(hwnd), "正在保存 PNG…");
+    feedback(hwnd, begin(hwnd, None), "正在保存 PNG…");
+}
+
+pub(super) fn pdf(hwnd: HWND) {
+    let token = CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.bmp));
+    match pdf::choose(hwnd) {
+        Ok(Some(path))
+            if session::foreground(hwnd)
+                && CANVASES.with_borrow(|all| {
+                    all.get(&hwnd)
+                        .is_some_and(|c| !c.pinned && Some(c.bmp) == token)
+                }) =>
+        {
+            feedback(hwnd, begin(hwnd, Some(path)), "正在导出 PDF…");
+        }
+        Err(message) => feedback(hwnd, Err(message), ""),
+        _ => {}
+    }
 }
 
 pub(super) fn progress(hwnd: HWND) {
@@ -95,7 +118,15 @@ pub(super) fn progress(hwnd: HWND) {
             KillTimer(hwnd, TIMER);
         }
         let result = job.worker.join().unwrap_or(Err("保存线程异常结束"));
-        feedback(hwnd, result, "PNG 已保存到程序旁的 Screenshots 文件夹");
+        feedback(
+            hwnd,
+            result,
+            if job.pdf {
+                "已导出 PDF"
+            } else {
+                "PNG 已保存到程序旁的 Screenshots 文件夹"
+            },
+        );
     }
 }
 
