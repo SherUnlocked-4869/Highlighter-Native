@@ -71,7 +71,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 
 struct Home {
     states: usize,
-    stops: [FocusHandle; REGION_SAVE_AS - CAPTURE + 1],
+    stops: [FocusHandle; SELECTION_EXTRAS - CAPTURE + 1],
 }
 
 impl Home {
@@ -242,11 +242,30 @@ impl Render for Home {
                                     .child(self.button(CLIPBOARD, "打开面板", false, cx)),
                             ),
                     )
+                    .child(div().mt_2().text_lg().child("划词工具"))
+                    .child(
+                        card().child(
+                            row()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child("划词工具栏")
+                                        .child(note("拖选或双击选中文字后显示工具栏")),
+                                )
+                                .child(self.button(
+                                    AUTO_SELECTION,
+                                    if self.states & 256 != 0 {
+                                        "停用"
+                                    } else {
+                                        "启用"
+                                    },
+                                    self.states & 256 != 0,
+                                    cx,
+                                )),
+                        ),
+                    )
                     .child(div().mt_2().text_lg().child("快捷键"))
                     .child(bindings)
-                    .child(note(
-                        "启用划词后，在其他窗口选中文字，按 Ctrl + Shift + F8 打开工具栏。",
-                    ))
                     .child(note(
                         "快捷键设置在本次运行期间生效。关闭主界面后，双击托盘图标可重新打开。",
                     ))

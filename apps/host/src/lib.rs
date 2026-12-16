@@ -382,6 +382,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             surface::OCR_READY => surface::complete_ocr(),
             tools::ARRIVAL => tools::incoming(hwnd),
             tools::RECEIPT => tools::poll(hwnd),
+            tools::GESTURE => tools::gesture_event(hwnd),
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
             tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),

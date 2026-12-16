@@ -369,7 +369,7 @@ pub(crate) fn incoming(host: HWND) {
             return;
         };
         tools.relay.cancel_toolbar();
-        if tools.selection != Some(true) || !item.valid(Target::current(), Instant::now()) {
+        if !tools.selection_enabled() || !item.valid(Target::current(), Instant::now()) {
             let _ = item.reply.try_send(Ack::Rejected);
             return;
         }
@@ -442,7 +442,7 @@ pub(crate) fn poll(host: HWND) {
                 && Instant::now() < pending.until
                 && STATE.with_borrow(|s| {
                     s.tools.as_ref().is_some_and(|tools| {
-                        tools.selection == Some(true)
+                        tools.selection_enabled()
                             && tools.toolbar.as_ref().is_some_and(|bar| {
                                 bar.child.pid == pid
                                     && bar.child.running()

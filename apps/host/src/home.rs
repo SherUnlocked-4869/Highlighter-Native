@@ -13,6 +13,10 @@ pub const REGION_OCR: usize = 10;
 pub const REGION_COPY: usize = 11;
 pub const REGION_FAST: usize = 12;
 pub const REGION_SAVE_AS: usize = 13;
+pub const AUTO_SELECTION: usize = 14;
+pub const SEARCH_ENGINE: usize = 15;
+pub const OPEN_LINK: usize = 16;
+pub const SELECTION_EXTRAS: usize = 17;
 pub const REGION_ACTIONS: [(usize, &str); 5] = [
     (REGION_PIN, "截图贴图"),
     (REGION_OCR, "截图识字"),
@@ -38,9 +42,11 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         CAPTURE | REGION_PIN..=REGION_SAVE_AS if !STATE.with_borrow(|s| s.game_mode) => {
             surface::region(host, command);
         }
-        CLIPBOARD | SCREENSHOT_KEY | SELECTION_KEY | CLIPBOARD_KEY => {
-            tools::action(host, command, None)
-        }
+        CLIPBOARD
+        | SCREENSHOT_KEY
+        | SELECTION_KEY
+        | CLIPBOARD_KEY
+        | AUTO_SELECTION..=SELECTION_EXTRAS => tools::action(host, command, None),
         _ => return 0,
     }
     STATE.with_borrow(|s| {
