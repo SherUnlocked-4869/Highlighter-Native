@@ -118,7 +118,7 @@ impl Home {
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(heading)
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
+                    .window_control_area(gpui::WindowControlArea::Drag),
             )
             .child(caption_button(false, cx))
             .child(caption_button(true, cx))

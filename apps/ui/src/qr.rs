@@ -210,7 +210,7 @@ impl Render for ResultView {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                    .window_control_area(gpui::WindowControlArea::Drag)
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)

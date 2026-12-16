@@ -316,7 +316,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                .window_control_area(gpui::WindowControlArea::Drag)
                 .child(
                     div()
                         .text_size(px(16.))

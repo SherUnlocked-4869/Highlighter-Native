@@ -623,7 +623,7 @@ impl Home {
                     .justify_center()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_size(px(22.))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                    .window_control_area(gpui::WindowControlArea::Drag)
                     .child(div().text_color(rgb(0x1759ae)).child("High"))
                     .child("lighter"),
             )
