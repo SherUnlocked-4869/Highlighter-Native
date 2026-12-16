@@ -266,12 +266,12 @@ impl Home {
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, e, w, cx| {
+                                cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
                                     this.clips.dragging = true;
                                     this.drag_limit(e.position.x, w, cx);
                                 }),
                             )
-                            .on_mouse_move(cx.listener(|this, e, w, cx| {
+                            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, w, cx| {
                                 if this.clips.dragging
                                     && e.pressed_button == Some(MouseButton::Left)
                                 {

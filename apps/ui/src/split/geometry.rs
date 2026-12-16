@@ -1,6 +1,5 @@
 //! Cut coordinates are always boundaries between original source pixels.
 //! The preview and the PNG writer use the same ordered half-open rectangles.
-use super::*;
 
 pub(super) struct Profile {
     pub boxes: Vec<[u32; 4]>,

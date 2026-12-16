@@ -431,18 +431,22 @@ impl Render for Answer {
             .font_family("Microsoft YaHei UI")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, event, w, cx| {
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, w, cx| {
                 if event.dragging() && w.is_window_active() {
                     this.extend(event.position, false, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| this.extend(event.position, true, cx)),
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    this.extend(event.position, true, cx)
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, event, _, cx| this.extend(event.position, true, cx)),
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    this.extend(event.position, true, cx)
+                }),
             )
             .child(self.header(cx))
             .child(self.content(w, cx))
