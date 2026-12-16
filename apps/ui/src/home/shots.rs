@@ -1,0 +1,597 @@
+//! The history page exists only while the user is on it. The virtual list
+//! reads thumbnail tiles for visible rows, never decodes originals at startup.
+use super::*;
+use gpui::{RenderImage, WeakEntity};
+use highlighter_host::{
+    gallery::{self, Item, Source},
+    image_pin::ImagePin,
+};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
+use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+mod view;
+const PAGE: usize = 40;
+type Tile = Arc<RenderImage>;
+type Field = Entity<input::TextInput>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Preview,
+    Copy,
+    Address,
+    Edit,
+    Select,
+    Delete,
+    Tag,
+    Remove(usize),
+}
+struct Preview {
+    item: Item,
+    image: Tile,
+    zoom: bool,
+    width: u32,
+    height: u32,
+}
+pub(super) struct Gallery {
+    items: Vec<Item>,
+    rows: Vec<usize>,
+    loaded: usize,
+    cols: usize,
+    list: ListState,
+    selected: HashSet<String>,
+    query: Field,
+    search: String,
+    source: Option<Source>,
+    filter: Option<String>,
+    tag: Option<(String, Field)>,
+    thumbs: VecDeque<(String, Option<Tile>)>,
+    queue: VecDeque<Item>,
+    reading: bool,
+    loading: bool,
+    busy: bool,
+    focus: FocusHandle,
+    preview: Option<Preview>,
+    message: String,
+}
+fn tile(data: image::RgbaImage) -> Tile {
+    Arc::new(RenderImage::new([image::Frame::new(data)]))
+}
+fn decode(item: &Item) -> Result<image::RgbaImage, &'static str> {
+    use image::ImageDecoder;
+    if item.bytes > 140 * 1024 * 1024 {
+        return Err("图片文件过大");
+    }
+    let path = item.original().ok_or("截图文件不存在")?;
+    let mut reader = image::ImageReader::open(path).map_err(|_| "无法打开图片")?;
+    reader.set_format(image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(item.width);
+    limits.max_image_height = Some(item.height);
+    limits.max_alloc = Some(180 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().map_err(|_| "无法读取图片")?;
+    if decoder.dimensions() != (item.width, item.height) {
+        return Err("截图尺寸已改变");
+    }
+    let mut image = image::DynamicImage::from_decoder(decoder)
+        .map_err(|_| "图片解码失败")?
+        .into_rgba8();
+    // The capture history editor and CF_DIB expect opaque top-down BGRA.
+    for p in image.pixels_mut() {
+        let a = p[3] as u32;
+        p.0.swap(0, 2);
+        if a != 255 {
+            for c in &mut p.0[..3] {
+                *c = (255 - (255 - u32::from(*c)) * a / 255) as u8
+            }
+            p[3] = 255;
+        }
+    }
+    Ok(image)
+}
+
+impl Gallery {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = input::field(
+            cx,
+            w,
+            "搜索截图",
+            "搜索来源、文件名或标签",
+            2,
+            String::new(),
+        );
+        query.update(cx, |v, _| v.compact = true);
+        cx.observe(&query, |this, field, cx| {
+            let field = field.read(cx);
+            if field.composing() {
+                return;
+            }
+            let text = field.query().trim().to_lowercase();
+            if this.search != text {
+                this.search = text;
+                this.filter_items(true);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(w, |this, w, cx| {
+            if w.is_window_active() && this.preview.is_none() && !this.busy {
+                this.refresh(true, cx)
+            }
+        })
+        .detach();
+        cx.on_release(|this, cx| {
+            for (_, t) in this.thumbs.drain(..) {
+                if let Some(t) = t {
+                    cx.drop_image(t, None);
+                }
+            }
+            if let Some(p) = this.preview.take() {
+                cx.drop_image(p.image, None);
+            }
+        })
+        .detach();
+        let mut result = Self {
+            items: vec![],
+            rows: vec![],
+            loaded: PAGE,
+            cols: 1,
+            list: ListState::new(0, ListAlignment::Top, px(50.)),
+            selected: HashSet::new(),
+            query,
+            search: String::new(),
+            source: None,
+            filter: None,
+            tag: None,
+            thumbs: VecDeque::new(),
+            queue: VecDeque::new(),
+            reading: false,
+            loading: false,
+            busy: false,
+            focus: cx.focus_handle(),
+            preview: None,
+            message: String::new(),
+        };
+        result.refresh(false, cx);
+        result
+    }
+    fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
+        if self.loading || self.busy {
+            return;
+        }
+        self.loading = true;
+        cx.spawn(async move |this, cx| {
+            if after_capture {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(350))
+                    .await;
+                if this.upgrade().is_none() {
+                    return;
+                }
+            }
+            let (result, missed) = cx
+                .background_spawn(async { (gallery::list(), gallery::missed()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok(items) => {
+                        let keep: HashSet<_> = items.iter().map(|v| v.id().to_owned()).collect();
+                        this.selected.retain(|id| keep.contains(id));
+                        this.thumbs.retain_mut(|(id, t)| {
+                            if keep.contains(id) {
+                                return true;
+                            }
+                            if let Some(t) = t.take() {
+                                cx.drop_image(t, None);
+                            }
+                            false
+                        });
+                        this.items = items;
+                        this.filter_items(false);
+                        if missed {
+                            this.message = "有截图因写入失败、尺寸或内存上限未能记录".into();
+                        }
+                    }
+                    Err(e) => this.message = e.into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn filter_items(&mut self, reset: bool) {
+        if reset {
+            self.loaded = PAGE;
+            self.selected.clear();
+            self.tag = None;
+        }
+        let query = &self.search;
+        self.rows = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                self.source.is_none_or(|s| s == item.source)
+                    && self.filter.as_ref().is_none_or(|t| item.tags.contains(t))
+                    && (query.is_empty()
+                        || item.id().to_lowercase().contains(query)
+                        || item.date.contains(query)
+                        || item.source.label().contains(query)
+                        || item.tags.iter().any(|t| t.to_lowercase().contains(query)))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.queue.clear();
+        self.layout(!reset);
+    }
+    fn shown(&self) -> &[usize] {
+        &self.rows[..self.rows.len().min(self.loaded)]
+    }
+    fn layout(&self, keep: bool) {
+        let old = self.list.logical_scroll_top();
+        let n = self.shown().len().div_ceil(self.cols);
+        self.list.reset(n);
+        if keep && old.item_ix < n {
+            self.list.scroll_to(old);
+        }
+    }
+    fn request(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        for item in items {
+            if self.queue.len() < 32
+                && !self.queue.iter().any(|i| i.id() == item.id())
+                && !self.thumbs.iter().any(|(id, _)| id == item.id())
+            {
+                self.queue.push_back(item);
+            }
+        }
+        if self.reading || self.queue.is_empty() {
+            return;
+        }
+        self.reading = true;
+        let batch = self
+            .queue
+            .drain(..self.queue.len().min(6))
+            .collect::<Vec<_>>();
+        cx.spawn(async move |this, cx| {
+            let images = cx
+                .background_spawn(async move {
+                    batch
+                        .into_iter()
+                        .map(|item| {
+                            let data = item
+                                .thumbnail()
+                                .and_then(|(w, h, data)| image::RgbaImage::from_raw(w, h, data));
+                            (item.id().to_owned(), data)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = false;
+                for (id, data) in images {
+                    if !this.thumbs.iter().any(|(key, _)| *key == id) {
+                        this.thumbs.push_back((id, data.map(tile)));
+                    }
+                }
+                while this.thumbs.len() > 48 {
+                    if let Some((_, Some(image))) = this.thumbs.pop_front() {
+                        cx.drop_image(image, None);
+                    }
+                }
+                this.request(Vec::new(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn choose(&mut self, source: bool, w: &Window, cx: &mut Context<Self>) {
+        if source {
+            let mut names = vec!["全部来源"];
+            names.extend(Source::ALL.map(Source::label));
+            let pos = self
+                .source
+                .and_then(|s| Source::ALL.iter().position(|v| *v == s))
+                .map_or(0, |i| i + 1);
+            let Some(i) = toolbar::choose(&names, pos, w) else {
+                return;
+            };
+            self.source = i.checked_sub(1).and_then(|n| Source::ALL.get(n).copied());
+        } else {
+            let mut tags = self
+                .items
+                .iter()
+                .flat_map(|i| i.tags.iter().map(String::as_str))
+                .collect::<Vec<_>>();
+            tags.sort_unstable();
+            tags.dedup();
+            tags.insert(0, "全部标签");
+            let pos = tags
+                .iter()
+                .position(|v| Some(*v) == self.filter.as_deref())
+                .unwrap_or(0);
+            let Some(i) = toolbar::choose(&tags, pos, w) else {
+                return;
+            };
+            self.filter = (i != 0).then(|| tags[i].to_owned());
+        }
+        self.filter_items(true);
+        cx.notify();
+    }
+    fn change_tags(&mut self, index: usize, tags: Vec<String>, cx: &mut Context<Self>) {
+        let item = &mut self.items[index];
+        match item.set_tags(&tags) {
+            Ok(()) => {
+                item.tags = tags;
+                self.tag = None;
+                self.message.clear();
+                if self
+                    .filter
+                    .as_ref()
+                    .is_some_and(|t| !self.items.iter().any(|v| v.tags.contains(t)))
+                {
+                    self.filter = None;
+                }
+                self.filter_items(false);
+            }
+            Err(e) => self.message = e.into(),
+        }
+        cx.notify();
+    }
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        if self.preview.is_some() {
+            if key == "escape" {
+                self.close(w, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if let Some((id, field)) = &self.tag
+            && field.focus_handle(cx).is_focused(w)
+            && !field.read(cx).composing()
+        {
+            if key == "escape" {
+                self.tag = None;
+            } else if key == "enter" {
+                let text = field.read(cx).query().trim().to_owned();
+                if let Some(i) = self.items.iter().position(|v| v.id() == id) {
+                    let mut tags = self.items[i].tags.clone();
+                    if !text.is_empty() && !tags.contains(&text) {
+                        tags.push(text);
+                        self.change_tags(i, tags, cx);
+                    } else {
+                        self.tag = None;
+                    }
+                }
+            } else {
+                return;
+            }
+            if self.tag.is_none() {
+                w.focus(&self.focus, cx);
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+    fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.preview.take() {
+            cx.drop_image(p.image, Some(&mut *w));
+        }
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+    fn act(&mut self, id: &str, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.preview.is_some() {
+            return;
+        }
+        let Some(i) = self.items.iter().position(|item| item.id() == id) else {
+            return;
+        };
+        let item = self.items[i].clone();
+        self.message.clear();
+        match action {
+            Action::Select => {
+                if !self.selected.remove(id) {
+                    self.selected.insert(id.to_owned());
+                }
+            }
+            Action::Delete => self.remove(vec![item], w, cx),
+            Action::Tag => {
+                let field = input::field(cx, w, "添加标签", "添加标签，回车确认", 3, String::new());
+                field.update(cx, |f, cx| {
+                    f.compact = true;
+                    f.focus_and_select_all(w, cx)
+                });
+                self.tag = Some((id.to_owned(), field));
+            }
+            Action::Remove(n) => {
+                let mut tags = item.tags;
+                if n < tags.len() {
+                    tags.remove(n);
+                    self.change_tags(i, tags, cx);
+                }
+            }
+            Action::Address => {
+                if let Some(path) = item.original() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        path.to_string_lossy().into_owned(),
+                    ));
+                    self.message = "已复制图片地址".into();
+                } else {
+                    self.message = "截图文件不存在".into();
+                }
+            }
+            Action::Edit | Action::Copy | Action::Preview => {
+                let seq = unsafe { GetClipboardSequenceNumber() };
+                self.busy = true;
+                self.message = "正在读取图片…".into();
+                cx.spawn_in(w, async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            let mut image = decode(&item)?;
+                            if action == Action::Preview
+                                && (item.width.max(item.height) > 8192
+                                    || u64::from(item.width) * u64::from(item.height) > 12_000_000)
+                            {
+                                image = image::imageops::thumbnail(&image, 4096, 4096);
+                            }
+                            let job = if action == Action::Edit {
+                                Some(
+                                    ImagePin::prepare_edit(item.width, item.height, image.as_raw())
+                                        .ok_or("无法准备编辑图片")?,
+                                )
+                            } else {
+                                None
+                            };
+                            Ok::<_, &'static str>((item, image, job))
+                        })
+                        .await;
+                    let _ = this.update_in(cx, |this, w, cx| {
+                        this.busy = false;
+                        this.message = match result {
+                            Err(e) => e.into(),
+                            Ok(_) if !w.is_window_active() => "窗口已切换，已取消".into(),
+                            Ok((item, image, job)) => {
+                                let Some(hwnd) = handle(w) else { return };
+                                if let Some(job) = job {
+                                    if job.send(hwnd) {
+                                        "已打开编辑器".into()
+                                    } else {
+                                        "无法打开编辑器，请先完成当前截图".into()
+                                    }
+                                } else if action == Action::Copy {
+                                    match gallery::copy_bgra(
+                                        hwnd as isize,
+                                        seq,
+                                        item.width,
+                                        item.height,
+                                        image.as_raw(),
+                                    ) {
+                                        Ok(()) => "已复制图片".into(),
+                                        Err(e) => e.into(),
+                                    }
+                                } else {
+                                    let (width, height) = image.dimensions();
+                                    this.preview = Some(Preview {
+                                        item,
+                                        width,
+                                        height,
+                                        image: tile(image),
+                                        zoom: false,
+                                    });
+                                    w.focus(&this.focus, cx);
+                                    String::new()
+                                }
+                            }
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+    fn picked(&self) -> Vec<Item> {
+        self.items
+            .iter()
+            .filter(|v| self.selected.contains(v.id()))
+            .cloned()
+            .collect()
+    }
+    fn remove(&mut self, items: Vec<Item>, w: &mut Window, cx: &mut Context<Self>) {
+        if items.is_empty() || self.busy || self.loading {
+            return;
+        }
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("确定删除 {} 条截图历史？", items.len()),
+            Some("历史图片和标签将被删除。手动保存的文件会保留。"),
+            &["删除", "取消"],
+            cx,
+        );
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let yes = matches!(answer.await, Ok(0));
+            let failed = if yes && this.upgrade().is_some() {
+                cx.background_spawn(async move { items.iter().filter(|i| !i.remove()).count() })
+                    .await
+            } else {
+                0
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                if yes {
+                    this.message = if failed == 0 {
+                        "已删除".into()
+                    } else {
+                        format!("{failed} 条未能删除")
+                    };
+                    this.refresh(false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let items = self.picked();
+        if self.busy || items.is_empty() {
+            return;
+        }
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择导出目录".into()),
+        });
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let folder = picker
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|mut p| p.pop());
+            let result = if let Some(folder) = folder {
+                cx.background_spawn(async move {
+                    let mut count = 0;
+                    for item in &items {
+                        let Some(path) = item.original() else {
+                            continue;
+                        };
+                        let dest = folder.join(format!("{}.png", item.id()));
+                        let Ok(mut source) = std::fs::File::open(path) else {
+                            continue;
+                        };
+                        let Ok(mut file) = std::fs::File::create_new(&dest) else {
+                            continue;
+                        };
+                        if std::io::copy(&mut source, &mut file).is_ok_and(|n| n == item.bytes)
+                            && file.sync_all().is_ok()
+                        {
+                            count += 1
+                        } else {
+                            drop(file);
+                            let _ = std::fs::remove_file(dest);
+                        }
+                    }
+                    format!("已导出 {count} / {} 张，重名文件保留", items.len())
+                })
+                .await
+            } else {
+                String::new()
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.message = result;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}

@@ -130,6 +130,15 @@ impl Home {
             }
             return;
         }
+        if self.page == 3
+            && self.shot_limit.focus_handle(cx).is_focused(w)
+            && key == "enter"
+            && !self.shot_limit.read(cx).composing()
+        {
+            w.focus(&self.focus, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.search.read(cx).composing() {
             return;
         }
@@ -138,13 +147,26 @@ impl Home {
                 .update(cx, |input, cx| input.focus_and_select_all(w, cx));
         } else if self.search.focus_handle(cx).is_focused(w) {
             match key {
-                "escape" => self.navigate(self.page, self.tab, w, cx),
+                "escape" => {
+                    self.hits.clear();
+                    self.search.update(cx, |field, cx| {
+                        let n = field.query().encode_utf16().count();
+                        field.replace_text_in_range(Some(0..n), "", w, cx);
+                    });
+                }
                 "up" | "down" if !self.hits.is_empty() => {
                     let n = self.hits.len();
-                    self.active = (self.active + if key == "up" { n - 1 } else { 1 }) % n;
+                    self.active = match (self.active, key) {
+                        (usize::MAX, "up") => n - 1,
+                        (usize::MAX, _) => 0,
+                        (i, "up") => (i + n - 1) % n,
+                        (i, _) => (i + 1) % n,
+                    };
+                    self.results_scroll.scroll_to_item(self.active);
                 }
                 "enter" if !self.hits.is_empty() => {
-                    let (page, tab, _) = self.hits[self.active];
+                    let (page, tab, _) =
+                        self.hits.get(self.active).copied().unwrap_or(self.hits[0]);
                     self.navigate(page, tab, w, cx);
                 }
                 _ => return,

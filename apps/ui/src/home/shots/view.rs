@@ -1,0 +1,483 @@
+use super::*;
+
+fn button(id: impl Into<gpui::ElementId>, title: &'static str) -> Stateful<Div> {
+    control(id, title, false)
+        .px(px(8.))
+        .h(px(28.))
+        .text_size(px(12.))
+}
+fn handler(
+    owner: &WeakEntity<Gallery>,
+    item: &Item,
+    action: Action,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
+    let owner = owner.clone();
+    let id = item.id().to_owned();
+    move |_, w, cx| {
+        let _ = owner.update(cx, |this, cx| this.act(&id, action, w, cx));
+    }
+}
+impl Gallery {
+    fn card(&self, i: usize, owner: &WeakEntity<Self>) -> Div {
+        let item = &self.items[i];
+        let checked = self.selected.contains(item.id());
+        let thumb = self.thumbs.iter().find(|(id, _)| id == item.id());
+        let image = div()
+            .id(("capture-preview", i))
+            .role(Role::Button)
+            .aria_label("预览原图")
+            .h(px(158.))
+            .w_full()
+            .bg(rgb(0xeaf0f6))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when_some(thumb, |v, (_, image)| match image {
+                Some(t) => v.child(
+                    gpui::img(t.clone())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                ),
+                None => v.child(note("点击查看原图")),
+            })
+            .on_click(handler(owner, item, Action::Preview));
+        let mut tags = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .items_center()
+            .min_h(px(24.))
+            .px(px(10.));
+        for (j, text) in item.tags.iter().enumerate() {
+            tags = tags.child(
+                div()
+                    .id(("remove-tag", i * 8 + j))
+                    .max_w(gpui::relative(1.))
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(rgb(0xeaf0fa))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .child(format!("{text}  ×"))
+                    .on_click(handler(owner, item, Action::Remove(j))),
+            );
+        }
+        if let Some((id, field)) = &self.tag
+            && id == item.id()
+        {
+            tags = tags.child(
+                div()
+                    .w(px(150.))
+                    .max_w(gpui::relative(1.))
+                    .px_1()
+                    .border_1()
+                    .border_color(rgb(0x4d8ccb))
+                    .rounded_md()
+                    .child(field.clone()),
+            );
+        } else if item.tags.len() < 8 {
+            tags = tags.child(
+                div()
+                    .id(("tag", i))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0xe0e7ef))
+                    .px_2()
+                    .py_1()
+                    .text_color(rgb(0x758599))
+                    .text_size(px(11.))
+                    .cursor_text()
+                    .child("添加标签，回车确认")
+                    .on_click(handler(owner, item, Action::Tag)),
+            );
+        }
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(4.))
+            .px(px(7.))
+            .py_2();
+        for (key, label, act) in [
+            ("edit", "编辑", Action::Edit),
+            ("copy", "复制", Action::Copy),
+            ("address", "地址", Action::Address),
+            ("delete", "删除", Action::Delete),
+        ] {
+            if act == Action::Edit && item.source == Source::Long {
+                continue;
+            }
+            actions = actions.child(
+                button((key, i), label)
+                    .border_0()
+                    .bg(rgb(0xffffff))
+                    .when(act == Action::Delete, |v| v.text_color(rgb(0xad3635)))
+                    .on_click(handler(owner, item, act)),
+            );
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .rounded_lg()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(if checked { 0x2978c8 } else { 0xdae3ed }))
+            .bg(rgb(0xffffff))
+            .child(image)
+            .child(
+                div()
+                    .px(px(11.))
+                    .py(px(7.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_size(px(12.5))
+                            .child(item.date.clone()),
+                    )
+                    .child(note(format!(
+                        "{} · {}×{}",
+                        item.source.label(),
+                        item.width,
+                        item.height
+                    ))),
+            )
+            .child(tags)
+            .child(actions)
+            .child(
+                div()
+                    .id(("select-shot", i))
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(8.))
+                    .occlude()
+                    .role(Role::Button)
+                    .aria_label("选择此项")
+                    .aria_toggled(if checked {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .size(px(21.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(if checked { 0x246ab8 } else { 0xffffff }))
+                    .border_1()
+                    .border_color(rgb(0xb7c8d9))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(rgb(0xffffff))
+                    .child(if checked { "✓" } else { "" })
+                    .on_click(handler(owner, item, Action::Select)),
+            )
+    }
+    fn line(&self, n: usize, owner: &WeakEntity<Self>, needed: &mut Vec<Item>) -> Div {
+        let mut row = div().w_full().flex().gap(px(16.)).pb(px(16.));
+        for k in 0..self.cols {
+            if let Some(&i) = self.shown().get(n * self.cols + k) {
+                row = row.child(self.card(i, owner));
+                if !self.thumbs.iter().any(|(key, _)| key == self.items[i].id()) {
+                    needed.push(self.items[i].clone());
+                }
+            } else {
+                row = row.child(div().flex_1())
+            }
+        }
+        row
+    }
+    fn viewer(&self, p: &Preview, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let v = w.viewport_size();
+        let fit = ((f32::from(v.width) - 96.) / p.width as f32)
+            .min((f32::from(v.height) - 154.) / p.height as f32)
+            .min(1.)
+            .max(0.0001);
+        let scale = if p.zoom { 1. } else { fit };
+        let capture = div()
+            .id("history-image-zoom")
+            .flex_none()
+            .cursor_pointer()
+            .w(px(scale * p.width as f32))
+            .h(px(scale * p.height as f32))
+            .child(gpui::img(p.image.clone()).size_full())
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(preview) = this.preview.as_mut() {
+                    preview.zoom = !preview.zoom;
+                    cx.notify();
+                }
+            }));
+        let stage = div()
+            .id("history-viewport")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_scroll()
+            .flex()
+            .bg(rgb(0xe9eff6))
+            .when(!p.zoom || px(p.width as f32) < v.width - px(96.), |v| {
+                v.justify_center()
+            })
+            .when(!p.zoom || px(p.height as f32) < v.height - px(154.), |v| {
+                v.items_center()
+            })
+            .child(capture);
+        let root = div()
+            .id("capture-viewer")
+            .occlude()
+            .w(v.width)
+            .h(v.height)
+            .p(px(24.))
+            .bg(gpui::rgba(0x15293e99))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .child(
+                div()
+                    .id("preview-dialog")
+                    .occlude()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .p_3()
+                    .gap_2()
+                    .rounded_lg()
+                    .bg(rgb(0xffffff))
+                    .shadow_lg()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(format!(
+                                "{}    {}×{}",
+                                p.item.date, p.item.width, p.item.height
+                            )))
+                            .child(
+                                button("close-viewer", "关闭")
+                                    .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                            ),
+                    )
+                    .child(stage)
+                    .child(note(format!(
+                        "单击图片切换缩放，Esc 关闭    {:.0}%{}",
+                        100. * scale,
+                        if p.width != p.item.width || p.height != p.item.height {
+                            " · 大图缩小预览"
+                        } else {
+                            ""
+                        }
+                    ))),
+            );
+        gpui::deferred(
+            gpui::anchored()
+                .position(gpui::point(px(0.), px(0.)))
+                .child(root),
+        )
+        .priority(2)
+    }
+}
+
+impl Render for Gallery {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(w.viewport_size().width);
+        let pane = (width - if width < 840. { 188. } else { 224. } - 48.).min(980.);
+        let cols = (((pane + 16.) / 256.).floor() as usize).max(1);
+        if cols != self.cols {
+            let first = self.list.logical_scroll_top().item_ix * self.cols;
+            self.cols = cols;
+            self.layout(false);
+            if first < self.shown().len() {
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: first / cols,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        let owner = cx.weak_entity();
+        let all = !self.shown().is_empty()
+            && self
+                .shown()
+                .iter()
+                .all(|i| self.selected.contains(self.items[*i].id()));
+        let bytes = self.items.iter().map(|v| v.bytes).sum::<u64>();
+        let stats = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .flex_none()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(note("搜索、筛选和批量管理截图。"))
+                    .child(note(format!(
+                        "可用 {} 张    占用 {:.1} MiB",
+                        self.items.len(),
+                        bytes as f64 / 1048576.
+                    ))),
+            )
+            .child(
+                button("refresh-gallery", "刷新").on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh(false, cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                button("clear-gallery", "清空全部")
+                    .text_color(rgb(0xac4240))
+                    .on_click(cx.listener(|this, _, w, cx| this.remove(this.items.clone(), w, cx))),
+            );
+        let filters = row()
+            .flex_wrap()
+            .child(
+                div()
+                    .min_w(px(128.))
+                    .flex_1()
+                    .border_1()
+                    .border_color(rgb(0xdce4ed))
+                    .rounded_md()
+                    .px_2()
+                    .child(self.query.clone()),
+            )
+            .child(
+                button("source-filter", "")
+                    .px_2()
+                    .aria_label("来源")
+                    .child(format!(
+                        "{}  ▾",
+                        self.source.map_or("全部来源", Source::label)
+                    ))
+                    .on_click(cx.listener(|this, _, w, cx| this.choose(true, w, cx))),
+            )
+            .child(
+                button("tag-filter", "")
+                    .max_w(px(130.))
+                    .aria_label("标签")
+                    .child(div().text_ellipsis().child(format!(
+                        "{}  ▾",
+                        self.filter.as_deref().unwrap_or("全部标签")
+                    )))
+                    .on_click(cx.listener(|this, _, w, cx| this.choose(false, w, cx))),
+            )
+            .child(note(format!(
+                "{} / {}",
+                self.shown().len(),
+                self.rows.len()
+            )));
+        let batch = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                button(
+                    "select-shown",
+                    if all {
+                        "☑ 全选已加载项"
+                    } else {
+                        "☐ 全选已加载项"
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let ids = this
+                        .shown()
+                        .iter()
+                        .map(|i| this.items[*i].id().to_owned())
+                        .collect::<Vec<_>>();
+                    for id in ids {
+                        if all {
+                            this.selected.remove(&id);
+                        } else {
+                            this.selected.insert(id);
+                        }
+                    }
+                    cx.notify();
+                })),
+            )
+            .child(note(format!("已选 {} 项", self.selected.len())))
+            .when(!self.selected.is_empty(), |v| {
+                v.child(
+                    button("export-selected", "导出所选")
+                        .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                )
+                .child(
+                    button("remove-selected", "删除所选")
+                        .text_color(rgb(0xac4240))
+                        .on_click(cx.listener(|this, _, w, cx| this.remove(this.picked(), w, cx))),
+                )
+            })
+            .when(!self.message.is_empty(), |v| {
+                v.child(note(self.message.clone()))
+            });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .child(stats)
+            .child(filters)
+            .child(batch)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.rows.is_empty(), |v| {
+                        v.flex()
+                            .items_center()
+                            .justify_center()
+                            .child(note(if self.loading {
+                                "正在读取截图历史…"
+                            } else if self.items.is_empty() {
+                                "暂无截图历史"
+                            } else {
+                                "没有匹配的截图"
+                            }))
+                    })
+                    .when(!self.rows.is_empty(), |v| {
+                        v.child(
+                            list(self.list.clone(), move |n, _, cx| {
+                                let Some(gallery) = owner.upgrade() else {
+                                    return div().into_any_element();
+                                };
+                                let view = gallery.read(cx);
+                                let mut needed = vec![];
+                                let line = view.line(n, &owner, &mut needed);
+                                if !needed.is_empty() {
+                                    let target = owner.clone();
+                                    cx.defer(move |cx| {
+                                        let _ = target.update(cx, |g, cx| g.request(needed, cx));
+                                    });
+                                }
+                                line.into_any_element()
+                            })
+                            .size_full(),
+                        )
+                    }),
+            )
+            .when(self.rows.len() > self.loaded, |v| {
+                v.child(
+                    button("more-shots", "加载更多").on_click(cx.listener(|this, _, _, cx| {
+                        this.loaded += PAGE;
+                        this.layout(true);
+                        cx.notify();
+                    })),
+                )
+            })
+            .when_some(self.preview.as_ref(), |v, p| v.child(self.viewer(p, w, cx)))
+    }
+}

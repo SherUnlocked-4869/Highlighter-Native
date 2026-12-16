@@ -74,6 +74,9 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 }
 
 mod capture;
+mod chrome;
+mod shots;
+use highlighter_host::gallery;
 mod custom;
 mod history;
 mod models;
@@ -82,13 +85,14 @@ mod recorder;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 6] = [
+const PAGES: [(&str, &str); 7] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
     ("截图与录制", "\u{e722}"),
-    ("模型", "\u{e977}"),
+    ("AI 与模型", "\u{e977}"),
     ("关于", "\u{e946}"),
+    ("截图历史", "\u{e81c}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const COMMANDS: [(usize, &str, &str, &str); 15] = [
@@ -163,6 +167,11 @@ fn command_tab(command: usize) -> usize {
 
 struct Home {
     states: usize,
+    rail_model: Option<String>,
+    shots: Option<Entity<shots::Gallery>>,
+    keep_shots: bool,
+    shot_limit: Entity<input::TextInput>,
+    results_scroll: gpui::ScrollHandle,
     delay: Option<Entity<input::TextInput>>,
     delay_error: bool,
     delay_toast: Option<(u16, gpui::Task<()>)>,
@@ -263,6 +272,19 @@ impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = input::field(cx, w, "搜索设置", "搜索设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
+        let shot_limit = input::field(
+            cx,
+            w,
+            "历史数量上限",
+            "10–1000",
+            2,
+            gallery::limit().to_string(),
+        );
+        shot_limit.update(cx, |f, _| f.compact = true);
+        cx.on_blur(&shot_limit.focus_handle(cx), w, |this: &mut Home, _, cx| {
+            this.save_limit(cx)
+        })
+        .detach();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         cx.observe_window_activation(w, |this, w, cx| {
@@ -280,18 +302,48 @@ impl Home {
                 return;
             }
             let query = field.query().trim().to_lowercase();
-            this.active = 0;
+            this.active = usize::MAX;
+            this.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
             this.hits.clear();
             if !query.is_empty() {
-                for (page, (name, _)) in PAGES.iter().enumerate() {
-                    if name.contains(&query) {
-                        this.hits.push((page, 0, *name));
+                let mut tokens = Vec::new();
+                for token in query.split_whitespace() {
+                    if !tokens.contains(&token) {
+                        tokens.push(token);
+                    }
+                    if tokens.len() >= 8 {
+                        break;
                     }
                 }
-                for (cmd, name, desc, _) in &COMMANDS {
-                    if name.contains(&query) || desc.to_lowercase().contains(&query) {
-                        this.hits.push((0, command_tab(*cmd), *name));
+                let mut entries = vec![];
+                let mut add = |page: usize, tab: usize, name: &'static str, detail: &str| {
+                    let terms = [
+                        name.to_lowercase(),
+                        detail.to_lowercase(),
+                        PAGES[page].0.to_lowercase(),
+                    ];
+                    let score: Option<usize> = tokens
+                        .iter()
+                        .map(|&token| {
+                            terms
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(n, s)| {
+                                    let offset = s.find(token)?;
+                                    Some(n * 1000 + s[..offset].encode_utf16().count())
+                                })
+                                .min()
+                        })
+                        .sum();
+                    if let Some(score) = score {
+                        entries.push((score, page, tab, name));
                     }
+                };
+                for (page, (name, _)) in PAGES.iter().enumerate() {
+                    add(page, 0, name, "")
+                }
+                for &(cmd, name, desc, _) in &COMMANDS {
+                    add(0, command_tab(cmd), name, desc);
                 }
                 for (page, tab, name) in [
                     (0, 2, "快捷键"),
@@ -316,21 +368,39 @@ impl Home {
                     (3, 0, "截图工具栏显示取色"),
                     (3, 0, "快速保存"),
                     (3, 0, "长截图默认方向"),
+                    (3, 0, "记录截图历史"),
+                    (3, 0, "历史数量上限"),
+                    (6, 0, "截图标签与搜索"),
+                    (6, 0, "批量导出和删除截图"),
+                    (2, 0, "隐藏后释放面板"),
+                    (2, 0, "原件容量上限"),
+                    (2, 0, "磁盘软上限"),
+                    (2, 0, "缩略图容量上限"),
+                    (4, 0, "支持图像输入"),
                     (4, 0, "供应商与 API 密钥"),
                     (4, 1, "功能模型"),
                     (4, 2, "默认参数"),
                 ] {
-                    if name.to_lowercase().contains(&query) {
-                        this.hits.push((page, tab, name));
-                    }
+                    add(page, tab, name, "");
                 }
-                this.hits.truncate(9);
+                entries.sort_by_key(|v| v.0);
+                this.hits.extend(
+                    entries
+                        .into_iter()
+                        .take(12)
+                        .map(|(_, page, tab, name)| (page, tab, name)),
+                );
             }
             cx.notify();
         })
         .detach();
         let mut home = Self {
             states: 0,
+            rail_model: Self::rail_model(),
+            shots: None,
+            keep_shots: gallery::enabled(),
+            shot_limit,
+            results_scroll: gpui::ScrollHandle::new(),
             delay: None,
             delay_error: false,
             delay_toast: None,
@@ -344,7 +414,7 @@ impl Home {
             search,
             focus,
             hits: vec![],
-            active: 0,
+            active: usize::MAX,
             keys: [0; KEY_COMMANDS.len()],
             recording: None,
             message: None,
@@ -433,12 +503,26 @@ impl Home {
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.delay = None;
+        if self.page == 4
+            && page != 4
+            && let Some(models) = &self.models
+        {
+            self.rail_model = models.read(cx).rail_model();
+        }
+        if page == 6 {
+            if self.shots.is_none() {
+                self.shots = Some(cx.new(|cx| shots::Gallery::new(w, cx)));
+            }
+        } else {
+            self.shots = None;
+        }
         self.page = page;
         if page == 1 && self.prompts.is_none() {
             self.prompts = Some(prompts::Prompts::new(w, cx));
         }
         if page == 4 && self.models.is_none() {
             let models = cx.new(|cx| models::Models::new(w, cx));
+            cx.observe(&models, |_, _, cx| cx.notify()).detach();
             cx.subscribe_in(&models, w, |this, _, _: &models::OpenToolbar, w, cx| {
                 this.navigate(1, 0, w, cx)
             })
@@ -473,8 +557,9 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for (page, (label, mark)) in PAGES.into_iter().enumerate() {
-            if page == 1 || page == 3 {
+        for page in [0, 6, 1, 2, 3, 4, 5] {
+            let (label, mark) = PAGES[page];
+            if matches!(page, 1 | 3 | 6) {
                 nav = nav.child(
                     div()
                         .pt(px(16.))
@@ -482,7 +567,12 @@ impl Home {
                         .pl(px(12.))
                         .text_size(px(10.5))
                         .text_color(rgb(0x7c899a))
-                        .child(if page == 1 { "工具设置" } else { "设置" }),
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(match page {
+                            1 => "工具设置",
+                            6 => "工具箱",
+                            _ => "设置",
+                        }),
                 );
             }
             let active = page == self.page;
@@ -494,8 +584,11 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .h(px(38.))
+                    .h(px(40.))
                     .my(px(2.))
+                    .when(page == 5, |v| {
+                        v.mt(px(14.)).border_t_1().border_color(rgb(0xd9e2ee))
+                    })
                     .px(px(12.))
                     .rounded_md()
                     .cursor_pointer()
@@ -552,66 +645,21 @@ impl Home {
             )
             .child(nav)
     }
-    fn quick(&self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let mut view = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(note(if self.tab == 2 {
-                "单击录入快捷键，右键清除，Esc 取消录入。"
-            } else {
-                "点击功能立即执行，或在右侧设置快捷键。"
-            }))
-            .child(
-                div()
-                    .my(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(TABS.into_iter().enumerate().map(|(i, label)| {
-                        control(("home-tab", i), label, self.tab == i)
-                            .on_click(cx.listener(move |this, _, w, cx| this.navigate(0, i, w, cx)))
-                    })),
-            )
-            .child(title(TABS[self.tab]));
-        for (cmd, label, detail, mark) in COMMANDS {
-            if self.tab != 2 && self.tab != command_tab(cmd) {
-                continue;
-            }
-            let launch = div()
-                .id(("home-action", cmd))
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .px(px(6.))
-                .py(px(6.))
-                .rounded_md()
-                .gap(px(9.))
-                .child(icon(mark))
-                .child(div().text_size(px(14.)).child(label));
-            let launch = if self.tab == 2 {
-                launch
-            } else {
-                launch
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .cursor_pointer()
-                    .when(w.viewport_size().width > px(844.), |v| {
-                        v.child(note(detail).text_ellipsis())
-                    })
-                    .hover(|v| v.bg(rgb(0xecf3fb)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if cmd == REGION_DELAY {
-                            this.ask_delay(w, cx);
-                        } else {
-                            this.send(cmd, w, cx);
-                        }
-                    }))
-            };
-            view = view.child(row().child(launch).child(self.shortcut(cmd, cx)));
+    fn save_limit(&mut self, cx: &mut Context<Self>) {
+        let field = self.shot_limit.read(cx);
+        if field.composing() {
+            return;
         }
-        view
+        let value = field.query().trim().parse::<u32>().ok();
+        self.message = match value {
+            Some(n @ 10..=1000) if n == gallery::limit() => None,
+            Some(n @ 10..=1000) if gallery::set_limit(n) => {
+                Some("历史数量上限已保存，下次记录截图时生效")
+            }
+            Some(10..=1000) => Some("无法保存历史数量上限"),
+            _ => Some("请输入 10 到 1000 之间的整数"),
+        };
+        cx.notify();
     }
     fn setting(
         &self,
@@ -677,7 +725,47 @@ impl Home {
                     15,
                     cx,
                 ))
-                .child(self.direction(cx)),
+                .child(self.direction(cx))
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child("记录截图历史")
+                                .child(note("将截图成品保存在本机，关闭后保留已有记录。")),
+                        )
+                        .child(
+                            switch("keep-captures", "记录截图历史", self.keep_shots).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if gallery::set_enabled(!this.keep_shots) {
+                                        this.keep_shots = !this.keep_shots;
+                                        this.message = None;
+                                    } else {
+                                        this.message = Some("无法保存截图历史设置");
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child("历史数量上限")
+                                .child(note("10–1000 张，达到上限后从最早的历史开始清理。")),
+                        )
+                        .child(
+                            div()
+                                .w(px(128.))
+                                .px_2()
+                                .border_1()
+                                .border_color(rgb(0xd7e1ec))
+                                .rounded_md()
+                                .child(self.shot_limit.clone()),
+                        ),
+                ),
             4 => box_.children(self.models.iter().cloned()),
             _ => box_
                 .child(title("Highlighter"))
@@ -693,7 +781,11 @@ impl Render for Home {
             .id(("page", self.page * 3 + self.tab))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .w_full()
+            .max_w(px(1028.))
+            .mx_auto()
+            .when(self.page != 6, |v| v.overflow_y_scroll())
+            .when(self.page == 6, |v| v.flex().flex_col())
             .when(self.page == 1, |page| {
                 if let Some(p) = &self.prompts {
                     page.track_scroll(&p.scroll)
@@ -710,7 +802,14 @@ impl Render for Home {
                     .child(heading),
             );
         page = page.child(if self.page == 0 {
-            self.quick(w, cx)
+            self.quick_page(w, cx)
+        } else if self.page == 6 {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .children(self.shots.iter().cloned())
         } else {
             self.settings(cx)
         });
@@ -739,42 +838,8 @@ impl Render for Home {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .pl(px(24.))
-                            .h(px(44.))
-                            .flex_none()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .on_mouse_down(MouseButton::Left, |_, w, _| {
-                                        w.start_window_move()
-                                    })
-                                    .child(heading),
-                            )
-                            .child(
-                                control("minimize", "―", false)
-                                    .aria_label("最小化")
-                                    .on_click(cx.listener(|this, _, w, _| {
-                                        this.cancel_recording(w);
-                                        w.minimize_window();
-                                    })),
-                            )
-                            .child(
-                                control("close-home", "×", false)
-                                    .aria_label("关闭")
-                                    .text_size(px(18.))
-                                    .on_click(cx.listener(|this, _, w, _| {
-                                        this.cancel_recording(w);
-                                        w.remove_window();
-                                    })),
-                            ),
-                    )
+                    .child(self.titlebar(heading, cx))
+                    .child(self.status_rail(w, cx))
                     .when_some(rail, |v, message| {
                         v.child(
                             div()
@@ -788,22 +853,36 @@ impl Render for Home {
                     .child(page),
             )
             .when(
-                !self.hits.is_empty() && self.search.focus_handle(cx).is_focused(w),
+                !self.search.read(cx).query().trim().is_empty()
+                    && !self.search.read(cx).composing()
+                    && self.search.focus_handle(cx).is_focused(w),
                 |v| {
                     v.child(
                         div()
                             .absolute()
-                            .top(px(112.))
+                            .id("search-results")
+                            .occlude()
+                            .max_h((w.viewport_size().height - px(138.)).min(px(420.)))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.results_scroll)
+                            .top(px(114.))
                             .left(px(10.))
                             .w(px(310.))
                             .p(px(6.))
                             .rounded_md()
                             .shadow_lg()
                             .bg(rgb(0xffffff))
+                            .when(self.hits.is_empty(), |v| {
+                                v.child(note("未找到匹配的设置").p_2())
+                            })
                             .children(self.hits.iter().copied().enumerate().map(
                                 |(i, (page, tab, name))| {
                                     div()
                                         .id(("result", i))
+                                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                            w.prevent_default();
+                                            cx.stop_propagation();
+                                        })
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
