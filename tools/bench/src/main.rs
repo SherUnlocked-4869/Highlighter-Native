@@ -2,6 +2,7 @@ use platform_win::probe;
 mod disk;
 mod gpu;
 mod layout;
+mod soak;
 use std::{
     io::{self, Write},
     process::Command,
@@ -95,7 +96,13 @@ fn snapshot(root: u32) -> io::Result<Totals> {
     Ok(total)
 }
 
-fn idle(pid: u32, seconds: u64, temp: Option<&std::path::Path>) -> io::Result<()> {
+fn idle(
+    pid: u32,
+    seconds: u64,
+    temp: Option<&std::path::Path>,
+    output: &mut impl Write,
+    strict: bool,
+) -> io::Result<()> {
     if let Some(path) = temp {
         disk::validate(path)?;
     }
@@ -106,11 +113,22 @@ fn idle(pid: u32, seconds: u64, temp: Option<&std::path::Path>) -> io::Result<()
     let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as f64;
     let mut previous = None;
     let mut root = None;
-    println!(
+    let wall = std::time::SystemTime::now();
+    writeln!(
+        output,
         "elapsed_ms,private_bytes,private_ws,cpu_pct,threads,handles,processes,cpu_ticks,gpu_dedicated_bytes,gpu_shared_bytes,gpu_busiest_pct,temp_file_bytes"
-    );
+    )?;
     for i in 0..=seconds {
         sleep(Duration::from_secs(i).saturating_sub(start.elapsed()));
+        if strict
+            && wall
+                .elapsed()
+                .map_err(io::Error::other)?
+                .abs_diff(Duration::from_secs(i))
+                > Duration::from_secs(1)
+        {
+            return Err(io::Error::other(format!("clock discontinuity at {i}s")));
+        }
         let t = snapshot(pid)?;
         let identity = t.identities.iter().find(|p| p.0 == pid).copied();
         if i > 0 && root != identity {
@@ -144,7 +162,8 @@ fn idle(pid: u32, seconds: u64, temp: Option<&std::path::Path>) -> io::Result<()
                 f64::NAN
             }
         };
-        println!(
+        writeln!(
+            output,
             "{:.2},{},{},{:.6},{},{},{},{},{dedicated:.0},{shared:.0},{engine:.6},{bytes:.0}",
             now * 1000.,
             t.private,
@@ -154,9 +173,9 @@ fn idle(pid: u32, seconds: u64, temp: Option<&std::path::Path>) -> io::Result<()
             t.handles,
             t.processes,
             t.cpu
-        );
+        )?;
         previous = Some((t.cpu, now, t.identities));
-        io::stdout().flush()?;
+        output.flush()?;
     }
     Ok(())
 }
@@ -187,7 +206,7 @@ fn runs(duration: Option<u64>) -> io::Result<()> {
                 if ready != 1 {
                     return Err(io::Error::other("host unavailable"));
                 }
-                idle(pid, seconds, None)?;
+                idle(pid, seconds, None, &mut io::stdout(), false)?;
             } else {
                 let round = i / 10 + 1;
                 println!(
@@ -232,6 +251,7 @@ fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [v] if v == "soak" || v == "soak-smoke" => soak::run(v == "soak-smoke"),
         [v] if v == "warm" => layout::warm(),
         [v] if v == "warm-cycles" => layout::warm_cycles(),
         [v, n] if v == "layouts" => layout::compare(n.parse().map_err(io::Error::other)?),
@@ -241,14 +261,18 @@ fn main() -> io::Result<()> {
             pid.parse().map_err(io::Error::other)?,
             s.parse().map_err(io::Error::other)?,
             None,
+            &mut io::stdout(),
+            false,
         ),
         [v, pid, s, path] if v == "observe" => idle(
             pid.parse().map_err(io::Error::other)?,
             s.parse().map_err(io::Error::other)?,
             Some(std::path::Path::new(path)),
+            &mut io::stdout(),
+            false,
         ),
         _ => Err(io::Error::other(
-            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles",
+            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | soak | soak-smoke",
         )),
     }
 }

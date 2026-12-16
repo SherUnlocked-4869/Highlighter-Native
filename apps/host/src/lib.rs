@@ -201,6 +201,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
     }
     let flag = |name: &str| std::env::args_os().any(|a| a == name);
     let lifecycle = flag("--lifecycle");
+    let soak = flag("--soak") && flag("--bench");
     let bench = flag("--bench") || lifecycle;
     if flag("--surface-smoke") || flag("--surface-stress") {
         println!("iteration,capture_to_update_us,pin_to_update_us,gdi_objects,user_objects");
@@ -227,6 +228,8 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
     };
     let name = if layout {
         w!("Local\\Highlighter.Native.A.Layout")
+    } else if soak {
+        w!("Local\\Highlighter.Native.A.Soak")
     } else if lifecycle {
         w!("Local\\Highlighter.Native.A.Lifecycle")
     } else if bench {
@@ -294,6 +297,8 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         };
         let tip = wide(if hotkey == Some(false) {
             "Highlighter Native · 快捷键注册失败"
+        } else if soak {
+            "Highlighter Native · 托盘长测"
         } else {
             "Highlighter Native · A"
         });
