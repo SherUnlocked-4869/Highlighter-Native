@@ -204,6 +204,7 @@ impl Canvas {
                 } else {
                     wide(match self.editor.auto_action {
                         Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
+                        Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
                         Some(Action::Copy) => "拖动框选后复制    Esc 取消",
                         Some(Action::Pin) => "拖动框选后贴图    Esc 取消",
                         Some(Action::Save) if self.editor.fast_save == Some(true) => {
@@ -1171,6 +1172,7 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         c.editor.auto_action = match command {
             REGION_PIN => Some(Action::Pin),
             REGION_OCR => Some(Action::Ocr),
+            REGION_TABLE => Some(Action::Table),
             REGION_COPY => Some(Action::Copy),
             REGION_FAST | REGION_SAVE_AS => {
                 c.editor.fast_save = Some(command == REGION_FAST);

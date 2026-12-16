@@ -3,6 +3,8 @@ use super::*;
 
 pub const COMMAND: u32 = WM_APP + 28;
 pub const STATUS: usize = 0;
+pub const RECORD_KEY: usize = 1;
+pub const END_RECORD: usize = 2;
 pub const CAPTURE: usize = 4;
 pub const CLIPBOARD: usize = 5;
 pub const SCREENSHOT_KEY: usize = 6;
@@ -17,9 +19,82 @@ pub const AUTO_SELECTION: usize = 14;
 pub const SEARCH_ENGINE: usize = 15;
 pub const OPEN_LINK: usize = 16;
 pub const SELECTION_EXTRAS: usize = 17;
-pub const REGION_ACTIONS: [(usize, &str); 5] = [
+pub const REGION_TABLE: usize = 18;
+pub const INCLUDE_HOME: usize = 19;
+pub const SHOW_PICKER: usize = 20;
+pub const FAST_SAVE: usize = 21;
+pub const SHORTCUT_GET: usize = 1 << 40;
+pub const SHORTCUT_SET: usize = 2 << 40;
+pub const KEY_COMMANDS: [usize; 9] = [
+    CAPTURE,
+    SELECTION_KEY,
+    CLIPBOARD,
+    REGION_PIN,
+    REGION_OCR,
+    REGION_TABLE,
+    REGION_COPY,
+    REGION_FAST,
+    REGION_SAVE_AS,
+];
+pub fn valid_chord(code: u32) -> bool {
+    if code == 0 {
+        return true;
+    }
+    if code & 0xfff0 != 0 || code >> 16 > 255 {
+        return false;
+    }
+    let vk = (code >> 16) as u16;
+    let standalone = matches!(vk,VK_F1..=VK_F24|VK_SNAPSHOT|VK_VOLUME_MUTE..=VK_MEDIA_PLAY_PAUSE);
+    (standalone
+        || (code & 15 != 0
+            && matches!(vk,0x30..=0x39|0x41..=0x5a|VK_NUMPAD0..=VK_DIVIDE|
+        VK_TAB|VK_RETURN|VK_SPACE|VK_BACK|VK_DELETE|VK_INSERT|VK_LEFT|VK_UP|VK_RIGHT|VK_DOWN|VK_HOME|VK_END|VK_PRIOR|VK_NEXT|
+        VK_OEM_1..=VK_OEM_3|VK_OEM_4..=VK_OEM_7)))
+        && !(vk == VK_F10 && code & 15 == (MOD_CONTROL | MOD_SHIFT))
+}
+pub fn chord(code: u32) -> String {
+    if code == 0 {
+        return "未设置".into();
+    }
+    let mut label = String::new();
+    for (flag, name) in [
+        (MOD_CONTROL, "Ctrl+"),
+        (MOD_ALT, "Alt+"),
+        (MOD_SHIFT, "Shift+"),
+        (MOD_WIN, "Win+"),
+    ] {
+        if code & flag != 0 {
+            label.push_str(name);
+        }
+    }
+    let vk = (code >> 16) as u16;
+    match vk {
+        VK_F1..=VK_F24 => label.push_str(&format!("F{}", vk - VK_F1 + 1)),
+        0x30..=0x39 | 0x41..=0x5a => label.push(vk as u8 as char),
+        VK_SNAPSHOT => label.push_str("PrintScreen"),
+        _ => {
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) };
+            let mut name = [0u16; 48];
+            let len = unsafe {
+                GetKeyNameTextW(
+                    (((scan & 255) << 16) | if scan > 255 { 1 << 24 } else { 0 }) as i32,
+                    name.as_mut_ptr(),
+                    48,
+                )
+            };
+            if len > 0 {
+                label.push_str(&String::from_utf16_lossy(&name[..len as usize]));
+            } else {
+                label.push_str(&format!("VK{vk}"))
+            }
+        }
+    }
+    label
+}
+pub const REGION_ACTIONS: [(usize, &str); 6] = [
     (REGION_PIN, "截图贴图"),
     (REGION_OCR, "截图识字"),
+    (REGION_TABLE, "截图表格识别"),
     (REGION_COPY, "截图复制"),
     (REGION_FAST, "快速保存"),
     (REGION_SAVE_AS, "另存为"),
@@ -39,7 +114,12 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     match command {
         STATUS => {}
-        CAPTURE | REGION_PIN..=REGION_SAVE_AS if !STATE.with_borrow(|s| s.game_mode) => {
+        RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),
+        c if c >= SHORTCUT_GET => return tools::shortcut_request(host, c),
+        INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
+        CAPTURE | REGION_PIN..=REGION_SAVE_AS | REGION_TABLE
+            if !STATE.with_borrow(|s| s.game_mode) =>
+        {
             surface::region(host, command);
         }
         CLIPBOARD
@@ -51,7 +131,11 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     STATE.with_borrow(|s| {
         s.tools.as_ref().map_or(0, |t| {
-            t.bindings(s.hotkey) | if s.game_mode { 128 } else { 0 }
+            t.bindings(s.hotkey)
+                | ((s.game_mode as isize) << 7)
+                | ((s.include_home as isize) << 13)
+                | ((!s.hide_picker as isize) << 14)
+                | ((s.fast_save as isize) << 15)
         })
     })
 }

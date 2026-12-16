@@ -1,9 +1,11 @@
-//! Session-only tray tools. The benchmark and layout instances have no Tools.
+//! Tray actions and per-user hotkeys. The benchmark and layout instances have no Tools.
 use super::*;
 use platform_win::selection::Target;
 use ui_process::TimedChild;
 mod focus;
+mod keys;
 pub(crate) use focus::owns as owns_clipboard;
+pub(super) use keys::{handle as hotkey, recording, request as shortcut_request, restore};
 mod gesture;
 pub(super) use focus::Foreground;
 pub(super) use gesture::{EVENT as GESTURE, handle as gesture_event};
@@ -99,7 +101,7 @@ pub(super) struct Tools {
     toolbar: Option<Toolbar>,
     relay: relay::Relay,
     notice: Option<&'static str>,
-    paused_keys: [bool; 3],
+    keys: keys::Keys,
     automatic: Option<gesture::Monitor>,
     resume_automatic: bool,
     engine: u8,
@@ -149,9 +151,9 @@ impl Tools {
 
     pub fn append(&self, menu: HMENU, screenshot: Option<bool>, game: bool) -> bool {
         let binding = if game { MF_GRAYED } else { MF_STRING };
-        let f1 = label("截图快捷键", "F1", screenshot);
-        let selection = label("划词快捷键", "Ctrl+Shift+F8", self.selection);
-        let clipboard = label("剪贴板快捷键", "Ctrl+Shift+F9", self.clipboard_key);
+        let f1 = label("截图快捷键", &self.keys.label(0), screenshot);
+        let selection = label("划词快捷键", &self.keys.label(1), self.selection);
+        let clipboard = label("剪贴板快捷键", &self.keys.label(2), self.clipboard_key);
         unsafe {
             AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("剪贴板")) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
@@ -179,16 +181,7 @@ impl Tools {
     pub fn stop(&mut self, hwnd: HWND) {
         self.automatic.take();
         focus::stop(self, hwnd);
-        for (id, state) in [
-            (SELECTION_ID, self.selection),
-            (CLIPBOARD_ID, self.clipboard_key),
-        ] {
-            if state == Some(true) {
-                unsafe {
-                    UnregisterHotKey(hwnd, id);
-                }
-            }
-        }
+        self.keys.pause(hwnd);
         self.toolbar.take();
         self.relay.stop(hwnd);
     }
@@ -200,35 +193,12 @@ impl Tools {
     }
 }
 
+#[cfg(test)]
 fn next_binding(previous: Option<bool>, success: bool) -> Option<bool> {
     if previous == Some(true) {
         (!success).then_some(true)
     } else {
         Some(success)
-    }
-}
-
-fn toggle(
-    hwnd: HWND,
-    key: i32,
-    mods: u32,
-    vk: u16,
-    state: &mut Option<bool>,
-) -> Option<&'static str> {
-    let disabling = *state == Some(true);
-    let success = unsafe {
-        if disabling {
-            SetLastError(ERROR_SUCCESS);
-            UnregisterHotKey(hwnd, key) != 0 || GetLastError() == ERROR_HOTKEY_NOT_REGISTERED
-        } else {
-            RegisterHotKey(hwnd, key, mods | MOD_NOREPEAT, vk.into()) != 0
-        }
-    };
-    *state = next_binding(*state, success);
-    match (disabling, success) {
-        (false, false) => Some("快捷键冲突或不可用，未启用"),
-        (true, false) => Some("停用失败，快捷键仍保留"),
-        _ => None,
     }
 }
 
@@ -245,39 +215,26 @@ pub(crate) fn surface_notice(message: &'static str) {
 }
 
 pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
-    let keys = [SCREENSHOT_KEY, SELECTION_KEY, CLIPBOARD_KEY];
-    let paused = STATE.with_borrow_mut(|s| {
-        let tools = s.tools.as_mut()?;
+    STATE.with_borrow_mut(|s| {
+        if s.game_mode == enabled {
+            return;
+        }
+        let Some(tools) = s.tools.as_mut() else {
+            return;
+        };
         if enabled {
             tools.resume_automatic = tools.automatic.take().is_some();
             tools.dismiss(hwnd);
-            tools.paused_keys =
-                [s.hotkey, tools.selection, tools.clipboard_key].map(|v| v == Some(true));
-        } else if std::mem::take(&mut tools.resume_automatic) {
-            tools.automatic = gesture::Monitor::start(hwnd);
-            if tools.automatic.is_none() {
-                tools.notice = Some("自动划词未能恢复");
+            tools.keys.pause(hwnd);
+        } else {
+            tools.keys.resume(hwnd);
+            if std::mem::take(&mut tools.resume_automatic) {
+                tools.automatic = gesture::Monitor::start(hwnd);
             }
         }
-        s.game_mode = false;
-        Some(tools.paused_keys)
+        tools.sync(&mut s.hotkey);
+        s.game_mode = enabled;
     });
-    if let Some(paused) = paused {
-        for (command, resume) in keys.into_iter().zip(paused) {
-            let active = STATE.with_borrow(|s| {
-                let t = s.tools.as_ref().unwrap();
-                (match command {
-                    SCREENSHOT_KEY => s.hotkey,
-                    SELECTION_KEY => t.selection,
-                    _ => t.clipboard_key,
-                }) == Some(true)
-            });
-            if resume && active == enabled {
-                action(hwnd, command, None);
-            }
-        }
-        STATE.with_borrow_mut(|s| s.game_mode = enabled);
-    }
 }
 
 pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
@@ -291,13 +248,8 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
         }
         let tools = s.tools.as_mut()?;
         tools.notice = match action {
-            SCREENSHOT_KEY => toggle(hwnd, KEY, 0, VK_F1, &mut s.hotkey),
-            SELECTION_KEY => {
-                let notice = toggle(hwnd, SELECTION_ID, MODS, VK_F8, &mut tools.selection);
-                if !tools.selection_enabled() {
-                    tools.dismiss(hwnd);
-                }
-                notice
+            SCREENSHOT_KEY..=CLIPBOARD_KEY => {
+                tools.toggle_key(hwnd, action - SCREENSHOT_KEY, &mut s.hotkey)
             }
             AUTO_SELECTION => {
                 if tools.automatic.take().is_some() {
@@ -322,7 +274,6 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
                 tools.dismiss(hwnd);
                 None
             }
-            CLIPBOARD_KEY => toggle(hwnd, CLIPBOARD_ID, MODS, VK_F9, &mut tools.clipboard_key),
             _ => return None,
         };
         let status = |binding| match binding {
@@ -331,7 +282,7 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
             None => "关",
         };
         let tip = wide(&format!(
-            "Highlighter · F1 {} · 划词 {} · 剪贴板 {}",
+            "Highlighter · 截图 {} · 划词 {} · 剪贴板 {}",
             status(s.hotkey),
             if tools.automatic.is_some() {
                 "开"
@@ -345,6 +296,9 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
         Some(s.icon)
     });
     if let Some(icon) = icon {
+        if matches!(action, AUTO_SELECTION..=SELECTION_EXTRAS) {
+            preferences::save();
+        }
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &icon);
         }
@@ -353,18 +307,6 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
 
 fn child_path(name: &str) -> std::io::Result<std::path::PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(name))
-}
-
-pub(super) fn show_clipboard(lp: isize) {
-    if matches(lp, MODS, VK_F9)
-        && STATE.with_borrow(|s| {
-            s.tools
-                .as_ref()
-                .is_some_and(|t| t.clipboard_key == Some(true))
-        })
-    {
-        open_clipboard(None);
-    }
 }
 
 fn open_clipboard(previous: Option<Foreground>) {
@@ -384,15 +326,6 @@ fn open_clipboard(previous: Option<Foreground>) {
 
 pub(super) fn matches(lp: isize, modifiers: u32, key: u16) -> bool {
     (lp & !(MOD_NOREPEAT as isize)) == (((key as isize) << 16) | modifiers as isize)
-}
-
-pub(super) fn select(lp: isize) {
-    if !matches(lp, MODS, VK_F8)
-        || !STATE.with_borrow(|s| s.tools.as_ref().is_some_and(|t| t.selection == Some(true)))
-    {
-        return;
-    }
-    show_selection(Target::current());
 }
 
 fn show_selection(target: Option<Target>) {

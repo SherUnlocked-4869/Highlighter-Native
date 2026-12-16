@@ -2,6 +2,7 @@ pub mod home;
 pub mod image_pin;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
+mod preferences;
 mod surface;
 pub mod table;
 mod tools;
@@ -326,9 +327,9 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             1 => open_ui(hwnd),
             4 => surface::open_at(hwnd, anchor),
             10 => tools::game_mode(hwnd, !game),
-            11 => STATE.with_borrow_mut(|s| s.include_home = !s.include_home),
-            12 => STATE.with_borrow_mut(|s| s.hide_picker = !s.hide_picker),
-            13 => STATE.with_borrow_mut(|s| s.fast_save = !s.fast_save),
+            11 => preferences::capture_option(home::INCLUDE_HOME),
+            12 => preferences::capture_option(home::SHOW_PICKER),
+            13 => preferences::capture_option(home::FAST_SAVE),
             RECOVER_PINS => surface::recover_all(hwnd),
             n if n >= 1000 => {
                 if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
@@ -373,14 +374,17 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             TRAY => return tray::event(hwnd, wp, lp),
             WM_TIMER if wp == tray::TIMER => tray::fire(hwnd),
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
-            UI_IDLE => STATE.with_borrow_mut(|s| {
-                let now = Instant::now();
-                if let Some(warm) = &mut s.warm_signal
-                    && warm.arm(now, Duration::from_millis(s.grace_ms.into()))
-                {
-                    s.schedule(hwnd, now);
-                }
-            }),
+            UI_IDLE => {
+                tools::recording(hwnd, false);
+                STATE.with_borrow_mut(|s| {
+                    let now = Instant::now();
+                    if let Some(warm) = &mut s.warm_signal
+                        && warm.arm(now, Duration::from_millis(s.grace_ms.into()))
+                    {
+                        s.schedule(hwnd, now);
+                    }
+                })
+            }
             WM_TIMER if wp == REAP_TIMER => {
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
             }
@@ -392,15 +396,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
             WM_HOTKEY if wp != surface::PIN_RECOVER && STATE.with_borrow(|s| s.game_mode) => {}
-            WM_HOTKEY if wp == KEY as usize && tools::matches(lp, 0, VK_F1) => {
-                let (registered, quiet) =
-                    STATE.with_borrow(|s| (s.hotkey == Some(true) && s.tools.is_some(), s.layout));
-                if registered || quiet {
-                    surface::open(hwnd, quiet);
-                }
+            WM_HOTKEY
+                if wp == KEY as usize
+                    && tools::matches(lp, 0, VK_F1)
+                    && STATE.with_borrow(|s| s.layout) =>
+            {
+                surface::open(hwnd, true)
             }
-            WM_HOTKEY if wp == tools::SELECTION_ID as usize => tools::select(lp),
-            WM_HOTKEY if wp == tools::CLIPBOARD_ID as usize => tools::show_clipboard(lp),
+            WM_HOTKEY if wp != surface::PIN_RECOVER => tools::hotkey(hwnd, wp, lp),
             WM_HOTKEY
                 if wp == surface::PIN_RECOVER
                     && tools::matches(lp, MOD_CONTROL | MOD_SHIFT, VK_F10) =>
@@ -521,6 +524,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             std::process::exit(2)
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if real_tray {
+                preferences::restore(hwnd);
+            }
             if show_home {
                 // A second shortcut can arrive between mutex creation and CreateWindowExW.
                 for _ in 0..40 {
@@ -623,6 +629,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if !tray::install(&icon) {
             std::process::exit(5)
         }
+        if real_tray {
+            preferences::restore(hwnd);
+        }
         if show_home {
             PostMessageW(hwnd, REOPEN, 0, 0);
         }
@@ -632,7 +641,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             DispatchMessageW(&msg);
         }
         let mut state = STATE.take();
-        if state.hotkey == Some(true) {
+        if state.tools.is_none() && state.hotkey == Some(true) {
             UnregisterHotKey(hwnd, KEY);
         }
         if let Some(tools) = state.tools.as_mut() {
