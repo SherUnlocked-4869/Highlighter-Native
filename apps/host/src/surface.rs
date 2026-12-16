@@ -879,7 +879,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             .is_some_and(|c| !c.pinned && c.editor.tool == Tool::Watermark)
                     }) =>
             {
-                execute(hwnd, Action::Pick(Tool::Select));
+                update(hwnd, |c| c.editor.apply_watermark());
+                InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_KEYDOWN | WM_KEYUP if wp == VK_CONTROL as usize => {
                 if msg == WM_KEYUP {

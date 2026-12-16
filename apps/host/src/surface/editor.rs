@@ -113,6 +113,7 @@ pub(super) struct Editor {
     selected: Option<usize>,
     drag: Option<Drag>,
     draft: Option<Shape>,
+    watermark: Option<Shape>,
     pending: Option<u16>,
     text_origin: Option<Pt>,
     placing: Option<(Pt, bool)>,
@@ -148,7 +149,10 @@ impl Editor {
     }
 
     pub fn marked(&self) -> bool {
-        !self.items.is_empty() || self.pending.is_some() || self.draft.is_some()
+        !self.items.is_empty()
+            || self.pending.is_some()
+            || self.draft.is_some()
+            || self.watermark.is_some()
     }
 
     pub fn busy(&self) -> bool {
@@ -176,7 +180,21 @@ impl Editor {
         true
     }
 
+    pub fn apply_watermark(&mut self) {
+        let Some(item) = self.watermark.take() else {
+            return;
+        };
+        if self.undo.len() >= MAX_EDITS {
+            self.watermark = Some(item);
+            self.status = Some(FULL);
+        } else {
+            self.commit(Edit::Insert(self.items.len(), item));
+            self.pick(Tool::Select);
+        }
+    }
+
     pub fn pick(&mut self, tool: Tool) {
+        self.watermark = None;
         self.sampling = false;
         self.sample = None;
         self.pending = None;
@@ -323,7 +341,7 @@ impl Editor {
     }
 
     pub fn revise(&mut self, redo: bool, caption: &mut Vec<u16>) {
-        if self.busy() {
+        if self.busy() || self.tool == Tool::Watermark {
             return;
         }
         self.last_nudge = None;
@@ -334,20 +352,13 @@ impl Editor {
             (&mut self.undo, &mut self.redo)
         };
         let Some(edit) = from.pop() else { return };
+        // Deleting an object retains its path for undo. Only reversing or
+        // replaying the original creation changes the retained point budget.
+        let counted =
+            |item: &Shape| !matches!(item.tool, Tool::Text | Tool::Serial | Tool::Watermark);
         match &edit {
-            Edit::Insert(_, item)
-                if item.tool != Tool::Text
-                    && item.tool != Tool::Serial
-                    && item.tool != Tool::Watermark =>
-            {
-                self.points += item.path.len()
-            }
-            Edit::Remove(i)
-                if !matches!(
-                    self.items[*i].tool,
-                    Tool::Text | Tool::Serial | Tool::Watermark
-                ) =>
-            {
+            Edit::Insert(_, item) if redo && counted(item) => self.points += item.path.len(),
+            Edit::Remove(i) if !redo && counted(&self.items[*i]) => {
                 self.points = self.points.saturating_sub(self.items[*i].path.len())
             }
             _ => {}

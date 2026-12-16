@@ -238,7 +238,12 @@ impl Editor {
 
     pub(in crate::surface) fn modify(&mut self, action: Action) {
         match action {
-            Action::Color(color) => self.style.color = color,
+            Action::Color(color) => {
+                self.style.color = color;
+                if let Some(item) = &mut self.watermark {
+                    item.style.color = color;
+                }
+            }
             Action::Width(width) => self.style.width = width,
             _ => {}
         }

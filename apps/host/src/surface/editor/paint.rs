@@ -290,7 +290,11 @@ impl Editor {
     }
 
     pub(in crate::surface) fn paint_from(&self, dc: HDC, source: HDC, a: Area, crop: bool) -> bool {
-        if self.items.is_empty() && self.draft.is_none() && self.tool != Tool::Text {
+        if self.items.is_empty()
+            && self.draft.is_none()
+            && self.watermark.is_none()
+            && self.tool != Tool::Text
+        {
             return true;
         }
         unsafe {
@@ -305,6 +309,7 @@ impl Editor {
                 for item in (0..self.items.len())
                     .map(|i| self.visible(i))
                     .chain(self.draft.iter())
+                    .chain(self.watermark.iter())
                 {
                     if (item.tool == Tool::Mask) == mask {
                         ok = ok && self.render_item(item, dc, source, a);

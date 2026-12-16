@@ -62,7 +62,14 @@ impl Editor {
             Tool::Text
         };
         let editing = self.selected.filter(|&i| self.items[i].tool == tool);
-        let mut next = editing.map_or_else(|| caption.clone(), |i| self.items[i].text.clone());
+        let mut next = if tool == Tool::Watermark {
+            self.watermark
+                .as_ref()
+                .map(|item| item.text.clone())
+                .unwrap_or_default()
+        } else {
+            editing.map_or_else(|| caption.clone(), |i| self.items[i].text.clone())
+        };
         match unit {
             8 => {
                 if high.is_some() || next.is_empty() {
@@ -98,6 +105,11 @@ impl Editor {
             shape
         });
         item.text = next.clone();
+        if tool == Tool::Watermark {
+            self.watermark = (!next.is_empty()).then_some(item);
+            *caption = next;
+            return;
+        }
         let edit = match editing {
             Some(i) if next.is_empty() => {
                 self.text_origin = Some((item.rect.x, item.rect.y));
@@ -153,15 +165,15 @@ impl Canvas {
         }
         self.editor.text_origin.get_or_insert((a.x + 6, a.y + 6));
         self.editor.text(&mut self.caption, key);
+        if let Some(item) = &mut self.editor.watermark {
+            item.rect = a;
+            self.editor.status = Some("回车应用水印    Esc 取消");
+            return;
+        }
         let Some(index) = self.editor.selected else {
             return;
         };
         let item = &mut self.editor.items[index];
-        if item.tool == Tool::Watermark {
-            item.rect = a;
-            self.editor.status = Some("输入水印文字，回车完成");
-            return;
-        }
         if item.tool != Tool::Text {
             return;
         }
