@@ -10,6 +10,10 @@
 
 ## 先试用三项工具
 
+**安装试用版** 在本地 `dist/Highlighter-Native-Setup-0.1.0-x64.exe`，旁边有同名 `.sha256`。适用于 Windows 11 x64，需 Microsoft Visual C++ v14 x64 运行库及扩展副屏。安装包未签名。保存所需内容并从托盘退出已有的 Native 便携版或安装版，再双击 Setup。
+
+安装到当前账户的 `%LOCALAPPDATA%\Programs\Highlighter Native`。从开始菜单打开 Highlighter Native 即可在副屏看到工具菜单，已运行时也可右键托盘蓝底黄笔图标。没有扩展副屏时只提供连接提示与退出项。安装版不导入原版数据，卸载保留已保存的截图。详见[使用说明](docs/tools-guide.txt)。
+
 最新开发构建入口为 `target/release/highlighter-host.exe`。宿主、`highlighter-native.exe` 和 `selection-toolbar.exe` 必须配套使用。第五版便携包 `dist/Highlighter-Native-0.1.0-tools5-win-x64.zip` 和包内说明仍对应 `24d53e2`，不含最近的直接复制识别文字、键盘导航、浮条布局与贴图操作保护。
 
 **最新构建快捷操作**
@@ -45,6 +49,8 @@
 ```powershell
 cargo build --release --locked -p highlighter-host -p highlighter-native -p paste-lab --bin highlighter-host --bin highlighter-native --bin selection-toolbar
 ```
+
+需要生成新版本安装包时，在上述三个 release 程序构建后运行 `pwsh -NoProfile -File tools/setup/build.ps1`。使用 PowerShell 7.2+、本机 Cargo 依赖、NSIS 3 和 7-Zip。可通过 `-Makensis` 和 `-SevenZip` 指定程序路径。脚本离线收集依赖声明，解包核对七个文件并输出 Setup 和 SHA-256，拒绝覆盖已有同名产物。脚本不会安装程序。
 
 ## 本地运行
 
