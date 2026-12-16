@@ -348,10 +348,12 @@ fn take(
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [flag, dir] = args.as_slice()
-        && flag == "--audit"
-    {
-        return audit::existing(Path::new(dir));
+    if let [flag, dir] = args.as_slice() {
+        match flag.as_str() {
+            "--audit" => return audit::existing(Path::new(dir)),
+            "--inspect-prefix" => return audit::interruption::inspect(Path::new(dir)),
+            _ => {}
+        }
     }
     let (fps, seconds, soft) = match args.first().map(String::as_str) {
         Some("--short") => (60, 10, false),
@@ -368,7 +370,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "--short | --rate FPS | --software | --30m | --2h | --audit DIR",
+                "--short | --rate FPS | --software | --30m | --2h | --audit DIR | --inspect-prefix DIR",
             ));
         }
     };

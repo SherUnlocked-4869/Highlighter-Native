@@ -10,6 +10,8 @@ use std::{
 };
 #[path = "coverage.rs"]
 mod coverage;
+#[path = "interruption.rs"]
+pub(super) mod interruption;
 #[path = "timing.rs"]
 mod timing;
 
@@ -211,20 +213,31 @@ pub fn check(
     Ok(())
 }
 
-pub fn existing(dir: &Path) -> io::Result<()> {
+fn recording_dir(dir: &Path) -> io::Result<std::path::PathBuf> {
     let dir = dir.canonicalize()?;
     let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
     if !name.starts_with("motion-") && !name.starts_with(".tmp-motion-") {
         return Err(io::Error::other("expected a motion lab directory"));
     }
-    for item in ["capture.webm", "frames.csv"] {
+    for item in ["capture.webm", "frames.csv", "result.txt"] {
         let meta = fs::symlink_metadata(dir.join(item))?;
         if !meta.is_file()
             || meta.file_attributes() & 0x400 != 0
             || (item == "frames.csv" && meta.len() > 64 * 1024 * 1024)
+            || (item == "result.txt" && meta.len() > 1024 * 1024)
         {
             return Err(io::Error::other("invalid audit input"));
         }
+    }
+    Ok(dir)
+}
+
+pub fn existing(dir: &Path) -> io::Result<()> {
+    let dir = recording_dir(dir)?;
+    if fs::read_to_string(dir.join("result.txt"))?.lines().last() != Some("result=Ok(())") {
+        return Err(io::Error::other(
+            "incomplete recording, use --inspect-prefix for failed runs",
+        ));
     }
     let guard = Guard::start(None)?;
     let probe = guard.output(

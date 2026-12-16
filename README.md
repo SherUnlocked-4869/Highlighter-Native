@@ -69,6 +69,7 @@ cargo build --workspace --release --locked
 | `hl-recorder.exe --wgc-interrupt` | 强停编码器并检查恢复。另用 `--disk-fault` 模拟写满，或从原工作目录用 `--recover .tmp-record-<PID>\capture.webm` 单独恢复 |
 | `motion-lab.exe --short` | 仅捕获副屏自有 1080×1920 窗口，旋转为 1080p60，合成音轨，1 秒预热加 10 秒计量。另有 `--rate 5/16/24/30/60`（任选其一）或 `--software` |
 | `motion-lab.exe --30m` | 在独立证据目录运行，创建 motion-PID 子目录。`--2h` 需额外预留磁盘和解码时间。等 result.txt 末尾成功后才可用 `--audit motion-PID` 只读复核 |
+| `motion-lab.exe --inspect-prefix motion-PID` | [仅检查已失败的录制](docs/benchmarks/motion/failed-prefix.md)。只读取日志、完整 WebM 数据块和包数，保留原件及失败判定 |
 | `audio-probe.exe --av-fixture` | 无需音频设备，用图卡和合成信号测试 10 次暂停及 4 种音轨组合 |
 
 **仅在明确要使用实际音频设备时**，`audio-probe.exe --mix-volatile` 和 `--av-volatile` 会读取系统回环与麦克风。两者都在内存中处理声音，不保存或回放真实音频。后者另生成无声的测试图卡视频。实机录音的语义和物理同步需单独确认。
