@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod comparison;
 pub mod home;
 pub mod image_pin;
 #[cfg(feature = "session-probe")]

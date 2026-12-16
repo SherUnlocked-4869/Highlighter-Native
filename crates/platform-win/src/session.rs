@@ -192,6 +192,18 @@ pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4], Pipe)> {
     Ok((action, text, bounds, pipe))
 }
 
+/// Reuse the authenticated, inherited host pipes for a transient
+/// paragraph editor. No path, named endpoint or text appears in argv.
+pub fn paragraph_editor() -> io::Result<(File, File)> {
+    let (mut input, output) = inherited()?;
+    let mut header = [0; 4];
+    input.read_exact(&mut header)?;
+    if &header != b"HLP1" {
+        return Err(invalid());
+    }
+    Ok((input, output))
+}
+
 /// One-shot transfer from the tray, independent of clipboard listening.
 pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
     let (mut input, output) = inherited()?;

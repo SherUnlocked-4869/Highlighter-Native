@@ -9,6 +9,7 @@ mod input;
 #[cfg(feature = "input-probe")]
 mod input_probe;
 mod qr;
+mod review;
 mod selection;
 mod split;
 use gpui::{
@@ -684,6 +685,13 @@ fn main() {
         && (arg == "--selection-answer" || arg == "--restore-answer")
     {
         answer::launch(arg == "--restore-answer");
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--paragraph-review")
+    {
+        review::launch();
         return;
     }
     if std::env::args_os()
