@@ -1,4 +1,5 @@
 // Two disposable in-process Edit controls. Never send keyboard events to the desktop.
+mod selection;
 use platform_win::{secondary, wide};
 use std::{
     ptr::null_mut,
@@ -22,6 +23,7 @@ const ITEMS: [&str; 3] = ["Highlighter 01", "副屏 · 中文输入", "A😀e\u{
 const CLASS: *const u16 = w!("Highlighter.Native.PasteLab");
 const FLOAT: *const u16 = w!("Highlighter.Native.Float");
 static ACTIVE: AtomicUsize = AtomicUsize::new(1);
+static SELECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Ticket {
@@ -192,12 +194,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
     unsafe {
         match msg {
             WM_DESTROY => PostQuitMessage(0),
+            WM_ACTIVATE
+                if wp & 0xffff == WA_INACTIVE as usize && SELECTING.load(Ordering::Relaxed) =>
+            {
+                selection::dismiss(hwnd);
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
             WM_COMMAND if (1..=2).contains(&(wp & 0xffff)) => {
                 if (wp >> 16) == EN_SETFOCUS as usize {
                     ACTIVE.store(wp & 0xffff, Ordering::Relaxed);
                 }
                 if (wp >> 16) == EN_CHANGE as usize {
                     REVISION.fetch_add(1, Ordering::Relaxed);
+                }
+                if SELECTING.load(Ordering::Relaxed)
+                    && matches!((wp >> 16) as u32, EN_KILLFOCUS | EN_CHANGE)
+                {
+                    selection::dismiss(hwnd);
                 }
             }
             WM_COMMAND if wp & 0xffff == 3 && wp >> 16 == LBN_DBLCLK as usize => {
@@ -227,7 +240,13 @@ unsafe extern "system" fn floating(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 EndPaint(hwnd, &ps);
             }
             WM_LBUTTONUP => {
-                deliver(GetWindow(hwnd, GW_OWNER), &mut Some(current()), 1, true);
+                let parent = GetWindow(hwnd, GW_OWNER);
+                if SELECTING.load(Ordering::Relaxed) {
+                    selection::accept(parent, true);
+                    ShowWindow(hwnd, SW_HIDE);
+                } else {
+                    deliver(parent, &mut Some(current()), 1, true);
+                }
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -238,6 +257,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform_win::initialize()?;
     let s = secondary().ok_or("secondary required")?;
     let overlap = std::env::args_os().any(|v| v == "--overlap");
+    let selecting = std::env::args_os().any(|v| v == "--selection");
+    SELECTING.store(selecting, Ordering::Relaxed);
     let smoke = overlap || std::env::args_os().any(|v| v == "--smoke");
     let _runtime = if overlap {
         use windows::Win32::System::WinRT::*;
@@ -342,10 +363,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if bar.is_null() {
             return Err("bar".into());
         }
+        SetWindowLongPtrW(parent, GWLP_USERDATA, bar as isize);
         let before = GetForegroundWindow();
         ShowWindow(parent, SW_SHOWNOACTIVATE);
-        ShowWindow(bar, SW_SHOWNOACTIVATE);
+        if !selecting {
+            ShowWindow(bar, SW_SHOWNOACTIVATE);
+        }
         UpdateWindow(parent);
+        if selecting && smoke {
+            let result = selection::probe(parent, bar);
+            DestroyWindow(parent);
+            result?;
+            return Ok(());
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let (start, ready) = mpsc::sync_channel(1);
         let worker =
@@ -423,6 +453,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                if selecting
+                    && matches!(msg.message, WM_LBUTTONUP | WM_KEYUP)
+                    && msg.hwnd == GetDlgItem(parent, ACTIVE.load(Ordering::Relaxed) as _)
+                    && GetFocus() == msg.hwnd
+                    && GetForegroundWindow() == parent
+                {
+                    selection::offer(parent, bar);
+                }
             }
         }
         let text = worker.join().map_err(|_| "ocr thread")??;
