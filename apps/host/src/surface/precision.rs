@@ -82,13 +82,37 @@ impl Canvas {
         }
     }
 
-    pub(super) fn magnify(&self, dc: HDC, start: Pt) {
-        let a = self.selection;
+    fn lens(&self, start: Pt, a: Area) -> Option<(Pt, RECT)> {
         if self.screen.w < 2 * IMAGE + 40 || self.screen.h < HEIGHT + 20 {
-            return;
+            return None;
         }
         let (x, left) = axis(start.0, a.x, a.w, self.screen.w, IMAGE);
         let (y, top) = axis(start.1, a.y, a.h, self.screen.h, HEIGHT);
+        Some((
+            (x, y),
+            RECT {
+                left,
+                top,
+                right: left + IMAGE,
+                bottom: top + HEIGHT,
+            },
+        ))
+    }
+
+    pub(super) fn invalidate_lens(&self, hwnd: HWND, start: Pt, a: Area) {
+        if let Some((_, rect)) = self.lens(start, a) {
+            unsafe {
+                InvalidateRect(hwnd, &rect, 0);
+            }
+        }
+    }
+
+    pub(super) fn magnify(&self, dc: HDC, start: Pt) {
+        let a = self.selection;
+        let Some(((x, y), rect)) = self.lens(start, a) else {
+            return;
+        };
+        let (left, top) = (rect.left, rect.top);
         // Clip source explicitly so the centre marker never shifts at an edge.
         let sx = (x - SIDE / 2).max(0);
         let sy = (y - SIDE / 2).max(0);
@@ -98,12 +122,6 @@ impl Canvas {
         let iy = top + SIDE / 2 * ZOOM;
         unsafe {
             SetDCBrushColor(dc, 0x302118);
-            let rect = RECT {
-                left,
-                top,
-                right: left + IMAGE,
-                bottom: top + HEIGHT,
-            };
             FillRect(dc, &rect, GetStockObject(DC_BRUSH));
             SetStretchBltMode(dc, COLORONCOLOR);
             StretchBlt(

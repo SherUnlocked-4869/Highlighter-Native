@@ -11,6 +11,7 @@ mod ime;
 mod live;
 pub(super) mod long;
 mod long_view;
+mod mask;
 pub(super) mod modes;
 mod ocr;
 mod output_style;
@@ -196,17 +197,13 @@ impl Canvas {
     }
     fn draw(&self, dc: HDC, crop: bool) -> bool {
         let a = if crop { self.selection } else { self.preview() };
-        let src = if crop {
-            a
-        } else {
-            Area {
-                x: 0,
-                y: 0,
-                ..self.screen
-            }
-        };
         unsafe {
-            if BitBlt(dc, 0, 0, src.w, src.h, self.dc, src.x, src.y, SRCCOPY) == 0 {
+            let copied = if crop || self.pinned {
+                BitBlt(dc, 0, 0, a.w, a.h, self.dc, a.x, a.y, SRCCOPY) != 0
+            } else {
+                mask::paint(self, dc, a)
+            };
+            if !copied {
                 return false;
             }
             let saved = SaveDC(dc);
@@ -253,7 +250,9 @@ impl Canvas {
                 SelectObject(dc, GetStockObject(DC_PEN));
                 SetDCPenColor(dc, 0x00ad64);
                 SelectObject(dc, GetStockObject(NULL_BRUSH));
-                Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);
+                if a.w > 0 && a.h > 0 {
+                    Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);
+                }
                 if let Some(start) = self.anchor {
                     self.magnify(dc, start);
                 } else if self.adjustable() {
@@ -1014,7 +1013,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         }
                         InvalidateRect(hwnd, null_mut(), 0);
                     } else {
-                        c.anchor = Some(p)
+                        c.anchor = Some(p);
+                        c.selection = area(p, p, c.screen);
+                        c.invalidate_lens(hwnd, p, c.selection);
                     }
                 });
                 if drag {
@@ -1052,11 +1053,28 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if c.editor.adjusting.is_some() {
                         adjusting = true;
                         let valid = GetCapture() == hwnd && session::foreground(hwnd);
+                        let before = c.preview();
                         redraw = c.track_adjust(p, msg == WM_LBUTTONUP, valid);
+                        if redraw && valid && msg == WM_MOUSEMOVE {
+                            mask::moved(hwnd, before, c.preview());
+                            // Changing the size can shift all the shortcut text.
+                            InvalidateRect(
+                                hwnd,
+                                &RECT {
+                                    left: 0,
+                                    top: 0,
+                                    right: c.screen.w,
+                                    bottom: 64,
+                                },
+                                0,
+                            );
+                            redraw = false;
+                        }
                     } else if let Some(start) = c.anchor {
+                        let before = c.selection;
                         c.selection = area(start, p, c.screen);
-                        redraw = true;
                         if msg == WM_LBUTTONUP {
+                            redraw = true;
                             c.anchor = None;
                             c.editing = c.selection.w >= 8 && c.selection.h >= 8;
                             if c.editing {
@@ -1070,7 +1088,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                                         private: wp & SHIFT_HELD != 0,
                                     });
                                 }
+                            } else {
+                                c.selection = Area::default();
                             }
+                        } else if before != c.selection {
+                            mask::moved(hwnd, before, c.selection);
+                            c.invalidate_lens(hwnd, start, before);
+                            c.invalidate_lens(hwnd, start, c.selection);
                         }
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
