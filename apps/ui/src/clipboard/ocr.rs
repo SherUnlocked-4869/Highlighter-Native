@@ -130,7 +130,7 @@ impl Panel {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let visible = this.visible_preview();
-                match this.recognition.finish(request, visible) {
+                match this.recognition.finish_ocr(request, visible) {
                     Completion::Ignore => return,
                     Completion::Start(next) => return this.run_ocr(next, cx),
                     Completion::Display => match result {

@@ -11,7 +11,8 @@ pub(super) struct Request {
 #[derive(Default)]
 pub(super) struct PreviewWork {
     running: Option<Request>,
-    // Retain only the user's latest choice, never another bitmap.
+    // Retain only the latest requested preview, never another bitmap. A
+    // matching OCR request can use the running job without starting another.
     queued: Option<Request>,
 }
 
@@ -35,13 +36,12 @@ impl PreviewWork {
     }
 
     pub(super) fn ocr_label(&self, id: usize, revision: u64) -> &'static str {
-        let request = Some(Request { id, revision });
-        if self.running == request {
-            "正在识别…"
-        } else if self.queued == request {
-            "等待识别…"
-        } else {
+        if !self.current(Some(id), revision) {
             "本机识字"
+        } else if self.running.is_some_and(|job| job.id == id) {
+            "正在识别…"
+        } else {
+            "等待识别…"
         }
     }
 
@@ -72,6 +72,16 @@ impl PreviewWork {
             Completion::Start(next)
         } else {
             Completion::Ignore
+        }
+    }
+
+    pub(super) fn finish_ocr(&mut self, request: Request, visible: Option<Request>) -> Completion {
+        // finish only returns Start for a request made on the exact visible
+        // revision. History IDs identify immutable images, so that explicit
+        // request can consume this result. Merely reopening is not a request.
+        match self.finish(request, visible) {
+            Completion::Start(next) if next.id == request.id => Completion::Display,
+            completion => completion,
         }
     }
 }
@@ -110,6 +120,47 @@ impl Panel {
         })
         .detach();
     }
+}
+
+#[test]
+fn focused_a_ocr_reuses_only_an_explicit_request_for_the_same_visible_image() {
+    let first = Request { id: 2, revision: 1 };
+    let other = Request { id: 3, revision: 2 };
+    let reopened = Request { id: 2, revision: 3 };
+    let mut state = PreviewWork::default();
+
+    assert!(state.start_or_queue(first));
+    state.changed();
+    assert!(!state.start_or_queue(other));
+    state.changed();
+    assert_eq!(state.ocr_label(2, 3), "本机识字");
+    assert!(!state.start_or_queue(reopened));
+    assert_eq!(state.ocr_label(2, 3), "正在识别…");
+    assert!(state.current(Some(2), 3));
+    assert_eq!(state.finish_ocr(first, Some(reopened)), Completion::Display);
+    assert!(!state.busy());
+    assert!(!state.current(Some(2), 3));
+
+    // No second click, or another change after that click.
+    assert!(state.start_or_queue(first));
+    state.changed();
+    assert_eq!(state.finish_ocr(first, Some(reopened)), Completion::Ignore);
+    for visible in [None, Some(other), Some(Request { id: 2, revision: 5 })] {
+        assert!(state.start_or_queue(first));
+        state.changed();
+        assert!(!state.start_or_queue(reopened));
+        state.changed();
+        assert_eq!(state.finish_ocr(first, visible), Completion::Ignore);
+    }
+
+    assert!(state.start_or_queue(first));
+    state.changed();
+    assert!(!state.start_or_queue(other));
+    assert_eq!(state.ocr_label(3, 2), "等待识别…");
+    assert_eq!(
+        state.finish_ocr(first, Some(other)),
+        Completion::Start(other)
+    );
 }
 
 #[test]
