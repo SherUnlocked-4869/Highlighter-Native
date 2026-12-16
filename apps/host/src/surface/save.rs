@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 };
 
 struct Image<'a> {
+    alpha: bool,
     width: u32,
     height: u32,
     pixels: &'a [u8],
@@ -28,6 +29,7 @@ impl<'a> Image<'a> {
             return None;
         }
         Some(Self {
+            alpha: false,
             width,
             height,
             pixels,
@@ -52,9 +54,9 @@ impl<'a> Image<'a> {
         let mut row = vec![0; stride];
         for source in self.pixels.chunks_exact(stride).rev() {
             let input = source.as_chunks::<4>().0;
-            for (out, &[b, g, r, _]) in row.as_chunks_mut::<4>().0.iter_mut().zip(input) {
+            for (out, &[b, g, r, a]) in row.as_chunks_mut::<4>().0.iter_mut().zip(input) {
                 // GDI can leave X at zero, even for solid redaction marks.
-                *out = [r, g, b, 255];
+                *out = [r, g, b, if self.alpha { a } else { 255 }];
             }
             stream.write_all(&row)?;
         }
@@ -119,14 +121,14 @@ fn reserve(directory: &Path) -> Result<(PathBuf, File), &'static str> {
 }
 
 pub(super) fn encode_png(snapshot: &Snapshot, output: impl Write) -> io::Result<()> {
-    Image::from_frame(snapshot.frame())
-        .ok_or(io::Error::other("截图格式无效"))?
-        .encode(output)
-        .map_err(io::Error::other)
+    let mut image = Image::from_frame(snapshot.frame()).ok_or(io::Error::other("截图格式无效"))?;
+    image.alpha = snapshot.alpha;
+    image.encode(output).map_err(io::Error::other)
 }
 
 pub(super) fn png(snapshot: Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
-    let image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
+    let mut image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
+    image.alpha = snapshot.alpha;
     let (path, file) = reserve(directory)?;
     let encoded = image.encode(BufWriter::with_capacity(64 * 1024, &file));
     drop(snapshot);

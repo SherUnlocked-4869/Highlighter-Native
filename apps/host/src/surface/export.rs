@@ -64,7 +64,7 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
         return Err("正在保存上一张截图");
     }
     let image = CANVASES
-        .with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render))
+        .with_borrow(|all| all.get(&hwnd).and_then(Snapshot::finished))
         .ok_or("未保存，无法生成图片")?;
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪保存结果，未保存");
@@ -72,6 +72,7 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     match thread::Builder::new()
         .name("save-capture".into())
         .spawn(move || {
+            let image = if pdf { image.opaque() } else { image };
             match path {
                 Some(path) => file::write(image, path, pdf),
                 None => write(image),

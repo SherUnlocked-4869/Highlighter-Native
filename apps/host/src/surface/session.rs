@@ -155,7 +155,14 @@ fn submit(hwnd: HWND, action: ImageAction) {
     if keep_source {
         changed(hwnd);
     }
-    let image = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render));
+    let image = CANVASES.with_borrow(|all| {
+        let canvas = all.get(&hwnd)?;
+        if action == ImageAction::Collect {
+            Snapshot::finished(canvas).map(Snapshot::opaque)
+        } else {
+            Snapshot::render(canvas)
+        }
+    });
     let queued = match image {
         None => Err("无法生成选区图片，未收录"),
         Some(_) if !foreground(hwnd) => Err("前台已切换，未收录"),

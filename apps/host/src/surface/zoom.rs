@@ -139,6 +139,35 @@ impl Canvas {
     pub(super) fn paint_window(&self, dc: HDC) -> bool {
         let src = self.selection;
         let dst = self.screen;
+        if self.premultiplied {
+            let area = RECT {
+                left: 0,
+                top: 0,
+                right: dst.w,
+                bottom: dst.h,
+            };
+            return unsafe {
+                FillRect(dc, &area, GetStockObject(WHITE_BRUSH)) != 0
+                    && AlphaBlend(
+                        dc,
+                        0,
+                        0,
+                        dst.w,
+                        dst.h,
+                        self.dc,
+                        0,
+                        0,
+                        src.w,
+                        src.h,
+                        BLENDFUNCTION {
+                            BlendOp: 0,
+                            BlendFlags: 0,
+                            SourceConstantAlpha: 255,
+                            AlphaFormat: 1,
+                        },
+                    ) != 0
+            };
+        }
         if !self.pinned || (src.w, src.h) == (dst.w, dst.h) {
             return self.draw(dc, self.pinned);
         }

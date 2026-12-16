@@ -69,6 +69,7 @@ pub(super) enum Action {
     Close,
     Sample,
     PinCopy,
+    OutputStyle,
     Split,
     Pdf,
     Table,
@@ -81,10 +82,17 @@ enum Edit {
     Remove(usize),
     Replace(usize, Shape),
     Layer(usize, usize),
+    Finish(output_style::Style),
 }
 impl Edit {
-    fn swap(self, objects: &mut Vec<Shape>) -> (Self, Option<usize>) {
+    fn swap(
+        self,
+        objects: &mut Vec<Shape>,
+        output: &mut output_style::Style,
+        selected: Option<usize>,
+    ) -> (Self, Option<usize>) {
         match self {
+            Self::Finish(next) => (Self::Finish(std::mem::replace(output, next)), selected),
             Self::Insert(i, item) => {
                 objects.insert(i, item);
                 (Self::Remove(i), Some(i))
@@ -137,6 +145,7 @@ pub(super) struct Editor {
     pub pin_press: Option<std::time::Instant>,
     pub pin_context: bool,
     pub show_picker: bool,
+    pub output: output_style::Style,
 }
 
 impl Editor {
@@ -145,6 +154,7 @@ impl Editor {
             tool: self.tool,
             style: self.style,
             show_picker: self.show_picker,
+            output: self.output,
             auto_action: self.auto_action,
             fast_save: self.fast_save,
             ..Self::default()
@@ -174,7 +184,7 @@ impl Editor {
             return false;
         }
         self.last_nudge = None;
-        let (inverse, selected) = edit.swap(&mut self.items);
+        let (inverse, selected) = edit.swap(&mut self.items, &mut self.output, self.selected);
         self.redo.clear();
         self.selected = selected;
         self.undo.push(inverse);
@@ -193,6 +203,12 @@ impl Editor {
         } else {
             self.commit(Edit::Insert(self.items.len(), item));
             self.pick(Tool::Select);
+        }
+    }
+
+    pub fn finish_style(&mut self, style: output_style::Style) {
+        if style != self.output {
+            self.commit(Edit::Finish(style));
         }
     }
 
@@ -366,7 +382,7 @@ impl Editor {
             }
             _ => {}
         }
-        let (inverse, selected) = edit.swap(&mut self.items);
+        let (inverse, selected) = edit.swap(&mut self.items, &mut self.output, self.selected);
         to.push(inverse);
         self.cursor = self.undo.len();
         self.selected = selected;

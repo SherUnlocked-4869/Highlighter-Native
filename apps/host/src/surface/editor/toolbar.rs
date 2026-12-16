@@ -33,6 +33,7 @@ const TOOLS: &[(Action, &str)] = &[
 const OUTPUT: &[(Action, &str)] = &[
     (Action::Pin, "贴图"),
     (Action::Save, "保存"),
+    (Action::OutputStyle, "成品样式"),
     (Action::Copy, "复制"),
     (Action::Close, "关闭"),
 ];
@@ -121,6 +122,7 @@ impl Editor {
         match action {
             Action::Pick(t) => !self.sampling && self.tool == t,
             Action::Sample => self.sampling,
+            Action::OutputStyle => self.output.enabled,
             Action::Color(c) => style.color == c,
             Action::Width(w) => style.width == w,
             _ => false,
@@ -218,6 +220,11 @@ pub(in crate::surface) fn pin_menu(hwnd: HWND) {
 }
 
 impl Canvas {
+    pub(in crate::surface) fn style_anchor(&self) -> Option<RECT> {
+        layout(self.selection, self.screen, self.editor.show_picker)
+            .find_map(|(action, _, r)| (action == Action::OutputStyle).then_some(r))
+    }
+
     pub(in crate::surface) fn button(&self, (x, y): Pt) -> Option<Action> {
         if self.pinned {
             return self.editor.recognition.button(self.screen, (x, y));
@@ -245,7 +252,8 @@ impl Canvas {
             for (action, label, mut r) in
                 layout(self.selection, self.screen, self.editor.show_picker)
             {
-                let selected = self.editor.active(action);
+                let selected = self.editor.active(action)
+                    || (action == Action::OutputStyle && self.output_panel.is_some());
                 SetDCBrushColor(
                     dc,
                     if selected {

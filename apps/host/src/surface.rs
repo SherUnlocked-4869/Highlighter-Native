@@ -7,6 +7,7 @@ mod editor;
 pub(crate) mod export;
 mod ime;
 mod ocr;
+mod output_style;
 #[cfg(feature = "session-probe")]
 pub(crate) mod overlap;
 mod pin;
@@ -67,6 +68,9 @@ struct Canvas {
     notices: Notices,
     anchor: Option<Pt>,
     editor: Editor,
+    output_panel: Option<output_style::Panel>,
+    // Decorated pins own a single premultiplied DIB for display and export.
+    premultiplied: bool,
     editing: bool,
     pinned: bool,
     pass: pin::Mode,
@@ -152,6 +156,8 @@ impl Canvas {
                 notices: Notices::default(),
                 anchor: None,
                 editor: Editor::default(),
+                output_panel: None,
+                premultiplied: false,
                 editing: false,
                 pinned: false,
                 pass: pin::Mode::default(),
@@ -389,6 +395,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     if !ready {
         return;
     }
+    if output(action) {
+        update(hwnd, output_style::enforce_budget);
+    }
     if !transfer(action) {
         session::changed(hwnd);
     } else if session::waiting() {
@@ -398,6 +407,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
         match action {
             Action::Pick(tool) => update(hwnd, |c| c.editor.pick(tool)),
             Action::Palette | Action::Arrange | Action::More => editor::menu(hwnd, action),
+            Action::OutputStyle => output_style::toggle(hwnd),
             Action::Color(_) | Action::Width(_) | Action::Delete | Action::Layer(_) => {
                 update(hwnd, |c| c.editor.modify(action))
             }
@@ -479,6 +489,14 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
                 update(hwnd, |c| {
                     let a = c.selection;
+                    if matches!(action, Action::Pin | Action::PinCopy) && c.editor.output.enabled {
+                        if let Some(pin) = Snapshot::finished(c).and_then(|s| s.into_pin(c)) {
+                            target = Some((pin, c.bmp));
+                        } else {
+                            c.editor.status = Some("无法生成成品贴图");
+                        }
+                        return;
+                    }
                     let Some(mut pin) = Canvas::allocate(a, Some(c.dc)) else {
                         c.editor.status = Some("无法创建贴图");
                         return;
@@ -568,6 +586,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         return 0;
     }
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    if output_style::event(hwnd, msg, wp, p) {
+        return 0;
+    }
     unsafe {
         if matches!(msg, WM_RBUTTONDOWN | WM_LBUTTONDOWN)
             && GetForegroundWindow() == hwnd
@@ -597,6 +618,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 let mut notice = None;
                 update(hwnd, |c| {
                     c.paints += 1;
+                    if c.editing && !c.pinned && !c.editor.busy() {
+                        output_style::enforce_budget(c);
+                    }
                     if !c.paint_window(dc) {
                         // Do not leave an unmasked base image in the dirty region
                         // if painting any annotation failed.
@@ -604,6 +628,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         c.editor.status = Some("标注绘制失败，已隐藏画面");
                     }
                     c.toolbar(dc);
+                    if let Some(panel) = &c.output_panel {
+                        panel.paint(dc, c);
+                    }
                     if c.pinned && c.pass.interactive() {
                         c.editor.recognition.paint(dc, c.screen, c.selection);
                     }
@@ -1186,6 +1213,9 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
     if let Some(mut c) = canvas {
         use crate::home::*;
         c.editor.show_picker = !quiet && !crate::STATE.with_borrow(|host| host.hide_picker);
+        if !quiet {
+            c.editor.output = output_style::Style::preferred();
+        }
         c.editor.auto_action = match command {
             REGION_PIN => Some(Action::Pin),
             REGION_OCR => Some(Action::Ocr),

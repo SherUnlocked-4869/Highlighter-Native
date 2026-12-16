@@ -69,6 +69,7 @@ pub(crate) struct Snapshot {
     bmp: HBITMAP,
     bits: *const u8,
     header: BITMAPINFOHEADER,
+    pub(super) alpha: bool,
 }
 // SAFETY: render returns only after deselection, GdiFlush and deletion of the
 // private memory DC. No GDI operation or other owner retains this bitmap.
@@ -76,6 +77,9 @@ pub(crate) struct Snapshot {
 unsafe impl Send for Snapshot {}
 impl Drop for Snapshot {
     fn drop(&mut self) {
+        if self.bmp.is_null() {
+            return; // transferred to a pin
+        }
         let deleted = unsafe { DeleteObject(self.bmp) } != 0;
         if !deleted {
             eprintln!("could not release cropped bitmap");
@@ -87,7 +91,22 @@ impl Drop for Snapshot {
 
 impl Snapshot {
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
-        let Area { w, h, .. } = canvas.selection;
+        Self::build(canvas, false)
+    }
+
+    pub(super) fn finished(canvas: &Canvas) -> Option<Self> {
+        Self::build(canvas, true)
+    }
+
+    fn build(canvas: &Canvas, finished: bool) -> Option<Self> {
+        let decorate = finished && canvas.editor.output.enabled && !canvas.pinned;
+        let plan = if decorate {
+            canvas.editor.output
+        } else {
+            output_style::Style::default()
+        }
+        .plan(canvas.selection);
+        let (w, h) = (plan.w, plan.h);
         if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 33_554_432 {
             return None;
         }
@@ -114,6 +133,7 @@ impl Snapshot {
                 bmp,
                 bits: bits.cast::<u8>(),
                 header: info.bmiHeader,
+                alpha: finished && (canvas.premultiplied || (decorate && !plan.overflow)),
             };
             if bits.is_null() {
                 return None;
@@ -130,15 +150,120 @@ impl Snapshot {
             if old.is_null() {
                 return None;
             }
-            let drawn = canvas.draw(dc.0, true);
+            // Annotation painting sets the viewport relative to the crop.
+            // Offset the window origin so both the base and edits land in
+            // the same content rectangle, without a second full-size image.
+            let drawn = (!decorate
+                || SetWindowOrgEx(dc.0, -plan.content.x, -plan.content.y, null_mut()) != 0)
+                && canvas.draw(dc.0, true);
             let detached = SelectObject(dc.0, old) == bmp;
             let flushed = GdiFlush() != 0;
             if !drawn || !detached || !flushed || DeleteDC(dc.0) == 0 {
                 return None;
             }
             dc.0 = null_mut();
+            let data = std::slice::from_raw_parts_mut(bits.cast::<u8>(), count * 4);
+            if decorate && !plan.overflow {
+                plan.decorate(data);
+            } else if canvas.premultiplied {
+                for p in data.as_chunks_mut::<4>().0 {
+                    let a = p[3] as u32;
+                    if a == 255 {
+                        continue;
+                    }
+                    for v in &mut p[..3] {
+                        *v = if !finished {
+                            (u32::from(*v) + 255 - a).min(255) as u8
+                        } else if a > 0 {
+                            ((u32::from(*v) * 255 + a / 2) / a).min(255) as u8
+                        } else {
+                            0
+                        };
+                    }
+                    if !finished {
+                        p[3] = 255;
+                    }
+                }
+            }
             Some(image)
         }
+    }
+
+    pub(super) fn into_pin(mut self, source: &Canvas) -> Option<Canvas> {
+        let plan = source.editor.output.plan(source.selection);
+        let a = source.selection;
+        let screen = Area {
+            x: source.screen.x + a.x - plan.content.x,
+            y: source.screen.y + a.y - plan.content.y,
+            w: self.header.biWidth,
+            h: self.header.biHeight,
+        };
+        unsafe {
+            if self.alpha {
+                let bytes = std::slice::from_raw_parts_mut(
+                    self.bits.cast_mut(),
+                    self.header.biSizeImage as usize,
+                );
+                for pixel in bytes.as_chunks_mut::<4>().0 {
+                    let a = pixel[3] as u32;
+                    if a != 255 {
+                        for v in &mut pixel[..3] {
+                            *v = ((u32::from(*v) * a + 127) / 255) as u8;
+                        }
+                    }
+                }
+            }
+            let dc = CreateCompatibleDC(source.dc);
+            if dc.is_null() {
+                return None;
+            }
+            let old = SelectObject(dc, self.bmp);
+            if old.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let bmp = std::mem::replace(&mut self.bmp, null_mut());
+            Some(Canvas {
+                dc,
+                bmp,
+                old,
+                screen,
+                selection: Area {
+                    x: 0,
+                    y: 0,
+                    ..screen
+                },
+                zoom: zoom::Zoom::default(),
+                notices: Notices::default(),
+                anchor: None,
+                editor: Editor::default(),
+                output_panel: None,
+                premultiplied: self.alpha,
+                editing: true,
+                pinned: true,
+                pass: pin::Mode::default(),
+                caption: vec![],
+                paints: 0,
+            })
+        }
+    }
+
+    pub(super) fn opaque(mut self) -> Self {
+        if self.alpha {
+            let data = unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.bits.cast_mut(),
+                    self.header.biSizeImage as usize,
+                )
+            };
+            for pixel in data.as_chunks_mut::<4>().0 {
+                if pixel[3] != 255 {
+                    *pixel = output_style::matte(*pixel);
+                }
+            }
+            self.alpha = false;
+        }
+        self
     }
 
     /// Bottom-up BGRX, four bytes per pixel with no row padding or header.
@@ -153,9 +278,14 @@ impl Snapshot {
 
 impl Packed {
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
-        let image = Snapshot::render(canvas)?;
+        let image = Snapshot::finished(canvas)?;
         let (_, _, bytes) = image.frame();
-        let size = HEADER + bytes.len();
+        let header_bytes = if image.alpha {
+            size_of::<BITMAPV5HEADER>()
+        } else {
+            HEADER
+        };
+        let size = header_bytes + bytes.len();
         unsafe {
             let handle = GlobalAlloc(MOVEABLE_ZEROED, size);
             if handle.is_null() {
@@ -171,6 +301,19 @@ impl Packed {
             }
             let _guard = Locked(handle);
             ptr.cast::<BITMAPINFOHEADER>().write(image.header);
+            if image.alpha {
+                let h = &mut *ptr.cast::<BITMAPV5HEADER>();
+                h.bV5Size = header_bytes as u32;
+                h.bV5Compression = BI_BITFIELDS;
+                h.bV5RedMask = 0xff0000;
+                h.bV5GreenMask = 0xff00;
+                h.bV5BlueMask = 0xff;
+                h.bV5AlphaMask = 0xff000000;
+                h.bV5CSType = 0x73524742; // LCS_sRGB
+                h.bV5Intent = 4; // LCS_GM_IMAGES
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(header_bytes), bytes.len());
+                return Some(packed);
+            }
             let pixels = ptr.add(HEADER).cast::<u32>();
             // GDI may clear the high byte when drawing text or lines.
             for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
@@ -195,7 +338,10 @@ impl Packed {
         prior: (u32, HWND),
         private: bool,
     ) -> Result<(), &'static str> {
-        self.publish_format(hwnd, prior, private, CF_DIB)
+        let v5 = self
+            .inspect(|data| data.starts_with(&(size_of::<BITMAPV5HEADER>() as u32).to_le_bytes()))
+            .ok_or("无法读取剪贴板图片")?;
+        self.publish_format(hwnd, prior, private, if v5 { 17 } else { CF_DIB })
     }
 
     pub(super) fn color(hwnd: HWND, color: u32) -> Result<(), &'static str> {
@@ -328,6 +474,8 @@ fn session_pixels_snapshot_handoff() {
             notices: Notices::default(),
             anchor: None,
             editor: Editor::default(),
+            output_panel: None,
+            premultiplied: false,
             editing: true,
             pinned: false,
             pass: pin::Mode::default(),
