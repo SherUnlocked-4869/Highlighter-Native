@@ -14,9 +14,37 @@ impl Panel {
         let recording = self.recording.is_some();
         let revision = self.intent;
         let status = if self.confirming {
-            "再次清空以确认，置顶条目会保留"
+            "再次清空以确认，置顶条目会保留".to_owned()
+        } else if self.session
+            && matches!(
+                self.status,
+                "正在记录"
+                    | "历史记录未开启"
+                    | "记录已暂停"
+                    | "已收录"
+                    | "已删除"
+                    | "已清空普通记录"
+            )
+        {
+            let phase = if recording {
+                "正在记录"
+            } else if self.options & prefs::ENABLED == 0 {
+                "已关闭"
+            } else {
+                "已暂停"
+            };
+            let mut parts = vec![phase.to_owned(), format!("{} 条", self.history.len())];
+            let pins = (self.history.counts() >> 16) & 0xffff;
+            if pins > 0 {
+                parts.push(format!("置顶 {pins}"));
+            }
+            let disk = self.history.disk.load(std::sync::atomic::Ordering::Relaxed);
+            if disk != usize::MAX {
+                parts.push(format!("{:.1} MiB", disk as f64 / 1048576.));
+            }
+            parts.join(" · ")
         } else {
-            self.status
+            self.status.to_owned()
         };
         let active = self.pinned_only;
         let top = div()
@@ -93,7 +121,7 @@ impl Panel {
                 div()
                     .id("clipboard-status")
                     .role(Role::Status)
-                    .aria_label(status)
+                    .aria_label(status.clone())
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
@@ -174,7 +202,7 @@ impl Panel {
             .child(div().flex_1())
             .child(
                 self.nav
-                    .button(Stop::Pinned, ("pinned", revision), "已置顶", active)
+                    .button(Stop::Pinned, ("pinned", revision), "置顶", active)
                     .aria_toggled(if active {
                         Toggled::True
                     } else {
@@ -209,9 +237,13 @@ impl Panel {
                         .mx(px(14.))
                         .mb(px(6.))
                         .aria_keyshortcuts("Control+J")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if this.intent == revision && this.recent == Some(id) {
-                                this.jump_to_recent(w, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.intent == revision
+                                && this.recent == Some(id)
+                                && this.search_ready(cx)
+                                && !this.publishing
+                            {
+                                this.refresh(None, cx);
                             }
                         })),
                 )
@@ -241,16 +273,9 @@ impl Panel {
                 .when(!image || self.preview, |v| {
                     v.child(
                         self.nav
-                            .button(
-                                Stop::Preview,
-                                action.key("detail"),
-                                if self.preview {
-                                    "收起"
-                                } else {
-                                    "查看全文"
-                                },
-                                false,
-                            )
+                            .button(Stop::Preview, action.key("detail"), "查看全文", false)
+                            .aria_expanded(self.preview)
+                            .tooltip(|_, cx| cx.new(|_| grid::Hint("Space")).into())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if action.valid(this.selected, this.intent) {
                                     this.toggle_preview(cx);
@@ -276,6 +301,7 @@ impl Panel {
                 .child(
                     self.nav
                         .button(Stop::Remove, action.key("delete"), "删除", false)
+                        .tooltip(|_, cx| cx.new(|_| grid::Hint("Delete")).into())
                         .text_color(rgb(0xad3e35))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if action.valid(this.selected, this.intent) {

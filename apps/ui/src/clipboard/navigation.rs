@@ -132,7 +132,17 @@ fn preview_offset(key: &str, current: Pixels, viewport: Pixels, maximum: Pixels)
 
 impl Panel {
     pub(super) fn move_from_key(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.search_ready(cx) || self.rows.is_empty() {
+        if !self.search_ready(cx) {
+            return;
+        }
+        if self.nav.focused(w) == Some(Stop::Search) {
+            if step > 0 {
+                w.focus(self.nav.handle(Stop::History), cx);
+                self.move_by(step, cx);
+            }
+            return;
+        }
+        if self.rows.is_empty() {
             return;
         }
         if !matches!(self.nav.focused(w), Some(Stop::Search | Stop::History)) {
@@ -142,11 +152,6 @@ impl Panel {
             // Bring the existing selection into view first, without skipping
             // the first result after changing a category.
             self.move_by(0, cx);
-            return;
-        }
-        if self.nav.focused(w) == Some(Stop::Search) {
-            w.focus(self.nav.handle(Stop::History), cx);
-            self.move_by(step, cx);
             return;
         }
         let delta = self.vertical_step(step);
@@ -248,7 +253,7 @@ impl Panel {
         if !self.search_ready(cx) || self.rows.is_empty() {
             return true;
         }
-        if self.preview {
+        if self.preview && !matches!(key, "home" | "end") {
             if matches!(stop, Stop::Recognize | Stop::KeepText | Stop::CopyText) {
                 self.invalidate_intent();
                 w.focus(self.nav.handle(Stop::History), cx);

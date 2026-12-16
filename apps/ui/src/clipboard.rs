@@ -307,8 +307,8 @@ impl Panel {
         let search = input::field(
             cx,
             w,
-            "搜索剪贴板历史",
-            "搜索剪贴板历史",
+            "搜索历史文本、文件名或路径",
+            "搜索历史文本、文件名或路径",
             Stop::Search as isize + 1,
             String::new(),
         );
@@ -538,6 +538,7 @@ impl Panel {
                 self.refresh(self.selected, cx);
             }
             let keep = self.selected.filter(|_| background);
+            let before = self.history.len();
             match result.and_then(|item| {
                 let source = item.source.clone();
                 self.history
@@ -549,14 +550,21 @@ impl Panel {
                         self.history.recorded(id, source, self.archive.is_some());
                     }
                     let interrupted = self.publishing || self.pending_copy.is_some();
+                    let notified = self.session && matches!(origin, ReadOrigin::Listener);
                     let change = if background {
                         Change::Background(id)
                     } else {
                         Change::Select(Some(id))
                     };
-                    self.rebuild(change, cx);
+                    if notified {
+                        self.arrival(id, before, cx);
+                    } else {
+                        self.rebuild(change, cx);
+                    }
                     self.status = if interrupted {
                         "已收录新内容，旧复制已取消"
+                    } else if notified {
+                        "正在记录"
                     } else if self.rows.contains(&id) {
                         "已收录"
                     } else {
@@ -872,32 +880,23 @@ impl Panel {
         if self.search.read(cx).composing() || self.rows.is_empty() {
             return;
         }
-        let index = self
-            .rows
-            .iter()
-            .position(|&id| Some(id) == self.selected)
-            .unwrap_or_default()
-            .saturating_add_signed(step)
-            .min(self.rows.len() - 1);
-        if self.selected != Some(self.rows[index]) {
+        let last = self.rows.len() - 1;
+        let index = match self.rows.iter().position(|&id| Some(id) == self.selected) {
+            Some(index) => index.saturating_add_signed(step).min(last),
+            None if step == -(self.rows.len() as isize) => 0,
+            None if step < 0 || step == self.rows.len() as isize => last,
+            None => 0,
+        };
+        if self.selected != Some(self.rows[index]) || self.preview {
             self.invalidate_intent();
             self.selected = Some(self.rows[index]);
-            if self.selected == self.recent {
+            if !self.session && self.selected == self.recent {
                 self.recent = None;
             }
             self.preview = false;
             self.sync_preview(cx);
         }
-        let index = self.grid.line_of(index);
-        if self.list.bounds_for_item(index).is_some() {
-            self.list.scroll_to_reveal_item(index);
-        } else {
-            // Home/End can jump beyond every row measured by GPUI.
-            self.list.scroll_to(gpui::ListOffset {
-                item_ix: index,
-                ..Default::default()
-            });
-        }
+        self.center_selection(index);
         self.confirming = false;
         cx.notify();
     }
@@ -952,6 +951,18 @@ impl Panel {
         self.nav
             .button(stop, action.row.key(key), label, !paste)
             .aria_label(hint)
+            .tooltip(move |_, cx| {
+                cx.new(|_| {
+                    grid::Hint(if paste {
+                        "粘贴到呼出面板前的输入框"
+                    } else if action.recognized.is_some() {
+                        "Ctrl+T"
+                    } else {
+                        "Enter"
+                    })
+                })
+                .into()
+            })
             .aria_keyshortcuts(if paste {
                 "Control+Enter"
             } else if action.recognized.is_some() {
@@ -1313,7 +1324,7 @@ impl Render for Panel {
                             .justify_center()
                             .gap_2()
                             .child(if self.history.len() > 0 {
-                                "没有匹配的条目"
+                                "暂无匹配记录"
                             } else if recording {
                                 "等待下一次复制"
                             } else {

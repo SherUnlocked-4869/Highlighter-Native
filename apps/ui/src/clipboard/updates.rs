@@ -42,18 +42,13 @@ impl Change {
     ) -> Update {
         let position = |id| rows.iter().position(|&row| id == row);
         let previous = selected.filter(|id| rows.contains(id));
-        let neighbor = |id| {
-            let index = old.iter().position(|&row| id == row)?;
-            rows.get(index.min(rows.len().saturating_sub(1))).copied()
-        };
         let next = match self {
-            Self::Select(None) => None,
+            Self::Select(None) => previous,
             Self::Select(Some(id)) => rows.contains(&id).then_some(id).or(previous),
             Self::Background(id) => previous.or_else(|| rows.contains(&id).then_some(id)),
-            Self::Pin(id) => previous.or_else(|| neighbor(id)),
-            Self::Remove(id) => neighbor(id),
-        }
-        .or_else(|| rows.first().copied());
+            Self::Pin(id) => previous.filter(|selected| *selected == id),
+            Self::Remove(id) => previous.filter(|selected| *selected != id),
+        };
         let recent = match self {
             Self::Select(_) => None,
             Self::Background(id) if rows.contains(&id) => Some(id),
@@ -71,7 +66,11 @@ impl Change {
             _ => None,
         };
         let anchor = preserved_top.unwrap_or_else(|| ListOffset {
-            item_ix: next.and_then(position).unwrap_or(0),
+            item_ix: if matches!(self, Self::Select(None) | Self::Remove(_) | Self::Pin(_)) {
+                0
+            } else {
+                next.and_then(position).unwrap_or(0)
+            },
             ..Default::default()
         });
         Update {
@@ -86,9 +85,7 @@ impl Change {
 }
 
 impl Panel {
-    pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
-        self.invalidate_intent();
-        self.confirming = false;
+    fn persist(&mut self, cx: &mut Context<Self>) {
         if self.session {
             capacity::publish(self);
         }
@@ -98,6 +95,53 @@ impl Panel {
         for thumb in self.history.retired.drain(..) {
             cx.drop_image(thumb, None);
         }
+    }
+
+    // A notification invalidates the paging cursor, not the user's view.
+    // Keep visible IDs in place until Refresh. Expired or evicted rows must
+    // disappear immediately and must never be actionable via a stale press.
+    pub(super) fn arrival(&mut self, id: usize, before: usize, cx: &mut Context<Self>) {
+        self.invalidate_intent();
+        self.persist(cx);
+        if self.parked {
+            return;
+        }
+        if before >= self.history.len() && !self.rows.contains(&id) {
+            let mut anchor = self.item_anchor();
+            let mut valid = Vec::with_capacity(self.rows.len());
+            let mut removed = 0;
+            for (index, &row) in self.rows.iter().enumerate() {
+                if self.history.get(row).is_some() {
+                    valid.push(row);
+                } else if index < anchor.item_ix {
+                    removed += 1;
+                }
+            }
+            if valid.len() != self.rows.len() {
+                anchor.item_ix = anchor
+                    .item_ix
+                    .saturating_sub(removed)
+                    .min(valid.len().saturating_sub(1));
+                self.rows = Rc::new(valid);
+                if self.selected.is_some_and(|row| !self.rows.contains(&row)) {
+                    self.selected = None;
+                    self.preview = false;
+                    self.sync_preview(cx);
+                }
+                self.reset_grid();
+                if !self.rows.is_empty() {
+                    self.scroll_anchor(anchor);
+                }
+            }
+        }
+        self.recent = Some(id);
+        cx.notify();
+    }
+    pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.invalidate_intent();
+        self.confirming = false;
+        self.grid.clear_hits();
+        self.persist(cx);
         // Hidden sessions still update counts and persist opted-in records.
         // Delay filtering and layout, except for an explicit preview or query.
         if self.parked
@@ -119,7 +163,10 @@ impl Panel {
             _ => self.selected,
         };
         let mut end = self.limit.max(grid::PAGE);
-        if matches!(change, Change::Select(None)) {
+        if matches!(
+            change,
+            Change::Select(None) | Change::Remove(_) | Change::Pin(_)
+        ) {
             end = grid::PAGE;
         } else if matches!(change, Change::Background(_)) && self.limit >= grid::VIEW {
             // Keep a scrolled page in place when newer records arrive above it.
@@ -127,7 +174,9 @@ impl Panel {
                 end = index + self.rows.len();
             }
         }
-        if let Some(index) = keep.and_then(index_of) {
+        if !matches!(change, Change::Pin(_))
+            && let Some(index) = keep.and_then(index_of)
+        {
             if index >= end || index < end.saturating_sub(grid::VIEW) {
                 end = (index + 1).div_ceil(grid::PAGE) * grid::PAGE;
             }
@@ -144,7 +193,11 @@ impl Panel {
         };
         let update = change.reconcile(&self.rows, &rows, self.selected, self.recent, top);
         self.selected = update.selected;
-        self.recent = outside.or(update.recent);
+        self.recent = if matches!(change, Change::Remove(_) | Change::Pin(_)) {
+            None
+        } else {
+            outside.or(update.recent)
+        };
         if !update.keep_preview {
             self.preview = false;
             self.sync_preview(cx);

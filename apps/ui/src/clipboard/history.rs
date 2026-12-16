@@ -223,7 +223,7 @@ impl Item {
     }
     pub(super) fn text_label(&self, row: bool) -> String {
         let mut parts = Vec::new();
-        if self.pinned {
+        if self.pinned && !row {
             parts.push("已置顶".into());
         }
         if row

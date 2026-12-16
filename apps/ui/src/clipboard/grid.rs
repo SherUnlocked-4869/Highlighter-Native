@@ -1,7 +1,9 @@
 //! Keep IDs in history order. The view maps each contiguous run of images
 //! to visual lines, preserving the item at the top across DPI and width changes.
 use super::*;
-use gpui::{AnyElement, ListOffset, WeakEntity};
+use gpui::{AnyElement, HighlightStyle, ListOffset, SharedString, StyledText, WeakEntity};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 
 pub(super) const PAGE: usize = 50;
@@ -13,8 +15,8 @@ pub(super) struct TileJobs {
     busy: bool,
 }
 
-struct PreviewHint;
-impl Render for PreviewHint {
+pub(super) struct Hint(pub(super) &'static str);
+impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .px(px(9.))
@@ -24,7 +26,7 @@ impl Render for PreviewHint {
             .bg(rgb(0x263440))
             .text_size(px(12.))
             .text_color(rgb(0xffffff))
-            .child("Space 预览，Space 或 Esc 关闭")
+            .child(self.0)
     }
 }
 
@@ -33,7 +35,72 @@ pub(super) struct Grid {
     height: i32,
     lines: Vec<Range<usize>>,
     line: Vec<usize>,
+    tops: Vec<f32>,
+    hits: RefCell<HashMap<usize, Option<Hit>>>,
 }
+
+// Cache only short fragments for materialized rows. A deep hit in a long
+// clipboard entry shouldn't require folding the entire text on every hover.
+struct Hit {
+    fragment: SharedString,
+    hit: Range<usize>,
+}
+
+impl Hit {
+    fn find(text: &str, query: &str) -> Option<Self> {
+        let folded = text.to_lowercase();
+        let start = folded.find(query)?;
+        let end = start + query.len();
+        // Lowercase expansion can change the UTF-8 length (for example İ).
+        // Map back to whole source characters before slicing or highlighting.
+        let (start, end) = if text.is_ascii() {
+            (start, end)
+        } else {
+            let mut offset = 0;
+            let mut first = 0;
+            let mut last = 0;
+            for (i, c) in text.char_indices() {
+                if offset <= start {
+                    first = i;
+                }
+                offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                if offset >= end {
+                    last = i + c.len_utf8();
+                    break;
+                }
+            }
+            if last <= first {
+                return None;
+            }
+            (first, last)
+        };
+        let from = text[..start]
+            .char_indices()
+            .rev()
+            .nth(13)
+            .map_or(0, |(i, _)| i);
+        let mut fragment = if from > 0 {
+            String::from("…")
+        } else {
+            String::new()
+        };
+        let clean = |c: char| if c.is_control() { ' ' } else { c };
+        fragment.extend(text[from..start].chars().map(clean));
+        let begin = fragment.len();
+        fragment.extend(text[start..end].chars().take(96).map(clean));
+        let finish = fragment.len();
+        let mut tail = text[end..].chars();
+        fragment.extend(tail.by_ref().take(64).map(clean));
+        if tail.next().is_some() {
+            fragment.push('…');
+        }
+        Some(Self {
+            fragment: fragment.into(),
+            hit: begin..finish,
+        })
+    }
+}
+
 impl Grid {
     pub(super) fn new(w: &Window) -> Self {
         let dpi = w.scale_factor();
@@ -55,6 +122,8 @@ impl Grid {
             height,
             lines: Vec::new(),
             line: Vec::new(),
+            tops: Vec::new(),
+            hits: RefCell::default(),
         }
     }
     pub(super) fn len(&self) -> usize {
@@ -62,6 +131,9 @@ impl Grid {
     }
     pub(super) fn line_of(&self, index: usize) -> usize {
         self.line.get(index).copied().unwrap_or(0)
+    }
+    pub(super) fn clear_hits(&mut self) {
+        self.hits.get_mut().clear();
     }
 }
 
@@ -202,7 +274,12 @@ impl Panel {
             .filter_view(&self.query, self.category, self.pinned_only);
         let old_start = self.limit.saturating_sub(self.rows.len());
         if rows.get(old_start..self.limit) != Some(self.rows.as_slice()) {
-            self.refresh(None, cx);
+            if self.recent.is_some() {
+                self.more = false;
+                cx.notify();
+            } else {
+                self.refresh(None, cx);
+            }
             return;
         }
         self.limit = (self.limit + PAGE).min(rows.len());
@@ -254,20 +331,54 @@ impl Panel {
         self.history.trim_grid(&self.rows);
         self.grid.lines.clear();
         self.grid.line.clear();
+        self.grid.tops.clear();
+        self.grid.clear_hits();
+        let mut y = 0.;
+        let mut previous_image = false;
         let mut i = 0;
         while i < self.rows.len() {
             let start = i;
-            if self.image_at(i) {
+            let image = self.image_at(i);
+            self.grid.tops.push(y);
+            if image {
                 while i - start < self.grid.cols && self.image_at(i) {
                     i += 1;
                 }
+                if start > 0 && !previous_image {
+                    y += 8.;
+                }
+                y += self.grid.height as f32;
+                if i < self.rows.len() {
+                    y += 8.;
+                }
             } else {
                 i += 1;
+                y += 64.;
             }
+            previous_image = image;
             self.grid.line.resize(i, self.grid.lines.len());
             self.grid.lines.push(start..i);
         }
+        self.grid.tops.push(y);
         self.list.reset(self.grid.len());
+    }
+    pub(super) fn center_selection(&self, index: usize) {
+        let line = self.grid.line_of(index);
+        let tops = &self.grid.tops;
+        if line + 1 >= tops.len() {
+            return;
+        }
+        let available = f32::from(self.list.viewport_bounds().size.height);
+        let max = (tops[tops.len() - 1] - available).max(0.);
+        let top = ((tops[line] + tops[line + 1] - available) * 0.5).clamp(0., max);
+        let item_ix = tops
+            .partition_point(|y| *y <= top)
+            .saturating_sub(1)
+            .min(self.grid.len() - 1);
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(top - tops[item_ix]),
+        });
     }
     fn image_at(&self, index: usize) -> bool {
         self.rows
@@ -277,7 +388,7 @@ impl Panel {
     }
     pub(super) fn vertical_step(&self, step: isize) -> isize {
         let Some(index) = self.rows.iter().position(|id| Some(*id) == self.selected) else {
-            return 0;
+            return step.signum();
         };
         let line = self.grid.line_of(index);
         let Some(current) = self.grid.lines.get(line) else {
@@ -303,7 +414,11 @@ impl Panel {
             .when(image, |r| r.aria_label(description.clone()))
             .when(!image, |r| {
                 r.aria_label(item.preview.clone())
-                    .aria_description(description.clone())
+                    .aria_description(if item.pinned {
+                        SharedString::from(format!("置顶 · {description}"))
+                    } else {
+                        description.clone()
+                    })
             })
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.rows.len())
@@ -327,7 +442,7 @@ impl Panel {
                     let double = event.click_count() == 2 && current && this.selected == Some(id);
                     this.invalidate_intent();
                     this.selected = Some(id);
-                    if this.recent == Some(id) {
+                    if !this.session && this.recent == Some(id) {
                         this.recent = None;
                     }
                     this.confirming = false;
@@ -358,7 +473,7 @@ impl Panel {
                             this.invalidate_intent();
                             this.selected = Some(id);
                             this.confirming = false;
-                            if this.recent == Some(id) {
+                            if !this.session && this.recent == Some(id) {
                                 this.recent = None
                             }
                             this.menu = Some(images::Menu {
@@ -375,7 +490,7 @@ impl Panel {
                 .h(px(self.grid.height as f32))
                 .rounded_md()
                 .aria_keyshortcuts("Space")
-                .tooltip(|_, cx| cx.new(|_| PreviewHint).into())
+                .tooltip(|_, cx| cx.new(|_| Hint("Space 预览，Space 或 Esc 关闭")).into())
                 .border_2()
                 .border_color(rgb(if current { 0x1759ae } else { 0xdce4ee }))
                 .justify_center()
@@ -388,34 +503,60 @@ impl Panel {
                         },
                     )
                 })
-                .when_some(thumb, |r, thumb| r.child(gpui::img(thumb).size_full()))
+                .when_some(thumb, |r, thumb| {
+                    r.child(
+                        gpui::img(thumb)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                })
                 .when(item.pinned, |r| {
                     r.child(
                         div()
                             .absolute()
-                            .top_1()
-                            .right_1()
-                            .rounded_full()
-                            .size(px(8.))
-                            .bg(rgb(0xe5a536)),
+                            .top(px(6.))
+                            .right(px(6.))
+                            .rounded(px(2.))
+                            .size(px(6.))
+                            .bg(rgb(0x1759ae)),
                     )
                 });
         }
         let summary = self.snippet(item);
         row.h(px(64.))
             .w_full()
+            .relative()
             .px(px(16.))
             .gap(px(12.))
             .border_b_1()
             .border_color(rgb(0xe5ebf2))
+            .when(current, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(rgb(0x1759ae)),
+                )
+            })
             .child(
                 div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(34.))
+                    .h(px(22.))
                     .font_family("Consolas")
-                    .text_size(px(10.5))
-                    .px(px(6.))
-                    .py(px(4.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(8.5))
+                    .px(px(5.))
+                    .border_1()
+                    .border_color(rgb(if current { 0xc2cddc } else { 0xe5ebf2 }))
                     .rounded_md()
-                    .bg(rgb(0xf0f4f8))
+                    .bg(rgb(if current { 0xffffff } else { 0xf0f4f8 }))
                     .text_color(rgb(0x47688a))
                     .child(item.stamp()),
             )
@@ -426,49 +567,54 @@ impl Panel {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_size(px(13.)).text_ellipsis().child(summary))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(12.8))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_ellipsis()
+                            .child(summary),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .font_family("Consolas")
+                            .text_size(px(9.5))
                             .text_color(rgb(0x576a80))
-                            .child(description),
+                            .when(item.pinned, |row| {
+                                row.child(div().flex_none().text_color(rgb(0x1759ae)).child("置顶"))
+                            })
+                            .child(div().min_w_0().text_ellipsis().child(description)),
                     ),
             )
     }
-    fn snippet(&self, item: &Item) -> String {
+    fn snippet(&self, item: &Item) -> StyledText {
         let query = self.query.trim();
-        if query.is_empty() || item.preview.contains(query) {
-            return item.preview.clone();
+        if query.is_empty() {
+            return StyledText::new(SharedString::from(item.preview.clone()));
         }
-        let text = match &item.content {
-            Content::Text(t) => t.as_str(),
-            Content::Files(list) => list
-                .iter()
-                .find(|s| s.contains(query))
-                .map_or("", String::as_str),
-            _ => return item.preview.clone(),
+        let mut hits = self.grid.hits.borrow_mut();
+        let hit = hits.entry(item.id).or_insert_with(|| {
+            let query = query.to_lowercase();
+            match &item.content {
+                Content::Text(text) => Hit::find(text, &query),
+                Content::Files(list) => Hit::find(&item.preview, &query)
+                    .or_else(|| list.iter().find_map(|s| Hit::find(s, &query))),
+                _ => None,
+            }
+        });
+        let Some(hit) = hit else {
+            return StyledText::new(SharedString::from(item.preview.clone()));
         };
-        let Some(pos) = text.find(query) else {
-            return item.preview.clone();
-        };
-        let start = text[..pos]
-            .char_indices()
-            .rev()
-            .nth(17)
-            .map_or(0, |(i, _)| i);
-        let mut output = if start > 0 {
-            String::from("…")
-        } else {
-            String::new()
-        };
-        output.extend(
-            text[start..]
-                .chars()
-                .take(110)
-                .map(|c| if c.is_control() { ' ' } else { c }),
-        );
-        output
+        StyledText::new(hit.fragment.clone()).with_highlights([(
+            hit.hit.clone(),
+            HighlightStyle {
+                background_color: Some(rgb(0xc8e2ff).into()),
+                color: Some(rgb(0x174d94).into()),
+                ..Default::default()
+            },
+        )])
     }
     pub(super) fn render_line(&self, line: usize, owner: &WeakEntity<Self>) -> AnyElement {
         let Some(range) = self.grid.lines.get(line) else {
