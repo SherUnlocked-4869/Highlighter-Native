@@ -52,6 +52,7 @@ cargo build --workspace --release --locked
 | `paste-lab.exe --smoke` | 双输入目标及并行 Windows OCR。去掉参数可手动选择目标后双击列表或点击示例浮条 |
 | `paste-lab.exe --overlap` | 逐次确认受控编辑框回读后 OCR 请求是否仍在途。独立的 `--selection --smoke` 检查划词浮条，省略 --smoke 可在两个测试框中手动选词 |
 | `clipboard-probe.exe` | 独立非交互窗口站的 WM_PASTE 验证。隔离失败直接退出，本机创建被拒绝 |
+| `clipboard-probe.exe --memory-overlap` | [三种格式与异步 OCR 并行](docs/benchmarks/clipboard-memory-overlap.md)。仅向自有消息窗口发送内存样本，不访问系统剪贴板 |
 | `hl-recorder.exe --short` | 录制自有副屏图卡与合成音轨。另有 `--interrupt` 和 `--ten-minutes`，输出位于新建的 `.tmp-record-*/` |
 | `hl-recorder.exe --wgc-window` | WGC 录制自有窗口 4 秒，`--wgc-ten-minutes` 录制 600 秒。逐帧校验解码后编号，音轨为合成信号 |
 | `hl-recorder.exe --wgc-region` | 仅在脱敏副屏运行。WGC 接收整个副屏，在显卡上裁剪图卡区域，画面与图卡逐像素核对后才送入编码器。图卡被挡住可能超时 |

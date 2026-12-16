@@ -1,4 +1,6 @@
 // Dedicated short-lived process. Never switch the interactive desktop. All handles die with it.
+#[path = "../ocr_sample.rs"]
+mod ocr_sample;
 #[path = "clipboard-probe/packet.rs"]
 mod packet;
 #[path = "clipboard-probe/receiver.rs"]
@@ -300,8 +302,9 @@ fn main() -> io::Result<()> {
             receiver::run(receiver::Store::Private(lab))
         }
         [arg] if arg == "--memory" => receiver::run(receiver::Store::memory()),
+        [arg] if arg == "--memory-overlap" => receiver::memory_overlap(),
         _ => Err(io::Error::other(
-            "usage: clipboard-probe [--memory|--diagnose]",
+            "usage: clipboard-probe [--memory|--memory-overlap|--diagnose]",
         )),
     }
 }

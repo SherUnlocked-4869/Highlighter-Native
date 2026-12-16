@@ -3,36 +3,17 @@
 mod fixtures;
 #[path = "ocr-bench/language.rs"]
 mod language;
+#[path = "../ocr_sample.rs"]
+mod ocr_sample;
 #[path = "../seven_segment.rs"]
 mod seven_segment;
-use fixtures::{Case, Image};
+use ocr_sample::{Case, Image, Runtime, bitmap, fixed};
 use std::{
     io,
     thread::sleep,
     time::{Duration, Instant},
 };
-use windows::{
-    Graphics::Imaging::*, Media::Ocr::OcrEngine, Storage::Streams::DataWriter,
-    Win32::System::WinRT::*,
-};
-
-struct Runtime;
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        unsafe { RoUninitialize() }
-    }
-}
-
-fn bitmap(image: &Image) -> windows::core::Result<SoftwareBitmap> {
-    let writer = DataWriter::new()?;
-    writer.WriteBytes(&image.pixels)?;
-    SoftwareBitmap::CreateCopyFromBuffer(
-        &writer.DetachBuffer()?,
-        BitmapPixelFormat::Gray8,
-        image.width as _,
-        image.height as _,
-    )
-}
+use windows::{Graphics::Imaging::SoftwareBitmap, Media::Ocr::OcrEngine};
 
 fn infer(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> windows::core::Result<(u128, String)> {
     let start = Instant::now();
@@ -118,12 +99,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("usage: ocr-bench --cold | --round 1..3 | --segments".into()),
     };
     platform_win::initialize()?;
-    let sample = fixtures::fixed()?;
+    let sample = fixed()?;
     let start = Instant::now();
-    unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED)?;
-    }
-    let _runtime = Runtime;
+    let _runtime = Runtime::start()?;
     let init = start.elapsed().as_micros();
     let before = Instant::now();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;

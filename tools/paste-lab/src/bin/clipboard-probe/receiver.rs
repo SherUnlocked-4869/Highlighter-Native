@@ -161,6 +161,68 @@ fn commit(
         .publish(owner, sample, prior)
 }
 
+// No store parameter. This branch never constructs a station or opens the clipboard.
+pub fn memory_overlap() -> io::Result<()> {
+    use windows::Media::Ocr::OcrEngine;
+    use windows_future::AsyncStatus;
+
+    let chart = ocr_sample::fixed()?;
+    let _runtime = ocr_sample::Runtime::start().map_err(io::Error::other)?;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(io::Error::other)?;
+    let bitmap = ocr_sample::bitmap(&chart.image).map_err(io::Error::other)?;
+    let owner = Target::new()?;
+    let target = Target::new()?;
+    let mut store = Rc::new(Store::memory());
+    let samples = FORMATS.map(|format| Rc::new(Packet::sample(format, 0)));
+    let mut receipts = Vec::with_capacity(samples.len());
+    println!(
+        "mode=memory_only chart={} fingerprint={:016x} ocr_requests=1",
+        chart.id,
+        chart.image.fingerprint()
+    );
+
+    // Share one async request across three different packets. Keep console I/O
+    // out of the interval between submission and the last acknowledgement.
+    let request = engine.RecognizeAsync(&bitmap).map_err(io::Error::other)?;
+    for sample in &samples {
+        let prior = store.stamp()?;
+        let stamp = commit(&mut store, owner.0, sample, prior)?
+            .ok_or(io::Error::other("memory publication cancelled"))?;
+        let mut slot = Some(Ticket {
+            target: target.0,
+            stamp,
+        });
+        let before = request.Status().map_err(io::Error::other)?;
+        let ack = send(&store, target.0, &mut slot, sample);
+        let after = request.Status().map_err(io::Error::other)?;
+        receipts.push((sample, stamp.sequence, before, ack, after, slot.is_none()));
+    }
+
+    let mut valid = true;
+    for (sample, sequence, before, ack, after, consumed) in receipts {
+        let inflight = before == AsyncStatus::Started && after == AsyncStatus::Started;
+        println!(
+            "format={} bytes={} sequence={sequence} before={} ack={ack:?} consumed={consumed} after={} inflight={inflight}",
+            sample.format,
+            sample.bytes.len(),
+            before.0,
+            after.0
+        );
+        valid &= matches!(ack, Ok(true)) && consumed && inflight;
+    }
+    let result = request.join().map_err(io::Error::other)?;
+    let text = result.Text().map_err(io::Error::other)?.to_string();
+    let status = request.Status().map_err(io::Error::other)?;
+    let exact = text == chart.expected;
+    println!("ocr_status={} exact={exact} text={text:?}", status.0);
+    if !valid || status != AsyncStatus::Completed || !exact {
+        return Err(io::Error::other(
+            "memory/OCR overlap not verified; no retry",
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(source: Store) -> io::Result<()> {
     let mode = match source {
         Store::Memory { .. } => "memory_only",
