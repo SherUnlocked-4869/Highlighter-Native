@@ -187,6 +187,7 @@ struct Home {
     active: usize,
     focus: FocusHandle,
     keys: [usize; KEY_COMMANDS.len()],
+    key_labels: [gpui::SharedString; KEY_COMMANDS.len()],
     recording: Option<usize>,
     message: Option<&'static str>,
 }
@@ -417,6 +418,7 @@ impl Home {
             hits: vec![],
             active: usize::MAX,
             keys: [0; KEY_COMMANDS.len()],
+            key_labels: std::array::from_fn(|_| "未设置".into()),
             recording: None,
             message: None,
         };
@@ -475,6 +477,8 @@ impl Home {
                 if answer == 0 {
                     break;
                 }
+                // Resolve Windows key names here, never in the resize paint loop.
+                self.key_labels[i] = chord(answer as u32).into();
                 *value = answer;
             }
         }

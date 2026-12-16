@@ -1,7 +1,7 @@
 //! A short-lived, virtualized paragraph editor owned by a single pin.
 //! Pipe readers sleep until an action or a new paragraph arrives.
 use super::*;
-use gpui::{AnyElement, Div, KeyDownEvent, ListOffset, WeakEntity};
+use gpui::{AnyElement, KeyDownEvent, ListOffset, WeakEntity};
 use highlighter_host::comparison::{Request, Row, Update};
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},

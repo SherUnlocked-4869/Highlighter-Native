@@ -48,6 +48,7 @@ pub(super) struct Gallery {
     thumbs: VecDeque<(String, Option<Tile>)>,
     queue: VecDeque<Item>,
     reading: bool,
+    resizing: bool,
     loading: bool,
     busy: bool,
     focus: FocusHandle,
@@ -147,6 +148,7 @@ impl Gallery {
             thumbs: VecDeque::new(),
             queue: VecDeque::new(),
             reading: false,
+            resizing: false,
             loading: false,
             busy: false,
             focus: cx.focus_handle(),
@@ -238,6 +240,9 @@ impl Gallery {
         }
     }
     fn request(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        if self.resizing {
+            return;
+        }
         for item in items {
             if self.queue.len() < 32
                 && !self.queue.iter().any(|i| i.id() == item.id())

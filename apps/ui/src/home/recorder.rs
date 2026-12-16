@@ -186,9 +186,9 @@ impl Home {
         let value = self.keys[i];
         let conflict = value & (1 << 32) != 0;
         let label = if recording {
-            "请按下快捷键…".to_owned()
+            "请按下快捷键…".into()
         } else {
-            chord(value as u32)
+            self.key_labels[i].clone()
         };
         div()
             .id(("shortcut", cmd))

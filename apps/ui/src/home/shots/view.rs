@@ -183,7 +183,7 @@ impl Gallery {
         for k in 0..self.cols {
             if let Some(&i) = self.shown().get(n * self.cols + k) {
                 row = row.child(self.card(i, owner));
-                if !self.thumbs.iter().any(|(key, _)| key == self.items[i].id()) {
+                if !self.resizing && !self.thumbs.iter().any(|(key, _)| key == self.items[i].id()) {
                     needed.push(self.items[i].clone());
                 }
             } else {
@@ -288,6 +288,13 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let resizing = crate::window_frame::resizing(w);
+        if resizing && !self.resizing {
+            // Rows in this queue belong to the previous viewport. After
+            // release the visible rows request exactly the missing tiles.
+            self.queue.clear();
+        }
+        self.resizing = resizing;
         let width = f32::from(w.viewport_size().width);
         let pane = (width - if width < 840. { 188. } else { 224. } - 48.).min(980.);
         let cols = (((pane + 16.) / 256.).floor() as usize).max(1);
