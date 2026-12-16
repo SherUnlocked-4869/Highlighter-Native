@@ -2,9 +2,9 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**当前开发版未获用户认可。** 用户报告安装后没有主界面、托盘左键单击无响应、右键菜单跳到副屏、截图工具栏大量缺项、新贴图出现自动穿透。本地源码已针对五项反馈做了修改，截图工具栏仍有缺项。未重新构建或交付，实机待确认。
+**0.2.0 Windows x64 安装包已交付，待用户实机确认。** 上一版用户报告安装后没有主界面、托盘左键单击无响应、右键菜单跳到副屏、截图工具栏大量缺项、新贴图出现自动穿透。新包包含针对这些问题的修改，完整功能与原版交互仍在对齐。
 
-[新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [试用版说明](docs/tools-guide.txt)
+[新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
 ## 当前开发范围
 
@@ -20,9 +20,9 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- 已交付 `dist/Highlighter-Native-Setup-0.1.0-r2-x64.exe`，未签名。路径选择在快捷方式页面之后，可以手填或浏览。已交付版本仍有上述问题。不要把安装包中的旧说明当成后续产品要求。
-- 此前 `ae58e7d` 已增加剪贴板后台收录保留当前选择、Ctrl+J 查看新项、同图识字复用及窗口切换保护。这部分尚未打入 r2。后续构建应配套使用 `highlighter-host.exe`、`highlighter-native.exe` 和 `selection-toolbar.exe`。
-- 早期固定目录安装包和便携包只作历史留档。用户没有要求重装、替换原版或发布。
+- [Highlighter Native 0.2.0 安装包](dist/Highlighter-Native-Setup-0.2.0-x64.exe) 与 [SHA-256](dist/Highlighter-Native-Setup-0.2.0-x64.exe.sha256) 仅保留在本地，未签名。安装前请退出旧 Native。可以输入或浏览选择安装目录。保留原版 Highlighter。
+- 0.2.0 包含主界面、划词浮条、剪贴板历史、截图与贴图。自动划词、剪贴板记录和快捷键默认关闭，可在主界面设置。未包含视频录制。本次交付没有运行测试或安装程序。
+- 0.1.0 r2、早期固定目录安装包和便携包只作历史留档。
 
 ## 源码入口
 
