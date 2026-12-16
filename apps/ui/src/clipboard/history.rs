@@ -178,8 +178,32 @@ impl History {
     }
     pub fn insert_preserving(
         &mut self,
-        mut incoming: Item,
+        incoming: Item,
         preserve: Option<usize>,
+    ) -> Result<usize, &'static str> {
+        self.store(
+            incoming,
+            |v| v.pinned || Some(v.id) == preserve,
+            "已达容量上限，请先取消部分置顶",
+        )
+    }
+    // A direct offer must be immediately visible and must never evict data
+    // the user already has in the panel, even if it is not pinned.
+    pub(super) fn insert_direct(
+        &mut self,
+        incoming: Item,
+        query: &str,
+    ) -> Result<usize, &'static str> {
+        if !incoming.matches(&query.trim().to_lowercase()) {
+            return Err("不符合当前搜索，清除搜索词后请重新发送");
+        }
+        self.store(incoming, |_| true, "面板已满，移除部分条目后请重新发送")
+    }
+    fn store(
+        &mut self,
+        mut incoming: Item,
+        kept: impl Fn(&Item) -> bool,
+        full: &'static str,
     ) -> Result<usize, &'static str> {
         if let Some(id) = self
             .items
@@ -193,7 +217,6 @@ impl History {
         }
         // Check pinned capacity before evicting anything. A refused insertion
         // must not partially clear an existing session.
-        let kept = |v: &Item| v.pinned || Some(v.id) == preserve;
         let image = incoming.thumbnail.is_some();
         let limit = if image { MAX_PIXELS } else { MAX_BYTES };
         let reserved: usize = self
@@ -202,10 +225,10 @@ impl History {
             .filter(|v| kept(v) && v.thumbnail.is_some() == image)
             .map(|v| v.cost)
             .sum();
-        if self.items.len() >= MAX_ITEMS && self.items.iter().all(kept)
+        if self.items.len() >= MAX_ITEMS && self.items.iter().all(&kept)
             || incoming.cost > limit - reserved
         {
-            return Err("已达容量上限，请先取消部分置顶");
+            return Err(full);
         }
         while *self.used(image) + incoming.cost > limit {
             let old = self
@@ -226,6 +249,30 @@ impl History {
         self.place(incoming);
         Ok(id)
     }
+}
+
+#[test]
+fn session_pipe_direct_offers_preserve_search_and_existing_entries() {
+    let mut history = History::default();
+    let entry = |text: &str| Item::new(Content::Text(text.to_owned())).unwrap();
+    let original = "  原文\r\nAbc😀 ";
+    let id = history.insert_direct(entry(original), " ABC ").unwrap();
+    assert_eq!(history.filtered("abc"), [id]);
+    assert_eq!(
+        history.get(id).unwrap().content,
+        Content::Text(original.into())
+    );
+    assert!(history.insert_direct(entry("无关"), "abc").is_err());
+    assert_eq!(history.len(), 1);
+    for n in 1..MAX_ITEMS {
+        history.add(n.to_string()).unwrap();
+    }
+    let before = history.filtered("");
+    assert!(history.insert_direct(entry("超额"), "").is_err());
+    assert_eq!(history.filtered(""), before);
+    assert_eq!(history.insert_direct(entry(original), "").unwrap(), id);
+    assert_eq!(history.len(), MAX_ITEMS);
+    assert_eq!(history.filtered("")[0], id);
 }
 
 #[test]

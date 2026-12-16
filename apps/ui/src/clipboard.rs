@@ -3,6 +3,7 @@
 mod controlled;
 mod formats;
 mod history;
+mod inbox;
 #[cfg(feature = "input-probe")]
 mod media_probe;
 mod native;
@@ -16,6 +17,7 @@ use history::{History, Item};
 use std::sync::Arc;
 
 actions!(clips, [Older, Newer]);
+const PREVIEW_EDGE: u32 = 768;
 
 struct Recording {
     _listener: native::Listener,
@@ -30,6 +32,7 @@ struct Panel {
     selected: Option<usize>,
     status: &'static str,
     recording: Option<Recording>,
+    _inbox: Option<Task<()>>,
     reading: bool,
     media: bool,
     publishing: bool,
@@ -52,6 +55,8 @@ pub(super) fn launch() {
             cfg!(feature = "input-probe") && std::env::args_os().any(|a| a == "--clipboard-probe");
         let media_probe = cfg!(feature = "input-probe")
             && std::env::args_os().any(|a| a == "--clipboard-media-probe");
+        let session = !probe && !media_probe && std::env::args_os().any(|a| a == "--session-pipe");
+        let passive = session && std::env::args_os().any(|a| a == "--session-passive");
         let primary = cx.primary_display().map(|d| d.id());
         let Some(display) = cx
             .displays()
@@ -77,7 +82,7 @@ pub(super) fn launch() {
         let opening = cx.open_window(
             WindowOptions {
                 display_id,
-                focus: !probe && !media_probe,
+                focus: !probe && !media_probe && !passive,
                 window_min_size: Some(size(px(520.).min(area.width), px(440.).min(area.height))),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -88,7 +93,13 @@ pub(super) fn launch() {
             },
             move |w, cx| {
                 cx.new(|cx| {
-                    let panel = Panel::new(w, cx);
+                    let mut panel = Panel::new(w, cx);
+                    if session {
+                        match inbox::start(cx) {
+                            Ok(task) => panel._inbox = Some(task),
+                            Err(_) => panel.status = "无法启动托盘收录，仍可手动收录",
+                        }
+                    }
                     #[cfg(feature = "input-probe")]
                     if media_probe {
                         let view = cx.entity();
@@ -155,6 +166,7 @@ impl Panel {
             selected: None,
             status: "仅保存在内存中，关窗即清空",
             recording: None,
+            _inbox: None,
             reading: false,
             media: false,
             intent: 0,
@@ -185,7 +197,7 @@ impl Panel {
             && let Some(item) = self.selected.and_then(|id| self.history.get(id))
             && let Content::Image(img) = &item.content
         {
-            self.large = Some(history::scaled(img, 768));
+            self.large = Some(history::scaled(img, PREVIEW_EDGE));
         }
     }
     fn refresh(&mut self, prefer: Option<usize>, cx: &mut Context<Self>) {
