@@ -10,10 +10,11 @@
 
 ## 先试用三项工具
 
-完整解压第五版便携包 `dist/Highlighter-Native-0.1.0-tools5-win-x64.zip`，运行其中的 `highlighter-host.exe`。开发构建入口为 `target/release/highlighter-host.exe`。宿主、`highlighter-native.exe` 和 `selection-toolbar.exe` 必须配套使用，新版增加了查历史与只收图两种消息。
+最新开发构建入口为 `target/release/highlighter-host.exe`。宿主、`highlighter-native.exe` 和 `selection-toolbar.exe` 必须配套使用。第五版便携包 `dist/Highlighter-Native-0.1.0-tools5-win-x64.zip` 和包内说明仍对应 `24d53e2`，不含下方首条识字复制和最近的操作保护。
 
 **最新构建快捷操作**
 
+- 图片预览识字成功后，点「复制文字」或按 Ctrl+T 直接复制识别结果，保留原图和当前预览。Ctrl+Shift+T 或按住 Shift 点「复制文字」可请求跳过历史。Enter 和底部「复制」仍复制原图。需要独立文字条目时点「收录识别文字」。
 - 截图未标注时可拖动八个手柄调整选区，Ctrl+拖动平移。F7 可隐藏工具和手柄。F8 进入文字模式，单击或拖动定位，Shift+单击另起一处。黑色遮挡始终盖住文字和笔迹。
 - 在截图或可交互贴图中按 Ctrl+Shift+I 只收图，不启动识字，保留当前窗口和面板里的其他预览。需要识字时按 Ctrl+Shift+O。
 - 划词后点「查历史」，用单行选文搜索会话，替换已有搜索词并切回「全部」。不新增记录，不改系统剪贴板。再次划词后可直接再按 Ctrl+Shift+F8。
@@ -28,7 +29,7 @@
 | 划词 · Ctrl+Shift+F8 | 在副屏应用中选中文字后按快捷键，浮条提供计数、原文复制和单行复制。点「收录」将原文送入面板。没有可确认的非密码选区时不弹出。要求来源支持 Windows UI Automation |
 | 剪贴板 · Ctrl+Shift+F9 | Ctrl+I 手动收录，Ctrl+Shift+H 启停记录。默认只收文字，Ctrl+Shift+M 切换是否收录图片和文件列表，切换后如需监听须重新开启。↑↓ 选择，Ctrl+P 预览，Enter 复制，Ctrl+D 切换置顶。Esc 先退出预览，再关窗。包含置顶在内的所有条目随窗口关闭而清除 |
 
-**贴图穿透**。左键拖动，右键开启当前贴图的鼠标穿透。可为多张贴图分别开启。按 Ctrl+Shift+F10 或点托盘「恢复贴图鼠标操作」一起恢复。恢复键冲突时不会开启穿透。
+**贴图穿透**。左键拖动时保留原始像素尺寸。右键在同一张贴图上按下和松开以开启鼠标穿透，失焦或丢失鼠标捕获时取消。可为多张贴图分别开启。按 Ctrl+Shift+F10 或点托盘「恢复贴图鼠标操作」一起恢复。恢复键冲突时不会开启穿透。
 
 **识别截图文字**。点「收录识字」或在截图和可交互贴图中按 Ctrl+Shift+O，面板会预览带标注的选区并复用结果或启动本机识字。会话内最多缓存 256 KiB 识字文本，空间不足时结果仅在当前预览中可用。点「收录识别文字」另存文字，原图保留。若原窗口已隐藏，点托盘「返回截图或贴图」或按已启用的 F1 恢复。
 
@@ -92,6 +93,7 @@ cargo build --workspace --release --locked
 | `paste-lab.exe --smoke` | 双输入目标及并行 Windows OCR。去掉参数可手动选择目标后双击列表或点击示例浮条 |
 | `paste-lab.exe --overlap` | 逐次确认受控编辑框回读后 OCR 请求是否仍在途。独立的 `--selection --smoke` 检查划词浮条，省略 --smoke 可在两个测试框中手动选词 |
 | `clipboard-probe.exe` | 独立非交互窗口站的 WM_PASTE 验证。隔离失败直接退出，本机创建被拒绝 |
+| `highlighter-native.exe --secondary --clipboard --clipboard-isolated-edit` | 只在隔离条件发生实质变化后使用。需 `input-probe` 构建和同目录的新版 `clipboard-probe.exe`。按已选条目编号读取固定样本，在 OCR 期间投递至新窗口站内的自有 EDIT，必须取得回执和子进程成功退出证据。当前仅完成开发编译，勿在原环境执行 |
 | `clipboard-probe.exe --memory-overlap` | [三种格式与异步 OCR 并行](docs/benchmarks/clipboard-memory-overlap.md)。仅向自有消息窗口发送内存样本，不访问系统剪贴板 |
 | `hl-recorder.exe --short` | 录制自有副屏图卡与合成音轨。另有 `--interrupt` 和 `--ten-minutes`，输出位于新建的 `.tmp-record-*/` |
 | `hl-recorder.exe --wgc-window` | WGC 录制自有窗口 4 秒，`--wgc-ten-minutes` 录制 600 秒。逐帧校验解码后编号，音轨为合成信号 |
