@@ -598,6 +598,31 @@ fn copy_uses_filtered_order_and_preserves_paragraphs() {
     assert_eq!(selected_text(&rows, (2, 3)), None);
     assert_eq!(selected_text(&[], (0, 0)), None);
 }
+
+// The Windows GPUI platform owns a shared D3D session and vsync thread even
+// after the last window has been destroyed. Keep them through rapid reopens
+// only in this opt-in experiment. The host still owns process expiry.
+fn release_idle_graphics(cx: &mut App) -> gpui::Task<()> {
+    let timer = cx
+        .background_executor()
+        .timer(std::time::Duration::from_secs(2));
+    cx.spawn(async move |cx| {
+        timer.await;
+        let detach = cx.update(|cx| {
+            cx.windows()
+                .is_empty()
+                .then(|| cx.request_windowing(gpui::WindowingRequest::Headless))
+        });
+        if let Some(detach) = detach {
+            if let Err(error) = detach.await {
+                eprintln!("Could not release idle graphics: {error:#}");
+            } else if std::env::args_os().any(|arg| arg == "--verify-release") {
+                eprintln!("warm-graphics detached");
+            }
+        }
+    })
+}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!("{NAME} Native {VERSION}");
@@ -661,8 +686,11 @@ fn main() {
         if let Some(commands) = commands {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
             let generation = Rc::new(std::cell::Cell::new(1_u64));
+            let trim_gpu = warm && std::env::args_os().any(|arg| arg == "--trim-gpu");
+            let idle_graphics = Rc::new(std::cell::Cell::new(None));
             if warm {
                 let generation = generation.clone();
+                let idle_graphics = idle_graphics.clone();
                 cx.on_window_closed(move |cx, _| {
                     if cx.windows().is_empty() {
                         // The private parent pipe carries no text or window contents.
@@ -675,6 +703,8 @@ fn main() {
                             .is_err()
                         {
                             cx.quit();
+                        } else if trim_gpu {
+                            idle_graphics.set(Some(release_idle_graphics(cx)));
                         }
                     }
                 })
@@ -687,6 +717,27 @@ fn main() {
                 initial.await;
                 while commands.recv().await.is_ok() {
                     generation.set(generation.get().wrapping_add(1));
+                    // Dropping a GPUI task cancels the old timer before any
+                    // asynchronous open. Windows applies mode switches inline.
+                    drop(idle_graphics.take());
+                    if trim_gpu {
+                        let resume = cx.update(|cx| {
+                            cx.graphical_environment().is_none().then(|| {
+                                cx.request_windowing(gpui::WindowingRequest::Windowed(
+                                    gpui::GraphicalEnvironment::detect(),
+                                ))
+                            })
+                        });
+                        if let Some(resume) = resume {
+                            if let Err(error) = resume.await {
+                                eprintln!("Could not restore graphics: {error:#}");
+                                break;
+                            }
+                            if std::env::args_os().any(|arg| arg == "--verify-release") {
+                                eprintln!("warm-graphics attached");
+                            }
+                        }
+                    }
                     let pending = cx.update(|cx| cx.windows().is_empty().then(|| open(cx, true)));
                     if let Some(task) = pending {
                         task.await;

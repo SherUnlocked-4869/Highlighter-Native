@@ -19,7 +19,7 @@
 | 阶段 | 代码和证据 | 尚需完成 |
 |---|---|---|
 | A-01 | 单实例宿主、6 组旧版配置、进程树 CPU/GPU 与指定目录采样。8 小时纯宿主长测已启动 | 首先落实可隔离自启动和显示器的 5.2.1 对照环境。补同机同开关、系统呈现、真实热键、集显机、Explorer 重启、休眠及长稳判定 |
-| A-02 | [跨段选择](benchmarks/text-selection-stage-a.md)、[滚动](benchmarks/text-selection-scroll.md)、[IME 定位](benchmarks/ime-geometry.md)、[回收边界](benchmarks/warm-boundary.md)、屏幕像素计时 | 真实 IME、读屏、前台帧时、设备恢复、保温期间的内存增长 |
+| A-02 | [跨段选择](benchmarks/text-selection-stage-a.md)、[滚动](benchmarks/text-selection-scroll.md)、[IME 定位](benchmarks/ime-geometry.md)、[回收边界](benchmarks/warm-boundary.md)。[空闲释放图形会话](benchmarks/warm-graphics.md)定向 release 与一次副屏验证通过，私有提交少 38.2 MiB，重开到筛选多 114.945 ms，保留为显式选项 | 真实 IME、读屏、前台帧时、设备故障恢复、长期增长。重开后 HWND 可见至计数像素匹配另需约 253–254 ms，待定位 |
 | A-03 | 100 次回收与两批 100 轮 GPUI 联测、[负坐标和复制前 DIB](benchmarks/surface-edges.md)、100 次受控跨进程 UIA | 跨屏混合 DPI、真实 F1 至首帧、第三方选区和焦点、实鼠穿透、复制完整链路 |
 | A-04 | OCR 在途 300 次、[三种格式内存投递](benchmarks/clipboard-round3.md)、[两种字体识别](benchmarks/ocr-round3.md)。[七段数字独立判读](benchmarks/ocr-seven-segment.md)两目标编译、3 项新增自动化通过，9 种七段图匹配、24 种普通文字图均拒识 | 原 Windows OCR 七段图 54 次失败保留，真实数码管未验。[144 次窗口站创建](benchmarks/clipboard-station.md)均失败，错误 5 / 183。真实系统粘贴、权限和用户新复制保护仍缺 |
 | A-05 | WGC 窗口、区域、整屏、10 分钟片段、双路音频与[暂停校验](benchmarks/av-pause-2026-12-16.md)、[异常恢复](benchmarks/recovery-2026-12-16.md)、[限额故障](benchmarks/disk-fault-2026-12-16.md)、[动态帧复核](benchmarks/motion-audit-2026-12-16.md) | 真实有声双路及回放、设备切换、物理同步、实际磁盘写满、4K 和预览并行、两小时长录 |

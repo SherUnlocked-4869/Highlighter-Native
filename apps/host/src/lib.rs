@@ -128,6 +128,7 @@ struct Host {
     retiring: Option<std::thread::JoinHandle<()>>,
     layout: bool,
     warm: bool,
+    trim_gpu: bool,
     bench: bool,
 }
 impl Host {
@@ -184,6 +185,7 @@ fn open_ui(hwnd: HWND) {
             s.warm_signal = None;
             if s.warm {
                 cmd.arg("--warm-ui")
+                    .args(s.trim_gpu.then_some("--trim-gpu"))
                     .args(s.layout.then_some("--verify-release"))
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped());
@@ -459,6 +461,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             child: None,
             embedded,
             warm: flag("--warm"),
+            trim_gpu: flag("--trim-gpu"),
             grace_ms: if layout && flag("--expiry-probe") {
                 350
             } else {

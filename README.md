@@ -33,6 +33,8 @@ cargo build --workspace --release --locked
 
 双击托盘图标打开副屏界面。右键菜单可选副屏截图或退出。`highlighter-host.exe --warm` 让单独的界面进程在关窗后保留 60 秒。`highlighter-native.exe --embedded` 可体验同进程延迟建窗。独立宿主仅在显式传入 `--f1` 时注册 F1，冲突见图标提示。测试环境应避免与旧版同时接管热键。
 
+可选实验 `highlighter-host.exe --warm --trim-gpu` 在关窗 2 秒后释放图形会话，进程继续保温。下次重开需重新创建设备。[副屏实测](docs/benchmarks/warm-graphics.md)显示空闲占用降低，恢复更慢，默认不开启。
+
 截图时拖动选区，再拖动画线或输入文字，按回车固定为贴图。左键拖动贴图，右键开启穿透，Ctrl+Shift+F10 恢复。恢复键占用时不开启穿透。前台 Ctrl+C 覆盖系统剪贴板，Esc 关闭。仅在脱敏桌面操作。
 
 ### 独立实验
@@ -56,6 +58,7 @@ cargo build --workspace --release --locked
 | `environment.exe` | 输出脱敏的系统、处理器、显卡、驱动、屏幕与电源信息 |
 | `hl-bench.exe warm-boundary` | 33 组并发唤醒与缩短保温期限的边界实验 |
 | `present-probe.exe --series` | 比较 GPUI 消息计数区域实际像素。三轮 30 个新进程及 100 次热操作 |
+| `present-probe.exe --warm-graphics` | 在同一副屏 UI 进程比较快速重开和回收显存后重开的窗口与筛选像素。同目录需有 hl-bench、宿主和 UI |
 | `present-probe.exe --surface-series` | 只向自有窗口发消息，副屏完成 100 次截图、标注、贴图与搜索恢复，未占用 F1 |
 | `highlighter-host.exe --surface-edges` | 检查副屏各边界、首笔、中文字形与复制前的 DIB，不发布到剪贴板 |
 | `paste-lab.exe --uia` | 自有子进程的 UI Automation 选区、原生浮条及受控编辑框回执 |

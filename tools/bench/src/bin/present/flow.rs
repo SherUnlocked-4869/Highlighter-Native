@@ -52,6 +52,61 @@ pub(super) fn reopen(p: &mut Probe) -> io::Result<()> {
     p.ui_pid = ui as u32;
     Ok(())
 }
+
+/// Cover both a cancelled idle timer and a reopen after GPU release in
+/// a single UI process. The observer is a sibling, outside the sampled tree.
+pub(super) fn warm_graphics() -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let mut p = Probe::start_with_args(true, &["--warm", "--trim-gpu"])?;
+    let original_pid = p.ui_pid;
+    let (empty, filtered) = p.search_references()?;
+
+    for path in ["immediate", "after_idle"] {
+        p.post(WM_CLOSE, 0, 0)?;
+        let until = Instant::now() + LIMIT;
+        while p.owned() {
+            if Instant::now() >= until {
+                return Err(io::Error::other("warm close timeout"));
+            }
+            sleep(Duration::from_millis(5));
+        }
+        if path == "immediate" {
+            sleep(Duration::from_millis(600));
+        } else {
+            let observer = std::env::current_exe()?.with_file_name("hl-bench.exe");
+            let output = Command::new(observer)
+                .arg("observe")
+                .arg(p.child.id().to_string())
+                .arg("3")
+                .creation_flags(0x08000000)
+                .output()?;
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            if !output.status.success() {
+                return Err(io::Error::other("warm observer failed"));
+            }
+        }
+        let start = Instant::now();
+        reopen(&mut p)?;
+        if p.ui_pid != original_pid {
+            return Err(io::Error::other("warm UI process replaced"));
+        }
+        p.wait_window()?;
+        let visible = start.elapsed().as_micros();
+        p.wait(&empty)?;
+        let initial = start.elapsed().as_micros();
+        p.filter()?;
+        p.wait(&filtered)?;
+        let interactive = start.elapsed().as_micros();
+        let foreground = unsafe { GetForegroundWindow() };
+        if belongs(foreground, p.child.id()) || belongs(foreground, p.ui_pid) {
+            return Err(io::Error::other("foreground stolen"));
+        }
+        eprintln!("{path} hwnd_us={visible} count_us={initial} filtered_us={interactive}");
+    }
+    Ok(())
+}
+
 fn point(x: i32, y: i32) -> isize {
     ((y as u16 as isize) << 16) | x as u16 as isize
 }

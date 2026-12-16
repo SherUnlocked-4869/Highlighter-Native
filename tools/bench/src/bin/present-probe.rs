@@ -127,6 +127,9 @@ impl Probe {
         }
     }
     fn start(hosted: bool) -> io::Result<Self> {
+        Self::start_with_args(hosted, &[])
+    }
+    fn start_with_args(hosted: bool, flags: &[&str]) -> io::Result<Self> {
         use std::os::windows::process::CommandExt;
         let screen = platform_win::secondary().ok_or(io::Error::other("no secondary"))?;
         let scratch = Buffer::new(W, H)?;
@@ -138,6 +141,7 @@ impl Probe {
         let exe = std::env::current_exe()?.with_file_name(name);
         let child = Command::new(exe)
             .arg(flag)
+            .args(flags)
             .creation_flags(0x08000000)
             .spawn()?;
         let mut p = Self {
@@ -151,14 +155,19 @@ impl Probe {
         if hosted {
             flow::reopen(&mut p)?;
         }
+        p.wait_window()?;
+        Ok(p)
+    }
+    fn wait_window(&mut self) -> io::Result<()> {
         let until = Instant::now() + LIMIT;
         let title = platform_win::wide("Highlighter");
+        self.window = null_mut();
         unsafe {
-            while Instant::now() < until && p.child.try_wait()?.is_none() {
-                p.window = FindWindowExW(null_mut(), p.window, null_mut(), title.as_ptr());
-                if p.owned() && IsWindowVisible(p.window) != 0 {
-                    p.rect()?;
-                    return Ok(p);
+            while Instant::now() < until && self.child.try_wait()?.is_none() {
+                self.window = FindWindowExW(null_mut(), self.window, null_mut(), title.as_ptr());
+                if self.owned() && IsWindowVisible(self.window) != 0 {
+                    self.rect()?;
+                    return Ok(());
                 }
                 sleep(Duration::from_millis(2));
             }
@@ -189,6 +198,21 @@ impl Probe {
         }
         let (x, y) = Self::origin(r);
         buffer.label(x, y)
+    }
+    fn search_references(&self) -> io::Result<(Vec<u32>, Vec<u32>)> {
+        sleep(Duration::from_millis(500));
+        let empty = self.reference()?;
+        self.wait(&empty)?;
+        self.filter()?;
+        sleep(Duration::from_millis(400));
+        let filtered = self.reference()?;
+        let changed = empty.iter().zip(&filtered).filter(|(a, b)| a != b).count();
+        eprintln!("changed_label_pixels={changed}");
+        if changed < 30 {
+            return Err(io::Error::other("insufficient change"));
+        }
+        self.wait(&filtered)?;
+        Ok((empty, filtered))
     }
     fn wait(&self, reference: &[u32]) -> io::Result<()> {
         let until = Instant::now() + LIMIT;
@@ -255,24 +279,19 @@ impl Probe {
 }
 fn main() -> io::Result<()> {
     platform_win::initialize().map_err(io::Error::other)?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--warm-graphics")
+    {
+        return flow::warm_graphics();
+    }
     let full = std::env::args_os().nth(1).is_some_and(|s| s == "--series");
     let flow = std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--surface-series");
     let (empty, filtered) = {
         let p = Probe::start(false)?;
-        sleep(Duration::from_millis(500));
-        let empty = p.reference()?;
-        p.wait(&empty)?;
-        p.filter()?;
-        sleep(Duration::from_millis(400));
-        let filtered = p.reference()?;
-        let changed = empty.iter().zip(&filtered).filter(|(a, b)| a != b).count();
-        eprintln!("changed_label_pixels={changed}");
-        if changed < 30 {
-            return Err(io::Error::other("insufficient change"));
-        }
-        p.wait(&filtered)?;
+        let (empty, filtered) = p.search_references()?;
         p.clear()?;
         p.wait(&empty)?;
         (empty, filtered)
