@@ -219,8 +219,9 @@
 - [0.9.0 安装包](../dist/Highlighter-Native-Setup-0.9.0-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.0-x64.exe.sha256) · 7,757,277 字节 · 未签名。摘要为 `8901b7d901df8c3aa4a591d6151aaeb3d488a1bb9b4357c968ca6b44bb917d0a`。
 - 0.9.0 程序和说明截至 `1301e4b`。按用户允许的重要节点制包。三个 Release 入口已离线编译，修正批量导出后增量编译并用 NSIS 制包。包内 7 个文件哈希匹配，安装包摘要与校验文件一致。第三方声明覆盖 222 个依赖，seahash 4.1.0 仍缺独立许可文件。未运行测试、CI、应用或安装程序，未安装、未推送。
 
-- [0.8.0 安装包](../dist/Highlighter-Native-Setup-0.8.0-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.8.0-x64.exe.sha256) · 7,679,292 字节 · 未签名。摘要为 `0c88ebeee5e61d1c0a8e9234807b415c008d14ba6ab33d104d70a078aa5e2a6b`。
+- [0.8.0 安装包](../dist/Highlighter-Native-Setup-0.8.0-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.8.0-x64.exe.sha256) · 7,678,019 字节 · 未签名。摘要为 `061cb61a6c21e7df93ec5a49c86a2caab4a7d2710cdfe857f10ea2a628cb5099`。
 - 0.8.0 程序和随包说明截至 `75ed168`。本轮用户允许有限检查和重要节点制包。已离线编译三个 Release 入口并用 NSIS 制包，解压后的 7 个文件逐一核对哈希，安装包摘要与校验文件一致。收集 222 个依赖的第三方声明，seahash 4.1.0 仍缺独立许可文件。未启动应用、运行安装包或做功能测试。
+- 2026-12-17 11:35 在当前工作区按 `41f04d9` 的同一源码重新编译并制包，得到 7,678,019 字节、摘要 `061cb61a6c21e7df93ec5a49c86a2caab4a7d2710cdfe857f10ea2a628cb5099` 的安装包。此次构建与 10:40 的初次构建（7,679,292 字节，`0c88ebeee5e61d1c0a8e9234807b415c008d14ba6ab33d104d70a078aa5e2a6b`）不逐字节一致；当前 `dist` 以新摘要及校验文件为准。
 - [0.7.0 安装包](../dist/Highlighter-Native-Setup-0.7.0-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.7.0-x64.exe.sha256) · 7,119,739 字节 · 未签名。摘要为 4a650f1fae4b72893aae6a1e40a8462fef9a2706030d5b3b8d43d3d5b00d41cd。
 - 0.7.0 交付源码截至 19d11c2，随包说明截至 9dc4b1f。已离线集中编译 highlighter-host、highlighter-native、selection-toolbar 三个 Release 入口，使用 NSIS 制包。收集 222 个依赖的第三方声明，seahash 4.1.0 缺少独立许可文件。未运行测试、程序或安装包，未调用模型，未推送。
 - **截图历史按原版默认开启，保留 200 张，图片和缩略图未加密。** 可在「截图与录制」关闭「记录截图历史」，或在普通截图时选择「本次不存历史」。长截图只受全局开关控制。剪贴板图片历史超过 64 MiB 后回退到 0.4.0 可能无法加载。
