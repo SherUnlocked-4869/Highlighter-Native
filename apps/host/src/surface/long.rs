@@ -35,6 +35,7 @@ struct Preview {
 }
 struct State {
     hwnd: HWND,
+    hidden_home: Option<crate::home::HiddenHome>,
     overlay: HWND,
     link: worker::Link,
     running: bool,
@@ -126,6 +127,14 @@ fn capture(hwnd: HWND) {
     if change(hwnd, |s| {
         if !s.running || s.sampling || s.busy {
             return true;
+        }
+        if s.hidden_home
+            .as_ref()
+            .is_some_and(crate::home::HiddenHome::visible)
+        {
+            s.pause();
+            s.status = "主界面已重新显示，长截图已暂停".into();
+            return false;
         }
         if let Some(area) = area {
             s.sampling = s.request(Request::Capture(area, s.horizontal));
@@ -596,6 +605,11 @@ fn open(area: Area, source: HWND) -> Result<(), &'static str> {
             let overlay = overlay::create(hwnd, area)?;
             Some(State {
                 hwnd,
+                // The selection window closes before scrolling starts.
+                // Keep the same desktop visible until the last sample.
+                hidden_home: CANVASES.with_borrow_mut(|all| {
+                    all.get_mut(&source)?.editor.hidden_home.take()
+                }),
                 overlay,
                 link,
                 running: false,

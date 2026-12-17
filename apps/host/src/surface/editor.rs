@@ -170,6 +170,7 @@ pub(super) struct Editor {
     pub hover_tool: Option<Action>,
     pub strip_dpi: i32,
     pub overlay: crate::settings::mask::Overlay,
+    pub(super) hidden_home: Option<crate::home::HiddenHome>,
     pub pointer: Option<pointer::Pointer>,
     strip_cache: RefCell<Option<toolbar::CachedStrip>>,
     patch: Option<patch::Buffer>,

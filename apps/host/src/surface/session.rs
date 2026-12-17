@@ -216,6 +216,10 @@ pub(super) fn complete(
             return false;
         }
         if IsWindowVisible(hwnd) == 0 {
+            // A successfully suspended editor may remain hidden indefinitely.
+            let home =
+                CANVASES.with_borrow_mut(|all| all.get_mut(&hwnd)?.editor.hidden_home.take());
+            drop(home);
             return true;
         }
     }

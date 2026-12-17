@@ -110,6 +110,22 @@ enum BitmapSource<'a> {
 }
 
 impl Canvas {
+    fn desktop(area: Area, quiet: bool) -> Result<Self, &'static str> {
+        let hidden = if quiet {
+            None
+        } else {
+            crate::home::hide_for_capture()?
+        };
+        let pointer = (!quiet).then(|| pointer::Pointer::capture(area)).flatten();
+        let mut canvas = Self::allocate(area, None).ok_or("无法截取当前屏幕")?;
+        if hidden.as_ref().is_some_and(crate::home::HiddenHome::visible) {
+            return Err("主界面已重新显示，已取消截图");
+        }
+        canvas.editor.hidden_home = hidden;
+        canvas.editor.pointer = pointer;
+        Ok(canvas)
+    }
+
     fn allocate(screen: Area, source: Option<HDC>) -> Option<Self> {
         Self::allocate_dib(
             screen,
@@ -748,20 +764,18 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         SetTimer(hwnd, FEEDBACK, 2200, None);
                     }
                     interrupt(hwnd, WM_CANCELMODE);
-                    let replaced = CANVASES.with_borrow_mut(|all| {
-                        let Some(c) = all.get_mut(&hwnd) else {
-                            return false;
-                        };
+                    // Restoring the hidden home can dispatch messages.
+                    // Drop the old editor outside the map borrow.
+                    let previous = CANVASES.with_borrow_mut(|all| {
+                        let c = all.get_mut(&hwnd)?;
                         if c.bmp != original || c.pinned {
-                            return false;
+                            return None;
                         }
                         pin.notices = std::mem::take(&mut c.notices);
-                        *c = pin;
-                        true
+                        Some(std::mem::replace(c, pin))
                     });
-                    if !replaced {
-                        return;
-                    }
+                    let Some(previous) = previous else { return };
+                    drop(previous);
                     if history_edit && SetWindowRgn(hwnd, null_mut(), 0) == 0 {
                         DestroyWindow(hwnd);
                         crate::tools::surface_notice("无法显示贴图，原历史截图已保留");
@@ -1551,16 +1565,10 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
             c
         })
     } else {
-        let hidden = (!quiet).then(crate::home::hide_for_capture).flatten();
-        let pointer = (!quiet).then(|| pointer::Pointer::capture(a)).flatten();
-        let mut canvas = Canvas::allocate(a, None);
-        if let Some(window) = hidden {
-            crate::home::show_after_capture(window);
+        match Canvas::desktop(a, quiet) {
+            Ok(canvas) => Some(canvas),
+            Err(error) => return crate::tools::surface_notice(error),
         }
-        if let Some(c) = &mut canvas {
-            c.editor.pointer = pointer;
-        }
-        canvas
     };
     if let Some(mut c) = canvas {
         use crate::home::*;

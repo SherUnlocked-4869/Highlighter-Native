@@ -91,18 +91,14 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
             w: r.right - r.left,
             h: r.bottom - r.top,
         };
-        let hidden = crate::home::hide_for_capture();
-        let pointer = pointer::Pointer::capture(area);
-        let image = Canvas::allocate(area, None);
-        if let Some(home) = hidden {
-            crate::home::show_after_capture(home);
-        }
-        let result = image.and_then(|mut c| {
-            c.editor.pointer = pointer;
-            c.selection = Area { x: 0, y: 0, ..area };
-            let frame = Snapshot::finished(&c)?;
-            Some((dib::Packed::pack_ref(&frame)?, frame))
-        });
+        let mut image = match Canvas::desktop(area, false) {
+            Ok(canvas) => canvas,
+            Err(error) => return crate::tools::surface_notice(error),
+        };
+        image.selection = Area { x: 0, y: 0, ..area };
+        let result = Snapshot::finished(&image)
+            .and_then(|frame| Some((dib::Packed::pack_ref(&frame)?, frame)));
+        drop(image);
         match result {
             None => crate::tools::surface_notice("截取全屏失败"),
             Some((data, frame)) => {
@@ -120,6 +116,12 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
         crate::tools::surface_notice("无法捕获焦点窗口");
         return;
     };
+    // This path reads a specific HWND directly, even when it is obscured.
+    // Never silently substitute a different application for the chosen one.
+    if crate::home::excluded_from_capture(pid) {
+        crate::tools::surface_notice("已开启截图时隐藏主界面，请先切换到目标窗口");
+        return;
+    }
     let target = focus as usize;
     let owner = host as usize;
     let old = prior.1 as usize;
