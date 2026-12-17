@@ -9,6 +9,7 @@ mod pages;
 mod panels;
 mod shell;
 mod tray;
+mod usage;
 
 pub const KEY: &str = "InterfaceLanguage";
 pub const CHANGED: u32 = WM_APP + 132;
@@ -85,12 +86,23 @@ pub fn tr(key: &str) -> &str {
     })
 }
 
+/// Original config.usage.* keys carry their zh-CN, English and Traditional
+/// columns in one table. Callers that display an original key use this helper
+/// because simplified mode normally treats the key itself as the caption.
+pub fn usage_text(key: &str) -> &str {
+    match usage::lookup3(key) {
+        Some((zh, en, tw)) => pick(zh, en, tw),
+        None => key,
+    }
+}
+
 fn common(key: &str) -> Option<(&'static str, &'static str)> {
     general::lookup(key)
         .or_else(|| shell::lookup(key))
         .or_else(|| tray::lookup(key))
         .or_else(|| backups::lookup(key))
         .or_else(|| pages::lookup(key))
+        .or_else(|| usage::lookup(key))
 }
 
 // Short labels take precedence in space-constrained tools. For instance,

@@ -46,6 +46,9 @@ fn apply_with_style(mut theme: Appearance, w: &Window, sheet: style::Sheet) {
 pub(super) fn compact() -> bool {
     PALETTE.get().is_some_and(|(a, ..)| a.compact)
 }
+pub(super) fn is_dark() -> bool {
+    PALETTE.get().is_some_and(|(_, dark, _)| dark)
+}
 pub(super) fn radius() -> gpui::Pixels {
     px(PALETTE.get().map_or(13, |(a, ..)| a.radius) as f32)
 }

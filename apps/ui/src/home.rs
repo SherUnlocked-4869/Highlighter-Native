@@ -87,10 +87,11 @@ mod recorder;
 mod search;
 mod system;
 mod updates;
+mod usage;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 9] = [
+const PAGES: [(&str, &str); 10] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
@@ -100,6 +101,7 @@ const PAGES: [(&str, &str); 9] = [
     ("截图历史", "\u{e81c}"),
     ("通用", "\u{e713}"),
     ("系统与数据", "\u{e950}"),
+    ("用量", "\u{e9d9}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const SHORTCUTS_TAB: usize = 2;
@@ -252,6 +254,8 @@ struct Home {
     delay_toast: Option<(u16, gpui::Task<()>)>,
     toolbar: ToolbarSettings,
     models: Option<Entity<models::Models>>,
+    usage: Option<Entity<usage::Usage>>,
+    usage_scroll: gpui::ScrollHandle,
     prompts: Option<prompts::Prompts>,
     clips: history::Controls,
     draft: Option<u32>,
@@ -672,6 +676,28 @@ impl Home {
                     };
                     add(page, tab, name, keywords);
                 }
+                for (name, keywords) in [
+                    ("刷新", "refresh"),
+                    ("自动刷新", "auto refresh interval 间隔"),
+                    ("自定义区间", "日期 时间 custom date range"),
+                    ("覆盖状态", "数据来源 sources coverage"),
+                    ("数据来源与统计设置", "sources coverage 数据源"),
+                    ("用量热力图", "heatmap 热力"),
+                    ("最耗会话", "sessions top"),
+                    ("常用 Skills", "skills 技能"),
+                    ("工具调用", "tools"),
+                    ("每日明细", "daily table 每日 表格"),
+                    ("每日趋势", "trend 趋势"),
+                    ("趋势指标", "metric 指标"),
+                    ("模型单价", "price pricing 价格 费用"),
+                    ("聚合快照", "snapshot 快照"),
+                    ("导出 CSV", "export csv"),
+                    ("导出 JSON", "export json"),
+                    ("导入 JSON", "import json 快照"),
+                    ("开启统计", "enable 授权 consent 用量"),
+                ] {
+                    add(9, 0, name, keywords);
+                }
                 entries.sort_by_key(|v| v.0);
                 this.hits.extend(
                     entries
@@ -710,6 +736,8 @@ impl Home {
             delay_toast: None,
             toolbar: ToolbarSettings::default(),
             models: None,
+            usage: None,
+            usage_scroll: gpui::ScrollHandle::new(),
             prompts: None,
             clips: history::Controls::new(w, cx),
             draft: None,
@@ -861,6 +889,11 @@ impl Home {
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.save_style_slider(w, cx);
+        if self.page == 9 && page != 9
+            && let Some(usage) = &self.usage
+        {
+            usage.update(cx, |usage, cx| usage.leave(cx));
+        }
         self.highlight = None;
         self.capture_form.ocr.pending_hit = None;
         self.delay = None;
@@ -898,6 +931,17 @@ impl Home {
         {
             models.update(cx, |models, cx| models.show(tab, w, cx));
         }
+        if page == 9 {
+            if self.usage.is_none() {
+                let usage = cx.new(|cx| usage::Usage::new(w, cx));
+                cx.observe(&usage, |_, _, cx| cx.notify()).detach();
+                self.usage = Some(usage);
+            }
+            if let Some(usage) = self.usage.clone() {
+                self.usage_scroll = usage.read(cx).scroll_handle();
+                usage.update(cx, |usage, cx| usage.show(w, cx));
+            }
+        }
         if page == 2 {
             self.refresh_counts(w);
         }
@@ -933,7 +977,7 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for page in [0, 6, 1, 2, 7, 3, 4, 8, 5] {
+        for page in [0, 6, 1, 2, 9, 7, 3, 4, 8, 5] {
             let (label, mark) = PAGES[page];
             let label = tr(label);
             if matches!(page, 1 | 7 | 6) {
@@ -1103,26 +1147,29 @@ impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.general.apply(w);
         let heading = tr(PAGES[self.page].0);
+        let usage_overview = self.page == 9 && self.usage.as_ref().is_some_and(|usage| usage.read(cx).hide_heading());
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(px(1028.))
+            .max_w(px(if self.page == 9 { 1320. } else { 1028. }))
             .mx_auto()
             .when(self.page != 6, |v| v.overflow_y_scroll())
             .when(self.page == 6, |v| v.flex().flex_col())
             .when_some(self.settings_scroll(), |page, scroll| {
                 page.track_scroll(scroll)
             })
-            .p(px(24.))
-            .child(
+            .p(px(if self.page == 9 { 18. } else { 24. }));
+        if !usage_overview {
+            page = page.child(
                 div()
                     .text_size(px(24.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .mb(px(8.))
                     .child(heading),
             );
+        }
         page = page.child(if self.page == 0 {
             self.quick_page(w, cx)
         } else if self.page == 6 {
@@ -1132,6 +1179,8 @@ impl Render for Home {
                 .flex_1()
                 .min_h_0()
                 .children(self.shots.iter().cloned())
+        } else if self.page == 9 {
+            div().children(self.usage.iter().cloned())
         } else {
             self.settings(cx)
         });

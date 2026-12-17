@@ -30,6 +30,7 @@ impl Home {
             3 => self.capture_scroll.get(self.tab),
             7 => Some(&self.general.scroll),
             8 => Some(&self.system.scroll),
+            9 => Some(&self.usage_scroll),
             _ => None,
         }
     }
@@ -48,6 +49,12 @@ impl Home {
             _ => tab,
         };
         self.navigate(page, tab, w, cx);
+        if page == 9 {
+            if let Some(usage) = &self.usage {
+                usage.update(cx, |usage, cx| usage.focus_hit(name, w, cx));
+            }
+            return;
+        }
         if self.settings_scroll().is_none() || name == PAGES[page].0 {
             return;
         }

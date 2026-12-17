@@ -1,0 +1,566 @@
+//! Local AI CLI usage page. State, data loading and controls live here; the
+//! pure formatting helpers are in format.rs.
+use super::*;
+use highlighter_host::settings;
+use highlighter_host::usage as husage;
+use husage::query::{self, BreakdownPayload, DailyPayload, DetailProject, DetailsSummary, HeatmapPayload, HourlyPayload, SummaryPayload};
+use husage::{Period, QuerySpec, RangeError, SourceState, SourceStatus, TimeZone, Totals};
+use husage::Source as UsageSource;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+mod format;
+mod view;
+
+const RANGE_INVALID: &str = "config.usage.range.invalid";
+const RANGE_ORDER: &str = "config.usage.range.order";
+const RANGE_FUTURE: &str = "config.usage.range.future";
+const RANGE_SPAN: &str = "config.usage.range.span";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterMenu { Source, Model, Project, Auto }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrendMetric { Token, Output, Records, Sessions, Cost, Active }
+
+impl TrendMetric {
+    const ALL: [Self; 6] = [Self::Token, Self::Output, Self::Records, Self::Sessions, Self::Cost, Self::Active];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Token => "config.usage.dashboard.token",
+            Self::Output => "config.usage.dashboard.output",
+            Self::Records => "config.usage.dashboard.records",
+            Self::Sessions => "config.usage.dashboard.sessions",
+            Self::Cost => "config.usage.dashboard.cost",
+            Self::Active => "config.usage.dashboard.active",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeatView { Hourly, Yearly }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionSort { Token, Cost, Active }
+
+impl SessionSort {
+    const ALL: [Self; 3] = [Self::Token, Self::Cost, Self::Active];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Token => "config.usage.dashboard.token",
+            Self::Cost => "config.usage.dashboard.cost",
+            Self::Active => "config.usage.dashboard.active",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewState { Loading, Disabled, LoadError, Ok, Empty, Absent, Unreadable, Error, Scanning }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalGranularity { HalfHour, Day, Month }
+
+const AUTO_INTERVALS: [u64; 4] = [60_000, 300_000, 900_000, 0];
+
+pub(super) struct Usage {
+    store: Option<husage::Store>,
+    enabled: bool,
+    loaded: bool,
+    load_error: Option<String>,
+    visible: bool,
+    scanning: bool,
+    scan_progress: Option<husage::ScanProgress>,
+    scan_generation: u64,
+    scan_task: Option<gpui::Task<()>>,
+    auto_task: Option<gpui::Task<()>>,
+    auto_generation: u64,
+    auto_interval_ms: u64,
+    last_auto_request: Option<Instant>,
+    message: Option<String>,
+    period: Period,
+    period_before_custom: Period,
+    custom_from: Entity<input::TextInput>,
+    custom_to: Entity<input::TextInput>,
+    custom_range: Option<(String, String)>,
+    custom_error: Option<&'static str>,
+    source_filter: Option<UsageSource>,
+    model_filter: Option<String>,
+    project_filter: Option<String>,
+    project_label: String,
+    open_menu: Option<FilterMenu>,
+    include_cache: bool,
+    trend_metric: TrendMetric,
+    trend_hover: Option<usize>,
+    heat_view: HeatView,
+    daily_desc: bool,
+    session_sort: SessionSort,
+    session_search: Entity<input::TextInput>,
+    session_expanded: bool,
+    skills_expanded: bool,
+    tools_expanded: bool,
+    summary: Option<SummaryPayload>,
+    daily: Option<DailyPayload>,
+    breakdown_scope: Option<BreakdownPayload>,
+    heatmap: Option<HeatmapPayload>,
+    hourly: Option<HourlyPayload>,
+    hourly_day: Option<String>,
+    modal: Option<ModalGranularity>,
+    sources: Vec<SourceStatus>,
+    last_scan_at: Option<i64>,
+    models: Vec<String>,
+    projects: Vec<DetailProject>,
+    sources_open: bool,
+    pricing_open: bool,
+    exchange_note: Option<String>,
+    scroll: gpui::ScrollHandle,
+    hit_label: Option<&'static str>,
+    hit_pending: Rc<Cell<bool>>,
+    prices: Vec<husage::PriceVersion>,
+    snapshots: Vec<husage::exchange::SnapshotMeta>,
+    import_text: Option<String>,
+    import_preview: Option<husage::exchange::ImportPreview>,
+    import_error: Option<String>,
+    price_editing: Option<usize>,
+    price_model: Entity<input::TextInput>,
+    price_effective: Entity<input::TextInput>,
+    price_input: Entity<input::TextInput>,
+    price_cached: Entity<input::TextInput>,
+    price_write: Entity<input::TextInput>,
+    price_output: Entity<input::TextInput>,
+}
+
+impl Usage {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let custom_from = input::field(cx, w, "开始日期", "YYYY-MM-DD", 10, String::new());
+        custom_from.update(cx, |field, _| field.compact = true);
+        let custom_to = input::field(cx, w, "结束日期", "YYYY-MM-DD", 10, String::new());
+        custom_to.update(cx, |field, _| field.compact = true);
+        let session_search = input::field(cx, w, "搜索标题、项目、模型或编号", "搜索标题、项目、模型或编号", 160, String::new());
+        session_search.update(cx, |field, _| field.compact = true);
+        cx.observe(&session_search, |_, _, cx| cx.notify()).detach();
+        let price_model = input::field(cx, w, "模型", "模型", 256, String::new());
+        let price_effective = input::field(cx, w, "生效日期", "YYYY-MM-DD", 10, String::new());
+        let price_input = input::field(cx, w, "输入（非缓存）", "0", 16, String::new());
+        let price_cached = input::field(cx, w, "缓存读取", "0", 16, String::new());
+        let price_write = input::field(cx, w, "缓存写入", "可选", 16, String::new());
+        let price_output = input::field(cx, w, "输出", "0", 16, String::new());
+        for field in [&price_model, &price_effective, &price_input, &price_cached, &price_write, &price_output] {
+            field.update(cx, |field, _| field.compact = true);
+        }
+        let store = husage::Store::default_store().ok();
+        let load_error = store.is_none().then(|| husage::StoreError::Io.message().to_owned());
+        let enabled = settings::enabled(settings::USAGE);
+        let mut usage = Self {
+            store, enabled, loaded: false, load_error, visible: false, scanning: false,
+            scan_progress: None, scan_generation: 0, scan_task: None, auto_task: None, auto_generation: 0,
+            auto_interval_ms: 60_000, last_auto_request: None, message: None,
+            period: Period::Last7, period_before_custom: Period::Last7,
+            custom_from, custom_to, custom_range: None, custom_error: None,
+            source_filter: None, model_filter: None, project_filter: None, project_label: String::new(),
+            open_menu: None, include_cache: true, trend_metric: TrendMetric::Token,
+            trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
+            session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
+            summary: None, daily: None, breakdown_scope: None, heatmap: None, hourly: None,
+            hourly_day: None, modal: None, sources: Vec::new(), last_scan_at: None,
+            models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
+            exchange_note: None, scroll: gpui::ScrollHandle::new(), hit_label: None,
+            hit_pending: Rc::new(Cell::new(false)), prices: Vec::new(), snapshots: Vec::new(), import_text: None,
+            import_preview: None, import_error: None, price_editing: None,
+            price_model, price_effective, price_input, price_cached, price_write, price_output,
+        };
+        usage.reload_queries(cx);
+        usage
+    }
+
+    pub(super) fn enabled(&self) -> bool { self.enabled }
+    pub(super) fn hide_heading(&self) -> bool { self.enabled && self.loaded && self.load_error.is_none() }
+    pub(super) fn scroll_handle(&self) -> gpui::ScrollHandle { self.scroll.clone() }
+
+    /// Ctrl+K only navigates and reveals an existing control. It never enables
+    /// collection, clears data or changes a filter.
+    pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        if name == "用量" {
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            w.refresh();
+            return;
+        }
+        if matches!(name, "模型单价") {
+            self.pricing_open = true;
+        }
+        if matches!(name, "数据来源与统计设置" | "覆盖状态" | "开启统计") {
+            self.sources_open = true;
+        }
+        self.hit_label = Some(name);
+        self.hit_pending.set(true);
+        self.open_menu = None;
+        cx.notify();
+        w.refresh();
+    }
+
+    fn tz() -> TimeZone { TimeZone::Local }
+    fn now() -> i64 { husage::time::now_epoch() }
+
+    fn make_spec(&self) -> Result<QuerySpec, RangeError> {
+        let now = Self::now();
+        let (from, to) = match self.period {
+            Period::Custom => {
+                let Some((from, to)) = self.custom_range.clone() else { return Err(RangeError::Invalid); };
+                (Some(from), Some(to))
+            }
+            _ => (None, None),
+        };
+        let spec = QuerySpec {
+            period: self.period, from, to, tz: Self::tz(), now,
+            sources: self.source_filter.into_iter().collect(),
+            model: self.model_filter.clone(), project: self.project_filter.clone(),
+        };
+        spec.range()?;
+        Ok(spec)
+    }
+
+    fn set_text(&self, field: &Entity<input::TextInput>, text: &str, w: &mut Window, cx: &mut Context<Self>) {
+        field.update(cx, |field, cx| {
+            if field.query() != text {
+                let n = field.query().encode_utf16().count();
+                field.replace_text_in_range(Some(0..n), text, w, cx);
+            }
+            let _ = cx;
+        });
+    }
+
+    fn fill_custom_inputs(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((from, to)) = self.custom_range.clone() {
+            self.set_text(&self.custom_from, &from, w, cx);
+            self.set_text(&self.custom_to, &to, w, cx);
+        }
+    }
+
+    fn default_custom_range() -> (String, String) {
+        let now = Self::now();
+        let today = husage::time::today(Self::tz(), now);
+        (husage::time::add_days(&today, -29), today)
+    }
+
+    fn reload_queries(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.store.clone() else {
+            self.load_error = Some(husage::StoreError::Io.message().to_owned());
+            return;
+        };
+        self.trend_hover = None;
+        let data = match store.load() {
+            Ok(data) => data,
+            Err(error) => {
+                self.load_error = Some(error.message().to_owned());
+                self.loaded = true;
+                return;
+            }
+        };
+        self.loaded = true;
+        self.load_error = None;
+        self.last_scan_at = data.last_scan_at;
+        self.prices = data.prices.clone();
+        self.snapshots = husage::exchange::list_snapshots(&store).unwrap_or_default();
+        self.sources = UsageSource::ALL.iter().map(|&source| {
+            data.sources.get(&source).cloned().unwrap_or_else(|| SourceStatus::new(SourceState::Absent))
+        }).collect();
+        if !self.enabled { self.summary = None; self.daily = None; self.breakdown_scope = None; return; }
+        let spec = match self.make_spec() {
+            Ok(spec) => spec,
+            Err(_) => {
+                self.custom_error = Some(RANGE_INVALID);
+                self.period = Period::Last7;
+                self.custom_range = None;
+                return;
+            }
+        };
+        let summary = query::summary(&data, &spec).ok();
+        let daily = query::daily(&data, &spec).ok();
+        let mut scope = spec.clone();
+        scope.model = None;
+        let breakdown_scope = query::breakdown(&data, &scope).ok();
+        let mut models: Vec<String> = breakdown_scope.as_ref().map(|b| {
+            b.models.iter().filter_map(|m| {
+                let name = m.model.trim();
+                (!name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+            }).collect()
+        }).unwrap_or_default();
+        models.sort(); models.dedup();
+        if let Some(current) = &self.model_filter && !models.contains(current) { models.insert(0, current.clone()); }
+        self.models = models;
+        self.projects = summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.projects.clone()).unwrap_or_default();
+        self.summary = summary;
+        self.daily = daily;
+        self.breakdown_scope = breakdown_scope;
+        if self.heat_view == HeatView::Yearly {
+            self.heatmap = query::heatmap(&data, &spec, 52).ok();
+        } else if self.heatmap.is_some() {
+            self.heatmap = None;
+        }
+        if let Some(day) = self.hourly_day.clone() {
+            self.hourly = query::hourly(&data, &spec, &day).ok();
+        }
+        cx.notify();
+    }
+
+    fn state(&self) -> ViewState {
+        if !self.enabled { return ViewState::Disabled; }
+        if !self.loaded { return ViewState::Loading; }
+        if self.load_error.is_some() { return ViewState::LoadError; }
+        let Some(summary) = &self.summary else { return ViewState::Loading; };
+        let billable = summary.totals.totals.billable_total_tokens;
+        let states: Vec<SourceState> = self.sources.iter().map(|s| s.state).collect();
+        if self.scanning && billable == 0 { return ViewState::Scanning; }
+        if !states.is_empty() && states.iter().all(|s| *s == SourceState::Absent) { return ViewState::Absent; }
+        if states.iter().any(|s| *s == SourceState::Error) && billable == 0 { return ViewState::Error; }
+        if !states.is_empty() && states.iter().all(|s| *s == SourceState::Unreadable) { return ViewState::Unreadable; }
+        if billable == 0 { return ViewState::Empty; }
+        ViewState::Ok
+    }
+
+    pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.visible = true;
+        let enabled = settings::enabled(settings::USAGE);
+        if enabled != self.enabled { self.enabled = enabled; }
+        self.reload_queries(cx);
+        if self.enabled {
+            let auto_due = self.last_auto_request.is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
+            if auto_due && !self.scanning { self.request_scan(w, cx); }
+            self.schedule_auto(w, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.stop_auto();
+        self.open_menu = None;
+        self.hit_label = None;
+        self.hit_pending.set(false);
+        cx.notify();
+    }
+
+    fn stop_auto(&mut self) {
+        self.auto_generation = self.auto_generation.wrapping_add(1);
+        self.auto_task = None;
+    }
+
+    fn schedule_auto(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.stop_auto();
+        if !self.enabled || !self.visible || self.auto_interval_ms == 0 { return; }
+        let generation = self.auto_generation;
+        let timer = cx.background_executor().timer(Duration::from_millis(self.auto_interval_ms));
+        self.auto_task = Some(cx.spawn_in(w, async move |this, cx| {
+            timer.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                if this.auto_generation != generation || !this.visible { return; }
+                this.auto_tick(w, cx);
+            });
+        }));
+    }
+
+    fn auto_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scanning { self.schedule_auto(w, cx); return; }
+        let due = w.is_window_active() && self.last_auto_request.is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
+        if due { self.request_scan(w, cx); } else { self.schedule_auto(w, cx); }
+    }
+
+    fn request_scan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scanning || !self.enabled { return; }
+        let Some(store) = self.store.clone() else {
+            self.message = Some(husage::StoreError::Io.message().to_owned());
+            cx.notify();
+            return;
+        };
+        self.scanning = true;
+        self.last_auto_request = Some(Instant::now());
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+        self.message = None;
+        self.scan_progress = Some(husage::ScanProgress { source: None, done: 0, total: 0 });
+        let (progress_tx, progress_rx) = async_channel::unbounded::<husage::ScanProgress>();
+        let scan_future = cx.background_spawn(async move {
+            let env = husage::ScanEnv::from_process();
+            let now = husage::time::now_epoch();
+            let mut progress = |p: husage::ScanProgress| { let _ = progress_tx.try_send(p); };
+            husage::scan_all(&store, &env, now, &mut progress)
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(progress) = progress_rx.recv().await {
+                let _ = this.update_in(cx, |this, _w, cx| {
+                    if this.scanning && this.scan_generation == generation {
+                        this.scan_progress = Some(progress);
+                        cx.notify();
+                    }
+                });
+            }
+        }).detach();
+        self.scan_task = Some(cx.spawn_in(w, async move |this, cx| {
+            let result = scan_future.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                if this.scan_generation != generation { return; }
+                this.scanning = false;
+                this.scan_progress = None;
+                match result {
+                    Ok(reports) => {
+                        let error = reports.iter().find_map(|r| r.error.clone());
+                        if let Some(error) = error { this.message = Some(error); }
+                    }
+                    Err(error) => { this.message = Some(error.message().to_owned()); }
+                }
+                this.reload_queries(cx);
+                if this.visible { this.schedule_auto(w, cx); }
+                cx.notify();
+            });
+        }));
+        self.schedule_auto(w, cx);
+        cx.notify();
+    }
+
+    fn enable(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !settings::set(settings::USAGE, true) {
+            self.message = Some("无法保存用量统计授权".to_owned());
+            cx.notify();
+            return;
+        }
+        self.enabled = true;
+        self.last_auto_request = None;
+        self.reload_queries(cx);
+        self.request_scan(w, cx);
+        self.schedule_auto(w, cx);
+        cx.notify();
+    }
+
+    fn select_period(&mut self, period: Period, w: &mut Window, cx: &mut Context<Self>) {
+        if self.period == period { return; }
+        if period == Period::Custom {
+            self.period_before_custom = self.period;
+            if self.custom_range.is_none() { self.custom_range = Some(Self::default_custom_range()); }
+            self.custom_error = None;
+            self.period = Period::Custom;
+            self.fill_custom_inputs(w, cx);
+        } else {
+            self.period = period;
+            self.custom_error = None;
+        }
+        self.open_menu = None;
+        self.reload_queries(cx);
+        cx.notify();
+    }
+
+    fn apply_custom(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
+        let from = self.custom_from.read(cx).query().trim().to_owned();
+        let to = self.custom_to.read(cx).query().trim().to_owned();
+        let now = Self::now();
+        match husage::time::resolve_period(Period::Custom, Some(&from), Some(&to), Self::tz(), now) {
+            Ok(range) => {
+                self.custom_range = Some((range.from, range.to));
+                self.period = Period::Custom;
+                self.custom_error = None;
+                self.message = Some(tr("config.usage.range.applied").to_owned());
+                self.reload_queries(cx);
+            }
+            Err(error) => {
+                let key = match error {
+                    RangeError::Invalid => RANGE_INVALID,
+                    RangeError::Order => RANGE_ORDER,
+                    RangeError::Future => RANGE_FUTURE,
+                    RangeError::Span => RANGE_SPAN,
+                };
+                self.custom_error = Some(key);
+                self.message = Some(tr(key).to_owned());
+                self.period = Period::Last7;
+                self.custom_range = None;
+                self.reload_queries(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn cancel_custom(&mut self, cx: &mut Context<Self>) {
+        self.custom_range = None;
+        self.custom_error = None;
+        self.period = self.period_before_custom;
+        self.reload_queries(cx);
+        cx.notify();
+    }
+
+    fn set_source(&mut self, source: Option<UsageSource>, cx: &mut Context<Self>) {
+        self.source_filter = source;
+        self.open_menu = None;
+        self.reload_queries(cx);
+        cx.notify();
+    }
+
+    fn set_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.model_filter = model;
+        self.open_menu = None;
+        self.reload_queries(cx);
+        cx.notify();
+    }
+
+    fn set_project(&mut self, project: Option<(String, String)>, cx: &mut Context<Self>) {
+        if let Some((id, name)) = project {
+            self.project_filter = Some(id);
+            self.project_label = name;
+        } else {
+            self.project_filter = None;
+            self.project_label.clear();
+        }
+        self.open_menu = None;
+        self.reload_queries(cx);
+        cx.notify();
+    }
+
+    fn set_interval(&mut self, ms: u64, w: &mut Window, cx: &mut Context<Self>) {
+        self.auto_interval_ms = ms;
+        self.open_menu = None;
+        self.schedule_auto(w, cx);
+        cx.notify();
+    }
+
+    fn set_heat_view(&mut self, view: HeatView, cx: &mut Context<Self>) {
+        if self.heat_view == view { return; }
+        self.heat_view = view;
+        self.reload_queries(cx);
+        cx.notify();
+    }
+
+    fn set_session_sort(&mut self, sort: SessionSort, cx: &mut Context<Self>) {
+        self.session_sort = sort;
+        cx.notify();
+    }
+
+    fn open_modal(&mut self, cx: &mut Context<Self>) {
+        if let Some(day) = self.modal_day() {
+            self.hourly_day = Some(day.clone());
+            let Some(store) = self.store.clone() else { return; };
+            if let Ok(data) = store.load() && let Ok(spec) = self.make_spec() {
+                self.hourly = query::hourly(&data, &spec, &day).ok();
+            }
+            self.modal = Some(ModalGranularity::Day);
+            cx.notify();
+        }
+    }
+
+    fn modal_day(&self) -> Option<String> {
+        let summary = self.summary.as_ref()?;
+        let today = husage::time::today(Self::tz(), Self::now());
+        Some(if summary.to <= today { summary.to.clone() } else { today })
+    }
+
+    fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal = None;
+        cx.notify();
+    }
+}
+
+impl Render for Usage {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state();
+        if state == ViewState::Disabled { return self.consent_page(w, cx); }
+        if state == ViewState::Loading { return self.loading_page(); }
+        if state == ViewState::LoadError { return self.load_error_page(cx); }
+        div().child(self.dashboard_page(w, cx))
+    }
+}
