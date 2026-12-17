@@ -320,18 +320,6 @@ impl Home {
     }
 
     fn engine_rows(&self, cx: &Context<Self>) -> Div {
-        if !self.general.ocr_enabled() {
-            return group().child(
-                self.spot("运行状态", entry(false))
-                    .child(general::label(
-                        "文本识别已关闭",
-                        "在「通用」中启用后可使用截图识字。",
-                    ))
-                    .child(control("ocr-enable-link", "前往通用", false).on_click(
-                        cx.listener(|home, _, w, cx| home.open_hit(7, 0, "文本识别", w, cx)),
-                    )),
-            );
-        }
         match &self.capture_form.ocr.engine {
             Engine::Unknown | Engine::Checking => group().child(
                 self.spot("运行状态", entry(false))
@@ -394,13 +382,34 @@ impl Home {
                 }
                 cx.notify();
             }));
-        self.engine_rows(cx).child(
-            self.spot("识别后操作", entry(true))
-                .child(general::label(
-                    "识别后操作",
-                    "仅用于新截图的文本识别。复制失败时保留识别结果。",
-                ))
-                .child(select),
-        )
+        let after = self
+            .spot("识别后操作", entry(true))
+            .child(general::label(
+                "识别后操作",
+                "仅用于新截图的文本识别。复制失败时保留识别结果。",
+            ))
+            .child(select);
+        if self.general.ocr_enabled() {
+            return self.engine_rows(cx).child(after);
+        }
+        let enable = self
+            .spot("运行状态", entry(true))
+            .child(general::label(
+                "OCR 模块已在「通用 · 功能模块」中关闭。",
+                "",
+            ))
+            .child(
+                control("ocr-enable", "前往开启", true)
+                    .tab_index(0)
+                    .on_click(cx.listener(|home, _, w, cx| home.enable_ocr_module(w, cx))),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap(px(16.))
+            .child(group().child(enable))
+            .child(group().child(after))
     }
 }

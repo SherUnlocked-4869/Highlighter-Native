@@ -152,6 +152,15 @@ pub(super) fn label(name: &'static str, detail: &'static str) -> Div {
         .when(!detail.is_empty(), |d| d.child(note(detail)))
 }
 impl Home {
+    pub(super) fn enable_ocr_module(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.general.ocr_enabled() {
+            self.preference(OptionId::Module(0), true, w, cx);
+            if self.general.ocr_enabled() {
+                self.refresh_ocr_languages(w, cx);
+            }
+        }
+    }
+
     fn preference(&mut self, id: OptionId, on: bool, w: &mut Window, cx: &mut Context<Self>) {
         let ok = match id {
             OptionId::Start => prefs::set_auto_start(on),
