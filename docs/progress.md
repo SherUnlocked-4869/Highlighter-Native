@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · 重新构建含用量页的 0.9.3 Setup
+
+按用户「重新构建 setup 安装包」指令，在用量页源码 `34f715d` 上离线 Release 编译四个入口（`highlighter-native`、`highlighter-host`、`paste-lab` 的 `selection-toolbar` 以及独立 OCR 工作区的 `highlighter-ocr`），再用 `tools/setup/build.ps1 -VerifyPayload` 制包并以 7-Zip 解包核对载荷。未改版本号。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **31,768,543 字节** · 未签名。摘要为 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`，ProductVersion/FileVersion 为 0.9.3/0.9.3.0，`.sha256` 与包摘要一致。
+- 包内含用量页源码、更新后的使用说明和此前四个 Release 入口；制包脚本报告 **Verified 14 payload hashes**。第三方声明覆盖 **284 个 crate、210 份文本**；geo-types v0.7.19 和 seahash v4.1.0 仍缺独立许可文件。
+- 重制前的 41fc412 版本（29,575,751 字节、摘要 `79318405f6240794b6bf0f5e358d20708f58a126ee0c9b254bcf5fb785c13569`）原样移存 `dist/history/0.9.3-41fc412/`，保留安装包及原 `.sha256`。
+- 未运行测试、CI、应用或安装程序，未安装、未推送；页面与安装体验仍待用户实机确认。
+
 ## 2026-12-17 · 用量页接入（本地未推送）
 
 按用户指定优先级接手「工具设置 → 用量」，在不改版本号、不启动/安装/打包、不推送的前提下完成源码接入。一级入口达到 10/11，仅剩本地搜索。开发与有限测试均使用合成数据，未读取真实会话，未运行全仓测试、CI、探针、基准或 UI 自动化。

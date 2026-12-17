@@ -6,6 +6,8 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 0.9.3 安装包新增独立 `highlighter-ocr.exe`、三份模型和 ONNX Runtime 1.27.0，可在「截图与录制 → 文本识别」查看状态。详见[使用说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。
 
+2026-12-17 17:14 按用户指令重新构建 0.9.3 Setup（31,768,543 字节，SHA-256 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`，源码 `34f715d`），已纳入[用量页接入记录](docs/handoff.md#usage-delivery)和更新后的使用说明。原 `41fc412` 安装包保留在 `dist/history/0.9.3-41fc412/`。
+
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
 [新会话交接](docs/handoff.md) · [用量页跨设备交接与 DeepSeek 提示词](docs/usage-handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
@@ -24,9 +26,9 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对 14 项包内文件。未启动、安装或做功能测试。
+- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。2026-12-17 17:14 重制并纳入用量页。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对 14 项包内文件。未启动、安装或做功能测试。
 - 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复或导入原版 ZIP。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
-- 当前 11 个一级入口已接入 9 个，剩余本地搜索和用量。设备电量页、独立 AI 对话页、独立翻译页和录屏已排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
+- 当前 11 个一级入口已接入 10 个，剩余本地搜索。设备电量页、独立 AI 对话页、独立翻译页和录屏已排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
 
 ### 历史版本
