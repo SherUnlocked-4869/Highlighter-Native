@@ -513,6 +513,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         c if c >= SHORTCUT_GET => return tools::shortcut_request(host, c),
         INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
+        REGION_FOCUS if !STATE.with_borrow(|s| s.game_mode) => {
+            surface::modes::focus_from_home(host, window);
+        }
         CAPTURE
         | FULL_SCREEN_DRAW
         | REGION_PIN..=REGION_SAVE_AS
@@ -521,7 +524,6 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         | REGION_QR
         | REGION_LONG
         | REGION_FULL
-        | REGION_FOCUS
             if !STATE.with_borrow(|s| s.game_mode) =>
         {
             surface::region(host, command);

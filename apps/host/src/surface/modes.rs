@@ -57,6 +57,64 @@ unsafe extern "system" fn delayed(host: HWND, _: u32, id: usize, _: u32) {
     }
 }
 
+fn begin_copy() -> Option<(u32, HWND)> {
+    if long::activate() || session::resume() {
+        return None;
+    }
+    if BUSY.load(Ordering::Acquire) {
+        crate::tools::surface_notice("正在截取焦点窗口");
+        return None;
+    }
+    Some(unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) })
+}
+
+fn application_window(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.is_null()
+            || hwnd == GetDesktopWindow()
+            || hwnd == GetShellWindow()
+            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+        {
+            return false;
+        }
+        let mut class = [0u16; 128];
+        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        n > 0 && !matches!(
+            String::from_utf16_lossy(&class[..n as usize]).as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+        )
+    }
+}
+
+// Only the home launcher itself takes foreground away from the intended
+// application. Never resolve a different target for the tray or a hotkey.
+pub(crate) fn focus_from_home(host: HWND, home: HWND) {
+    let Some(prior) = begin_copy() else { return };
+    if unsafe { GetForegroundWindow() } != home {
+        return crate::tools::surface_notice("前台窗口已切换，已取消截图");
+    }
+    let hidden = match crate::home::hide_for_capture() {
+        Ok(hidden) => hidden,
+        Err(error) => return crate::tools::surface_notice(error),
+    };
+    let target = if hidden.is_some() {
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground == home || !application_window(foreground) {
+            return crate::tools::surface_notice("未找到可截取的应用窗口");
+        }
+        foreground
+    } else {
+        home
+    };
+    // The worker reads this specific HWND with PrintWindow/WGC. Once the
+    // target is locked it no longer depends on the desktop stacking order.
+    copy_window(host, target, prior);
+}
+
 pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
     if cmd & 255 == REGION_DELAY {
         let seconds = if cmd >> 8 == 0 {
@@ -73,14 +131,7 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
         capture(host, false, anchor, cmd);
         return;
     }
-    if long::activate() || session::resume() {
-        return;
-    }
-    if BUSY.load(Ordering::Acquire) {
-        crate::tools::surface_notice("正在截取焦点窗口");
-        return;
-    }
-    let prior = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };
+    let Some(prior) = begin_copy() else { return };
     if cmd == REGION_FULL {
         let Some(r) = placement::monitor(anchor) else {
             return;
@@ -112,6 +163,10 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
         }
         return;
     }
+    copy_window(host, focus, prior);
+}
+
+fn copy_window(host: HWND, focus: HWND, prior: (u32, HWND)) {
     let Some((pid, rect)) = bounds(focus) else {
         crate::tools::surface_notice("无法捕获焦点窗口");
         return;
