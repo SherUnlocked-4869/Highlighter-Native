@@ -8,6 +8,11 @@ use highlighter_host::usage::pricing::{CostState, cost_state};
 use platform_win::locale::usage_text;
 use std::collections::BTreeMap;
 
+#[path = "detail.rs"]
+mod detail;
+#[path = "trend.rs"]
+mod trend;
+
 const PERIOD_TABS: [(Period, &str); 6] = [
     (Period::Today, "config.usage.tab.day"),
     (Period::Last7, "config.usage.kpi.last-7d"),
@@ -283,7 +288,7 @@ impl Usage {
     pub(super) fn clear_all(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return; };
         match store.clear_usage() {
-            Ok(()) => { self.message = Some(u("config.usage.clear-done")); self.summary = None; self.daily = None; self.breakdown_scope = None; self.heatmap = None; self.hourly = None; self.hourly_day = None; self.modal = None; self.reload_queries(cx); }
+            Ok(()) => { self.message = Some(u("config.usage.clear-done")); self.summary = None; self.daily = None; self.breakdown_scope = None; self.heatmap = None; self.dismiss_detail(); self.reload_queries(cx); }
             Err(error) => { self.message = Some(format!("{}：{}", u("config.usage.clear-failed"), error.message())); }
         }
         cx.notify();
@@ -323,7 +328,11 @@ impl Usage {
         let sources = self.sources_card(w, cx);
         dashboard = dashboard.child(self.hit_wrap(&["数据来源与统计设置", "覆盖状态"], sources));
         root = root.child(dashboard);
-        if let Some(granularity) = self.modal { root = root.child(self.modal_card(w, cx, granularity)); }
+        if let Some(detail) = &self.modal {
+            // Give the full-window overlay no footprint in the page's scroll bounds.
+            root = root.child(div().absolute().top_0().left_0().size(px(0.))
+                .child(self.modal_card(detail, w, cx)));
+        }
         root
     }
 
@@ -482,6 +491,7 @@ impl Usage {
                 .child(div().size(px(8.)).rounded_full().bg(gpui::rgb(0xffffff))))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.include_cache = !this.include_cache;
+                this.trend_cursor = None;
                 this.trend_hover = None;
                 cx.notify();
             }));
@@ -525,115 +535,6 @@ impl Usage {
             grid = grid.child(row);
         }
         grid
-    }
-
-    fn trend_metric_value(&self, row: &DailyRow) -> f64 {
-        match self.trend_metric {
-            TrendMetric::Token => display_tokens(&row.totals, self.include_cache) as f64,
-            TrendMetric::Output => row.totals.output_tokens as f64,
-            TrendMetric::Records => row.totals.conversation_count as f64,
-            TrendMetric::Sessions => row.sessions as f64,
-            TrendMetric::Cost => row.cost_cny.unwrap_or(0.0),
-            TrendMetric::Active => row.active_seconds / 60.0,
-        }
-    }
-
-    fn trend_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let rows: Vec<DailyRow> = self.daily.as_ref().map(|d| {
-            let mut rows: Vec<DailyRow> = d.rows.clone();
-            rows.sort_by(|a, b| a.day.cmp(&b.day));
-            let start = rows.len().saturating_sub(90);
-            rows[start..].to_vec()
-        }).unwrap_or_default();
-        let values: Vec<f64> = rows.iter().map(|r| self.trend_metric_value(r)).collect();
-        let max = values.iter().copied().fold(0.0_f64, f64::max);
-        let tooltips: Vec<String> = rows.iter().map(|row| {
-            if self.trend_metric == TrendMetric::Token {
-                let input = row.totals.input_tokens.saturating_add(row.totals.cache_creation_input_tokens);
-                format!("{} · {} {} · {} {} · {} {} · {} {}", row.day,
-                    u("config.usage.trend.input"), full(input), u("config.usage.trend.cache"), full(row.totals.cached_input_tokens),
-                    u("config.usage.trend.output"), full(row.totals.output_tokens), u("config.usage.trend.total"), full(display_tokens(&row.totals, self.include_cache)))
-            } else {
-                let value = match self.trend_metric {
-                    TrendMetric::Output => format!("{} {}", full(row.totals.output_tokens), u("config.usage.dashboard.token")),
-                    TrendMetric::Records => full(row.totals.conversation_count),
-                    TrendMetric::Sessions => full(row.sessions),
-                    TrendMetric::Cost => cost_text(&row.totals, row.cost_cny, row.unpriced_models),
-                    TrendMetric::Active => duration_text(row.active_seconds),
-                    TrendMetric::Token => String::new(),
-                };
-                format!("{} · {}: {}", row.day, u(self.trend_metric.label()), value)
-            }
-        }).collect();
-        let mut header = div().flex().items_center().flex_wrap().gap(px(6.)).justify_between().w_full()
-            .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.daily-trend")));
-        let mut metrics = div().flex().flex_wrap().items_center().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(rgb(0xeef3f8));
-        for (i, metric) in TrendMetric::ALL.iter().enumerate() {
-            let metric = *metric;
-            let active = self.trend_metric == metric;
-            metrics = metrics.child(tab_button(("usage-trend-metric", i), u(metric.label()), active).on_click(cx.listener(move |this, _, _, cx| { this.trend_metric = metric; cx.notify(); })));
-        }
-        let meta_text = if rows.is_empty() { String::new() } else if self.trend_metric == TrendMetric::Cost { if max > 0.0 { cost_amount(max) } else { u("config.usage.dashboard.unpriced") } } else if self.trend_metric == TrendMetric::Active { duration_text(max * 60.0) } else { compact(max.round() as u64) };
-        header = header.child(metrics).child(div().flex().items_center().gap(px(8.)).child(div().text_size(px(11.5)).text_color(muted()).child(meta_text)).child(button("usage-trend-expand", u("config.usage.trend.expand"), false, true).on_click(cx.listener(|this, _, _, cx| this.open_modal(cx)))));
-        let mut chart = div().w_full();
-        if rows.is_empty() {
-            chart = chart.child(div().h(px(86.)).flex().items_center().justify_center().text_size(px(12.)).text_color(muted()).child(u("config.usage.trend.empty")));
-        } else {
-            let bar_h = 86.0_f32;
-            let mut bars = div().h(px(bar_h)).flex().items_end().gap(px(2.)).w_full();
-            for (i, row) in rows.iter().enumerate() {
-                let value = values[i];
-                let h = if max > 0.0 { ((value / max) * f64::from(bar_h)).max(if value > 0.0 { 2.0 } else { 1.0 }) as f32 } else { 1.0 };
-                let mut col = div().id(("usage-trend-col", i)).role(Role::Button).tab_index(0).aria_label(tooltips[i].clone())
-                    .flex_1().h(px(bar_h)).flex().flex_col().justify_end().min_w_0()
-                    .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
-                        if *hovered { this.trend_hover = Some(i); }
-                        else if this.trend_hover == Some(i) { this.trend_hover = None; }
-                        cx.notify();
-                    }));
-                let cost_state_now = cost_state(&row.totals, row.cost_cny, row.unpriced_models);
-                if self.trend_metric == TrendMetric::Cost && cost_state_now == CostState::Unpriced {
-                    col = col.child(div().h(px(16.)).flex().items_center().justify_center().text_size(px(10.)).text_color(muted()).child("?"));
-                } else if self.trend_metric == TrendMetric::Cost && cost_state_now == CostState::Zero {
-                    col = col.child(div().h(px(3.)).w_full().rounded(px(2.)).bg(chart_accent()));
-                } else if self.trend_metric == TrendMetric::Token && self.include_cache {
-                    let input = row.totals.input_tokens.saturating_add(row.totals.cache_creation_input_tokens) as f64;
-                    let cache = row.totals.cached_input_tokens as f64;
-                    let output = row.totals.output_tokens as f64;
-                    let sum = input + cache + output;
-                    let mut stack = div().w_full().h(px(h)).flex().flex_col().justify_end();
-                    if sum > 0.0 {
-                        let inner = |v: f64, color: gpui::Rgba| { div().w_full().min_h(px(0.)).h(px((h as f64 * v / sum).max(if v > 0.0 { 1.0 } else { 0.0 }) as f32)).bg(color) };
-                        stack = stack.child(inner(input, accent())).child(inner(cache, chart_mix(55))).child(inner(output, chart_mix(82)));
-                    } else { stack = stack.child(div().h(px(1.)).w_full().bg(chart_empty())); }
-                    col = col.child(stack);
-                } else {
-                    col = col.child(div().w_full().h(px(h)).rounded(px(2.)).bg(if self.trend_metric == TrendMetric::Cost && cost_state_now == CostState::Partial { rgb(0xc17e21) } else { chart_accent() }));
-                }
-                bars = bars.child(col);
-            }
-            chart = chart.child(bars);
-            let ticks: Vec<usize> = if rows.len() <= 7 { (0..rows.len()).collect() } else { vec![0, rows.len() / 4, rows.len() / 2, (rows.len() * 3) / 4, rows.len() - 1] };
-            let mut axis = div().flex().justify_between().items_center().pt(px(3.)).text_size(px(10.)).text_color(muted());
-            for idx in ticks { axis = axis.child(div().child(rows.get(idx).map(|r| r.day.get(5..).unwrap_or(&r.day).to_owned()).unwrap_or_default())); }
-            chart = chart.child(axis);
-            // Reserve the hint row even when empty: hovering must not change the
-            // card height or shift the sections below it.
-            let hint = self.trend_hover.and_then(|i| tooltips.get(i));
-            chart = chart.child(
-                div().h(px(17.)).w_full().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                    .text_size(px(11.)).text_color(muted())
-                    .when_some(hint, |row, text| row.child(text.clone())),
-            );
-            if self.trend_metric == TrendMetric::Cost {
-                let legend = div().flex().flex_wrap().items_center().gap(px(10.)).text_size(px(10.5)).text_color(muted())
-                    .child(format!("? · {}", u("config.usage.dashboard.unpriced")))
-                    .child(format!("▲ · {}", u("config.usage.cost.partial-legend")))
-                    .child(format!("— · {}", u("config.usage.cost.zero")));
-                chart = chart.child(legend);
-            }
-        }
-        card().flex().flex_col().gap(px(8.)).child(header).child(chart)
     }
 
     fn rankings(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -1228,70 +1129,4 @@ impl Usage {
     }
 
     fn sources_card(&mut self, _w: &Window, cx: &mut Context<Self>) -> Div { self.coverage_card(cx, false) }
-
-    fn modal_card(&mut self, _w: &Window, cx: &mut Context<Self>, granularity: ModalGranularity) -> Div {
-        let mut head = div().flex().items_center().justify_between().flex_wrap().gap(px(6.))
-            .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.trend.modal-eyebrow")));
-        let mut buttons = div().flex().items_center().gap(px(3.)).p(px(2.)).rounded(px(8.)).bg(rgb(0xeef3f8));
-        for (i, (g, key)) in [(ModalGranularity::HalfHour, "config.usage.trend.granularity-30m"), (ModalGranularity::Day, "config.usage.trend.granularity-day"), (ModalGranularity::Month, "config.usage.trend.granularity-month")].into_iter().enumerate() {
-            let g = g;
-            buttons = buttons.child(tab_button(("usage-modal-gran", i), u(key), granularity == g).on_click(cx.listener(move |this, _, _, cx| { this.modal = Some(g); this.load_hourly_if_needed(cx); cx.notify(); })));
-        }
-        head = head.child(buttons).child(button("usage-modal-close", u("config.usage.trend.close"), false, true).on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))));
-        let rows: Vec<(String, u64, u64, u64, u64)> = match granularity {
-            ModalGranularity::HalfHour => self.hourly.as_ref().map(|h| h.rows.iter().map(|r| {
-                let total = if r.totals.billable_total_tokens != 0 { r.totals.billable_total_tokens } else { r.totals.total_tokens };
-                (r.hour.get(11..16).unwrap_or(&r.hour).to_owned(), total, r.totals.input_tokens, 0, r.totals.output_tokens)
-            }).collect()).unwrap_or_default(),
-            ModalGranularity::Day => self.daily.as_ref().map(|d| d.rows.iter().rev().take(90).collect::<Vec<_>>().into_iter().rev().map(|r| {
-                let total = total_with_cache(&r.totals);
-                (r.day.get(5..).unwrap_or(&r.day).to_owned(), total, r.totals.input_tokens, r.totals.cached_input_tokens, r.totals.output_tokens)
-            }).collect()).unwrap_or_default(),
-            ModalGranularity::Month => {
-                let mut months: std::collections::BTreeMap<String, (u64, u64, u64, u64)> = std::collections::BTreeMap::new();
-                if let Some(daily) = &self.daily {
-                    for r in &daily.rows {
-                        let key = r.day.get(..7).unwrap_or(&r.day).to_owned();
-                        let entry = months.entry(key).or_default();
-                        entry.0 = entry.0.saturating_add(total_with_cache(&r.totals));
-                        entry.1 = entry.1.saturating_add(r.totals.input_tokens);
-                        entry.2 = entry.2.saturating_add(r.totals.cached_input_tokens);
-                        entry.3 = entry.3.saturating_add(r.totals.output_tokens);
-                    }
-                }
-                months.into_iter().map(|(m, (t, i, c, o))| (m, t, i, c, o)).collect()
-            }
-        };
-        let max = rows.iter().map(|r| r.1).max().unwrap_or(0);
-        let mut body = div().flex().flex_col().gap(px(8.)).w_full();
-        if rows.is_empty() { body = body.child(div().text_size(px(12.)).text_color(muted()).child(u(if granularity == ModalGranularity::HalfHour { "config.usage.trend.empty-hourly" } else { "config.usage.trend.empty" }))); }
-        else {
-            let mut bars = div().h(px(86.)).flex().items_end().gap(px(2.)).w_full();
-            for (_, total, ..) in &rows {
-                let h = if max > 0 { ((*total as f64 / max as f64) * 86.0).max(if *total > 0 { 2.0 } else { 1.0 }) as f32 } else { 1.0 };
-                bars = bars.child(div().flex_1().min_w_0().h(px(h)).rounded(px(2.)).bg(if *total > 0 { chart_accent() } else { chart_empty() }));
-            }
-            body = body.child(bars);
-            let mut axis = div().flex().justify_between().text_size(px(10.)).text_color(muted());
-            for idx in [0usize, rows.len() / 2, rows.len().saturating_sub(1)] { if let Some((label, ..)) = rows.get(idx) { axis = axis.child(div().child(label.clone())); } }
-            body = body.child(axis);
-        }
-        let totals = self.summary.as_ref().map(|s| s.totals.totals).unwrap_or_default();
-        let active_days = self.daily.as_ref().map(|d| d.rows.iter().filter(|r| active_day(r)).count()).unwrap_or(0);
-        let total_display = display_tokens(&totals, self.include_cache);
-        let stats = div().flex().flex_wrap().gap(px(14.)).text_size(px(11.5)).text_color(muted())
-            .child(div().child(format!("{}: {}", u("config.usage.dashboard.total-with-cache"), compact(total_display))))
-            .child(div().child(format!("{}: {}", u("config.usage.trend.stat-conversations"), full(totals.conversation_count))))
-            .child(div().child(format!("{}: {}", u("config.usage.trend.stat-active-days"), active_days.to_string())));
-        card().flex().flex_col().gap(px(8.)).child(head).child(div().text_size(px(11.5)).text_color(muted()).child(u("config.usage.trend.modal-desc"))).child(stats).child(body)
-    }
-
-    fn load_hourly_if_needed(&mut self, _cx: &mut Context<Self>) {
-        if self.hourly.is_some() { return; }
-        let Some(day) = self.modal_day() else { return; };
-        if let Some(store) = self.store.clone() && let Ok(data) = store.load() && let Ok(spec) = self.make_spec() {
-            self.hourly_day = Some(day.clone());
-            self.hourly = query::hourly(&data, &spec, &day).ok();
-        }
-    }
 }

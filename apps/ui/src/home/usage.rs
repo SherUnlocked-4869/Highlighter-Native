@@ -56,8 +56,18 @@ impl SessionSort {
 enum ViewState { Loading, Disabled, LoadError, Ok, Empty, Absent, Unreadable, Error, Scanning }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ModalGranularity { HalfHour, Day, Month }
+enum ModalGranularity { Hour, Day, Month }
 
+struct TrendDetail {
+    granularity: ModalGranularity,
+    day: String,
+    // Offset from the latest day, in pages of at most 90 days.
+    page: usize,
+    hours: Option<HourlyPayload>,
+    return_focus: FocusHandle,
+}
+
+const TREND_PAGE_DAYS: usize = 90;
 const AUTO_INTERVALS: [u64; 4] = [60_000, 300_000, 900_000, 0];
 
 pub(super) struct Usage {
@@ -89,6 +99,11 @@ pub(super) struct Usage {
     include_cache: bool,
     trend_metric: TrendMetric,
     trend_hover: Option<usize>,
+    trend_cursor: Option<usize>,
+    trend_focus: FocusHandle,
+    expand_focus: FocusHandle,
+    dialog_focus: FocusHandle,
+    close_focus: FocusHandle,
     heat_view: HeatView,
     daily_desc: bool,
     session_sort: SessionSort,
@@ -100,9 +115,9 @@ pub(super) struct Usage {
     daily: Option<DailyPayload>,
     breakdown_scope: Option<BreakdownPayload>,
     heatmap: Option<HeatmapPayload>,
-    hourly: Option<HourlyPayload>,
-    hourly_day: Option<String>,
-    modal: Option<ModalGranularity>,
+    modal: Option<TrendDetail>,
+    hourly_busy: bool,
+    hourly_generation: u64,
     sources: Vec<SourceStatus>,
     last_scan_at: Option<i64>,
     models: Vec<String>,
@@ -148,6 +163,13 @@ impl Usage {
         let store = husage::Store::default_store().ok();
         let load_error = store.is_none().then(|| husage::StoreError::Io.message().to_owned());
         let enabled = settings::enabled(settings::USAGE);
+        // A date navigation button or an empty chart can disappear on refresh.
+        // Keep the keyboard inside the dialog in that case.
+        cx.on_focus_lost(w, |this, w, cx| {
+            if this.visible && this.modal.is_some() {
+                w.focus(&this.close_focus, cx);
+            }
+        }).detach();
         let mut usage = Self {
             store, enabled, loaded: false, load_error, visible: false, scanning: false,
             scan_progress: None, scan_generation: 0, scan_task: None, auto_task: None, auto_generation: 0,
@@ -156,10 +178,15 @@ impl Usage {
             custom_from, custom_to, custom_range: None, custom_error: None,
             source_filter: None, model_filter: None, project_filter: None, project_label: String::new(),
             filters: filter_popup::Picker::new(w, cx), include_cache: true, trend_metric: TrendMetric::Token,
+            trend_cursor: None,
+            trend_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            expand_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            dialog_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
-            summary: None, daily: None, breakdown_scope: None, heatmap: None, hourly: None,
-            hourly_day: None, modal: None, sources: Vec::new(), last_scan_at: None,
+            summary: None, daily: None, breakdown_scope: None, heatmap: None,
+            modal: None, hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             exchange_note: None, scroll: gpui::ScrollHandle::new(), hit_label: None,
             hit_pending: Rc::new(Cell::new(false)), prices: Vec::new(), snapshots: Vec::new(), import_text: None,
@@ -178,6 +205,7 @@ impl Usage {
     /// collection, clears data or changes a filter.
     pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.filters.close();
+        self.dismiss_detail();
         if name == "用量" {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             w.refresh();
@@ -245,11 +273,14 @@ impl Usage {
             return;
         };
         self.trend_hover = None;
+        self.trend_cursor = None;
+        self.hourly_generation = self.hourly_generation.wrapping_add(1);
         self.hit_label = None;
         self.hit_pending.set(false);
         let data = match store.load() {
             Ok(data) => data,
             Err(error) => {
+                self.dismiss_detail();
                 self.load_error = Some(error.message().to_owned());
                 self.loaded = true;
                 return;
@@ -296,8 +327,16 @@ impl Usage {
         } else if self.heatmap.is_some() {
             self.heatmap = None;
         }
-        if let Some(day) = self.hourly_day.clone() {
-            self.hourly = query::hourly(&data, &spec, &day).ok();
+        // A completed scan can also roll the selected range over midnight.
+        // Do not let an earlier request overwrite the new snapshot.
+        if let (Some(detail), Some(days)) = (&mut self.modal, &self.daily) {
+            detail.day = detail.day.clone().clamp(days.from.clone(), days.to.clone());
+            detail.page = detail.page.min(days.rows.len().saturating_sub(1) / TREND_PAGE_DAYS);
+            detail.hours = if detail.granularity == ModalGranularity::Hour {
+                query::hourly(&data, &spec, &detail.day).ok()
+            } else {
+                None
+            };
         }
         cx.notify();
     }
@@ -334,6 +373,7 @@ impl Usage {
         self.visible = false;
         self.stop_auto();
         self.filters.close();
+        self.dismiss_detail();
         self.hit_label = None;
         self.hit_pending.set(false);
         cx.notify();
@@ -533,29 +573,6 @@ impl Usage {
 
     fn set_session_sort(&mut self, sort: SessionSort, cx: &mut Context<Self>) {
         self.session_sort = sort;
-        cx.notify();
-    }
-
-    fn open_modal(&mut self, cx: &mut Context<Self>) {
-        if let Some(day) = self.modal_day() {
-            self.hourly_day = Some(day.clone());
-            let Some(store) = self.store.clone() else { return; };
-            if let Ok(data) = store.load() && let Ok(spec) = self.make_spec() {
-                self.hourly = query::hourly(&data, &spec, &day).ok();
-            }
-            self.modal = Some(ModalGranularity::Day);
-            cx.notify();
-        }
-    }
-
-    fn modal_day(&self) -> Option<String> {
-        let summary = self.summary.as_ref()?;
-        let today = husage::time::today(Self::tz(), Self::now());
-        Some(if summary.to <= today { summary.to.clone() } else { today })
-    }
-
-    fn close_modal(&mut self, cx: &mut Context<Self>) {
-        self.modal = None;
         cx.notify();
     }
 }

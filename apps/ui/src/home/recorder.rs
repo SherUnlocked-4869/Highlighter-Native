@@ -161,6 +161,12 @@ impl Home {
             return;
         }
         if key == "k" && m == gpui::Modifiers::control() {
+            if self.page == 9 && let Some(usage) = &self.usage {
+                usage.update(cx, |usage, cx| {
+                    usage.dismiss_detail();
+                    cx.notify();
+                });
+            }
             self.search
                 .update(cx, |input, cx| input.focus_and_select_all(w, cx));
         } else if self.search.focus_handle(cx).is_focused(w) {

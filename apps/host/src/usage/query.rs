@@ -5,7 +5,7 @@ use super::details::{ActivityRow, DetailStatus, SessionBucket};
 use super::pricing::{CostFields, PriceTable};
 use super::store::UsageData;
 use super::time::{self, DayRange, Period, RangeError, TimeZone};
-use super::types::{Source, Totals};
+use super::types::{Bucket, Source, Totals};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
@@ -139,6 +139,7 @@ pub struct DetailsSummary {
 
 #[derive(Clone, Debug, Default)]
 pub struct DailyRow {
+    /// Local YYYY-MM-DD, YYYY-MM or YYYY-MM-DDTHH:00 for the requested series.
     pub day: String,
     pub totals: Totals,
     pub active_hours: u64,
@@ -159,19 +160,15 @@ pub struct DailyPayload {
     pub from: String,
     pub to: String,
     pub rows: Vec<DailyRow>,
+    /// The full selection, even when the chart only displays its last 90 days.
+    pub months: Vec<DailyRow>,
     pub weekday_hours: Vec<WeekdayHour>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct HourlyRow {
-    pub hour: String,
-    pub totals: Totals,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct HourlyPayload {
     pub day: String,
-    pub rows: Vec<HourlyRow>,
+    pub rows: Vec<DailyRow>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -242,21 +239,31 @@ struct ScopeRow {
     totals: Totals,
 }
 
+fn scoped_ledger<'a>(data: &'a UsageData, spec: &QuerySpec, range: &DayRange) -> impl Iterator<Item = &'a Bucket> {
+    data.buckets.iter().filter(move |row| {
+        spec.includes(row.source) && range.contains_epoch(row.hour_start)
+            && spec.model.as_deref().is_none_or(|model| row.model == model)
+    })
+}
+
+fn scoped_sessions<'a>(data: &'a UsageData, spec: &QuerySpec, range: &DayRange) -> impl Iterator<Item = &'a SessionBucket> {
+    data.details.sessions.iter().filter(move |row| {
+        spec.includes(row.source) && range.contains_epoch(row.hour_start)
+            && spec.model.as_deref().is_none_or(|model| row.model == model)
+            && spec.project.as_deref().is_none_or(|project| row.project == project)
+    })
+}
+
 /// Ledger rows for the selected filters. A project filter uses the detail index,
 /// exactly like the original session-bucket query method.
 fn scoped_rows(data: &UsageData, spec: &QuerySpec, range: &DayRange) -> Vec<ScopeRow> {
     let mut out = Vec::new();
-    if let Some(project) = spec.project.as_deref() {
-        for row in &data.details.sessions {
-            if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
-            if row.project != project { continue; }
-            if let Some(model) = spec.model.as_deref() && row.model != model { continue; }
+    if spec.project.is_some() {
+        for row in scoped_sessions(data, spec, range) {
             out.push(ScopeRow { hour_start: row.hour_start, source: row.source, model: row.model.clone(), totals: row.totals });
         }
     } else {
-        for row in &data.buckets {
-            if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
-            if let Some(model) = spec.model.as_deref() && row.model != model { continue; }
+        for row in scoped_ledger(data, spec, range) {
             out.push(ScopeRow { hour_start: row.hour_start, source: row.source, model: row.model.clone(), totals: row.totals });
         }
     }
@@ -316,95 +323,133 @@ pub fn summary(data: &UsageData, spec: &QuerySpec) -> Result<SummaryPayload, Ran
     })
 }
 
+// Keep borrowed identities only until the final row is materialized. A model
+// can have a price for some days of a month and no price for the others.
+#[derive(Default)]
+struct TrendBucket<'a> {
+    row: DailyRow,
+    hour_mask: u32,
+    sessions: BTreeSet<(Source, &'a str)>,
+    unpriced: BTreeSet<&'a str>,
+}
+
+impl<'a> TrendBucket<'a> {
+    fn new(day: String) -> Self {
+        Self { row: DailyRow { day, ..DailyRow::default() }, ..Self::default() }
+    }
+
+    fn add_usage(&mut self, hour: u16, model: &'a str, totals: &Totals, prices: &PriceTable) {
+        self.row.totals.add(totals);
+        if totals.active() {
+            self.hour_mask |= 1u32 << hour;
+            self.row.active_hours = u64::from(self.hour_mask.count_ones());
+        }
+        if totals.total_tokens == 0 && totals.billable_total_tokens == 0 { return; }
+        // Both daily and hourly keys start with the local effective date.
+        match prices.model_cost(model, totals, self.row.day.get(..10)) {
+            Some(cost) => *self.row.cost_cny.get_or_insert(0.0) += cost,
+            None => { self.unpriced.insert(model); }
+        }
+    }
+
+    fn merge_day(&mut self, day: &Self) {
+        self.row.totals.add(&day.row.totals);
+        self.row.active_hours += day.row.active_hours;
+        self.row.active_seconds += day.row.active_seconds;
+        if let Some(cost) = day.row.cost_cny {
+            *self.row.cost_cny.get_or_insert(0.0) += cost;
+        }
+        self.sessions.extend(day.sessions.iter().copied());
+        self.unpriced.extend(day.unpriced.iter().copied());
+    }
+
+    fn finish(mut self) -> DailyRow {
+        self.row.sessions = self.sessions.len() as u64;
+        self.row.unpriced_models = self.unpriced.len() as u64;
+        self.row
+    }
+}
+
+enum TrendStep { Day, Hour }
+
+/// Scan the selected ledger and session index at most once each. With a
+/// project selected, the session index owns both the usage and the details.
+fn trend_buckets<'a>(
+    data: &'a UsageData, spec: &QuerySpec, range: &DayRange, step: TrendStep,
+) -> Result<(Vec<TrendBucket<'a>>, Vec<WeekdayHour>), RangeError> {
+    let prices = PriceTable::new(&data.prices);
+    let first = time::parse_day(&range.from).ok_or(RangeError::Invalid)?;
+    let mut slots: Vec<TrendBucket<'a>> = match step {
+        TrendStep::Day => (0..range.day_count()).map(|n| TrendBucket::new(time::day_key(first + n))).collect(),
+        TrendStep::Hour => (0..24).map(|h| TrendBucket::new(format!("{}T{h:02}:00", range.from))).collect(),
+    };
+    let mut heat = match step {
+        TrendStep::Day => vec![WeekdayHour::default(); 7 * 24],
+        TrendStep::Hour => Vec::new(),
+    };
+    let mut collect = |epoch: i64, model: &'a str, totals: &Totals, detail: Option<&'a SessionBucket>| {
+        let (y, m, d, hour, ..) = time::zoned_parts(epoch, spec.tz);
+        let Some(local_day) = time::days_from_civil(y, m, d) else { return; };
+        if hour >= 24 || local_day < first { return; }
+        let index = match step {
+            TrendStep::Day => (local_day - first) as usize,
+            TrendStep::Hour if local_day == first => usize::from(hour),
+            TrendStep::Hour => return,
+        };
+        let Some(slot) = slots.get_mut(index) else { return; };
+        if let Some(row) = detail {
+            slot.sessions.insert((row.source, row.session.as_str()));
+            slot.row.active_seconds += row.active_seconds;
+            if spec.project.is_none() { return; }
+        }
+        slot.add_usage(hour, model, totals, &prices);
+        if matches!(step, TrendStep::Day) && totals.active() {
+            let weekday = (local_day + 3).rem_euclid(7) as usize;
+            let cell = &mut heat[weekday * 24 + usize::from(hour)];
+            cell.total = cell.total.saturating_add(totals.display_total(true));
+            cell.without_cache = cell.without_cache.saturating_add(totals.display_total(false));
+        }
+    };
+    if spec.project.is_none() {
+        for row in scoped_ledger(data, spec, range) {
+            collect(row.hour_start, &row.model, &row.totals, None);
+        }
+    }
+    for row in scoped_sessions(data, spec, range) {
+        collect(row.hour_start, &row.model, &row.totals, Some(row));
+    }
+    Ok((slots, heat))
+}
+
 pub fn daily(data: &UsageData, spec: &QuerySpec) -> Result<DailyPayload, RangeError> {
     let range = spec.range()?;
-    let prices = PriceTable::new(&data.prices);
-    let rows = scoped_rows(data, spec, &range);
-    let mut by_hour: BTreeMap<i64, Totals> = BTreeMap::new();
-    for row in &rows { by_hour.entry(row.hour_start).or_default().add(&row.totals); }
-    let mut by_day: BTreeMap<String, (Totals, u64, Option<f64>, BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
-    let mut weekday_hours = vec![WeekdayHour::default(); 7 * 24];
-    for (hour, totals) in &by_hour {
-        let day = time::zoned_day(*hour, spec.tz);
-        if day < range.from || day > range.to { continue; }
-        let entry = by_day.entry(day.clone()).or_insert_with(|| (Totals::default(), 0, None, BTreeSet::new(), BTreeSet::new()));
-        entry.0.add(totals);
-        if totals.active() {
-            entry.1 += 1;
-            let weekday = time::weekday_index(*hour, spec.tz) as usize;
-            let hour_of_day = time::zoned_hour(*hour, spec.tz) as usize;
-            if weekday < 7 && hour_of_day < 24 {
-                let cell = &mut weekday_hours[weekday * 24 + hour_of_day];
-                let total = if totals.total_tokens != 0 { totals.total_tokens } else { totals.billable_total_tokens };
-                cell.total = cell.total.saturating_add(total);
-                cell.without_cache = cell.without_cache.saturating_add(total.saturating_sub(totals.cached_input_tokens));
-            }
+    let (days, weekday_hours) = trend_buckets(data, spec, &range, TrendStep::Day)?;
+    let mut rows = Vec::with_capacity(days.len());
+    let mut months = Vec::new();
+    let mut month = TrendBucket::default();
+    for day in days {
+        // Merge the underlying identity sets before reducing them to counts.
+        // A session spanning midnight counts once in the monthly view.
+        let key = &day.row.day[..7];
+        if month.row.day != key {
+            if !month.row.day.is_empty() { months.push(month.finish()); }
+            month = TrendBucket::new(key.to_owned());
         }
+        month.merge_day(&day);
+        rows.push(day.finish());
     }
-    // Cost has to be folded per (local day, model): an effective date can change
-    // the rate inside the range for the same model.
-    for row in &rows {
-        let day = time::zoned_day(row.hour_start, spec.tz);
-        let Some(entry) = by_day.get_mut(&day) else { continue; };
-        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { continue; }
-        let cost = prices.model_cost(&row.model, &row.totals, Some(&day));
-        let mut costs = CostFields { cost_cny: entry.2, unpriced_models: 0 };
-        costs.add(cost, &row.model, &mut entry.3);
-        entry.2 = costs.cost_cny;
-        if cost.is_none() { entry.4.insert(row.model.clone()); }
-    }
-    let today = time::today(spec.tz, spec.now);
-    let last_fill = if range.to < today { range.to.clone() } else { today };
-    let mut out = Vec::new();
-    let mut cursor = range.from.clone();
-    let mut guard = 0;
-    while cursor <= last_fill && guard < 4000 {
-        let entry = by_day.get(&cursor);
-        out.push(DailyRow {
-            day: cursor.clone(),
-            totals: entry.map_or(Totals::default(), |v| v.0),
-            active_hours: entry.map_or(0, |v| v.1),
-            sessions: 0,
-            active_seconds: 0.0,
-            cost_cny: entry.and_then(|v| v.2),
-            unpriced_models: entry.map_or(0, |v| v.4.len() as u64),
-        });
-        cursor = time::add_days(&cursor, 1);
-        guard += 1;
-    }
-    // Sessions and estimated active time come from the detail index by local day.
-    let mut day_sessions: BTreeMap<String, (BTreeSet<(Source, String)>, f64)> = BTreeMap::new();
-    for row in &data.details.sessions {
-        if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
-        if let Some(model) = spec.model.as_deref() && row.model != model { continue; }
-        if let Some(project) = spec.project.as_deref() && row.project != project { continue; }
-        let day = time::zoned_day(row.hour_start, spec.tz);
-        let entry = day_sessions.entry(day).or_default();
-        entry.0.insert((row.source, row.session.clone()));
-        entry.1 += row.active_seconds;
-    }
-    for row in &mut out {
-        if let Some((sessions, seconds)) = day_sessions.get(&row.day) {
-            row.sessions = sessions.len() as u64;
-            row.active_seconds = *seconds;
-        }
-    }
-    Ok(DailyPayload { from: range.from, to: range.to, rows: out, weekday_hours })
+    if !month.row.day.is_empty() { months.push(month.finish()); }
+    Ok(DailyPayload { from: range.from, to: range.to, rows, months, weekday_hours })
 }
 
 pub fn hourly(data: &UsageData, spec: &QuerySpec, day: &str) -> Result<HourlyPayload, RangeError> {
+    let selected = spec.range()?;
     let (start, end) = time::local_day_bounds(day, spec.tz).ok_or(RangeError::Invalid)?;
+    if day < selected.from.as_str() || day > selected.to.as_str() { return Err(RangeError::Invalid); }
     let range = DayRange { from: day.to_owned(), to: day.to_owned(), start_epoch: start, end_epoch: end };
-    let rows = scoped_rows(data, spec, &range);
-    let mut buckets = vec![Totals::default(); 24];
-    for row in &rows {
-        let hour = time::zoned_hour(row.hour_start, spec.tz) as usize;
-        if hour < 24 { buckets[hour].add(&row.totals); }
-    }
-    let out = buckets.into_iter().enumerate().map(|(hour, totals)| HourlyRow {
-        hour: format!("{day}T{hour:02}:00"), totals,
-    }).collect();
-    Ok(HourlyPayload { day: day.to_owned(), rows: out })
+    // Fixed wall-clock axis. A repeated DST hour is merged, a skipped one stays empty.
+    let (hours, _) = trend_buckets(data, spec, &range, TrendStep::Hour)?;
+    Ok(HourlyPayload { day: day.to_owned(), rows: hours.into_iter().map(TrendBucket::finish).collect() })
 }
 
 pub fn breakdown(data: &UsageData, spec: &QuerySpec) -> Result<BreakdownPayload, RangeError> {
