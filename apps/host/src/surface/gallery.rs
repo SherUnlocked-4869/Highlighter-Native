@@ -11,11 +11,12 @@ mod location;
 mod revision;
 mod rows;
 pub use index::{Ocr, index_access, matches_text};
+pub(super) use layers::Base;
 pub(crate) use layers::MAX_LAYERS;
 pub(crate) use location::checked_local;
 use location::{Folder, directory};
 pub use location::{history_directory, set_history_directory};
-pub(crate) use revision::{Edit, EditInput, IDENTITY, Revision};
+pub(crate) use revision::{Edit, EditInput, IDENTITY, Revision, Saved};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -434,35 +435,13 @@ fn publish(
     small: &[u8],
     encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
 ) -> Result<(), &'static str> {
-    let mut time = SYSTEMTIME::default();
-    unsafe { GetLocalTime(&mut time) };
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
     let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return Ok(());
     }
     let dir = directory(true).map_err(|_| "无法写入截图历史")?;
-    let name = format!(
-        "{}{stamp:020}-{:04}{:02}{:02}{:02}{:02}{:02}-{}-{w}-{h}.png",
-        dir.prefix,
-        time.wYear,
-        time.wMonth,
-        time.wDay,
-        time.wHour,
-        time.wMinute,
-        time.wSecond,
-        source.code()
-    );
-    let path = dir.path.join(name);
+    let path = new_path(&dir, source, w, h)?;
     let thumb = path.with_extension("thumb");
-    if ["png","thumb","tags","ocr"].iter().any(|ext| {
-        !matches!(fs::symlink_metadata(path.with_extension(ext)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-    }) {
-        return Err("历史名称冲突");
-    }
     let side = write_new(&thumb, |mut out| {
         out.write_all(small)?;
         out.flush()
@@ -478,6 +457,33 @@ fn publish(
         item.remove();
     }
     Ok(())
+}
+
+fn new_path(dir: &Folder, source: Source, w: usize, h: usize) -> Result<PathBuf, &'static str> {
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut time) };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!(
+        "{}{stamp:020}-{:04}{:02}{:02}{:02}{:02}{:02}-{}-{w}-{h}.png",
+        dir.prefix,
+        time.wYear,
+        time.wMonth,
+        time.wDay,
+        time.wHour,
+        time.wMinute,
+        time.wSecond,
+        source.code()
+    );
+    let path = dir.path.join(name);
+    if ["png","thumb","tags","ocr"].iter().any(|ext| {
+        !matches!(fs::symlink_metadata(path.with_extension(ext)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }) {
+        return Err("历史名称冲突");
+    }
+    Ok(path)
 }
 
 fn thumbnail(w: usize, h: usize, bytes: &[u8], alpha: bool, top: bool) -> Vec<u8> {

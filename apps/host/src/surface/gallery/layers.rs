@@ -1,6 +1,6 @@
 //! Private, unsafe-to-copy PNG chunk immediately before IEND. The history
-//! writer publishes pixels and editor state in one rename. No second image,
-//! paths, undo history or editable layers go to exports or clipboard DIBs.
+//! writer publishes pixels and editor state in one rename. An editable copy
+//! owns a sealed base in V1. Neither it nor the layers go to exports.
 use super::*;
 use crate::{preferences::Blob, sha256::Sha256};
 use std::cell::RefCell;
@@ -10,13 +10,97 @@ const NAME: [u8; 4] = *b"hnED";
 const MAGIC: [u8; 8] = *b"HNEDIT01";
 const IEND: [u8; 12] = *b"\0\0\0\0IEND\xaeB\x60\x82";
 pub(crate) const MAX_LAYERS: usize = 6 * 1024 * 1024;
-const MAX_SEALED: usize = MAX_LAYERS + 64 * 1024;
+const MAX_PACKED_BASE: usize = 8 * 1024 * 1024;
+const MAX_BASE: usize = 32 * 1024 * 1024;
+const MAX_SEALED: usize = MAX_LAYERS + MAX_PACKED_BASE + 64 * 1024;
 const MAX_PNG: u64 = 140 * 1024 * 1024;
 
 pub(super) fn digest(data: &[u8]) -> Option<[u8; 32]> {
     let mut hash = Sha256::new().ok()?;
     hash.update(data).ok()?;
     hash.finish().ok()
+}
+
+// Only non-redacted, editable copies may ask for the immutable editor DIB.
+// Keep one bounded snapshot off the UI thread, never an HWND or GDI object.
+pub(in crate::surface) struct Base {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) pixels: Vec<u8>,
+}
+
+impl Base {
+    fn len(width: u32, height: u32) -> Option<usize> {
+        let bytes = width.checked_mul(height)?.checked_mul(4)? as usize;
+        (1..=MAX_BASE).contains(&bytes).then_some(bytes)
+    }
+
+    pub(in crate::surface) fn capture(c: &crate::surface::Canvas) -> Option<Self> {
+        use windows_sys::Win32::Graphics::Gdi::{DIBSECTION, GdiFlush, GetObjectW};
+        let a = c.selection;
+        let (width, height) = (a.w as u32, a.h as u32);
+        let len = Self::len(width, height)?;
+        let mut section = DIBSECTION::default();
+        let size = size_of::<DIBSECTION>() as i32;
+        unsafe {
+            if (a.x, a.y) != (0, 0)
+                || GdiFlush() == 0
+                || GetObjectW(c.bmp, size, (&raw mut section).cast()) != size
+                || section.dsBm.bmBits.is_null()
+                || section.dsBm.bmWidth != a.w
+                || section.dsBm.bmWidthBytes != a.w * 4
+                || section.dsBm.bmHeight.unsigned_abs() != height
+                || section.dsBmih.biBitCount != 32
+            {
+                return None;
+            }
+            let pixels = std::slice::from_raw_parts(section.dsBm.bmBits.cast::<u8>(), len).to_vec();
+            Some(Self {
+                width,
+                height,
+                pixels,
+            })
+        }
+    }
+
+    pub(super) fn pack(self, expected: [u8; 32]) -> io::Result<Option<Vec<u8>>> {
+        if digest(&self.pixels) != Some(expected) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut header = self.width.to_le_bytes().to_vec();
+        header.extend(self.height.to_le_bytes());
+        let mut packed = flate2::write::ZlibEncoder::new(header, flate2::Compression::fast());
+        for block in self.pixels.chunks(65536) {
+            packed.write_all(block)?;
+            if packed.get_ref().len() > MAX_PACKED_BASE {
+                return Ok(None);
+            }
+        }
+        let bytes = packed.finish()?;
+        Ok((bytes.len() <= MAX_PACKED_BASE).then_some(bytes))
+    }
+
+    fn unpack(bytes: &[u8]) -> io::Result<Self> {
+        let invalid = io::ErrorKind::InvalidData;
+        if !(9..=MAX_PACKED_BASE).contains(&bytes.len()) {
+            return Err(invalid.into());
+        }
+        let width = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let n = Self::len(width, height).ok_or(invalid)?;
+        let mut pixels = Vec::with_capacity(n);
+        flate2::read::ZlibDecoder::new(&bytes[8..])
+            .take(n as u64 + 1)
+            .read_to_end(&mut pixels)?;
+        if pixels.len() != n {
+            return Err(invalid.into());
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
 }
 
 // The backup importer can normalize a custom HN2 namespace to HN1.
@@ -52,6 +136,7 @@ pub(super) struct Record<'a> {
     pub pixels: [u8; 32],
     pub version: u32,
     pub layers: &'a [u8],
+    pub embedded: Option<&'a [u8]>,
 }
 
 impl Record<'_> {
@@ -75,8 +160,12 @@ impl Record<'_> {
                 .map_err(io::Error::other)?;
             let base = self.anchor.version;
             let entropy = context(self.anchor, self.version, base, image);
-            let mut encoder =
-                flate2::write::ZlibEncoder::new(self.pixels.to_vec(), flate2::Compression::fast());
+            let mut plain = self.pixels.to_vec();
+            if let Some(data) = self.embedded {
+                plain.extend((data.len() as u32).to_le_bytes());
+                plain.extend_from_slice(data);
+            }
+            let mut encoder = flate2::write::ZlibEncoder::new(plain, flate2::Compression::fast());
             encoder.write_all(self.layers)?;
             let sealed = Blob::with_entropy(&encoder.finish()?, true, &entropy)?;
             let size = sealed.data().len();
@@ -172,11 +261,12 @@ pub(super) struct Restored {
     pub anchor: Item,
     pub pixels: [u8; 32],
     pub layers: Vec<u8>,
+    pub embedded: Option<Base>,
 }
 
 pub(super) fn read(head: &Item) -> io::Result<Option<Restored>> {
     let invalid = io::ErrorKind::InvalidData;
-    if head.version == 1 {
+    if head.version == 1 && head.source != Source::History {
         return Ok(None);
     }
     if head.bytes > MAX_PNG {
@@ -186,12 +276,16 @@ pub(super) fn read(head: &Item) -> io::Result<Option<Restored>> {
     let Some(t) = trailer(&mut file)? else {
         return Ok(None);
     };
-    let index = head
-        .previous
-        .iter()
-        .position(|a| a.version == t.anchor)
-        .ok_or(invalid)?;
-    let anchor = head.preview_at(index).ok_or(invalid)?;
+    let anchor = if head.version == 1 && t.anchor == 1 {
+        head.clone()
+    } else {
+        let index = head
+            .previous
+            .iter()
+            .position(|a| a.version == t.anchor)
+            .ok_or(invalid)?;
+        head.preview_at(index).ok_or(invalid)?
+    };
     file.rewind()?;
     let mut hash = Sha256::new().map_err(io::Error::other)?;
     let mut buf = vec![0; 65536];
@@ -216,16 +310,37 @@ pub(super) fn read(head: &Item) -> io::Result<Option<Restored>> {
     let entropy = context(head, head.version, t.anchor, image);
     let plain = Blob::with_entropy(&data[8..8 + t.len - 16], false, &entropy)?;
     let pixels = plain.data().get(..32).ok_or(invalid)?.try_into().unwrap();
+    let mut body = &plain.data()[32..];
+    let embedded = if head.version == 1 {
+        let size = u32::from_le_bytes(body.get(..4).ok_or(invalid)?.try_into().unwrap()) as usize;
+        let base = Base::unpack(body.get(4..4 + size).ok_or(invalid)?)?;
+        body = &body[4 + size..];
+        Some(base)
+    } else {
+        None
+    };
     let mut layers = Vec::new();
-    flate2::read::ZlibDecoder::new(&plain.data()[32..])
+    flate2::read::ZlibDecoder::new(body)
         .take(MAX_LAYERS as u64 + 1)
         .read_to_end(&mut layers)?;
     if !(1..=MAX_LAYERS).contains(&layers.len()) {
         return Err(invalid.into());
     }
+    let embedded = if head.version > 1 && anchor.version == 1 && anchor.source == Source::History {
+        // Later revisions refer only to this copy's V1. A degraded V1 may
+        // also have been edited as a flat image, so require the same digest.
+        read(&anchor)
+            .ok()
+            .flatten()
+            .filter(|saved| saved.pixels == pixels)
+            .and_then(|saved| saved.embedded)
+    } else {
+        embedded
+    };
     Ok(Some(Restored {
         anchor,
         pixels,
         layers,
+        embedded,
     }))
 }

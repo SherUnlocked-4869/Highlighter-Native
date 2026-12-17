@@ -132,9 +132,6 @@ impl Item {
                     && let Ok(version) = digits.parse::<u32>()
                     && version >= 2
                 {
-                    if version > self.version {
-                        break false;
-                    }
                     versions.push(version);
                 }
                 if FindNextFileW(search, &mut data) == 0 {
@@ -154,7 +151,33 @@ impl Item {
     // While either one owns the current PNG, the other can't claim it.
     fn claim(&self, delete: bool) -> Option<(fs::File, Vec<u32>)> {
         let file = self.lock_png(delete)?;
-        Some((file, self.revisions()?))
+        let versions = self.revisions()?;
+        if delete && versions.last().is_some_and(|&v| v > self.version) {
+            return None;
+        }
+        Some((file, versions))
+    }
+
+    // A stale editor may fork only while its source document still exists.
+    // Hold the visible head against deletion, not just the old version.
+    fn newer(&self, versions: &[u32]) -> Result<Option<fs::File>, &'static str> {
+        let Some(&latest) = versions.last().filter(|&&v| v > self.version) else {
+            return Ok(None);
+        };
+        let path = self.path_for(latest);
+        let mut head = Item::parse(
+            &self.folder,
+            path.file_name().and_then(|s| s.to_str()).ok_or(CHANGED)?,
+            stamp(&path).map_err(|_| CHANGED)?,
+        )
+        .ok_or(CHANGED)?;
+        let file = head.lock_png(false).ok_or(CHANGED)?;
+        if !head.dimensions(&path)
+            || head.revisions().and_then(|v| v.last().copied()) != Some(latest)
+        {
+            return Err(CHANGED);
+        }
+        Ok(Some(file))
     }
 
     fn lock_png(&self, delete: bool) -> Option<fs::File> {
@@ -287,10 +310,15 @@ impl EditInput {
     ) -> Result<Self, &'static str> {
         let mut degraded = false;
         let restored = match layers::read(head) {
-            Ok(Some(saved)) => {
-                let image = decode(&saved.anchor)
-                    .ok()
-                    .filter(|data| layers::digest(data) == Some(saved.pixels));
+            Ok(Some(mut saved)) => {
+                let image = if let Some(base) = saved.embedded {
+                    saved.anchor.width = base.width;
+                    saved.anchor.height = base.height;
+                    Some(base.pixels)
+                } else {
+                    decode(&saved.anchor).ok()
+                }
+                .filter(|data| layers::digest(data) == Some(saved.pixels));
                 degraded = image.is_none();
                 image.map(|data| (saved.anchor, data, saved.pixels, saved.layers))
             }
@@ -344,6 +372,9 @@ pub(crate) struct Edit {
     anchor: Arc<Item>,
     pixels: [u8; 32],
     pub(crate) output: (u32, u32),
+    // A flattened copy's canvas still has the original layers until closed.
+    // Never replay those commands over the new, already composited V1.
+    pub(crate) flat_only: bool,
     panel: usize,
     pid: u32,
 }
@@ -361,6 +392,12 @@ pub(crate) struct Revision {
     layers: Option<Arc<Vec<u8>>>,
 }
 
+pub(crate) enum Saved {
+    Updated,
+    Copy(Edit),
+    Conflict,
+}
+
 impl Edit {
     pub(crate) fn open(
         identity: &[u8],
@@ -376,12 +413,16 @@ impl Edit {
         let folder = Arc::new(directory(false).ok()?);
         let item = Item::from_identity(&identity[..ITEM_ID], &folder)?;
         let anchor = Item::from_identity(&identity[ITEM_ID..2 * ITEM_ID], &folder)?;
+        let embedded = !layers.is_empty()
+            && anchor.version == 1
+            && anchor.source == Source::History
+            && layers::dependency(&anchor.original()?).ok() == Some(Some(1));
         if item.document_id() != anchor.document_id()
-            || (anchor.width, anchor.height) != (width, height)
+            || (!embedded && (anchor.width, anchor.height) != (width, height))
             || if layers.is_empty() {
                 anchor.id != item.id
             } else {
-                anchor.version >= item.version
+                anchor.version >= item.version && !embedded
             }
         {
             return None;
@@ -393,6 +434,7 @@ impl Edit {
         };
         Some(Self {
             output: (item.width, item.height),
+            flat_only: false,
             current: Arc::new(Mutex::new(Head {
                 item,
                 committed: 0,
@@ -421,7 +463,7 @@ impl Edit {
         static REQUESTS: AtomicU64 = AtomicU64::new(0);
         Revision {
             edit: self.clone(),
-            layers: layers.map(Arc::new),
+            layers: layers.filter(|_| !self.flat_only).map(Arc::new),
             order: REQUESTS.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
@@ -452,12 +494,121 @@ impl Revision {
         self.layers.as_ref().map_or(0, |v| v.len())
     }
 
+    pub(in crate::surface) fn save_copy(
+        &self,
+        frame: (u32, u32, &[u8]),
+        alpha: bool,
+        source: Option<Base>,
+        marked: bool,
+    ) -> Result<Saved, &'static str> {
+        let (w, h, pixels) = frame;
+        if w == 0
+            || h == 0
+            || u64::from(w) * u64::from(h) > 33_554_432
+            || pixels.len() != w as usize * h as usize * 4
+        {
+            return Err("截图超过历史上限");
+        }
+        if !enabled() {
+            return Err("截图历史已关闭，未保存");
+        }
+        // Preserve the 140 MiB reader budget including the private chunk,
+        // PNG row filters and incompressible images. Redactions have no base.
+        let packed = match source {
+            Some(source) if self.layers.is_some() && pixels.len() <= 120 * 1024 * 1024 => {
+                source.pack(self.edit.pixels).map_err(|_| CHANGED)?
+            }
+            _ => None,
+        };
+        let editable = self.layers.as_deref().zip(packed.as_deref());
+        let digest = match editable {
+            Some((layers, _)) => Some(layers::digest(layers).ok_or(CHANGED)?),
+            None => None,
+        };
+        let _writer = WRITER.lock().map_err(|_| CHANGED)?;
+        let state = self.edit.current.lock().map_err(|_| CHANGED)?;
+        let base = &state.item;
+        let (_claim, versions) = base.claim(false).ok_or(CHANGED)?;
+        let _head = base.newer(&versions)?;
+        let _anchor = if editable.is_some() && self.edit.anchor.version != base.version {
+            Some(self.edit.anchor.lock_png(false).ok_or(CHANGED)?)
+        } else {
+            None
+        };
+        if !enabled() {
+            return Err("截图历史已关闭，未保存");
+        }
+        let path = new_path(&base.folder, Source::History, w as usize, h as usize)?;
+        let name = path.file_name().and_then(|v| v.to_str()).ok_or(CHANGED)?;
+        let mut item = Item::parse(&base.folder, name, (0, 0)).ok_or(CHANGED)?;
+        if !item.revisions().is_some_and(|v| v.is_empty()) {
+            return Err("历史名称冲突");
+        }
+        write_new(&path, |out| {
+            if let Some((layers, embedded)) = editable {
+                layers::Record {
+                    anchor: &item,
+                    pixels: self.edit.pixels,
+                    version: 1,
+                    layers,
+                    embedded: Some(embedded),
+                }
+                .encode(frame, alpha, false, out)?;
+            } else {
+                save::encode_frame(frame, alpha, false, out)?;
+            }
+            if !enabled() || base.original().is_none() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })?;
+        (item.bytes, item.modified) = stamp(&path).map_err(|_| CHANGED)?;
+        let _copy = item.lock_png(false).ok_or(CHANGED)?;
+        let small = thumbnail(w as usize, h as usize, pixels, alpha, false);
+        let _ = write_new(&path.with_extension("thumb"), |mut out| {
+            out.write_all(&small)?;
+            out.flush()
+        });
+
+        // Retention cannot remove either side of this explicit fork.
+        if let Ok(folder) = directory(false)
+            && folder == *item.folder
+            && let Ok(items) = scan(folder, false)
+        {
+            let excess = items.len().saturating_sub(limit() as usize);
+            for old in items
+                .into_iter()
+                .rev()
+                .filter(|i| {
+                    i.document_id() != base.document_id() && i.document_id() != item.document_id()
+                })
+                .take(excess)
+            {
+                old.remove();
+            }
+        }
+        let copy = Edit {
+            current: Arc::new(Mutex::new(Head {
+                item: item.clone(),
+                committed: self.order,
+                layers: digest,
+            })),
+            anchor: Arc::new(item),
+            output: (w, h),
+            flat_only: self.edit.flat_only
+                || (editable.is_none() && (marked || self.layers.is_some())),
+            ..self.edit.clone()
+        };
+        copy.notify();
+        Ok(Saved::Copy(copy))
+    }
+
     pub(crate) fn save(
         &self,
         frame: (u32, u32, &[u8]),
         alpha: bool,
         top: bool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Saved, &'static str> {
         let (w, h, pixels) = frame;
         if w == 0
             || h == 0
@@ -475,15 +626,15 @@ impl Revision {
         } = &mut *state;
         // A later Copy or Pin job can finish before a queued Ctrl+S.
         if *committed >= self.order {
-            return Ok(());
+            return Ok(Saved::Updated);
         }
         if !enabled() {
             return Err("截图历史已关闭，未保存");
         }
-        if base.version >= MAX_VERSION {
-            return Err("版本号已达上限，请另存图片");
-        }
         let (_claim, versions) = base.claim(false).ok_or(CHANGED)?;
+        if base.newer(&versions)?.is_some() || base.version >= MAX_VERSION {
+            return Ok(Saved::Conflict);
+        }
         let anchor = &self.edit.anchor;
         let _anchor = if self.layers.is_some() && anchor.version != base.version {
             Some(anchor.lock_png(false).ok_or(CHANGED)?)
@@ -499,7 +650,7 @@ impl Revision {
         // commands before encoding instead of rotating an unchanged version.
         if digest.is_some() && digest == *previous {
             *committed = self.order;
-            return Ok(());
+            return Ok(Saved::Updated);
         }
         let old = base.original().ok_or(CHANGED)?;
         let next = base.version + 1;
@@ -508,6 +659,9 @@ impl Revision {
         if ["thumb", "ocr", "tags"].into_iter().any(|ext| {
             !matches!(fs::symlink_metadata(path.with_extension(ext)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         }) {
+            if base.newer(&base.revisions().ok_or(CHANGED)?)?.is_some() {
+                return Ok(Saved::Conflict);
+            }
             return Err("新版本文件已存在，请刷新截图历史");
         }
         let result = write_changed(&path, Some(&old), |out| {
@@ -517,6 +671,7 @@ impl Revision {
                     pixels: self.edit.pixels,
                     version: next,
                     layers,
+                    embedded: None,
                 }
                 .encode(frame, alpha, top, out)?;
             } else {
@@ -527,6 +682,9 @@ impl Revision {
             }
             Ok(())
         });
+        if result.is_err() && base.newer(&base.revisions().ok_or(CHANGED)?)?.is_some() {
+            return Ok(Saved::Conflict);
+        }
         if result? {
             (base.bytes, base.modified) = stamp(&path).map_err(|_| CHANGED)?;
             base.id = path
@@ -549,6 +707,6 @@ impl Revision {
             self.edit.notify();
         }
         *committed = self.order;
-        Ok(())
+        Ok(Saved::Updated)
     }
 }

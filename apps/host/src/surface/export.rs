@@ -8,11 +8,16 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub(super) const TIMER: usize = 102;
 type Outcome = Result<(), &'static str>;
+enum Completed {
+    File,
+    Table(Workbook),
+    History(gallery::Saved),
+}
 struct Job {
     window: HWND,
     success: &'static str,
     close_on_success: bool,
-    worker: thread::JoinHandle<Result<Option<Workbook>, &'static str>>,
+    worker: thread::JoinHandle<Result<Completed, &'static str>>,
 }
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
@@ -110,16 +115,17 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
             }?;
             if let Some(revision) = revision {
                 let failed = "PNG 已保存，历史版本未写入，请刷新截图历史";
-                revision
+                return revision
                     .ok()
                     .flatten()
                     .ok_or(failed)?
                     .save(image.frame(), image.alpha, false)
-                    .map_err(|_| failed)?;
+                    .map(Completed::History)
+                    .map_err(|_| failed);
             } else if let Some(source) = archive {
                 gallery::saved(&image, source);
             }
-            Ok(None)
+            Ok(Completed::File)
         }) {
         Ok(worker) => {
             if updating {
@@ -193,6 +199,24 @@ pub(super) fn document_job(
     hwnd: HWND,
     success: &'static str,
     run: impl FnOnce() -> Result<Option<Workbook>, &'static str> + Send + 'static,
+) -> Outcome {
+    schedule(hwnd, success, move || {
+        run().map(|book| book.map_or(Completed::File, Completed::Table))
+    })
+}
+
+pub(super) fn history_job(
+    hwnd: HWND,
+    success: &'static str,
+    run: impl FnOnce() -> Result<gallery::Saved, &'static str> + Send + 'static,
+) -> Outcome {
+    schedule(hwnd, success, move || run().map(Completed::History))
+}
+
+fn schedule(
+    hwnd: HWND,
+    success: &'static str,
+    run: impl FnOnce() -> Result<Completed, &'static str> + Send + 'static,
 ) -> Outcome {
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
@@ -292,8 +316,10 @@ pub(super) fn progress(hwnd: HWND) {
         unsafe {
             KillTimer(hwnd, TIMER);
         }
+        let mut target = None;
+        let mut success = job.success;
         let result = match job.worker.join().unwrap_or(Err("保存线程异常结束")) {
-            Ok(Some(workbook)) => {
+            Ok(Completed::Table(workbook)) => {
                 if !session::foreground(hwnd) {
                     feedback(hwnd, Err("请返回原窗口重新识别表格"), "");
                     return;
@@ -319,10 +345,31 @@ pub(super) fn progress(hwnd: HWND) {
                 }
                 return;
             }
-            Ok(None) => Ok(()),
+            Ok(Completed::History(gallery::Saved::Copy(edit))) => {
+                if edit.flat_only {
+                    success = pick(
+                        "已切换到合成图副本，标注不再分层保存",
+                        "Editing the flattened copy. Layers will not be saved.",
+                        "已切換至合成圖副本，標註不再分層儲存",
+                    );
+                }
+                target = Some(edit);
+                Ok(())
+            }
+            Ok(Completed::History(gallery::Saved::Conflict)) => {
+                if reannotate::conflict(hwnd) {
+                    return;
+                }
+                Err(pick(
+                    "截图历史版本冲突，已保留编辑内容",
+                    "History changed. Your edits are still open.",
+                    "截圖歷史版本衝突，已保留編輯內容",
+                ))
+            }
+            Ok(Completed::File | Completed::History(gallery::Saved::Updated)) => Ok(()),
             Err(message) => Err(message),
         };
-        let close_editor = reannotate::saved(hwnd, result.is_ok());
+        let close_editor = reannotate::saved(hwnd, result.is_ok(), target);
         if result.is_ok()
             && (job.close_on_success || close_editor)
             && session::foreground(hwnd)
@@ -333,7 +380,7 @@ pub(super) fn progress(hwnd: HWND) {
             }
             return;
         }
-        feedback(hwnd, result, job.success);
+        feedback(hwnd, result, success);
     }
 }
 

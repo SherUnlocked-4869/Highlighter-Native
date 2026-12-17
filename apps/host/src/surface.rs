@@ -528,6 +528,8 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 && c.pass.interactive()
                 && !c.editor.composing
                 && !c.editor.busy()
+                && (!(output(action) || transfer(action) || action == Action::SkipHistory)
+                    || !reannotate::saving(c))
                 && (!c.pinned
                     || matches!(
                         action,
@@ -1415,7 +1417,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     let shift = GetKeyState(VK_SHIFT.into()) < 0;
                     match wp as u16 {
                         VK_C => dispatch(hwnd, Action::Copy, None, shift),
-                        VK_S if reannotate::history(hwnd) => reannotate::save_history(hwnd, false),
+                        VK_S if reannotate::history(hwnd) => {
+                            reannotate::save_history(hwnd, false, shift)
+                        }
                         VK_S => execute(hwnd, Action::Save),
                         VK_I if shift => execute(hwnd, Action::Collect),
                         VK_O if shift => execute(hwnd, Action::Recognize),

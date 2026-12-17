@@ -101,7 +101,7 @@ impl Writes {
 
     fn write(self, frame: (u32, u32, &[u8]), alpha: bool, top: bool) {
         if let Some(revision) = &self.revision {
-            if self.history && revision.save(frame, alpha, top).is_err() {
+            if self.history && !matches!(revision.save(frame, alpha, top), Ok(Saved::Updated)) {
                 failure();
             }
             return;

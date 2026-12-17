@@ -85,6 +85,7 @@ pub(super) struct Session {
     // History has no pin to restore. Its canvas owns the immutable base.
     target: Option<Target>,
     document: Option<gallery::Edit>,
+    is_copy: bool,
     clean: u64,
     saving: Option<(u64, bool)>,
     prompting: bool,
@@ -149,7 +150,17 @@ impl Session {
                     SetBkMode(dc, TRANSPARENT as i32);
                     SetTextColor(dc, 0xffffff);
                     dib::select_caption_font(dc);
-                    let mut title = wide(tr("正在编辑历史截图    Ctrl+S 保存新版本    Esc 退出"));
+                    let label = if self.is_copy {
+                        pick("编辑副本", "Editing copy", "編輯副本")
+                    } else {
+                        pick("历史截图", "History", "歷史截圖")
+                    };
+                    let shortcuts = pick(
+                        "Ctrl+S 保存    Ctrl+Shift+S 存副本    Esc 退出",
+                        "Ctrl+S Save    Ctrl+Shift+S Save copy    Esc Exit",
+                        "Ctrl+S 儲存    Ctrl+Shift+S 存副本    Esc 結束",
+                    );
+                    let mut title = wide(&format!("{label}    {shortcuts}"));
                     DrawTextW(
                         dc,
                         title.as_mut_ptr(),
@@ -273,6 +284,7 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
     edit.editor.reedit = Some(Session {
         target,
         document: None,
+        is_copy: false,
         clean: if target.is_none() {
             edit.editor.content_key()
         } else {
@@ -356,10 +368,16 @@ pub(super) fn revision(hwnd: HWND) -> Result<Option<gallery::Revision>, &'static
         let Some(document) = c.editor.reedit.as_ref().and_then(|s| s.document.as_ref()) else {
             return Ok(None);
         };
-        Ok(Some(
-            document.request(c.editor.history_layers(c.selection)?),
-        ))
+        Ok(Some(document.request(layers(c, document)?)))
     })
+}
+
+fn layers(c: &Canvas, document: &gallery::Edit) -> Result<Option<Vec<u8>>, &'static str> {
+    if document.flat_only {
+        Ok(None)
+    } else {
+        c.editor.history_layers(c.selection)
+    }
 }
 
 pub(super) fn history(hwnd: HWND) -> bool {
@@ -446,7 +464,7 @@ pub(super) fn close(hwnd: HWND) {
                 return;
             }
             if writable && answer == IDYES {
-                save_history(hwnd, true);
+                save_history(hwnd, true, false);
                 return;
             }
             if answer != (if writable { IDNO } else { IDYES }) {
@@ -461,7 +479,7 @@ pub(super) fn close(hwnd: HWND) {
 
 // Only the export slot owned by this editor can complete a Ctrl+S.
 // A newer edit while the worker writes must survive a delayed success.
-pub(super) fn saved(hwnd: HWND, success: bool) -> bool {
+pub(super) fn saved(hwnd: HWND, success: bool, target: Option<gallery::Edit>) -> bool {
     CANVASES.with_borrow_mut(|all| {
         let Some(c) = all.get_mut(&hwnd) else {
             return false;
@@ -475,6 +493,10 @@ pub(super) fn saved(hwnd: HWND, success: bool) -> bool {
         if !success {
             return false;
         }
+        if let Some(copy) = target {
+            session.document = Some(copy);
+            session.is_copy = true;
+        }
         session.clean = key;
         close && !c.editor.busy() && !c.editor.composing && c.editor.content_key() == key
     })
@@ -487,7 +509,69 @@ pub(super) fn track_save(c: &mut Canvas, close: bool) {
     }
 }
 
-pub(super) fn save_history(hwnd: HWND, close: bool) {
+pub(super) fn saving(c: &Canvas) -> bool {
+    c.editor
+        .reedit
+        .as_ref()
+        .is_some_and(|s| s.saving.is_some() || s.prompting)
+}
+
+// Prompt only for a verified newer head. A missing, replaced or locked file
+// is an error, never permission to recreate an entry the user deleted.
+pub(super) fn conflict(hwnd: HWND) -> bool {
+    if !session::foreground(hwnd) || !gallery::enabled() {
+        return false;
+    }
+    let Some((bitmap, key, close)) = CANVASES.with_borrow_mut(|all| {
+        let c = all.get_mut(&hwnd)?;
+        if c.editor.busy() || c.editor.composing || c.editor.skip_history {
+            return None;
+        }
+        let current = c.editor.content_key();
+        let s = c.editor.reedit.as_mut()?;
+        let (key, close) = s.saving.take()?;
+        if s.prompting || key != current {
+            return None;
+        }
+        s.prompting = true;
+        Some((c.bmp, key, close))
+    }) else {
+        return false;
+    };
+    let answer = unsafe {
+        MessageBoxW(
+            hwnd,
+            wide(pick(
+                "无法追加到原版本。将当前修改另存为新的截图历史记录吗？选择“否”继续编辑。",
+                "The original version cannot be updated. Save your changes as a new history entry? Choose No to keep editing.",
+                "無法附加至原版本。要將目前修改另存為新的截圖歷史記錄嗎？選擇「否」繼續編輯。",
+            )).as_ptr(),
+            wide(tr("截图历史")).as_ptr(),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+        )
+    };
+    let Some(current) = CANVASES.with_borrow_mut(|all| {
+        let c = all.get_mut(&hwnd).filter(|c| c.bmp == bitmap)?;
+        let s = c.editor.reedit.as_mut()?;
+        s.prompting = false;
+        Some(
+            s.saving.is_none()
+                && !c.editor.busy()
+                && !c.editor.composing
+                && c.editor.content_key() == key,
+        )
+    }) else {
+        // The dialog's nested message loop already closed this editor.
+        return true;
+    };
+    if current && answer == IDYES && session::foreground(hwnd) {
+        save_history(hwnd, close, true);
+        return true;
+    }
+    false
+}
+
+pub(super) fn save_history(hwnd: HWND, close: bool, copy: bool) {
     if !session::foreground(hwnd) {
         return;
     }
@@ -509,22 +593,37 @@ pub(super) fn save_history(hwnd: HWND, close: bool) {
         } else if let Some(document) = c.editor.reedit.as_ref().and_then(|s| s.document.as_ref())
             && let Some(image) = Snapshot::finished(c)
         {
-            let layers = match c.editor.history_layers(c.selection) {
+            let layers = match layers(c, document) {
                 Ok(layers) => layers,
                 Err(message) => {
                     c.editor.status = Some(message);
                     return;
                 }
             };
-            let message = if layers.is_none() && c.editor.marked() {
+            let marked = c.editor.marked();
+            let message = if copy {
+                pick(
+                    "已另存并切换到副本",
+                    "Saved and switched to the copy",
+                    "已另存並切換至副本",
+                )
+            } else if document.flat_only || (layers.is_none() && marked) {
                 "已保存合成图，标注不可单独编辑"
             } else {
                 "已保存到截图历史，原图保留"
             };
+            let source = if copy && layers.is_some() {
+                gallery::Base::capture(c)
+            } else {
+                None
+            };
             let revision = document.request(layers);
-            match export::document_job(hwnd, message, move || {
-                revision.save(image.frame(), image.alpha, false)?;
-                Ok(None)
+            match export::history_job(hwnd, message, move || {
+                if copy {
+                    revision.save_copy(image.frame(), image.alpha, source, marked)
+                } else {
+                    revision.save(image.frame(), image.alpha, false)
+                }
             }) {
                 Ok(()) => {
                     track_save(c, close);
