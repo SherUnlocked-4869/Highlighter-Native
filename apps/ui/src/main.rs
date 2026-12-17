@@ -8,6 +8,7 @@ mod file_pin;
 mod frames;
 mod home;
 mod input;
+mod local_search;
 #[cfg(feature = "input-probe")]
 mod input_probe;
 mod palette;
@@ -722,6 +723,10 @@ fn main() {
         .is_some_and(|arg| arg == "--split-ui")
     {
         split::launch();
+        return;
+    }
+    if std::env::args_os().skip(1).eq(["--local-search-ui"]) {
+        local_search::launch();
         return;
     }
     if std::env::args_os().any(|arg| arg == "--clipboard") {

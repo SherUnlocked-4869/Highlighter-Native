@@ -7,6 +7,7 @@ mod general;
 mod native;
 mod pages;
 mod panels;
+mod search;
 mod shell;
 mod tray;
 mod usage;
@@ -103,6 +104,7 @@ fn common(key: &str) -> Option<(&'static str, &'static str)> {
         .or_else(|| backups::lookup(key))
         .or_else(|| pages::lookup(key))
         .or_else(|| usage::lookup(key))
+        .or_else(|| search::lookup(key))
 }
 
 // Short labels take precedence in space-constrained tools. For instance,

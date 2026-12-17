@@ -1,0 +1,1477 @@
+//! Standalone local search panel. Queries Everything through the read-only host
+//! client on the background executor, keeps the query window warm while hidden,
+//! and releases its process after one minute out of view.
+use super::*;
+use gpui::{
+    AnyElement, Bounds, Context, Div, EntityInputHandler, HighlightStyle, ImageFormat,
+    KeyDownEvent, MouseButton, Role, ScrollStrategy, Stateful, StyledText, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    uniform_list,
+};
+use highlighter_host::local_search::{self as search, Preview, QueryResult, SearchItem, Status};
+use highlighter_host::settings::search::{self as search_settings, SearchSettings};
+use platform_win::locale::tr;
+use crate::{home::{self, note}, palette::Palette};
+use std::{
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{FILETIME, SYSTEMTIME},
+    Storage::FileSystem::FileTimeToLocalFileTime,
+    System::Time::FileTimeToSystemTime,
+    UI::WindowsAndMessaging::{SW_HIDE, ShowWindow},
+};
+
+const RECLAIM_AFTER: Duration = Duration::from_secs(60);
+
+fn sort_label(mode: &str) -> &'static str {
+    match mode {
+        "modified-asc" => "按修改时间升序",
+        "name-asc" => "按名称升序",
+        "name-desc" => "按名称降序",
+        "path-asc" => "按路径升序",
+        "path-desc" => "按路径降序",
+        "size-asc" => "按大小升序",
+        "size-desc" => "按大小降序",
+        _ => "按修改时间降序",
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes == 0 {
+        return String::new();
+    }
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut index = 0;
+    while value >= 1024. && index + 1 < units.len() {
+        value /= 1024.;
+        index += 1;
+    }
+    if index == 0 {
+        format!("{} {}", bytes, units[index])
+    } else {
+        format!("{value:.1} {}", units[index])
+    }
+}
+
+fn format_time(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let ticks = ms
+        .saturating_add(11_644_473_600_000)
+        .saturating_mul(10_000);
+    let filetime = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut local = FILETIME::default();
+    let mut st = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToLocalFileTime(&filetime, &mut local) == 0
+            || FileTimeToSystemTime(&local, &mut st) == 0
+        {
+            return String::new();
+        }
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute
+    )
+}
+
+fn lower_with_map(text: &str) -> (String, Vec<usize>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len() + 1);
+    for (offset, ch) in text.char_indices() {
+        for lowered in ch.to_lowercase() {
+            lower.push(lowered);
+            for _ in 0..lowered.len_utf8() {
+                map.push(offset);
+            }
+        }
+    }
+    map.push(text.len());
+    (lower, map)
+}
+fn merge_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if range.start >= range.end {
+            continue;
+        }
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+            continue;
+        }
+        merged.push(range);
+    }
+    merged
+}
+/// Use Everything's marker pairs when present, otherwise search the keyword
+/// terms locally, matching the original renderer's fallback.
+fn highlight_ranges(text: &str, highlighted: &str, keyword: &str) -> Vec<Range<usize>> {
+    for marker in ['\x1f', '*'] {
+        if !highlighted.contains(marker) {
+            continue;
+        }
+        let parts: Vec<&str> = highlighted.split(marker).collect();
+        if parts.len() >= 2 && (parts.len() - 1) % 2 == 0 {
+            let mut ranges = Vec::new();
+            let mut offset = 0usize;
+            for (index, part) in parts.iter().enumerate() {
+                if !part.is_empty() {
+                    if index % 2 == 1 {
+                        ranges.push(offset..offset + part.len());
+                    }
+                    offset += part.len();
+                }
+            }
+            if !ranges.is_empty() {
+                return ranges;
+            }
+        }
+    }
+    let mut terms: Vec<String> = keyword
+        .split([' ', '|', '\t', '\r', '\n'])
+        .map(|term| term.trim_matches(|c| c == '"' || c == '\'').trim().to_lowercase())
+        .filter(|term| {
+            !term.is_empty() && !term.contains(':') && !term.contains('*') && !term.chars().all(|c| c == '\\' || c == '/')
+        })
+        .collect();
+    terms.sort_by_key(|term| std::cmp::Reverse(term.len()));
+    terms.dedup();
+    if terms.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let (lower, map) = lower_with_map(text);
+    let mut ranges = Vec::new();
+    for term in terms {
+        for (start, _) in lower.match_indices(&term) {
+            let end = start + term.len();
+            if let (Some(&a), Some(&b)) = (map.get(start), map.get(end)) {
+                ranges.push(a..b);
+            }
+        }
+    }
+    merge_ranges(ranges)
+}
+fn highlighted_text(text: String, highlighted: &str, keyword: &str, tone: gpui::Rgba) -> StyledText {
+    let ranges = highlight_ranges(&text, highlighted, keyword);
+    let styled = StyledText::new(text);
+    if ranges.is_empty() {
+        return styled;
+    }
+    let style = HighlightStyle {
+        color: Some(tone.into()),
+        font_weight: Some(gpui::FontWeight::BOLD),
+        ..Default::default()
+    };
+    styled.with_highlights(ranges.into_iter().map(|range| (range, style)))
+}
+
+fn image_format(extension: &str) -> Option<ImageFormat> {
+    match extension {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "webp" => Some(ImageFormat::Webp),
+        "gif" => Some(ImageFormat::Gif),
+        "svg" => Some(ImageFormat::Svg),
+        "bmp" => Some(ImageFormat::Bmp),
+        "ico" => Some(ImageFormat::Ico),
+        _ => None,
+    }
+}
+fn preview_reason(reason: Option<&str>) -> String {
+    let key = match reason {
+        Some("directory") => "这是一个文件夹，不提供内容预览",
+        Some("binary") => "二进制文件，无法以文本预览",
+        Some("empty") => "文件为空",
+        Some("unsupported") => "此文件类型暂不支持内容预览",
+        Some("image-too-large") => "图片超过大小上限，未加载预览",
+        Some("unreadable") | Some("missing") | Some("invalid-path") => "无法读取此文件",
+        _ => "无法读取此文件",
+    };
+    tr(key).to_owned()
+}
+fn translate_search_error(message: &str) -> String {
+    if let Some(rest) = message.strip_prefix("Everything 查询失败：") {
+        return format!("{}：{rest}", tr("查询失败"));
+    }
+    if message.starts_with("Everything 返回了无法解析的结果：") {
+        return tr("查询失败").to_owned();
+    }
+    tr(message).to_owned()
+}
+
+struct PreviewState {
+    name: String,
+    path: String,
+    loading: bool,
+    payload: Option<Preview>,
+    image: Option<Arc<gpui::Image>>,
+}
+
+pub(super) struct Search {
+    focus: FocusHandle,
+    palette: Palette,
+    input: Entity<input::TextInput>,
+    keyword: String,
+    settings: SearchSettings,
+    categories: Vec<search_settings::Category>,
+    active_category: usize,
+    status: Option<Status>,
+    status_busy: bool,
+    status_task: Option<gpui::Task<()>>,
+    results: Vec<SearchItem>,
+    total: u32,
+    active: Option<usize>,
+    searching: bool,
+    error: Option<String>,
+    seq: u64,
+    query_task: Option<gpui::Task<()>>,
+    list_scroll: UniformListScrollHandle,
+    preview: Option<PreviewState>,
+    preview_seq: u64,
+    preview_task: Option<gpui::Task<()>>,
+    reclaim_task: Option<gpui::Task<()>>,
+}
+
+pub(super) fn launch() {
+    gpui_platform::application().run(move |cx: &mut App| {
+        input::bind(cx);
+        let Some(display) = home::display(cx) else {
+            cx.quit();
+            return;
+        };
+        let area = display.visible_bounds();
+        let width = px(840.).min(area.size.width);
+        let height = px(620.).min(area.size.height);
+        let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
+        let y = area.origin.y + ((area.size.height - height) / 3.).max(px(0.));
+        let bounds = Bounds::new(point(x, y), size(width, height));
+        let display_id = Some(display.id());
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let opening = cx.open_window(
+            WindowOptions {
+                display_id,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(620.).min(width), px(420.).min(height))),
+                titlebar: window_frame::custom_titlebar("Highlighter 本地搜索"),
+                ..Default::default()
+            },
+            |w, cx| cx.new(|cx| Search::new(w, cx)),
+        );
+        cx.spawn(async move |cx| {
+            if opening.await.is_ok() {
+                cx.update(|cx| cx.activate(true));
+            } else {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}
+
+impl Search {
+    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        window_frame::install(w, cx, Some("Highlighter 本地搜索"));
+        let palette = Palette::load(w);
+        let input = input::field(
+            cx,
+            w,
+            "搜索本地文件",
+            "搜索本地文件（支持 Everything 语法，如 ext:pdf 报告）",
+            0,
+            String::new(),
+        );
+        input.update(cx, |field, _| {
+            field.compact = true;
+            field.embedded_right_padding = Some(px(8.));
+        });
+        cx.observe(&input, |this, field, cx| {
+            let field = field.read(cx);
+            if field.composing() {
+                return;
+            }
+            if field.query() != this.keyword {
+                this.keyword = field.query().to_owned();
+                this.start_query(true, cx);
+            }
+        })
+        .detach();
+        cx.observe_window_activation(w, |this, w, cx| {
+            if w.is_window_active() {
+                this.on_activate(w, cx);
+            } else {
+                this.on_deactivate(w, cx);
+            }
+        })
+        .detach();
+        let settings = SearchSettings::load();
+        let categories = settings.categories.clone();
+        let active_category = categories
+            .iter()
+            .position(|category| category.id == "all")
+            .unwrap_or(0);
+        let mut search = Self {
+            focus: cx.focus_handle(),
+            palette,
+            input: input.clone(),
+            keyword: String::new(),
+            settings,
+            categories,
+            active_category,
+            status: None,
+            status_busy: false,
+            status_task: None,
+            results: Vec::new(),
+            total: 0,
+            active: None,
+            searching: false,
+            error: None,
+            seq: 0,
+            query_task: None,
+            list_scroll: UniformListScrollHandle::new(),
+            preview: None,
+            preview_seq: 0,
+            preview_task: None,
+            reclaim_task: None,
+        };
+        w.focus(&input.focus_handle(cx), cx);
+        search.refresh_status(cx);
+        search
+    }
+
+    fn reload_settings(&mut self, cx: &mut Context<Self>) {
+        let old_id = self
+            .categories
+            .get(self.active_category)
+            .map(|category| category.id.clone());
+        self.settings = SearchSettings::load();
+        self.categories = self.settings.categories.clone();
+        self.active_category = old_id
+            .and_then(|id| self.categories.iter().position(|category| category.id == id))
+            .or_else(|| self.categories.iter().position(|category| category.id == "all"))
+            .unwrap_or(0);
+        cx.notify();
+    }
+
+    fn current_rule(&self) -> String {
+        self.categories
+            .get(self.active_category)
+            .map(|category| category.rule.clone())
+            .unwrap_or_default()
+    }
+
+    fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        if self.status_busy {
+            return;
+        }
+        self.status_busy = true;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let mut status = cx.background_spawn(async { search::status() }).await;
+            let _ = this.update(cx, |this, cx| {
+                let was_ready = this.status.as_ref().is_some_and(Status::ready);
+                let now_ready = status.ready();
+                this.status = Some(status.clone());
+                if now_ready && !was_ready && this.error.is_some() && !this.searching {
+                    this.start_query(false, cx);
+                }
+                cx.notify();
+            });
+            // While Everything is loading its index, poll briefly so the footer
+            // becomes usable without requiring the user to re-open the window.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while status.running && !status.ready() && Instant::now() < deadline {
+                cx.background_spawn(async { std::thread::sleep(Duration::from_millis(800)); }).await;
+                status = cx.background_spawn(async { search::status() }).await;
+                let alive = this.update(cx, |this, cx| {
+                    let was_ready = this.status.as_ref().is_some_and(Status::ready);
+                    let now_ready = status.ready();
+                    this.status = Some(status.clone());
+                    if now_ready && !was_ready && this.error.is_some() && !this.searching {
+                        this.start_query(false, cx);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.status_busy = false;
+                cx.notify();
+            });
+        });
+        self.status_task = Some(task);
+    }
+
+    fn start_query(&mut self, debounced: bool, cx: &mut Context<Self>) {
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        self.close_preview(cx);
+        self.active = None;
+        self.error = None;
+        self.results.clear();
+        self.total = 0;
+        let keyword = self.keyword.clone();
+        if keyword.trim().is_empty() {
+            self.searching = false;
+            self.query_task = None;
+            cx.notify();
+            return;
+        }
+        self.searching = true;
+        cx.notify();
+        let rule = self.current_rule();
+        let match_path = self.settings.match_path;
+        let max_results = self.settings.max_results;
+        let sort_mode = self.settings.sort_mode.clone();
+        let delay = if debounced { 60u64 } else { 0 };
+        let task = cx.spawn(async move |this, cx| {
+            if delay > 0 {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+            }
+            let specs = search::plan_search(&keyword, &rule, match_path, max_results, &sort_mode);
+            let mut succeeded = 0usize;
+            let mut batches: Vec<QueryResult> = Vec::new();
+            let mut first_error: Option<String> = None;
+            for spec in specs {
+                match cx.background_spawn(async move { search::query(spec) }).await {
+                    Ok(result) => {
+                        succeeded += 1;
+                        batches.push(result);
+                    }
+                    Err(error) => {
+                        if first_error.is_none() {
+                            first_error = Some(translate_search_error(&error.message));
+                        }
+                    }
+                }
+            }
+            let merged = search::merge_results(batches, &sort_mode);
+            let _ = this.update(cx, |this, cx| {
+                if seq != this.seq {
+                    return;
+                }
+                this.searching = false;
+                if succeeded == 0 {
+                    this.results.clear();
+                    this.total = 0;
+                    this.active = None;
+                    this.error = Some(first_error.unwrap_or_else(|| tr("查询失败").to_owned()));
+                } else {
+                    this.results = merged.items;
+                    this.total = merged.total;
+                    this.active = None;
+                    this.error = None;
+                }
+                cx.notify();
+            });
+        });
+        self.query_task = Some(task);
+    }
+
+    fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.active = index.filter(|index| *index < self.results.len());
+        if let Some(index) = self.active {
+            self.list_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            if self.preview.is_some() {
+                self.start_preview(index, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        self.preview = None;
+        self.preview_task = None;
+        cx.notify();
+    }
+
+    fn start_preview(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(index).cloned() else {
+            self.close_preview(cx);
+            return;
+        };
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        let seq = self.preview_seq;
+        self.preview = Some(PreviewState {
+            name: item.name.clone(),
+            path: item.full_path.clone(),
+            loading: true,
+            payload: None,
+            image: None,
+        });
+        cx.notify();
+        let path = item.full_path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let payload = cx.background_spawn(async move { search::preview_file(&path) }).await;
+            let image = if payload.ok && payload.kind == "image" {
+                payload.image.as_ref().and_then(|bytes| {
+                    image_format(&payload.extension).map(|format| {
+                        Arc::new(gpui::Image::from_bytes(format, bytes.clone()))
+                    })
+                })
+            } else {
+                None
+            };
+            let _ = this.update(cx, |this, cx| {
+                if seq != this.preview_seq {
+                    return;
+                }
+                if let Some(preview) = this.preview.as_mut() {
+                    preview.loading = false;
+                    preview.payload = Some(payload);
+                    preview.image = image;
+                    cx.notify();
+                }
+            });
+        });
+        self.preview_task = Some(task);
+    }
+
+    fn activate(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(index).cloned() else {
+            return;
+        };
+        let path = item.full_path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if reveal {
+                        search::reveal_path(&path)
+                    } else {
+                        search::open_path(&path)
+                    }
+                })
+                .await;
+            if let Err(message) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(tr(message).to_owned());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn copy_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(index) else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(item.full_path.clone()));
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_preview(cx);
+        self.query_task = None;
+        if let Some(hwnd) = home::handle(w) {
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RECLAIM_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.reclaim_task = None;
+                cx.quit();
+            });
+        });
+        self.reclaim_task = Some(task);
+    }
+
+    fn on_activate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.reclaim_task = None;
+        self.palette = Palette::load(w);
+        let previous = self.settings.clone();
+        let previous_rule = self.current_rule();
+        self.reload_settings(cx);
+        let changed = previous != self.settings || previous_rule != self.current_rule();
+        self.close_preview(cx);
+        w.focus(&self.input.focus_handle(cx), cx);
+        self.refresh_status(cx);
+        if !self.keyword.trim().is_empty() && (changed || self.error.is_some()) {
+            self.start_query(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_deactivate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_preview(cx);
+        self.query_task = None;
+        if let Some(hwnd) = home::handle(w) {
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RECLAIM_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.reclaim_task = None;
+                cx.quit();
+            });
+        });
+        self.reclaim_task = Some(task);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).composing() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let plain = !mods.control && !mods.alt && !mods.platform;
+        match key {
+            "escape" => {
+                if self.preview.is_some() {
+                    self.close_preview(cx);
+                } else {
+                    self.dismiss(w, cx);
+                }
+            }
+            "down" | "up" if plain => {
+                if self.results.is_empty() {
+                    return;
+                }
+                let len = self.results.len();
+                let next = match (self.active, key) {
+                    (None, "down") => 0,
+                    (None, _) => len - 1,
+                    (Some(i), "down") => (i + 1).min(len - 1),
+                    (Some(i), _) => i.saturating_sub(1),
+                };
+                if self.active != Some(next) {
+                    self.set_active(Some(next), cx);
+                }
+            }
+            "enter" if !mods.alt && !mods.platform => {
+                let index = self
+                    .active
+                    .or_else(|| (!self.results.is_empty()).then_some(0));
+                if let Some(index) = index {
+                    self.set_active(Some(index), cx);
+                    self.activate(index, mods.control, cx);
+                }
+            }
+            "space" if plain => {
+                if self.preview.is_some() {
+                    self.close_preview(cx);
+                } else if let Some(index) = self.active {
+                    self.start_preview(index, cx);
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn status_text(&self) -> (String, bool) {
+        let Some(status) = &self.status else {
+            return (tr("正在检测 Everything...").to_owned(), false);
+        };
+        if status.ready() {
+            let mut text = match &status.version {
+                Some(version) => platform_win::tr_format!(
+                    "Everything 已就绪 · v{version}",
+                    "Everything is ready · v{version}",
+                    "Everything 已就緒 · v{version}"
+                ),
+                None => tr("Everything 已就绪").to_owned(),
+            };
+            if status.probe_total == 0 {
+                text.push_str(tr(" · 索引暂无内容（可能需要以管理员身份运行 Everything 或安装 Everything 服务）"));
+            }
+            return (text, false);
+        }
+        if status.running && !status.query_answered {
+            return (
+                tr("检测到 Everything，但无法与之通信（可能正在加载索引或权限不一致）").to_owned(),
+                true,
+            );
+        }
+        if status.running {
+            return (tr("Everything 尚未就绪，请稍候或重新检查").to_owned(), false);
+        }
+        (tr("未检测到运行中的 Everything，请先安装并启动 Everything").to_owned(), true)
+    }
+
+    fn select_sort(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let labels: Vec<&str> = search_settings::SORT_MODES
+            .iter()
+            .map(|mode| tr(sort_label(mode)))
+            .collect();
+        let current = search_settings::SORT_MODES
+            .iter()
+            .position(|mode| *mode == self.settings.sort_mode)
+            .unwrap_or(0);
+        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else {
+            return;
+        };
+        let mode = search_settings::SORT_MODES[index];
+        if self.settings.save_sort_mode(mode) {
+            self.settings.sort_mode = mode.to_owned();
+            self.start_query(false, cx);
+        }
+    }
+
+    fn toggle_match_path(&mut self, cx: &mut Context<Self>) {
+        let next = !self.settings.match_path;
+        if self.settings.save_match_path(next) {
+            self.settings.match_path = next;
+            self.start_query(false, cx);
+        }
+    }
+
+    fn clear_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).composing() {
+            return;
+        }
+        let len = self.input.read(cx).query().encode_utf16().count();
+        self.input.update(cx, |field, cx| {
+            field.replace_text_in_range(Some(0..len), "", w, cx);
+        });
+        w.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    fn top_bar(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let focused = self.input.focus_handle(cx).is_focused(w);
+        let boxed = div()
+            .id("local-search-box")
+            .occlude()
+            .flex_1()
+            .min_w_0()
+            .h(px(38.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(11.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if focused { p.primary } else { p.divider })
+            .bg(p.surface)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
+                w.focus(&this.input.focus_handle(cx), cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family("Segoe Fluent Icons")
+                    .text_size(px(14.))
+                    .text_color(p.muted)
+                    .child("\u{e721}"),
+            )
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .when(!self.keyword.is_empty(), |v| {
+                v.child(
+                    div()
+                        .id("local-search-clear")
+                        .role(Role::Button)
+                        .aria_label(tr("清空"))
+                        .occlude()
+                        .cursor_pointer()
+                        .flex_none()
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .hover(|d| d.bg(p.hover).text_color(p.text))
+                        .child("✕")
+                        .on_click(cx.listener(|this, _, w, cx| this.clear_input(w, cx))),
+                )
+            });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(8.))
+            .child(
+                window_frame::title_region()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(boxed),
+            )
+            .child(
+                div()
+                    .id("local-search-close")
+                    .role(Role::Button)
+                    .aria_label(tr("关闭 (Esc)"))
+                    .occlude()
+                    .cursor_pointer()
+                    .flex_none()
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .text_size(px(13.))
+                    .text_color(p.muted)
+                    .hover(|d| d.bg(p.hover).text_color(p.text))
+                    .child("✕")
+                    .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
+            )
+    }
+}
+fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> AnyElement {
+    let Some(view) = weak.upgrade() else {
+        return div().into_any_element();
+    };
+    let search = view.read(cx);
+    let Some(item) = search.results.get(index) else {
+        return div().into_any_element();
+    };
+    let p = search.palette;
+    let selected = search.active == Some(index);
+    let keyword = search.keyword.clone();
+    let name = highlighted_text(
+        item.name.clone(),
+        &item.highlighted_name,
+        &keyword,
+        p.danger,
+    );
+    let path = highlighted_text(
+        item.path.clone(),
+        &item.highlighted_path,
+        &keyword,
+        p.danger,
+    );
+    let ext = if item.extension.is_empty() {
+        "FILE".to_owned()
+    } else {
+        item.extension.chars().take(4).collect::<String>().to_uppercase()
+    };
+    let icon = if item.is_folder {
+        div()
+            .flex_none()
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family("Segoe Fluent Icons")
+            .text_size(px(20.))
+            .text_color(p.accent)
+            .child("\u{e8b7}")
+    } else {
+        div()
+            .flex_none()
+            .w(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(p.soft)
+                    .text_color(p.accent)
+                    .font_family("Cascadia Mono")
+                    .text_size(px(8.5))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(ext),
+            )
+    };
+    let size = if item.is_folder {
+        String::new()
+    } else {
+        format_size(item.size)
+    };
+    let date = format_time(item.modified_at);
+    let weak_click = weak.clone();
+    let weak_reveal = weak.clone();
+    let weak_copy = weak.clone();
+    let row = div()
+        .id(("local-search-row", index))
+        .role(Role::ListItem)
+        .aria_label(format!("{} · {}", item.name, item.path))
+        .aria_selected(selected)
+        .aria_position_in_set(index + 1)
+        .aria_size_of_set(search.results.len())
+        .w_full()
+        .h(px(54.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(8.))
+        .border_l_2()
+        .border_color(if selected {
+            p.primary
+        } else {
+            p.hover.alpha(0.)
+        })
+        .bg(if selected {
+            p.hover
+        } else {
+            p.hover.alpha(0.)
+        })
+        .hover(|d| d.bg(p.hover))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .on_click(move |event, _, cx| {
+            let double = event.click_count() >= 2;
+            let _ = weak_click.update(cx, |this, cx| {
+                if double {
+                    this.activate(index, false, cx);
+                } else {
+                    this.set_active(Some(index), cx);
+                }
+            });
+        })
+        .child(icon)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .h(px(19.))
+                        .overflow_hidden()
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .h(px(17.))
+                        .overflow_hidden()
+                        .text_size(px(11.))
+                        .text_color(p.muted)
+                        .child(path),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(1.))
+                .min_w(px(112.))
+                .text_size(px(11.))
+                .text_color(p.muted)
+                .when(!size.is_empty(), |d| d.child(size))
+                .when(!date.is_empty(), |d| d.child(date)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id(("local-search-reveal", index))
+                        .role(Role::Button)
+                        .aria_label(tr("打开所在目录"))
+                        .cursor_pointer()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.surface)
+                        .text_size(px(10.5))
+                        .text_color(p.muted)
+                        .hover(|d| d.bg(p.hover).text_color(p.text))
+                        .child(tr("打开所在目录"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = weak_reveal.update(cx, |this, cx| this.activate(index, true, cx));
+                        }),
+                )
+                .child(
+                    div()
+                        .id(("local-search-copy", index))
+                        .role(Role::Button)
+                        .aria_label(tr("复制路径"))
+                        .cursor_pointer()
+                        .h(px(24.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.surface)
+                        .text_size(px(10.5))
+                        .text_color(p.muted)
+                        .hover(|d| d.bg(p.hover).text_color(p.text))
+                        .child(tr("复制路径"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = weak_copy.update(cx, |this, cx| this.copy_path(index, cx));
+                        }),
+                ),
+        );
+    row.into_any_element()
+}
+
+impl Search {
+    fn render_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let mut tabs = div()
+            .id("local-search-categories")
+                    .role(Role::TabList)
+            .aria_label(tr("搜索分类"))
+            .flex()
+            .flex_none()
+            .gap(px(5.))
+            .px(px(12.))
+            .pb(px(8.))
+            .overflow_x_scroll();
+        for (index, category) in self.categories.iter().enumerate() {
+            let active = index == self.active_category;
+            let label = tr(&category.label).to_owned();
+            tabs = tabs.child(
+                div()
+                    .id(("local-search-tab", index))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .flex_none()
+                    .cursor_pointer()
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if active {
+                        p.outline
+                    } else {
+                        p.hover.alpha(0.)
+                    })
+                    .bg(if active {
+                        p.soft
+                    } else {
+                        p.hover.alpha(0.)
+                    })
+                    .text_size(px(12.5))
+                    .when(active, |d| {
+                        d.font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(p.accent)
+                    })
+                    .when(!active, |d| d.text_color(p.muted))
+                    .hover(|d| d.bg(p.hover).text_color(p.text))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.active_category != index {
+                            this.active_category = index;
+                            this.start_query(false, cx);
+                        }
+                    })),
+            );
+        }
+        tabs
+    }
+
+    fn info_rows(&self, preview: &PreviewState) -> Vec<(&'static str, String)> {
+        vec![
+            (tr("名称"), preview.name.clone()),
+            (tr("路径"), preview.path.clone()),
+            (
+                tr("大小"),
+                preview
+                    .payload
+                    .as_ref()
+                    .map(|payload| format_size(payload.size))
+                    .filter(|size| !size.is_empty())
+                    .unwrap_or_else(|| "—".to_owned()),
+            ),
+            (
+                tr("修改时间"),
+                preview
+                    .payload
+                    .as_ref()
+                    .map(|payload| format_time(payload.modified_at))
+                    .filter(|time| !time.is_empty())
+                    .unwrap_or_else(|| "—".to_owned()),
+            ),
+        ]
+    }
+
+    fn render_preview(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let state = self.preview.as_ref()?;
+        let p = self.palette;
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .pt(px(12.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(p.soft)
+                    .text_color(p.accent)
+                    .font_family("Segoe Fluent Icons")
+                    .text_size(px(16.))
+                    .child("\u{e721}"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(state.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.muted)
+                            .text_ellipsis()
+                            .child(state.path.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("local-search-preview-close")
+                    .role(Role::Button)
+                    .aria_label(tr("关闭预览"))
+                    .cursor_pointer()
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .text_color(p.muted)
+                    .hover(|d| d.bg(p.hover).text_color(p.text))
+                    .child("✕")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_preview(cx))),
+            );
+        let mut content = div()
+            .id("local-search-preview-body")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .px(px(14.))
+            .py(px(10.));
+        if state.loading {
+            content = content
+                .items_center()
+                .justify_center()
+                .child(note("正在生成预览…"));
+        } else if let Some(payload) = &state.payload {
+            if !payload.ok {
+                content = content
+                    .items_center()
+                    .justify_center()
+                    .child(note(preview_reason(payload.reason)));
+            } else if payload.kind == "image" && state.image.is_some() {
+                content = content
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::img(state.image.as_ref().unwrap().clone())
+                            .max_w_full()
+                            .max_h_full()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    );
+            } else if payload.kind == "image" || payload.kind == "info" {
+                let reason = if payload.kind == "image" {
+                    tr("此文件类型暂不支持内容预览").to_owned()
+                } else {
+                    preview_reason(payload.reason)
+                };
+                let mut info = div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(note(reason));
+                for (label, value) in self.info_rows(state) {
+                    info = info.child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .items_start()
+                            .text_size(px(12.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(72.))
+                                    .text_color(p.muted)
+                                    .child(label),
+                            )
+                            .child(div().flex_1().min_w_0().child(value)),
+                    );
+                }
+                content = content.child(info);
+            } else {
+                let mut text_block = div().flex().flex_col().flex_none().gap(px(8.));
+                if payload.kind == "json" && !payload.formatted {
+                    text_block = text_block.child(note("不是有效的 JSON，按原文显示"));
+                }
+                if payload.truncated {
+                    text_block = text_block.child(note("内容过大，仅显示前 512 KiB"));
+                }
+                text_block = text_block.child(
+                    div()
+                        .font_family("Consolas")
+                        .text_size(px(11.5))
+                        .line_height(px(17.25))
+                        .child(StyledText::new(payload.text.clone())),
+                );
+                content = content.child(text_block);
+            }
+        }
+        let footer_meta = state
+            .payload
+            .as_ref()
+            .filter(|payload| payload.ok)
+            .map(|payload| {
+                let size = format_size(payload.size);
+                let time = format_time(payload.modified_at);
+                [size, time]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+            .unwrap_or_default();
+        let footer = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(7.))
+            .border_t_1()
+            .border_color(p.line)
+            .text_size(px(11.))
+            .text_color(p.muted)
+            .child(div().min_w_0().text_ellipsis().child(footer_meta))
+            .child(div().flex_none().child(tr("按空格键关闭预览")));
+        Some(
+            div()
+                .id("local-search-preview")
+                .occlude()
+                .absolute()
+                .left(px(10.))
+                .right(px(10.))
+                .top(px(4.))
+                .bottom(px(6.))
+                .rounded(p.radius)
+                .border_1()
+                .border_color(p.line)
+                .bg(p.panel)
+                .shadow_lg()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(content)
+                .child(footer),
+        )
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let (status, mut failed) = self.status_text();
+        let status = if let Some(error) = &self.error {
+            failed = true;
+            error.clone()
+        } else {
+            status
+        };
+        let match_on = self.settings.match_path;
+        let count_text = if self.total > 0 || !self.results.is_empty() {
+            platform_win::tr_format!(
+                "已加载 {loaded} / 共 {total} 条结果",
+                "Loaded {loaded} of {total} results",
+                "已載入 {loaded} / 共 {total} 筆結果",
+                loaded = self.results.len(),
+                total = self.total
+            )
+        } else {
+            String::new()
+        };
+        div()
+            .flex_none()
+            .h(px(38.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .border_t_1()
+            .border_color(p.line)
+            .bg(p.surface)
+            .text_size(px(11.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_color(if failed { p.danger } else { p.muted })
+                    .child(status),
+            )
+            .child(
+                div()
+                    .id("local-search-match-path")
+                    .role(Role::Button)
+                    .aria_label(tr("同时匹配文件名和完整路径"))
+                    .aria_toggled(if match_on {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .text_color(p.muted)
+                    .hover(|d| d.text_color(p.text))
+                    .child(
+                        div()
+                            .size(px(13.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if match_on { p.primary } else { p.divider })
+                            .bg(if match_on {
+                                p.primary
+                            } else {
+                                p.surface
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(9.))
+                            .text_color(p.on_primary)
+                            .when(match_on, |d| d.child("✓")),
+                    )
+                    .child(tr("匹配路径"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_match_path(cx))),
+            )
+            .child(
+                div()
+                    .id("local-search-sort")
+                    .role(Role::Button)
+                    .aria_label(tr("排序方式"))
+                    .flex_none()
+                    .cursor_pointer()
+                    .px(px(7.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.background)
+                    .text_color(p.text)
+                    .hover(|d| d.bg(p.hover))
+                    .child(tr(sort_label(&self.settings.sort_mode)))
+                    .child(" ▾")
+                    .on_click(cx.listener(|this, _, w, cx| this.select_sort(w, cx))),
+            )
+            .when(!count_text.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .text_color(p.muted)
+                        .child(count_text),
+                )
+            })
+    }
+}
+
+impl Render for Search {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let weak = cx.entity().downgrade();
+        let render_weak = weak.clone();
+        let n = self.results.len();
+        let list = uniform_list("local-search-results", n, move |range, _, cx| {
+            range
+                .map(|index| render_row(&render_weak, index, cx))
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&self.list_scroll)
+        .w_full()
+        .h_full();
+        let empty_text = if self.keyword.trim().is_empty() {
+            Some(tr("输入关键字开始搜索").to_owned())
+        } else if self.searching {
+            Some(tr("正在搜索...").to_owned())
+        } else if let Some(error) = &self.error {
+            Some(error.clone())
+        } else if self.results.is_empty() {
+            Some(tr("没有找到结果").to_owned())
+        } else {
+            None
+        };
+        let mut area = div().relative().flex_1().min_h_0().w_full();
+        if n > 0 {
+            area = area.child(list);
+        } else if let Some(text) = empty_text {
+            area = area.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(24.))
+                    .text_size(px(13.))
+                    .text_color(if self.error.is_some() { p.danger } else { p.muted })
+                    .child(text),
+            );
+        }
+        if let Some(preview) = self.render_preview(cx) {
+            area = area.child(preview);
+        }
+        div()
+            .id("local-search")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.background)
+            .text_color(p.text)
+            .text_size(px(13.))
+            .font_family("Microsoft YaHei UI")
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .child(self.top_bar(w, cx))
+            .child(self.render_tabs(cx))
+            .child(area)
+            .child(self.footer(cx))
+    }
+}
