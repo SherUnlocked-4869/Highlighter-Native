@@ -114,7 +114,6 @@ pub(super) fn launch() {
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let window = cx.open_window(options, move |w, cx| {
-            window_frame::install(w);
             if let Some(hwnd) = home::handle(w) {
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner as isize);
@@ -125,6 +124,7 @@ pub(super) fn launch() {
                 }
             }
             cx.new(|cx: &mut Context<Review>| {
+                window_frame::install(w, cx, Some("双语对照"));
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
                 let list = ListState::new(items.len(), ListAlignment::Top, px(180.));

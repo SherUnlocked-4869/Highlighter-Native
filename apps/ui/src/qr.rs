@@ -29,8 +29,8 @@ pub(super) fn launch() {
                 ..Default::default()
             },
             move |w, cx| {
-                window_frame::install(w);
                 cx.new(|cx| {
+                    window_frame::install(w, cx, Some("Highlighter 二维码识别"));
                     let focus = cx.focus_handle();
                     w.focus(&focus, cx);
                     let job = cx.background_executor().spawn(async move {

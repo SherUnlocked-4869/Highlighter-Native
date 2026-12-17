@@ -239,11 +239,12 @@ pub(super) fn launch() {
                 ..Default::default()
             },
             move |w, cx| {
-                crate::window_frame::install(w);
-                if !probe && !media_probe {
-                    crate::window_frame::on_resized(w, placement::remember);
-                }
                 cx.new(|cx| {
+                    // The host locates this window by its stable native title.
+                    crate::window_frame::install(w, cx, None);
+                    if !probe && !media_probe {
+                        crate::window_frame::on_resized(w, placement::remember);
+                    }
                     let mut panel = Panel::new(w, cx);
                     panel.session = passive;
                     panel.parked = passive;

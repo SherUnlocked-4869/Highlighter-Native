@@ -389,7 +389,8 @@ pub(super) fn paint(
             scroll,
         });
     }
-    let placeholder = (text.is_empty() && flow.is_some()).then(|| editor.placeholder.clone());
+    let placeholder = (text.is_empty() && flow.is_some())
+        .then(|| SharedString::from(tr(editor.placeholder)));
     let lines = Lines {
         rows,
         flow,

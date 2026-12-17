@@ -1,6 +1,7 @@
 // Adapted from gpui 0.3.0 examples/input.rs, Zed Industries (Apache-2.0).
 // Local changes: Win32 keymap, focus, styling, search, scrolling and IME. See LICENSE-GPUI.
 use std::ops::Range;
+use platform_win::locale::tr;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -46,7 +47,9 @@ pub(crate) struct TextInput {
     password: bool,
     focus_handle: FocusHandle,
     value: Value,
-    placeholder: SharedString,
+    // Keep the key so an open field can be relabelled without replacing
+    // its value, caret, undo history or active IME composition.
+    placeholder: &'static str,
     composition: Option<Composition>,
     frame: Option<InputFrame>,
     lines: Option<lines::Lines>,
@@ -623,7 +626,7 @@ impl Element for TextElement {
             } else {
                 hsla(0., 0., 0., 0.52)
             };
-            (input.placeholder.clone(), hint)
+            (SharedString::from(tr(input.placeholder)), hint)
         } else {
             (content, style.color)
         };
@@ -777,9 +780,9 @@ impl Render for TextInput {
         div()
             .id("edit")
             .role(gpui::Role::TextInput)
-            .aria_label(self.label)
+            .aria_label(tr(self.label))
             .aria_value(self.display_text())
-            .aria_placeholder(self.placeholder.clone())
+            .aria_placeholder(tr(self.placeholder))
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -892,7 +895,7 @@ pub fn field(
                 content: content.into(),
                 selection_reversed: false,
             },
-            placeholder: placeholder.into(),
+            placeholder,
             compact: false,
             password: false,
             composition: None,

@@ -212,7 +212,7 @@ fn clip(text: &str, units: usize) -> &str {
 
 impl Answer {
     fn new(start: Start, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        crate::window_frame::install(w);
+        crate::window_frame::install(w, cx, None);
         let focus = cx.focus_handle();
         let buttons = surface::Buttons::new(cx);
         let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 2, String::new());

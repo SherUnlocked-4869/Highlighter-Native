@@ -155,7 +155,7 @@ impl Document {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window_frame::install(w);
+        window_frame::install(w, cx, Some("Highlighter 文档识别"));
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         let full = [0, 0, width, height];
