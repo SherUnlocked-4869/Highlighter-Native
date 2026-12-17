@@ -50,6 +50,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
     .chain(
         [
             ("ClipboardPolicyV1", 40_000),
+            ("LocalSearchV1", crate::settings::search::MAX_BYTES),
             ("AIToolbarV1", 2 * 1024 * 1024),
             ("AIDefaultsV1", 2 * 1024 * 1024),
             ("SelectionMask", 96),
@@ -197,6 +198,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
             && [
                 "SaveSelectionConversations",
                 "AIProvidersV1",
+                "LocalSearchV1",
                 "ScreenshotExportDirectory",
                 "LastScreenshotDirectory",
                 "SkinPath",
