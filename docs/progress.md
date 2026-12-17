@@ -1,5 +1,18 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · 截图工具栏区域录制（源码已接入，未打包）
+
+按[区域录制专项交接](region-recording-handoff.md)把普通桌面截图选区接到现有全屏录屏引擎，版本仍为 0.9.3。**未启动应用/WGC/WASAPI/FFmpeg，未做实机采录或 UI 验证，未构建、安装、打包或推送；20:01 的 0.9.3 安装包不含本功能，全部交互与采集结果待实机确认。**
+
+- `b1a7f03`、`1c5aa3e`　[录屏引擎](../apps/host/src/recording.rs)与 [WGC 采集](../apps/host/src/recording/wgc.rs)：新增一次性 `RegionTarget`（来源显示器设备名、截图时 `rcMonitor`、桌面物理选区）和 `prepare_region`/`start_region`，保留全屏 `start()` 与显示器偏好。用 i64 验整块包含；先验原始选区，再保留左上角、宽高向下取偶（任一不足 2 像素提示重选）；倒计时结束及 WGC 前重查设备与边界。`CopySubresourceRegion` 的 `D3D11_BOX` 改为显示器局部源矩形，staging、输出、FFmpeg `-video_size` 和帧长统一按偶数输出尺寸并检查 `w*h*4`。首帧等待限 10 秒；WGC item 关闭不再当 `TimedOut` 忽略。首个编码帧写入后向宿主发会话通知。
+- `13a8b4b`　[截图工具栏](../apps/host/src/surface/editor/toolbar.rs)新增摄像机图标「区域录制」和 `Action::RecordRegion`：白板、历史重编禁用，贴图/贴图再标注不入允许动作；有标注时确认忽略（提示马赛克和遮挡不保护视频），确认后重核窗口、选区和前台。`surface/record.rs` 先取选区快照并预检 FFmpeg/目录/设置/显示器，再隐藏截图窗并 `DwmFlush` 等桌面合成（0 秒同路）；宿主以 `REGION_EVENT` + 会话 token 核对回调，首帧写入 FFmpeg 后转交 `hidden_home` 并销毁截图窗，首帧前取消或失败恢复原窗口与标注。成功后沿用 `RecordingLastOutput` 与最近录制列表；不写 `last_display_id`、截图历史、剪贴板或自动保存，重复开始提示「已有录制正在进行」。
+- `b396a7d`　[控制条](../apps/ui/src/recording_bar.rs)携带选区所在屏的物理矩形，按实际缩放/DPI 在选区下、上、右、左优先选完全在选区外且位于工作区的候选；窗口 `show:false` 创建，先设样式并检查 `WDA_EXCLUDEFROMCAPTURE` 返回值，确认安全才显示。无法避开且排除失败时保持隐藏，通过 `BAR_UNSAFE` 通知宿主在托盘提示用托盘菜单停止。全屏控制条也改为先排除后显示。
+- `186f027`　三语截图/录屏文案、录屏工作台区域说明与截图历史提示；注明系统声音可能包含选区外应用的声音、可在工作台关闭，「本次不存历史」不影响区域录制。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过；UI 仍有既有未使用代码警告（未新增测试）。未运行单测、全仓测试、CI、探针或自动化，未启动应用、未实际调用 WGC/WASAPI/FFmpeg、未安装、未打包。
+**未完成 / 待确认**　窗口录制、跨屏拼接、跟随窗口、独立选区器、麦克风与混音、录制项目/回放/剪辑导出仍未接入。实机的负坐标/混合 DPI 多屏裁剪边界、首帧不含截图遮罩与控制条、倒计时中移动鼠标、带标注确认、准备阶段停止恢复、重复启动、缺少 FFmpeg、断屏/改分辨率、暂停继续计时、控制条避让/排除/隐藏提示、系统声音与无声回退、最终 WebM 可播放性和原全屏入口回归均待确认。
+
+
 ## 2026-12-17 · 视频录制控制条、暂停与系统声音（继续源码，未打包）
 
 用户要求继续视频录制剩余部分。本轮在首批全屏录制源码上补齐独立控制条、暂停/继续、托盘控制、最近录制列表与默认播放设备的 WASAPI 系统声音，版本仍为 0.9.3。**未启动应用/录制设备/FFmpeg/WASAPI，未构建、安装、打包或推送；20:01 的 0.9.3 安装包仍不含录屏，全部实机效果待确认。**
