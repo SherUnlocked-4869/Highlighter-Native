@@ -730,7 +730,7 @@ fn main() {
         local_search::launch();
         return;
     }
-    if std::env::args_os().skip(1).eq(["--recording-bar"]) {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--recording-bar") {
         recording_bar::launch();
         return;
     }

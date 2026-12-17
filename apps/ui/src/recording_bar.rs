@@ -3,45 +3,160 @@
 use super::*;
 use crate::palette::Palette;
 use gpui::{
-    Bounds, Context, Div, FocusHandle, Role, Stateful, Window, WindowBounds, WindowOptions, div,
-    point, prelude::*, px, size,
+    Bounds, Context, Div, FocusHandle, Pixels, Role, Stateful, Window, WindowBounds, WindowOptions,
+    div, point, prelude::*, px, size,
 };
 use highlighter_host::{
     home::{RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
     recording as host_recording,
 };
 use platform_win::locale::tr;
+use std::rc::Rc;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromRect,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+
+fn parse_region() -> Option<[i32; 4]> {
+    let mut args = std::env::args().skip(2);
+    if args.next().as_deref() != Some("--region") {
+        return None;
+    }
+    let value = args.next()?;
+    if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut rect = [0i32; 4];
+    for (index, out) in rect.iter_mut().enumerate() {
+        *out = u32::from_str_radix(&value[index * 8..index * 8 + 8], 16).ok()? as i32;
+    }
+    Some(rect)
+}
+
+struct Placement {
+    display: Rc<dyn gpui::PlatformDisplay>,
+    bounds: Bounds<Pixels>,
+    outside: bool,
+}
+
+fn region_placement(cx: &App, rect: [i32; 4]) -> Option<Placement> {
+    let r = RECT {
+        left: rect[0],
+        top: rect[1],
+        right: rect[2],
+        bottom: rect[3],
+    };
+    let monitor = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|display| u64::from(display.id()) == monitor as u64)
+        .or_else(|| home::display(cx))?;
+    let area = display.visible_bounds();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let scale = if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+        (info.rcMonitor.right - info.rcMonitor.left) as f32
+            / display.bounds().size.width.as_f32()
+    } else {
+        1.
+    };
+    let selection = Bounds::new(
+        point(
+            px(rect[0] as f32 / scale),
+            px(rect[1] as f32 / scale),
+        ),
+        size(
+            px((rect[2] - rect[0]) as f32 / scale),
+            px((rect[3] - rect[1]) as f32 / scale),
+        ),
+    );
+    let width = px(460.).min(area.size.width);
+    let height = px(56.).min(area.size.height);
+    let gap = px(10.);
+    let clamp_x = |x: Pixels| {
+        x.max(area.left())
+            .min((area.right() - width).max(area.left()))
+    };
+    let clamp_y = |y: Pixels| {
+        y.max(area.top())
+            .min((area.bottom() - height).max(area.top()))
+    };
+    let candidates = [
+        (clamp_x(selection.left()), selection.bottom() + gap),
+        (clamp_x(selection.left()), selection.top() - height - gap),
+        (selection.right() + gap, clamp_y(selection.top())),
+        (selection.left() - width - gap, clamp_y(selection.top())),
+    ];
+    for (x, y) in candidates {
+        if x >= area.left()
+            && y >= area.top()
+            && x + width <= area.right()
+            && y + height <= area.bottom()
+        {
+            return Some(Placement {
+                display,
+                bounds: Bounds::new(point(x, y), size(width, height)),
+                outside: true,
+            });
+        }
+    }
+    // The selection left no room on this display. This position is allowed
+    // only if the window is really excluded from capture before it is shown.
+    let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
+    let y = area.origin.y + px(14.);
+    Some(Placement {
+        display,
+        bounds: Bounds::new(point(x, y), size(width, height)),
+        outside: false,
+    })
+}
+
+fn default_placement(cx: &App) -> Option<Placement> {
+    let display = home::display(cx)?;
+    let area = display.visible_bounds();
+    let width = px(460.).min(area.size.width);
+    let height = px(56.).min(area.size.height);
+    let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
+    let y = area.origin.y + px(14.);
+    Some(Placement {
+        display,
+        bounds: Bounds::new(point(x, y), size(width, height)),
+        outside: false,
+    })
+}
 
 pub(super) fn launch() {
     gpui_platform::application().run(move |cx: &mut App| {
-        let Some(display) = home::display(cx) else {
+        let placement = match parse_region() {
+            Some(rect) => region_placement(cx, rect),
+            None => default_placement(cx),
+        };
+        let Some(Placement { display, bounds, outside }) = placement else {
             cx.quit();
             return;
         };
-        let area = display.visible_bounds();
-        let width = px(460.).min(area.size.width);
-        let height = px(56.).min(area.size.height);
-        let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
-        let y = area.origin.y + px(14.);
-        let bounds = Bounds::new(point(x, y), size(width, height));
         let display_id = Some(display.id());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let opening = cx.open_window(
             WindowOptions {
                 display_id,
                 focus: false,
+                show: false,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: window_frame::custom_titlebar("Highlighter · 录屏控制"),
                 ..Default::default()
             },
-            |w, cx| cx.new(|cx| Bar::new(w, cx)),
+            move |w, cx| cx.new(|cx| Bar::new(w, cx, bounds, outside)),
         );
         cx.spawn(async move |cx| {
             if opening.await.is_err() {
@@ -77,28 +192,55 @@ fn format_time(seconds: u32) -> String {
 }
 
 impl Bar {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(w: &mut Window, cx: &mut Context<Self>, bounds: Bounds<Pixels>, outside: bool) -> Self {
         window_frame::install(w, cx, Some("Highlighter · 录屏控制"));
         let palette = Palette::load(w);
-        if let Some(hwnd) = home::handle(w) {
+        let window = home::handle(w);
+        let owner = window.map_or(0, |hwnd| hwnd as usize);
+        let mut shown = false;
+        if let Some(hwnd) = window {
             unsafe {
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 let style = (style | WS_EX_TOOLWINDOW as isize | WS_EX_NOACTIVATE as isize)
                     & !(WS_EX_APPWINDOW as isize);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+                let scale = w.scale_factor();
+                let x = (bounds.origin.x.as_f32() * scale).round() as i32;
+                let y = (bounds.origin.y.as_f32() * scale).round() as i32;
+                let width = (bounds.size.width.as_f32() * scale).round().max(1.) as i32;
+                let height = (bounds.size.height.as_f32() * scale).round().max(1.) as i32;
                 SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
                 );
-                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                let excluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0;
+                if outside || excluded {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE
+                            | SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_SHOWWINDOW
+                            | SWP_FRAMECHANGED,
+                    );
+                    shown = IsWindowVisible(hwnd) != 0;
+                }
             }
         }
-        let owner = home::handle(w).map_or(0, |hwnd| hwnd as usize);
+        if !shown && owner != 0 {
+            host_recording::request_bar(owner as HWND, host_recording::BAR_UNSAFE);
+        }
         let mut bar = Self {
             owner,
             palette,
