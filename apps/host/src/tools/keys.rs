@@ -24,6 +24,7 @@ const IDS: [i32; N] = [
     79,
     80,
     81,
+    82,
 ];
 const DEFAULTS: [u32; 3] = [
     (VK_F1 as u32) << 16,
@@ -230,9 +231,12 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
         Some(SELECTION_KEY) => show_selection(Target::current()),
         Some(CLIPBOARD) => open_clipboard(None),
         Some(home::OPEN_GALLERY) => home::open_route(hwnd, home::OPEN_GALLERY),
-        Some(command @ (home::PIN_LOCAL | home::OPEN_PICTURES | home::EXIT_THROUGH)) => {
-            home::picture_action(hwnd, command)
-        }
+        Some(
+            command @ (home::PIN_LOCAL
+                | home::OPEN_PICTURES
+                | home::EXIT_THROUGH
+                | home::TOGGLE_PINS),
+        ) => home::picture_action(hwnd, command),
         Some(home::EXPLAIN_CLIPBOARD) => {
             // This action can send text to the configured provider. Ignore a
             // stale or posted shortcut when the trigger key is no longer down.

@@ -261,13 +261,14 @@ pub const TRAY_ON: usize = 47;
 pub const TRAY_OFF: usize = 48;
 pub const GAME_ON: usize = 49;
 pub const GAME_OFF: usize = 50;
+pub const TOGGLE_PINS: usize = 51;
 pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 20] = [
+pub const KEY_COMMANDS: [usize; 21] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -288,6 +289,7 @@ pub const KEY_COMMANDS: [usize; 20] = [
     PIN_LOCAL,
     OPEN_PICTURES,
     EXIT_THROUGH,
+    TOGGLE_PINS,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -377,6 +379,7 @@ pub(crate) fn open_route(host: HWND, command: usize) {
 pub(crate) fn picture_action(host: HWND, command: usize) {
     match command {
         PIN_LOCAL => image_pin::file::open(host),
+        TOGGLE_PINS => surface::toggle_pins(host),
         EXIT_THROUGH => surface::recover_all(host),
         OPEN_PICTURES => {
             use std::os::windows::ffi::OsStrExt;
@@ -465,7 +468,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         TAKE_ROUTE => {
             return STATE.with_borrow_mut(|s| std::mem::take(&mut s.home_route) as isize);
         }
-        PIN_LOCAL | OPEN_PICTURES | EXIT_THROUGH if !STATE.with_borrow(|s| s.game_mode) => {
+        PIN_LOCAL | OPEN_PICTURES | EXIT_THROUGH | TOGGLE_PINS
+            if !STATE.with_borrow(|s| s.game_mode) =>
+        {
             picture_action(host, command);
         }
         RECORD_KEY | END_RECORD => tools::recording(host, command == RECORD_KEY),

@@ -171,6 +171,12 @@ const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
             "\u{e718}",
         ),
         (
+            TOGGLE_PINS,
+            "显示/隐藏所有贴图",
+            "批量控制桌面贴图",
+            "\u{e7b3}",
+        ),
+        (
             OPEN_PICTURES,
             "打开图片目录",
             "打开默认截图保存位置",
@@ -648,14 +654,19 @@ impl Home {
             }
             if matches!(
                 cmd,
-                CAPTURE | CLIPBOARD | PIN_LOCAL | OPEN_PICTURES | EXIT_THROUGH | REGION_PIN
-                    ..=REGION_SAVE_AS
-                        | REGION_TABLE
-                        | REGION_TRANSLATE
-                        | REGION_QR
-                        | REGION_LONG
-                        | REGION_FULL
-                        | REGION_FOCUS
+                CAPTURE
+                    | CLIPBOARD
+                    | PIN_LOCAL
+                    | TOGGLE_PINS
+                    | OPEN_PICTURES
+                    | EXIT_THROUGH
+                    | REGION_PIN..=REGION_SAVE_AS
+                    | REGION_TABLE
+                    | REGION_TRANSLATE
+                    | REGION_QR
+                    | REGION_LONG
+                    | REGION_FULL
+                    | REGION_FOCUS
             ) || (cmd & 0xff == REGION_DELAY && cmd >> 8 <= u16::MAX as usize)
             {
                 let mut pid = 0;

@@ -936,7 +936,8 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: Pt) -> bool {
     if matches!(
         msg,
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KEYDOWN
-    ) {
+    ) || (msg == WM_SHOWWINDOW && wp == 0)
+    {
         JOB.with_borrow_mut(|slot| {
             if let Some(job) = slot.as_mut().filter(|j| j.pin == hwnd)
                 && let Some(after) = job.after.as_mut()

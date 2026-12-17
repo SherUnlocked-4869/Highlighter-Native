@@ -22,6 +22,7 @@ pub(super) use ocr::{READY as OCR_READY, complete as complete_ocr};
 pub(super) use pin::{
     RECOVER as PIN_RECOVER,
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
+    toggle_pins,
 };
 mod pointer;
 mod precision;
@@ -805,7 +806,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             | WM_RBUTTONDOWN
             | WM_RBUTTONUP
             | WM_HOTKEY
-    ) && session::hidden(hwnd)
+    ) && (session::hidden(hwnd) || unsafe { IsWindowVisible(hwnd) } == 0)
     {
         return 0;
     }

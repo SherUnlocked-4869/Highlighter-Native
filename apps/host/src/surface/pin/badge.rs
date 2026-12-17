@@ -36,7 +36,9 @@ pub(in crate::surface) fn move_badge(pin: HWND) {
 
 pub(super) fn show(pin: HWND) {
     let Some(a) = rect(pin) else { return };
-    if !current(pin).is_null() || unsafe { GetWindow(pin, GW_OWNER).is_null() } {
+    if !current(pin).is_null()
+        || unsafe { IsWindowVisible(pin) == 0 || GetWindow(pin, GW_OWNER).is_null() }
+    {
         return;
     }
     unsafe {

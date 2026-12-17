@@ -13,6 +13,7 @@ pub(super) struct Info {
     opacity: u8,
     wheel: i32,
     badge: HWND,
+    batch_hidden: bool,
     frame: Option<frame::Shape>,
 }
 
@@ -36,6 +37,76 @@ pub(super) fn interactive_id(hwnd: HWND) -> Option<u64> {
         let c = all.get(&hwnd)?;
         (c.pinned && c.pass.interactive() && c.editor.pin.id != 0).then_some(c.editor.pin.id)
     })
+}
+
+// A hidden original may belong to the re-annotation editor or the clipboard
+// hand-off. Only bring back windows this command actually hid.
+pub(crate) fn toggle_pins(host: HWND) {
+    let pins = CANVASES.with_borrow(|all| {
+        all.iter()
+            .filter_map(|(&hwnd, c)| {
+                let info = &c.editor.pin;
+                (c.pinned && info.id != 0 && c.pass != Mode::Changing)
+                    .then_some((hwnd, info.id, info.batch_hidden))
+            })
+            .collect::<Vec<_>>()
+    });
+    let owned = |hwnd| unsafe { GetWindow(hwnd, GW_OWNER) == host };
+    let visible = |hwnd| unsafe { IsWindowVisible(hwnd) != 0 };
+    let show = pins
+        .iter()
+        .any(|&(hwnd, _, hidden)| hidden && owned(hwnd) && !visible(hwnd));
+    for (hwnd, id, hidden) in pins {
+        // Native move loops, menu cancellation and ShowWindow can all
+        // re-enter the surface procedure. Don't borrow canvases across them.
+        let current = || {
+            CANVASES.with_borrow(|all| {
+                all.get(&hwnd).is_some_and(|c| {
+                    c.pinned && c.editor.pin.id == id && c.pass != Mode::Changing
+                })
+            })
+        };
+        if !current() || !owned(hwnd) || session::hidden(hwnd) || visible(hwnd) == show {
+            continue;
+        }
+        if show {
+            if !hidden {
+                continue;
+            }
+            unsafe {
+                ShowWindow(hwnd, SW_SHOWNA);
+            }
+        } else {
+            session::changed(hwnd);
+            unsafe {
+                SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            }
+            if !current() || !visible(hwnd) {
+                continue;
+            }
+            badge::hide(hwnd);
+            if current() {
+                unsafe {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+        }
+        if !current() {
+            continue;
+        }
+        let shown = visible(hwnd);
+        let mut through = false;
+        update(hwnd, |c| {
+            c.editor.pin.batch_hidden = !shown;
+            through = c.pass == Mode::Through;
+        });
+        if shown && through {
+            badge::show(hwnd);
+        }
+        if shown != show {
+            crate::tools::surface_notice("部分贴图未能切换显示状态");
+        }
+    }
 }
 
 fn opacity(hwnd: HWND) -> u8 {
