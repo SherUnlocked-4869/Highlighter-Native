@@ -204,6 +204,7 @@ struct Panel {
     detail_scroll: Option<(usize, gpui::Pixels)>,
     menu: Option<images::Menu>,
     image_busy: bool,
+    table_ocr: Option<images::TableOcr>,
     tile_jobs: grid::TileJobs,
     file_dialog: bool,
     large: Option<Arc<gpui::RenderImage>>,
@@ -508,6 +509,7 @@ impl Panel {
             detail_scroll: None,
             menu: None,
             image_busy: false,
+            table_ocr: None,
             tile_jobs: grid::TileJobs::default(),
             file_dialog: false,
             large: None,
@@ -522,6 +524,9 @@ impl Panel {
         }
     }
     fn invalidate_intent(&mut self) {
+        // Both table entry points require the original selection and focus
+        // to remain current until the save dialog takes over.
+        self.table_ocr.take();
         // A tile action is valid only for this intent. An open preview has
         // its own revision and can survive unrelated clipboard arrivals.
         if !self.preview {
@@ -533,6 +538,7 @@ impl Panel {
         self.pending_copy = None;
     }
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        self.table_ocr.take();
         self.preview_revision += 1;
         self.sheet = sheet::Sheet::default();
         self.sheet.initial_status = self.status;

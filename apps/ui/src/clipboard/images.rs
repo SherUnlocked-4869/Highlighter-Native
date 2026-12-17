@@ -1,6 +1,17 @@
 use super::*;
 use gpui::{Pixels, Point};
 use highlighter_host::image_pin::ImagePin;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// Owned by the panel only during recognition. Cancelling a request must
+// not interrupt a save the user already confirmed in the native dialog.
+pub(super) struct TableOcr(Arc<AtomicBool>);
+
+impl Drop for TableOcr {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Menu {
@@ -168,17 +179,39 @@ impl Panel {
         self.table_notice = None;
         self.image_busy = true;
         self.status = "正在识别表格…";
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.table_ocr = Some(TableOcr(cancel.clone()));
         cx.spawn_in(w, async move |this, cx| {
             let answer = cx
                 .background_spawn(async move {
+                    // A queued task may already be stale. Avoid decrypting an
+                    // archived original just to discard its recognition.
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("表格识别已取消");
+                    }
                     let image = image.original()?;
-                    Workbook::recognize(image.width(), image.height(), image.pixels(), false)
+                    Workbook::recognize(
+                        image.width(),
+                        image.height(),
+                        image.pixels(),
+                        false,
+                        &cancel,
+                    )
                 })
                 .await;
             let Ok(Some((workbook, owner))) = this.update_in(cx, |this, w, cx| {
+                // Keep the slot occupied until the worker has returned. A
+                // late success after cancellation must never open a dialog.
+                let cancelled = this.table_ocr.take().is_none();
                 this.image_busy = false;
                 cx.notify();
-                if this.intent != revision || this.selected != Some(id) || !w.is_window_active() {
+                if cancelled
+                    || this.intent != revision
+                    || this.selected != Some(id)
+                    || this.parked
+                    || !w.is_window_active()
+                    || !this.history.get(id).is_some_and(|v| v.content.image())
+                {
                     if this.status == "正在识别表格…" {
                         this.status = "表格识别已取消";
                     }
