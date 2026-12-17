@@ -375,6 +375,9 @@ pub(crate) fn title(text: &'static str) -> Div {
 impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::window_frame::install(w, cx, None);
+        if let Some(hwnd) = handle(w) {
+            install_capture(hwnd as isize);
+        }
         // Let the backup worker remove only its own partial files before
         // telling the tray that the last window is gone.
         let owner = cx.weak_entity();
@@ -763,11 +766,18 @@ impl Home {
         result
     }
     fn refresh(&mut self, w: &Window) {
-        self.states = Self::request(w, STATUS);
+        let states = Self::request(w, STATUS);
+        if states == 0 {
+            // A timeout is not a fresh set of preferences. In particular,
+            // a zero bit 13 would incorrectly display "hide home" as on.
+            self.message = Some("托盘暂时无响应");
+            return;
+        }
+        self.states = states;
         if self.page == 2 {
             self.refresh_counts(w);
         }
-        if self.states != 0 && self.recording.is_none() {
+        if self.recording.is_none() {
             if let Some(toolbar) = ToolbarSettings::decode(Self::request(w, TOOLBAR_GET) as u32) {
                 self.toolbar = toolbar;
             }
@@ -786,7 +796,10 @@ impl Home {
         self.cancel_recording(w);
         self.message = None;
         if self.states & 128 != 0
-            && !matches!(cmd, CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | LONG_DIRECTION)
+            && !matches!(
+                cmd,
+                CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | HIDE_HOME_ON | HIDE_HOME_OFF | LONG_DIRECTION
+            )
         {
             self.message = Some("请先在「通用」或托盘关闭游戏模式");
         } else {

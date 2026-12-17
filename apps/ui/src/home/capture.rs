@@ -198,7 +198,10 @@ impl Home {
                                 .then(|| home.capture_form.shutter = next),
                             "截图带光标" => prefs::set(prefs::CAPTURE_CURSOR, next)
                                 .then(|| home.capture_form.cursor = next),
-                            "截图时隐藏主界面" => return home.send(INCLUDE_HOME, w, cx),
+                            "截图时隐藏主界面" => {
+                                let cmd = if next { HIDE_HOME_ON } else { HIDE_HOME_OFF };
+                                return home.send(cmd, w, cx);
+                            }
                             "截图工具栏显示取色" => return home.send(SHOW_PICKER, w, cx),
                             "序号跨截图保留" => prefs::set(prefs::KEEP_SERIAL, next)
                                 .then(|| home.capture_form.serial = next),

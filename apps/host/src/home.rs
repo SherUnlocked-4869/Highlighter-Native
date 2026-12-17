@@ -1,5 +1,8 @@
 //! The home window and tray share the host's session and shortcut registrations.
 use super::*;
+mod capture;
+pub use capture::install_capture;
+pub(super) use capture::{HiddenHome, hide_for_capture};
 
 pub const COMMAND: u32 = WM_APP + 28;
 pub const STATUS: usize = 0;
@@ -264,6 +267,8 @@ pub const GAME_OFF: usize = 50;
 pub const TOGGLE_PINS: usize = 51;
 pub const FULL_SCREEN_DRAW: usize = 52;
 pub const TOGGLE_PROXY: usize = 53;
+pub const HIDE_HOME_ON: usize = 54;
+pub const HIDE_HOME_OFF: usize = 55;
 pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
@@ -514,6 +519,13 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             return tools::toolbar_settings(host, Some(c as u32));
         }
         c if c >= SHORTCUT_GET => return tools::shortcut_request(host, c),
+        HIDE_HOME_ON | HIDE_HOME_OFF => {
+            // The tray can change this preference between page refreshes.
+            // Apply the state the user requested, even if the page was stale.
+            if STATE.with_borrow(|s| s.include_home) != (command == HIDE_HOME_OFF) {
+                preferences::capture_option(INCLUDE_HOME);
+            }
+        }
         INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
         REGION_FOCUS if !STATE.with_borrow(|s| s.game_mode) => {
             surface::modes::focus_from_home(host, window);
@@ -564,20 +576,27 @@ pub(super) fn excluded_from_capture(pid: u32) -> bool {
 
 fn home_window() -> Option<HWND> {
     let cached = HOME_WINDOW.get();
-    if !cached.is_null() && owns_window(cached) {
+    if !cached.is_null() && owns_window(cached) && capture::registered(cached) {
         return Some(cached);
     }
     // A hotkey may arrive while the root view is still being constructed.
     // Only consider GPUI windows in our own live child, never title matches.
     unsafe {
         let mut window = null_mut();
+        let mut opening = None;
         loop {
             window = FindWindowExW(null_mut(), window, w!("Zed::Window"), null_mut());
             if window.is_null() {
-                return None;
+                return opening;
             }
             if owns_window(window) {
-                return Some(window);
+                if capture::registered(window) {
+                    HOME_WINDOW.set(window);
+                    return Some(window);
+                }
+                if IsWindowVisible(window) != 0 && IsIconic(window) == 0 {
+                    opening = Some(window);
+                }
             }
         }
     }
@@ -586,71 +605,5 @@ fn home_window() -> Option<HWND> {
 pub(super) fn notify_proxy() {
     if let Some(hwnd) = home_window() {
         unsafe { PostMessageW(hwnd, crate::proxy::CHANGED, 0, 0); }
-    }
-}
-
-// Owned by the desktop grab, then the editor or its scrolling continuation.
-// Creation failures, cancellation and conversion to a pin all release it.
-pub(super) struct HiddenHome(HWND);
-
-impl HiddenHome {
-    pub(super) fn visible(&self) -> bool {
-        unsafe { IsWindowVisible(self.0) != 0 }
-    }
-}
-
-impl Drop for HiddenHome {
-    fn drop(&mut self) {
-        if !self.visible() && owns_window(self.0) {
-            unsafe {
-                if IsHungAppWindow(self.0) != 0 {
-                    ShowWindowAsync(self.0, SW_SHOWNOACTIVATE);
-                } else {
-                    ShowWindow(self.0, SW_SHOWNOACTIVATE);
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn hide_for_capture() -> Result<Option<HiddenHome>, &'static str> {
-    use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_TRANSITIONS_FORCEDISABLED, DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute,
-    };
-    const FAILED: &str = "未能隐藏主界面，已取消截图";
-    if STATE.with_borrow(|s| s.include_home || s.child.is_none()) {
-        return Ok(None);
-    }
-    let Some(window) = home_window() else {
-        return Ok(None);
-    };
-    unsafe {
-        if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
-            return Ok(None);
-        }
-        if IsHungAppWindow(window) != 0 {
-            return Err(FAILED);
-        }
-        let attr = DWMWA_TRANSITIONS_FORCEDISABLED as u32;
-        let mut prior = 0i32;
-        let disable = 1i32;
-        let changed = DwmGetWindowAttribute(window, attr, (&raw mut prior).cast(), 4) >= 0
-            && prior == 0
-            && DwmSetWindowAttribute(window, attr, (&raw const disable).cast(), 4) >= 0;
-        let hidden = ShowWindow(window, SW_HIDE) != 0;
-        let guard = hidden.then(|| HiddenHome(window));
-        // SW_HIDE changes visibility before the compositor drops the old
-        // frame. Match the original's settle time only when a window was up.
-        let start = Instant::now();
-        DwmFlush();
-        std::thread::sleep(Duration::from_millis(50).saturating_sub(start.elapsed()));
-        let settled = DwmFlush() >= 0;
-        if changed && owns_window(window) {
-            DwmSetWindowAttribute(window, attr, (&raw const prior).cast(), 4);
-        }
-        if !settled || IsWindowVisible(window) != 0 {
-            return Err(FAILED);
-        }
-        Ok(guard)
     }
 }
