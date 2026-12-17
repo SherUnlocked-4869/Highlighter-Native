@@ -11,7 +11,7 @@ const FEATURES: [(&str, &str, &str); 5] = [
 pub(super) struct Features {
     providers: Vec<Provider>,
     rows: Vec<Assignment>,
-    labels: Vec<(String, String, String)>,
+    labels: Vec<(String, Caption)>,
 }
 
 pub(super) fn available(model: &Model, feature: &str) -> bool {
@@ -22,7 +22,7 @@ fn provider_label(p: &Provider) -> String {
     if p.enabled {
         p.name.clone()
     } else {
-        format!("{}（已停用）", p.name)
+        platform_win::tr_format!("{}（已停用）", "{} (disabled)", "{}（已停用）", p.name)
     }
 }
 pub(super) fn picker(names: &[String], current: usize, w: &Window) -> Option<usize> {
@@ -64,19 +64,48 @@ pub(super) fn repair(providers: &[Provider], assignments: &mut Vec<Assignment>) 
     });
 }
 
-pub(super) fn labels() -> Result<Vec<(String, String, String)>, String> {
+// The same draft can remain open across a language change. Translate the
+// built-in labels at render time and keep custom names exactly as entered.
+pub(super) enum Caption {
+    BuiltIn(&'static str, &'static str),
+    Custom(String),
+}
+impl Caption {
+    pub(super) fn name(&self) -> gpui::SharedString {
+        match self {
+            Self::BuiltIn(name, _) => tr(*name).into(),
+            Self::Custom(name) => {
+                platform_win::tr_format!("划词 · {name}", "Selection · {name}", "劃詞 · {name}")
+                    .into()
+            }
+        }
+    }
+
+    pub(super) fn hint(&self) -> gpui::SharedString {
+        match self {
+            Self::BuiltIn(_, hint) => tr(*hint).into(),
+            Self::Custom(name) => platform_win::tr_format!(
+                "自定义划词功能“{name}”",
+                "Custom selection action “{name}”",
+                "自訂劃詞功能「{name}」"
+            )
+            .into(),
+        }
+    }
+}
+
+pub(super) fn labels() -> Result<Vec<(String, Caption)>, String> {
     let mut labels: Vec<_> = FEATURES
         .into_iter()
-        .map(|(key, label, desc)| (key.to_owned(), label.to_owned(), desc.to_owned()))
+        .map(|(key, label, desc)| (key.to_owned(), Caption::BuiltIn(label, desc)))
         .collect();
     let settings = ai::toolbar()?;
-    labels.extend(settings.custom.iter().map(|action| {
-        (
-            action.feature(),
-            format!("划词 · {}", action.name),
-            format!("自定义划词功能“{}”", action.name),
-        )
-    }));
+    labels.extend(
+        settings
+            .custom
+            .iter()
+            .map(|action| (action.feature(), Caption::Custom(action.name.clone()))),
+    );
     Ok(labels)
 }
 
@@ -87,7 +116,7 @@ impl Models {
         let labels = labels()?;
         let rows = labels
             .iter()
-            .map(|(feature, _, _)| {
+            .map(|(feature, _)| {
                 let selected = previous.iter().find(|a| a.feature == *feature).or_else(|| {
                     if feature.starts_with("custom:") {
                         previous.iter().find(|a| a.feature == "toolbar:explain")
@@ -181,9 +210,11 @@ impl Models {
         let mut next = self.saved.clone();
         for (i, row) in features.rows.iter().enumerate() {
             if row.model.is_empty() {
-                return Err(format!(
+                return Err(platform_win::tr_format!(
                     "“{}”没有可用模型，请更换供应商",
-                    features.labels[i].1
+                    "No model available for “{}”. Choose another provider.",
+                    "「{}」沒有可用模型，請更換供應商",
+                    features.labels[i].1.name()
                 ));
             }
             let committed = next.providers.iter().find(|p| p.id == row.provider_id);
@@ -218,7 +249,7 @@ impl Features {
             .child(bold("AI 功能列表"))
             .child(note("划词功能包含内置功能与自定义划词功能"));
         for (i, row) in self.rows.iter().enumerate() {
-            let (_, name, description) = &self.labels[i];
+            let (_, caption) = &self.labels[i];
             let Some(provider) = self.providers.iter().find(|p| p.id == row.provider_id) else {
                 continue;
             };
@@ -233,7 +264,7 @@ impl Features {
                         m.name.clone()
                     }
                 })
-                .unwrap_or_else(|| "该供应商无适用模型".into());
+                .unwrap_or_else(|| tr("该供应商无适用模型").into());
             table = table.child(
                 line()
                     .border_t_1()
@@ -243,8 +274,8 @@ impl Features {
                         stack()
                             .w(gpui::relative(0.36))
                             .gap(px(2.))
-                            .child(bold(name.clone()))
-                            .child(note(description.clone())),
+                            .child(bold(caption.name()))
+                            .child(note(caption.hint())),
                     )
                     .child(
                         select(("provider", i), "供应商", provider_label(provider))

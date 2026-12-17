@@ -152,7 +152,7 @@ impl Dialog {
                             panel()
                                 .id(("preset", i))
                                 .role(Role::Button)
-                                .aria_label(name)
+                                .aria_label(tr(name))
                                 .cursor_pointer()
                                 .p_3()
                                 .flex_1()
@@ -173,11 +173,11 @@ impl Dialog {
                         }))
                     }));
                 (
-                    "添加供应商".to_owned(),
+                    tr("添加供应商").to_owned(),
                     stack().track_focus(focus).child(choices),
                 )
             }
-            Self::Import(catalog) => ("获取可用模型".to_owned(), catalog.view(w, cx)),
+            Self::Import(catalog) => (tr("获取可用模型").to_owned(), catalog.view(w, cx)),
             Self::Plan(wizard) => wizard.view(w, cx),
         };
         body = panel()
@@ -190,7 +190,7 @@ impl Dialog {
                     .child(bold(label).text_size(px(16.)))
                     .child(
                         control("close-dialog", "×", false)
-                            .aria_label("关闭")
+                            .aria_label(tr("关闭"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
                                 cx.notify();
@@ -325,8 +325,10 @@ impl Catalog {
         stack()
             .child(note(self.name.clone()).text_ellipsis())
             .child(line().child(textbox(&self.filter)))
-            .child(note(format!(
+            .child(note(platform_win::tr_format!(
                 "显示 {} 个，共 {count} 个匹配",
+                "Showing {} of {count} matches",
+                "顯示 {} 個，共 {count} 個符合項目",
                 count.min(80)
             )))
             .child(list)

@@ -2,8 +2,7 @@ use super::*;
 
 struct Choice {
     feature: String,
-    label: String,
-    hint: String,
+    caption: features::Caption,
     selected: bool,
     model: Option<usize>,
 }
@@ -26,22 +25,24 @@ impl Models {
         let labels = match features::labels() {
             Ok(labels) => labels,
             Err(reason) => {
-                self.notice
-                    .push_str(&format!("。暂时无法分配功能。{reason}"));
+                self.notice.push_str(&platform_win::tr_format!(
+                    "。暂时无法分配功能。{reason}",
+                    ". Cannot assign features yet. {reason}",
+                    "。暫時無法分配功能。{reason}"
+                ));
                 return;
             }
         };
         let rows = labels
             .into_iter()
-            .map(|(feature, label, hint)| {
+            .map(|(feature, caption)| {
                 let model = provider
                     .models
                     .iter()
                     .position(|m| features::available(m, &feature));
                 Choice {
                     feature,
-                    label,
-                    hint,
+                    caption,
                     selected: model.is_some(),
                     model,
                 }
@@ -143,11 +144,11 @@ impl Guide {
             let label = row
                 .model
                 .map(|j| self.provider.models[j].name.clone())
-                .unwrap_or_else(|| "无兼容模型".into());
+                .unwrap_or_else(|| tr("无兼容模型").into());
             let toggle = line()
                 .id(("plan-choose", i))
                 .role(Role::Button)
-                .aria_label(row.label.clone())
+                .aria_label(row.caption.name())
                 .aria_toggled(if row.selected {
                     Toggled::True
                 } else {
@@ -171,8 +172,8 @@ impl Guide {
                     stack()
                         .gap(px(2.))
                         .flex_1()
-                        .child(bold(row.label.clone()).text_ellipsis())
-                        .child(note(row.hint.clone()).text_ellipsis()),
+                        .child(bold(row.caption.name()).text_ellipsis())
+                        .child(note(row.caption.hint()).text_ellipsis()),
                 )
                 .when(row.model.is_some(), |d| {
                     d.cursor_pointer()
@@ -215,7 +216,7 @@ impl Guide {
             .child(rows)
             .child(note("Coding Plan 有额度窗口限制，建议只把常用功能切过来。"))
             .when(!self.error.is_empty(), |v| {
-                v.child(note(self.error.clone()).text_color(rgb(0xb33d31)))
+                v.child(note(tr(&self.error).to_owned()).text_color(rgb(0xb33d31)))
             })
             .child(
                 line()
@@ -233,6 +234,14 @@ impl Guide {
                             .on_click(cx.listener(|this, _, _, cx| this.apply_plan(cx))),
                     ),
             );
-        (format!("把功能切换到 {}？", self.provider.name), body)
+        (
+            platform_win::tr_format!(
+                "把功能切换到 {}？",
+                "Switch features to {}?",
+                "將功能切換到 {}？",
+                self.provider.name
+            ),
+            body,
+        )
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::ai::{self, Assignment, Model, ModelSettings, Provider};
+use platform_win::locale::tr;
 use std::collections::{BTreeMap, HashSet};
 use zeroize::Zeroize;
 
@@ -79,10 +80,10 @@ fn panel() -> Div {
         .border_color(rgb(0xdce4ef))
         .rounded_lg()
 }
-fn bold(text: impl Into<gpui::SharedString>) -> Div {
+fn bold(text: impl Into<NoteText>) -> Div {
     div()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(Into::<gpui::SharedString>::into(text))
+        .child(text.into().0)
 }
 fn select(
     id: impl Into<gpui::ElementId>,
@@ -92,7 +93,7 @@ fn select(
     line()
         .id(id)
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(tr(label))
         .h(px(32.))
         .rounded_md()
         .bg(rgb(0xffffff))
@@ -240,9 +241,13 @@ impl Models {
             .map_or(card.base.name.as_str(), |e| value(&e.name, cx));
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            &format!("确定删除供应商“{name}”？"),
+            &platform_win::tr_format!(
+                "确定删除供应商“{name}”？",
+                "Delete the provider “{name}”?",
+                "確定刪除供應商「{name}」？"
+            ),
             None,
-            &["删除", "取消"],
+            &[tr("删除"), tr("取消")],
             cx,
         );
         cx.spawn_in(w, async move |this, cx| {
@@ -266,6 +271,7 @@ impl Models {
         let mut view = stack()
             .child(
                 line()
+                    .flex_wrap()
                     .child(bold("供应商").flex_1())
                     .child(self.plan_button(cx))
                     .child(
@@ -302,7 +308,7 @@ impl Models {
                 .child(
                     bold(
                         (if name.is_empty() {
-                            "新供应商"
+                            tr("新供应商")
                         } else {
                             name
                         })
@@ -366,7 +372,7 @@ impl Models {
 impl Render for Models {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.load_error {
-            return row().child(note(error.clone()).flex_1()).child(
+            return row().child(note(tr(error).to_owned()).flex_1()).child(
                 control("reload-models", "重新加载", false).on_click(cx.listener(
                     |this, _, w, cx| {
                         *this = Self::new(w, cx);
@@ -378,6 +384,7 @@ impl Render for Models {
         let features = self.features.is_some();
         let defaults = self.parameters.is_some();
         let tabs = line()
+            .flex_wrap()
             .my(px(8.))
             .child(
                 control("models-providers", "供应商", !features && !defaults)
@@ -417,7 +424,7 @@ impl Render for Models {
             .child(content)
             .when(!self.notice.is_empty(), |v| {
                 v.child(
-                    note(self.notice.clone())
+                    note(tr(&self.notice).to_owned())
                         .p_2()
                         .bg(rgb(0xe3edf9))
                         .rounded_md(),

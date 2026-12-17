@@ -204,7 +204,12 @@ impl Editor {
                 continue;
             }
             if !ids.insert(model.id.clone()) {
-                return Err(format!("模型 ID 重复：{}", model.id));
+                return Err(platform_win::tr_format!(
+                    "模型 ID 重复：{}",
+                    "Duplicate model ID · {}",
+                    "模型 ID 重複：{}",
+                    model.id
+                ));
             }
             models.push(model);
         }
@@ -257,7 +262,12 @@ impl Editor {
         } else if count == self.models.len() {
             "没有新的模型可导入".into()
         } else {
-            format!("已导入 {} 个模型", self.models.len() - count)
+            platform_win::tr_format!(
+                "已导入 {} 个模型",
+                "Imported {} models",
+                "已匯入 {} 個模型",
+                self.models.len() - count
+            )
         };
     }
 
@@ -275,9 +285,9 @@ impl Editor {
                 .child(
                     control("details", if row.details { "⌄" } else { "›" }, false)
                         .aria_label(if row.details {
-                            "收起模型详情"
+                            tr("收起模型详情")
                         } else {
-                            "展开模型详情"
+                            tr("展开模型详情")
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let row = &mut this.editor(i).models[j];
@@ -287,7 +297,7 @@ impl Editor {
                 )
                 .child(
                     control("remove", "×", false)
-                        .aria_label("删除模型")
+                        .aria_label(tr("删除模型"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let editor = this.editor(i);
                             if editor.models.len() == 1
@@ -317,7 +327,7 @@ impl Editor {
                     .bg(rgb(0xf5f8fb))
                     .children(details.map(|(k, v)| {
                         line().child(note(k).w(px(92.))).child(
-                            bold(if v.is_empty() { "未填写" } else { v }.to_owned())
+                            bold(if v.is_empty() { tr("未填写") } else { v }.to_owned())
                                 .min_w_0()
                                 .text_ellipsis(),
                         )
@@ -395,17 +405,21 @@ impl Editor {
                 line()
                     .child(bold("连接设置").flex_1())
                     .child(
-                        select("enabled", "启用状态", enabled[usize::from(!self.enabled)])
-                            .w(px(86.))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                let e = this.editor(i);
-                                if let Some(index) =
-                                    toolbar::choose(&enabled, usize::from(!e.enabled), w)
-                                {
-                                    e.enabled = index == 0;
-                                    cx.notify();
-                                }
-                            })),
+                        select(
+                            "enabled",
+                            "启用状态",
+                            tr(enabled[usize::from(!self.enabled)]),
+                        )
+                        .w(px(108.))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            let e = this.editor(i);
+                            if let Some(index) =
+                                toolbar::choose_setting(&enabled, usize::from(!e.enabled), w)
+                            {
+                                e.enabled = index == 0;
+                                cx.notify();
+                            }
+                        })),
                     )
                     .child(
                         control("delete", "删除供应商", false)
@@ -442,7 +456,7 @@ impl Editor {
                 line()
                     .id("advanced")
                     .role(Role::Button)
-                    .aria_label("高级连接设置")
+                    .aria_label(tr("高级连接设置"))
                     .cursor_pointer()
                     .child(icon(if expanded { "\u{e70d}" } else { "\u{e76c}" }).text_size(px(10.)))
                     .child(note("高级连接设置"))
@@ -470,7 +484,7 @@ impl Editor {
                         choices
                             .get(selected)
                             .cloned()
-                            .unwrap_or_else(|| "请先获取或手动添加模型".into()),
+                            .unwrap_or_else(|| tr("请先获取或手动添加模型").into()),
                     )
                     .flex_1()
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -506,9 +520,13 @@ impl Editor {
                         .gap(px(0.))
                         .child(bold("模型目录"))
                         .child(note(if count == 0 {
-                            "尚未配置模型".into()
+                            tr("尚未配置模型").into()
                         } else {
-                            format!("{count} 个已添加模型")
+                            platform_win::tr_format!(
+                                "{count} 个已添加模型",
+                                "{count} models added",
+                                "{count} 個已新增模型"
+                            )
                         })),
                 )
                 .when(!restore.is_empty(), |v| {
@@ -561,7 +579,7 @@ impl Editor {
         )
         .when(!self.feedback.is_empty(), |v| {
             v.child(
-                note(self.feedback.clone())
+                note(tr(&self.feedback).to_owned())
                     .bg(rgb(0xeaf3ff))
                     .p_2()
                     .rounded_md(),

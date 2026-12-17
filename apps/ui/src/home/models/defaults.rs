@@ -110,10 +110,10 @@ impl Parameters {
         content = content
             .child(
                 line().child(bold("默认翻译目标语言").flex_1()).child(
-                    select("language", "默认翻译目标语言", LANGUAGES[selected])
+                    select("language", "默认翻译目标语言", tr(LANGUAGES[selected]))
                         .w(px(168.))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(index) = toolbar::choose(&LANGUAGES, selected, w) {
+                            if let Some(index) = toolbar::choose_setting(&LANGUAGES, selected, w) {
                                 this.apply_defaults(Some(index), cx);
                             }
                         })),

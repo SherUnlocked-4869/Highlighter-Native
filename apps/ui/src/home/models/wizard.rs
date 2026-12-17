@@ -84,7 +84,7 @@ impl Wizard {
     }
 
     pub(super) fn view(&self, w: &Window, cx: &mut Context<Models>) -> (String, Div) {
-        let title = "添加 Coding Plan".to_owned();
+        let title = tr("添加 Coding Plan").to_owned();
         let body = match self {
             Self::Pick(focus) => picker(focus, cx),
             Self::Configure(form) => form.view(cx),
@@ -131,7 +131,7 @@ impl Form {
                 .child(readonly("API 地址", self.plan.url))
                 .child(readonly("API 协议", "openai-chat")))
             .child(note("保存时自动验证连接并获取实时模型目录。获取失败时仍保存内置模型清单。Coding Plan 通常有额度窗口限制。"))
-            .when(!self.error.is_empty(), |d| d.child(note(self.error.clone()).text_color(rgb(0xb33d31))))
+            .when(!self.error.is_empty(), |d| d.child(note(tr(&self.error).to_owned()).text_color(rgb(0xb33d31))))
             .child(line().justify_end()
                 .child(control("plan-back", "返回", false)
                     .when(self.pending, |d| d.opacity(0.5))
@@ -289,8 +289,19 @@ impl Models {
                 };
                 this.saved = saved;
                 this.notice = match warning {
-                    Some(reason) => format!("已添加 {name}，使用内置模型清单。{reason}"),
-                    None => format!("已添加 {name}，获取到 {count} 个模型"),
+                    Some(reason) => {
+                        let reason = tr(&reason);
+                        platform_win::tr_format!(
+                            "已添加 {name}，使用内置模型清单。{reason}",
+                            "Added {name} with the built-in model list. {reason}",
+                            "已新增 {name}，使用內建模型清單。{reason}"
+                        )
+                    }
+                    None => platform_win::tr_format!(
+                        "已添加 {name}，获取到 {count} 个模型",
+                        "Added {name} and fetched {count} models",
+                        "已新增 {name}，取得 {count} 個模型"
+                    ),
                 };
                 for card in &mut this.cards {
                     card.expanded = false;
