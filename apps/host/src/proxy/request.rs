@@ -179,7 +179,7 @@ impl Body {
             let wanted = end.next_multiple_of(16 * 1024);
             let extra = wanted.max((2 * self.reserved).min(MAX_BODY)) - self.reserved;
             BUFFERED
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                     (used + extra <= MAX_BODY).then_some(used + extra)
                 })
                 .map_err(|_| 503u16)?;

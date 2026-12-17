@@ -158,7 +158,7 @@ fn accept(
             continue;
         }
         if ACTIVE
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < LIMIT).then_some(n + 1)
             })
             .is_err()
