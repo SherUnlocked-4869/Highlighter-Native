@@ -19,6 +19,7 @@ type Field = Entity<input::TextInput>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Preview,
+    Versions,
     Copy,
     Address,
     Edit,
@@ -29,6 +30,8 @@ enum Action {
     Ocr,
 }
 struct Preview {
+    document: Item,
+    index: usize,
     item: Item,
     image: Tile,
     zoom: bool,
@@ -192,10 +195,12 @@ impl Gallery {
                 this.index.disabled = disabled;
                 match result {
                     Ok(items) => {
-                        let keep: HashSet<_> = items.iter().map(|v| v.id().to_owned()).collect();
-                        this.selected.retain(|id| keep.contains(id));
+                        let documents: HashSet<_> = items.iter().map(Item::document_id).collect();
+                        this.selected.retain(|id| documents.contains(id.as_str()));
+                        this.tag.take_if(|(id, _)| !documents.contains(id.as_str()));
+                        let keep: HashSet<_> = items.iter().map(Item::id).collect();
                         this.thumbs.retain_mut(|(id, t)| {
-                            if keep.contains(id) {
+                            if keep.contains(id.as_str()) {
                                 return true;
                             }
                             if let Some(t) = t.take() {
@@ -229,7 +234,8 @@ impl Gallery {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                self.source.is_none_or(|s| s == item.source)
+                self.source
+                    .is_none_or(|s| s == item.source || (s == Source::History && item.version > 1))
                     && self.filter.as_ref().is_none_or(|t| item.tags.contains(t))
                     && (query.is_empty()
                         || item.id().to_lowercase().contains(query)
@@ -291,7 +297,9 @@ impl Gallery {
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
                 for (id, data) in images {
-                    if !this.thumbs.iter().any(|(key, _)| *key == id) {
+                    if this.items.iter().any(|item| item.id() == id)
+                        && !this.thumbs.iter().any(|(key, _)| *key == id)
+                    {
                         this.thumbs.push_back((id, data.map(tile)));
                     }
                 }
@@ -361,9 +369,16 @@ impl Gallery {
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
-        if self.preview.is_some() {
-            if key == "escape" {
-                self.close(w, cx);
+        if let Some(p) = self.preview.as_ref() {
+            let index = p.index;
+            match key {
+                "escape" => self.close(w, cx),
+                "left" if index > 0 => self.change_version(index - 1, w, cx),
+                "right" if index + 1 < p.document.version_count() => {
+                    self.change_version(index + 1, w, cx)
+                }
+                "c" if e.keystroke.modifiers.control => self.copy_preview(w, cx),
+                _ => {}
             }
             cx.stop_propagation();
             return;
@@ -376,7 +391,7 @@ impl Gallery {
                 self.tag = None;
             } else if key == "enter" {
                 let text = field.read(cx).query().trim().to_owned();
-                if let Some(i) = self.items.iter().position(|v| v.id() == id) {
+                if let Some(i) = self.items.iter().position(|v| v.document_id() == id) {
                     let mut tags = self.items[i].tags.clone();
                     if !text.is_empty() && !tags.contains(&text) {
                         tags.push(text);
@@ -398,6 +413,7 @@ impl Gallery {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.preview.take() {
             cx.drop_image(p.image, Some(&mut *w));
+            self.message.clear();
         }
         w.focus(&self.focus, cx);
         cx.notify();
@@ -423,8 +439,8 @@ impl Gallery {
                 }
             }
             Action::Select => {
-                if !self.selected.remove(id) {
-                    self.selected.insert(id.to_owned());
+                if !self.selected.remove(item.document_id()) {
+                    self.selected.insert(item.document_id().to_owned());
                 }
             }
             Action::Delete => self.remove(vec![item], w, cx),
@@ -434,7 +450,7 @@ impl Gallery {
                     f.compact = true;
                     f.focus_and_select_all(w, cx)
                 });
-                self.tag = Some((id.to_owned(), field));
+                self.tag = Some((item.document_id().to_owned(), field));
             }
             Action::Remove(n) => {
                 let mut tags = item.tags;
@@ -453,81 +469,155 @@ impl Gallery {
                     self.message = "截图文件不存在".into();
                 }
             }
-            Action::Edit | Action::Copy | Action::Preview => {
-                let seq = unsafe { GetClipboardSequenceNumber() };
-                self.busy = true;
-                self.message = "正在读取图片…".into();
-                cx.spawn_in(w, async move |this, cx| {
-                    let result = cx
-                        .background_spawn(async move {
-                            let mut image = decode(&item)?;
-                            if action == Action::Preview
-                                && (item.width.max(item.height) > 8192
-                                    || u64::from(item.width) * u64::from(item.height) > 12_000_000)
-                            {
-                                image = image::imageops::thumbnail(&image, 4096, 4096);
-                            }
-                            let job = if action == Action::Edit {
-                                Some(
-                                    ImagePin::prepare_edit(&item, image.as_raw())
-                                        .ok_or("无法准备编辑图片")?,
-                                )
-                            } else {
-                                None
-                            };
-                            Ok::<_, &'static str>((item, image, job))
-                        })
-                        .await;
-                    let _ = this.update_in(cx, |this, w, cx| {
-                        this.busy = false;
-                        this.message = match result {
-                            Err(e) => e.into(),
-                            Ok(_) if !w.is_window_active() => "窗口已切换，已取消".into(),
-                            Ok((item, image, job)) => {
-                                let Some(hwnd) = handle(w) else { return };
-                                if let Some(job) = job {
-                                    if job.send(hwnd) {
-                                        "已打开编辑器".into()
-                                    } else {
-                                        "无法打开编辑器，请先完成当前截图".into()
-                                    }
-                                } else if action == Action::Copy {
-                                    match gallery::copy_bgra(
-                                        hwnd as isize,
-                                        seq,
-                                        item.width,
-                                        item.height,
-                                        image.as_raw(),
-                                    ) {
-                                        Ok(()) => "已复制图片".into(),
-                                        Err(e) => e.into(),
-                                    }
-                                } else {
-                                    let (width, height) = image.dimensions();
-                                    this.preview = Some(Preview {
-                                        item,
-                                        width,
-                                        height,
-                                        image: tile(image),
-                                        zoom: false,
-                                    });
-                                    w.focus(&this.focus, cx);
-                                    String::new()
-                                }
-                            }
-                        };
-                        cx.notify();
-                    });
-                })
-                .detach();
+            Action::Edit | Action::Copy | Action::Preview | Action::Versions => {
+                let latest = item.version_count() - 1;
+                if action == Action::Versions {
+                    if let Some(index) = Self::choose_version(&item, latest, w) {
+                        self.read_image(item, index, Action::Preview, w, cx);
+                    }
+                } else {
+                    self.read_image(item, latest, action, w, cx);
+                }
             }
         }
+        cx.notify();
+    }
+
+    fn choose_version(document: &Item, index: usize, w: &Window) -> Option<usize> {
+        let count = document.version_count();
+        let names = (0..count)
+            .rev()
+            .map(|i| {
+                let v = document.version_at(i).unwrap_or_default();
+                if i + 1 == count {
+                    format!("版本 {v}（当前）")
+                } else if v == 1 {
+                    "版本 1（原图）".into()
+                } else {
+                    format!("版本 {v}")
+                }
+            })
+            .collect::<Vec<_>>();
+        let labels = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let choice = toolbar::choose(&labels, count - index - 1, w)?;
+        count.checked_sub(choice + 1)
+    }
+
+    fn change_version(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.preview.as_ref() else {
+            return;
+        };
+        if !self.busy && index != p.index && index < p.document.version_count() {
+            self.read_image(p.document.clone(), index, Action::Preview, w, cx);
+        }
+    }
+
+    fn copy_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.preview.as_ref() else {
+            return;
+        };
+        if !self.busy {
+            self.read_image(p.document.clone(), p.index, Action::Copy, w, cx);
+        }
+    }
+
+    fn read_image(
+        &mut self,
+        document: Item,
+        index: usize,
+        action: Action,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from_viewer = self.preview.is_some();
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        self.busy = true;
+        self.message = "正在读取图片…".into();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let item = document
+                        .preview_at(index)
+                        .ok_or("截图版本已变更或损坏，请刷新")?;
+                    let mut image = decode(&item)?;
+                    if action == Action::Preview
+                        && (item.width.max(item.height) > 8192
+                            || u64::from(item.width) * u64::from(item.height) > 12_000_000)
+                    {
+                        image = image::imageops::thumbnail(&image, 4096, 4096);
+                    }
+                    let job = if action == Action::Edit {
+                        Some(
+                            ImagePin::prepare_edit(&item, image.as_raw())
+                                .ok_or("无法准备编辑图片")?,
+                        )
+                    } else {
+                        None
+                    };
+                    Ok::<_, &'static str>((document, item, image, job))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                this.busy = false;
+                if from_viewer && this.preview.is_none() {
+                    // Escape while decoding must not reopen the viewer or
+                    // finish a clipboard action from a dismissed dialog.
+                    cx.notify();
+                    return;
+                }
+                this.message = match result {
+                    Err(e) => e.into(),
+                    Ok(_) if !w.is_window_active() => "窗口已切换，已取消".into(),
+                    Ok((document, item, image, job)) => {
+                        let Some(hwnd) = handle(w) else { return };
+                        if let Some(job) = job {
+                            if job.send(hwnd) {
+                                "已打开编辑器".into()
+                            } else {
+                                "无法打开编辑器，请刷新历史或先完成当前截图".into()
+                            }
+                        } else if action == Action::Copy {
+                            match gallery::copy_bgra(
+                                hwnd as isize,
+                                seq,
+                                item.width,
+                                item.height,
+                                image.as_raw(),
+                            ) {
+                                Ok(()) => "已复制图片".into(),
+                                Err(e) => e.into(),
+                            }
+                        } else {
+                            // Exactly one preview image stays resident. Drop
+                            // the previous GPU image only after decoding succeeds.
+                            let (width, height) = image.dimensions();
+                            if let Some(old) = this.preview.take() {
+                                cx.drop_image(old.image, Some(&mut *w));
+                            }
+                            this.preview = Some(Preview {
+                                document,
+                                index,
+                                item,
+                                width,
+                                height,
+                                image: tile(image),
+                                zoom: false,
+                            });
+                            w.focus(&this.focus, cx);
+                            String::new()
+                        }
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
     fn picked(&self) -> Vec<Item> {
         self.items
             .iter()
-            .filter(|v| self.selected.contains(v.id()))
+            .filter(|v| self.selected.contains(v.document_id()))
             .cloned()
             .collect()
     }
@@ -538,7 +628,7 @@ impl Gallery {
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
             &format!("确定删除 {} 条截图历史？", items.len()),
-            Some("历史图片、文字索引和标签将被删除。手动保存的文件会保留。"),
+            Some("原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。"),
             &["删除", "取消"],
             cx,
         );

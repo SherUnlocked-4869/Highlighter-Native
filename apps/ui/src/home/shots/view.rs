@@ -20,7 +20,7 @@ fn handler(
 impl Gallery {
     fn card(&self, i: usize, owner: &WeakEntity<Self>) -> Div {
         let item = &self.items[i];
-        let checked = self.selected.contains(item.id());
+        let checked = self.selected.contains(item.document_id());
         let thumb = self.thumbs.iter().find(|(id, _)| id == item.id());
         let pending = self.index.queued(item);
         let failed = item.ocr == gallery::Ocr::Failed && !pending;
@@ -96,7 +96,7 @@ impl Gallery {
             );
         }
         if let Some((id, field)) = &self.tag
-            && id == item.id()
+            && id == item.document_id()
         {
             tags = tags.child(
                 div()
@@ -180,12 +180,38 @@ impl Gallery {
                             .text_size(px(12.5))
                             .child(item.date.clone()),
                     )
-                    .child(note(format!(
-                        "{} · {}×{}",
-                        item.source.label(),
-                        item.width,
-                        item.height
-                    ))),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().child(note(format!(
+                                "{} · {}×{}",
+                                item.source.label(),
+                                item.width,
+                                item.height
+                            ))))
+                            .when(item.version > 1, |v| {
+                                v.child(
+                                    div()
+                                        .id(("history-version", i))
+                                        .role(Role::Button)
+                                        .aria_label("查看历史版本")
+                                        .cursor_pointer()
+                                        .flex_none()
+                                        .rounded_full()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .border_1()
+                                        .border_color(rgb(0xd5e4f7))
+                                        .text_color(rgb(0x225d9a))
+                                        .bg(rgb(0xeaf3ff))
+                                        .text_size(px(11.))
+                                        .child(format!("版本 {}", item.version))
+                                        .on_click(handler(owner, item, Action::Versions)),
+                                )
+                            }),
+                    ),
             )
             .child(tags)
             .child(actions)
@@ -233,6 +259,8 @@ impl Gallery {
     }
     fn viewer(&self, p: &Preview, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let v = w.viewport_size();
+        let index = p.index;
+        let count = p.document.version_count();
         let fit = ((f32::from(v.width) - 96.) / p.width as f32)
             .min((f32::from(v.height) - 154.) / p.height as f32)
             .min(1.)
@@ -267,55 +295,113 @@ impl Gallery {
                 v.items_center()
             })
             .child(capture);
-        let root = div()
-            .id("capture-viewer")
-            .occlude()
-            .w(v.width)
-            .h(v.height)
-            .p(px(24.))
-            .bg(gpui::rgba(0x15293e99))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(
-                div()
-                    .id("preview-dialog")
-                    .occlude()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .p_3()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(rgb(0xffffff))
-                    .shadow_lg()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child(format!(
-                                "{}    {}×{}",
-                                p.item.date, p.item.width, p.item.height
-                            )))
-                            .child(
-                                button("close-viewer", "关闭")
-                                    .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-                            ),
-                    )
-                    .child(stage)
-                    .child(note(format!(
-                        "单击图片切换缩放，Esc 关闭    {:.0}%{}",
-                        100. * scale,
-                        if p.width != p.item.width || p.height != p.item.height {
-                            " · 大图缩小预览"
+        let root =
+            div()
+                .id("capture-viewer")
+                .occlude()
+                .w(v.width)
+                .h(v.height)
+                .p(px(24.))
+                .bg(gpui::rgba(0x15293e99))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, w, cx| this.close(w, cx)))
+                .child(
+                    div()
+                        .id("preview-dialog")
+                        .occlude()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .p_3()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(rgb(0xffffff))
+                        .shadow_lg()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().text_ellipsis().child(format!(
+                                    "{}    {}×{}",
+                                    p.item.date, p.item.width, p.item.height
+                                )))
+                                .when(count > 1, |v| {
+                                    v.child(
+                                        button("history-prev", "‹")
+                                            .aria_label("上一版")
+                                            .opacity(if index == 0 { 0.4 } else { 1. })
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.change_version(index.saturating_sub(1), w, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        button("history-version", "")
+                                            .aria_label("选择截图版本")
+                                            .child(format!(
+                                                "版本 {}{}  ▾",
+                                                p.item.version,
+                                                if index + 1 == count {
+                                                    "（当前）"
+                                                } else if p.item.version == 1 {
+                                                    "（原图）"
+                                                } else {
+                                                    ""
+                                                }
+                                            ))
+                                            .on_click(cx.listener(|this, _, w, cx| {
+                                                if !this.busy
+                                                    && let Some(preview) = this.preview.as_ref()
+                                                    && let Some(i) = Self::choose_version(
+                                                        &preview.document,
+                                                        preview.index,
+                                                        w,
+                                                    )
+                                                {
+                                                    this.change_version(i, w, cx);
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        button("history-next", "›")
+                                            .aria_label("下一版")
+                                            .opacity(if index + 1 == count { 0.4 } else { 1. })
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.change_version(index + 1, w, cx);
+                                            })),
+                                    )
+                                })
+                                .child(button("copy-viewer", "复制").on_click(
+                                    cx.listener(|this, _, w, cx| this.copy_preview(w, cx)),
+                                ))
+                                .child(
+                                    button("close-viewer", "关闭")
+                                        .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                                ),
+                        )
+                        .child(stage)
+                        .child(note(if self.message.is_empty() {
+                            format!(
+                                "单击图片切换缩放，{}Esc 关闭    {:.0}%{}",
+                                if count > 1 {
+                                    "← → 切换版本，"
+                                } else {
+                                    ""
+                                },
+                                100. * scale,
+                                if p.width != p.item.width || p.height != p.item.height {
+                                    " · 大图缩小预览"
+                                } else {
+                                    ""
+                                }
+                            )
                         } else {
-                            ""
-                        }
-                    ))),
-            );
+                            self.message.clone()
+                        })),
+                );
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
@@ -359,8 +445,12 @@ impl Render for Gallery {
             && self
                 .shown()
                 .iter()
-                .all(|i| self.selected.contains(self.items[*i].id()));
-        let bytes = self.items.iter().map(|v| v.bytes).sum::<u64>();
+                .all(|i| self.selected.contains(self.items[*i].document_id()));
+        let bytes = self
+            .items
+            .iter()
+            .map(Item::document_bytes)
+            .fold(0u64, u64::saturating_add);
         let stats = div()
             .flex()
             .items_center()
@@ -445,7 +535,7 @@ impl Render for Gallery {
                     let ids = this
                         .shown()
                         .iter()
-                        .map(|i| this.items[*i].id().to_owned())
+                        .map(|i| this.items[*i].document_id().to_owned())
                         .collect::<Vec<_>>();
                     for id in ids {
                         if all {
