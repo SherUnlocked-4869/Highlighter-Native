@@ -38,13 +38,15 @@ pub(in crate::surface) fn choose_named(
     };
     path[..name.len()].copy_from_slice(&name);
     let (kind, title) = match ext {
-        "pdf" => ("PDF 文档", w!("导出 PDF")),
-        "xlsx" => ("Excel 工作簿", w!("保存表格")),
-        "zip" => ("ZIP 诊断包", w!("导出 Highlighter 诊断包")),
-        "md" => ("Markdown", w!("保存转换结果")),
-        "html" => ("HTML", w!("保存转换结果")),
-        _ => ("PNG 图片", w!("保存截图")),
+        "pdf" => ("PDF 文档", "导出 PDF"),
+        "xlsx" => ("Excel 工作簿", "保存表格"),
+        "zip" => ("ZIP 诊断包", "导出 Highlighter 诊断包"),
+        "md" => ("Markdown", "保存转换结果"),
+        "html" => ("HTML", "保存转换结果"),
+        _ => ("PNG 图片", "保存截图"),
     };
+    let title = wide(tr(title));
+    let kind = tr(kind);
     let suffix = wide(ext);
     let filter = wide(&format!("{kind} (*.{ext})\0*.{ext}\0"));
     let mut documents = [0u16; 260];
@@ -85,7 +87,7 @@ pub(in crate::surface) fn choose_named(
         hwndOwner: hwnd,
         lpstrFilter: filter.as_ptr(),
         lpstrDefExt: suffix.as_ptr(),
-        lpstrTitle: title,
+        lpstrTitle: title.as_ptr(),
         lpstrInitialDir: initial.unwrap_or(std::ptr::null()),
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as _,

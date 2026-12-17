@@ -137,8 +137,8 @@ pub(super) fn finish(hwnd: HWND) {
             unsafe {
                 MessageBoxW(
                     hwnd,
-                    wide(&why).as_ptr(),
-                    w!("图片转文档"),
+                    wide(tr(&why)).as_ptr(),
+                    wide(tr("图片转文档")).as_ptr(),
                     MB_OK | MB_ICONWARNING,
                 );
             }

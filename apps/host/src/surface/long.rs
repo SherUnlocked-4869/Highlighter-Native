@@ -103,6 +103,17 @@ fn change<T>(hwnd: HWND, f: impl FnOnce(&mut State) -> T) -> Option<T> {
         Some(f(s))
     })
 }
+pub(super) fn refresh_language() {
+    let windows = ACTIVE.with(|slot| {
+        let state = slot.try_borrow().ok()?;
+        state.as_ref().map(|s| (s.hwnd, s.overlay))
+    });
+    if let Some((hwnd, overlay)) = windows {
+        overlay::refresh_language(overlay);
+        refresh(hwnd);
+    }
+}
+
 fn refresh(hwnd: HWND) {
     let config = ACTIVE.with_borrow(|slot| {
         let s = slot.as_ref().filter(|s| s.hwnd == hwnd)?;
@@ -581,7 +592,7 @@ fn open(area: Area, source: HWND) -> Result<(), &'static str> {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             CLASS_NAME,
-            w!("Highlighter 长截图"),
+            wide(tr("Highlighter 长截图")).as_ptr(),
             WS_POPUP | WS_CLIPCHILDREN,
             x,
             y,
@@ -658,8 +669,8 @@ pub(super) fn start(hwnd: HWND) {
         && unsafe {
             MessageBoxW(
                 hwnd,
-                w!("进入长截图将忽略当前标注，是否继续？"),
-                w!("长截图"),
+                wide(tr("进入长截图将忽略当前标注，是否继续？")).as_ptr(),
+                wide(tr("长截图")).as_ptr(),
                 MB_YESNO | MB_ICONQUESTION,
             )
         } != IDYES

@@ -124,11 +124,11 @@ impl Outline {
     }
 
     fn label(&self) -> &'static str {
-        match (self.editing, self.locked) {
+        tr(match (self.editing, self.locked) {
             (false, _) => "长截图",
             (true, true) => "沿拼接方向移动",
             (true, false) => "调整长截图选区",
-        }
+        })
     }
 
     fn bounds(&self) -> Area {
@@ -149,7 +149,7 @@ impl Outline {
     }
 
     fn title_width(&self) -> i32 {
-        self.px(self.label().chars().count() as i32 * 12 + 16)
+        self.px(self.label().chars().count() as i32 * pick(12, 8, 12) + 16)
     }
 
     fn update(&self, hwnd: HWND, old: Option<Self>) -> bool {
@@ -433,7 +433,7 @@ pub(super) fn create(controller: HWND, selection: Area) -> Option<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | PASS,
             class.lpszClassName,
-            w!("长截图选区"),
+            wide(tr("长截图选区")).as_ptr(),
             WS_POPUP,
             selection.x,
             selection.y,
@@ -466,6 +466,13 @@ pub(super) fn create(controller: HWND, selection: Area) -> Option<HWND> {
         store(hwnd, state);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         Some(hwnd)
+    }
+}
+
+pub(super) fn refresh_language(hwnd: HWND) {
+    if let Some(state) = get(hwnd) {
+        // Layered windows need a fresh bitmap when the label changes.
+        state.update(hwnd, None);
     }
 }
 

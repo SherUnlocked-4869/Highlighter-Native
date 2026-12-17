@@ -360,7 +360,7 @@ fn decorate(dc: HDC, slot: &Slot, i: usize, active: bool) {
         RoundRect(dc, tag.left, tag.top, tag.right, tag.bottom, 10, 10);
         SetTextColor(dc, if active { 0xffffff } else { 0x583614 });
         let label = if slot.overflow {
-            "全文".to_owned()
+            tr("全文").to_owned()
         } else {
             (i + 1).to_string()
         };

@@ -107,11 +107,15 @@ thread_local! {static CANVASES: RefCell<HashMap<HWND,Canvas>>=RefCell::new(HashM
 // Redraw captions in place. Never rebuild a pin, change its input mode or
 // replace the editor's source DIB just to change interface language.
 pub(crate) fn refresh_language() {
+    long::refresh_language();
     CANVASES.with(|slot| {
         let Ok(all) = slot.try_borrow() else { return };
         for (&hwnd, canvas) in all.iter() {
             unsafe {
                 InvalidateRect(hwnd, null_mut(), 0);
+                if !canvas.pinned && canvas.editor.tool == Tool::Watermark {
+                    editor::watermark::refresh_language(hwnd);
+                }
                 let badge = canvas.editor.pin.badge;
                 if !badge.is_null() {
                     InvalidateRect(badge, null_mut(), 0);

@@ -110,13 +110,16 @@ const DPI_PROP: *const u16 = w!("Highlighter.Scroll.Dpi");
 const TIPS_PROP: *const u16 = w!("Highlighter.Scroll.Tips");
 const TIPS_STATE: *const u16 = w!("Highlighter.Scroll.TipState");
 
-// One owned tooltip for the controller. Only DPI or a change in the actual
-// output limits can invalidate its rectangles or strings, never a new frame.
+// One owned tooltip for the controller. Keep its static UTF-16 pointers
+// valid between messages. Reconfigure only on DPI, language or output limits.
 fn tooltips(hwnd: HWND, s: &State) {
     let dpi = Dpi::of(hwnd);
     let save_only = s.count > 0 && !copyable(s.width, s.height);
     let pin_limit = !save_only && s.width * s.height > 33_554_432;
-    let tag = ((dpi.0 as usize) << 2) | ((save_only as usize) << 1) | pin_limit as usize;
+    let tag = ((dpi.0 as usize) << 4)
+        | ((platform_win::locale::current() as usize) << 2)
+        | ((save_only as usize) << 1)
+        | pin_limit as usize;
     unsafe {
         let previous = GetPropW(hwnd, TIPS_STATE) as usize;
         if previous == tag {
@@ -150,26 +153,31 @@ fn tooltips(hwnd: HWND, s: &State) {
                 return;
             }
         }
-        let resize = tag >> 2 != previous >> 2;
+        let resize = tag >> 4 != previous >> 4;
+        let language_changed = (tag ^ previous) & 12 != 0;
         if create || resize {
             SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, dpi.px(270) as LPARAM);
         }
         for (index, (button, bounds)) in BUTTONS.into_iter().enumerate() {
             let text = match button {
-                Button::Close => w!("取消长截图"),
-                Button::Vertical => w!("纵向拼接"),
-                Button::Horizontal => w!("横向拼接"),
-                Button::Adjust => w!("调整截图区域"),
-                Button::Pin | Button::Copy if save_only => w!(
-                    "拼接结果超过复制或贴图上限（长边 65535px 或 80000000 像素），仅可保存为文件"
+                Button::Close => pick(w!("取消长截图"), w!("Cancel scrolling capture"), w!("取消長截圖")),
+                Button::Vertical => pick(w!("纵向拼接"), w!("Stitch vertically"), w!("縱向拼接")),
+                Button::Horizontal => pick(w!("横向拼接"), w!("Stitch horizontally"), w!("橫向拼接")),
+                Button::Adjust => pick(w!("调整截图区域"), w!("Adjust capture region"), w!("調整截圖區域")),
+                Button::Pin | Button::Copy if save_only => pick(
+                    w!("拼接结果超过复制或贴图上限（长边 65535px 或 80000000 像素），仅可保存为文件"),
+                    w!("Over the copy or pin limit (65535 px per side or 80 million pixels). Save to a file."),
+                    w!("拼接結果超過複製或貼圖上限（長邊 65535px 或 80000000 像素），僅可儲存為檔案"),
                 ),
-                Button::Pin if pin_limit => {
-                    w!("拼接结果超过贴图上限（33554432 像素），请复制或保存为文件")
-                }
-                Button::Pin => w!("贴图"),
-                Button::Copy => w!("复制并关闭"),
-                Button::Fast => w!("快存"),
-                Button::Save => w!("保存"),
+                Button::Pin if pin_limit => pick(
+                    w!("拼接结果超过贴图上限（33554432 像素），请复制或保存为文件"),
+                    w!("Over the pin limit (33554432 pixels). Copy or save to a file."),
+                    w!("拼接結果超過貼圖上限（33554432 像素），請複製或儲存為檔案"),
+                ),
+                Button::Pin => pick(w!("贴图"), w!("Pin"), w!("貼圖")),
+                Button::Copy => pick(w!("复制并关闭"), w!("Copy and close"), w!("複製並關閉")),
+                Button::Fast => pick(w!("快存"), w!("Quick save"), w!("快存")),
+                Button::Save => pick(w!("保存"), w!("Save"), w!("儲存")),
                 _ => continue,
             };
             let tool = TTTOOLINFOW {
@@ -188,7 +196,7 @@ fn tooltips(hwnd: HWND, s: &State) {
                 if resize {
                     SendMessageW(tips, TTM_NEWTOOLRECTW, 0, data);
                 }
-                if matches!(button, Button::Pin | Button::Copy) && tag & 3 != previous & 3 {
+                if language_changed || (matches!(button, Button::Pin | Button::Copy) && tag & 3 != previous & 3) {
                     SendMessageW(tips, TTM_UPDATETIPTEXTW, 0, data);
                 }
             }
@@ -377,7 +385,7 @@ impl Paint {
     }
     fn label(&self, bounds: RECT, text: &str, rgb: u32, align: u32) {
         let mut r = self.dpi.bounds(bounds);
-        let mut buffer = wide(text);
+        let mut buffer = wide(tr(text));
         unsafe {
             SetTextColor(self.dc, color(rgb));
             DrawTextW(
@@ -485,9 +493,9 @@ impl Paint {
             Toggle if s.running => "暂停",
             Toggle if s.count > 0 => "继续",
             Toggle => "开始",
-            Pin => "贴图",
+            Pin => pick("贴图", "Pin", "貼圖"),
             Save => "保存",
-            Fast => "快存",
+            Fast => pick("快存", "Quick save", "快存"),
             Copy => "复制",
         };
         let active = match b {
@@ -549,6 +557,12 @@ impl Paint {
         match b {
             Close => self.icon(b, cx, cy, foreground),
             Toggle => self.font(1, || self.label(r, label, foreground, DT_CENTER)),
+            _ if platform_win::locale::current() == platform_win::locale::Language::English => {
+                let width = (r.right - r.left - 29).min(tr(label).len() as i32 * 8 + 10);
+                let left = cx - (width + 18) / 2;
+                self.icon(b, left + 7, cy, foreground);
+                self.label(rect(left + 18, r.top, width, r.bottom - r.top), label, foreground, DT_CENTER);
+            }
             _ => {
                 self.icon(b, cx - 14, cy, foreground);
                 self.label(
@@ -654,7 +668,7 @@ impl Paint {
             );
             self.label(
                 rect(260, 359, 94, 18),
-                &format!("{} 段", s.count),
+                &platform_win::tr_format!("{} 段", "{} parts", "{} 段", s.count),
                 MUTED,
                 DT_RIGHT,
             );
@@ -665,7 +679,7 @@ impl Paint {
                 let focused = unsafe { GetFocus() == GetDlgItem(hwnd, id) };
                 let enabled = s.count > 0 && !s.running && !s.busy;
                 self.label(
-                    rect(x - 29, 426, 24, 39),
+                    rect(x - 33, 426, 29, 39),
                     if id == 71 { "裁前" } else { "裁后" },
                     MUTED,
                     DT_RIGHT,

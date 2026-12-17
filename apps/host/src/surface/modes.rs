@@ -34,12 +34,12 @@ pub(crate) fn append(m: HMENU, game: bool) -> bool {
             (REGION_DELAY, "延迟截图"),
         ]
         .into_iter()
-        .all(|(id, text)| AppendMenuW(submenu, MF_STRING, id, wide(text).as_ptr()) != 0)
+        .all(|(id, text)| AppendMenuW(submenu, MF_STRING, id, wide(tr(text)).as_ptr()) != 0)
             && AppendMenuW(
                 m,
                 MF_POPUP | if game { MF_GRAYED } else { 0 },
                 submenu as usize,
-                w!("更多截图方式"),
+                wide(tr("更多截图方式")).as_ptr(),
             ) != 0;
         if !ok {
             DestroyMenu(submenu);

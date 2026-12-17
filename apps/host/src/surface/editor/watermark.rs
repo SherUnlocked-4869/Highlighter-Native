@@ -83,6 +83,15 @@ pub(in crate::surface) fn bounds(c: &Canvas) -> Option<Area> {
     Some(Area { x, y, w: width, h })
 }
 
+pub(in crate::surface) fn refresh_language(owner: HWND) {
+    unsafe {
+        let panel = GetDlgItem(owner, PANEL);
+        if !panel.is_null() {
+            PostMessageW(panel, platform_win::locale::CHANGED, 0, 0);
+        }
+    }
+}
+
 pub(in crate::surface) fn sync(owner: HWND) {
     let bounds = CANVASES.with_borrow(|all| all.get(&owner).and_then(bounds));
     unsafe {
@@ -501,6 +510,15 @@ fn controls(panel: HWND, f: impl FnOnce(&mut Controls)) {
 unsafe extern "system" fn panel_proc(panel: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
+            platform_win::locale::CHANGED => {
+                SetWindowTextW(panel, wide(tr("水印")).as_ptr());
+                let edit = GetDlgItem(panel, TEXT.into());
+                if !edit.is_null() {
+                    let cue = wide(tr("输入水印文字"));
+                    SendMessageW(edit, EM_SETCUEBANNER, 0, cue.as_ptr() as isize);
+                }
+                InvalidateRect(panel, null_mut(), 0);
+            }
             WM_ERASEBKGND => return 1,
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
