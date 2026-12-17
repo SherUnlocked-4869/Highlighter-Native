@@ -7,7 +7,7 @@ use std::{
     sync::atomic::Ordering,
 };
 mod layout;
-pub use layout::{Block, Kind};
+pub use layout::{Block, Kind, formula_source};
 
 const LIMIT: usize = 15 * 1024 * 1024;
 const NO_PROVIDER: &str = "请先配置支持视觉的模型";
@@ -219,7 +219,12 @@ fn call(
         return Err("结果被截断，请调高最大输出长度或缩小选区".into());
     }
     let text = ocr::extract(&value).ok_or(UNREADABLE)?;
-    let raw = unfence(text.trim());
+    // Layout answers can themselves contain literal fenced code. Only the
+    // layout parser can tell that apart from a JSON or Markdown envelope.
+    let raw = match output {
+        Output::Layout => text.trim(),
+        _ => unfence(text.trim()),
+    };
     if raw.trim().is_empty() || raw.contains('\0') {
         return Err(UNREADABLE.into());
     }

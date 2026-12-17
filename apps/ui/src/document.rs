@@ -89,6 +89,8 @@ struct Row {
     id: usize,
     region: usize,
     kind: Kind,
+    level: u8,
+    inline: bool,
     rect: Option<Rect>,
     text: String,
     // Keep the editor text when toggling a block's type, but never put
@@ -361,6 +363,8 @@ impl Document {
                     self.regions[row.region].source,
                     Block {
                         kind: row.kind,
+                        level: row.level,
+                        inline: row.inline,
                         text: if row.kind == Kind::Figure && !row.figure_caption {
                             String::new()
                         } else {

@@ -332,7 +332,12 @@ impl Document {
         w: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let text = field.read(cx).query().trim();
+        let source = field.read(cx).query();
+        let text = if source.len() > 12_000 {
+            source
+        } else {
+            vision::formula_source(source).0.trim()
+        };
         let mut buttons = horizontal().flex_wrap();
         for (key, label, plain) in [
             ("latex", "复制 LaTeX", false),
@@ -342,8 +347,10 @@ impl Document {
             buttons = buttons.child(button((key, id), label, true).on_click(cx.listener(
                 move |this, _, w, cx| {
                     let source = field.read(cx).query();
-                    let (copy, fallback) = match plain.then(|| parse(source.trim())) {
-                        None => (source.to_owned(), false),
+                    let (latex, wrapper) = vision::formula_source(source);
+                    let original = if wrapper.is_some() { latex } else { source };
+                    let (copy, fallback) = match plain.then(|| parse(latex.trim())) {
+                        None => (original.to_owned(), false),
                         Some(Ok(parts)) => (linear(&parts).trim().to_owned(), false),
                         Some(Err(_)) => (source.to_owned(), true),
                     };
@@ -365,7 +372,7 @@ impl Document {
         let invalid = parsed.is_err() && !text.is_empty();
         let preview = match parsed {
             Ok(parts) => div().flex().items_center().child(typeset(&parts, 17.)),
-            Err(reason) => fallback(reason, text),
+            Err(reason) => fallback(reason, source),
         };
         let narrow = narrow_layout(w);
         div()

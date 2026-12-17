@@ -254,6 +254,8 @@ impl Document {
                         self.region,
                         Block {
                             kind: Kind::Figure,
+                            level: 2,
+                            inline: false,
                             text: String::new(),
                             rect: Some(r),
                         },

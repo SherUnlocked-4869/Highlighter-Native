@@ -186,14 +186,17 @@ fn compose(sources: &[super::Source], blocks: &[(usize, Block)], directory: &str
         }
         match block.kind {
             Kind::Heading => {
-                text.push_str("## ");
+                text.push_str(&"######"[..usize::from(block.level.clamp(1, 6))]);
+                text.push(' ');
                 text.push_str(body);
             }
             Kind::Paragraph | Kind::Caption => text.push_str(body),
             Kind::Formula => {
-                text.push_str("$$\n");
+                let (body, inline) = vision::formula_source(body);
+                let inline = inline.unwrap_or(block.inline);
+                text.push_str(if inline { "$" } else { "$$\n" });
                 text.push_str(body);
-                text.push_str("\n$$");
+                text.push_str(if inline { "$" } else { "\n$$" });
             }
             Kind::Figure => {
                 index += 1;

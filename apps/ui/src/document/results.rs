@@ -48,6 +48,8 @@ impl Document {
             region,
             Block {
                 kind: Kind::Paragraph,
+                level: 2,
+                inline: false,
                 text: String::new(),
                 rect: None,
             },
@@ -72,6 +74,8 @@ impl Document {
                 id: self.next_id,
                 region,
                 kind: block.kind,
+                level: block.level,
+                inline: block.inline,
                 rect: block.rect,
                 text: block.text,
                 figure_caption: block.kind == Kind::Figure,
@@ -174,11 +178,19 @@ impl Document {
             let Some(i) = this.rows.iter().position(|r| r.id == id) else {
                 return;
             };
-            let row = &this.rows[i];
+            let row = &mut this.rows[i];
+            if row.kind == Kind::Formula
+                && !field.read(cx).composing()
+                && field.read(cx).query().len() <= 12_000
+                && let (_, Some(inline)) = vision::formula_source(field.read(cx).query())
+            {
+                row.inline = inline;
+            }
             let n = field
                 .read(cx)
                 .query()
                 .split('\n')
+                .take(10)
                 .count()
                 .clamp(if row.kind == Kind::Formula { 3 } else { 1 }, 10);
             field.update(cx, |f, _| f.set_rows(n));

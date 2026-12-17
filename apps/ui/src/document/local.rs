@@ -29,6 +29,8 @@ impl Mapping {
         (
             vec![Block {
                 kind: Kind::Paragraph,
+                level: 2,
+                inline: false,
                 text,
                 rect,
             }],
