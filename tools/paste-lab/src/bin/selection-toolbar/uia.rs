@@ -11,6 +11,7 @@ use windows::Win32::{
     },
     UI::Accessibility::*,
 };
+use windows::core::Interface;
 use windows_sys::Win32::{
     Foundation::*,
     UI::{Controls::EM_GETPASSWORDCHAR, WindowsAndMessaging::*},
@@ -171,6 +172,55 @@ struct Span {
     lines: Vec<[f64; 4]>,
 }
 
+// Some providers expose the pattern through IUnknown even though the
+// typed GetCurrentPatternAs call fails. Both routes ask for the same
+// interface on the already verified element, never its value or document.
+fn pattern<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
+    unsafe {
+        element
+            .GetCurrentPatternAs::<T>(id)
+            .or_else(|_| element.GetCurrentPattern(id)?.cast::<T>())
+            .ok()
+    }
+}
+
+fn explicit_range(element: &IUIAutomationElement) -> Option<IUIAutomationTextRange> {
+    let text = pattern::<IUIAutomationTextPattern>(element, UIA_TextPatternId)?;
+    unsafe {
+        let ranges = text.GetSelection().ok()?;
+        let count = ranges.Length().ok()?;
+        // Multi-caret editors may report collapsed insertion points alongside
+        // the actual selection. Require exactly one forward, nonempty range
+        // before requesting any text. The same rule runs again on click.
+        if !(1..=8).contains(&count) {
+            return None;
+        }
+        let until = Instant::now() + Duration::from_millis(350);
+        let mut selected = None;
+        for index in 0..count {
+            if Instant::now() >= until {
+                return None;
+            }
+            let range = ranges.GetElement(index).ok()?;
+            let order = range
+                .CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &range,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()?;
+            if order == 0 {
+                continue;
+            }
+            if order > 0 || selected.is_some() {
+                return None;
+            }
+            selected = Some(range);
+        }
+        selected
+    }
+}
+
 impl Span {
     fn inspect(
         client: &IUIAutomation2,
@@ -189,24 +239,7 @@ impl Span {
         screen: Area,
     ) -> Option<(Self, Area)> {
         unsafe {
-            let pattern: IUIAutomationTextPattern =
-                element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-            let selection = pattern.GetSelection().ok()?;
-            if selection.Length().ok()? != 1 {
-                return None;
-            }
-            let range = selection.GetElement(0).ok()?;
-            if range
-                .CompareEndpoints(
-                    TextPatternRangeEndpoint_Start,
-                    &range,
-                    TextPatternRangeEndpoint_End,
-                )
-                .ok()?
-                >= 0
-            {
-                return None;
-            }
+            let range = explicit_range(element)?;
             let container = range.GetEnclosingElement().ok()?;
             if !client.CompareElements(element, &container).ok()?.as_bool() {
                 confirmed(&container, target)?;
@@ -290,8 +323,8 @@ fn locate(
             if !active() {
                 return None;
             }
-            if let Ok(child) =
-                node.GetCurrentPatternAs::<IUIAutomationTextChildPattern>(UIA_TextChildPatternId)
+            if let Some(child) =
+                pattern::<IUIAutomationTextChildPattern>(node, UIA_TextChildPatternId)
                 && let Ok(container) = child.TextContainer()
             {
                 if previous.as_ref().is_some_and(|p| same(p, &container)) {
