@@ -774,18 +774,14 @@ impl Gallery {
                 cx.background_spawn(async move {
                     let mut count = 0;
                     for item in &items {
-                        let Some(path) = item.original() else {
-                            continue;
-                        };
                         let dest = folder.join(format!("{}.png", item.id()));
-                        let Ok(mut source) = std::fs::File::open(path) else {
-                            continue;
-                        };
                         let Ok(mut file) = std::fs::File::create_new(&dest) else {
                             continue;
                         };
-                        if std::io::copy(&mut source, &mut file).is_ok_and(|n| n == item.bytes)
-                            && file.sync_all().is_ok()
+                        if item
+                            .export_png(&mut file)
+                            .and_then(|_| file.sync_all())
+                            .is_ok()
                         {
                             count += 1
                         } else {

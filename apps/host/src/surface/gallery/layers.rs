@@ -128,6 +128,46 @@ pub(super) fn dependency(path: &Path) -> io::Result<Option<u32>> {
     Ok(trailer(&mut fs::File::open(path)?)?.map(|t| t.anchor))
 }
 
+// Bulk PNG export must not copy an account-bound payload. Walk chunk
+// boundaries instead of trusting the trailer, so even a damaged or
+// relocated private chunk is excluded. IDAT and alpha stay byte-exact.
+impl Item {
+    pub fn export_png(&self, dest: &mut fs::File) -> io::Result<()> {
+        let invalid = io::ErrorKind::InvalidData;
+        let path = self.original().ok_or(invalid)?;
+        let mut source = io::BufReader::with_capacity(65536, fs::File::open(path)?);
+        let mut out = io::BufWriter::with_capacity(65536, dest);
+        let mut header = [0u8; 8];
+        source.read_exact(&mut header)?;
+        if header != *b"\x89PNG\r\n\x1a\n" {
+            return Err(invalid.into());
+        }
+        out.write_all(&header)?;
+        let mut left = self.bytes.checked_sub(8).ok_or(invalid)?;
+        loop {
+            source.read_exact(&mut header)?;
+            let size = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
+            left = left.checked_sub(size + 12).ok_or(invalid)?;
+            let mut contents = source.by_ref().take(size + 4);
+            let n = if header[4..] == NAME {
+                io::copy(&mut contents, &mut io::sink())?
+            } else {
+                out.write_all(&header)?;
+                io::copy(&mut contents, &mut out)?
+            };
+            if n != size + 4 {
+                return Err(invalid.into());
+            }
+            if header[4..] == *b"IEND" {
+                if size != 0 || left != 0 || self.original().is_none() {
+                    return Err(invalid.into());
+                }
+                return out.flush();
+            }
+        }
+    }
+}
+
 pub(super) struct Restored {
     pub anchor: Item,
     pub pixels: [u8; 32],
