@@ -9,8 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
+    Foundation::Rect,
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::{OcrEngine, OcrLine},
+    Media::Ocr::{OcrEngine, OcrLine, OcrResult},
     Storage::Streams::DataWriter,
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
 };
@@ -19,6 +20,15 @@ const FAILED: &str = "识字失败，原图已保留";
 const LIMIT: &str = "文字过多，请缩小识字范围";
 const MAX_LINES: u32 = 2048;
 const MAX_BYTES: usize = 96 * 1024;
+const TABLE_FAILED: &str = "表格识别失败，原图已保留";
+const TABLE_LIMIT: &str = "表格过大，请缩小识别范围";
+const MAX_WORDS: usize = 12_000;
+const MAX_WORD_BYTES: usize = 262_144;
+
+enum Output {
+    Lines,
+    Words,
+}
 
 struct Apartment;
 impl Drop for Apartment {
@@ -36,30 +46,42 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 }
 
 pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
+    request(image, cancel, Output::Lines)
+}
+
+pub(super) fn words(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
+    request(image, cancel, Output::Words)
+}
+
+fn request(image: &Image, cancel: &AtomicBool, output: Output) -> Result<Vec<Line>> {
+    let (failed, too_large) = match output {
+        Output::Lines => (FAILED, "超过本机识别尺寸限制"),
+        Output::Words => (TABLE_FAILED, TABLE_LIMIT),
+    };
     check(cancel)?;
     unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| FAILED)?;
+        RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| failed)?;
     }
     let _runtime = Apartment;
-    if image.w.max(image.h) > OcrEngine::MaxImageDimension().map_err(|_| FAILED)? {
-        return Err("超过本机识别尺寸限制");
+    if image.w.max(image.h) > OcrEngine::MaxImageDimension().map_err(|_| failed)? {
+        return Err(too_large);
     }
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .map_err(|_| "未找到可用的 Windows OCR 语言")?;
     check(cancel)?;
     let bitmap = {
-        let data = DataWriter::new().map_err(|_| FAILED)?;
-        data.WriteBytes(&image.pixels).map_err(|_| FAILED)?;
+        let data = DataWriter::new().map_err(|_| failed)?;
+        data.WriteBytes(&image.pixels).map_err(|_| failed)?;
         SoftwareBitmap::CreateCopyFromBuffer(
-            &data.DetachBuffer().map_err(|_| FAILED)?,
+            &data.DetachBuffer().map_err(|_| failed)?,
             BitmapPixelFormat::Gray8,
             image.w as i32,
             image.h as i32,
         )
-        .map_err(|_| FAILED)?
+        .map_err(|_| failed)?
     };
     check(cancel)?;
-    let operation = engine.RecognizeAsync(&bitmap).map_err(|_| FAILED)?;
+    let operation = engine.RecognizeAsync(&bitmap).map_err(|_| failed)?;
     // Completion may run inline. One buffered receipt lets it return even
     // before we start waiting, or after cancellation drops the receiver.
     let (send, receive) = mpsc::sync_channel(1);
@@ -70,7 +92,7 @@ pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>>
         .is_err()
     {
         let _ = operation.Cancel();
-        return Err(FAILED);
+        return Err(failed);
     }
     let start = Instant::now();
     let result = loop {
@@ -79,17 +101,27 @@ pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>>
             return Err(CANCELLED);
         }
         match receive.recv_timeout(Duration::from_millis(32)) {
-            Ok(result) => break result.map_err(|_| FAILED)?,
+            Ok(result) => break result.map_err(|_| failed)?,
             Err(RecvTimeoutError::Timeout) if start.elapsed() < Duration::from_secs(120) => {}
             Err(_) => {
                 let _ = operation.Cancel();
-                return Err(FAILED);
+                return Err(failed);
             }
         }
     };
     drop(operation);
     drop(bitmap);
     check(cancel)?;
+    // Consume all WinRT objects before the worker leaves its apartment.
+    let lines = match output {
+        Output::Lines => collect_lines(&result, image, cancel)?,
+        Output::Words => collect_words(&result, image, cancel)?,
+    };
+    check(cancel)?;
+    Ok(lines)
+}
+
+fn collect_lines(result: &OcrResult, image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
     let lines = result.Lines().map_err(|_| FAILED)?;
     let count = lines.Size().map_err(|_| FAILED)?;
     if count > MAX_LINES {
@@ -121,8 +153,51 @@ pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>>
         let bounds = line_bounds(&line, image, cancel);
         output.push(Line { text, bounds });
     }
-    check(cancel)?;
     Ok(output)
+}
+
+// Both table columns and split points rely on gaps within a single OCR line.
+fn collect_words(result: &OcrResult, image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
+    let lines = result.Lines().map_err(|_| TABLE_FAILED)?;
+    let mut output = Vec::new();
+    let mut bytes = 0usize;
+    for i in 0..lines.Size().map_err(|_| TABLE_FAILED)? {
+        check(cancel)?;
+        let words = lines
+            .GetAt(i)
+            .and_then(|line| line.Words())
+            .map_err(|_| TABLE_FAILED)?;
+        for j in 0..words.Size().map_err(|_| TABLE_FAILED)? {
+            check(cancel)?;
+            let word = words.GetAt(j).map_err(|_| TABLE_FAILED)?;
+            let rect = word.BoundingRect().map_err(|_| TABLE_FAILED)?;
+            let Some(bounds) = word_bounds(rect, image) else {
+                continue;
+            };
+            let text = word.Text().map_err(|_| TABLE_FAILED)?;
+            if text.len() > MAX_WORD_BYTES {
+                return Err(TABLE_LIMIT);
+            }
+            let text = text.to_string();
+            if text.trim().is_empty() {
+                continue;
+            }
+            bytes += text.len();
+            if bytes > MAX_WORD_BYTES || output.len() >= MAX_WORDS {
+                return Err(TABLE_LIMIT);
+            }
+            output.push(Line {
+                text,
+                bounds: Some(bounds),
+            });
+        }
+    }
+    Ok(output)
+}
+
+fn word_bounds(rect: Rect, image: &Image) -> Option<[u32; 4]> {
+    let edges = [rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height];
+    image.map_edges(edges.map(f64::from))
 }
 
 // Invalid geometry affects only this line's overlay. Keep the text and the
@@ -138,9 +213,8 @@ fn line_bounds(line: &OcrLine, image: &Image, cancel: &AtomicBool) -> Option<[u3
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let word = words.GetAt(i).ok()?.BoundingRect().ok()?;
-        let edges = [word.X, word.Y, word.X + word.Width, word.Y + word.Height];
-        let [l, t, r, b] = image.map_edges(edges.map(f64::from))?;
+        let rect = words.GetAt(i).ok()?.BoundingRect().ok()?;
+        let [l, t, r, b] = word_bounds(rect, image)?;
         area[0] = area[0].min(l);
         area[1] = area[1].min(t);
         area[2] = area[2].max(r);
