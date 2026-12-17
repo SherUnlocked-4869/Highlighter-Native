@@ -246,6 +246,9 @@ fn locate(
     gesture: Option<Gesture>,
 ) -> Option<(Span, Area)> {
     let inspect = |node: &IUIAutomationElement| {
+        if !target.accepts(Target::current()) {
+            return None;
+        }
         let (span, bounds) = Span::from_confirmed(client, node, target, screen)?;
         gesture
             .is_none_or(|g| g.touches(&span))
@@ -270,31 +273,75 @@ fn locate(
         {
             return Some(result);
         }
+        // A hit on an inline object does not supersede the focus path.
+        // Keep the two walks within one budget, even for slow providers.
         let until = Instant::now() + Duration::from_millis(700);
-        let mut node = hit.unwrap_or_else(|| focus.clone());
+        let active = || Instant::now() < until && target.accepts(Target::current());
+        let same = |a: &IUIAutomationElement, b: &IUIAutomationElement| {
+            client.CompareElements(a, b).is_ok_and(|v| v.as_bool())
+        };
+        let mut paths = [hit, Some(focus.clone())];
         // A link or inline object may refer directly to a text provider
         // that is missing from the filtered Control View ancestor chain.
         // TextContainer identifies the provider, not the object's own text.
-        if let Ok(child) =
-            node.GetCurrentPatternAs::<IUIAutomationTextChildPattern>(UIA_TextChildPatternId)
-            && let Ok(container) = child.TextContainer()
-        {
-            confirmed(&container, target)?;
-            if target.accepts(Target::current())
-                && let Some(result) = inspect(&container)
-            {
-                return Some(result);
-            }
-        }
-        let walker = client.ControlViewWalker().ok()?;
-        for _ in 0..16 {
-            if Instant::now() >= until || !target.accepts(Target::current()) {
+        let mut previous = None;
+        for path in &mut paths {
+            let Some(node) = path else { continue };
+            if !active() {
                 return None;
             }
-            node = walker.GetParentElement(&node).ok()?;
-            confirmed(&node, target)?;
-            if let Some(result) = inspect(&node) {
-                return Some(result);
+            if let Ok(child) =
+                node.GetCurrentPatternAs::<IUIAutomationTextChildPattern>(UIA_TextChildPatternId)
+                && let Ok(container) = child.TextContainer()
+            {
+                if previous.as_ref().is_some_and(|p| same(p, &container)) {
+                    continue;
+                }
+                if confirmed(&container, target).is_none() {
+                    *path = None;
+                    continue;
+                }
+                if Instant::now() >= until {
+                    return None;
+                }
+                if let Some(result) = inspect(&container) {
+                    return Some(result);
+                }
+                previous = Some(container);
+            }
+        }
+        if !active() || paths.iter().all(Option::is_none) {
+            return None;
+        }
+        let walker = client.ControlViewWalker().ok()?;
+        // Advance one level at a time. A missing or untrusted parent stops
+        // only that path. Once they converge, keep just one walk.
+        for _ in 0..16 {
+            for index in 0..paths.len() {
+                let Some(node) = paths[index].take() else {
+                    continue;
+                };
+                if !active() {
+                    return None;
+                }
+                let Ok(parent) = walker.GetParentElement(&node) else {
+                    continue;
+                };
+                if paths[1 - index].as_ref().is_some_and(|p| same(p, &parent))
+                    || confirmed(&parent, target).is_none()
+                {
+                    continue;
+                }
+                if Instant::now() >= until {
+                    return None;
+                }
+                if let Some(result) = inspect(&parent) {
+                    return Some(result);
+                }
+                paths[index] = Some(parent);
+            }
+            if paths.iter().all(Option::is_none) {
+                break;
             }
         }
         None
