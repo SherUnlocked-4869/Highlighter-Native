@@ -56,6 +56,21 @@ pub(super) fn publish(panel: &Panel) {
         m.disk = panel.archive.is_some().then(|| panel.history.disk.clone());
     });
 }
+
+// The status rail reads the same counters as Settings, without contacting
+// the archive worker or materializing the pinned records.
+pub(super) fn offer_pinned_filter(panel: &Panel) -> bool {
+    if !panel.session || panel.pinned_only || (panel.history.counts() >> 16) & 0xffff == 0 {
+        return false;
+    }
+    let history = &panel.history;
+    let near_limit = |bytes: usize, mib: usize| mib > 0 && bytes >= (mib << 20) * 9 / 10;
+    let disk = history.disk.load(Ordering::Relaxed);
+    near_limit(history.payload_bytes(), history.storage.payload_mib)
+        || (disk != usize::MAX && near_limit(disk, history.storage.disk_mib))
+        || METRICS.with_borrow(|metrics| metrics.value.skipped[6] > 0)
+}
+
 pub(super) fn cache_image(image: &gpui::RenderImage, add: bool) {
     let size = image.size(0);
     let bytes = usize::from(size.width) * usize::from(size.height) * 4;

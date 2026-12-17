@@ -10,6 +10,13 @@ fn quiet(button: Stateful<Div>) -> Stateful<Div> {
 }
 
 impl Panel {
+    fn filter_pinned(&mut self, enabled: bool, revision: u64, cx: &mut Context<Self>) {
+        if self.intent == revision && self.search_ready(cx) && self.pinned_only != enabled {
+            self.pinned_only = enabled;
+            self.refresh(None, cx);
+        }
+    }
+
     pub(super) fn header(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let recording = self.recording.is_some();
         let revision = self.intent;
@@ -132,6 +139,26 @@ impl Panel {
                     .text_color(rgb(0x536982))
                     .child(status),
             )
+            .when(capacity::offer_pinned_filter(self), |rail| {
+                const HINT: &str = "置顶记录可能占用预算，点击仅显示置顶记录";
+                rail.child(
+                    quiet(self.nav.button(
+                        Stop::PinnedJump,
+                        ("pinned-jump", revision),
+                        "仅看置顶",
+                        false,
+                    ))
+                    .flex_none()
+                    .aria_label(HINT)
+                    .tooltip(|_, cx| cx.new(|_| grid::Hint(HINT)).into())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.nav.focused(w) == Some(Stop::PinnedJump) {
+                            w.focus(this.nav.handle(Stop::Pinned), cx);
+                        }
+                        this.filter_pinned(true, revision, cx);
+                    })),
+                )
+            })
             .child(
                 quiet(self.nav.button(Stop::Refresh, "refresh", "刷新", false)).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -214,10 +241,7 @@ impl Panel {
                     .h(px(26.))
                     .rounded_full()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.intent == revision && this.search_ready(cx) {
-                            this.pinned_only = !this.pinned_only;
-                            this.refresh(None, cx);
-                        }
+                        this.filter_pinned(!active, revision, cx);
                     })),
             );
         div()

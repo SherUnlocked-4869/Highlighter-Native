@@ -8,6 +8,7 @@ use gpui::{Pixels, ScrollHandle};
 pub(super) enum Stop {
     Listen,
     Close,
+    PinnedJump,
     Refresh,
     Search,
     Category,
@@ -37,8 +38,8 @@ impl Navigation {
     pub(super) fn new(search: FocusHandle, cx: &mut Context<Panel>) -> Self {
         use Stop::*;
         let handles = [
-            Listen, Close, Refresh, Search, Category, Pinned, Recent, History, Recognize, Table,
-            DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin, Remove, Clear,
+            Listen, Close, PinnedJump, Refresh, Search, Category, Pinned, Recent, History, Recognize,
+            Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin, Remove, Clear,
         ]
         .into_iter()
         .enumerate()
