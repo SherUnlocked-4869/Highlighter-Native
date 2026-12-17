@@ -8,12 +8,12 @@
 
 | 对象 | 本次核对的基线 | 换机操作 |
 |---|---|---|
-| [Highlighter-Native](https://github.com/SherUnlocked-4869/Highlighter-Native) | `main`，本交接前为 [3a7be9e](https://github.com/SherUnlocked-4869/Highlighter-Native/commit/3a7be9e)，工作区版本 0.9.2 | 使用包含本文的最新 `main`，保留换机后已有的改动。只在这个仓库开发。 |
+| [Highlighter-Native](https://github.com/SherUnlocked-4869/Highlighter-Native) | `main`，本交接前为 [3a7be9e](https://github.com/SherUnlocked-4869/Highlighter-Native/commit/3a7be9e)，当时工作区版本 0.9.2；随后已在本机构建 0.9.3 安装包 | 使用包含本文的最新 `main`，保留换机后已有的改动。只在这个仓库开发。 |
 | [原版 Highlighter](https://github.com/SherUnlocked-4869/Highlighter/tree/620455b6a15295fac8db0a810694a8bf45e6ffc6) | Electron `master`，基线 `620455b6a15295fac8db0a810694a8bf45e6ffc6` | 只读。若已有相邻仓库可用 `git -C ../Highlighter show 620455b:config/routes/usage.js`，否则用下文固定版本链接。无需切换原版分支或安装其依赖。 |
 
 - 路径均相对仓库根目录。本机盘符、Cargo 缓存、原版工作区、安装包和用户数据不随 Git 迁移。换机后先读 [AGENTS.md](../AGENTS.md) 和 [总交接开头](handoff.md#新会话从这里接手)，看 `git status --short --branch`、`git log -5 --oneline`。不要重置工作区或覆盖别人提交。
 - [Rust 工具链](../rust-toolchain.toml)为 `1.100.1-x86_64-pc-windows-msvc`，[工作区](../Cargo.toml)使用 Rust 2024、GPUI 0.3.0 和 Win32。只读源码、写代码和文档无需启动任何产品。原版不可访问时可先按本文推进，列明尚未核对的差异。
-- **状态**　主窗已有 9/11 个一级入口，用量和本地搜索尚未接入。最近交付仍为 0.9.2，随后推送的 OCR、多图文档、公式、历史副本没有随包交付。本次只做换机交接，不代表用量已实现。无需准备 OCR 资源。设备电量、视频录制、独立 AI 对话页和独立翻译页继续排除。
+- **状态**　主窗已有 9/11 个一级入口，用量和本地搜索尚未接入。最近交付为本机 0.9.3 安装包，已包含 OCR、多图文档、公式和历史副本。本次只做换机交接，不代表用量已实现。开发用量页无需准备 OCR 资源。设备电量、视频录制、独立 AI 对话页和独立翻译页继续排除。
 
 ## 第一批做出可用的页面
 

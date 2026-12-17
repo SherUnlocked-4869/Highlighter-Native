@@ -2,13 +2,14 @@
 
 [识别进程](src/main.rs)是独立的 Rust 工作区，使用 `paddle-ocr-rs 0.6.1`、`ort 2.0.0-rc.10` 和 CPU 版 ONNX Runtime。托盘和 GPUI 通过[共用入口](../host/src/local_ocr.rs)识别图片，无需运行原版 Highlighter。识字不联网，不创建中转图片文件。
 
-## 下次交付的输入
+## 交付时的输入
 
-目前只有源码。0.9.2 安装包不含此进程。仅在明确交付时准备以下文件，不随日常开发、提交或交接构建。
+0.9.3 安装包已包含此进程及以下六份输入。仅在明确交付时准备这些文件，不随日常开发、提交或交接构建。
 
 - 在仓库根目录使用 `cargo build --locked --release --manifest-path apps/ocr/Cargo.toml --target-dir target` 单独生成 `target/release/highlighter-ocr.exe`。它与宿主、主窗和划词工具栏的 Release 文件一同交给安装脚本。根工作区的普通构建不包含此进程。
 - [安装脚本](../../tools/setup/build.ps1)的 `-OcrResources` 指向独立资源目录，默认是仓库下的 `.tmp-ocr-resources/`。六个输入文件直接放在该目录中。模型和运行库以[资源清单](resources.json)的文件名、长度和 SHA-256 为准。安装脚本只打包清单内的文件，不会下载资源。
 - 模型使用 [RapidOCR 的 PP-OCRv4 中英移动版](https://www.modelscope.cn/models/RapidAI/RapidOCR/tree/master/onnx/PP-OCRv4)。运行库取自 `onnxruntime-node 1.27.0` 的 `bin/napi-v6/win32/x64/onnxruntime.dll`。另外提供同版 Microsoft ONNX Runtime 的许可和第三方声明，使用非空 UTF-8 文本。保留上游原文。
+  2026-12-17 的 0.9.3 安装包使用上述 `onnxruntime-node 1.27.0` DLL，以及 `microsoft/onnxruntime` `v1.27.0` 的 `LICENSE` 与 `ThirdPartyNotices.txt` 原文。
 
 | 输入文件 | 安装后与程序同目录的文件 |
 |---|---|

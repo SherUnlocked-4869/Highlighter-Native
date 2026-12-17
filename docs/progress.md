@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · 0.9.3 本机 OCR、文档格式与历史副本交付
+
+按用户指令拉取最新代码，在 `3a7be9e` 基础上同步 0.9.3 版本号与随包说明，集中编译四个 Release 入口（新增独立 `highlighter-ocr`），准备六份 OCR 输入并制包。安装清单为 14 项：原有 7 项、`highlighter-ocr.exe`、三份模型、ONNX Runtime DLL 和两份许可文本。补齐 `collect-notices.ps1` 对 rav1e 0.8.1 `PATENTS` 的 Windows-1252 解码，第三方声明收集才能完成。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · 29,575,751 字节 · 未签名。摘要为 `79318405f6240794b6bf0f5e358d20708f58a126ee0c9b254bcf5fb785c13569`。程序和随包说明截至 `41fc412`（源码基线 `3a7be9e`），使用说明与版本号为 0.9.3。根工作区和独立 OCR 工作区 `--locked` Release 编译成功；制包时核对 14 项包内文件哈希，安装包摘要与校验文件一致。第三方声明覆盖 274 个 crate、199 份文本，geo-types 0.7.19 和 seahash 4.1.0 缺独立许可文件。
+- 四项资源清单输入的长度、SHA-256 与 [resources.json](../apps/ocr/resources.json) 一致；两份许可取自 microsoft/onnxruntime `v1.27.0`。未运行测试或 CI，未启动、安装或推送。0.9.3 使用效果待用户确认。
+- 制包期间上游另推 `3dbad4b`，只改用量页跨设备交接文档；已变基合入，未改代码或随包说明，不影响包内文件。
+
 ## 2026-12-17 · 推送 0.9.2 后的源码
 
 按用户后续指令将[以下两轮开发的 39 个提交](https://github.com/SherUnlocked-4869/Highlighter-Native/compare/bc22a16...2732cda)和本次交接记录推送到 `main`。下方保留开发结束时的状态。跳过测试和 CI，未构建、打包、启动或安装。最近交付仍为 0.9.2。
