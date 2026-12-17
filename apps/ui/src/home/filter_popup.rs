@@ -341,10 +341,15 @@ impl Picker {
                         session.borrow_mut().take();
                         w.focus(&trigger, cx);
                         if key == "tab" {
-                            if event.keystroke.modifiers.shift {
-                                w.focus_prev(cx);
-                            } else {
-                                w.focus_next(cx);
+                            // The previous frame still contains the search input
+                            // of the closing popup. Never leave the focus there.
+                            for _ in 0..2 {
+                                if event.keystroke.modifiers.shift {
+                                    w.focus_prev(cx);
+                                } else {
+                                    w.focus_next(cx);
+                                }
+                                if !field.focus_handle(cx).is_focused(w) { break; }
                             }
                         }
                     }

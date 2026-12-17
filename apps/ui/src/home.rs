@@ -1157,7 +1157,7 @@ impl Render for Home {
             .max_w(px(if self.page == 9 { 1320. } else { 1028. }))
             .mx_auto()
             .when(self.page != 6, |v| v.overflow_y_scroll())
-            .when(self.page == 6, |v| v.flex().flex_col())
+            .when(self.page == 6, |v| v.flex().flex_col().overflow_hidden())
             .when_some(self.settings_scroll(), |page, scroll| {
                 page.track_scroll(scroll)
             })
