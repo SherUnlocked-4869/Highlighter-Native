@@ -173,6 +173,7 @@ fn exchange(
                     input.write_all(&image.w.to_le_bytes()).ok()?;
                     input.write_all(&image.h.to_le_bytes()).ok()?;
                     input.write_all(&image.options).ok()?;
+                    input.write_all(&[image.channels]).ok()?;
                     input.write_all(image.pixels).ok()?;
                     input.flush().ok()?;
                     let mut length = [0; 4];

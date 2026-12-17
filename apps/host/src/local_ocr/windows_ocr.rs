@@ -67,7 +67,25 @@ pub(super) fn request(image: &Frame<'_>, cancel: &AtomicBool, output: Output) ->
     check(cancel)?;
     let bitmap = {
         let data = DataWriter::new().map_err(|_| failed)?;
-        data.WriteBytes(image.pixels).map_err(|_| failed)?;
+        if image.channels == 1 {
+            data.WriteBytes(image.pixels).map_err(|_| failed)?;
+        } else {
+            // Convert only on fallback, without an extra full-frame copy.
+            let mut gray = Vec::with_capacity(32 * 1024);
+            for chunk in image.pixels.chunks(3 * 32 * 1024) {
+                check(cancel)?;
+                gray.clear();
+                gray.extend(
+                    chunk
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(super::image::luma),
+                );
+                data.WriteBytes(&gray).map_err(|_| failed)?;
+            }
+        }
         SoftwareBitmap::CreateCopyFromBuffer(
             &data.DetachBuffer().map_err(|_| failed)?,
             BitmapPixelFormat::Gray8,

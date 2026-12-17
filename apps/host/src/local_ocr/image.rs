@@ -1,6 +1,6 @@
-//! A single top-down grayscale crop for the local recognition engines.
+//! A single top-down crop for the local recognition engines.
 //! All bounds use physical pixels with an exclusive right and bottom edge.
-use super::Result;
+use super::{Result, protocol::MAX_INPUT};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_SIDE: u32 = super::protocol::MAX_SIDE;
@@ -15,6 +15,7 @@ pub struct Image {
     w: u32,
     h: u32,
     pixels: Vec<u8>,
+    channels: u8,
     source: [u32; 4],
 }
 
@@ -24,11 +25,16 @@ pub(super) struct Frame<'a> {
     pub w: u32,
     pub h: u32,
     pub pixels: &'a [u8],
+    pub channels: u8,
     pub options: [u8; 2],
     image: &'a Image,
     offset: u32,
     start: u32,
     end: u32,
+}
+
+pub(super) fn luma([r, g, b]: [u8; 3]) -> u8 {
+    ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
 }
 
 fn dimensions(w: u32, h: u32) -> Result<(u32, u32)> {
@@ -38,7 +44,7 @@ fn dimensions(w: u32, h: u32) -> Result<(u32, u32)> {
     // Long scrolling captures are processed sequentially. Give them the same
     // total Gray8 budget as a square still without crushing every line of text.
     if h > MAX_SIDE && h >= w * 2 {
-        let limit = (u64::from(MAX_SIDE).pow(2) * u64::from(h) / u64::from(w)).isqrt();
+        let limit = (u64::from(MAX_INPUT) * u64::from(h) / u64::from(w)).isqrt();
         let height = h.min(BAND * MAX_BANDS).min(limit as u32);
         let width = (u64::from(w) * u64::from(height) / u64::from(h)).max(1);
         return Ok((width as u32, height));
@@ -75,11 +81,31 @@ impl Image {
             let y = if bottom_up { h - 1 - y } else { y };
             let start = y as usize * w as usize;
             let bytes = &pixels[4 * (start + left as usize)..4 * (start + right as usize)];
-            bytes.as_chunks::<4>().0.iter().map(|&[b, g, r, _]| {
-                ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
-            })
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[b, g, r, _]| [r, g, b])
         };
-        Self::from_rows(rect, width, height, row, cancel)
+        // Keep colour when it fits the same per-crop memory budget. In
+        // particular, text and background can have nearly identical luma.
+        if (width, height) == (right - left, bottom - top) && width * height <= MAX_INPUT / 3 {
+            let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+            for y in top..bottom {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(CANCELLED);
+                }
+                rgb.extend(row(y).flatten());
+            }
+            return Ok(Self {
+                w: width,
+                h: height,
+                pixels: rgb,
+                channels: 3,
+                source: rect,
+            });
+        }
+        Self::from_rows(rect, width, height, |y| row(y).map(luma), cancel)
     }
 
     pub fn gray(w: u32, h: u32, pixels: Vec<u8>) -> Result<Self> {
@@ -93,6 +119,7 @@ impl Image {
                 w,
                 h,
                 pixels,
+                channels: 1,
                 source,
             });
         }
@@ -169,6 +196,7 @@ impl Image {
             w,
             h,
             pixels,
+            channels: 1,
             source,
         })
     }
@@ -176,13 +204,18 @@ impl Image {
     // Prefer a quiet gap between lines. The overlap provides context on
     // both sides even when the image contains no blank separator.
     fn seam(&self, target: u32) -> u32 {
-        let w = self.w as usize;
+        let channels = self.channels as usize;
+        let w = self.w as usize * channels;
         (target - 48..=target + 48)
             .min_by_key(|&y| {
                 let at = y as usize * w;
                 let row = &self.pixels[at..at + w];
                 let previous = &self.pixels[at - w..at];
-                let ink: u32 = row.windows(2).map(|p| u32::from(p[0].abs_diff(p[1]))).sum();
+                let ink: u32 = row
+                    .iter()
+                    .zip(&row[channels..])
+                    .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+                    .sum();
                 let change: u32 = row
                     .iter()
                     .zip(previous)
@@ -200,6 +233,7 @@ impl Image {
             1
         };
         let mut start = 0u32;
+        let stride = self.w * u32::from(self.channels);
         let mut frames = Vec::with_capacity(count as usize);
         for i in 1..=count {
             let end = if i == count {
@@ -218,7 +252,8 @@ impl Image {
                 image: self,
                 w: self.w,
                 h: bottom - offset,
-                pixels: &self.pixels[(offset * self.w) as usize..(bottom * self.w) as usize],
+                pixels: &self.pixels[(offset * stride) as usize..(bottom * stride) as usize],
+                channels: self.channels,
                 options,
                 offset,
                 start: y(start),

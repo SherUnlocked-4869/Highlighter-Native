@@ -46,18 +46,22 @@ fn engine() -> Option<OcrLite> {
 
 // Match the original small-image boost. Bound the enlarged canvas, then
 // undo the exact rounded X/Y scales separately when placing the text.
-fn prepare(gray: Vec<u8>, w: u32, h: u32) -> Option<RgbImage> {
+fn prepare(pixels: Vec<u8>, w: u32, h: u32, channels: u8) -> Option<RgbImage> {
     let scale = 1.5_f64
         .min(f64::from(DETECTOR_EDGE) / f64::from(w.max(h)))
         .min((2_000_000. / f64::from(w * h)).sqrt());
-    let image = image::GrayImage::from_raw(w, h, gray)?;
+    let image = match channels {
+        1 => image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, pixels)?),
+        3 => image::DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, pixels)?),
+        _ => return None,
+    };
     let image = if scale > 1.001 {
         let grow = |n| (f64::from(n) * scale).round() as u32;
-        imageops::resize(&image, grow(w), grow(h), imageops::FilterType::CatmullRom)
+        image.resize_exact(grow(w), grow(h), imageops::FilterType::CatmullRom)
     } else {
         image
     };
-    Some(image::DynamicImage::ImageLuma8(image).into_rgb8())
+    Some(image.into_rgb8())
 }
 
 fn bounds(points: &[Point], w: u32, h: u32, image: &RgbImage) -> Option<[u32; 4]> {
@@ -83,7 +87,7 @@ fn bounds(points: &[Point], w: u32, h: u32, image: &RgbImage) -> Option<[u32; 4]
 }
 
 fn recognize(engine: &mut OcrLite, input: &mut impl Read) -> Option<Reply> {
-    let mut header = [0; 10];
+    let mut header = [0; 11];
     input.read_exact(&mut header).ok()?;
     let w = u32::from_le_bytes(header[..4].try_into().ok()?);
     let h = u32::from_le_bytes(header[4..8].try_into().ok()?);
@@ -91,12 +95,14 @@ fn recognize(engine: &mut OcrLite, input: &mut impl Read) -> Option<Reply> {
         || !(3..=MAX_SIDE).contains(&h)
         || header[8] > 1
         || header[9] > 100
+        || !matches!(header[10], 1 | 3)
+        || w * h * u32::from(header[10]) > MAX_INPUT
     {
         return None;
     }
-    let mut pixels = vec![0; (w * h) as usize];
+    let mut pixels = vec![0; (w * h * u32::from(header[10])) as usize];
     input.read_exact(&mut pixels).ok()?;
-    let image = prepare(pixels, w, h)?;
+    let image = prepare(pixels, w, h, header[10])?;
     let result = engine
         .detect_angle_rollback(
             &image,
