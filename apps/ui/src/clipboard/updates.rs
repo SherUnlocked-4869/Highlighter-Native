@@ -15,10 +15,15 @@ pub(super) enum Change {
 
 pub(super) enum ReadOrigin {
     Listener,
+    Refresh,
     Manual(u64),
 }
 
 impl ReadOrigin {
+    pub(super) fn automatic(&self) -> bool {
+        matches!(self, Self::Listener | Self::Refresh)
+    }
+
     // A manual collection may select its result only while the initiating
     // interaction is still current. A listener never claims a selection.
     pub(super) fn background(&self, revision: u64, preview: bool) -> bool {
@@ -145,6 +150,17 @@ impl Panel {
         self.grid.invalidate_label(id);
         self.persist(cx);
         if self.parked {
+            return;
+        }
+        // A read may finish after the user has opened an empty panel. There
+        // is no scroll or selection to disturb, and Refresh is unnecessary.
+        if self.rows.is_empty()
+            && self.query.trim().is_empty()
+            && self.category == Category::All
+            && !self.pinned_only
+            && !self.scan.busy()
+        {
+            self.show_results(Change::Select(None), None, cx);
             return;
         }
         if before >= self.history.len() && !self.rows.contains(&id) {

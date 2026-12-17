@@ -86,7 +86,7 @@ pub(super) struct ReadAccess(Arc<AtomicU32>, Arc<[String]>);
 pub(super) struct ReadRequest {
     access: Weak<AtomicU32>,
     exclusions: Arc<[String]>,
-    sequence: u32,
+    pub(super) sequence: u32,
     owner: Arc<OnceLock<Owner>>,
 }
 

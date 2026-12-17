@@ -44,7 +44,45 @@ const PREVIEW_EDGE: u32 = 768;
 struct Recording {
     _listener: native::Listener,
     _events: Task<()>,
-    reading: Rc<Cell<bool>>,
+    queue: async_channel::Sender<u32>,
+    reading: Option<u32>,
+    busy: Option<native::ReadRequest>,
+    refresh: Option<(u32, u64)>,
+}
+
+impl Recording {
+    // Refresh can join an in-flight capture or retry the exact notification
+    // lost to contention. It must never sample unrelated or pre-opt-in data.
+    fn refresh(&mut self, intent: u64) -> bool {
+        let seq = native::sequence();
+        if self.reading != Some(seq) {
+            let Some(request) = self.busy.as_ref() else {
+                return false;
+            };
+            if request.sequence != seq || !request.active() {
+                self.busy = None;
+                return false;
+            }
+            // Never displace a newer notification in the one-slot queue.
+            if self.queue.try_send(seq).is_err() && self.refresh.map(|r| r.0) != Some(seq) {
+                return false;
+            }
+        }
+        self.refresh = Some((seq, intent));
+        true
+    }
+
+    fn begin(
+        &mut self,
+        seq: u32,
+        requests: &impl Fn(u32) -> native::ReadRequest,
+    ) -> native::ReadRequest {
+        self.reading = Some(seq);
+        self.busy
+            .take()
+            .filter(|request| request.sequence == seq)
+            .unwrap_or_else(|| requests(seq))
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CopyMode {
@@ -529,7 +567,7 @@ impl Panel {
             || !self.search_ready(cx)
             || self.confirming
             || self.reading
-            || self.recording.as_ref().is_some_and(|r| r.reading.get())
+            || self.recording.as_ref().is_some_and(|r| r.reading.is_some())
             || self.publishing
             || self.pending_copy.is_some()
             || self.recognition.busy()
@@ -597,17 +635,19 @@ impl Panel {
                     .map(|id| (id, source))
             }) {
                 Ok((id, source)) => {
-                    if matches!(origin, ReadOrigin::Listener) {
+                    if origin.automatic() {
                         self.history.recorded(id, source, self.archive.is_some());
                     }
                     let interrupted = self.publishing || self.pending_copy.is_some();
-                    let notified = self.session && matches!(origin, ReadOrigin::Listener);
+                    let notified = self.session && origin.automatic();
                     let change = if background {
                         Change::Background(id)
                     } else {
                         Change::Select(Some(id))
                     };
-                    if notified {
+                    if matches!(origin, ReadOrigin::Refresh) {
+                        self.refresh(None, cx);
+                    } else if notified {
                         self.arrival(id, before, cx);
                     } else {
                         self.rebuild(change, cx);
@@ -623,7 +663,7 @@ impl Panel {
                     };
                 }
                 Err(reason) => {
-                    if matches!(origin, ReadOrigin::Listener) {
+                    if origin.automatic() {
                         capacity::skipped(reason);
                     }
                     self.status = reason;
@@ -632,6 +672,38 @@ impl Panel {
         }
         cx.notify();
     }
+    fn finish_notification(
+        &mut self,
+        request: native::ReadRequest,
+        result: Result<Item, &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        let seq = request.sequence;
+        recording.reading = None;
+        let refresh = recording.refresh.take();
+        if !request.active() || seq != native::sequence() {
+            if refresh.is_some() && self.status == "正在读取剪贴板…" {
+                self.status = "内容已更新，跳过旧请求";
+                cx.notify();
+            }
+            return;
+        }
+        if matches!(result, Err(native::BUSY)) {
+            // No payload or open handle survives the failed attempt.
+            recording.busy = Some(request);
+        }
+        // A late response must not reset a newer search, scroll or selection.
+        let origin = if refresh == Some((seq, self.intent)) && !self.parked {
+            ReadOrigin::Refresh
+        } else {
+            ReadOrigin::Listener
+        };
+        self.apply(origin, seq, result, cx);
+    }
+
     fn collect(&mut self, cx: &mut Context<Self>) {
         if isolated_mode() || self.reading || !self.search_ready(cx) {
             return;
@@ -819,27 +891,26 @@ impl Panel {
             };
         } else {
             let (tx, rx) = async_channel::bounded(1);
-            match native::listen(tx) {
+            match native::listen(tx.clone()) {
                 Err(e) => self.status = e,
                 Ok(listener) => {
                     let requests = self.read_access.requests();
                     let formats = self.options & prefs::FORMATS;
-                    let reading = Rc::new(Cell::new(false));
-                    let in_flight = reading.clone();
                     let events = cx.spawn(async move |this, cx| {
                         while let Ok(seq) = rx.recv().await {
-                            let request = requests(seq);
-                            if !request.active() {
-                                continue;
-                            }
-                            in_flight.set(true);
-                            let result = read(&this, request.clone(), formats, cx).await;
-                            in_flight.set(false);
+                            let Ok(Some(request)) = this.update(cx, |this, _| {
+                                this.recording.as_mut().map(|r| r.begin(seq, &requests))
+                            }) else {
+                                break;
+                            };
+                            let result = if request.active() {
+                                read(&this, request.clone(), formats, cx).await
+                            } else {
+                                Err("已取消收录")
+                            };
                             if this
                                 .update(cx, |this, cx| {
-                                    if request.active() && seq == native::sequence() {
-                                        this.apply(ReadOrigin::Listener, seq, result, cx);
-                                    }
+                                    this.finish_notification(request, result, cx);
                                 })
                                 .is_err()
                             {
@@ -850,7 +921,10 @@ impl Panel {
                     self.recording = Some(Recording {
                         _listener: listener,
                         _events: events,
-                        reading,
+                        queue: tx,
+                        reading: None,
+                        busy: None,
+                        refresh: None,
                     });
                     self.status = "正在记录";
                 }

@@ -147,8 +147,12 @@ impl Panel {
                     cx.listener(|this, _, _, cx| {
                         if this.search_ready(cx) && !this.publishing {
                             this.refresh(None, cx);
-                            this.status = if this.recording.is_some() {
-                                "正在记录"
+                            this.status = if let Some(recording) = this.recording.as_mut() {
+                                if recording.refresh(this.intent) {
+                                    "正在读取剪贴板…"
+                                } else {
+                                    "正在记录"
+                                }
                             } else {
                                 "记录已暂停"
                             };
