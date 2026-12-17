@@ -1,5 +1,5 @@
-//! Export the edited block order. A figure is always a rectangle on the
-//! confirmed local source; model text is never a file name or an image URL.
+//! Export in edited block order, even when it interleaves several sources.
+//! Model text never supplies a file name, an image URL or the source index.
 use highlighter_host::ai::vision::{self, Block, Kind};
 use platform_win::{locale::tr, tr_format, wide};
 use std::{
@@ -28,29 +28,33 @@ const UNFRAMED: &str = "还有插图未确认范围";
 pub(super) enum Action {
     CopyMarkdown,
     ExportMarkdown,
-    CopyFigure(Rect),
-    SaveFigure(Rect),
+    CopyFigure(usize, Rect),
+    SaveFigure(usize, Rect),
 }
 
-struct Source<'a> {
-    w: u32,
-    h: u32,
-    pixels: &'a [u8],
+// Bind the absolute rectangle to its own source before encoding or copying.
+// Identical coordinates are common on different pages of the same document.
+struct Figure<'a> {
+    source: &'a super::Source,
+    rect: Rect,
 }
 
-impl Source<'_> {
-    fn valid(&self, [x, y, r, b]: Rect) -> bool {
-        x < r && y < b && r <= self.w && b <= self.h
+impl<'a> Figure<'a> {
+    fn resolve(sources: &'a [super::Source], (index, block): &(usize, Block)) -> Option<Self> {
+        let source = sources.get(*index)?;
+        let rect @ [x, y, r, b] = block.rect?;
+        (block.kind == Kind::Figure && x < r && y < b && r <= source.width && b <= source.height)
+            .then_some(Self { source, rect })
     }
 
-    fn png(&self, file: &File, rect: Rect) -> Result<(), String> {
+    fn png(&self, file: &File) -> Result<(), String> {
         let mut out = BufWriter::with_capacity(65536, file);
         vision::write_png(
             &mut out,
-            self.w,
-            self.h,
-            self.pixels,
-            rect,
+            self.source.width,
+            self.source.height,
+            self.source.pixels.as_slice(),
+            self.rect,
             &AtomicBool::new(false),
         )?;
         out.flush()
@@ -58,7 +62,9 @@ impl Source<'_> {
             .map_err(|_| WRITE_FAILED.into())
     }
 
-    fn copy(&self, owner: HWND, [x, y, r, b]: Rect) -> Result<String, String> {
+    fn copy(&self, owner: HWND) -> Result<String, String> {
+        let [x, y, r, b] = self.rect;
+        let source = self.source;
         let width = r - x;
         let height = b - y;
         let stride = width as usize * 4;
@@ -84,9 +90,10 @@ impl Source<'_> {
                         .write_unaligned(header);
                 }
                 // CF_DIB with a positive height uses the source's bottom-up order.
-                for (row, line) in pixels.chunks_exact_mut(stride).zip(self.h - b..self.h - y) {
-                    let at = (line * self.w + x) as usize * 4;
-                    row.copy_from_slice(&self.pixels[at..at + stride]);
+                let lines = source.height - b..source.height - y;
+                for (row, line) in pixels.chunks_exact_mut(stride).zip(lines) {
+                    let at = (line * source.width + x) as usize * 4;
+                    row.copy_from_slice(&source.pixels[at..at + stride]);
                     for pixel in row.chunks_exact_mut(4) {
                         pixel[3] = 255;
                     }
@@ -151,10 +158,11 @@ fn figure(index: usize) -> String {
     format!("figure-{index:03}.png")
 }
 
-fn compose(source: &Source, blocks: &[Block], directory: &str) -> String {
+fn compose(sources: &[super::Source], blocks: &[(usize, Block)], directory: &str) -> String {
     let mut text = String::new();
     let mut index = 0;
-    for block in blocks {
+    for entry in blocks {
+        let block = &entry.1;
         let body = block.text.trim();
         if body.is_empty() && block.kind != Kind::Figure {
             continue;
@@ -175,7 +183,7 @@ fn compose(source: &Source, blocks: &[Block], directory: &str) -> String {
             }
             Kind::Figure => {
                 index += 1;
-                if block.rect.is_some_and(|rect| source.valid(rect)) {
+                if Figure::resolve(sources, entry).is_some() {
                     let alt = if body.is_empty() {
                         format!("figure-{index:03}")
                     } else {
@@ -294,10 +302,10 @@ impl Drop for Staging {
 }
 
 fn save(
-    source: &Source,
-    blocks: &[Block],
+    sources: &[super::Source],
+    blocks: &[(usize, Block)],
     path: &Path,
-    single: Option<Rect>,
+    single: Option<Figure<'_>>,
 ) -> Result<String, String> {
     let parent = path.parent().ok_or("未选择保存位置")?;
     let mut uuid = [0u8; 16];
@@ -317,8 +325,8 @@ fn save(
     let mut stage = Staging::default();
     let mut file = File::create_new(&temp).map_err(|_| WRITE_FAILED)?;
     stage.document = Some(temp.clone());
-    if let Some(rect) = single {
-        source.png(&file, rect)?;
+    if let Some(image) = single {
+        image.png(&file)?;
         drop(file);
         publish_new(&temp, path)?;
     } else {
@@ -329,8 +337,10 @@ fn save(
         let name = format!("{base}_images-{id}");
         let assets = parent.join(&name);
         let staging = parent.join(format!(".document-images-{id}"));
-        for block in blocks.iter().filter(|b| b.kind == Kind::Figure) {
-            let rect = block.rect.filter(|&r| source.valid(r)).ok_or(UNFRAMED)?;
+        // Stream one crop at a time from the shared BGRA originals. The
+        // ordinal is global to the document and matches compose's links.
+        for entry in blocks.iter().filter(|(_, block)| block.kind == Kind::Figure) {
+            let image = Figure::resolve(sources, entry).ok_or(UNFRAMED)?;
             if stage.images.is_none() {
                 fs::create_dir(&staging).map_err(|_| WRITE_FAILED)?;
                 stage.images = Some(staging.clone());
@@ -338,10 +348,10 @@ fn save(
             let png = File::create_new(staging.join(figure(stage.written + 1)))
                 .map_err(|_| WRITE_FAILED)?;
             stage.written += 1;
-            source.png(&png, rect)?;
+            image.png(&png)?;
         }
         let relative = name.replace('%', "%25").replace('#', "%23");
-        file.write_all(compose(source, blocks, &relative).as_bytes())
+        file.write_all(compose(sources, blocks, &relative).as_bytes())
             .and_then(|_| file.sync_all())
             .map_err(|_| WRITE_FAILED)?;
         drop(file);
@@ -364,10 +374,8 @@ fn save(
 pub(super) fn run(
     action: Action,
     owner: usize,
-    width: u32,
-    height: u32,
-    bottom_up_bgra: &[u8],
-    blocks: &[Block],
+    sources: &[super::Source],
+    blocks: &[(usize, Block)],
 ) -> Result<String, String> {
     let owner = owner as HWND;
     let mut pid = 0;
@@ -377,56 +385,58 @@ pub(super) fn run(
     {
         return Err("窗口已关闭".into());
     }
-    let count = u64::from(width) * u64::from(height);
-    if !(1..=33_554_432).contains(&count) || bottom_up_bgra.len() != count as usize * 4 {
+    if sources.is_empty()
+        || sources.iter().any(|source| {
+            let count = u64::from(source.width) * u64::from(source.height);
+            !(1..=33_554_432).contains(&count) || source.pixels.len() != count as usize * 4
+        })
+        || blocks.iter().any(|(index, _)| *index >= sources.len())
+    {
         return Err(INVALID.into());
     }
-    let source = Source {
-        w: width,
-        h: height,
-        pixels: bottom_up_bgra,
-    };
     match action {
         Action::CopyMarkdown => {
-            let markdown = compose(&source, blocks, "document_images");
+            let markdown = compose(sources, blocks, "document_images");
             if markdown.is_empty() || markdown.contains('\0') {
                 return Err("没有可复制的内容".into());
             }
-            let text = wide(&markdown);
-            clipboard(owner, 13, text.len() * 2, |dst| {
-                for (pair, unit) in dst.chunks_exact_mut(2).zip(text) {
+            // Encode directly into the final CF_UNICODETEXT allocation.
+            let bytes = (markdown.encode_utf16().count() + 1) * 2;
+            clipboard(owner, 13, bytes, |dst| {
+                let units = markdown.encode_utf16().chain([0]);
+                for (pair, unit) in dst.chunks_exact_mut(2).zip(units) {
                     pair.copy_from_slice(&unit.to_le_bytes());
                 }
             })
         }
-        Action::CopyFigure(rect) | Action::SaveFigure(rect) => {
-            if !source.valid(rect) {
-                return Err(INVALID.into());
-            }
-            if matches!(action, Action::CopyFigure(_)) {
-                return source.copy(owner, rect);
-            }
-            let name = blocks
+        Action::CopyFigure(source, rect) | Action::SaveFigure(source, rect) => {
+            // The initiating row might have changed between render and click.
+            // Never crop an arbitrary rectangle or fall back to the active page.
+            let (index, entry) = blocks
                 .iter()
-                .filter(|b| b.kind == Kind::Figure)
-                .position(|b| b.rect == Some(rect))
-                .map_or_else(|| "figure.png".into(), |i| figure(i + 1));
-            let Some(path) = choose(owner, Some(name))? else {
+                .filter(|(_, block)| block.kind == Kind::Figure)
+                .enumerate()
+                .find(|(_, (id, block))| *id == source && block.rect == Some(rect))
+                .ok_or(INVALID)?;
+            let image = Figure::resolve(sources, entry).ok_or(INVALID)?;
+            if matches!(action, Action::CopyFigure(..)) {
+                return image.copy(owner);
+            }
+            let Some(path) = choose(owner, Some(figure(index + 1)))? else {
                 return Ok(String::new());
             };
-            save(&source, blocks, &path, Some(rect))
+            save(sources, blocks, &path, Some(image))
         }
         Action::ExportMarkdown => {
-            if blocks
-                .iter()
-                .any(|b| b.kind == Kind::Figure && !b.rect.is_some_and(|rect| source.valid(rect)))
-            {
+            if blocks.iter().any(|entry| {
+                entry.1.kind == Kind::Figure && Figure::resolve(sources, entry).is_none()
+            }) {
                 return Err(UNFRAMED.into());
             }
             let Some(path) = choose(owner, None)? else {
                 return Ok(String::new());
             };
-            save(&source, blocks, &path, None)
+            save(sources, blocks, &path, None)
         }
     }
 }
