@@ -60,6 +60,7 @@ Var HostLock
 Var ApprovedFrom
 Var ApprovedTo
 Var HasDesktop
+Var HadOcr
 Var OldVersion
 Var OldSize
 
@@ -93,6 +94,7 @@ Var OldSize
   ${EndIf}
   ReadRegStr $Previous HKCU "${UNKEY}" "InstallLocation"
   ReadRegDWORD $HasDesktop HKCU "${UNKEY}" "DesktopShortcut"
+  ReadRegDWORD $HadOcr HKCU "${UNKEY}" "OcrPayload"
   ${If} $Previous != ""
     ReadRegStr $0 HKCU "${UNKEY}" "DisplayName"
     ReadRegStr $1 HKCU "${UNKEY}" "UninstallString"
@@ -139,6 +141,16 @@ Function un.onInit
 FunctionEnd
 
 ; Enumerate every owned file explicitly. Never delete the installation tree.
+!macro ocr_files ACTION
+  !insertmacro ${ACTION} "highlighter-ocr.exe"
+  !insertmacro ${ACTION} "hl-ocr-det.onnx"
+  !insertmacro ${ACTION} "hl-ocr-cls.onnx"
+  !insertmacro ${ACTION} "hl-ocr-rec.onnx"
+  !insertmacro ${ACTION} "hl-onnxruntime.dll"
+  !insertmacro ${ACTION} "hl-ort-LICENSE.txt"
+  !insertmacro ${ACTION} "hl-ort-ThirdPartyNotices.txt"
+!macroend
+
 !macro files OP
   !insertmacro ${OP} "highlighter-host.exe"
   !insertmacro ${OP} "highlighter-native.exe"
@@ -147,6 +159,14 @@ FunctionEnd
   !insertmacro ${OP} "使用说明.txt"
   !insertmacro ${OP} "THIRD-PARTY-NOTICES.txt"
   !insertmacro ${OP} "LICENSE-GPUI"
+  !if "${OP}" == "retire"
+    ; A pre-OCR installation never owned these names at the old location.
+    ${If} $HadOcr == 1
+      !insertmacro ocr_files ${OP}
+    ${EndIf}
+  !else
+    !insertmacro ocr_files ${OP}
+  !endif
   !insertmacro ${OP} "Uninstall.exe"
 !macroend
 
@@ -204,6 +224,9 @@ Function CheckDestination
     Call ValidateDirectory
     StrCmp $Problem "" 0 checked
     ${If} $Previous == $INSTDIR
+      ${If} $HadOcr != 1
+        !insertmacro ocr_files guard
+      ${EndIf}
       Return
     ${EndIf}
     ; Never retire an unrecognized tree based solely on a registry path.
@@ -303,6 +326,9 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
   !insertmacro publish_location "$INSTDIR"
+  IfErrors registration_failed
+  ; Record ownership only after all files and shortcuts have been published.
+  WriteRegDWORD HKCU "${UNKEY}" "OcrPayload" 1
   IfErrors registration_failed
   ${If} $Previous != ""
     ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native"

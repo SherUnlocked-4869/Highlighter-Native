@@ -3,7 +3,9 @@
 param(
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string] $OutputDirectory
+    [string] $OutputDirectory,
+    [ValidateCount(4, 4)]
+    [object[]] $OcrFiles
 )
 
 Set-StrictMode -Version Latest
@@ -28,44 +30,56 @@ if (Test-Path -LiteralPath $destination) { throw 'The notice file already exists
 
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $target = 'x86_64-pc-windows-msvc'
-$roots = 'highlighter-host', 'highlighter-native', 'paste-lab'
-$lock = [IO.File]::ReadAllText((Join-Path $repo 'Cargo.lock'), $utf8)
-$locked = @{}
-foreach ($entry in [regex]::Matches($lock, '(?m)^name = "([^"]+)"\r?\nversion = "([^"]+)"')) {
-    $locked[$entry.Groups[1].Value + ' v' + $entry.Groups[2].Value] = $true
-}
-
-# Metadata supplies the actual local package directories. Only cargo tree
-# decides membership, so workspace tools and optional probe features stay out.
-Push-Location -LiteralPath $repo
-try {
-    $raw = cargo metadata --locked --offline --format-version 1 --filter-platform $target
-    if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo metadata unavailable.' }
-    $metadata = ($raw -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable -Depth 100
-    $argsTree = @('tree', '--locked', '--offline', '--target', $target, '--color', 'never',
-        '--prefix', 'none', '--format', '{p}', '--edges', 'normal,no-proc-macro')
-    foreach ($root in $roots) { $argsTree += '-p', $root }
-    $tree = cargo @argsTree
-    if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo dependency tree unavailable.' }
-} finally {
-    Pop-Location
-}
-$selected = @{}
-foreach ($line in $tree) {
-    if (!$line.Trim()) { continue }
-    if ($line -notmatch '^([\w-]+ v\S+)(?:\s|$)' -or !$locked[$Matches[1]]) {
-        throw 'A dependency could not be matched to Cargo.lock.'
-    }
-    $selected[$Matches[1]] = $true
-}
+$workspaces = @(
+    @{ Directory = $repo; Roots = @('highlighter-host', 'highlighter-native', 'paste-lab') }
+    @{ Directory = (Join-Path $repo 'apps/ocr'); Roots = @('highlighter-ocr') }
+)
+$roots = @()
 $packages = @{}
-foreach ($package in $metadata.packages) {
-    $key = "$($package.name) v$($package.version)"
-    if (!$selected.ContainsKey($key)) { continue }
-    if ($packages.ContainsKey($key)) { throw "Ambiguous package source for $key." }
-    $packages[$key] = $package
+# The OCR helper is its own Cargo workspace. Match each release tree to
+# its own lockfile before merging common third-party package identities.
+foreach ($workspace in $workspaces) {
+    $roots += $workspace.Roots
+    $lock = [IO.File]::ReadAllText((Join-Path $workspace.Directory 'Cargo.lock'), $utf8)
+    $locked = @{}
+    foreach ($entry in [regex]::Matches($lock, '(?m)^name = "([^"]+)"\r?\nversion = "([^"]+)"')) {
+        $locked[$entry.Groups[1].Value + ' v' + $entry.Groups[2].Value] = $true
+    }
+    Push-Location -LiteralPath $workspace.Directory
+    try {
+        $raw = cargo metadata --locked --offline --format-version 1 --filter-platform $target
+        if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo metadata unavailable.' }
+        $metadata = ($raw -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable -Depth 100
+        $argsTree = @('tree', '--locked', '--offline', '--target', $target, '--color', 'never',
+            '--prefix', 'none', '--format', '{p}', '--edges', 'normal,no-proc-macro')
+        foreach ($root in $workspace.Roots) { $argsTree += '-p', $root }
+        $tree = cargo @argsTree
+        if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo dependency tree unavailable.' }
+    } finally {
+        Pop-Location
+    }
+    $selected = @{}
+    foreach ($line in $tree) {
+        if (!$line.Trim()) { continue }
+        if ($line -notmatch '^([\w-]+ v\S+)(?:\s|$)' -or !$locked[$Matches[1]]) {
+            throw 'A dependency could not be matched to Cargo.lock.'
+        }
+        $selected[$Matches[1]] = $true
+    }
+    $found = @{}
+    foreach ($package in $metadata.packages) {
+        $key = "$($package.name) v$($package.version)"
+        if (!$selected.ContainsKey($key)) { continue }
+        if ($found.ContainsKey($key)) { throw "Ambiguous package source for $key." }
+        $found[$key] = $true
+        if ($package.id -in $metadata.workspace_members) { continue }
+        if ($packages.ContainsKey($key) -and $packages[$key].id -cne $package.id) {
+            throw "Inconsistent package sources across workspaces for $key."
+        }
+        $packages[$key] = $package
+    }
+    if ($selected.Count -ne $found.Count -or !$selected.Count) { throw 'Incomplete Cargo metadata.' }
 }
-if ($selected.Count -ne $packages.Count -or !$selected.Count) { throw 'Incomplete Cargo metadata.' }
 
 $index = [Text.StringBuilder]::new()
 $texts = [Collections.Generic.List[string]]::new()
@@ -101,7 +115,24 @@ Add-NoticeText 'LICENSE-GPUI' ([IO.File]::ReadAllText((Join-Path $repo 'apps/ui/
 [void]$index.AppendLine('Highlighter Native reimplements run_proxy_server in Rust using Winsock and WinHTTP.')
 [void]$index.AppendLine('Changes include bounded request buffering, streaming and host-managed startup and shutdown.')
 [void]$index.AppendLine('The model and the cloud service are operated separately by Bilibili.')
-Add-NoticeText 'Index-Translate LICENSE' ([IO.File]::ReadAllText((Join-Path $licenseDir 'Index-Translate-LICENSE.txt'), $utf8))
+$apache = [IO.File]::ReadAllText((Join-Path $licenseDir 'Index-Translate-LICENSE.txt'), $utf8)
+Add-NoticeText 'Index-Translate LICENSE' $apache
+
+if (!$OcrFiles) {
+    $OcrFiles = [IO.File]::ReadAllText((Join-Path $repo 'apps/ocr/resources.json'), $utf8) |
+        ConvertFrom-Json -AsHashtable
+}
+[void]$index.AppendLine()
+[void]$index.AppendLine('PaddleOCR PP-OCRv4 mobile models distributed by RapidOCR (Apache-2.0).')
+[void]$index.AppendLine('https://www.modelscope.cn/models/RapidAI/RapidOCR/tree/master/onnx/PP-OCRv4')
+Add-NoticeText 'RapidOCR model license (Apache-2.0)' $apache
+[void]$index.AppendLine('Microsoft ONNX Runtime for Windows x64 (MIT).')
+[void]$index.AppendLine('https://github.com/microsoft/onnxruntime')
+[void]$index.AppendLine('See hl-ort-LICENSE.txt and hl-ort-ThirdPartyNotices.txt in the installation directory.')
+[void]$index.AppendLine('The model files and runtime DLL are renamed without changing their contents.')
+foreach ($resource in $OcrFiles) {
+    [void]$index.AppendLine("  $($resource.source) -> $($resource.name)    SHA-256 $($resource.sha256)")
+}
 
 $options = [IO.EnumerationOptions]::new()
 $options.RecurseSubdirectories = $true
@@ -110,7 +141,6 @@ $options.IgnoreInaccessible = $false
 $count = 0
 foreach ($key in ($packages.Keys | Sort-Object)) {
     $package = $packages[$key]
-    if ($package.id -in $metadata.workspace_members) { continue }
     $count++
     $dir = [IO.Path]::GetDirectoryName($package.manifest_path)
     $license = if ($package.license) { $package.license } else { 'No license expression declared' }

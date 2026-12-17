@@ -3,13 +3,56 @@
 param(
     [string] $Makensis,
     [switch] $VerifyPayload,
-    [string] $SevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
+    [string] $SevenZip = "$env:ProgramFiles\7-Zip\7z.exe",
+    [ValidateNotNullOrEmpty()]
+    [string] $OcrResources = '.tmp-ocr-resources'
 )
 
 # Package an existing release. This step neither rebuilds nor runs the app.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$resourceRoot = [IO.Path]::GetFullPath($OcrResources, $repo)
+$ocrManifest = Join-Path $repo 'apps/ocr/resources.json'
+$resources = Get-Content -LiteralPath $ocrManifest -Raw -Encoding utf8 |
+    ConvertFrom-Json -AsHashtable -NoEnumerate -Depth 8
+$required = 'hl-ocr-det.onnx', 'hl-ocr-cls.onnx', 'hl-ocr-rec.onnx', 'hl-onnxruntime.dll'
+if ($resources -isnot [array] -or $resources.Count -ne $required.Count) {
+    throw 'Expected three OCR models and the ONNX Runtime DLL in apps/ocr/resources.json.'
+}
+$names = @{}
+$sources = @{}
+foreach ($entry in $resources) {
+    if ($entry -isnot [Collections.IDictionary] -or
+        $entry['name'] -isnot [string] -or $entry.name -cnotin $required -or
+        $entry['source'] -isnot [string] -or
+        $entry['sha256'] -isnot [string] -or $entry.sha256 -notmatch '\A[0-9a-f]{64}\z' -or
+        ($entry['size'] -isnot [long] -and $entry['size'] -isnot [int]) -or $entry.size -le 0 -or
+        $names.ContainsKey($entry.name) -or $sources.ContainsKey($entry.source)) {
+        throw 'Invalid or duplicate OCR resource entry.'
+    }
+    if ($entry.name -ceq 'hl-onnxruntime.dll') {
+        if ($entry.source -cne 'onnxruntime.dll') { throw 'Unexpected ONNX Runtime DLL name.' }
+    } elseif ($entry.source -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\.onnx\z') {
+        throw 'Expected an OCR model file name without a directory.'
+    }
+    $names[$entry.name] = $true
+    $sources[$entry.source] = $true
+}
+
+# Stage only the pinned resources and the two notices from the same runtime
+# distribution. Never copy a whole model or runtime directory into Setup.
+function Copy-OcrInput([string] $SourceName, [string] $InstalledName, [long] $ExpectedLength = 0) {
+    $inputFile = Get-Item -LiteralPath (Join-Path $resourceRoot $SourceName) -Force
+    if ($inputFile.PSIsContainer -or ($inputFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $inputFile.Length -eq 0) {
+        throw "Expected a non-empty, regular OCR input file: $SourceName."
+    }
+    if ($ExpectedLength -gt 0 -and $inputFile.Length -ne $ExpectedLength) {
+        throw "OCR resource length mismatch for $SourceName."
+    }
+    [IO.File]::Copy($inputFile.FullName, (Join-Path $payload $InstalledName))
+}
 $manifest = Get-Content -LiteralPath (Join-Path $repo 'Cargo.toml') -Raw
 if ($manifest -notmatch '(?m)^\[workspace\.package\]\s+version\s*=\s*"(\d+\.\d+\.\d+)"') {
     throw 'Expected a numeric workspace version.'
@@ -53,6 +96,7 @@ try {
         'highlighter-host.exe' = 'target/release/highlighter-host.exe'
         'highlighter-native.exe' = 'target/release/highlighter-native.exe'
         'selection-toolbar.exe' = 'target/release/selection-toolbar.exe'
+        'highlighter-ocr.exe' = 'target/release/highlighter-ocr.exe'
         'Highlighter-Native.ico' = 'apps/host/assets/Highlighter-Native.ico'
         '使用说明.txt' = 'docs/tools-guide.txt'
         'LICENSE-GPUI' = 'apps/ui/LICENSE-GPUI'
@@ -61,9 +105,29 @@ try {
         $source = Join-Path $repo $file.Value
         [IO.File]::Copy($source, (Join-Path $payload $file.Key))
     }
-    & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload
+    foreach ($entry in $resources) {
+        Copy-OcrInput $entry.source $entry.name $entry.size
+        $staged = Get-Item -LiteralPath (Join-Path $payload $entry.name)
+        if ($staged.Length -ne $entry.size -or
+            (Get-FileHash -LiteralPath $staged.FullName -Algorithm SHA256).Hash -ne $entry.sha256) {
+            throw "OCR resource length or SHA-256 mismatch for $($entry.source)."
+        }
+    }
+    $licenses = [ordered]@{
+        'hl-ort-LICENSE.txt' = 'onnxruntime-LICENSE.txt'
+        'hl-ort-ThirdPartyNotices.txt' = 'onnxruntime-ThirdPartyNotices.txt'
+    }
+    foreach ($license in $licenses.GetEnumerator()) {
+        Copy-OcrInput $license.Value $license.Key
+        $body = [IO.File]::ReadAllText((Join-Path $payload $license.Key), [Text.UTF8Encoding]::new($false, $true))
+        if ([string]::IsNullOrWhiteSpace($body) -or $body.Contains([char]0)) {
+            throw "Missing ONNX Runtime license text in $($license.Value)."
+        }
+    }
+    & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources
     $inputs = @(Get-ChildItem -LiteralPath $payload -File)
-    if ($inputs.Count -ne $files.Count + 1) { throw 'Unexpected payload contents.' }
+    if ($inputs.Count -ne $files.Count + $resources.Count + $licenses.Count + 1 -or
+        ($inputs | Where-Object Length -EQ 0)) { throw 'Unexpected or empty payload contents.' }
     $size = [math]::Ceiling(($inputs | Measure-Object Length -Sum).Sum / 1KB)
     & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DREVISION=$revision" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DDESTINATION=$stage" (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
