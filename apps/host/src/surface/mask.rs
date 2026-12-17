@@ -2,13 +2,93 @@
 //! and the color picker read the untouched capture.
 use super::*;
 
+// The update region of a newly shown popup need not be its entire client.
+// Draw the initial, unselected desktop once, directly into the redirected
+// window DC. A subsequent drag still uses the bounded dirty-tile buffer.
+fn first_frame(hwnd: HWND, screen: Area) -> bool {
+    unsafe {
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            return false;
+        }
+        let mut clip = RECT::default();
+        let painted = GetClipBox(dc, &mut clip) == SIMPLEREGION
+            && (clip.left, clip.top, clip.right, clip.bottom) == (0, 0, screen.w, screen.h)
+            && CANVASES.with_borrow_mut(|all| {
+                let Some(c) = all.get_mut(&hwnd) else {
+                    return false;
+                };
+                c.paints += 1;
+                c.draw(dc, false)
+            })
+            && GdiFlush() != 0;
+        ReleaseDC(hwnd, dc);
+        painted && ValidateRect(hwnd, null_mut()) != 0
+    }
+}
+
+pub(super) fn reveal(hwnd: HWND, screen: Area) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND, DwmFlush, DwmSetWindowAttribute,
+    };
+    let attribute = |key: i32, value: i32| unsafe {
+        DwmSetWindowAttribute(hwnd, key as u32, (&raw const value).cast(), 4) >= 0
+    };
+    // Keep the popup out of composition while the fill, AlphaBlend and
+    // guide are being drawn. No extra full-resolution bitmap is needed.
+    attribute(DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+    attribute(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+    let cloaked = attribute(DWMWA_CLOAK, 1);
+    unsafe {
+        if SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            screen.x,
+            screen.y,
+            screen.w,
+            screen.h,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS | SWP_NOREDRAW,
+        ) == 0
+            || !placement::covers_display(hwnd, screen)
+        {
+            return false;
+        }
+    }
+    let ready = first_frame(hwnd, screen);
+    if cloaked && !attribute(DWMWA_CLOAK, 0) {
+        return false;
+    }
+    // A cloaked DC may be empty. Other topmost windows can also make its
+    // visible region non-rectangular. Invalidate the whole client and let
+    // BeginPaint clip the synchronous repaint to the visible parts. Windows
+    // will invalidate any newly exposed area when the obstruction moves.
+    if !ready {
+        unsafe {
+            if cloaked {
+                DwmFlush();
+            }
+            if RedrawWindow(
+                hwnd,
+                null_mut(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE | RDW_NOCHILDREN,
+            ) == 0
+                || GdiFlush() == 0
+            {
+                return false;
+            }
+        }
+    }
+    placement::covers_display(hwnd, screen)
+}
+
 pub(super) fn paint(c: &Canvas, dc: HDC, a: Area) -> bool {
     let (w, h) = (c.screen.w, c.screen.h);
     let mut clip = RECT::default();
-    unsafe {
-        if GetClipBox(dc, &mut clip) == 0 {
-            return false;
-        }
+    let region = unsafe { GetClipBox(dc, &mut clip) };
+    if region == 0 {
+        return false;
     }
     let band = |x: i32, y: i32, right: i32, bottom: i32, dim: bool| unsafe {
         let x = x.max(clip.left);
@@ -21,7 +101,7 @@ pub(super) fn paint(c: &Canvas, dc: HDC, a: Area) -> bool {
             right,
             bottom,
         };
-        if x >= right || y >= bottom || RectVisible(dc, &rect) == 0 {
+        if x >= right || y >= bottom || (region == COMPLEXREGION && RectVisible(dc, &rect) == 0) {
             return true;
         }
         let (w, h) = (right - x, bottom - y);

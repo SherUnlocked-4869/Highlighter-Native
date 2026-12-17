@@ -50,6 +50,31 @@ pub(super) fn on_display(a: Area) -> bool {
     physical() && monitor(Some(POINT { x: a.x, y: a.y })).is_some_and(|screen| inside(a, screen))
 }
 
+// A crop or pin only has to fit. A fresh mask must still match the whole
+// monitor used by BitBlt, including its origin on a mixed-DPI desktop.
+pub(super) fn full_display(a: Area) -> bool {
+    physical()
+        && monitor(Some(POINT { x: a.x, y: a.y })).is_some_and(|r| {
+            r.left == a.x
+                && r.top == a.y
+                && r.right.checked_sub(r.left) == Some(a.w)
+                && r.bottom.checked_sub(r.top) == Some(a.h)
+        })
+}
+
+pub(super) fn covers_display(hwnd: HWND, a: Area) -> bool {
+    let mut client = RECT::default();
+    let mut origin = POINT::default();
+    unsafe {
+        IsWindowVisible(hwnd) != 0
+            && GetClientRect(hwnd, &mut client) != 0
+            && ClientToScreen(hwnd, &mut origin) != 0
+            && (origin.x, origin.y) == (a.x, a.y)
+            && (client.right, client.bottom) == (a.w, a.h)
+            && full_display(a)
+    }
+}
+
 fn allowed(hwnd: HWND, a: Area) -> bool {
     if quiet(hwnd) {
         on_secondary(a)

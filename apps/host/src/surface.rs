@@ -116,6 +116,9 @@ impl Canvas {
         } else {
             crate::home::hide_for_capture()?
         };
+        if !quiet && !placement::full_display(area) {
+            return Err("显示器配置已变化，请重新截图");
+        }
         let pointer = (!quiet).then(|| pointer::Pointer::capture(area)).flatten();
         let mut canvas = Self::allocate(area, None).ok_or("无法截取当前屏幕")?;
         if hidden.as_ref().is_some_and(crate::home::HiddenHome::visible) {
@@ -1602,6 +1605,8 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
                 }
             }
             crate::tools::surface_notice("无法显示全屏画布，请检查显示器状态");
+        } else if !quiet {
+            crate::tools::surface_notice("无法完整显示截图遮罩，请重新截图");
         }
     } else if whiteboard {
         crate::tools::surface_notice("无法创建全屏画布，请检查分辨率和可用内存");
@@ -1766,12 +1771,14 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
         if hwnd.is_null() {
             return null_mut();
         }
-        // A monitor may disappear while copying the desktop or creating the HWND.
-        if !placement::ready(hwnd, a) {
+        let activate = !quiet && !c.pinned;
+        let opening_mask = activate && !c.editing && c.editor.reedit.is_none();
+        // The mask reapplies the physical monitor bounds at show time.
+        // Other surfaces, including shaped history editors, keep their own bounds.
+        if !opening_mask && !placement::ready(hwnd, a) {
             DestroyWindow(hwnd);
             return null_mut();
         }
-        let activate = !quiet && !c.pinned;
         c.editor.strip_dpi =
             windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).clamp(96, 480) as i32;
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
@@ -1779,7 +1786,14 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
             DestroyWindow(hwnd);
             return null_mut();
         }
-        ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        if opening_mask {
+            if !mask::reveal(hwnd, a) {
+                DestroyWindow(hwnd);
+                return null_mut();
+            }
+        } else {
+            ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+        }
         if activate {
             SetForegroundWindow(hwnd);
         }
