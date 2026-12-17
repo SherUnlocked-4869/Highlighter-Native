@@ -91,6 +91,7 @@ struct Row {
     kind: Kind,
     rect: Option<Rect>,
     text: String,
+    locations: Option<local::Mapping>,
     editor: Option<Entity<input::TextInput>>,
     picture: Option<Arc<RenderImage>>,
     picture_bounds: Option<Rect>,
@@ -301,14 +302,11 @@ impl Document {
                     }
                     if let Some(destination) = dest {
                         vision::recognize(&destination, width, height, &buffer, rect, &cancel)
+                            .map(|blocks| (blocks, None))
                     } else {
-                        let text =
-                            local::read(width, height, &buffer, rect, &cancel).unwrap_or_default();
-                        Ok(vec![Block {
-                            kind: Kind::Paragraph,
-                            text,
-                            rect: None,
-                        }])
+                        Ok(local::read(width, height, &buffer, rect, &cancel)
+                            .unwrap_or_default()
+                            .paragraph())
                     }
                 })
                 .await;
@@ -320,7 +318,7 @@ impl Document {
                     this.failed[index] = Some("已取消".into());
                 } else {
                     match result {
-                        Ok(blocks) if !blocks.is_empty() => {
+                        Ok((blocks, locations)) if !blocks.is_empty() => {
                             let at = this
                                 .rows
                                 .iter()
@@ -330,6 +328,7 @@ impl Document {
                             for (offset, block) in blocks.into_iter().enumerate() {
                                 this.insert_block(at + offset, index, block);
                             }
+                            this.rows[at].locations = locations;
                             this.list.splice(at..at, count);
                         }
                         Ok(_) => this.failed[index] = Some("没有可显示的块".into()),

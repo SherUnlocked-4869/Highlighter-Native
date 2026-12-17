@@ -11,6 +11,13 @@ const KINDS: [Kind; 5] = [
 const LABELS: [&str; 5] = ["标题", "正文", "公式", "插图", "图注"];
 
 impl Row {
+    pub(super) fn positions(&self, cx: &App) -> Option<&local::Mapping> {
+        self.locations.as_ref().filter(|map| {
+            !matches!(self.kind, Kind::Figure | Kind::Formula)
+                && self.value(cx) == map.original.as_str()
+                && !self.editor.as_ref().is_some_and(|e| e.read(cx).composing())
+        })
+    }
     pub(super) fn value<'a>(&'a self, cx: &'a App) -> &'a str {
         self.editor
             .as_ref()
@@ -35,6 +42,7 @@ impl Document {
                 kind: block.kind,
                 rect: block.rect,
                 text: block.text,
+                locations: None,
                 editor: None,
                 picture: None,
                 picture_bounds: None,
@@ -59,6 +67,7 @@ impl Document {
         self.discard_picture(index, cx);
         let row = &mut self.rows[index];
         row.kind = Kind::Figure;
+        row.locations = None;
         row.rect = Some(r);
         row.expanded = false;
         self.list.remeasure_items(index..index + 1);
@@ -97,7 +106,7 @@ impl Document {
         self.list.remeasure_items(i.min(other)..i.max(other) + 1);
         self.select(id, cx);
     }
-    fn ensure_editor(
+    pub(super) fn ensure_editor(
         &mut self,
         index: usize,
         w: &mut Window,

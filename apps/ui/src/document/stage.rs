@@ -139,14 +139,25 @@ impl Document {
             if contains(r, p) {
                 self.drag = Some(Drag::Shift(p, r));
             }
-        } else if let Some(id) = self
+        } else if let Some(index) = self
             .rows
             .iter()
-            .rev()
-            .find(|row| row.region == self.region && row.rect.is_some_and(|r| contains(r, p)))
-            .map(|row| row.id)
+            .rposition(|row| row.region == self.region && row.rect.is_some_and(|r| contains(r, p)))
         {
+            let row = &self.rows[index];
+            let id = row.id;
+            let line = row.positions(cx).and_then(|map| {
+                map.lines
+                    .iter()
+                    .find(|(r, _)| contains(*r, p))
+                    .map(|(_, range)| range.clone())
+            });
             self.select(id, cx);
+            if let Some(range) = line {
+                let field = self.ensure_editor(index, w, cx);
+                self.list.remeasure_items(index..index + 1);
+                field.update(cx, |field, cx| field.focus_range(range, w, cx));
+            }
         }
         cx.notify();
     }
@@ -321,6 +332,30 @@ impl Document {
                 } else {
                     0x79879b
                 };
+                if self.selected == Some(row.id)
+                    && let Some(map) = row.positions(cx)
+                    && let Some(editor) = &row.editor
+                {
+                    let selection = editor.read(cx).selection_bytes();
+                    // Preserve one editable paragraph. Highlight only the
+                    // original lines covered by its caret or selection.
+                    for (area, _) in map
+                        .lines
+                        .iter()
+                        .filter(|(_, range)| {
+                            if selection.is_empty() {
+                                (range.start..=range.end).contains(&selection.start)
+                            } else {
+                                range.start < selection.end && selection.start < range.end
+                            }
+                        })
+                        .take(128)
+                    {
+                        let [left, top, width, height] = geometry(*area);
+                        source = source
+                            .child(overlay(left, top, width, height).bg(gpui::rgba(0x55ae8040)));
+                    }
+                }
                 source = source.child(
                     overlay(x, y, r, b)
                         .border_color(rgb(color))

@@ -955,6 +955,17 @@ impl TextInput {
     pub fn selecting(&self) -> bool {
         self.is_selecting
     }
+    pub(crate) fn selection_bytes(&self) -> Range<usize> {
+        self.value.selected_range.clone()
+    }
+    pub(crate) fn focus_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.password && !self.composing() && !self.is_selecting
+            && self.query().get(range.clone()).is_some() {
+            window.focus(&self.focus_handle, cx);
+            self.move_to(range.start, window, cx);
+            self.select_to(range.end, window, cx);
+        }
+    }
     pub fn focus_and_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.composing() && !self.is_selecting {
             window.focus(&self.focus_handle, cx);
