@@ -2,6 +2,7 @@ use super::*;
 use highlighter_host::settings::{self as prefs, Appearance, Switch};
 use std::cell::Cell;
 mod skin;
+mod style;
 
 const THEMES: [&str; 3] = ["跟随系统", "浅色", "深色"];
 const MODULES: [(Switch, &str, &str); 3] = [
@@ -21,9 +22,13 @@ const MODULES: [(Switch, &str, &str); 3] = [
 // The home UI runs in its own GPUI process. All of its subviews use this
 // snapshot, including menus drawn after the parent has returned from render.
 thread_local! {
-    static PALETTE: Cell<Option<(Appearance,bool)>> = const { Cell::new(None) };
+    static PALETTE: Cell<Option<(Appearance,bool,style::Overrides)>> = const { Cell::new(None) };
 }
 pub(super) fn apply(theme: Appearance, w: &Window) {
+    // Other processes share the native theme, not the home style sheet.
+    apply_with_style(theme, w, style::Sheet::default());
+}
+fn apply_with_style(mut theme: Appearance, w: &Window, sheet: style::Sheet) {
     let dark = match theme.theme {
         1 => false,
         2 => true,
@@ -32,22 +37,27 @@ pub(super) fn apply(theme: Appearance, w: &Window) {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         ),
     };
-    PALETTE.set(Some((theme, dark)));
+    let overrides = sheet.theme(dark);
+    theme.accent = overrides.accent.unwrap_or(theme.accent);
+    theme.radius = overrides.radius.unwrap_or(theme.radius);
+    PALETTE.set(Some((theme, dark, overrides)));
 }
 pub(super) fn compact() -> bool {
-    PALETTE.get().is_some_and(|(a, _)| a.compact)
+    PALETTE.get().is_some_and(|(a, ..)| a.compact)
 }
 pub(super) fn radius() -> gpui::Pixels {
-    px(PALETTE.get().map_or(13, |(a, _)| a.radius) as f32)
+    px(PALETTE.get().map_or(13, |(a, ..)| a.radius) as f32)
 }
 fn luma(c: u32) -> u32 {
     ((c >> 16) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000
 }
 pub(super) fn rgb(c: u32) -> gpui::Rgba {
-    let Some((a, dark)) = PALETTE.get() else {
+    let Some((a, dark, overrides)) = PALETTE.get() else {
         return gpui::rgb(c);
     };
-    let color = if matches!(c, 0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0) {
+    let color = if let Some(value) = overrides.color(c) {
+        value
+    } else if matches!(c, 0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0) {
         a.accent
     } else if !dark {
         c
@@ -72,7 +82,7 @@ pub(super) fn rgb(c: u32) -> gpui::Rgba {
 }
 pub(super) fn on_accent() -> gpui::Rgba {
     gpui::rgb(
-        if PALETTE.get().is_some_and(|(a, _)| luma(a.accent) > 150) {
+        if PALETTE.get().is_some_and(|(a, ..)| luma(a.accent) > 150) {
             0x132338
         } else {
             0xffffff
@@ -90,8 +100,12 @@ pub(super) struct General {
     tracks: [Rc<Cell<Bounds<gpui::Pixels>>>; 2],
     dragging: Option<Slider>,
     skin: skin::Skin,
+    style: style::Style,
 }
 impl General {
+    pub(super) fn apply(&self, w: &Window) {
+        apply_with_style(self.appearance, w, self.style.sheet);
+    }
     pub(super) fn ocr_enabled(&self) -> bool {
         self.modules[0]
     }
@@ -107,6 +121,7 @@ impl General {
             tracks: Default::default(),
             dragging: None,
             skin: skin::Skin::new(w, cx),
+            style: style::Style::new(w, cx),
         }
     }
 }
@@ -354,6 +369,7 @@ impl Home {
                     .child(note(format!("{}%", self.general.skin.opacity)))
                     .child(self.style_slider(Slider::Opacity, cx)),
             )
+            .child(self.style_row(cx))
             .child(title("界面"))
             .child(
                 self.spot("界面缩放", row())

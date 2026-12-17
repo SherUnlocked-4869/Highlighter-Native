@@ -103,7 +103,11 @@ impl Skin {
 
 impl General {
     pub(in crate::home) fn skin_field(&self, name: &str) -> Option<&Entity<input::TextInput>> {
-        (name == PATH).then_some(&self.skin.field)
+        match name {
+            PATH => Some(&self.skin.field),
+            style::NAME => Some(&self.style.field),
+            _ => None,
+        }
     }
 
     pub(in crate::home) fn background(&self) -> Option<Div> {

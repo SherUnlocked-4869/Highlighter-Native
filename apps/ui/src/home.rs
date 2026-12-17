@@ -1040,7 +1040,7 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        general::apply(self.general.appearance, w);
+        self.general.apply(w);
         let heading = PAGES[self.page].0;
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
