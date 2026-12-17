@@ -5,7 +5,7 @@ use windows_sys::Win32::System::Registry::*;
 mod protection;
 pub(crate) use protection::Blob;
 
-pub(crate) const ROOT: *const u16 = w!("Software\\Highlighter-Native\\Preferences");
+pub(crate) const ROOT: *const u16 = platform_win::PREFERENCES;
 pub(crate) fn get(key: &str) -> Option<u32> {
     read_number(key).ok().flatten()
 }

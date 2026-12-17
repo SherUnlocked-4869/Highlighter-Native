@@ -2,6 +2,7 @@
 compile_error!("Highlighter Native requires Windows 11 x64");
 
 mod clipboard;
+pub mod locale;
 pub mod paste;
 pub mod selection;
 pub mod session;
@@ -21,6 +22,7 @@ use windows_sys::{
 };
 
 pub const HOST: *const u16 = w!("Highlighter.Native.StageA.Host");
+pub const PREFERENCES: *const u16 = w!("Software\\Highlighter-Native\\Preferences");
 pub const PROBE: u32 = WM_APP + 12;
 pub const REOPEN: u32 = WM_APP + 13;
 pub const UI_PID: u32 = WM_APP + 14;
@@ -50,6 +52,7 @@ pub fn initialize() -> Result<(), &'static str> {
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    locale::reload();
     Ok(())
 }
 

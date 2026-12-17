@@ -13,6 +13,7 @@ const FAILED: &str = "无法更新 Native 设置，原设置与数据目录未�
 fn fields() -> impl Iterator<Item = (String, usize)> {
     [
         "Theme",
+        platform_win::locale::KEY,
         "MainColor",
         "BorderRadius",
         "SkinOpacity",
@@ -92,7 +93,12 @@ pub(super) fn valid(values: &Profile) -> bool {
         && values.iter().all(|(name, data)| {
             allowed.get(name).is_some_and(|&limit| {
                 data.as_ref().is_none_or(|v| {
-                    if limit == 4 {
+                    if name == platform_win::locale::KEY {
+                        <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
+                            (u32::from_le_bytes(bytes) as usize)
+                                < platform_win::locale::Language::ALL.len()
+                        })
+                    } else if limit == 4 {
                         v.len() == 4
                     } else {
                         v.len() <= limit

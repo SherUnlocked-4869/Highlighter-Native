@@ -73,6 +73,16 @@ pub fn set_pin_zoom_step(percent: u32) -> bool {
 }
 
 pub const COMPACT: Switch = Switch("Compact", false);
+
+pub fn set_language(language: platform_win::locale::Language) -> bool {
+    use platform_win::locale;
+    if !preferences::set(locale::KEY, language as u32) {
+        return false;
+    }
+    locale::reload();
+    locale::current() == language
+}
+
 pub fn enabled(key: Switch) -> bool {
     preferences::get(key.0).map_or(key.1, |value| value != 0)
 }
