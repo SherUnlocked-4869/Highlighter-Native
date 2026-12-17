@@ -1449,7 +1449,7 @@ impl Render for Search {
             .on_scroll(cx.listener(move |this, _: &gpui::ScrollEvent, _, cx| {
                 let max = scroll.max_offset().y;
                 let offset = scroll.offset().y;
-                if max - offset <= px(120.) {
+                if max + offset <= px(120.) {
                     this.extend_results(cx);
                 }
             }))
