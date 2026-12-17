@@ -11,6 +11,7 @@ use gpui::{
 };
 use home::{control, note, title};
 use image::{ImageDecoder, RgbaImage};
+use platform_win::{locale::tr, tr_format};
 use std::{
     cell::Cell,
     io::Write,
@@ -82,6 +83,41 @@ impl Source {
     }
 }
 
+// Keep progress separate from its caption. Changing the language midway
+// through an export must not restart the job or invalidate its retry list.
+enum Status {
+    Message(&'static str),
+    Writing(usize, usize),
+    Exported(usize, PathBuf),
+    Interrupted(&'static str, usize, usize),
+}
+
+impl From<&'static str> for Status {
+    fn from(key: &'static str) -> Self {
+        Self::Message(key)
+    }
+}
+
+impl Status {
+    fn caption(&self) -> String {
+        match self {
+            Self::Message(key) => tr(key).to_owned(),
+            Self::Writing(written, total) => tr_format!(
+                "正在导出 {written}/{total}", "Exporting {written}/{total}", "正在匯出 {written}/{total}"
+            ),
+            Self::Exported(written, folder) => tr_format!(
+                "已导出 {written} 张 PNG 到 {}", "Exported {written} PNG to {}",
+                "已匯出 {written} 張 PNG 到 {}", folder.display()
+            ),
+            Self::Interrupted(reason, written, remaining) => tr_format!(
+                "{}，已写 {written} 张，待补 {remaining} 张",
+                "{} · {written} written, {remaining} remaining",
+                "{}，已寫入 {written} 張，待補 {remaining} 張", tr(reason)
+            ),
+        }
+    }
+}
+
 struct Editor {
     source: Source,
     focus: FocusHandle,
@@ -98,7 +134,7 @@ struct Editor {
     boxes: bool,
     analyzing: bool,
     version: u64,
-    status: String,
+    status: Status,
     amount: Entity<input::TextInput>,
     coordinate: Entity<input::TextInput>,
     pending: bool,
@@ -189,7 +225,7 @@ impl Editor {
             boxes: false,
             analyzing: false,
             version: 0,
-            status: String::new(),
+            status: "".into(),
             pending: false,
             export: None,
             retry: None,
@@ -238,7 +274,7 @@ impl Editor {
                         }
                     }
                 }
-                if this.status == "正在分析文字与空白…" {
+                if matches!(this.status, Status::Message("正在分析文字与空白…")) {
                     this.status = if this.profile.as_ref().is_some_and(|p| p.ocr) {
                         "准备就绪"
                     } else {
@@ -315,9 +351,9 @@ impl Editor {
         if self.plan.manual {
             let question = w.prompt(
                 gpui::PromptLevel::Warning,
-                "切换模式会重算切线，当前手动调整的切线将丢失。",
+                tr("切换模式会重算切线，当前手动调整的切线将丢失。"),
                 None,
-                &["保留当前布局", "用新参数重算"],
+                &[tr("保留当前布局"), tr("用新参数重算")],
                 cx,
             );
             self.pending = true;

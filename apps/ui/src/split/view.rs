@@ -320,7 +320,7 @@ impl Editor {
                     div()
                         .text_size(px(16.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("智能拆图"),
+                        .child(tr("智能拆图")),
                 )
                 .child(note(format!("{width} × {height}"))),
         );
@@ -364,7 +364,7 @@ impl Editor {
         )
         .child(
             button("close-split", "×", false)
-                .aria_label("关闭拆图编辑器")
+                .aria_label(tr("关闭拆图编辑器"))
                 .on_click(cx.listener(|this, _, w, cx| {
                     if this.export.is_some() {
                         this.export(cx)
@@ -406,7 +406,7 @@ impl Editor {
             side = side.child(
                 group()
                     .mb(px(6.))
-                    .child(div().flex_1().child("单位"))
+                    .child(div().flex_1().child(tr("单位")))
                     .child(
                         button(
                             "unit",
@@ -419,7 +419,7 @@ impl Editor {
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(idx) =
-                                home::toolbar::choose(&["像素", "百分比"], usize::from(percent), w)
+                                home::toolbar::choose(&[tr("像素"), tr("百分比")], usize::from(percent), w)
                             {
                                 let mut next = this.plan.clone();
                                 for d in 0..2 {
@@ -446,7 +446,7 @@ impl Editor {
         side = side
             .child(
                 group()
-                    .child(if precise { "步长" } else { "份数" })
+                    .child(tr(if precise { "步长" } else { "份数" }))
                     .child(field(&self.amount))
                     .child(
                         button("apply-count", "应用", false)
@@ -550,9 +550,11 @@ impl Editor {
                             .cursor_pointer()
                             .py(px(5.))
                             .text_color(rgb(0xb7451d))
-                            .child(format!(
+                            .child(tr_format!(
                                 "{} {} · 可能穿过文字",
-                                if d == 0 { "纵向" } else { "横向" },
+                                "{} {} · May cut text",
+                                "{} {} · 可能穿過文字",
+                                tr(if d == 0 { "纵向" } else { "横向" }),
                                 cut.pos
                             ))
                             .on_click(cx.listener(move |this, _, w, cx| {
@@ -621,8 +623,10 @@ impl Render for Editor {
                             }
                         })),
                     )
-                    .child(note(format!("已选 {n} / {total} 块")))
-                    .child(note(self.status.clone()).flex_1().min_w_0().truncate())
+                    .child(note(tr_format!(
+                        "已选 {n} / {total} 块", "{n} / {total} selected", "已選 {n} / {total} 塊"
+                    )))
+                    .child(note(self.status.caption()).flex_1().min_w_0().truncate())
                     .child(note("格式  PNG"))
                     .child(
                         button("export", export, true)

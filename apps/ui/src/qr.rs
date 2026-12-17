@@ -2,6 +2,7 @@
 use super::*;
 use gpui::{Div, HighlightStyle, KeyDownEvent, MouseButton, SharedString, StyledText};
 use home::{control, note};
+use platform_win::locale::tr;
 use std::{io::Write, time::Duration};
 
 pub(super) fn launch() {
@@ -211,7 +212,7 @@ impl Render for ResultView {
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_size(px(17.))
-                            .child("二维码识别"),
+                            .child(tr("二维码识别")),
                     )
                     .child(note(summary)),
             )
@@ -227,7 +228,7 @@ impl Render for ResultView {
             .child(
                 control("qr-close", "×", false)
                     .occlude()
-                    .aria_label("关闭")
+                    .aria_label(tr("关闭"))
                     .on_click(|_, w, _| w.remove_window()),
             );
         let mut body = div()
@@ -258,7 +259,7 @@ impl Render for ResultView {
                 .child(
                     div()
                         .id("qr-content")
-                        .aria_label("二维码内容")
+                        .aria_label(tr("二维码内容"))
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()

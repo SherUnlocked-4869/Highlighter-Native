@@ -69,7 +69,7 @@ impl Document {
             return;
         };
         let current = self.rows[index].kind_index();
-        let Some(kind) = home::toolbar::choose(&LABELS, current, w).filter(|k| *k != current)
+        let Some(kind) = home::toolbar::choose(&LABELS.map(tr), current, w).filter(|k| *k != current)
         else {
             return;
         };
@@ -311,7 +311,7 @@ impl Document {
                     .py_1()
                     .px_2()
                     .text_size(px(11.))
-                    .child(format!("{} ▾", LABELS[row.kind_index()]))
+                    .child(format!("{} ▾", tr(LABELS[row.kind_index()])))
                     .on_click(cx.listener(move |this, _, w, cx| this.change_kind(id, w, cx))),
             );
         for (key, label, step) in [("block-up", "上移", -1isize), ("block-down", "下移", 1)] {
@@ -340,7 +340,7 @@ impl Document {
                     .px_2()
                     .py_1()
                     .text_size(px(10.))
-                    .child(LABELS[row.kind_index()]),
+                    .child(tr(LABELS[row.kind_index()])),
             )
             .child(note(format!("#{}", index + 1)).text_size(px(10.)))
             .child(div().flex_1())

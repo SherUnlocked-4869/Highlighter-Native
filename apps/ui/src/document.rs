@@ -12,6 +12,7 @@ use gpui::{
 };
 use highlighter_host::ai::vision::{self, Block, Destination, Kind};
 use home::{control, note};
+use platform_win::{locale::tr, tr_format};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -206,7 +207,10 @@ impl Document {
             .iter()
             .filter(|row| row.kind == Kind::Figure)
             .count();
-        format!("{} 个块 · {figures} 张插图", self.rows.len())
+        tr_format!(
+            "{} 个块 · {figures} 张插图", "Blocks {} · Figures {figures}",
+            "{} 個區塊 · {figures} 張插圖", self.rows.len()
+        )
     }
     fn start(&mut self, single: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy() || self.regions.is_empty() {
@@ -255,7 +259,7 @@ impl Document {
             return;
         };
         self.active = Some(index);
-        self.status = format!("正在分析版面… 选区 {} / {}", index + 1, self.regions.len());
+        self.status.clear();
         cx.notify();
         let rect = self.regions[index];
         let (width, height, buffer) = (self.width, self.height, self.pixels.clone());
@@ -366,8 +370,11 @@ impl Document {
         let destination = self
             .destination
             .as_ref()
-            .map(|d| format!("将发送所选区域至 {} · {}", d.name, d.model))
-            .unwrap_or_else(|| "请先配置支持视觉的模型".to_owned());
+            .map(|d| tr_format!(
+                "将发送所选区域至 {} · {}", "Send selected regions to {} · {}",
+                "將傳送所選區域至 {} · {}", d.name, d.model
+            ))
+            .unwrap_or_else(|| tr("请先配置支持视觉的模型").to_owned());
         let mut rows = div()
             .id("review-rows")
             .flex_1()
@@ -394,7 +401,7 @@ impl Document {
                         } else {
                             PAPER
                         }))
-                        .child(format!("选区 {}", index + 1))
+                        .child(format!("{} {}", tr("选区"), index + 1))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_region(index, cx);
                             this.show_result = false;
@@ -489,7 +496,7 @@ impl Document {
             .bg(rgb(PAPER))
             .child(
                 pane_head()
-                    .child("识别结果")
+                    .child(tr("识别结果"))
                     .child(div().flex_1())
                     .when(!self.review, |d| d.child(self.summary())),
             );
@@ -514,7 +521,10 @@ impl Document {
                             .flex_1()
                             .text_ellipsis()
                             .text_size(px(12.))
-                            .child(format!("选区 {} · 该选区识别失败  {}", index + 1, reason)),
+                            .child(tr_format!(
+                                "选区 {} · 该选区识别失败  {}", "Region {} · Recognition failed  {}",
+                                "選區 {} · 該選區辨識失敗  {}", index + 1, tr(reason)
+                            )),
                     )
                     .child(
                         button(("retry", index), "重试该选区", !self.busy()).on_click(
@@ -558,7 +568,12 @@ impl Render for Document {
         let narrow = narrow_layout(w);
         let height = f32::from(area.height) - 122.;
         let summary = if !self.status.is_empty() {
-            self.status.clone()
+            tr(&self.status).to_owned()
+        } else if let Some(index) = self.active {
+            tr_format!(
+                "正在分析版面… 选区 {} / {}", "Analyzing layout… Region {} / {}",
+                "正在分析版面… 選區 {} / {}", index + 1, self.regions.len()
+            )
         } else if self.review {
             String::new()
         } else {
@@ -590,7 +605,7 @@ impl Render for Document {
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_size(px(16.))
-                            .child("文档识别"),
+                            .child(tr("文档识别")),
                     )
                     .child(note(summary).text_ellipsis()),
             )
@@ -620,12 +635,12 @@ impl Render for Document {
                     .text_size(px(11.))
                     .bg(rgb(0xe9f2fb))
                     .text_color(rgb(PRIMARY))
-                    .child(badge),
+                    .child(tr(badge)),
             )
             .child(
                 button("doc-close", "×", true)
                     .occlude()
-                    .aria_label("关闭")
+                    .aria_label(tr("关闭"))
                     .size(px(32.))
                     .text_size(px(19.))
                     .on_click(cx.listener(|this, _, w, _| {

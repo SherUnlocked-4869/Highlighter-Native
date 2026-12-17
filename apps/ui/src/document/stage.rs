@@ -405,7 +405,7 @@ impl Document {
             .overflow_hidden()
             .child(
                 pane_head()
-                    .child("源图")
+                    .child(tr("源图"))
                     .when(!self.review && self.regions.len() > 1, |d| {
                         d.child(
                             div()
@@ -415,10 +415,10 @@ impl Document {
                                 .py_1()
                                 .bg(rgb(PAPER))
                                 .rounded_sm()
-                                .child(format!("选区 {} ▾", self.region + 1))
+                                .child(format!("{} {} ▾", tr("选区"), self.region + 1))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     let names = (1..=this.regions.len())
-                                        .map(|n| format!("选区 {n}"))
+                                        .map(|n| format!("{} {n}", tr("选区")))
                                         .collect::<Vec<_>>();
                                     if let Some(i) = home::toolbar::choose(
                                         &names.iter().map(String::as_str).collect::<Vec<_>>(),

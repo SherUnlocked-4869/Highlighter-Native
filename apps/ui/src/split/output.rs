@@ -8,9 +8,9 @@ fn chooser(files: bool) -> PathPromptOptions {
         multiple: false,
         prompt: Some(
             if files {
-                "打开 PNG"
+                tr("打开 PNG")
             } else {
-                "选择导出目录"
+                tr("选择导出目录")
             }
             .into(),
         ),
@@ -118,7 +118,7 @@ impl Editor {
         let image = self.source.full.clone();
         let blocks = self.plan.blocks(self.source.dim);
         let total = selection.len();
-        self.status = format!("正在导出 0/{total}");
+        self.status = Status::Writing(0, total);
         cx.notify();
         cx.spawn(async move |editor, cx| {
             let mut written = 0;
@@ -149,7 +149,7 @@ impl Editor {
                 written += 1;
                 if editor
                     .update(cx, |this, cx| {
-                        this.status = format!("正在导出 {written}/{total}");
+                        this.status = Status::Writing(written, total);
                         cx.notify();
                     })
                     .is_err()
@@ -160,14 +160,10 @@ impl Editor {
             let _ = editor.update(cx, |this, cx| {
                 this.export = None;
                 this.status = if written == total {
-                    format!("已导出 {written} 张 PNG 到 {}", folder.display())
+                    Status::Exported(written, folder)
                 } else {
                     this.retry = Some((folder, selection[written..].to_vec()));
-                    format!(
-                        "{}，已写 {written} 张，待补 {} 张",
-                        reason.unwrap_or("已取消导出"),
-                        total - written
-                    )
+                    Status::Interrupted(reason.unwrap_or("已取消导出"), written, total - written)
                 };
                 cx.notify();
             });

@@ -1,7 +1,7 @@
 //! Export the edited block order. A figure is always a rectangle on the
 //! confirmed local source; model text is never a file name or an image URL.
 use highlighter_host::ai::vision::{self, Block, Kind};
-use platform_win::wide;
+use platform_win::{locale::tr, tr_format, wide};
 use std::{
     fs::{self, File},
     io::{BufWriter, Write},
@@ -221,8 +221,8 @@ fn choose(owner: HWND, png: Option<String>) -> Result<Option<PathBuf>, String> {
     };
     let name = wide(&name);
     path[..name.len()].copy_from_slice(&name);
-    let title = wide(title);
-    let filter = wide(&format!("{filter} (*.{ext})\0*.{ext}\0"));
+    let title = wide(tr(title));
+    let filter = wide(&format!("{} (*.{ext})\0*.{ext}\0", tr(filter)));
     let suffix = wide(ext);
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -250,7 +250,9 @@ fn choose(owner: HWND, png: Option<String>) -> Result<Option<PathBuf>, String> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
     {
-        return Err(format!("请使用 .{ext} 扩展名"));
+        return Err(tr_format!(
+            "请使用 .{ext} 扩展名", "Use the .{ext} extension", "請使用 .{ext} 副檔名"
+        ));
     }
     Ok(Some(chosen))
 }
@@ -353,8 +355,8 @@ fn save(
         stage.images = None;
     }
     stage.document = None;
-    Ok(format!(
-        "已导出：{}",
+    Ok(tr_format!(
+        "已导出：{}", "Exported · {}", "已匯出：{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     ))
 }

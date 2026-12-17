@@ -19,7 +19,9 @@ const INVALID: u8 = 4;
 
 fn pick() -> Result<(PathBuf, POINT), u8> {
     let mut path = vec![0u16; 32768];
-    let filter = platform_win::wide("图片\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0");
+    let filter = platform_win::wide(&format!(
+        "{}\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0", platform_win::locale::tr("图片")
+    ));
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as _,
         lpstrFilter: filter.as_ptr(),

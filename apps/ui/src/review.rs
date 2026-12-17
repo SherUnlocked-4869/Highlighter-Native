@@ -1,6 +1,7 @@
 //! A short-lived, virtualized paragraph editor owned by a single pin.
 //! Pipe readers sleep until an action or a new paragraph arrives.
 use super::*;
+use platform_win::{locale::tr, tr_format};
 use gpui::{AnyElement, KeyDownEvent, ListOffset, WeakEntity};
 use highlighter_host::comparison::{Request, Row, Update};
 use windows_sys::Win32::{
@@ -267,7 +268,7 @@ impl Review {
                     "{}\r\n{}",
                     row.source,
                     if row.translation.is_empty() {
-                        "待翻译"
+                        tr("待翻译")
                     } else {
                         &row.translation
                     }
@@ -391,7 +392,7 @@ impl Review {
         let number = div()
             .id(("paragraph", i))
             .role(Role::Button)
-            .aria_label(format!("查看第 {} 段", i + 1))
+            .aria_label(tr_format!("查看第 {} 段", "Show paragraph {}", "檢視第 {} 段", i + 1))
             .flex()
             .items_center()
             .justify_center()
@@ -441,7 +442,7 @@ impl Review {
                 .child(button("取消修改", Op::Cancel, !editor.saving));
         } else {
             let text = if item.translation.is_empty() {
-                "待翻译".to_owned()
+                tr("待翻译").to_owned()
             } else {
                 item.translation.clone()
             };
@@ -521,7 +522,7 @@ impl Render for Review {
                         div()
                             .text_size(px(18.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("双语对照"),
+                            .child(tr("双语对照")),
                     )
                     .child(toolbar)
                     .child(
@@ -529,7 +530,7 @@ impl Render for Review {
                             .h(px(18.))
                             .text_size(px(13.))
                             .text_color(rgb(0x465d79))
-                            .child(self.status.clone()),
+                            .child(tr(&self.status).to_owned()),
                     ),
             )
             .child(
