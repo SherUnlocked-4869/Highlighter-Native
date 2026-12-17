@@ -7,49 +7,16 @@ pub(super) const SECTIONS: [&str; 3] = ["截图与输出", "文本识别", "固�
 
 pub(super) struct CaptureForm {
     pub(super) tab: usize,
-    languages: Option<Result<Vec<String>, &'static str>>,
-    reading_languages: bool,
+    pub(super) ocr: ocr::Settings,
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
     shutter: bool,
     cursor: bool,
     auto_save: bool,
     serial: bool,
-    after_ocr: prefs::AfterOcr,
     pin_step: u32,
 }
 const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
-
-// Enumerate installed packs only when the user opens this section. No
-// recognition engine, image, or resident worker is needed for this row.
-fn installed_languages() -> Option<Vec<String>> {
-    use windows::{
-        Media::Ocr::OcrEngine,
-        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-    };
-    struct Runtime;
-    impl Drop for Runtime {
-        fn drop(&mut self) {
-            unsafe { RoUninitialize() }
-        }
-    }
-    unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED).ok()?;
-    }
-    let _runtime = Runtime;
-    let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
-    let count = languages.Size().ok()?;
-    let mut names = Vec::new();
-    for i in 0..count {
-        let language = languages.GetAt(i).ok()?;
-        let name = language
-            .DisplayName()
-            .or_else(|_| language.LanguageTag())
-            .ok()?;
-        names.push(name.to_string_lossy());
-    }
-    Some(names)
-}
 
 impl CaptureForm {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
@@ -71,15 +38,13 @@ impl CaptureForm {
         });
         Self {
             tab: 0,
-            languages: None,
-            reading_languages: false,
+            ocr: ocr::Settings::new(w, cx),
             fields,
             date: mark.date,
             shutter: prefs::enabled(prefs::SHUTTER),
             cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
-            after_ocr: prefs::AfterOcr::load(),
             pin_step: prefs::pin_zoom_step(),
         }
     }
@@ -93,25 +58,6 @@ impl CaptureForm {
 }
 
 impl Home {
-    pub(super) fn refresh_ocr_languages(&mut self, cx: &mut Context<Self>) {
-        if !self.general.ocr_enabled() || self.capture_form.reading_languages {
-            return;
-        }
-        self.capture_form.reading_languages = true;
-        cx.spawn(async move |home, cx| {
-            let list = cx.background_spawn(async { installed_languages() }).await;
-            let _ = home.update(cx, |home, cx| {
-                home.capture_form.reading_languages = false;
-                home.capture_form.languages =
-                    Some(list.ok_or("无法读取 Windows OCR 语言包"));
-                if home.page == 3 && home.tab == 1 {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     fn save_capture_field(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let field = &self.capture_form.fields[i];
         if field.read(cx).composing() {
@@ -305,76 +251,6 @@ impl Home {
                 true,
             ));
         container.child(form)
-    }
-
-    fn ocr_settings(&self, cx: &Context<Self>) -> Div {
-        const LABELS: [&str; 3] = ["显示识别结果", "复制全部文本", "复制文本并关闭截图"];
-        let current = self.capture_form.after_ocr as usize;
-        let select = control("ocr-after-action", LABELS[current], false)
-            .aria_label(format!("{} · {}", tr("识别后操作"), tr(LABELS[current])))
-            .w(px(176.))
-            .justify_between()
-            .child(icon("\u{e70d}").text_size(px(11.)))
-            .on_click(cx.listener(move |home, _, w, cx| {
-                let Some(index) = toolbar::choose_setting(&LABELS, current, w) else {
-                    return;
-                };
-                let mode = prefs::AfterOcr::ALL[index];
-                if mode.save() {
-                    home.capture_form.after_ocr = mode;
-                    home.message = None;
-                } else {
-                    home.message = Some("无法保存识别后操作");
-                }
-                cx.notify();
-            }));
-        group()
-            .child(
-                self.spot("识别模型", entry(false))
-                    .child(general::label(
-                        "识别模型",
-                        "根据 Windows 首选语言在本机识别。",
-                    ))
-                    .child(note("Windows OCR")),
-            )
-            .when(self.general.ocr_enabled(), |rows| {
-                let languages = match &self.capture_form.languages {
-                    None => note("正在读取本机识别语言…"),
-                    Some(Err(message)) => note(*message),
-                    Some(Ok(names)) if names.is_empty() => {
-                        note("未安装识别语言，请在 Windows 语言选项中安装光学字符识别组件。")
-                    }
-                    Some(Ok(names)) => note(format!(
-                        "{}　{}",
-                        tr("已安装的识别语言"),
-                        names.join(platform_win::locale::pick("、", ", ", "、"))
-                    )),
-                };
-                rows.child(
-                    self.spot("运行状态", entry(false))
-                        .child(general::label("运行状态", "").child(languages)),
-                )
-            })
-            .when(!self.general.ocr_enabled(), |rows| {
-                rows.child(
-                    self.spot("运行状态", entry(false))
-                        .child(general::label(
-                            "文本识别已关闭",
-                            "在「通用」中启用后可使用截图识字。",
-                        ))
-                        .child(control("ocr-enable-link", "前往通用", false).on_click(
-                            cx.listener(|home, _, w, cx| home.open_hit(7, 0, "文本识别", w, cx)),
-                        )),
-                )
-            })
-            .child(
-                self.spot("识别后操作", entry(true))
-                    .child(general::label(
-                        "识别后操作",
-                        "仅用于新截图的文本识别。复制失败时保留识别结果。",
-                    ))
-                    .child(select),
-            )
     }
 
     fn pin_settings(&self, cx: &Context<Self>) -> Div {

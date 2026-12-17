@@ -81,6 +81,7 @@ use general::rgb;
 use output::Folder;
 mod history;
 mod models;
+mod ocr;
 mod prompts;
 mod recorder;
 mod search;
@@ -570,6 +571,9 @@ impl Home {
                     (3, 0, "历史数量上限"),
                     (3, 1, "识别模型"),
                     (3, 1, "运行状态"),
+                    (3, 1, "文字方向检测"),
+                    (3, 1, "启动时预热 OCR"),
+                    (3, 1, "最低置信度"),
                     (3, 1, "识别后操作"),
                     (3, 2, "贴图滚轮缩放步进"),
                     (3, 2, "滚轮调透明度"),
@@ -655,7 +659,10 @@ impl Home {
                         "截图带光标" => "鼠标 指针 光标 cursor",
                         "截图时隐藏主界面" => "截图时包含主界面",
                         "文件命名模板" => "文件名 name template",
-                        "识别模型" | "运行状态" => "文本识别 Windows OCR 语言包",
+                        "识别模型" | "运行状态" => "文本识别 文字识别 PaddleOCR v4 简体中文 英文 Windows OCR 语言包 回退 fallback language pack",
+                        "文字方向检测" => "文本识别 文字识别 OCR PaddleOCR 角度 旋转 方向偵測 orientation angle rotation",
+                        "启动时预热 OCR" => "文本识别 文字识别 PaddleOCR 热启动 熱啟動 预热 預熱 hot start preload warmup",
+                        "最低置信度" => "文本识别 文字识别 OCR PaddleOCR 最小置信度 信賴度 阈值 過濾 confidence threshold",
                         "识别后操作" => "截图 文本识别 OCR 复制全部文本 关闭截图",
                         "贴图滚轮缩放步进" => "固定到屏幕 鼠标 zoom pin",
                         "滚轮调透明度" => "贴图 Ctrl 鼠标 透明度 opacity",
@@ -852,6 +859,7 @@ impl Home {
         self.cancel_recording(w);
         self.save_style_slider(w, cx);
         self.highlight = None;
+        self.capture_form.ocr.pending_hit = None;
         self.delay = None;
         if self.page == 4
             && page != 4
@@ -895,7 +903,7 @@ impl Home {
             if tab == 0 {
                 self.folders[Folder::Export as usize].refresh_destination(w, cx);
             } else if tab == 1 {
-                self.refresh_ocr_languages(cx);
+                self.refresh_ocr_languages(w, cx);
             }
         }
         self.archive_page(page == 8, w, cx);

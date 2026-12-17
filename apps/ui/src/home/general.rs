@@ -170,6 +170,7 @@ impl Home {
             OptionId::Log => prefs::set(prefs::LOG, on),
             OptionId::Module(index) => prefs::set(MODULES[index].0, on),
         };
+        self.message = (!ok).then_some("设置未能保存，请检查程序位置或当前账户权限");
         if ok {
             match id {
                 OptionId::Start => self.general.start = on,
@@ -177,10 +178,14 @@ impl Home {
                 OptionId::Game => (),
                 OptionId::Compact => self.general.appearance.compact = on,
                 OptionId::Log => self.general.log = on,
-                OptionId::Module(index) => self.general.modules[index] = on,
+                OptionId::Module(index) => {
+                    self.general.modules[index] = on;
+                    if index == 0 {
+                        self.notify_ocr_change(w);
+                    }
+                }
             }
         }
-        self.message = (!ok).then_some("设置未能保存，请检查程序位置或当前账户权限");
         cx.notify();
     }
 

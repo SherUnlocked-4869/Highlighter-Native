@@ -178,6 +178,17 @@ impl Home {
         } else {
             OK
         };
+        let (engine, engine_tone) = if !self.general.ocr_enabled() {
+            ("已关闭", MUTED)
+        } else {
+            match &self.capture_form.ocr.engine {
+                ocr::Engine::Unknown => ("本机识字", MUTED),
+                ocr::Engine::Checking => ("检查中", MUTED),
+                ocr::Engine::Paddle(_) => ("PaddleOCR v4", OK),
+                ocr::Engine::Windows(Some(names)) if !names.is_empty() => ("Windows OCR", OK),
+                ocr::Engine::Windows(_) => ("Windows OCR", WARN),
+            }
+        };
         div()
             .flex_none()
             .w_full()
@@ -189,7 +200,7 @@ impl Home {
             .bg(self.general.surface(0xfcfdff))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(cell("识别引擎", "Windows OCR", OK, gap).flex_none())
+            .child(cell("识别引擎", tr(engine), engine_tone, gap).flex_none())
             .child(cell("模型", model, tone, gap))
             .child(cell("热键", keys, key_tone, 0.).flex_none())
     }

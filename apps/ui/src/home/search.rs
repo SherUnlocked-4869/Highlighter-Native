@@ -51,6 +51,27 @@ impl Home {
         if self.settings_scroll().is_none() || name == PAGES[page].0 {
             return;
         }
+        // The installed engine determines which OCR rows actually exist.
+        // Wait for their layout before focusing a field or starting the timer.
+        if page == 3
+            && tab == 1
+            && self.general.ocr_enabled()
+            && matches!(self.capture_form.ocr.engine, ocr::Engine::Checking)
+        {
+            self.capture_form.ocr.pending_hit = Some(name);
+            return;
+        }
+        self.highlight_hit(page, tab, name, w, cx);
+    }
+
+    pub(super) fn highlight_hit(
+        &mut self,
+        page: usize,
+        tab: usize,
+        name: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if page == 0 {
             if tab != 0 && name == TABS[tab] {
                 w.focus(&self.quick_focus[tab], cx);
@@ -69,6 +90,13 @@ impl Home {
             (2, "记录图片") => "记录静态图片",
             (2, "记录文件") => "记录复制的文件（仅保存路径）",
             (2, "清空全部记录（含置顶）") => "清空普通记录",
+            (3, "识别模型") if !self.general.ocr_enabled() => "运行状态",
+            (3, "文字方向检测" | "启动时预热 OCR" | "最低置信度")
+                if !self.general.ocr_enabled()
+                    || !matches!(self.capture_form.ocr.engine, ocr::Engine::Paddle(_)) =>
+            {
+                "运行状态"
+            }
             (_, name) => name,
         };
         let field = match (page, label) {
@@ -79,6 +107,7 @@ impl Home {
             (3, "截图导出目录") => Some(&self.folders[Folder::Export as usize].path),
             (3, "截图历史存储目录") => Some(&self.folders[Folder::History as usize].path),
             (3, "历史数量上限") => Some(&self.shot_limit),
+            (3, "最低置信度") => Some(&self.capture_form.ocr.confidence),
             (3, _) => self.capture_form.input_for(label),
             (7, _) => self.general.skin_field(label),
             (8, "备份密码") => self.archive_field(),
