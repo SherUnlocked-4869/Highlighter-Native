@@ -420,7 +420,27 @@ impl Document {
             .child(div().mb_2().child(destination))
             .child(note("确认前，再次截图并选择「文档识别」可追加源图。").mb_3());
         let count = self.regions.len();
+        if self.regions.iter().any(|r| {
+            r.rect == self.sources[r.source].full()
+                && self
+                    .regions
+                    .iter()
+                    .any(|other| other.source == r.source && other.rect != r.rect)
+        }) {
+            rows = rows.child(
+                note("列表同时包含整图和局部选区。只需局部时请移除整图。")
+                    .text_color(rgb(0x9c580c))
+                    .mb_2(),
+            );
+        }
         for index in 0..count {
+            let region = self.regions[index];
+            let (width, height) = dimensions(region.rect);
+            let size = if region.rect == self.sources[region.source].full() {
+                format!("{} · {width} × {height}", tr("整图"))
+            } else {
+                format!("{width} × {height} px")
+            };
             let mut row = horizontal()
                 .mb_2()
                 .flex_wrap()
@@ -439,10 +459,14 @@ impl Document {
                         }))
                         .child(self.region_label(index))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.review {
+                                return;
+                            }
                             this.set_region(index, cx);
                             this.show_result = false;
                         })),
-                );
+                )
+                .child(note(size).text_size(px(11.)));
             for (key, label, delta) in [("review-up", "上移", -1isize), ("review-down", "下移", 1)]
             {
                 let other = index.wrapping_add_signed(delta);
@@ -450,7 +474,10 @@ impl Document {
                     other < count,
                     |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
-                            if index >= this.regions.len() || other >= this.regions.len() {
+                            if !this.review
+                                || index >= this.regions.len()
+                                || other >= this.regions.len()
+                            {
                                 return;
                             }
                             this.regions.swap(index, other);
@@ -493,6 +520,9 @@ impl Document {
                 .mt_2()
                 .child(button("doc-add", "在源图上再框选", add).when(add, |b| {
                     b.on_click(cx.listener(|this, _, w, cx| {
+                        if !this.review || this.regions.len() >= MAX_REGIONS {
+                            return;
+                        }
                         this.stop_draw();
                         this.draw = Some(stage::Draw::Region);
                         this.show_result = false;
@@ -503,6 +533,9 @@ impl Document {
                 .child(
                     button("doc-reset", "恢复预览选区", true).on_click(cx.listener(
                         |this, _, _, cx| {
+                            if !this.review {
+                                return;
+                            }
                             this.regions = this
                                 .sources
                                 .iter()
@@ -517,7 +550,7 @@ impl Document {
                     )),
                 )
                 .child(
-                    control("doc-start", submit, true)
+                    control(("doc-start", self.sources.len()), submit, true)
                         .h(px(28.))
                         .when(!can_submit, |v| v.opacity(0.4).cursor_default())
                         .when(can_submit, |v| {

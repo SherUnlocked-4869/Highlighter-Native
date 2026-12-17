@@ -13,6 +13,7 @@ pub const BROKEN: u8 = 2;
 pub const FINISHED: u8 = 3;
 pub const LIMIT: u8 = 4;
 pub const BUSY: u8 = 5;
+pub const EXPIRED: u8 = 6;
 
 pub struct Page {
     pub width: u32,
@@ -56,22 +57,25 @@ pub fn open() -> io::Result<(Page, Inbox)> {
 impl Inbox {
     /// Called on a dedicated reader once the editor has opened. The UI checks
     /// again on delivery in case review ended during a transfer.
-    pub fn serve(mut self, mut respond: impl FnMut(Option<Page>) -> u8) -> io::Result<()> {
+    pub fn serve(mut self, mut respond: impl FnMut(u64, Option<Page>) -> u8) -> io::Result<()> {
         self.output.write_all(&[ACCEPTED])?;
         loop {
             let (w, h) = source_size(&mut self.input)?;
+            let mut deadline = [0; 8];
+            self.input.read_exact(&mut deadline)?;
+            let deadline = u64::from_le_bytes(deadline);
             let bytes = w as usize * h as usize * 4;
             let ready = if self.count >= MAX_SOURCES || bytes > MAX_BYTES - self.used {
                 LIMIT
             } else {
-                respond(None)
+                respond(deadline, None)
             };
             self.output.write_all(&[ready])?;
             if ready != ACCEPTED {
                 continue;
             }
             let page = read_page(&mut self.input, w, h)?;
-            let status = respond(Some(page));
+            let status = respond(deadline, Some(page));
             if status == ACCEPTED {
                 self.count += 1;
                 self.used += bytes;
@@ -81,27 +85,25 @@ impl Inbox {
     }
 }
 
-fn response(reply: &mut impl Read) -> io::Result<u8> {
+pub fn response(reply: &mut impl Read) -> io::Result<u8> {
     let mut result = [0u8; 1];
     reply.read_exact(&mut result)?;
     match result[0] {
-        ACCEPTED | FINISHED | LIMIT | BUSY => Ok(result[0]),
+        ACCEPTED | FINISHED | LIMIT | BUSY | EXPIRED => Ok(result[0]),
         _ => Err(invalid()),
     }
 }
 
-pub fn append(
+pub fn offer(
     out: &mut impl Write,
     reply: &mut impl Read,
-    (width, height, pixels): (u32, u32, &[u8]),
+    width: u32,
+    height: u32,
+    deadline: u64,
 ) -> io::Result<u8> {
     out.write_all(b"HLS1")?;
     out.write_all(&width.to_le_bytes())?;
     out.write_all(&height.to_le_bytes())?;
-    let ready = response(reply)?;
-    if ready != ACCEPTED {
-        return Ok(ready);
-    }
-    out.write_all(pixels)?;
+    out.write_all(&deadline.to_le_bytes())?;
     response(reply)
 }

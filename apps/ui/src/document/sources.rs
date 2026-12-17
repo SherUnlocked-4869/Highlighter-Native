@@ -1,14 +1,12 @@
 //! A region always names its original. Reordering and removing review rows
 //! cannot change the identity of a page, even for equal-sized screenshots.
 use super::*;
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::sync::mpsc;
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 pub(super) struct Request {
     page: Option<transfer::Page>,
-    since: Instant,
+    deadline: u64,
     result: mpsc::SyncSender<u8>,
 }
 
@@ -21,12 +19,12 @@ pub(super) fn receive(
     std::thread::Builder::new()
         .name("document-source".into())
         .spawn(move || {
-            let _ = inbox.serve(|page| {
+            let _ = inbox.serve(|deadline, page| {
                 let (result, recv) = mpsc::sync_channel(1);
                 if send
                     .send_blocking(Request {
                         page,
-                        since: Instant::now(),
+                        deadline,
                         result,
                     })
                     .is_err()
@@ -48,8 +46,8 @@ pub(super) fn listen(
         while let Ok(request) = requests.recv().await {
             if this
                 .update_in(cx, |this, w, cx| {
-                    let status = if request.since.elapsed() >= Duration::from_secs(12) {
-                        transfer::BUSY
+                    let status = if unsafe { GetTickCount64() } >= request.deadline {
+                        transfer::EXPIRED
                     } else {
                         this.accept(request.page, w, cx)
                     };

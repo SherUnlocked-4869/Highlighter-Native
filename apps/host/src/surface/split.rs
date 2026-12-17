@@ -16,6 +16,7 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
 };
+use windows_sys::Win32::System::{IO::CancelSynchronousIo, SystemInformation::GetTickCount64};
 
 pub(crate) const READY: u32 = WM_APP + 60;
 pub(crate) const DEADLINE: usize = 0x5350;
@@ -29,6 +30,7 @@ struct EditorProcess {
     child: UiChild,
     kind: Kind,
     opened: bool,
+    transfer: Option<std::thread::JoinHandle<()>>,
     outcome: Arc<AtomicU8>,
     pending: Option<(HWND, HBITMAP, bool)>,
 }
@@ -71,29 +73,44 @@ fn append(hwnd: HWND, host: HWND, image: Snapshot, bitmap: HBITMAP, pinned: bool
         let dest = host as usize;
         let result = Arc::new(AtomicU8::new(0));
         let outcome = result.clone();
+        // Both steps share one monotonic deadline, including the time
+        // waiting in the editor's message queue. Leave room for the reply.
+        let deadline = unsafe { GetTickCount64() } + 12000;
         unsafe {
             AllowSetForegroundWindow(pid);
             if SetTimer(host, DEADLINE, 15000, None) == 0 {
                 return None;
             }
         }
-        if std::thread::Builder::new()
+        let Ok(worker) = std::thread::Builder::new()
             .name("document-append".into())
             .spawn(move || {
-                let status = transfer::append(&mut pipe, &mut reply, image.frame())
-                    .unwrap_or(transfer::BROKEN);
+                let send = || -> std::io::Result<u8> {
+                    let (width, height, pixels) = image.frame();
+                    let ready = transfer::offer(&mut pipe, &mut reply, width, height, deadline)?;
+                    if ready != transfer::ACCEPTED {
+                        return Ok(ready);
+                    }
+                    if unsafe { GetTickCount64() } >= deadline {
+                        return Ok(transfer::BROKEN);
+                    }
+                    pipe.write_all(pixels)?;
+                    drop(image);
+                    transfer::response(&mut reply)
+                };
+                let status = send().unwrap_or(transfer::BROKEN);
                 result.store(status, Ordering::Release);
                 unsafe {
                     PostMessageW(dest as HWND, READY, pid as usize, 0);
                 }
             })
-            .is_err()
-        {
+        else {
             unsafe {
                 KillTimer(host, DEADLINE);
             }
             return None;
-        }
+        };
+        editor.transfer = Some(worker);
         editor.outcome = outcome;
         editor.pending = Some((hwnd, bitmap, pinned));
         Some(())
@@ -210,6 +227,7 @@ fn launch(hwnd: HWND, kind: Kind) {
             child,
             kind,
             opened: false,
+            transfer: None,
             outcome,
             pending: Some((hwnd, bitmap, pinned)),
         })
@@ -239,6 +257,13 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
         }
         let item = editor.pending.take()?;
         let append = editor.opened;
+        if let Some(worker) = editor.transfer.take()
+            && result == 0
+        {
+            unsafe {
+                CancelSynchronousIo(worker.as_raw_handle());
+            }
+        }
         if result == transfer::ACCEPTED {
             editor.opened = true;
         } else if !append {
@@ -280,6 +305,7 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
                 transfer::FINISHED => "文档已结束预览，请关闭文档窗口后新建",
                 transfer::LIMIT => "文档已达源图、选区或内存上限，原图已保留",
                 transfer::BUSY => "请先完成文档中的框选或调整",
+                transfer::EXPIRED => "追加源图超时，原图已保留",
                 _ if append => "无法追加源图，原图已保留",
                 _ => "未能打开窗口，原图已保留",
             },
