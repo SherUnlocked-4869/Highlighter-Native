@@ -382,7 +382,13 @@ impl Usage {
         let scan_future = cx.background_spawn(async move {
             let env = husage::ScanEnv::from_process();
             let now = husage::time::now_epoch();
-            let mut progress = |p: husage::ScanProgress| { let _ = progress_tx.try_send(p); };
+            let mut last_report = Instant::now() - Duration::from_secs(1);
+            let mut progress = |p: husage::ScanProgress| {
+                let now = Instant::now();
+                if now.duration_since(last_report) >= Duration::from_millis(250) || p.done == p.total {
+                    if progress_tx.try_send(p).is_ok() { last_report = now; }
+                }
+            };
             husage::scan_all(&store, &env, now, &mut progress)
         });
         cx.spawn_in(w, async move |this, cx| {
