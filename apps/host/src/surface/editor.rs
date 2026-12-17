@@ -231,6 +231,9 @@ impl Editor {
             fast_save: self.fast_save,
             skip_history: self.skip_history,
             skip_history_locked: self.skip_history_locked,
+            // Changing the crop (including F6 and arrow keys) is still the
+            // same capture. Only finishing it may reveal the home window.
+            hidden_home: self.hidden_home.take(),
             pointer: self.pointer.take(),
             ..Self::default()
         };
