@@ -106,45 +106,45 @@ impl Hit {
         }
     }
 
-    pub(super) fn range(text: &str, query: &str) -> Option<Range<usize>> {
-        if query.is_empty() {
-            return None;
-        }
-        if history::verbatim_query(query) {
-            let start = text.find(query)?;
-            return Some(start..start + query.len());
-        }
-        let folded = text.to_lowercase();
-        let start = folded.find(query)?;
-        let end = start + query.len();
-        // Lowercase expansion can change the UTF-8 length (for example İ).
-        // Map back to whole source characters before slicing or highlighting.
-        let (start, end) = if text.is_ascii() {
-            (start, end)
-        } else {
-            let mut offset = 0;
+    // Fold once per original. Rows only need the first result, whereas a
+    // detail can request more without re-scanning the prefix for every hit.
+    pub(super) fn ranges<'a>(
+        text: &'a str,
+        query: &'a str,
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        let folded = (!history::verbatim_query(query)).then(|| text.to_lowercase());
+        let direct = folded.is_none() || text.is_ascii();
+        let mut chars = text.char_indices();
+        let mut offset = 0usize;
+        std::iter::from_fn(move || {
+            if query.is_empty() {
+                return None;
+            }
+            let haystack = folded.as_deref().unwrap_or(text);
+            let start = offset + haystack.get(offset..)?.find(query)?;
+            let end = start + query.len();
+            if direct {
+                offset = end;
+                return Some(start..end);
+            }
+            // Lowercase expansion can change the UTF-8 length (for example
+            // İ). Consume whole source characters, so ranges never overlap.
             let mut first = 0;
-            let mut last = 0;
-            for (i, c) in text.char_indices() {
+            for (i, c) in chars.by_ref() {
                 if offset <= start {
                     first = i;
                 }
                 offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
                 if offset >= end {
-                    last = i + c.len_utf8();
-                    break;
+                    return Some(first..i + c.len_utf8());
                 }
             }
-            if last <= first {
-                return None;
-            }
-            (first, last)
-        };
-        Some(start..end)
+            None
+        })
     }
 
     pub(super) fn find(text: &str, query: &str) -> Option<Self> {
-        let Range { start, end } = Self::range(text, query)?;
+        let Range { start, end } = Self::ranges(text, query).next()?;
         // Keep the original one-line whitespace treatment. Compute highlight
         // boundaries from the displayed bytes, not the uncollapsed source.
         fn inline(out: &mut String, chars: impl Iterator<Item = char>, mut space: bool) {

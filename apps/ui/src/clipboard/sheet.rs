@@ -7,19 +7,22 @@ pub(super) const MAX_HEIGHT: f32 = 0.62;
 
 struct Excerpt {
     text: String,
-    hit: Option<Range<usize>>,
+    hits: Vec<Range<usize>>,
     notice: Option<&'static str>,
 }
 
 impl Excerpt {
     fn new(text: &str, query: &str, ocr: bool) -> Self {
         const LIMIT: usize = 64 * 1024;
-        let hit = grid::Hit::range(text, query);
+        // A single repeated character must not create thousands of GPUI
+        // style runs on every frame or while dragging a selection.
+        const MAX_HITS: usize = 128;
+        let mut matches = grid::Hit::ranges(text, query).peekable();
         // Keep the normal first page unless it would omit the search hit.
         // The selection lives in this excerpt; whole-item actions still use
         // the immutable original, regardless of the visible byte range.
-        let start = hit
-            .as_ref()
+        let start = matches
+            .peek()
             .filter(|r| !ocr && r.end > LIMIT)
             .map_or(0, |r| {
                 let near = r.start.saturating_sub(LIMIT / 2).max(r.end - LIMIT);
@@ -37,15 +40,24 @@ impl Excerpt {
         } else {
             None
         };
-        // CRLF occupies one byte in the displayed text. Compute offsets
-        // before normalizing, using the same case mapping as the row snippet.
-        let offset = |at: usize| at - start - text[start..at].matches("\r\n").count();
-        let hit = hit
-            .filter(|r| r.start >= start && r.start < end)
-            .map(|r| offset(r.start)..offset(r.end.min(end)));
+        // CRLF occupies one byte on screen. Walk the line breaks just once
+        // in the same order as the source offsets returned by the matcher.
+        let mut breaks = text[start..end].match_indices("\r\n").peekable();
+        let mut removed = 0;
+        let mut offset = |at: usize| {
+            while breaks.next_if(|(i, _)| start + *i + 2 <= at).is_some() {
+                removed += 1;
+            }
+            at - start - removed
+        };
+        let hits = matches
+            .take_while(|r| r.start < end)
+            .take(MAX_HITS)
+            .map(|r| offset(r.start)..offset(r.end.min(end)))
+            .collect();
         Self {
             text: text[start..end].replace("\r\n", "\n").replace('\r', "\n"),
-            hit,
+            hits,
             notice,
         }
     }
@@ -62,7 +74,7 @@ pub(super) struct Sheet {
     error: Option<&'static str>,
     lines: usize,
     notice: Option<&'static str>,
-    hit: Option<Range<usize>>,
+    hits: Vec<Range<usize>>,
     reveal: Option<Rc<Cell<bool>>>,
     anchor: usize,
     caret: usize,
@@ -73,8 +85,8 @@ pub(super) struct Sheet {
 impl Sheet {
     fn fill(&mut self, excerpt: Excerpt) {
         self.notice = excerpt.notice;
-        self.hit = excerpt.hit;
-        self.reveal = self.hit.as_ref().map(|_| Rc::new(Cell::new(true)));
+        self.hits = excerpt.hits;
+        self.reveal = (!self.hits.is_empty()).then(|| Rc::new(Cell::new(true)));
         self.text = excerpt.text.into();
         if self.ocr.is_some() {
             self.lines = self.text.lines().count();
@@ -188,8 +200,14 @@ impl Panel {
                     ..Default::default()
                 },
             )]);
-        } else if let Some(hit) = &self.sheet.hit {
-            styled = styled.with_highlights([(hit.clone(), grid::Hit::style(p))]);
+        } else if !self.sheet.hits.is_empty() {
+            styled = styled.with_highlights(
+                self.sheet
+                    .hits
+                    .iter()
+                    .cloned()
+                    .map(|hit| (hit, grid::Hit::style(p))),
+            );
         }
         let layout = styled.layout().clone();
         if let Some(drag) = &self.sheet.drag {
@@ -200,7 +218,7 @@ impl Panel {
             .when_some(self.sheet.fixed_width, |d, width| d.w(width).flex_none())
             .cursor_text()
             .child(styled);
-        if let Some(hit) = &self.sheet.hit
+        if let Some(hit) = self.sheet.hits.first()
             && let Some(pending) = self.sheet.reveal.as_ref().filter(|flag| flag.get())
         {
             let at = hit.start;
