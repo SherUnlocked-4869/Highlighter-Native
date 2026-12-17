@@ -2,7 +2,7 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**0.7.0 Windows x64 安装包已交付，待用户实机确认。** 本版继续减少截图标注和框选重绘，接入截图设置分栏、水印参数面板、识字后操作及滚轮缩放设置，并补齐快捷键定位、划词结果和剪贴板面板操作。
+**最近交付为 0.7.0 Windows x64 安装包。** 用户实机反馈了开机与网页划词、文档窗口拖动、托盘菜单、截图遮罩、窗口缩放和截图隐藏主窗六项问题。对应修改已写入[本地源码](docs/handoff.md)，尚未交付，实际效果待确认。
 
 [新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
