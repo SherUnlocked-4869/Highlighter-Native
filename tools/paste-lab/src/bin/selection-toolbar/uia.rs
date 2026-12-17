@@ -3,7 +3,7 @@
 use super::model::{Anchor, Area, Target, selected};
 use std::time::{Duration, Instant};
 use windows::Win32::{
-    Foundation::POINT as ScreenPoint,
+    Foundation::{HWND as NativeWindow, POINT as ScreenPoint},
     System::{
         Com::*,
         Ole::*,
@@ -43,17 +43,17 @@ impl Gesture {
         coords.next().is_none().then_some(gesture)
     }
 
-    fn window(self) -> HWND {
+    fn window_at(point: ScreenPoint) -> HWND {
         unsafe {
             WindowFromPoint(POINT {
-                x: self.start.x,
-                y: self.start.y,
+                x: point.x,
+                y: point.y,
             })
         }
     }
 
     pub fn starts_in(self, focus: usize) -> bool {
-        self.window() as usize == focus
+        Self::window_at(self.start) as usize == focus
     }
 
     fn touches(self, span: &Span) -> bool {
@@ -269,8 +269,8 @@ impl Span {
 
 // Chromium can leave keyboard focus on a link or in the composer while the
 // Document owns a selection in the transcript. Ask only for GetSelection
-// on the hit, focus, text container or ancestors. Never enumerate children
-// or read a DocumentRange, control value or accessible name.
+// on the hits, focus, native peers, text containers or ancestors. Never
+// enumerate children or read a DocumentRange, control value or accessible name.
 fn locate(
     client: &IUIAutomation2,
     focus: &IUIAutomationElement,
@@ -306,19 +306,37 @@ fn locate(
         {
             return Some(result);
         }
-        // A hit on an inline object does not supersede the focus path.
-        // Keep the two walks within one budget, even for slow providers.
+        // Extra candidates all share the same budget. The release point can
+        // belong to the actual document when a drag starts on the gutter.
         let until = Instant::now() + Duration::from_millis(700);
         let active = || Instant::now() < until && target.accepts(Target::current());
         let same = |a: &IUIAutomationElement, b: &IUIAutomationElement| {
             client.CompareElements(a, b).is_ok_and(|v| v.as_bool())
         };
-        let mut paths = [hit, Some(focus.clone())];
+        let release = if let Some(g) = gesture
+            && (g.start.x != g.end.x || g.start.y != g.end.y)
+            && active()
+            && safe_native(Gesture::window_at(g.end), target)
+            && let Ok(node) = client.ElementFromPoint(g.end)
+            && !same(&node, focus)
+            && !hit.as_ref().is_some_and(|h| same(h, &node))
+        {
+            confirmed(&node, target)?;
+            if active()
+                && let Some(result) = inspect(&node)
+            {
+                return Some(result);
+            }
+            Some(node)
+        } else {
+            None
+        };
+        let mut paths = [hit, Some(focus.clone()), release];
         // A link or inline object may refer directly to a text provider
         // that is missing from the filtered Control View ancestor chain.
         // TextContainer identifies the provider, not the object's own text.
-        let mut previous = None;
-        for path in &mut paths {
+        let mut containers: [Option<IUIAutomationElement>; 3] = Default::default();
+        for (index, path) in paths.iter_mut().enumerate() {
             let Some(node) = path else { continue };
             if !active() {
                 return None;
@@ -327,7 +345,7 @@ fn locate(
                 pattern::<IUIAutomationTextChildPattern>(node, UIA_TextChildPatternId)
                 && let Ok(container) = child.TextContainer()
             {
-                if previous.as_ref().is_some_and(|p| same(p, &container)) {
+                if containers.iter().flatten().any(|p| same(p, &container)) {
                     continue;
                 }
                 if confirmed(&container, target).is_none() {
@@ -340,10 +358,41 @@ fn locate(
                 if let Some(result) = inspect(&container) {
                     return Some(result);
                 }
-                previous = Some(container);
+                containers[index] = Some(container);
             }
         }
-        if !active() || paths.iter().all(Option::is_none) {
+        if paths.iter().all(Option::is_none) {
+            return None;
+        }
+        // A native editor may expose its TextPattern on the HWND peer
+        // outside the virtual control's filtered parent chain. A hotkey has
+        // no pointer evidence, so require the peer itself to own focus.
+        let root = (gesture.is_some() && target.focus != target.window).then_some(target.window);
+        for hwnd in [Some(target.focus), root].into_iter().flatten() {
+            if !active() {
+                return None;
+            }
+            let Ok(peer) = client.ElementFromHandle(NativeWindow(hwnd as HWND)) else {
+                continue;
+            };
+            if paths
+                .iter()
+                .chain(&containers)
+                .flatten()
+                .any(|p| same(p, &peer))
+                || peer.CurrentNativeWindowHandle().ok().map(|h| h.0 as usize) != Some(hwnd)
+                || (gesture.is_none() && !peer.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool()))
+                || confirmed(&peer, target).is_none()
+            {
+                continue;
+            }
+            if active()
+                && let Some(result) = inspect(&peer)
+            {
+                return Some(result);
+            }
+        }
+        if !active() {
             return None;
         }
         let walker = client.ControlViewWalker().ok()?;
@@ -360,7 +409,7 @@ fn locate(
                 let Ok(parent) = walker.GetParentElement(&node) else {
                     continue;
                 };
-                if paths[1 - index].as_ref().is_some_and(|p| same(p, &parent))
+                if paths.iter().flatten().any(|p| same(p, &parent))
                     || confirmed(&parent, target).is_none()
                 {
                     continue;
@@ -429,7 +478,7 @@ impl Selection {
         gesture: Option<Gesture>,
     ) -> Option<Self> {
         if let Some(g) = gesture {
-            let window = g.window();
+            let window = Gesture::window_at(g.start);
             if window as usize != target.focus && !safe_native(window, target) {
                 return None;
             }
