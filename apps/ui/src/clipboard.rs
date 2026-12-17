@@ -358,7 +358,10 @@ impl Panel {
             Stop::Search as isize + 1,
             String::new(),
         );
-        search.update(cx, |input, _| input.compact = true);
+        search.update(cx, |input, _| {
+            input.compact = true;
+            input.embedded_right_padding = Some(px(11.));
+        });
         let nav = Navigation::new(search.focus_handle(cx), Palette::load(w), cx);
         cx.observe_window_appearance(w, |this, w, cx| {
             if !this.parked {

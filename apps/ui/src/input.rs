@@ -44,6 +44,9 @@ actions!(
 pub(crate) struct TextInput {
     label: &'static str,
     pub(crate) compact: bool,
+    // A decorated single-line field supplies its own background. Keep the
+    // end padding inside the editor so the whole field stays clickable.
+    pub(crate) embedded_right_padding: Option<Pixels>,
     password: bool,
     reveal_password: bool,
     focus_handle: FocusHandle,
@@ -778,6 +781,8 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let embedded = self.embedded_right_padding.filter(|_| self.lines.is_none());
+        let is_composer = self.lines.as_ref().is_some_and(|lines| lines.flow.is_some());
         div()
             .id("edit")
             .role(gpui::Role::TextInput)
@@ -809,8 +814,9 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            // The selection composer supplies its own theme and padding.
-            .when(!self.lines.as_ref().is_some_and(|lines| lines.flow.is_some()), |d| {
+            // GPUI's overflow mask is rectangular. A second opaque fill here
+            // or on the text row would cover the parent field's rounded ends.
+            .when(!is_composer && embedded.is_none(), |d| {
                 d.bg(crate::home::input_background())
             })
             .line_height(px(if self.compact { 24. } else { 30. }))
@@ -839,7 +845,10 @@ impl Render for TextInput {
                             .h(px(if self.compact { 32. } else { 38. }))
                             .w_full()
                             .p(px(4.))
-                            .bg(crate::home::input_background())
+                            .map(|row| match embedded {
+                                Some(right) => row.pr(right),
+                                None => row.bg(crate::home::input_background()),
+                            })
                             .child(TextElement { input: cx.entity() }),
                     )
                 }
@@ -902,6 +911,7 @@ pub fn field(
             },
             placeholder,
             compact: false,
+            embedded_right_padding: None,
             password: false,
             reveal_password: false,
             composition: None,
