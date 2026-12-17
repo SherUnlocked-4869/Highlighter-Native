@@ -3,7 +3,7 @@ use super::*;
 use std::ptr::null_mut;
 use windows_sys::{
     Win32::{
-        Foundation::{ERROR_SUCCESS, HANDLE, POINT},
+        Foundation::{ERROR_SUCCESS, HANDLE, HWND, POINT},
         Graphics::Gdi::*,
         System::Registry::*,
         UI::WindowsAndMessaging::*,
@@ -13,6 +13,28 @@ use windows_sys::{
 
 const KEY: *const u16 = w!("Software\\Highlighter-Native\\Preferences");
 const SIZE: *const u16 = w!("SelectionResultSize");
+
+/// Use the one foreground grant from the initiating action. Raising a normal
+/// window must not turn on the user's independent always-on-top preference.
+pub(super) fn present(hwnd: HWND) {
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return;
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        );
+        if GetForegroundWindow() != hwnd {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
 
 fn preferred_size() -> gpui::Size<gpui::Pixels> {
     let mut value = 0u32;

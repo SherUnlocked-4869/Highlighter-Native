@@ -11,6 +11,7 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
     System::{Console::*, Pipes::GetNamedPipeServerProcessId, Threading::*},
+    UI::WindowsAndMessaging::AllowSetForegroundWindow,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,7 +149,7 @@ fn dimensions(header: &[u8; HEADER], pixel_len: usize) -> io::Result<(u32, u32)>
 
 // A command-line switch alone must never route a selection to a terminal,
 // file, or an unrelated process's redirection pipe.
-fn inherited() -> io::Result<(File, File)> {
+fn inherited() -> io::Result<(File, File, u32)> {
     let (input, output) = unsafe {
         let from_std = |id| -> io::Result<File> {
             let h = GetStdHandle(id);
@@ -163,9 +164,9 @@ fn inherited() -> io::Result<(File, File)> {
     };
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
+    let mut pid = 0;
     unsafe {
         use std::os::windows::io::AsRawHandle;
-        let mut pid = 0;
         if GetNamedPipeServerProcessId(output.as_raw_handle(), &mut pid) == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -193,7 +194,7 @@ fn inherited() -> io::Result<(File, File)> {
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok((input, output))
+    Ok((input, output, pid))
 }
 
 /// Receive exactly one selection before showing the result window. The
@@ -210,7 +211,7 @@ pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4], Pipe)> {
 /// Reuse the authenticated, inherited host pipes for a transient
 /// paragraph editor. No path, named endpoint or text appears in argv.
 pub fn paragraph_editor() -> io::Result<(File, File)> {
-    let (mut input, output) = inherited()?;
+    let (mut input, output, _) = inherited()?;
     let mut header = [0; 4];
     input.read_exact(&mut header)?;
     if &header != b"HLP1" {
@@ -221,7 +222,7 @@ pub fn paragraph_editor() -> io::Result<(File, File)> {
 
 /// One-shot transfer from the tray, independent of clipboard listening.
 pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
-    let (mut input, output) = inherited()?;
+    let (mut input, output, _) = inherited()?;
     let mut header = [0u8; 12];
     input.read_exact(&mut header)?;
     if &header[..4] != b"HLS1" {
@@ -244,6 +245,7 @@ pub struct Pipe {
     output: Box<dyn Write + Send>,
     kind: Kind,
     sender: bool,
+    toolbar_host: Option<u32>,
     serial: Option<u32>,
     awaiting: Option<u32>,
 }
@@ -278,13 +280,15 @@ impl Pipe {
     // Let the panel start an opted-in listener after validating its parent,
     // without waiting for the first screenshot or selection transfer.
     pub fn panel(ready: impl FnOnce()) -> io::Result<Self> {
-        let (input, output) = inherited()?;
+        let (input, output, _) = inherited()?;
         ready();
         Self::open(input, output, Kind::Panel, false)
     }
     pub fn connect(kind: Kind) -> io::Result<Self> {
-        let (input, output) = inherited()?;
-        Self::open(input, output, kind, false)
+        let (input, output, pid) = inherited()?;
+        let mut pipe = Self::open(input, output, kind, false)?;
+        pipe.toolbar_host = (kind == Kind::Text).then_some(pid);
+        Ok(pipe)
     }
 
     pub fn host(
@@ -324,6 +328,7 @@ impl Pipe {
             output: Box::new(output),
             kind,
             sender: host == (kind != Kind::Text),
+            toolbar_host: None,
             serial: Some(1),
             awaiting: None,
         })
@@ -489,6 +494,11 @@ impl Pipe {
         let mut prefix = [0; BOUNDS];
         for (bytes, coord) in prefix.chunks_exact_mut(4).zip(bounds) {
             bytes.copy_from_slice(&coord.to_le_bytes());
+        }
+        // The non-activating toolbar received the click. Let its verified
+        // pipe peer pass activation on to the result it is about to create.
+        if let Some(pid) = self.toolbar_host {
+            unsafe { AllowSetForegroundWindow(pid) };
         }
         self.write_frame(tag, &prefix, text.as_bytes())?.read()
     }

@@ -291,12 +291,20 @@ pub(crate) fn restore_answer() {
         return;
     };
     unsafe {
-        let mode = if IsIconic(hwnd) != 0 {
-            SW_RESTORE
-        } else {
-            SW_SHOW
-        };
-        ShowWindowAsync(hwnd, mode);
+        // Let the owning thread show and raise the window together. A
+        // foreground request alone can race a queued show of a hidden result.
+        if IsIconic(hwnd) != 0 {
+            ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS | SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER,
+        );
         SetForegroundWindow(hwnd);
     }
 }

@@ -90,10 +90,15 @@ pub(super) fn launch(restore: bool) {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let window = cx.open_window(options, move |w, cx| cx.new(|cx| Answer::new(start, w, cx)));
         cx.spawn(async move |cx| {
-            if window.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
-            } else {
-                cx.update(|cx| cx.quit());
+            match window.await {
+                Ok(window) => {
+                    // Activating the GPUI application is a no-op on Windows.
+                    // Release the view borrow before Win32 sends activation events.
+                    if let Ok(Some(hwnd)) = window.update(cx, |_, w, _| home::handle(w)) {
+                        native::present(hwnd);
+                    }
+                }
+                Err(_) => cx.update(|cx| cx.quit()),
             }
         })
         .detach();
