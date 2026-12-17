@@ -102,13 +102,20 @@ pub(super) fn options(cx: &App, [x, y, _, _]: [i32; 4]) -> Option<WindowOptions>
 }
 
 impl Answer {
-    pub(super) fn mark(&self, w: &Window) {
+    // Transcripts only contain accepted questions. Hidden windows with
+    // unsent edits must survive both host eviction and the idle timeout.
+    fn keep_window(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        self.pinned
+            || self.busy()
+            || !self.recoverable
+            || input.composing()
+            || !input.query().is_empty()
+    }
+
+    pub(super) fn mark(&self, w: &Window, cx: &App) {
         if let Some(hwnd) = home::handle(w) {
-            let state = if self.pinned || self.busy() || !self.recoverable {
-                2usize
-            } else {
-                1
-            };
+            let state = if self.keep_window(cx) { 2usize } else { 1 };
             unsafe {
                 SetPropW(hwnd, w!("Highlighter.SelectionAnswer"), state as HANDLE);
             }
@@ -135,7 +142,7 @@ impl Answer {
         } != 0
         {
             self.pinned = !self.pinned;
-            self.mark(w);
+            self.mark(w, cx);
             cx.notify();
         }
     }
@@ -164,6 +171,7 @@ impl Answer {
             } else if !this.pinned {
                 this.save_size();
                 if let Some(hwnd) = home::handle(w) {
+                    this.mark(w, cx);
                     unsafe {
                         ShowWindow(hwnd, SW_HIDE);
                     }
@@ -178,17 +186,19 @@ impl Answer {
     }
 
     pub(super) fn arm_reclaim(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pinned || self.busy() || !self.recoverable || w.is_window_active() {
+        if self.keep_window(cx) || w.is_window_active() {
+            self.reclaim = None;
+            return;
+        }
+        if self.reclaim.is_some() {
             return;
         }
         let timer = cx.background_executor().timer(Duration::from_secs(120));
         self.reclaim = Some(cx.spawn_in(w, async move |window, cx| {
             timer.await;
-            let _ = window.update_in(cx, |this, w, _| {
-                if !this.pinned
-                    && !this.busy()
+            let _ = window.update_in(cx, |this, w, cx| {
+                if !this.keep_window(cx)
                     && !w.is_window_active()
-                    && this.recoverable
                     && home::handle(w).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) == 0 })
                     && this
                         .link

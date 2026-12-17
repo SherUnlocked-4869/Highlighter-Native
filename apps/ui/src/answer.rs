@@ -219,6 +219,11 @@ impl Answer {
             if edit.update(cx, |field, cx| this.edits.observe(field, w, cx)) {
                 this.notice = None;
             }
+            if !w.is_window_active() {
+                // A final IME update can arrive after the activation event.
+                this.mark(w, cx);
+                this.arm_reclaim(w, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -267,7 +272,7 @@ impl Answer {
             resized: false,
         };
         if replay {
-            this.mark(w);
+            this.mark(w, cx);
             this.scroll.scroll_to_bottom();
         } else {
             this.request(None, false, w, cx);
@@ -386,7 +391,7 @@ impl Answer {
                     "追问发送失败，请重试".into()
                 });
             }
-            self.mark(w);
+            self.mark(w, cx);
             cx.notify();
             return;
         }
@@ -397,7 +402,7 @@ impl Answer {
         }
         self.notice = None;
         self.cancel = Some(cancel);
-        self.mark(w);
+        self.mark(w, cx);
         w.focus(&self.focus, cx);
         self.arm_timeout(w, cx);
         cx.notify();
@@ -443,7 +448,11 @@ impl Answer {
                             });
                             this.selection = None;
                             this.follow_stream = true;
-                            this.replace_input("", w, cx);
+                            // A retry submits the previous question. The draft
+                            // and its undo stack belong to the next one.
+                            if !pending.retry {
+                                this.replace_input("", w, cx);
+                            }
                         }
                         if this.pending.is_some() {
                             // Rejected before the round started. Preserve both
@@ -526,7 +535,7 @@ impl Answer {
     fn finish(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel = None;
         self.timeout = None;
-        self.mark(w);
+        self.mark(w, cx);
         self.arm_reclaim(w, cx);
     }
 
@@ -571,6 +580,9 @@ impl Answer {
     }
 
     fn retry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).composing() {
+            return;
+        }
         if let Some(question) = self.turns.last().and_then(|t| t.question.as_ref()) {
             self.request(Some(question.text.to_string()), true, w, cx);
         }
