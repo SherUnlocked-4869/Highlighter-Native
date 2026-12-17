@@ -183,6 +183,12 @@ fn run() -> Option<()> {
     }
     platform_win::initialize().ok()?;
     let target = Target::current()?;
+    // Only a full host session can include the physical drag/double-click
+    // coordinates. The existing keyboard and manual forms have no gesture.
+    let (args, gesture) = match args.split_last() {
+        Some((last, base)) if base.len() == 15 => (base, Some(uia::Gesture::parse(last)?)),
+        _ => (args.as_slice(), None),
+    };
     let (args, actions) = match args.split_last() {
         Some((last, args)) if args.len() == 14 && last.starts_with("--toolbar-actions:") => {
             let flags = last
@@ -191,7 +197,7 @@ fn run() -> Option<()> {
                 .ok()?;
             (args, flags)
         }
-        _ => (args.as_slice(), 0),
+        _ => (args, 0),
     };
     let hosted = launch(args, target)? == Launch::Session;
     let mut compatibility = false;
@@ -234,14 +240,18 @@ fn run() -> Option<()> {
     };
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
-    let (selection, target) = match uia::Selection::read(&client, target, desktop) {
+    let (selection, target) = match uia::Selection::read(&client, target, desktop, gesture) {
         Some(selection) => {
             if compatibility {
                 pipe.as_mut()?.selection_source(None).ok()?;
             }
             (selection, target)
         }
-        None if compatibility && Instant::now() < until && source.anchored() => {
+        None if compatibility
+            && gesture.is_none_or(|g| g.starts_in(target.focus))
+            && Instant::now() < until
+            && source.anchored() =>
+        {
             uia::Selection::from_edit(&client, target, desktop, pipe.as_mut()?)?
         }
         None => return None,

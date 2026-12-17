@@ -1,7 +1,9 @@
 //! Direct UIA selection first. An opted-in host may service one bounded
 //! standard edit selection when UIA cannot expose its text.
 use super::model::{Anchor, Area, Target, selected};
+use std::time::{Duration, Instant};
 use windows::Win32::{
+    Foundation::POINT as ScreenPoint,
     System::{
         Com::*,
         Ole::*,
@@ -17,6 +19,54 @@ use windows_sys::Win32::{
 #[cfg(test)]
 #[path = "owned_edit.rs"]
 mod owned_edit;
+
+#[derive(Clone, Copy)]
+pub(super) struct Gesture {
+    start: ScreenPoint,
+    end: ScreenPoint,
+}
+
+impl Gesture {
+    pub fn parse(arg: &str) -> Option<Self> {
+        let mut coords = arg.strip_prefix("--selection-gesture:")?.split(':');
+        let mut point = || {
+            Some(ScreenPoint {
+                x: coords.next()?.parse().ok()?,
+                y: coords.next()?.parse().ok()?,
+            })
+        };
+        let gesture = Self {
+            start: point()?,
+            end: point()?,
+        };
+        coords.next().is_none().then_some(gesture)
+    }
+
+    fn window(self) -> HWND {
+        unsafe {
+            WindowFromPoint(POINT {
+                x: self.start.x,
+                y: self.start.y,
+            })
+        }
+    }
+
+    pub fn starts_in(self, focus: usize) -> bool {
+        self.window() as usize == focus
+    }
+
+    fn touches(self, span: &Span) -> bool {
+        // The caret can snap to the nearest glyph. Allow a small margin,
+        // but never use an unrelated editor's lingering selection.
+        span.lines.iter().any(|&[x, y, w, h]| {
+            let pad = (h * 0.5).clamp(4., 20.);
+            [self.start, self.end].into_iter().any(|p| {
+                (x - pad..=x + w + pad).contains(&f64::from(p.x))
+                    && (y - pad..=y + h + pad).contains(&f64::from(p.y))
+            })
+        })
+    }
+}
 
 fn safe_native(hwnd: HWND, target: Target) -> bool {
     unsafe {
@@ -107,12 +157,17 @@ fn rectangles(range: &IUIAutomationTextRange) -> Option<Vec<[f64; 4]>> {
         for (index, value) in (first..=last).zip(rows.as_flattened_mut()) {
             SafeArrayGetElement(array.0, &index, (value as *mut f64).cast()).ok()?;
         }
+        // Some web providers include an empty rectangle for each line break.
+        // Area::selection still requires at least one visible line.
+        rows.retain(|&[_, _, w, h]| w != 0. && h != 0.);
         Some(rows)
     }
 }
 
 struct Span {
+    provider: IUIAutomationElement,
     range: IUIAutomationTextRange,
+    container: IUIAutomationElement,
     lines: Vec<[f64; 4]>,
 }
 
@@ -123,8 +178,17 @@ impl Span {
         target: Target,
         screen: Area,
     ) -> Option<(Self, Area)> {
+        confirmed(element, target)?;
+        Self::from_confirmed(client, element, target, screen)
+    }
+
+    fn from_confirmed(
+        client: &IUIAutomation2,
+        element: &IUIAutomationElement,
+        target: Target,
+        screen: Area,
+    ) -> Option<(Self, Area)> {
         unsafe {
-            confirmed(element, target)?;
             let pattern: IUIAutomationTextPattern =
                 element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let selection = pattern.GetSelection().ok()?;
@@ -149,7 +213,13 @@ impl Span {
             }
             let lines = rectangles(&range)?;
             let bounds = screen.selection(&lines)?;
-            Some((Self { range, lines }, bounds))
+            let span = Self {
+                provider: element.clone(),
+                range,
+                container,
+                lines,
+            };
+            Some((span, bounds))
         }
     }
 
@@ -161,6 +231,59 @@ impl Span {
     fn text(&self) -> Option<String> {
         let units = unsafe { self.range.GetText(4097).ok()? };
         selected(&units)
+    }
+}
+
+// Chromium can leave keyboard focus on a link or in the composer while the
+// Document owns a selection in the transcript. Ask only for GetSelection
+// along the hit/focus ancestor chains. Never enumerate children or read a
+// DocumentRange, control value or accessible name.
+fn locate(
+    client: &IUIAutomation2,
+    focus: &IUIAutomationElement,
+    target: Target,
+    screen: Area,
+    gesture: Option<Gesture>,
+) -> Option<(Span, Area)> {
+    let inspect = |node: &IUIAutomationElement| {
+        let (span, bounds) = Span::from_confirmed(client, node, target, screen)?;
+        gesture
+            .is_none_or(|g| g.touches(&span))
+            .then_some((span, bounds))
+    };
+    unsafe {
+        // A virtual password field can share the same HWND as the document.
+        let hit = if let Some(g) = gesture
+            && let Ok(hit) = client.ElementFromPoint(g.start)
+            && !client.CompareElements(&hit, focus).ok()?.as_bool()
+        {
+            confirmed(&hit, target)?;
+            Some(hit)
+        } else {
+            None
+        };
+        if let Some(result) = inspect(focus) {
+            return Some(result);
+        }
+        if let Some(node) = &hit
+            && let Some(result) = inspect(node)
+        {
+            return Some(result);
+        }
+        let until = Instant::now() + Duration::from_millis(700);
+        let walker = client.ControlViewWalker().ok()?;
+        let mut node = hit.unwrap_or_else(|| focus.clone());
+        for _ in 0..16 {
+            if Instant::now() >= until || !target.accepts(Target::current()) {
+                return None;
+            }
+            node = walker.GetParentElement(&node).ok()?;
+            confirmed(&node, target)?;
+            if let Some(result) = inspect(&node) {
+                return Some(result);
+            }
+        }
+        None
     }
 }
 
@@ -205,14 +328,26 @@ impl Selection {
         })
     }
 
-    pub fn read(client: &IUIAutomation2, target: Target, screen: Area) -> Option<Self> {
-        Self::read_matching(client, target, screen, None)
+    pub fn read(
+        client: &IUIAutomation2,
+        target: Target,
+        screen: Area,
+        gesture: Option<Gesture>,
+    ) -> Option<Self> {
+        if let Some(g) = gesture {
+            let window = g.window();
+            if window as usize != target.focus && !safe_native(window, target) {
+                return None;
+            }
+        }
+        Self::read_matching(client, target, screen, gesture, None)
     }
 
     fn read_matching(
         client: &IUIAutomation2,
         target: Target,
         screen: Area,
+        gesture: Option<Gesture>,
         previous: Option<&Self>,
     ) -> Option<Self> {
         unsafe {
@@ -224,32 +359,52 @@ impl Selection {
                 return None;
             }
             let element = client.GetFocusedElement().ok()?;
-            if !element.CurrentHasKeyboardFocus().ok()?.as_bool() {
-                return None;
-            }
+            confirmed(&element, target)?;
             // Virtual controls can share one Win32 focus HWND. Do not read a
             // different control's selection just to discover the mismatch.
-            if let Some(old) = previous
-                && !client
+            let (span, bounds) = if let Some(old) = previous {
+                let Source::Direct(first) = &old.source else {
+                    return None;
+                };
+                if !client
                     .CompareElements(&old.element, &element)
                     .ok()?
                     .as_bool()
-            {
-                return None;
-            }
-            let (span, bounds) = Span::inspect(client, &element, target, screen)?;
-            if previous.is_some_and(
-                |old| !matches!(&old.source,Source::Direct(first) if first.matches(&span)),
-            ) {
-                return None;
-            }
+                {
+                    return None;
+                }
+                // A click moves the pointer to the toolbar. Reopen the exact
+                // same selection provider instead of hit-testing again.
+                let (span, bounds) = Span::inspect(client, &first.provider, target, screen)?;
+                if !first.matches(&span)
+                    || !client
+                        .CompareElements(&first.container, &span.container)
+                        .ok()?
+                        .as_bool()
+                {
+                    return None;
+                }
+                (span, bounds)
+            } else {
+                locate(client, &element, target, screen, gesture)?
+            };
             let text = guarded_text(
                 || {
-                    element.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool())
+                    // A document need not own keyboard focus. The actual
+                    // focused UIA element must stay the same on both sides
+                    // of GetText, even when several elements share an HWND.
+                    client
+                        .GetFocusedElement()
+                        .and_then(|now| client.CompareElements(&element, &now))
+                        .is_ok_and(|same| same.as_bool())
                         && target.accepts(Target::current())
                 },
                 || span.text(),
-                || non_password(&element),
+                || {
+                    non_password(&element)
+                        && non_password(&span.provider)
+                        && non_password(&span.container)
+                },
             )?;
             Some(Self {
                 element,
@@ -335,7 +490,7 @@ impl Selection {
 
     pub fn unchanged(&self, client: &IUIAutomation2, target: Target, screen: Area) -> bool {
         match &self.source {
-            Source::Direct(_) => Self::read_matching(client, target, screen, Some(self))
+            Source::Direct(_) => Self::read_matching(client, target, screen, None, Some(self))
                 .is_some_and(|now| self.text == now.text),
             Source::Copied(range) => {
                 screen.contains(self.bounds)
