@@ -1,0 +1,45 @@
+//! Local OCR has no network or clipboard access. All boxes use physical pixels
+//! in the original image, with exclusive right and bottom edges.
+mod image;
+mod windows_ocr;
+
+pub use image::Image;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+
+pub struct Line {
+    pub text: String,
+    pub bounds: Option<[u32; 4]>,
+}
+
+fn allowed(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err("识别已取消")
+    } else if !crate::settings::enabled(crate::settings::OCR) {
+        Err("请在「通用 → 功能模块」启用文本识别")
+    } else {
+        Ok(())
+    }
+}
+
+pub fn recognize_bgra(
+    w: u32,
+    h: u32,
+    pixels: &[u8],
+    bottom_up: bool,
+    region: [u32; 4],
+    cancel: &AtomicBool,
+) -> Result<Vec<Line>> {
+    allowed(cancel)?;
+    Image::bgra(w, h, pixels, bottom_up, region, cancel)?.recognize(cancel)
+}
+
+impl Image {
+    pub fn recognize(&self, cancel: &AtomicBool) -> Result<Vec<Line>> {
+        allowed(cancel)?;
+        let lines = windows_ocr::recognize(self, cancel)?;
+        allowed(cancel)?;
+        Ok(lines)
+    }
+}

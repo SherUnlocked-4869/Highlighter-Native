@@ -1,4 +1,4 @@
-//! One on-demand Windows OCR job. The host receives only a wake-up message.
+//! One on-demand local OCR job. The host receives only a wake-up message.
 //! Geometry stays bound to the pin. Its optional review child receives text only.
 use super::*;
 use std::sync::mpsc::{self, Receiver};
@@ -8,11 +8,10 @@ mod paragraphs;
 mod review;
 mod scan;
 mod translate;
-use windows::{
-    Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
-    Storage::Streams::DataWriter,
-    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+use crate::local_ocr::Image;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 pub(crate) const READY: u32 = WM_APP + 49;
@@ -51,6 +50,7 @@ struct AutoCopy {
 struct Job {
     pin: HWND,
     id: u64,
+    cancel: Arc<AtomicBool>,
     reply: Receiver<Answer>,
     translate: bool,
     annotate: bool,
@@ -345,74 +345,25 @@ impl View {
     }
 }
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe {
-            RoUninitialize();
-        }
-    }
-}
-
-fn engine() -> Result<(Apartment, OcrEngine), &'static str> {
-    allowed(false)?;
-    unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
-    }
-    let apartment = Apartment;
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .map_err(|_| "未找到可用的 Windows OCR 语言")?;
-    Ok((apartment, engine))
-}
-
-fn recognize_gray(
-    engine: &OcrEngine,
-    data: DataWriter,
+// History has no overlay and its search index has a separate UTF-16 limit.
+pub(super) fn history_text(
     w: u32,
     h: u32,
-) -> Result<windows::Media::Ocr::OcrResult, &'static str> {
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-        &data.DetachBuffer().map_err(|_| ERROR)?,
-        BitmapPixelFormat::Gray8,
-        w as i32,
-        h as i32,
-    )
-    .map_err(|_| ERROR)?;
-    engine
-        .RecognizeAsync(&bitmap)
-        .and_then(|op| op.join())
-        .map_err(|_| ERROR)
-}
-
-// History has no geometry overlay. Only ask the local engine for searchable text.
-pub(super) fn history_text(w: u32, h: u32, pixels: Vec<u8>) -> Result<String, &'static str> {
-    let (_apartment, engine) = engine()?;
-    if w.max(h) > OcrEngine::MaxImageDimension().map_err(|_| ERROR)?
-        || pixels.len() != w as usize * h as usize
-    {
-        return Err("超过本机识别尺寸限制");
-    }
-    let data = DataWriter::new().map_err(|_| ERROR)?;
-    data.WriteBytes(&pixels).map_err(|_| ERROR)?;
-    drop(pixels);
-    let result = recognize_gray(&engine, data, w, h)?;
-    let lines = result.Lines().map_err(|_| ERROR)?;
+    pixels: Vec<u8>,
+    cancel: &AtomicBool,
+) -> Result<String, &'static str> {
+    let lines = Image::gray(w, h, pixels)?.recognize(cancel)?;
     let mut text = String::new();
     let mut units = 0;
-    for i in 0..lines.Size().map_err(|_| ERROR)? {
-        let line = lines
-            .GetAt(i)
-            .and_then(|l| l.Text())
-            .map_err(|_| ERROR)?
-            .to_string();
-        if line.trim().is_empty() {
+    for line in lines {
+        if line.text.trim().is_empty() {
             continue;
         }
         if !text.is_empty() {
             text.push('\n');
             units += 1;
         }
-        for ch in line.trim().chars().filter(|ch| *ch != '\0') {
+        for ch in line.text.trim().chars().filter(|ch| *ch != '\0') {
             units += ch.len_utf16();
             if units > 20_000 {
                 return Ok(text.trim_end().to_owned());
@@ -423,30 +374,16 @@ pub(super) fn history_text(w: u32, h: u32, pixels: Vec<u8>) -> Result<String, &'
     Ok(text)
 }
 
-fn recognize(image: Snapshot) -> Answer {
-    let (_apartment, engine) = engine()?;
+fn recognize(image: Snapshot, cancel: &AtomicBool) -> Answer {
     let (w, h, bytes) = image.frame();
-    if w.max(h) > OcrEngine::MaxImageDimension().map_err(|_| ERROR)? {
-        return Err("图片过大，请缩小识字范围");
-    }
-    let data = DataWriter::new().map_err(|_| ERROR)?;
-    let mut row = vec![0; w as usize];
-    for line in bytes.chunks_exact(w as usize * 4).rev() {
-        for (gray, &[b, g, r, _]) in row.iter_mut().zip(line.as_chunks::<4>().0) {
-            *gray = ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8;
-        }
-        data.WriteBytes(&row).map_err(|_| ERROR)?;
-    }
+    let source = Image::bgra(w, h, bytes, true, [0, 0, w, h], cancel)?;
     drop(image);
-    let result = recognize_gray(&engine, data, w, h)?;
-    let lines = result.Lines().map_err(|_| ERROR)?;
     let mut out = ResultText {
         text: String::new(),
         lines: Vec::new(),
     };
-    for i in 0..lines.Size().map_err(|_| ERROR)? {
-        let line = lines.GetAt(i).map_err(|_| ERROR)?;
-        let text = line.Text().map_err(|_| ERROR)?.to_string();
+    for line in source.recognize(cancel)? {
+        let text = line.text;
         if text.trim().is_empty() {
             continue;
         }
@@ -457,30 +394,13 @@ fn recognize(image: Snapshot) -> Answer {
         if out.text.len() > 3 * 32768 || out.lines.len() >= 2048 {
             return Err("文字过多，请缩小识字范围");
         }
-        let words = line.Words().map_err(|_| ERROR)?;
-        let (mut x, mut y, mut right, mut bottom) = (w as i32, h as i32, 0, 0);
-        for j in 0..words.Size().map_err(|_| ERROR)? {
-            let r = words
-                .GetAt(j)
-                .and_then(|word| word.BoundingRect())
-                .map_err(|_| ERROR)?;
-            x = x.min(r.X.floor() as i32).max(0);
-            y = y.min(r.Y.floor() as i32).max(0);
-            right = right.max((r.X + r.Width).ceil() as i32).min(w as i32);
-            bottom = bottom.max((r.Y + r.Height).ceil() as i32).min(h as i32);
-        }
-        // Even an OCR line without valid word boxes participates in plain
-        // text and translation. Never shift the next row onto its coordinates.
-        let area = if x < right && y < bottom {
-            Area {
-                x,
-                y,
-                w: right - x,
-                h: bottom - y,
-            }
-        } else {
-            Area::default()
-        };
+        // A missing box must never shift subsequent translation or mark indices.
+        let area = line.bounds.map_or_else(Area::default, |[l, t, r, b]| Area {
+            x: l as i32,
+            y: t as i32,
+            w: (r - l) as i32,
+            h: (b - t) as i32,
+        });
         out.lines.push((area, text.encode_utf16().collect()));
     }
     if out.text.is_empty() {
@@ -634,10 +554,12 @@ fn launch(
     }
     let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
     let (tx, reply) = mpsc::sync_channel(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
     if std::thread::Builder::new()
         .name("pin-ocr".into())
         .spawn(move || {
-            let answer = std::panic::catch_unwind(|| recognize(image)).unwrap_or(Err(ERROR));
+            let answer = std::panic::catch_unwind(|| recognize(image, &stop)).unwrap_or(Err(ERROR));
             if tx.send(answer).is_ok() {
                 unsafe {
                     PostMessageW(owner as HWND, READY, 0, 0);
@@ -651,6 +573,7 @@ fn launch(
     JOB.set(Some(Job {
         pin: hwnd,
         id,
+        cancel,
         reply,
         translate,
         annotate,
@@ -759,6 +682,12 @@ fn copy_recognized(hwnd: HWND, id: u64, after: AutoCopy) {
 }
 
 pub(super) fn detach(hwnd: HWND) {
+    JOB.with_borrow_mut(|slot| {
+        if let Some(job) = slot.as_ref().filter(|job| job.pin == hwnd) {
+            job.cancel.store(true, Ordering::Release);
+            *slot = None;
+        }
+    });
     review::close(hwnd);
     translate::cancel(hwnd);
 }

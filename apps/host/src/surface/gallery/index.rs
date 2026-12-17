@@ -1,6 +1,7 @@
 //! One local text index per flattened capture. A pending request exists only
 //! in the page's queue, so a restart cannot leave a permanent "running" badge.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ocr {
@@ -86,7 +87,7 @@ impl Item {
         }
         matches_text(&text, query)
     }
-    fn recognize(&self) -> Result<String, &'static str> {
+    fn recognize(&self, cancel: &AtomicBool) -> Result<String, &'static str> {
         const SIDE: u32 = 2048;
         let long = self.width.max(self.height);
         let scale =
@@ -98,6 +99,9 @@ impl Item {
         let mut row_start = 0;
         let mut row = 0usize;
         self.rgb_rows(|y, rgb| {
+            if cancel.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             if long <= SIDE {
                 gray.extend(rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| {
                     ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
@@ -129,18 +133,25 @@ impl Item {
         })
         .map_err(|_| "无法读取历史截图")?;
         index_access()?;
-        super::super::ocr::history_text(w, h, gray)
+        super::super::ocr::history_text(w, h, gray, cancel)
     }
 
-    pub fn index_text(&mut self) -> Result<String, &'static str> {
-        // A just-closed page can still have one Windows OCR call in flight.
+    pub fn index_text(&mut self, cancel: &AtomicBool) -> Result<String, &'static str> {
+        // A just-closed page can still be releasing its recognizer.
         static ACTIVE: Mutex<()> = Mutex::new(());
         let _job = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         const GONE: &str = "截图已删除或变更";
         index_access()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("已取消");
+        }
         let path = self.original().ok_or(GONE)?;
         let stamp = self.stamp(&path).ok_or(GONE)?;
-        let result = self.recognize();
+        let result = self.recognize(cancel);
+        // A cancelled request must not turn a missing index into a persisted failure.
+        if cancel.load(Ordering::Acquire) {
+            return Err("已取消");
+        }
         index_access()?;
         if self.original().as_ref() != Some(&path) || self.stamp(&path) != Some(stamp) {
             return Err(GONE);

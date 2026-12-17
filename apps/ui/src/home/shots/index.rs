@@ -10,11 +10,18 @@ pub(super) struct State {
     pub(super) hits: HashSet<String>,
     pub(super) searching: bool,
     cancel: Arc<AtomicBool>,
+    stop_ocr: Arc<AtomicBool>,
     pending: HashSet<String>,
     jobs: VecDeque<String>,
     running: bool,
     // Never identify a transient status by a translated prefix.
     queued_message: Option<String>,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        self.cancel_search();
+        self.stop_ocr.store(true, Ordering::Release);
+    }
 }
 impl State {
     pub(super) fn cancel_search(&mut self) {
@@ -168,13 +175,14 @@ impl Gallery {
                 continue;
             };
             self.index.running = true;
+            let stop = self.index.stop_ocr.clone();
             cx.spawn(async move |this, cx| {
                 if this.upgrade().is_none() {
                     return;
                 }
                 let (status, result, disabled) = cx
                     .background_spawn(async move {
-                        let result = item.index_text();
+                        let result = item.index_text(&stop);
                         (item.ocr, result, gallery::index_access().err())
                     })
                     .await;

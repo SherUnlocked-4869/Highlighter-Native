@@ -2,6 +2,7 @@ pub mod ai;
 pub mod comparison;
 pub mod home;
 pub mod image_pin;
+pub mod local_ocr;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod preferences;
