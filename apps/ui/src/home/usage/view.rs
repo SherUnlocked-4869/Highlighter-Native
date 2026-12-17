@@ -327,9 +327,9 @@ impl Usage {
         root
     }
 
-    fn interval_label(&self) -> String {
-        if self.auto_interval_ms == 0 { u("config.usage.dashboard.off") } else {
-            uf("config.usage.dashboard.minutes", &[("count", (self.auto_interval_ms / 60_000).to_string())])
+    fn interval_label(ms: u64) -> String {
+        if ms == 0 { u("config.usage.dashboard.off") } else {
+            uf("config.usage.dashboard.minutes", &[("count", (ms / 60_000).to_string())])
         }
     }
 
@@ -340,19 +340,32 @@ impl Usage {
             let button = tab_button(("usage-period", i), u(key), active);
             periods = periods.child(button.on_click(cx.listener(move |this, _, w, cx| this.select_period(*period, w, cx))));
         }
-        let auto_label = format!("{}: {}", u("config.usage.dashboard.auto"), self.interval_label());
+        let auto_label = u("config.usage.dashboard.auto");
+        let auto_caption = format!("{}  {}", auto_label, Self::interval_label(self.auto_interval_ms));
         let mut right = div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
         right = right.child(button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, true).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false))));
         right = right.child(button("usage-export-json", u("config.usage.dashboard.export-json"), false, true).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true))));
         right = right.child(button("usage-import", u("config.usage.dashboard.import"), false, true).on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx))));
-        right = right.child(button("usage-auto", auto_label, false, true).on_click(cx.listener(|this, _, _, cx| { this.open_menu = if this.open_menu == Some(FilterMenu::Auto) { None } else { Some(FilterMenu::Auto) }; cx.notify(); })));
+        right = right.child(self.filters.button(
+            "usage-auto", auto_label, auto_caption,
+            platform_win::locale::pick(146., 190., 146.), true,
+            Some(self.auto_interval_ms.to_string()),
+            || AUTO_INTERVALS.into_iter()
+                .map(|ms| (Some(ms.to_string()), Self::interval_label(ms))).collect(),
+            |this: &mut Self, key, w, cx| {
+                if let Some(ms) = key.and_then(|k| k.parse::<u64>().ok())
+                    && AUTO_INTERVALS.contains(&ms)
+                {
+                    this.set_interval(ms, w, cx);
+                }
+            },
+            cx,
+        ));
         right = right.child(self.refresh_button(cx));
         let toolbar = div().flex().items_center().justify_between().flex_wrap().gap(px(8.)).w_full().child(periods).child(right);
         let mut controls = div().flex().flex_col().gap(px(7.)).w_full().child(toolbar);
         if self.period == Period::Custom { controls = controls.child(self.custom_range_row(w, cx)); }
-        controls = controls.child(self.filter_row(cx));
-        if let Some(menu) = self.open_menu { controls = controls.child(self.menu_panel(menu, cx)); }
-        controls
+        controls.child(self.filter_row(cx))
     }
 
     fn custom_range_row(&self, _w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -370,74 +383,68 @@ impl Usage {
         row
     }
 
-    fn filter_button(&self, id: &'static str, label_key: &'static str, value: String, enabled: bool) -> Stateful<Div> {
-        let label = u(label_key);
-        let mut base = div().id(id).role(Role::Button).aria_label(format!("{label}: {value}")).tab_index(if enabled { 0 } else { -1 })
-            .flex().items_center().gap(px(6.)).h(px(30.)).px(px(10.)).rounded(px(8.)).border_1().border_color(line()).bg(rgb(0xffffff))
-            .text_size(px(12.)).text_color(if enabled { ink() } else { faint() }).min_w(px(120.));
-        if enabled { base = base.cursor_pointer().hover(|d| d.bg(rgb(0xf2f7ff))); }
-        base.child(div().text_color(muted()).child(label)).child(div().flex_1().min_w_0().text_ellipsis().child(value)).child(div().text_size(px(10.)).text_color(faint()).child("⌄"))
-    }
-
     fn filter_row(&mut self, cx: &mut Context<Self>) -> Div {
-        let source_value = self.source_filter.map(|s| s.label().to_owned()).unwrap_or_else(|| u("config.usage.dashboard.all-agents"));
-        let model_value = self.model_filter.clone().unwrap_or_else(|| u("config.usage.dashboard.all-models"));
-        let project_value = if self.project_filter.is_some() { if self.project_label.is_empty() { self.project_filter.clone().unwrap_or_default() } else { self.project_label.clone() } } else { u("config.usage.dashboard.all-projects") };
-        let project_enabled = !self.projects.is_empty() || self.project_filter.is_some();
-        let source = self.filter_button("usage-source-select", "config.usage.filter.label", source_value, true)
-            .on_click(cx.listener(|this, _, _, cx| { this.open_menu = if this.open_menu == Some(FilterMenu::Source) { None } else { Some(FilterMenu::Source) }; cx.notify(); }));
-        let model = self.filter_button("usage-model-select", "config.usage.dashboard.model", model_value, true)
-            .on_click(cx.listener(|this, _, _, cx| { this.open_menu = if this.open_menu == Some(FilterMenu::Model) { None } else { Some(FilterMenu::Model) }; cx.notify(); }));
-        let mut project = self.filter_button("usage-project-select", "config.usage.dashboard.project", project_value, project_enabled);
-        if project_enabled { project = project.on_click(cx.listener(|this, _, _, cx| { this.open_menu = if this.open_menu == Some(FilterMenu::Project) { None } else { Some(FilterMenu::Project) }; cx.notify(); })); }
-        div().flex().flex_wrap().items_center().gap(px(6.)).child(source).child(model).child(project)
-    }
-
-    fn menu_option(&self, id: impl Into<gpui::ElementId>, text: String, selected: bool) -> Stateful<Div> {
-        div().id(id).role(Role::Button).aria_label(text.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(10.)).rounded(px(6.))
-            .text_size(px(12.)).text_color(ink()).cursor_pointer().when(selected, |d| d.bg(rgb(0xe0ecfa)).font_weight(gpui::FontWeight::SEMIBOLD)).hover(|d| d.bg(rgb(0xe8f1fb)))
-            .child(text)
-    }
-
-    fn menu_panel(&mut self, menu: FilterMenu, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut panel = card().id("usage-filter-menu").p(px(4.)).flex().flex_col().gap(px(1.)).max_h(px(260.)).overflow_y_scroll();
-        match menu {
-            FilterMenu::Source => {
-                panel = panel.child(self.menu_option(("usage-source-opt", 0usize), u("config.usage.dashboard.all-agents"), self.source_filter.is_none()).on_click(cx.listener(|this, _, _, cx| this.set_source(None, cx))));
-                for (i, source) in UsageSource::ALL.iter().enumerate() {
-                    let source = *source;
-                    panel = panel.child(self.menu_option(("usage-source-opt", i + 1), source.label().to_owned(), self.source_filter == Some(source)).on_click(cx.listener(move |this, _, _, cx| this.set_source(Some(source), cx))));
+        let all_sources = u("config.usage.dashboard.all-agents");
+        let all_models = u("config.usage.dashboard.all-models");
+        let all_projects = u("config.usage.dashboard.all-projects");
+        let source = self.filters.button(
+            "usage-source-select", u("config.usage.filter.label"),
+            self.source_filter.map(|s| s.label().to_owned()).unwrap_or_else(|| all_sources.clone()),
+            platform_win::locale::pick(114., 124., 114.), true,
+            self.source_filter.map(|s| s.as_str().to_owned()),
+            || {
+                let mut choices = vec![(None, all_sources)];
+                choices.extend(UsageSource::ALL.map(|s| (Some(s.as_str().to_owned()), s.label().to_owned())));
+                choices
+            },
+            |this: &mut Self, key, _, cx| this.set_source(key.as_deref().and_then(UsageSource::parse), cx),
+            cx,
+        );
+        let model = self.filters.button(
+            "usage-model-select", u("config.usage.dashboard.model"),
+            self.model_filter.clone().unwrap_or_else(|| all_models.clone()),
+            platform_win::locale::pick(100., 122., 100.), true,
+            self.model_filter.clone(),
+            || {
+                let mut choices = vec![(None, all_models)];
+                choices.extend(self.models.iter().map(|name| (Some(name.clone()), name.clone())));
+                choices
+            },
+            |this: &mut Self, key, _, cx| this.set_model(key, cx),
+            cx,
+        );
+        let caption = self.project_filter.as_ref().map(|id| {
+            if self.project_label.is_empty() { id.clone() } else { self.project_label.clone() }
+        }).unwrap_or_else(|| all_projects.clone());
+        let project = self.filters.button(
+            "usage-project-select", u("config.usage.dashboard.project"), caption.clone(),
+            platform_win::locale::pick(100., 122., 100.),
+            !self.projects.is_empty() || self.project_filter.is_some(),
+            self.project_filter.clone(),
+            || {
+                let mut choices = vec![(None, all_projects)];
+                if let Some(id) = &self.project_filter
+                    && !self.projects.iter().any(|p| &p.id == id)
+                {
+                    choices.push((Some(id.clone()), caption));
                 }
-            }
-            FilterMenu::Model => {
-                panel = panel.child(self.menu_option(("usage-model-opt", 0usize), u("config.usage.dashboard.all-models"), self.model_filter.is_none()).on_click(cx.listener(|this, _, _, cx| this.set_model(None, cx))));
-                let models = self.models.clone();
-                for (i, model) in models.iter().enumerate() {
-                    let selected = self.model_filter.as_deref() == Some(model.as_str());
-                    let model2 = model.clone();
-                    panel = panel.child(self.menu_option(("usage-model-opt", i + 1), model.clone(), selected).on_click(cx.listener(move |this, _, _, cx| this.set_model(Some(model2.clone()), cx))));
-                }
-            }
-            FilterMenu::Project => {
-                panel = panel.child(self.menu_option(("usage-project-opt", 0usize), u("config.usage.dashboard.all-projects"), self.project_filter.is_none()).on_click(cx.listener(|this, _, _, cx| this.set_project(None, cx))));
-                let projects = self.projects.clone();
-                for (i, project) in projects.iter().enumerate() {
-                    let selected = self.project_filter.as_deref() == Some(project.id.as_str());
-                    let name = if project.name.is_empty() { project.id.clone() } else { project.name.clone() };
-                    let id = project.id.clone();
-                    panel = panel.child(self.menu_option(("usage-project-opt", i + 1), name.clone(), selected).on_click(cx.listener(move |this, _, _, cx| this.set_project(Some((id.clone(), name.clone())), cx))));
-                }
-            }
-            FilterMenu::Auto => {
-                for (i, ms) in AUTO_INTERVALS.iter().enumerate() {
-                    let ms = *ms;
-                    let label = if ms == 0 { u("config.usage.dashboard.off") } else { uf("config.usage.dashboard.minutes", &[("count", (ms / 60_000).to_string())]) };
-                    let selected = self.auto_interval_ms == ms;
-                    panel = panel.child(self.menu_option(("usage-auto-opt", i), label, selected).on_click(cx.listener(move |this, _, w, cx| this.set_interval(ms, w, cx))));
-                }
-            }
-        }
-        panel
+                choices.extend(self.projects.iter().map(|p| {
+                    let title = if p.name.is_empty() { &p.id } else { &p.name };
+                    (Some(p.id.clone()), title.clone())
+                }));
+                choices
+            },
+            |this: &mut Self, key, _, cx| {
+                let selected = key.map(|id| {
+                    let name = this.projects.iter().find(|p| p.id == id)
+                        .map(|p| p.name.clone()).unwrap_or_default();
+                    (id, name)
+                });
+                this.set_project(selected, cx);
+            },
+            cx,
+        );
+        div().flex().flex_wrap().items_center().gap(px(7.)).child(source).child(model).child(project)
     }
 }
 
@@ -468,7 +475,16 @@ impl Usage {
         let token_label = u(if self.include_cache { "config.usage.dashboard.with-cache" } else { "config.usage.dashboard.without-cache" });
         let token_button = div().id("usage-kpi-token").role(Role::Button).aria_label(token_label.clone()).aria_toggled(if self.include_cache { Toggled::True } else { Toggled::False }).tab_index(0)
             .flex().items_center().gap(px(4.)).cursor_pointer().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).hover(|d| d.text_color(accent()))
-            .child(format!("{token_label} ⌄")).on_click(cx.listener(|this, _, _, cx| { this.include_cache = !this.include_cache; cx.notify(); }));
+            .child(token_label)
+            .child(div().flex_none().w(px(21.)).h(px(12.)).p(px(2.)).rounded_full()
+                .flex().items_center().when(self.include_cache, |d| d.justify_end())
+                .bg(if self.include_cache { accent() } else { muted() })
+                .child(div().size(px(8.)).rounded_full().bg(gpui::rgb(0xffffff))))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.include_cache = !this.include_cache;
+                this.trend_hover = None;
+                cx.notify();
+            }));
         let token_detail = uf("config.usage.dashboard.token-detail", &[
             ("input", compact(totals.input_tokens.saturating_add(totals.cache_creation_input_tokens))),
             ("output", compact(totals.output_tokens)), ("cache", compact(totals.cached_input_tokens)),

@@ -506,26 +506,53 @@ impl Render for Gallery {
                     .px_2()
                     .child(self.query.clone()),
             )
-            .child(
-                button("source-filter", "")
-                    .px_2()
-                    .aria_label(tr("来源"))
-                    .child(format!(
-                        "{}  ▾",
-                        tr(self.source.map_or("全部来源", Source::label))
-                    ))
-                    .on_click(cx.listener(|this, _, w, cx| this.choose(true, w, cx))),
-            )
-            .child(
-                button("tag-filter", "")
-                    .max_w(px(130.))
-                    .aria_label(tr("标签"))
-                    .child(div().text_ellipsis().child(format!(
-                        "{}  ▾",
-                        self.filter.as_deref().unwrap_or(tr("全部标签"))
-                    )))
-                    .on_click(cx.listener(|this, _, w, cx| this.choose(false, w, cx))),
-            )
+            .child(self.filters.button(
+                "source-filter",
+                tr("来源").to_owned(),
+                tr(self.source.map_or("全部来源", Source::label)).to_owned(),
+                platform_win::locale::pick(106., 148., 106.),
+                true,
+                self.source.map(|source| source.label().to_owned()),
+                || {
+                    let mut choices = vec![(None, tr("全部来源").to_owned())];
+                    choices.extend(Source::ALL.map(|source| {
+                        (Some(source.label().to_owned()), tr(source.label()).to_owned())
+                    }));
+                    choices
+                },
+                |this: &mut Self, key, _, cx| {
+                    this.source = Source::ALL.into_iter().find(|source| {
+                        Some(source.label()) == key.as_deref()
+                    });
+                    this.filter_items(true);
+                    cx.notify();
+                },
+                cx,
+            ))
+            .child(self.filters.button(
+                "tag-filter",
+                tr("标签").to_owned(),
+                self.filter.clone().unwrap_or_else(|| tr("全部标签").to_owned()),
+                110.,
+                true,
+                self.filter.clone(),
+                || {
+                    let mut tags: Vec<&str> = self.items.iter()
+                        .flat_map(|item| item.tags.iter().map(String::as_str))
+                        .collect();
+                    tags.sort_unstable();
+                    tags.dedup();
+                    let mut choices = vec![(None, tr("全部标签").to_owned())];
+                    choices.extend(tags.into_iter().map(|tag| (Some(tag.to_owned()), tag.to_owned())));
+                    choices
+                },
+                |this: &mut Self, key, _, cx| {
+                    this.filter = key;
+                    this.filter_items(true);
+                    cx.notify();
+                },
+                cx,
+            ))
             .child(note(format!(
                 "{} / {}",
                 self.shown().len(),

@@ -19,9 +19,6 @@ const RANGE_FUTURE: &str = "config.usage.range.future";
 const RANGE_SPAN: &str = "config.usage.range.span";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FilterMenu { Source, Model, Project, Auto }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum TrendMetric { Token, Output, Records, Sessions, Cost, Active }
 
 impl TrendMetric {
@@ -88,7 +85,7 @@ pub(super) struct Usage {
     model_filter: Option<String>,
     project_filter: Option<String>,
     project_label: String,
-    open_menu: Option<FilterMenu>,
+    filters: filter_popup::Picker,
     include_cache: bool,
     trend_metric: TrendMetric,
     trend_hover: Option<usize>,
@@ -158,7 +155,7 @@ impl Usage {
             period: Period::Last7, period_before_custom: Period::Last7,
             custom_from, custom_to, custom_range: None, custom_error: None,
             source_filter: None, model_filter: None, project_filter: None, project_label: String::new(),
-            open_menu: None, include_cache: true, trend_metric: TrendMetric::Token,
+            filters: filter_popup::Picker::new(w, cx), include_cache: true, trend_metric: TrendMetric::Token,
             trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None, hourly: None,
@@ -180,6 +177,7 @@ impl Usage {
     /// Ctrl+K only navigates and reveals an existing control. It never enables
     /// collection, clears data or changes a filter.
     pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        self.filters.close();
         if name == "用量" {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             w.refresh();
@@ -193,7 +191,6 @@ impl Usage {
         }
         self.hit_label = Some(name);
         self.hit_pending.set(true);
-        self.open_menu = None;
         cx.notify();
         w.refresh();
     }
@@ -336,7 +333,7 @@ impl Usage {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.stop_auto();
-        self.open_menu = None;
+        self.filters.close();
         self.hit_label = None;
         self.hit_pending.set(false);
         cx.notify();
@@ -451,7 +448,7 @@ impl Usage {
             self.period = period;
             self.custom_error = None;
         }
-        self.open_menu = None;
+        self.filters.close();
         self.reload_queries(cx);
         cx.notify();
     }
@@ -495,14 +492,14 @@ impl Usage {
 
     fn set_source(&mut self, source: Option<UsageSource>, cx: &mut Context<Self>) {
         self.source_filter = source;
-        self.open_menu = None;
+        self.filters.close();
         self.reload_queries(cx);
         cx.notify();
     }
 
     fn set_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
         self.model_filter = model;
-        self.open_menu = None;
+        self.filters.close();
         self.reload_queries(cx);
         cx.notify();
     }
@@ -515,14 +512,14 @@ impl Usage {
             self.project_filter = None;
             self.project_label.clear();
         }
-        self.open_menu = None;
+        self.filters.close();
         self.reload_queries(cx);
         cx.notify();
     }
 
     fn set_interval(&mut self, ms: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.auto_interval_ms = ms;
-        self.open_menu = None;
+        self.filters.close();
         self.schedule_auto(w, cx);
         cx.notify();
     }

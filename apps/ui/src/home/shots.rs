@@ -50,6 +50,7 @@ pub(super) struct Gallery {
     search: String,
     source: Option<Source>,
     filter: Option<String>,
+    filters: filter_popup::Picker,
     tag: Option<(String, Field)>,
     thumbs: VecDeque<(String, Option<Tile>)>,
     queue: VecDeque<Item>,
@@ -163,6 +164,7 @@ impl Gallery {
             search: String::new(),
             source: None,
             filter: None,
+            filters: filter_popup::Picker::new(w, cx),
             tag: None,
             thumbs: VecDeque::new(),
             queue: VecDeque::new(),
@@ -341,39 +343,6 @@ impl Gallery {
             });
         })
         .detach();
-    }
-    fn choose(&mut self, source: bool, w: &Window, cx: &mut Context<Self>) {
-        if source {
-            let mut names = vec!["全部来源"];
-            names.extend(Source::ALL.map(Source::label));
-            let pos = self
-                .source
-                .and_then(|s| Source::ALL.iter().position(|v| *v == s))
-                .map_or(0, |i| i + 1);
-            let Some(i) = toolbar::choose_setting(&names, pos, w) else {
-                return;
-            };
-            self.source = i.checked_sub(1).and_then(|n| Source::ALL.get(n).copied());
-        } else {
-            let mut tags = self
-                .items
-                .iter()
-                .flat_map(|i| i.tags.iter().map(String::as_str))
-                .collect::<Vec<_>>();
-            tags.sort_unstable();
-            tags.dedup();
-            tags.insert(0, tr("全部标签"));
-            let pos = tags[1..]
-                .iter()
-                .position(|v| Some(*v) == self.filter.as_deref())
-                .map_or(0, |i| i + 1);
-            let Some(i) = toolbar::choose(&tags, pos, w) else {
-                return;
-            };
-            self.filter = (i != 0).then(|| tags[i].to_owned());
-        }
-        self.filter_items(true);
-        cx.notify();
     }
     fn change_tags(&mut self, index: usize, tags: Vec<String>, cx: &mut Context<Self>) {
         let item = &mut self.items[index];

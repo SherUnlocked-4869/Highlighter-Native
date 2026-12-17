@@ -75,6 +75,7 @@ mod chrome;
 mod shots;
 use highlighter_host::gallery;
 mod custom;
+mod filter_popup;
 mod general;
 mod output;
 use general::rgb;
@@ -1203,6 +1204,15 @@ impl Render for Home {
             .bg(rgb(0xf7f9fc))
             .text_color(rgb(0x152d47))
             .capture_key_down(cx.listener(Self::key))
+            // A picker or the trend dialog handles Tab first. Otherwise allow
+            // traversal of the page's controls, including the chart itself.
+            .when(matches!(self.page, 6 | 9), |v| v.on_key_down(|event, w, cx| {
+                let mods = event.keystroke.modifiers;
+                if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
+                    if mods.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
+                    cx.stop_propagation();
+                }
+            }))
             .children(self.general.background())
             .child(self.sidebar(w, cx))
             .child(
