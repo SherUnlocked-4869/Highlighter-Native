@@ -236,8 +236,8 @@ impl Span {
 
 // Chromium can leave keyboard focus on a link or in the composer while the
 // Document owns a selection in the transcript. Ask only for GetSelection
-// along the hit/focus ancestor chains. Never enumerate children or read a
-// DocumentRange, control value or accessible name.
+// on the hit, focus, text container or ancestors. Never enumerate children
+// or read a DocumentRange, control value or accessible name.
 fn locate(
     client: &IUIAutomation2,
     focus: &IUIAutomationElement,
@@ -271,8 +271,22 @@ fn locate(
             return Some(result);
         }
         let until = Instant::now() + Duration::from_millis(700);
-        let walker = client.ControlViewWalker().ok()?;
         let mut node = hit.unwrap_or_else(|| focus.clone());
+        // A link or inline object may refer directly to a text provider
+        // that is missing from the filtered Control View ancestor chain.
+        // TextContainer identifies the provider, not the object's own text.
+        if let Ok(child) =
+            node.GetCurrentPatternAs::<IUIAutomationTextChildPattern>(UIA_TextChildPatternId)
+            && let Ok(container) = child.TextContainer()
+        {
+            confirmed(&container, target)?;
+            if target.accepts(Target::current())
+                && let Some(result) = inspect(&container)
+            {
+                return Some(result);
+            }
+        }
+        let walker = client.ControlViewWalker().ok()?;
         for _ in 0..16 {
             if Instant::now() >= until || !target.accepts(Target::current()) {
                 return None;
