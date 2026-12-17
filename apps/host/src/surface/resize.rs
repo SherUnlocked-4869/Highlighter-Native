@@ -211,7 +211,12 @@ pub(super) fn cursor(hwnd: HWND, verify_hit: bool) -> bool {
             if let Some(pointer) = c.control_cursor(point) {
                 return Some(pointer);
             }
-            if c.pinned || c.editor.composing || !c.editing || !foreground {
+            if c.pinned {
+                // Pinned images use the arrow cursor. OCR/annotation controls
+                // keep the hand; text-mark mode sets I-beam before this fallback.
+                return Some(if c.button(point).is_some() { IDC_HAND } else { IDC_ARROW });
+            }
+            if c.editor.composing || !c.editing || !foreground {
                 return None;
             }
             let side = if let Some(drag) = &c.editor.adjusting {
