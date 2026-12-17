@@ -31,6 +31,7 @@ impl Home {
             7 => Some(&self.general.scroll),
             8 => Some(&self.system.scroll),
             9 => Some(&self.usage_scroll),
+            10 => Some(&self.local_search_scroll),
             _ => None,
         }
     }
@@ -52,6 +53,12 @@ impl Home {
         if page == 9 {
             if let Some(usage) = &self.usage {
                 usage.update(cx, |usage, cx| usage.focus_hit(name, w, cx));
+            }
+            return;
+        }
+        if page == 10 {
+            if let Some(settings) = &self.local_search {
+                settings.update(cx, |settings, cx| settings.focus_hit(name, w, cx));
             }
             return;
         }

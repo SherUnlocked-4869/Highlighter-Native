@@ -81,6 +81,7 @@ mod output;
 use general::rgb;
 use output::Folder;
 mod history;
+mod local_search;
 mod models;
 mod ocr;
 mod prompts;
@@ -92,7 +93,7 @@ mod usage;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 10] = [
+const PAGES: [(&str, &str); 11] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
@@ -103,6 +104,7 @@ const PAGES: [(&str, &str); 10] = [
     ("通用", "\u{e713}"),
     ("系统与数据", "\u{e950}"),
     ("用量", "\u{e9d9}"),
+    ("本地搜索", "\u{e721}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const SHORTCUTS_TAB: usize = 2;
@@ -154,6 +156,12 @@ const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
         (REGION_FOCUS, "当前焦点窗口", "捕获当前活动窗口", "\u{e737}"),
     ],
     &[
+        (
+            LOCAL_SEARCH,
+            "本地搜索",
+            "使用 Everything 快速查找本机文件并打开或定位",
+            "\u{e721}",
+        ),
         (
             CLIPBOARD,
             "剪贴板历史",
@@ -257,6 +265,8 @@ struct Home {
     models: Option<Entity<models::Models>>,
     usage: Option<Entity<usage::Usage>>,
     usage_scroll: gpui::ScrollHandle,
+    local_search: Option<Entity<local_search::Page>>,
+    local_search_scroll: gpui::ScrollHandle,
     prompts: Option<prompts::Prompts>,
     clips: history::Controls,
     draft: Option<u32>,
@@ -632,6 +642,12 @@ impl Home {
                     (8, 0, "导出诊断包"),
                     (8, 0, "清除截图历史"),
                     (8, 0, "恢复默认设置"),
+                    (10, 0, "运行状态"),
+                    (10, 0, "打开搜索窗口"),
+                    (10, 0, "匹配路径"),
+                    (10, 0, "单次结果上限"),
+                    (10, 0, "自动启动内置 Everything"),
+                    (10, 0, "搜索分类"),
                 ] {
                     let keywords = match name {
                         "其它" => "其他 桌面工具",
@@ -664,7 +680,7 @@ impl Home {
                         "截图带光标" => "鼠标 指针 光标 cursor",
                         "截图时隐藏主界面" => "截图时包含主界面",
                         "文件命名模板" => "文件名 name template",
-                        "识别模型" | "运行状态" => "文本识别 文字识别 PaddleOCR v4 简体中文 英文 Windows OCR 语言包 回退 fallback language pack",
+                        "识别模型" | "运行状态" if page == 3 => "文本识别 文字识别 PaddleOCR v4 简体中文 英文 Windows OCR 语言包 回退 fallback language pack",
                         "文字方向检测" => "文本识别 文字识别 OCR PaddleOCR 角度 旋转 方向偵測 orientation angle rotation",
                         "启动时预热 OCR" => "文本识别 文字识别 PaddleOCR 热启动 熱啟動 预热 預熱 hot start preload warmup",
                         "最低置信度" => "文本识别 文字识别 OCR PaddleOCR 最小置信度 信賴度 阈值 過濾 confidence threshold",
@@ -673,6 +689,10 @@ impl Home {
                         "滚轮调透明度" => "贴图 Ctrl 鼠标 透明度 opacity",
                         "截图导出目录" => "保存目录 save directory",
                         "截图历史存储目录" => "历史目录 保存路径 history directory",
+                        "运行状态" | "打开搜索窗口" | "匹配路径" | "单次结果上限"
+                        | "自动启动内置 Everything" | "搜索分类" => {
+                            "Everything 本地搜索 文件搜索 搜索窗口 快捷键 Alt+F 匹配路径 结果上限 分类 category"
+                        }
                         _ => "",
                     };
                     add(page, tab, name, keywords);
@@ -739,6 +759,8 @@ impl Home {
             models: None,
             usage: None,
             usage_scroll: gpui::ScrollHandle::new(),
+            local_search: None,
+            local_search_scroll: gpui::ScrollHandle::new(),
             prompts: None,
             clips: history::Controls::new(w, cx),
             draft: None,
@@ -785,6 +807,7 @@ impl Home {
                     | REGION_LONG
                     | REGION_FULL
                     | REGION_FOCUS
+                    | LOCAL_SEARCH
             ) || (cmd & 0xff == REGION_DELAY && cmd >> 8 <= u16::MAX as usize)
             {
                 let mut pid = 0;
@@ -895,6 +918,11 @@ impl Home {
         {
             usage.update(cx, |usage, cx| usage.leave(cx));
         }
+        if self.page == 10 && page != 10
+            && let Some(settings) = &self.local_search
+        {
+            settings.update(cx, |settings, cx| settings.leave(cx));
+        }
         self.highlight = None;
         self.capture_form.ocr.pending_hit = None;
         self.delay = None;
@@ -943,6 +971,18 @@ impl Home {
                 usage.update(cx, |usage, cx| usage.show(w, cx));
             }
         }
+        if page == 10 {
+            if self.local_search.is_none() {
+                let home = cx.entity().downgrade();
+                let settings = cx.new(|cx| local_search::Page::new(w, cx, home));
+                self.local_search_scroll = settings.read(cx).scroll_handle();
+                self.local_search = Some(settings);
+            }
+            if let Some(settings) = &self.local_search {
+                self.local_search_scroll = settings.read(cx).scroll_handle();
+                settings.update(cx, |settings, cx| settings.show(w, cx));
+            }
+        }
         if page == 2 {
             self.refresh_counts(w);
         }
@@ -978,7 +1018,7 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for page in [0, 6, 1, 2, 9, 7, 3, 4, 8, 5] {
+        for page in [0, 6, 1, 10, 2, 9, 7, 3, 4, 8, 5] {
             let (label, mark) = PAGES[page];
             let label = tr(label);
             if matches!(page, 1 | 7 | 6) {
@@ -1137,6 +1177,7 @@ impl Home {
             4 => box_.children(self.models.iter().cloned()),
             7 => self.general_page(box_, cx),
             8 => self.system_page(box_, cx),
+            10 => box_.children(self.local_search.iter().cloned()),
             _ => box_
                 .child(title("Highlighter"))
                 .child(note(format!("Highlighter Native  {VERSION}"))),
