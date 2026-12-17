@@ -181,10 +181,16 @@ fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
             return Polyline(dc, points.as_ptr(), points.len() as i32) != 0;
         }
         // Create a single stroke mask, so a highlighter never darkens its own bends.
+        // WidenPath outlines a thick polyline as overlapping segment and join
+        // contours. The default ALTERNATE fill rule cancels those overlaps into
+        // holes when the path becomes a region (SelectClipPath -> PathToRegion).
+        // WINDING keeps the whole widened stroke solid. render_item wraps this in
+        // SaveDC/RestoreDC, so the temporary fill mode is restored afterwards.
         if BeginPath(dc) == 0
             || Polyline(dc, points.as_ptr(), points.len() as i32) == 0
             || EndPath(dc) == 0
             || WidenPath(dc) == 0
+            || SetPolyFillMode(dc, WINDING) == 0
             || SelectClipPath(dc, RGN_AND) == 0
         {
             AbortPath(dc);
