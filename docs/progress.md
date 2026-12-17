@@ -1,6 +1,15 @@
 # 开发进度 · Windows 11 x64
 
-## 2026-12-17 · 截图工具栏区域录制（源码已接入，未打包）
+## 2026-12-17 · 重新构建 0.9.3 Setup（含区域录制、本地搜索与录屏）
+
+按用户「构建setup安装包」在 `a030578`（程序源码 `186f027`）上集中构建。版本号仍为 0.9.3；未运行测试/CI，未启动应用或安装程序，未推送。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-17 23:38` · **32,126,303 字节** · 未签名。SHA-256 `1cd39c52a4df72f6dbcc43aab2f8b27cca468f0d9fe6ac8494751114d487c9d2`，与同名校验文件一致；ProductVersion 0.9.3。
+- 离线 Release 编译四个入口：`highlighter-native`、`highlighter-host`、`selection-toolbar`（`paste-lab`）与独立工作区 `highlighter-ocr`。`tools/setup/build.ps1 -VerifyPayload` 用 7-Zip 解包并核对 **14 项载荷哈希** 通过；第三方声明 **284 个 crate、210 份文本**，geo-types v0.7.19 与 seahash v4.1.0 仍缺独立许可文件。
+- 新包含[截图工具栏区域录制](region-recording-handoff.md)、本地搜索、录屏工作台/控制条/暂停/系统声音、悬浮筛选与四项反馈修复。构建前将 20:01 的 `51dd551` 包（31,846,807 字节、摘要 `a5f64d6a…`）原样移存 `dist/history/0.9.3-51dd551/`。
+- **待确认**：新包尚未安装或实机验证；区域录制、本地搜索与录屏的所有实机行为待用户确认。
+
+## 2026-12-17 · 截图工具栏区域录制（源码已接入；后纳入 23:38 的 0.9.3 包）
 
 按[区域录制专项交接](region-recording-handoff.md)把普通桌面截图选区接到现有全屏录屏引擎，版本仍为 0.9.3。**未启动应用/WGC/WASAPI/FFmpeg，未做实机采录或 UI 验证，未构建、安装、打包或推送；20:01 的 0.9.3 安装包不含本功能，全部交互与采集结果待实机确认。**
 
