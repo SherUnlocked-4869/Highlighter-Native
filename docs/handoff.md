@@ -8,7 +8,7 @@
 
 > 阅读 `F:\workspace\Highlighter-Native\AGENTS.md` 和 `F:\workspace\Highlighter-Native\docs\handoff.md`，继续自主开发。优先处理我新增的实机反馈。没有新反馈时，按后续优先级从截图与文档继续。对照原版当前源码，保持交互和界面样式，排除设备电量页。资源优先用于功能开发，跳过测试和 CI，不启动、不安装，重要节点可集中构建打包。按功能小粒度本地提交，未经我另行要求不推送。
 
-**最近一次推送**　2026-12-17 已将 `9d9a913..41f04d9` 共 444 个提交推送至 [GitHub main](https://github.com/SherUnlocked-4869/Highlighter-Native/commit/41f04d9a3e43ec8fcee9130cd0762ea26e7e782a)。0.9.0 至 0.9.2 仅在本地提交。不要为换会话重新打包或重复推送。
+**最近一次推送**　2026-12-17 按用户指令将 [0.9.0 至 0.9.2 的 33 个本地提交](https://github.com/SherUnlocked-4869/Highlighter-Native/compare/41f04d9...e345606)及本次交接更新一并推送至 [GitHub main](https://github.com/SherUnlocked-4869/Highlighter-Native/tree/main)。安装包和校验文件仍只保留在本机。下文各版本的「未推送」记录反映当时的交付状态。不要为换会话重新打包或重复推送。
 
 **设备电量页已按用户要求排除。** 不开发该页，不添加导航占位或设置搜索入口，不列入待办和覆盖率统计。视频录制、独立 AI 对话页和独立翻译页继续排除。保留划词翻译、解释与追问、截图翻译、模型设置和翻译代理。
 
