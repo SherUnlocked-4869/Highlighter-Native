@@ -344,7 +344,15 @@ impl Store {
             data.detail_scan_at = None;
             Ok(())
         })?;
-        let _ = fs::remove_file(self.dir.join(SNAPSHOT_FILE));
+        // Saving the empty ledger above copied the pre-clear document to
+        // usage.json.bak. Clearing must not leave that old copy behind.
+        for name in [BACKUP_FILE, SNAPSHOT_FILE] {
+            match fs::remove_file(self.dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(())
     }
 
@@ -372,3 +380,39 @@ pub fn clear_snapshots_file(dir: &Path) -> Result<(), StoreError> {
 }
 
 pub fn _unused_detail_status(_: DetailStatus) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::types::Bucket;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir() -> PathBuf {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("highlighter-store-test-{}-{serial}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn clear_removes_ledger_backup_and_snapshots() {
+        let dir = temp_dir();
+        let store = Store::at(dir.clone());
+        let data = UsageData {
+            buckets: vec![Bucket { source: Source::Codex, model: "m".into(), hour_start: 1_700_000_000, totals: Totals { total_tokens: 7, ..Default::default() }, usage_precision: None }],
+            ..Default::default()
+        };
+        store.save(&data).unwrap();
+        store.save(&data).unwrap();
+        assert!(dir.join("usage.json.bak").exists());
+        store.save_snapshots_raw(b"[]").unwrap();
+        assert!(dir.join("snapshots.json").exists());
+        store.clear_usage().unwrap();
+        assert!(!dir.join("usage.json.bak").exists());
+        assert!(!dir.join("snapshots.json").exists());
+        assert!(store.load().unwrap().buckets.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
