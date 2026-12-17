@@ -8,7 +8,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "截图时隐藏主界面" => ("Hide main window during capture", "截圖時隱藏主介面"),
         "退出" => ("Quit", "結束"),
         "快速保存到截图导出目录" => ("Quick save to capture folder", "快速儲存至截圖匯出目錄"),
-        "截图工具栏显示取色" => ("Show colour picker in capture toolbar", "截圖工具列顯示取色"),
         "Highlighter Native · 快捷键注册失败" => ("Highlighter Native · Shortcut registration failed", "Highlighter Native · 快速鍵註冊失敗"),
         "Highlighter · 单击截图，双击打开主界面" => ("Highlighter · Click to capture, double-click to open", "Highlighter · 按一下截圖，按兩下開啟主介面"),
         "请从开始菜单重新打开 Highlighter Native。" => ("Reopen Highlighter Native from the Start menu.", "請從開始功能表重新開啟 Highlighter Native。"),

@@ -295,8 +295,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             "截图"
         });
         let pins = surface::through_pins(hwnd);
-        let valid = AppendMenuW(m, MF_STRING, 1, caption("打开主界面").as_ptr()) != 0
-            && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture.as_ptr()) != 0
+        let valid = AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture.as_ptr()) != 0
             && surface::modes::append(m, game)
             && image_pin::file::append(m, game)
             && pins.iter().enumerate().all(|(index, (id, _, w, h))| {
@@ -326,6 +325,16 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             }
             && AppendMenuW(
                 m,
+                if STATE.with_borrow(|s| s.fast_save) {
+                    MF_CHECKED
+                } else {
+                    MF_STRING
+                },
+                13,
+                caption("快速保存到截图导出目录").as_ptr(),
+            ) != 0
+            && AppendMenuW(
+                m,
                 if STATE.with_borrow(|s| s.include_home) {
                     MF_STRING
                 } else {
@@ -340,31 +349,8 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 10,
                 caption("游戏模式").as_ptr(),
             ) != 0
+            && AppendMenuW(m, MF_STRING, 1, caption("打开主界面").as_ptr()) != 0
             && AppendMenuW(m, MF_STRING, 3, caption("退出").as_ptr()) != 0;
-        if valid {
-            InsertMenuW(
-                m,
-                11,
-                if STATE.with_borrow(|s| s.fast_save) {
-                    MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                13,
-                caption("快速保存到截图导出目录").as_ptr(),
-            );
-            InsertMenuW(
-                m,
-                11,
-                if STATE.with_borrow(|s| s.hide_picker) {
-                    MF_STRING
-                } else {
-                    MF_CHECKED
-                },
-                12,
-                caption("截图工具栏显示取色").as_ptr(),
-            );
-        }
         let mut action = 0;
         let mut previous = None;
         let target = GetForegroundWindow();
@@ -396,7 +382,6 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 home::set_game(hwnd, !game);
             }
             11 => preferences::capture_option(home::INCLUDE_HOME),
-            12 => preferences::capture_option(home::SHOW_PICKER),
             13 => preferences::capture_option(home::FAST_SAVE),
             image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
