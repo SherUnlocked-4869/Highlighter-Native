@@ -341,6 +341,45 @@ pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &
     send(&bytes, RESTORE)
 }
 
+// Unselected modules stay local. Preserve them byte-for-byte, even if an
+// index is from an older version or exceeds the limit for a new backup.
+fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'static str> {
+    let root = local_root()?;
+    for module in Module::ALL {
+        if module == Module::Settings || replacing.is_some_and(|info| info.contains(module)) {
+            continue;
+        }
+        let dir = root.join(module.folder());
+        if !dir.try_exists().map_err(|_| BROKEN)? {
+            continue;
+        }
+        let _guard = files::lock(&dir).map_err(|_| BROKEN)?;
+        stage.folder(module)?;
+        for item in fs::read_dir(&dir).map_err(|_| BROKEN)? {
+            let item = item.map_err(|_| BROKEN)?;
+            let raw = item.file_name();
+            let Some(name) = raw.to_str().filter(|name| keep(module.folder(), name)) else {
+                continue;
+            };
+            stage.preserve(&item.path(), module.folder(), name)?;
+        }
+    }
+    let log = root.join("run.log");
+    if log.try_exists().map_err(|_| BROKEN)? {
+        stage.preserve(&log, "", "run.log")?;
+    }
+    Ok(())
+}
+
+pub(super) fn migrate(dest: &Path) -> Result<(), &'static str> {
+    destination(dest)?;
+    let mut stage = Stage::new(dest.to_owned(), false)?;
+    preserve(&mut stage, None)?;
+    profile::publish(Some(dest), None, false)?;
+    stage.commit();
+    Ok(())
+}
+
 // After the UI, clipboard and gallery writers stop, re-open the exact
 // manifest the user approved. An empty module never clears existing data.
 pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
@@ -358,26 +397,9 @@ pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
         return profile::publish(None, Some(values), false);
     };
     check_destination(&source, &dest)?;
-    let root = local_root()?;
     let mut stage = Stage::new(dest.clone(), false)?;
     info.transfer(&source, Some(&mut stage))?;
-    for module in Module::ALL {
-        if module == Module::Settings || info.contains(module) {
-            continue;
-        }
-        let dir = root.join(module.folder());
-        if let Some(library) = Library::collect(module, dir, "HN1-".into())? {
-            library.copy(&mut stage, &mut Vec::new())?;
-        }
-    }
-    let log = root.join("run.log");
-    if log.try_exists().map_err(|_| BROKEN)? {
-        let mut input = files::open(&log).map_err(|_| BROKEN)?;
-        let mut output = stage.file("", "run.log")?;
-        io::copy(&mut input, &mut output)
-            .and_then(|_| output.sync_all())
-            .map_err(|_| BROKEN)?;
-    }
+    preserve(&mut stage, Some(&info))?;
     profile::publish(
         Some(&dest),
         info.settings.as_ref(),

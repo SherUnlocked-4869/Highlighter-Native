@@ -343,6 +343,19 @@ impl Stage {
     pub fn commit(mut self) {
         self.committed = true;
     }
+    pub fn preserve(&mut self, src: &Path, folder: &str, name: &str) -> Result<(), &'static str> {
+        let mut input = open(src).map_err(|_| BROKEN)?;
+        let meta = input.metadata().map_err(|_| BROKEN)?;
+        let mut output = self.file(folder, name)?;
+        if io::copy(&mut input, &mut output).map_err(|_| COPY)? != meta.len() {
+            return Err(COPY);
+        }
+        // OCR indexes validate original mtimes. Conversations sort by mtime.
+        meta.modified()
+            .and_then(|m| output.set_modified(m))
+            .and_then(|_| output.sync_all())
+            .map_err(|_| COPY)
+    }
 }
 impl Drop for Stage {
     fn drop(&mut self) {

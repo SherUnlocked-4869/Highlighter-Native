@@ -150,55 +150,9 @@ fn keep(folder: &str, name: &str) -> bool {
         _ => false,
     }
 }
-fn copy_file(source: &Path, dest: &Path) -> io::Result<()> {
-    let mut input = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(source)?;
-    let meta = input.metadata()?;
-    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut output = fs::File::create_new(dest)?;
-    if io::copy(&mut input, &mut output)? != meta.len() {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    // Capture OCR indexes and the recent conversation list depend on this.
-    output.set_modified(meta.modified()?)?;
-    output.sync_all()
-}
-fn migrate(to: &Path) -> io::Result<()> {
-    let root = data_root()?;
-    ensure_directory(&root)?;
-    for folder in ["Captures-v1", "Conversations-v1", "History-v1"] {
-        let src = root.join(folder);
-        if !src.try_exists()? {
-            continue;
-        }
-        if !directory(&src)? {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let dst = to.join(folder);
-        fs::create_dir(&dst)?;
-        for item in fs::read_dir(src)? {
-            let item = item?;
-            let name = item.file_name();
-            if name.to_str().is_some_and(|n| keep(folder, n)) {
-                copy_file(&item.path(), &dst.join(name))?;
-            }
-        }
-    }
-    if root.join("run.log").try_exists()? {
-        copy_file(&root.join("run.log"), &to.join("run.log"))?;
-    }
-    if !preferences::set_binary(KEY, &encode(to)) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
 pub(crate) fn finish(change: Change) {
     let result = match change {
-        Change::Move(path) => destination(&path).and_then(|_| migrate(&path).map_err(|_| BROKEN)),
+        Change::Move(path) => backup::migrate(&path),
         Change::Restore(request) => backup::restore(request),
         Change::Reset => profile::reset(),
     };
