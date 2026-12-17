@@ -6,7 +6,7 @@
 
 - `7deaa5e` 设置存储 `LocalSearchV1`：匹配路径（默认开）、结果上限 600（100–2000，失焦/Enter 保存）、八种排序、分类校验/草稿、占位内置开关，纳入备份白名单与恢复默认清理。
 - `4b6021b` 宿主 Everything 只读 IPC 与文件操作：候选枚举/排序、QUERY2W 响应校验、未运行/通信异常/加载中/就绪（含空索引）、24 组查询缓存、通信失败重选一次；打开/定位/受限 Quick Look；新增 `LOCAL_SEARCH=58`、默认 Alt+F、托盘/快捷功能/宿主子进程生命周期，游戏模式门控。
-- `1d2706a`、`83317ef` 独立 `--local-search-ui` 面板：按鼠标所在工作区定位、840×620/最小620×420、颜色与深浅主题、三语提示、60ms 防抖、双路查询合并、旧序号丢弃、分类标签、排序、匹配路径、每页 30 条滚动/向下追加、行内定位/复制路径、Enter/双击打开、Ctrl+Enter 定位、Esc 层叠关闭、Space 预览随选择更新、失焦隐藏及 60 秒回收。
+- `1d2706a`、`83317ef`、`139bc71` 独立 `--local-search-ui` 面板：按鼠标所在工作区定位、840×620/最小620×420、颜色与深浅主题、三语提示、60ms 防抖、双路查询合并、旧序号丢弃、分类标签、排序、匹配路径、每页 30 条滚动/向下追加、行内定位/复制路径、Enter/双击打开、Ctrl+Enter 定位、Esc 层叠关闭、Space 预览随选择更新、失焦隐藏及 60 秒回收；修正滚动追加方向判断。
 - `b9fcbdb` 主窗页号 10 设置页：状态/重新检查、打开窗口、匹配路径、结果上限、内置服务说明、分类增删/保存/恢复、Ctrl+K 定位；导航位于「划词工具」与「剪贴板历史」之间。
 - 有限离线验证：`cargo test -p highlighter-host --lib local_search:: --offline` = 5 passed；`cargo test -p highlighter-host --lib settings::search:: --offline` = 1 passed；`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用警告）。未跑 UI/全仓测试、CI、自动化或真实 Everything，未启动/安装/制包。
 - 未完成/差异：本机未随包提供 Everything，内置启动开关只保存偏好；未做逐文件 Shell 图标、文件拖出、Markdown/代码富文本/avif 图片预览（回退元数据）。IPC 实连、面板布局焦点、前景切换、DPI/深浅色和预览需用户实机确认。
