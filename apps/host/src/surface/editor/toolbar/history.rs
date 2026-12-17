@@ -88,7 +88,7 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
         SetTextColor(dc, 0xffffff);
         DrawTextW(
             dc,
-            wide("本次不存历史").as_mut_ptr(),
+            wide(tr("本次不存历史")).as_mut_ptr(),
             -1,
             &mut area,
             DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
@@ -106,7 +106,7 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
             InflateRect(&mut bounds, -8, -5);
             DrawTextW(
                 dc,
-                wide(label).as_mut_ptr(),
+                wide(tr(label)).as_mut_ptr(),
                 -1,
                 &mut bounds,
                 DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,

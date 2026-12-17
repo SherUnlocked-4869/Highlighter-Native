@@ -23,7 +23,7 @@ impl Frame {
             SetBkMode(dc, OPAQUE as _);
             SetBkColor(dc, 0x35271c);
             SetTextColor(dc, 0xffffff);
-            let label = wide("拖动框选要补识别的文字    Esc 取消");
+            let label = wide(tr("拖动框选要补识别的文字    Esc 取消"));
             let y = if r.y < 30 && self.origin.is_some() {
                 (screen.h - 24).max(0)
             } else {

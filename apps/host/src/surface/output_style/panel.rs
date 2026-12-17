@@ -57,7 +57,7 @@ fn fill(dc: HDC, box_: RECT, color: u32) {
     }
 }
 fn label(dc: HDC, mut bounds: RECT, text: &str, align: u32, color: u32) {
-    let mut text = wide(text);
+    let mut text = wide(tr(text));
     unsafe {
         SetTextColor(dc, colorref(color));
         DrawTextW(
@@ -223,11 +223,11 @@ impl Panel {
         }
         fill(dc, rect(0, 0, W, H), 0x45454c);
         fill(dc, rect(1, 1, W - 2, H - 2), 0x17171a);
-        label(dc, rect(12, 6, 68, 22), "成品样式", DT_LEFT, 0xffffff);
+        label(dc, rect(12, 6, 91, 22), "成品样式", DT_LEFT, 0xffffff);
         label(
             dc,
-            rect(80, 6, 193, 22),
-            &format!("成品尺寸 {} × {}", plan.w, plan.h),
+            rect(104, 6, 169, 22),
+            &format!("{} {} × {}", tr("成品尺寸"), plan.w, plan.h),
             DT_RIGHT,
             0xbcbcc4,
         );

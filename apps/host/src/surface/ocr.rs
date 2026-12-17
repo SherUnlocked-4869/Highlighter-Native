@@ -256,7 +256,8 @@ impl View {
                 SetBkMode(dc, OPAQUE as _);
                 SetBkColor(dc, 0x302118);
                 SetTextColor(dc, 0xffffff);
-                TextOutW(dc, 4, 4, w!("正在识字…"), 5);
+                let label = wide(tr("正在识字…"));
+                TextOutW(dc, 4, 4, label.as_ptr(), label.len() as i32 - 1);
             } else if let Some(result) = self.result.as_ref() {
                 if self.plain.is_null() {
                     SetDCBrushColor(dc, 0xfff3e4);
@@ -273,6 +274,12 @@ impl View {
                     return;
                 }
                 let tools = self.hovered || !self.plain.is_null();
+                // Compact controls keep the same hit targets at every zoom.
+                // The recognition layer above always uses its own text size.
+                let english = platform_win::locale::current() == platform_win::locale::Language::English;
+                if english {
+                    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+                }
                 for (action, label, mut r) in self.controls(screen).filter(|_| tools) {
                     SetDCBrushColor(dc, 0x262120);
                     FillRect(dc, &r, GetStockObject(DC_BRUSH));
@@ -293,9 +300,17 @@ impl View {
                     SelectObject(dc, GetStockObject(DC_BRUSH));
                     RoundRect(dc, r.left, r.top, r.right, r.bottom, 8, 8);
                     SetTextColor(dc, 0xffffff);
+                    let caption = match label {
+                        "退出" => pick("退出", "Exit", "退出"),
+                        "查看完整译文" if english => "Full translation",
+                        "文字标注" if english => "Annotate",
+                        "翻译" if english && r.right - r.left < 60 => "Trans.",
+                        "原文" if english && r.right - r.left < 40 => "Src",
+                        _ => tr(label),
+                    };
                     DrawTextW(
                         dc,
-                        wide(label).as_mut_ptr(),
+                        wide(caption).as_mut_ptr(),
                         -1,
                         &mut r,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
@@ -303,9 +318,9 @@ impl View {
                 }
                 if let Some((done, total)) = self.progress {
                     let label = if screen.w < 166 {
-                        format!("{done}/{total} 段")
+                        platform_win::tr_format!("{done}/{total} 段", "{done}/{total}", "{done}/{total} 段")
                     } else {
-                        format!("正在翻译 · {done}/{total} 段")
+                        platform_win::tr_format!("正在翻译 · {done}/{total} 段", "Translating · {done}/{total}", "正在翻譯 · {done}/{total} 段")
                     };
                     let mut bounds = RECT {
                         left: 0,

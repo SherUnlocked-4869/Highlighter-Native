@@ -146,7 +146,7 @@ impl Session {
                     SetBkMode(dc, TRANSPARENT as i32);
                     SetTextColor(dc, 0xffffff);
                     dib::select_caption_font(dc);
-                    let mut title = wide("正在编辑历史截图    Ctrl+S 保存新版本    Esc 退出");
+                    let mut title = wide(tr("正在编辑历史截图    Ctrl+S 保存新版本    Esc 退出"));
                     DrawTextW(
                         dc,
                         title.as_mut_ptr(),

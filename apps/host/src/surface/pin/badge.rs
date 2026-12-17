@@ -53,7 +53,7 @@ pub(super) fn show(pin: HWND) {
         let badge = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             CLASS_NAME,
-            w!("退出穿透"),
+            wide(tr("退出穿透")).as_ptr(),
             WS_POPUP,
             a.x,
             a.y,
@@ -121,9 +121,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
                 SetBkMode(dc, TRANSPARENT as _);
                 dib::select_caption_font(dc);
                 let mut label = wide(if r.right >= 136 {
-                    "穿透中 · 悬停退出"
+                    tr("穿透中 · 悬停退出")
                 } else {
-                    "退出"
+                    pick("退出", "Exit", "退出")
                 });
                 DrawTextW(
                     dc,

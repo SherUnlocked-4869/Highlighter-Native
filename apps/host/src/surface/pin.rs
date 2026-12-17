@@ -12,7 +12,7 @@ pub(super) struct Info {
     pub(super) long: Option<Box<long_view::View>>,
     opacity: u8,
     wheel: i32,
-    badge: HWND,
+    pub(super) badge: HWND,
     batch_hidden: bool,
     frame: Option<frame::Shape>,
 }
@@ -175,61 +175,32 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             return;
         }
         let long = long_view::active(hwnd);
-        AppendMenuW(menu, MF_STRING, 17, w!("重新标注"));
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            1,
-            if long {
-                w!("复制原图\tCtrl+C")
-            } else {
-                w!("复制图片\tCtrl+C")
-            },
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            2,
-            if long {
-                w!("保存原图…\tCtrl+S")
-            } else {
-                w!("保存图片\tCtrl+S")
-            },
-        );
-        AppendMenuW(menu, MF_STRING, 8, w!("识字"));
-        AppendMenuW(menu, MF_STRING, 14, w!("翻译"));
-        AppendMenuW(menu, MF_STRING, 19, w!("文字标注"));
-        AppendMenuW(menu, MF_STRING, 12, w!("表格识别"));
-        AppendMenuW(menu, MF_STRING, 18, w!("二维码识别"));
-        AppendMenuW(menu, MF_STRING, 13, w!("拆图…"));
+        let item = |id, label: &str| {
+            AppendMenuW(menu, MF_STRING, id, wide(tr(label)).as_ptr());
+        };
+        item(17, "重新标注");
+        item(1, if long { "复制原图\tCtrl+C" } else { "复制图片\tCtrl+C" });
+        item(2, if long { "保存原图…\tCtrl+S" } else { "保存图片\tCtrl+S" });
+        item(8, "识字");
+        item(14, "翻译");
+        item(19, "文字标注");
+        item(12, "表格识别");
+        item(18, "二维码识别");
+        item(13, "拆图…");
         live::menu(hwnd, menu);
         if let Some(switch) = CANVASES.with_borrow(|all| {
             let view = &all.get(&hwnd)?.editor.recognition;
             view.ready().then(|| view.switch_label())
         }) {
             if let Some((action, label)) = switch {
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    if action == Action::Ocr { 15 } else { 16 },
-                    wide(label).as_ptr(),
-                );
+                item(if action == Action::Ocr { 15 } else { 16 }, label);
             }
-            AppendMenuW(menu, MF_STRING, 9, w!("复制全部文字"));
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                10,
-                if switch.is_some() {
-                    w!("查看完整译文")
-                } else {
-                    w!("纯文本")
-                },
-            );
-            AppendMenuW(menu, MF_STRING, 11, w!("隐藏识别结果"));
+            item(9, "复制全部文字");
+            item(10, if switch.is_some() { "查看完整译文" } else { "纯文本" });
+            item(11, "隐藏识别结果");
         }
-        AppendMenuW(menu, MF_STRING, 3, w!("收录识字\tCtrl+Shift+O"));
-        AppendMenuW(menu, MF_STRING, 4, w!("恢复原始大小\tCtrl+0"));
+        item(3, "收录识字\tCtrl+Shift+O");
+        item(4, "恢复原始大小\tCtrl+0");
         let opacity_menu = CreatePopupMenu();
         if !opacity_menu.is_null() {
             for n in [100, 75, 50, 25] {
@@ -245,20 +216,20 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
                     wide(&format!("{n}%")).as_ptr(),
                 );
             }
-            if AppendMenuW(menu, MF_POPUP, opacity_menu as usize, w!("透明度")) == 0 {
+            if AppendMenuW(menu, MF_POPUP, opacity_menu as usize, wide(tr("透明度")).as_ptr()) == 0 {
                 DestroyMenu(opacity_menu);
             }
         }
         let pass = CreatePopupMenu();
         if !pass.is_null()
-            && (AppendMenuW(pass, MF_STRING, 5, w!("开启")) == 0
-                || AppendMenuW(pass, MF_CHECKED, 6, w!("关闭")) == 0
-                || AppendMenuW(menu, MF_POPUP, pass as usize, w!("点击穿透")) == 0)
+            && (AppendMenuW(pass, MF_STRING, 5, wide(tr("开启")).as_ptr()) == 0
+                || AppendMenuW(pass, MF_CHECKED, 6, pick(w!("关闭"), w!("Off"), w!("關閉"))) == 0
+                || AppendMenuW(menu, MF_POPUP, pass as usize, wide(tr("点击穿透")).as_ptr()) == 0)
         {
             DestroyMenu(pass);
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
-        AppendMenuW(menu, MF_STRING, 7, w!("关闭贴图\tEsc"));
+        item(7, "关闭贴图\tEsc");
         let command = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_WORKAREA,

@@ -48,7 +48,7 @@ impl Source {
         let mut text = [0u16; 96];
         let len = unsafe { GetWindowTextW(self.window as HWND, text.as_mut_ptr(), 96) };
         if len == 0 {
-            "窗口".into()
+            tr("窗口").into()
         } else {
             String::from_utf16_lossy(&text[..len as usize]).replace(['\r', '\n'], " ")
         }
@@ -144,12 +144,15 @@ unsafe extern "system" fn visit(hwnd: HWND, context: isize) -> i32 {
 }
 
 fn confirm(hwnd: HWND, src: Source) -> bool {
-    let message = wide(&format!(
+    let message = wide(&platform_win::tr_format!(
         "选区跨出「{}」的客户区。跟随其 {} × {} 像素的交集？",
+        "The selection extends beyond “{}”. Follow the {} × {} px overlap?",
+        "選取範圍超出「{}」的用戶端區域。跟隨其 {} × {} 像素的交集？",
         src.title(),
         src.crop.w,
         src.crop.h
     ));
+    let title = wide(tr("实时贴图"));
     unsafe {
         // TaskDialogIndirect is available only with version 6 common controls.
         // Resolve it lazily so the ordinary host has no new loader requirement.
@@ -163,16 +166,17 @@ fn confirm(hwnd: HWND, src: Source) -> bool {
                 *mut i32,
                 *mut i32,
             ) -> i32 = std::mem::transmute(function);
+            let follow = wide(tr("跟随窗口"));
             let button = TASKDIALOG_BUTTON {
                 nButtonID: 100,
-                pszButtonText: w!("跟随窗口"),
+                pszButtonText: follow.as_ptr(),
             };
             let config = TASKDIALOGCONFIG {
                 cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
                 hwndParent: hwnd,
                 dwFlags: TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION,
                 dwCommonButtons: TDCBF_CANCEL_BUTTON,
-                pszWindowTitle: w!("实时贴图"),
+                pszWindowTitle: title.as_ptr(),
                 pszContent: message.as_ptr(),
                 cButtons: 1,
                 pButtons: &button,
@@ -187,7 +191,7 @@ fn confirm(hwnd: HWND, src: Source) -> bool {
         MessageBoxW(
             hwnd,
             message.as_ptr(),
-            w!("实时贴图"),
+            title.as_ptr(),
             MB_OKCANCEL | MB_ICONQUESTION,
         ) == IDOK
     }

@@ -304,7 +304,7 @@ fn tip_bounds(screen: Area, bar: Area, r: RECT, width: i32) -> RECT {
 
 fn tooltip(dc: HDC, screen: Area, bar: Area, r: RECT, label: &str) {
     unsafe {
-        let mut label = wide(label);
+        let mut label = wide(tr(label));
         let mut size = windows_sys::Win32::Foundation::SIZE::default();
         if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
             return;
@@ -366,7 +366,7 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
                 } else {
                     MF_STRING
                 };
-                AppendMenuW(m, flags, 1 + i, wide(label).as_ptr());
+                AppendMenuW(m, flags, 1 + i, wide(tr(label)).as_ptr());
             }
             Some(c.bmp)
         });
@@ -597,7 +597,7 @@ impl Canvas {
             dirty(rect);
             // A conservative bound for the fixed 18 px caption font avoids
             // acquiring another DC to measure text on every mouse transition.
-            let width = label.chars().count() as i32 * 24;
+            let width = tr(label).chars().count() as i32 * 24;
             dirty(tip_bounds(self.screen, layout.outer, rect, width));
         }
     }
@@ -783,7 +783,7 @@ impl Canvas {
                 let drawn = icons::paint(dc, r, action, color, accent, self.editor.strip_dpi);
                 if !drawn {
                     SetTextColor(dc, color);
-                    let mut short = wide(&label.chars().take(2).collect::<String>());
+                    let mut short = wide(&tr(label).chars().take(2).collect::<String>());
                     DrawTextW(
                         dc,
                         short.as_mut_ptr(),
@@ -801,11 +801,12 @@ impl Canvas {
                 && let Some(((x, y), color)) = self.editor.sample
             {
                 let label = wide(&format!(
-                    "{}   RGB({}, {}, {})   Enter 复制",
+                    "{}   RGB({}, {}, {})   Enter {}",
                     hex(color),
                     color & 255,
                     (color >> 8) & 255,
-                    (color >> 16) & 255
+                    (color >> 16) & 255,
+                    tr("复制")
                 ));
                 SetBkMode(dc, OPAQUE as _);
                 SetBkColor(dc, 0x302118);

@@ -187,12 +187,17 @@ impl Bar {
                 && let Some((_, button, _)) = self.buttons().find(|(cmd, _, _)| *cmd == command)
             {
                 let label = match command {
-                    Color(_) => "高亮".to_owned(),
-                    Underline => "下划线".to_owned(),
-                    Strike => "删除线".to_owned(),
-                    Width(_) => "线宽".to_owned(),
-                    Clear => "清除选区标注".to_owned(),
-                    ClearAll => format!("清除全部 {} 处标注（可撤销）", state.runs.len()),
+                    Color(_) => tr("高亮").to_owned(),
+                    Underline => tr("下划线").to_owned(),
+                    Strike => tr("删除线").to_owned(),
+                    Width(_) => tr("线宽").to_owned(),
+                    Clear => tr("清除选区标注").to_owned(),
+                    ClearAll => platform_win::tr_format!(
+                        "清除全部 {} 处标注（可撤销）",
+                        "Clear all marks ({}, undoable)",
+                        "清除全部 {} 處標註（可復原）",
+                        state.runs.len()
+                    ),
                 };
                 let w = (label.chars().count() as i32 * 12 + 16).min(scene.screen.w);
                 let x = (button.x + (button.w - w) / 2).clamp(0, scene.screen.w - w);

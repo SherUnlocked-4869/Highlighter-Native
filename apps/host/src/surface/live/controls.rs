@@ -13,8 +13,8 @@ const LEAVE: u32 = 0x02a3;
 impl Live {
     fn status(&self) -> String {
         let status = match self.state {
-            State::Live if self.rate == FLUID => return format!("实时 · 流畅 · {}", self.title),
-            State::Live => return format!("实时 · {} fps · {}", self.rate, self.title),
+            State::Live if self.rate == FLUID => return format!("{} · {}", tr("实时 · 流畅"), self.title),
+            State::Live => return format!("{} · {} fps · {}", tr("实时"), self.rate, self.title),
             State::Waiting => "等待源画面",
             State::Retry => "正在重新连接",
             State::Hidden => "源窗口不可见",
@@ -25,6 +25,7 @@ impl Live {
             State::Paused => "已暂停",
             State::Static => "静态图",
         };
+        let status = tr(status);
         if let Some(t) = self.last_time {
             format!(
                 "{status} · {:02}:{:02}:{:02}",
@@ -79,7 +80,7 @@ impl Live {
 
 pub(in crate::surface) fn menu(hwnd: HWND, menu: HMENU) {
     let item = |id: usize, label: &str, flags: u32| unsafe {
-        AppendMenuW(menu, flags, id, wide(label).as_ptr());
+        AppendMenuW(menu, flags, id, wide(tr(label)).as_ptr());
     };
     if edit(hwnd, |l| {
         if l.state == State::Static {
@@ -213,10 +214,10 @@ impl Panel {
         if visible {
             for (id, text) in l.actions() {
                 let width = match id {
-                    PAUSE | CLOSE => 40,
-                    RESUME => 78,
+                    PAUSE | CLOSE => pick(40, 55, 40),
+                    RESUME => pick(78, 114, 78),
                     RATE => 46,
-                    _ => 66,
+                    _ => pick(66, 80, 66),
                 };
                 if x > left + 4 && x + width > right - 4 {
                     x = left + 4;
@@ -228,7 +229,7 @@ impl Panel {
                     right: (x + width).min(right - 4),
                     bottom: y + 24,
                 };
-                buttons.push((rect, id, text));
+                buttons.push((rect, id, tr(text)));
                 x += width + 4;
             }
         }

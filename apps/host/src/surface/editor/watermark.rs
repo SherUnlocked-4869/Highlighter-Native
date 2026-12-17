@@ -117,7 +117,7 @@ pub(in crate::surface) fn sync(owner: HWND) {
         let child = CreateWindowExW(
             0,
             CLASS,
-            w!("水印"),
+            wide(tr("水印")).as_ptr(),
             WS_CHILD | WS_CLIPCHILDREN,
             a.x,
             a.y,
@@ -224,7 +224,7 @@ fn fields(panel: HWND) -> bool {
             SendMessageW(edit, WM_SETFONT, font as usize, 0);
             SendMessageW(edit, EM_SETLIMITTEXT, limit, 0);
             if id == TEXT {
-                SendMessageW(edit, EM_SETCUEBANNER, 0, w!("输入水印文字") as isize);
+                SendMessageW(edit, EM_SETCUEBANNER, 0, wide(tr("输入水印文字")).as_ptr() as isize);
             }
         }
     }

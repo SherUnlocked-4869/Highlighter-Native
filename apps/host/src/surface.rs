@@ -40,7 +40,10 @@ use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
 mod placement;
 pub use edges::edges;
-use platform_win::{locale::{pick, tr}, secondary, wide};
+use platform_win::{
+    locale::{pick, tr},
+    secondary, wide,
+};
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::{
     Win32::{
@@ -283,20 +286,22 @@ impl Canvas {
     fn draw_guide(&self, dc: HDC, a: Area) {
         let label = if self.editing {
             let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
-                "拖动标注或手柄调整    Delete 删除    "
+                pick("拖动标注或手柄调整    Delete 删除", "Drag marks or handles    Delete to remove", "拖曳標註或控點調整    Delete 刪除")
             } else if self.editor.adjusting.is_some() {
-                "松开确认    Esc 取消调整    "
+                pick("松开确认    Esc 取消调整", "Release to apply    Esc to cancel", "放開確認    Esc 取消調整")
             } else if self.editor.marked() {
-                "Esc 退出    "
+                pick("Esc 退出", "Esc to exit", "Esc 退出")
             } else {
-                "拖边角调整    Ctrl+拖动移动    Esc 退出    "
+                pick("拖边角调整    Ctrl+拖动移动    Esc 退出", "Drag edges to resize    Ctrl+drag to move    Esc to exit", "拖曳邊角調整    Ctrl+拖曳移動    Esc 退出")
             };
-            wide(&format!(
-                "{} × {}    {adjust}F8 文字定位    Shift+单击 新增文字    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+S 保存",
+            wide(&platform_win::tr_format!(
+                "{} × {}    {adjust}    F8 文字定位    Shift+单击 新增文字    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+S 保存",
+                "{} × {}    {adjust}    F8 Text    Shift+click Add text    F2 Pen    F3 Rect    F4 Arrow    F5 Mask    F6 Reselect    F7 Hide tools    Ctrl+Shift+I Collect    Ctrl+Shift+O OCR    Ctrl+C Copy    Ctrl+S Save",
+                "{} × {}    {adjust}    F8 文字定位    Shift+按一下 新增文字    F2 畫筆    F3 矩形    F4 箭頭    F5 遮擋    F6 重選    F7 隱藏工具    Ctrl+Shift+I 收圖    Ctrl+Shift+O 收錄文字    Ctrl+C 複製    Ctrl+S 儲存",
                 a.w, a.h
             ))
         } else {
-            wide(match self.editor.auto_action {
+            wide(tr(match self.editor.auto_action {
                 Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
                 Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
                 Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
@@ -311,7 +316,7 @@ impl Canvas {
                 _ => {
                     "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车复制    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出"
                 }
-            })
+            }))
         };
         unsafe {
             dib::select_caption_font(dc);

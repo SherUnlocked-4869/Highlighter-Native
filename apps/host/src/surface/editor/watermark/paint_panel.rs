@@ -29,7 +29,7 @@ pub(super) fn draw(panel: HWND, display: HDC, mark: &Watermark, ui: Controls) {
             toolbar::round(dc, scale.rect(x, y, w, h), fill, border, px(r));
         };
         let text = |x, y, w, h, value: &str, color, align| {
-            let label = wide(value);
+            let label = wide(tr(value));
             SetTextColor(dc, color);
             DrawTextW(
                 dc,
@@ -51,7 +51,7 @@ pub(super) fn draw(panel: HWND, display: HDC, mark: &Watermark, ui: Controls) {
         {
             let y = ROWS[i];
             let id = i as u8 + 1;
-            text(12, y, 44, 26, name, MUTED, DT_LEFT);
+            text(8, y, 51, 26, name, MUTED, DT_LEFT);
             match id {
                 TEXT => rounded(60, y, 180, 26, 8, FIELD, edge(id)),
                 DATE => {
