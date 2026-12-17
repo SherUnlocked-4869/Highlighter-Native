@@ -4,6 +4,7 @@ use super::*;
 use general::label;
 use highlighter_host::settings::{self, data, diagnostics};
 use std::path::PathBuf;
+mod backups;
 
 #[derive(Default)]
 pub(super) struct System {
@@ -11,6 +12,7 @@ pub(super) struct System {
     root: Option<gpui::SharedString>,
     preview: Option<gpui::SharedString>,
     pending: bool,
+    backups: backups::Backups,
 }
 impl System {
     pub(super) fn show(&mut self) {
@@ -181,7 +183,7 @@ impl Home {
                 .when(!idle, |b| b.opacity(0.55).cursor_default())
         };
         container
-            .child(note("软件数据目录、本地诊断与重置。"))
+            .child(note("软件数据目录、本地备份与恢复、诊断和重置。"))
             .child(title("软件数据"))
             .child(
                 self.spot("软件数据目录", row())
@@ -213,6 +215,8 @@ impl Home {
                             .on_click(cx.listener(|this, _, w, cx| this.choose_root(w, cx))),
                     ),
             )
+            .child(title("本地备份与恢复"))
+            .child(self.backup_card(cx))
             .child(title("本地诊断"))
             .child(
                 self.spot("预览诊断信息", row())
