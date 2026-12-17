@@ -131,7 +131,14 @@ impl Page {
             w.refresh();
             return;
         }
-        self.hit_label = Some(name);
+        let target = match name {
+            "开始录制" | "停止录制" | "当前状态" => "当前状态",
+            "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
+            "帧率" | "画质" | "倒计时" | "录制参数" => "录制参数",
+            "录制目标（显示器）" => "录制目标（显示器）",
+            _ => name,
+        };
+        self.hit_label = Some(target);
         self.hit_pending.set(true);
         cx.notify();
         w.refresh();
