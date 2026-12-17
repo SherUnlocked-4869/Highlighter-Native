@@ -558,6 +558,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
             recording::BAR_MESSAGE => return recording::bar_dispatch(hwnd, wp, lp as HWND),
+            recording::REGION_EVENT => {
+                return surface::region_record_event(wp, lp as usize) as isize;
+            }
             tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
             WM_HOTKEY if wp != surface::PIN_RECOVER && STATE.with_borrow(|s| s.game_mode) => {}

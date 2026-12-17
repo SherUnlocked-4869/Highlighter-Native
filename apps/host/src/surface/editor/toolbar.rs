@@ -24,6 +24,7 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Undo, "撤销"),
     (Action::Redo, "重做"),
     (Action::Long, "长截图"),
+    (Action::RecordRegion, "区域录制"),
     (Action::Qr, "二维码识别"),
     (Action::Table, "表格"),
     (Action::Ocr, "识字"),
@@ -342,6 +343,7 @@ impl Editor {
             Action::Undo => self.cursor == 0,
             Action::Redo => self.redo.is_empty(),
             Action::Arrange | Action::Delete => self.selected.is_none(),
+            Action::RecordRegion => self.whiteboard || self.reedit.is_some(),
             _ => transfer(action) && session::waiting(),
         }
     }

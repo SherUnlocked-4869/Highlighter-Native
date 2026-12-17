@@ -28,6 +28,7 @@ mod pointer;
 mod precision;
 pub(super) mod qr;
 mod reannotate;
+mod record;
 pub(super) use reannotate::open_history;
 mod resize;
 mod save;
@@ -450,6 +451,7 @@ fn output(action: Action) -> bool {
             | Action::Split
             | Action::Qr
             | Action::Long
+            | Action::RecordRegion
             | Action::Document
             | Action::Annotate
             | Action::CopyMarked
@@ -670,6 +672,24 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     })
                 {
                     long::start(hwnd);
+                }
+                return;
+            }
+            Action::RecordRegion => {
+                if session::foreground(hwnd)
+                    && CANVASES.with_borrow(|all| {
+                        all.get(&hwnd).is_some_and(|c| {
+                            !c.pinned
+                                && !c.editor.whiteboard
+                                && c.editor.reedit.is_none()
+                                && c.editing
+                                && c.pass.interactive()
+                                && c.selection.w > 0
+                                && c.selection.h > 0
+                        })
+                    })
+                {
+                    record::start(hwnd);
                 }
                 return;
             }
@@ -1626,6 +1646,11 @@ pub(super) fn has_suspended() -> bool {
     session::suspended().is_some()
 }
 
+/// Host-thread callback for the region recording worker's session notices.
+pub(crate) fn region_record_event(token: usize, kind: usize) -> isize {
+    record::event(token, kind)
+}
+
 pub(super) fn recognized(
     hwnd: HWND,
     token: usize,
@@ -1661,7 +1686,7 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
     if let Some(existing) =
         CANVASES.with_borrow(|m| m.iter().find_map(|(&hwnd, c)| (!c.pinned).then_some(hwnd)))
     {
-        if !quiet {
+        if !quiet && !record::pending_window(existing) {
             unsafe {
                 SetForegroundWindow(existing);
             }

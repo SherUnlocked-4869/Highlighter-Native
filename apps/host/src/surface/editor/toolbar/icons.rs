@@ -319,6 +319,11 @@ impl Drawing {
                 self.path(&[(8, 2), (8, 15)]);
                 self.path(&[(5, 12), (8, 15), (11, 12)]);
             }
+            Action::RecordRegion => {
+                self.frame(1, 5, 12, 14);
+                self.path(&[(12, 8), (16, 5), (16, 14), (12, 11), (12, 8)]);
+                self.dot((6, 9), 3.2, 1);
+            }
             Action::Qr => {
                 self.corners();
                 for (x, y) in [(4, 4), (10, 4), (4, 10)] {

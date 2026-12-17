@@ -72,6 +72,7 @@ pub(super) enum Action {
     Pin,
     LivePin,
     Long,
+    RecordRegion,
     Qr,
     Document,
     ConvertMenu,
