@@ -3,6 +3,7 @@ pub mod comparison;
 pub mod home;
 pub mod image_pin;
 pub mod local_ocr;
+pub mod local_search;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod preferences;
@@ -195,6 +196,7 @@ struct Host {
     warm_signal: Option<Warm>,
     grace_ms: u32,
     retiring: Option<std::thread::JoinHandle<()>>,
+    search: Option<UiChild>,
     layout: bool,
     warm: bool,
     trim_gpu: bool,
@@ -318,6 +320,12 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
             && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
+            && AppendMenuW(
+                m,
+                if game { MF_GRAYED } else { MF_STRING },
+                home::LOCAL_SEARCH,
+                caption("本地搜索").as_ptr(),
+            ) != 0
             && match proxy::status() {
                 proxy::Status::Running { .. } => AppendMenuW(
                     m, MF_STRING, STOP_PROXY, caption("停止翻译代理（Index-Translate）").as_ptr()
@@ -385,6 +393,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             }
             11 => preferences::capture_option(home::INCLUDE_HOME),
             13 => preferences::capture_option(home::FAST_SAVE),
+            home::LOCAL_SEARCH if !game => crate::local_search::open(hwnd),
             image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
@@ -748,6 +757,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
                 60_000
             },
             warm_signal: None,
+            search: None,
             layout,
             retiring: None,
             bench,
@@ -799,6 +809,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         if let Some(child) = state.child.take() {
             close_child(child);
+        }
+        if let Some(child) = state.search.take() {
+            child.terminate();
         }
         if let Some(retiring) = state.retiring.take() {
             let _ = retiring.join();

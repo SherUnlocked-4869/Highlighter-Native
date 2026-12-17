@@ -267,6 +267,7 @@ pub const GAME_OFF: usize = 50;
 pub const TOGGLE_PINS: usize = 51;
 pub const FULL_SCREEN_DRAW: usize = 52;
 pub const TOGGLE_PROXY: usize = 53;
+pub const LOCAL_SEARCH: usize = 58;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -282,7 +283,7 @@ pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 23] = [
+pub const KEY_COMMANDS: [usize; 24] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -306,6 +307,7 @@ pub const KEY_COMMANDS: [usize; 23] = [
     TOGGLE_PINS,
     FULL_SCREEN_DRAW,
     TOGGLE_PROXY,
+    LOCAL_SEARCH,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -556,6 +558,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         CLIPBOARD | SCREENSHOT_KEY | SELECTION_KEY | CLIPBOARD_KEY | AUTO_SELECTION => {
             tools::action(host, command, None)
+        }
+        LOCAL_SEARCH if !STATE.with_borrow(|s| s.game_mode) => {
+            crate::local_search::open(host);
         }
         _ => return 0,
     }

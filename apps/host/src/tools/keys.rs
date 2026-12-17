@@ -27,12 +27,20 @@ const IDS: [i32; N] = [
     82,
     83,
     84,
+    85,
 ];
-const DEFAULTS: [u32; 3] = [
-    (VK_F1 as u32) << 16,
-    ((VK_F8 as u32) << 16) | MODS,
-    ((VK_F9 as u32) << 16) | MODS,
-];
+const LOCAL_SEARCH_CHORD: u32 = ((VK_F as u32) << 16) | MOD_ALT;
+fn default_chord(i: usize) -> u32 {
+    if home::KEY_COMMANDS[i] == home::LOCAL_SEARCH {
+        return LOCAL_SEARCH_CHORD;
+    }
+    match i {
+        0 => (VK_F1 as u32) << 16,
+        1 => ((VK_F8 as u32) << 16) | MODS,
+        2 => ((VK_F9 as u32) << 16) | MODS,
+        _ => 0,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Keys {
@@ -99,7 +107,7 @@ impl Tools {
         let code = if self.keys.registered[i] {
             0
         } else if self.keys.values[i] == 0 {
-            DEFAULTS[i]
+            default_chord(i)
         } else {
             self.keys.values[i]
         };
@@ -140,7 +148,9 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
                 .filter(|code| home::valid_chord(*code))
                 .unwrap_or_else(|| {
                     if i == 0 && s.hotkey.is_some() {
-                        DEFAULTS[0]
+                        default_chord(0)
+                    } else if home::KEY_COMMANDS[i] == home::LOCAL_SEARCH {
+                        LOCAL_SEARCH_CHORD
                     } else {
                         0
                     }
@@ -221,6 +231,9 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
         Some(SELECTION_KEY) => show_selection(Target::current()),
         Some(CLIPBOARD) => open_clipboard(None),
         Some(home::OPEN_GALLERY) => home::open_route(hwnd, home::OPEN_GALLERY),
+        Some(home::LOCAL_SEARCH) if !STATE.with_borrow(|s| s.game_mode) => {
+            crate::local_search::open(hwnd);
+        }
         Some(home::TOGGLE_PROXY) => {
             let key = ((lp as u32) >> 16) as i32;
             if unsafe { GetAsyncKeyState(key) } < 0 {

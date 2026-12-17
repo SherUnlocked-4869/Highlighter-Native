@@ -1,0 +1,1309 @@
+//! Read-only Everything IPC client and local file operations.
+//!
+//! Native speaks Everything's window-message protocol directly in this process.
+//! No bundled Everything is shipped; existing user instances are used read-only
+//! and the module never terminates or reconfigures an external instance.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    ffi::c_void,
+    io::Read,
+    os::windows::ffi::OsStrExt,
+    path::PathBuf,
+    ptr::null_mut,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+use crate::{STATE, ui_process::UiChild};
+
+const EVERYTHING_WM_IPC: u32 = 0x0400;
+const IPC_CLASS_PREFIX: &str = "EVERYTHING_TASKBAR_NOTIFICATION";
+const COPYDATA_QUERY2W: u32 = 18;
+const IPC_GET_MAJOR_VERSION: u32 = 0;
+const IPC_GET_MINOR_VERSION: u32 = 1;
+const IPC_GET_REVISION: u32 = 2;
+const IPC_GET_BUILD_NUMBER: u32 = 3;
+const IPC_IS_DB_LOADED: u32 = 401;
+
+const REQ_FILE_NAME: u32 = 0x0000_0001;
+const REQ_PATH: u32 = 0x0000_0002;
+const REQ_EXTENSION: u32 = 0x0000_0008;
+const REQ_SIZE: u32 = 0x0000_0010;
+const REQ_DATE_MODIFIED: u32 = 0x0000_0040;
+const REQ_ATTRIBUTES: u32 = 0x0000_0100;
+const REQ_HIGHLIGHTED_NAME: u32 = 0x0000_2000;
+const REQ_HIGHLIGHTED_PATH: u32 = 0x0000_4000;
+const QUERY_REQUEST_FLAGS: u32 = REQ_FILE_NAME
+    | REQ_PATH
+    | REQ_EXTENSION
+    | REQ_SIZE
+    | REQ_DATE_MODIFIED
+    | REQ_ATTRIBUTES
+    | REQ_HIGHLIGHTED_NAME
+    | REQ_HIGHLIGHTED_PATH;
+const REQUEST_FLAGS_ORDER: [(u32, &str); 8] = [
+    (REQ_FILE_NAME, "name"),
+    (REQ_PATH, "path"),
+    (REQ_EXTENSION, "extension"),
+    (REQ_SIZE, "size"),
+    (REQ_DATE_MODIFIED, "modifiedAt"),
+    (REQ_ATTRIBUTES, "attributes"),
+    (REQ_HIGHLIGHTED_NAME, "highlightedName"),
+    (REQ_HIGHLIGHTED_PATH, "highlightedPath"),
+];
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+const SEARCH_MATCH_PATH: u32 = 0x0000_0004;
+const SORT_NAME_ASC: u32 = 1;
+const SORT_NAME_DESC: u32 = 2;
+const SORT_PATH_ASC: u32 = 3;
+const SORT_PATH_DESC: u32 = 4;
+const SORT_SIZE_ASC: u32 = 5;
+const SORT_SIZE_DESC: u32 = 6;
+const SORT_DATE_MODIFIED_ASC: u32 = 13;
+const SORT_DATE_MODIFIED_DESC: u32 = 14;
+const PROBE_SEARCH: &str = "*.exe";
+const PROBE_TIMEOUT_MS: u32 = 1500;
+const PROBE_FLAGS: u32 = REQ_FILE_NAME;
+const QUERY_TIMEOUT_DEFAULT_MS: u64 = 5000;
+const MAX_PROBED_WINDOWS: usize = 6;
+const QUERY_CACHE_LIMIT: usize = 24;
+const PREVIEW_TEXT_MAX: usize = 512 * 1024;
+const PREVIEW_IMAGE_MAX: u64 = 24 * 1024 * 1024;
+const MAX_KEYWORD_UNITS: usize = 2048;
+static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    pub running: bool,
+    pub ipc_available: bool,
+    pub db_loaded: bool,
+    pub query_answered: bool,
+    pub version: Option<String>,
+    pub instance: Option<String>,
+    pub probe_total: u32,
+    pub bundled_available: bool,
+}
+impl Status {
+    pub fn ready(&self) -> bool {
+        self.running && self.db_loaded && self.query_answered
+    }
+    pub fn unavailable(&self) -> bool {
+        self.running && !self.query_answered
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchItem {
+    pub name: String,
+    pub path: String,
+    pub extension: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub full_path: String,
+    pub is_folder: bool,
+    pub highlighted_name: String,
+    pub highlighted_path: String,
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct QueryResult {
+    pub total: u32,
+    pub items: Vec<SearchItem>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuerySpec {
+    pub search: String,
+    pub match_path: bool,
+    pub max_results: u32,
+    pub sort_mode: String,
+}
+#[derive(Clone, Debug)]
+pub struct SearchError {
+    pub code: &'static str,
+    pub message: String,
+}
+impl SearchError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Normalize a category rule the same way the original search window does.
+pub fn normalize_category_rule(rule: &str) -> String {
+    let text = rule.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    if text.contains(':') || text.contains(' ') || text.contains('*') {
+        return text.to_owned();
+    }
+    let extensions: Vec<&str> = text
+        .split(|c: char| matches!(c, ';' | ',' | '，' | '；' | '、') || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.strip_prefix('.').unwrap_or(part))
+        .collect();
+    if extensions.is_empty() {
+        String::new()
+    } else {
+        format!("ext:{}", extensions.join(";"))
+    }
+}
+
+pub fn build_query(keyword: &str, rule: &str) -> String {
+    let keyword = keyword.trim();
+    let rule = normalize_category_rule(rule);
+    if keyword.is_empty() {
+        rule
+    } else if rule.is_empty() {
+        keyword.to_owned()
+    } else {
+        format!("{keyword} {rule}")
+    }
+}
+
+/// With path matching on, a plain keyword searches names and full paths in two
+/// batches; separators need only the path batch. The category rule rides along.
+pub fn plan_search(keyword: &str, rule: &str, match_path: bool, max_results: u32, sort_mode: &str) -> Vec<QuerySpec> {
+    let text = keyword.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let search = build_query(text, rule);
+    let has_separator = text.contains(['\\', '/']);
+    let plans: Vec<(String, bool)> = if match_path && !has_separator {
+        vec![(search.clone(), false), (search, true)]
+    } else {
+        vec![(search, match_path && has_separator)]
+    };
+    plans
+        .into_iter()
+        .map(|(search, match_path)| QuerySpec {
+            search,
+            match_path,
+            max_results: max_results.clamp(1, 2000),
+            sort_mode: normalize_sort(sort_mode).to_owned(),
+        })
+        .collect()
+}
+
+fn normalize_sort(mode: &str) -> &'static str {
+    match mode {
+        "modified-asc" => "modified-asc",
+        "name-asc" => "name-asc",
+        "name-desc" => "name-desc",
+        "path-asc" => "path-asc",
+        "path-desc" => "path-desc",
+        "size-asc" => "size-asc",
+        "size-desc" => "size-desc",
+        _ => "modified-desc",
+    }
+}
+fn parse_sort(mode: &str) -> u32 {
+    match normalize_sort(mode) {
+        "name-asc" => SORT_NAME_ASC,
+        "name-desc" => SORT_NAME_DESC,
+        "path-asc" => SORT_PATH_ASC,
+        "path-desc" => SORT_PATH_DESC,
+        "size-asc" => SORT_SIZE_ASC,
+        "size-desc" => SORT_SIZE_DESC,
+        "modified-asc" => SORT_DATE_MODIFIED_ASC,
+        _ => SORT_DATE_MODIFIED_DESC,
+    }
+}
+fn item_name(item: &SearchItem) -> String {
+    if !item.name.is_empty() {
+        return item.name.to_lowercase();
+    }
+    item.full_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+}
+fn compare_search_items(a: &SearchItem, b: &SearchItem, sort_mode: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let primary = match normalize_sort(sort_mode) {
+        "name-asc" => item_name(a).cmp(&item_name(b)),
+        "name-desc" => item_name(b).cmp(&item_name(a)),
+        "path-asc" => a.full_path.to_lowercase().cmp(&b.full_path.to_lowercase()),
+        "path-desc" => b.full_path.to_lowercase().cmp(&a.full_path.to_lowercase()),
+        "size-asc" => a.size.cmp(&b.size),
+        "size-desc" => b.size.cmp(&a.size),
+        "modified-asc" => a.modified_at.cmp(&b.modified_at),
+        _ => b.modified_at.cmp(&a.modified_at),
+    };
+    if primary != Ordering::Equal {
+        primary
+    } else {
+        a.full_path.to_lowercase().cmp(&b.full_path.to_lowercase())
+    }
+}
+/// Merge two batches, deduplicating by case-insensitive full path. A single
+/// batch keeps Everything's native order; multiple batches are re-sorted.
+pub fn merge_results(batches: Vec<QueryResult>, sort_mode: &str) -> QueryResult {
+    let count = batches.len();
+    let mut merged = QueryResult::default();
+    let mut seen = std::collections::HashSet::new();
+    for batch in batches {
+        merged.total = merged.total.max(batch.total);
+        for item in batch.items {
+            let key = item.full_path.to_lowercase();
+            if key.is_empty() || !seen.insert(key) {
+                continue;
+            }
+            merged.items.push(item);
+        }
+    }
+    if count > 1 {
+        merged.items.sort_by(|a, b| compare_search_items(a, b, sort_mode));
+    }
+    merged
+}
+
+// ==================== Everything IPC bridge ====================
+struct QueryTask {
+    target: usize,
+    query_id: u32,
+    buffer: Vec<u8>,
+    timeout_ms: u32,
+    tx: mpsc::Sender<Result<Vec<u8>, String>>,
+}
+static REPLY_HWND: OnceLock<usize> = OnceLock::new();
+static PENDING: OnceLock<Mutex<Option<QueryTask>>> = OnceLock::new();
+static IPC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static TARGET: OnceLock<Mutex<Option<TargetInfo>>> = OnceLock::new();
+static QUERY_CACHE: OnceLock<Mutex<VecDeque<(String, QueryResult)>>> = OnceLock::new();
+const REPLY_CLASS: *const u16 = windows_sys::core::w!("Highlighter.Native.LocalSearchReply");
+
+fn pending() -> &'static Mutex<Option<QueryTask>> {
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+fn ipc_lock() -> &'static Mutex<()> {
+    IPC_LOCK.get_or_init(|| Mutex::new(()))
+}
+fn target_cache() -> &'static Mutex<Option<TargetInfo>> {
+    TARGET.get_or_init(|| Mutex::new(None))
+}
+fn query_cache() -> &'static Mutex<VecDeque<(String, QueryResult)>> {
+    QUERY_CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+unsafe extern "system" fn reply_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_APP => {
+            let task = unsafe { Box::from_raw(wp as *mut QueryTask) };
+            let state = pending();
+            let previous = state.lock().unwrap_or_else(|e| e.into_inner()).replace(*task);
+            if let Some(stale) = previous {
+                let _ = stale.tx.send(Err("overrun".to_owned()));
+            }
+            let (target, timeout_ms, buffer) = {
+                let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(p) = guard.as_ref() else { return 1 };
+                (p.target, p.timeout_ms, p.buffer.clone())
+            };
+            let copydata = COPYDATASTRUCT {
+                dwData: COPYDATA_QUERY2W as usize,
+                cbData: buffer.len() as u32,
+                lpData: buffer.as_ptr() as *mut c_void,
+            };
+            let mut result = 0usize;
+            let sent = unsafe {
+                SendMessageTimeoutW(
+                    target as HWND,
+                    WM_COPYDATA,
+                    hwnd as usize,
+                    &copydata as *const COPYDATASTRUCT as isize,
+                    SMTO_ABORTIFHUNG,
+                    timeout_ms,
+                    &mut result,
+                )
+            };
+            if sent == 0 {
+                if let Some(failed) = state.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = failed.tx.send(Err("send-failed".to_owned()));
+                }
+            }
+            1
+        }
+        WM_COPYDATA => {
+            let copydata = unsafe { &*(lp as *const COPYDATASTRUCT) };
+            let reply_id = copydata.dwData as u32;
+            let taken = {
+                let mut guard = pending().lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(guard.as_ref(), Some(p) if p.query_id == reply_id) {
+                    guard.take()
+                } else {
+                    None
+                }
+            };
+            let Some(pending) = taken else { return 0 };
+            let data = if copydata.cbData > 0 && !copydata.lpData.is_null() {
+                unsafe {
+                    std::slice::from_raw_parts(copydata.lpData as *const u8, copydata.cbData as usize)
+                }
+                .to_vec()
+            } else {
+                Vec::new()
+            };
+            let _ = pending.tx.send(Ok(data));
+            1
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn spawn_reply_window() -> Result<usize, String> {
+    let (tx, rx) = mpsc::channel::<usize>();
+    thread::Builder::new()
+        .name("local-search-ipc".into())
+        .spawn(move || unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(reply_proc),
+                hInstance: instance,
+                lpszClassName: REPLY_CLASS,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                let _ = tx.send(0);
+                return;
+            }
+            let hwnd = CreateWindowExW(
+                0,
+                REPLY_CLASS,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                instance,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                let _ = tx.send(0);
+                return;
+            }
+            let _ = tx.send(hwnd as usize);
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, hwnd, 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let hwnd = rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "reply window timeout".to_owned())?;
+    if hwnd == 0 {
+        Err("reply window unavailable".to_owned())
+    } else {
+        Ok(hwnd)
+    }
+}
+fn reply_hwnd() -> Result<usize, String> {
+    let hwnd = *REPLY_HWND.get_or_init(|| spawn_reply_window().unwrap_or(0));
+    if hwnd == 0 {
+        Err("reply window unavailable".to_owned())
+    } else {
+        Ok(hwnd)
+    }
+}
+fn send_copydata(target: usize, buffer: Vec<u8>, query_id: u32, timeout_ms: u32) -> Result<Vec<u8>, String> {
+    let reply = reply_hwnd()?;
+    let _guard = ipc_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = mpsc::channel();
+    let task = Box::new(QueryTask { target, query_id, buffer, timeout_ms, tx });
+    let task_ptr = Box::into_raw(task);
+    let posted = unsafe { PostMessageW(reply as HWND, WM_APP, task_ptr as usize, 0) };
+    if posted == 0 {
+        unsafe { drop(Box::from_raw(task_ptr)); }
+        return Err("send-failed".to_owned());
+    }
+    match rx.recv_timeout(Duration::from_millis(u64::from(timeout_ms) + 4000)) {
+        Ok(result) => result,
+        Err(_) => {
+            let mut guard = pending().lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(guard.as_ref(), Some(p) if p.query_id == query_id) {
+                guard.take();
+            }
+            Err("timeout".to_owned())
+        }
+    }
+}
+fn build_query_buffer(
+    reply_hwnd: usize,
+    search: &str,
+    search_flags: u32,
+    request_flags: u32,
+    sort: u32,
+    offset: u32,
+    max_results: u32,
+) -> (Vec<u8>, u32) {
+    let id = NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed);
+    let mut buffer = Vec::with_capacity(30 + search.len() * 2);
+    buffer.extend_from_slice(&(reply_hwnd as u32).to_le_bytes());
+    buffer.extend_from_slice(&id.to_le_bytes());
+    buffer.extend_from_slice(&search_flags.to_le_bytes());
+    buffer.extend_from_slice(&offset.to_le_bytes());
+    buffer.extend_from_slice(&max_results.to_le_bytes());
+    buffer.extend_from_slice(&request_flags.to_le_bytes());
+    buffer.extend_from_slice(&sort.to_le_bytes());
+    for unit in search.encode_utf16() {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    (buffer, id)
+}
+fn read_u16_string(data: &[u8], cursor: &mut usize) -> Option<String> {
+    if *cursor + 4 > data.len() {
+        return None;
+    }
+    let len = u32::from_le_bytes(data[*cursor..*cursor + 4].try_into().ok()?) as usize;
+    *cursor += 4;
+    let bytes = len.checked_add(1)?.checked_mul(2)?;
+    if *cursor + bytes > data.len() {
+        return None;
+    }
+    let units: Vec<u16> = data[*cursor..*cursor + len * 2]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    *cursor += bytes;
+    Some(String::from_utf16_lossy(&units))
+}
+fn read_u32(data: &[u8], cursor: &mut usize) -> Option<u32> {
+    if *cursor + 4 > data.len() {
+        return None;
+    }
+    let value = u32::from_le_bytes(data[*cursor..*cursor + 4].try_into().ok()?);
+    *cursor += 4;
+    Some(value)
+}
+fn read_u64(data: &[u8], cursor: &mut usize) -> Option<u64> {
+    if *cursor + 8 > data.len() {
+        return None;
+    }
+    let value = u64::from_le_bytes(data[*cursor..*cursor + 8].try_into().ok()?);
+    *cursor += 8;
+    Some(value)
+}
+fn filetime_to_unix_ms(raw: u64) -> Option<u64> {
+    if raw == 0 {
+        None
+    } else {
+        Some((raw / 10_000).saturating_sub(11_644_473_600_000))
+    }
+}
+fn parse_reply(data: &[u8], expected_flags: u32) -> Result<(u32, Vec<SearchItem>), String> {
+    if data.len() < 20 {
+        return Err("bad-reply".to_owned());
+    }
+    let total = u32::from_le_bytes(data[0..4].try_into().unwrap());
+    let num_items = u32::from_le_bytes(data[4..8].try_into().unwrap());
+    let reply_flags = u32::from_le_bytes(data[12..16].try_into().unwrap()) & expected_flags;
+    let count = num_items.min(5000) as usize;
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let item_header = 20 + index * 8;
+        if item_header + 8 > data.len() {
+            return Err("bad-reply".to_owned());
+        }
+        let mut cursor = u32::from_le_bytes(data[item_header + 4..item_header + 8].try_into().unwrap()) as usize;
+        if cursor >= data.len() {
+            return Err("bad-reply".to_owned());
+        }
+        let mut name = String::new();
+        let mut path = String::new();
+        let mut extension = String::new();
+        let mut size = 0u64;
+        let mut modified_at = 0u64;
+        let mut attributes = 0u32;
+        let mut highlighted_name = String::new();
+        let mut highlighted_path = String::new();
+        for (flag, _key) in REQUEST_FLAGS_ORDER {
+            if reply_flags & flag == 0 {
+                continue;
+            }
+            match flag {
+                REQ_SIZE => size = read_u64(data, &mut cursor).ok_or("bad-reply")?,
+                REQ_DATE_MODIFIED => modified_at = read_u64(data, &mut cursor).ok_or("bad-reply").map(|v| filetime_to_unix_ms(v).unwrap_or(0))?,
+                REQ_ATTRIBUTES => attributes = read_u32(data, &mut cursor).ok_or("bad-reply")?,
+                REQ_FILE_NAME => name = read_u16_string(data, &mut cursor).ok_or("bad-reply")?,
+                REQ_PATH => path = read_u16_string(data, &mut cursor).ok_or("bad-reply")?,
+                REQ_EXTENSION => extension = read_u16_string(data, &mut cursor).ok_or("bad-reply")?,
+                REQ_HIGHLIGHTED_NAME => highlighted_name = read_u16_string(data, &mut cursor).ok_or("bad-reply")?,
+                REQ_HIGHLIGHTED_PATH => highlighted_path = read_u16_string(data, &mut cursor).ok_or("bad-reply")?,
+                _ => {}
+            }
+        }
+        let full_path = if path.ends_with('\\') || path.ends_with('/') {
+            format!("{path}{name}")
+        } else {
+            format!("{path}\\{name}")
+        };
+        items.push(SearchItem {
+            name,
+            path,
+            extension,
+            size,
+            modified_at,
+            full_path,
+            is_folder: attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+            highlighted_name,
+            highlighted_path,
+        });
+    }
+    Ok((total, items))
+}
+
+fn send_ipc_command(hwnd: usize, command: u32) -> Option<usize> {
+    let mut result = 0usize;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd as HWND,
+            EVERYTHING_WM_IPC,
+            command as usize,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            PROBE_TIMEOUT_MS,
+            &mut result,
+        )
+    };
+    (sent != 0).then_some(result)
+}
+fn probe_window(hwnd: usize) -> Result<u32, String> {
+    let reply = reply_hwnd()?;
+    let (buffer, query_id) = build_query_buffer(reply, PROBE_SEARCH, 0, PROBE_FLAGS, SORT_NAME_ASC, 0, 1);
+    let data = send_copydata(hwnd, buffer, query_id, PROBE_TIMEOUT_MS)?;
+    if data.len() < 20 {
+        return Err("bad-reply".to_owned());
+    }
+    Ok(u32::from_le_bytes(data[0..4].try_into().unwrap()))
+}
+unsafe extern "system" fn enum_ipc_proc(hwnd: HWND, lp: LPARAM) -> i32 {
+    let results = unsafe { &mut *(lp as *mut Vec<(usize, String)>) };
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len > 0 {
+        let class_name = String::from_utf16_lossy(&buffer[..len as usize]);
+        if class_name.starts_with(IPC_CLASS_PREFIX) && results.len() < MAX_PROBED_WINDOWS {
+            results.push((hwnd as usize, class_name));
+        }
+    }
+    1
+}
+fn enumerate_ipc_windows() -> Vec<(usize, String)> {
+    let mut results: Vec<(usize, String)> = Vec::new();
+    unsafe {
+        EnumWindows(Some(enum_ipc_proc), (&mut results as *mut Vec<(usize, String)>) as isize);
+    }
+    results
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeState {
+    Answered(u32),
+    BadReply,
+    SendFailed,
+    Timeout,
+}
+impl ProbeState {
+    fn classify(probe: &Result<u32, String>) -> Self {
+        match probe {
+            Ok(total) => Self::Answered(*total),
+            Err(message) if message == "send-failed" => Self::SendFailed,
+            Err(message) if message == "timeout" => Self::Timeout,
+            Err(_) => Self::BadReply,
+        }
+    }
+    fn answered(self) -> bool {
+        matches!(self, Self::Answered(_) | Self::BadReply)
+    }
+    fn content_total(self) -> u32 {
+        match self {
+            Self::Answered(total) => total,
+            _ => 0,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CandidateSignals {
+    probe: ProbeState,
+    ipc_available: bool,
+    db_loaded: bool,
+    has_version: bool,
+}
+fn candidate_score(signals: &CandidateSignals) -> i64 {
+    let ready_bonus = if signals.ipc_available && signals.db_loaded { 10 } else { 0 };
+    if signals.probe.answered() {
+        return match signals.probe {
+            ProbeState::Answered(total) if total > 0 => 3000 + i64::from(total.min(100)) + ready_bonus,
+            ProbeState::Answered(_) => 2000 + ready_bonus,
+            _ => 1000 + ready_bonus,
+        };
+    }
+    if signals.ipc_available && signals.db_loaded {
+        200
+    } else if signals.ipc_available || signals.has_version || signals.db_loaded {
+        100
+    } else {
+        0
+    }
+}
+fn rank_candidates(candidates: &[CandidateSignals]) -> Option<usize> {
+    let mut best: Option<(usize, i64)> = None;
+    for (index, signals) in candidates.iter().enumerate() {
+        let score = candidate_score(signals);
+        if score > 0 && best.is_none_or(|(_, best_score)| score > best_score) {
+            best = Some((index, score));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+#[derive(Clone, Debug)]
+struct TargetInfo {
+    hwnd: usize,
+    class_name: String,
+    version: Option<(u32, u32, u32, u32)>,
+    ipc_available: bool,
+    db_loaded: bool,
+    probe_total: u32,
+    probe_answered: bool,
+}
+fn resolve_target() -> Option<TargetInfo> {
+    let candidates = enumerate_ipc_windows();
+    let mut signals = Vec::with_capacity(candidates.len());
+    let mut snapshots = Vec::with_capacity(candidates.len());
+    for (hwnd, _) in &candidates {
+        let minor = send_ipc_command(*hwnd, IPC_GET_MINOR_VERSION);
+        let version = minor.map(|m| {
+            (
+                send_ipc_command(*hwnd, IPC_GET_MAJOR_VERSION).unwrap_or(0) as u32,
+                m as u32,
+                send_ipc_command(*hwnd, IPC_GET_REVISION).unwrap_or(0) as u32,
+                send_ipc_command(*hwnd, IPC_GET_BUILD_NUMBER).unwrap_or(0) as u32,
+            )
+        });
+        let ipc_available = matches!(minor, Some(value) if value >= 4);
+        let db_loaded_flag = send_ipc_command(*hwnd, IPC_IS_DB_LOADED).unwrap_or(0) != 0;
+        let probe = ProbeState::classify(&probe_window(*hwnd));
+        let probe_total = probe.content_total();
+        signals.push(CandidateSignals { probe, ipc_available, db_loaded: db_loaded_flag, has_version: version.is_some() });
+        snapshots.push((version, db_loaded_flag || probe_total > 0, probe_total, probe.answered()));
+    }
+    if let Some(index) = rank_candidates(&signals) {
+        let (version, db_loaded, probe_total, probe_answered) = snapshots[index];
+        let (hwnd, class_name) = candidates[index].clone();
+        return Some(TargetInfo {
+            hwnd,
+            class_name,
+            version,
+            ipc_available: signals[index].ipc_available,
+            db_loaded,
+            probe_total,
+            probe_answered,
+        });
+    }
+    candidates.first().map(|(hwnd, class_name)| TargetInfo {
+        hwnd: *hwnd,
+        class_name: class_name.clone(),
+        version: None,
+        ipc_available: false,
+        db_loaded: false,
+        probe_total: 0,
+        probe_answered: false,
+    })
+}
+fn target_live(target: &TargetInfo) -> bool {
+    if unsafe { IsWindow(target.hwnd as HWND) } == 0 {
+        return false;
+    }
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(target.hwnd as HWND, buffer.as_mut_ptr(), buffer.len() as i32) };
+    len > 0 && String::from_utf16_lossy(&buffer[..len as usize]) == target.class_name
+}
+fn status_from_target(target: &TargetInfo) -> Status {
+    let version = target.version.map(|(a, b, c, d)| format!("{a}.{b}.{c}.{d}"));
+    let instance = target
+        .class_name
+        .strip_prefix(IPC_CLASS_PREFIX)
+        .map(|rest| rest.trim_start_matches('(').trim_end_matches(')'))
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_owned);
+    Status {
+        running: true,
+        ipc_available: target.ipc_available,
+        db_loaded: target.db_loaded,
+        query_answered: target.probe_answered,
+        version,
+        instance,
+        probe_total: target.probe_total,
+        bundled_available: false,
+    }
+}
+/// Read-only status. Enumerates Everything IPC windows and probes the best
+/// candidate; never starts, stops or reconfigures Everything.
+pub fn status() -> Status {
+    match resolve_target() {
+        Some(target) => {
+            *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(target.clone());
+            status_from_target(&target)
+        }
+        None => {
+            *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Status {
+                running: false,
+                ipc_available: false,
+                db_loaded: false,
+                query_answered: false,
+                version: None,
+                instance: None,
+                probe_total: 0,
+                bundled_available: false,
+            }
+        }
+    }
+}
+fn run_query_on(target: &TargetInfo, search: &str, max_results: u32, match_path: bool, sort_mode: &str) -> Result<QueryResult, SearchError> {
+    let reply = reply_hwnd().map_err(|m| SearchError::new("ipc", m))?;
+    let sort = parse_sort(sort_mode);
+    let search_flags = if match_path { SEARCH_MATCH_PATH } else { 0 };
+    let (buffer, query_id) = build_query_buffer(
+        reply,
+        search,
+        search_flags,
+        QUERY_REQUEST_FLAGS,
+        sort,
+        0,
+        max_results,
+    );
+    let data = send_copydata(target.hwnd, buffer, query_id, QUERY_TIMEOUT_DEFAULT_MS as u32)
+        .map_err(|message| {
+            let code = match message.as_str() {
+                "send-failed" | "timeout" => "communication",
+                _ => "ipc",
+            };
+            SearchError::new(code, format!("Everything 查询失败：{message}"))
+        })?;
+    let (total, items) = parse_reply(&data, QUERY_REQUEST_FLAGS)
+        .map_err(|m| SearchError::new("bad-reply", format!("Everything 返回了无法解析的结果：{m}")))?;
+    Ok(QueryResult { total, items })
+}
+/// Run one normalized Everything query against a cached live instance. Cached
+/// results are keyed by every parameter and capped at 24 entries.
+pub fn query(mut spec: QuerySpec) -> Result<QueryResult, SearchError> {
+    if spec.search.trim().is_empty() {
+        return Ok(QueryResult::default());
+    }
+    if spec.search.encode_utf16().count() > MAX_KEYWORD_UNITS {
+        return Err(SearchError::new("too-long", "查询内容过长"));
+    }
+    spec.max_results = spec.max_results.clamp(1, 2000);
+    spec.sort_mode = normalize_sort(&spec.sort_mode).to_owned();
+    let key = format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        spec.search, spec.max_results, spec.sort_mode, spec.match_path
+    );
+    {
+        let cache = query_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, result)) = cache.iter().find(|(k, _)| *k == key) {
+            return Ok(result.clone());
+        }
+    }
+    let mut target = {
+        let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+        match cache.clone().filter(target_live) {
+            Some(t) => t,
+            None => {
+                let resolved = resolve_target().ok_or_else(|| SearchError::new("not-running", "未检测到运行中的 Everything，请先安装并启动 Everything"))?;
+                *cache = Some(resolved.clone());
+                resolved
+            }
+        }
+    };
+    let mut retried = false;
+    let result = loop {
+        match run_query_on(&target, &spec.search, spec.max_results, spec.match_path, &spec.sort_mode) {
+            Ok(result) => break result,
+            Err(error) if error.code == "communication" && !retried => {
+                retried = true;
+                *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let Some(next) = resolve_target() else {
+                    return Err(SearchError::new("not-running", "Everything 已停止运行"));
+                };
+                target = next.clone();
+                *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    {
+        let mut cache = query_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|(k, _)| *k != key);
+        cache.push_back((key, result.clone()));
+        while cache.len() > QUERY_CACHE_LIMIT {
+            cache.pop_front();
+        }
+    }
+    Ok(result)
+}
+
+// ==================== File actions and Quick Look ====================
+#[derive(Clone, Debug)]
+pub struct Preview {
+    pub ok: bool,
+    pub kind: &'static str,
+    pub reason: Option<&'static str>,
+    pub name: String,
+    pub path: String,
+    pub extension: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub text: String,
+    pub formatted: bool,
+    pub truncated: bool,
+    pub limit_bytes: u64,
+    pub image: Option<Vec<u8>>,
+}
+#[derive(Clone, Debug)]
+struct FileMeta {
+    name: String,
+    path: String,
+    extension: String,
+    size: u64,
+    modified_at: u64,
+}
+fn path_string(input: &str) -> Option<PathBuf> {
+    let value = input.trim();
+    if value.is_empty() || value.contains('\0') {
+        return None;
+    }
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some(path)
+}
+fn wide_path(path: &std::path::Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+fn shell_open(path: &std::path::Path) -> bool {
+    let verb = windows_sys::core::w!("open");
+    let wide = wide_path(path);
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb,
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result as isize > 32
+}
+/// Open a result with the Windows shell. Only absolute existing paths are accepted.
+pub fn open_path(target: &str) -> Result<(), &'static str> {
+    let path = path_string(target).ok_or("无效的文件路径")?;
+    if shell_open(&path) { Ok(()) } else { Err("无法打开该路径") }
+}
+/// Reveal a result in Explorer. Only absolute existing paths are accepted.
+pub fn reveal_path(target: &str) -> Result<(), &'static str> {
+    let path = path_string(target).ok_or("无效的文件路径")?;
+    if !path.exists() {
+        return Err("路径已不存在");
+    }
+    let wide = wide_path(&path);
+    unsafe {
+        let pidl = ILCreateFromPathW(wide.as_ptr());
+        if pidl.is_null() {
+            return Err("无法定位该路径");
+        }
+        let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+        ILFree(pidl);
+        if hr >= 0 {
+            Ok(())
+        } else {
+            // Some shell configurations reject the folder-and-select call;
+            // fall back to opening Explorer on the containing folder.
+            let folder = path.parent().unwrap_or(&path);
+            if shell_open(folder) {
+                Ok(())
+            } else {
+                Err("无法打开所在目录")
+            }
+        }
+    }
+}
+fn metadata_for(path: &std::path::Path, meta: &std::fs::Metadata) -> FileMeta {
+    FileMeta {
+        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: path.to_string_lossy().into_owned(),
+        extension: path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+        size: meta.len(),
+        modified_at: meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64),
+    }
+}
+fn preview_kind(extension: &str, name: &str) -> &'static str {
+    match extension {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" | "avif" => "image",
+        "json" | "webmanifest" => "json",
+        "md" | "markdown" | "mdx" | "mdown" | "mkd" => "markdown",
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "vue" | "svelte" | "css" | "scss"
+        | "less" | "html" | "htm" | "xml" | "xaml" | "py" | "java" | "c" | "h" | "cc"
+        | "cpp" | "cxx" | "hpp" | "cs" | "go" | "rs" | "rb" | "php" | "sh" | "bash"
+        | "zsh" | "ps1" | "psm1" | "bat" | "cmd" | "sql" | "yaml" | "yml" | "toml"
+        | "ini" | "conf" | "cfg" | "properties" | "env" | "lua" | "kt" | "kts" | "swift"
+        | "dart" | "r" | "pl" | "scala" | "gradle" | "m" | "mm" => "code",
+        "txt" | "text" | "log" | "csv" | "tsv" | "rst" | "nfo" | "srt" | "vtt" | "ics"
+        | "desktop" | "gitignore" | "gitattributes" | "editorconfig" => "text",
+        _ => match name.to_lowercase().as_str() {
+            "readme" | "license" | "licence" | "changelog" | "authors" | "notice" | "makefile"
+            | "dockerfile" | "procfile" | ".gitignore" | ".gitattributes" | ".editorconfig" | ".env" => "text",
+            _ => match name.rsplit_once('.') {
+                Some((stem, _)) if matches!(stem.to_lowercase().as_str(), "readme" | "license" | "licence" | "changelog" | "authors" | "notice" | "makefile" | "dockerfile" | "procfile") => "text",
+                _ => "info",
+            },
+        },
+    }
+}
+fn decode_preview_text(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    let slice = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { &bytes[3..] } else { bytes };
+    if slice.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(slice).into_owned())
+}
+fn format_json_preview(text: &str) -> (String, bool) {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => match serde_json::to_string_pretty(&value) {
+            Ok(pretty) => (pretty, true),
+            Err(_) => (text.to_owned(), false),
+        },
+        Err(_) => (text.to_owned(), false),
+    }
+}
+fn cap_chars(mut text: String, max: usize) -> (String, bool) {
+    if let Some((index, _)) = text.char_indices().nth(max) {
+        text.truncate(index);
+        (text, true)
+    } else {
+        (text, false)
+    }
+}
+/// Bounded read-only Quick Look payload. Never reads more than the preview
+/// allowance from an oversized file and never executes or parses untrusted
+/// markup; JSON is only pretty-printed.
+pub fn preview_file(target: &str) -> Preview {
+    let fail = |reason: &'static str, meta: Option<FileMeta>| {
+        let meta = meta.unwrap_or(FileMeta {
+            name: String::new(),
+            path: target.to_owned(),
+            extension: String::new(),
+            size: 0,
+            modified_at: 0,
+        });
+        Preview {
+            ok: false,
+            kind: "info",
+            reason: Some(reason),
+            name: meta.name,
+            path: meta.path,
+            extension: meta.extension,
+            size: meta.size,
+            modified_at: meta.modified_at,
+            text: String::new(),
+            formatted: false,
+            truncated: false,
+            limit_bytes: PREVIEW_TEXT_MAX as u64,
+            image: None,
+        }
+    };
+    let Some(path) = path_string(target) else { return fail("invalid-path", None) };
+    let Ok(stat) = std::fs::metadata(&path) else { return fail("missing", None) };
+    let meta = metadata_for(&path, &stat);
+    let info = |reason: &'static str, limit: u64| Preview {
+        ok: true,
+        kind: "info",
+        reason: Some(reason),
+        name: meta.name.clone(),
+        path: meta.path.clone(),
+        extension: meta.extension.clone(),
+        size: meta.size,
+        modified_at: meta.modified_at,
+        text: String::new(),
+        formatted: false,
+        truncated: false,
+        limit_bytes: limit,
+        image: None,
+    };
+    if stat.is_dir() {
+        return info("directory", PREVIEW_TEXT_MAX as u64);
+    }
+    if !stat.is_file() {
+        return info("unsupported", PREVIEW_TEXT_MAX as u64);
+    }
+    let kind = preview_kind(&meta.extension, &meta.name);
+    if kind == "info" {
+        return info("unsupported", PREVIEW_TEXT_MAX as u64);
+    }
+    if kind == "image" {
+        if meta.size > PREVIEW_IMAGE_MAX {
+            return info("image-too-large", PREVIEW_IMAGE_MAX);
+        }
+        let Ok(bytes) = std::fs::read(&path) else { return fail("unreadable", Some(meta)) };
+        if bytes.is_empty() {
+            return info("empty", PREVIEW_IMAGE_MAX);
+        }
+        return Preview {
+            ok: true,
+            kind: "image",
+            reason: None,
+            name: meta.name,
+            path: meta.path,
+            extension: meta.extension,
+            size: meta.size,
+            modified_at: meta.modified_at,
+            text: String::new(),
+            formatted: false,
+            truncated: false,
+            limit_bytes: PREVIEW_IMAGE_MAX,
+            image: Some(bytes),
+        };
+    }
+    let truncated_file = meta.size > PREVIEW_TEXT_MAX as u64;
+    let mut bytes = Vec::with_capacity((meta.size as usize).min(PREVIEW_TEXT_MAX));
+    let read_result = std::fs::File::open(&path).and_then(|file| {
+        file.take(PREVIEW_TEXT_MAX as u64).read_to_end(&mut bytes).map(|_| ())
+    });
+    if read_result.is_err() {
+        return fail("unreadable", Some(meta));
+    }
+    let Some(decoded) = decode_preview_text(&bytes) else { return info("binary", PREVIEW_TEXT_MAX as u64) };
+    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.trim().is_empty() {
+        return info("empty", PREVIEW_TEXT_MAX as u64);
+    }
+    let mut text = normalized;
+    let mut truncated = truncated_file;
+    let mut formatted = false;
+    if kind == "json" {
+        let (pretty, ok) = format_json_preview(&text);
+        text = pretty;
+        formatted = ok;
+    }
+    let (text, cap_truncated) = cap_chars(text, PREVIEW_TEXT_MAX);
+    truncated |= cap_truncated;
+    Preview {
+        ok: true,
+        kind,
+        reason: None,
+        name: meta.name,
+        path: meta.path,
+        extension: meta.extension,
+        size: meta.size,
+        modified_at: meta.modified_at,
+        text,
+        formatted,
+        truncated,
+        limit_bytes: PREVIEW_TEXT_MAX as u64,
+        image: None,
+    }
+}
+
+unsafe extern "system" fn find_child_window(hwnd: HWND, lp: isize) -> i32 {
+    let search = unsafe { &mut *(lp as *mut (u32, usize)) };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == search.0 {
+        search.1 = hwnd as usize;
+        0
+    } else {
+        1
+    }
+}
+fn child_window(pid: u32) -> Option<HWND> {
+    let mut search = (pid, 0usize);
+    unsafe { EnumWindows(Some(find_child_window), (&mut search as *mut (u32, usize)) as isize) };
+    (search.1 != 0).then_some(search.1 as HWND)
+}
+/// Show the existing search panel or launch one owned UI child. Only the user
+/// action path calls this; game mode is checked by the dispatch/tray/hotkey gates.
+pub(crate) fn open(host: HWND) {
+    let _ = host;
+    let running = STATE.with_borrow_mut(|state| {
+        if state.search.as_ref().is_some_and(UiChild::exited) {
+            state.search = None;
+        }
+        let Some(child) = state.search.as_ref() else { return false };
+        let pid = child.id();
+        if let Some(hwnd) = child_window(pid) {
+            unsafe {
+                AllowSetForegroundWindow(pid);
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        true
+    });
+    if running {
+        return;
+    }
+    let spawned = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("highlighter-native.exe"))
+        .and_then(|program| UiChild::spawn(&program, &["--local-search-ui"], false).ok());
+    match spawned {
+        Some(child) => {
+            unsafe { AllowSetForegroundWindow(child.id()) };
+            STATE.with_borrow_mut(|state| state.search = Some(child));
+        }
+        None => crate::tools::surface_notice("无法启动本地搜索"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_buffer_matches_everything_list2_layout() {
+        let (buffer, id) = build_query_buffer(0x1234_5678, "中文", 0, REQ_FILE_NAME, SORT_NAME_ASC, 0, 5);
+        assert_ne!(id, 0);
+        assert_eq!(u32::from_le_bytes(buffer[0..4].try_into().unwrap()), 0x1234_5678);
+        assert_eq!(u32::from_le_bytes(buffer[4..8].try_into().unwrap()), id);
+        assert_eq!(u32::from_le_bytes(buffer[12..16].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(buffer[20..24].try_into().unwrap()), REQ_FILE_NAME);
+        let units: Vec<u16> = buffer[28..].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        assert_eq!(String::from_utf16_lossy(&units[..2]), "中文");
+        assert_eq!(units[2], 0);
+    }
+
+    fn push_string(out: &mut Vec<u8>, value: &str) {
+        out.extend_from_slice(&(value.encode_utf16().count() as u32).to_le_bytes());
+        for unit in value.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+    fn sample_reply() -> Vec<u8> {
+        let mut payload = Vec::new();
+        push_string(&mut payload, "report.pdf");
+        push_string(&mut payload, "C:\\Users\\Demo\\Docs");
+        push_string(&mut payload, "pdf");
+        payload.extend_from_slice(&1024u64.to_le_bytes());
+        payload.extend_from_slice(&(116_444_736_000_000_000u64 + 5_000_000).to_le_bytes());
+        payload.extend_from_slice(&0u32.to_le_bytes());
+        push_string(&mut payload, "report.pdf");
+        push_string(&mut payload, "C:\\Users\\Demo\\Docs\\report.pdf");
+        let mut data = Vec::new();
+        data.extend_from_slice(&7u32.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&QUERY_REQUEST_FLAGS.to_le_bytes());
+        data.extend_from_slice(&SORT_DATE_MODIFIED_DESC.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&28u32.to_le_bytes());
+        data.extend_from_slice(&payload);
+        data
+    }
+    #[test]
+    fn reply_parses_fields_and_rejects_truncated_payload() {
+        let data = sample_reply();
+        let (total, items) = parse_reply(&data, QUERY_REQUEST_FLAGS).unwrap();
+        assert_eq!(total, 7);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "report.pdf");
+        assert_eq!(items[0].full_path, "C:\\Users\\Demo\\Docs\\report.pdf");
+        assert_eq!(items[0].size, 1024);
+        assert_eq!(items[0].modified_at, 500);
+        assert!(!items[0].is_folder);
+        assert!(parse_reply(&data[..data.len() - 3], QUERY_REQUEST_FLAGS).is_err());
+        assert!(parse_reply(&data[..12], QUERY_REQUEST_FLAGS).is_err());
+    }
+    #[test]
+    fn query_planning_and_merge_follow_original_rules() {
+        assert_eq!(normalize_category_rule("xls;xlsx"), "ext:xls;xlsx");
+        assert_eq!(normalize_category_rule("xls; xlsx"), "xls; xlsx");
+        assert_eq!(normalize_category_rule("ext:pdf"), "ext:pdf");
+        assert_eq!(build_query("报告", "ext:pdf"), "报告 ext:pdf");
+        let plain = plan_search("report", "ext:pdf", true, 600, "modified-desc");
+        assert_eq!(plain.len(), 2);
+        assert!(!plain[0].match_path && plain[1].match_path);
+        assert_eq!(plain[0].search, "report ext:pdf");
+        let with_slash = plan_search("docs/report", "", true, 600, "bogus");
+        assert_eq!(with_slash.len(), 1);
+        assert!(with_slash[0].match_path);
+        assert_eq!(with_slash[0].sort_mode, "modified-desc");
+        assert!(plan_search("   ", "", true, 600, "modified-desc").is_empty());
+        let item = |name: &str, size: u64, path: &str| SearchItem {
+            name: name.into(), path: String::new(), extension: String::new(), size, modified_at: 0,
+            full_path: path.into(), is_folder: false, highlighted_name: String::new(), highlighted_path: String::new(),
+        };
+        let merged = merge_results(vec![
+            QueryResult { total: 2, items: vec![item("B", 2, "C:\\b"), item("A", 9, "C:\\a")] },
+            QueryResult { total: 5, items: vec![item("A", 9, "c:\\A"), item("C", 1, "C:\\c")] },
+        ], "size-desc");
+        assert_eq!(merged.total, 5);
+        assert_eq!(merged.items.len(), 3);
+        assert_eq!(merged.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), vec!["A", "B", "C"]);
+    }
+    #[test]
+    fn candidate_rank_prefers_answering_index() {
+        let yes = CandidateSignals { probe: ProbeState::Answered(0), ipc_available: true, db_loaded: true, has_version: true };
+        let silent = CandidateSignals { probe: ProbeState::Timeout, ipc_available: true, db_loaded: true, has_version: true };
+        assert!(candidate_score(&yes) > candidate_score(&silent));
+        let ranked = rank_candidates(&[silent, yes]);
+        assert_eq!(ranked, Some(1));
+        let none = rank_candidates(&[CandidateSignals { probe: ProbeState::Timeout, ipc_available: false, db_loaded: false, has_version: false }]);
+        assert_eq!(none, None);
+    }
+    #[test]
+    fn preview_decoding_and_classification_are_bounded() {
+        assert_eq!(preview_kind("png", "photo.PNG"), "image");
+        assert_eq!(preview_kind("rs", "main.rs"), "code");
+        assert_eq!(preview_kind("", "README"), "text");
+        assert_eq!(preview_kind("bin", "data.bin"), "info");
+        assert_eq!(decode_preview_text(&[0xff, 0xfe, b'A', 0, b'B', 0]).unwrap(), "AB");
+        assert_eq!(decode_preview_text(&[0xfe, 0xff, 0, b'A', 0, b'B']).unwrap(), "AB");
+        assert_eq!(decode_preview_text(b"\xef\xbb\xbfhi").unwrap(), "hi");
+        assert!(decode_preview_text(b"a\0b").is_none());
+        assert_eq!(format_json_preview("{\"a\":1}"), ("{\n  \"a\": 1\n}".to_owned(), true));
+        assert_eq!(format_json_preview("nope"), ("nope".to_owned(), false));
+        assert_eq!(cap_chars("中文ab".to_owned(), 2), ("中文".to_owned(), true));
+        assert_eq!(cap_chars("中文".to_owned(), 2), ("中文".to_owned(), false));
+    }
+}
