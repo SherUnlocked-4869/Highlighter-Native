@@ -150,7 +150,7 @@ impl Tools {
     pub fn append(&self, menu: HMENU, game: bool) -> bool {
         let binding = if game { MF_GRAYED } else { MF_STRING };
         unsafe {
-            AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("剪贴板")) != 0
+            AppendMenuW(menu, MF_STRING, CLIPBOARD, caption("剪贴板").as_ptr()) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
                 && AppendMenuW(
                     menu,
@@ -161,11 +161,11 @@ impl Tools {
                             0
                         },
                     AUTO_SELECTION,
-                    if self.automatic.unavailable() {
-                        w!("划词工具栏（监听失败）")
+                    caption(if self.automatic.unavailable() {
+                        "划词工具栏（监听失败）"
                     } else {
-                        w!("划词工具栏")
-                    },
+                        "划词工具栏"
+                    }).as_ptr(),
                 ) != 0
                 && self
                     .notice
@@ -182,7 +182,7 @@ impl Tools {
                             .then_some("无法解释剪贴板，请重新复制非敏感文本（最多 10000 字符）")
                     })
                     .is_none_or(|message| {
-                        AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
+                        AppendMenuW(menu, MF_GRAYED, 0, caption(message).as_ptr()) != 0
                     })
         }
     }
@@ -300,16 +300,18 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
             }
             _ => return None,
         };
-        let status = |binding| match binding {
+        let status = |binding| locale::tr(match binding {
             Some(true) => "开",
             Some(false) => "注册失败",
             None => "关",
-        };
-        let tip = wide(&format!(
+        });
+        let tip = wide(&platform_win::tr_format!(
             "Highlighter · 截图 {} · 划词 {} · 剪贴板 {}",
+            "Highlighter · Capture {} · Selection {} · Clipboard {}",
+            "Highlighter · 截圖 {} · 劃詞 {} · 剪貼簿 {}",
             status(s.hotkey),
             if tools.automatic.active() {
-                "开"
+                status(Some(true))
             } else {
                 status(tools.selection)
             },

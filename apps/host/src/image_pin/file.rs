@@ -31,9 +31,9 @@ pub(crate) fn append(menu: HMENU, game: bool) -> bool {
             tools,
             if game { MF_GRAYED } else { MF_STRING },
             COMMAND,
-            w!("固定图片到屏幕"),
+            crate::caption("固定图片到屏幕").as_ptr(),
         ) == 0
-            || AppendMenuW(menu, MF_POPUP, tools as usize, w!("工具")) == 0
+            || AppendMenuW(menu, MF_POPUP, tools as usize, crate::caption("工具").as_ptr()) == 0
         {
             DestroyMenu(tools);
             return false;

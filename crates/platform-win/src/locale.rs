@@ -3,7 +3,11 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::{Foundation::*, System::Registry::*, UI::WindowsAndMessaging::WM_APP};
 mod general;
+mod native;
+mod pages;
+mod panels;
 mod shell;
+mod tray;
 
 pub const KEY: &str = "InterfaceLanguage";
 pub const CHANGED: u32 = WM_APP + 132;
@@ -77,7 +81,13 @@ pub fn tr(key: &str) -> &str {
     if language == Language::Simplified {
         return key;
     }
-    let Some((en, tw)) = general::lookup(key).or_else(|| shell::lookup(key)) else {
+    let Some((en, tw)) = general::lookup(key)
+        .or_else(|| shell::lookup(key))
+        .or_else(|| tray::lookup(key))
+        .or_else(|| pages::lookup(key))
+        .or_else(|| panels::lookup(key))
+        .or_else(|| native::lookup(key))
+    else {
         return key;
     };
     if language == Language::English {

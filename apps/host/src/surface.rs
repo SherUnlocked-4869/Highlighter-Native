@@ -40,7 +40,7 @@ use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
 mod placement;
 pub use edges::edges;
-use platform_win::{secondary, wide};
+use platform_win::{locale::{pick, tr}, secondary, wide};
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::{
     Win32::{
@@ -100,6 +100,23 @@ impl Drop for Canvas {
     }
 }
 thread_local! {static CANVASES: RefCell<HashMap<HWND,Canvas>>=RefCell::new(HashMap::new());}
+
+// Redraw captions in place. Never rebuild a pin, change its input mode or
+// replace the editor's source DIB just to change interface language.
+pub(crate) fn refresh_language() {
+    CANVASES.with(|slot| {
+        let Ok(all) = slot.try_borrow() else { return };
+        for (&hwnd, canvas) in all.iter() {
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+                let badge = canvas.editor.pin.badge;
+                if !badge.is_null() {
+                    InvalidateRect(badge, null_mut(), 0);
+                }
+            }
+        }
+    });
+}
 
 #[derive(Clone, Copy)]
 enum BitmapSource<'a> {
@@ -363,7 +380,7 @@ impl Notices {
     ) -> Option<&'static str> {
         let mut fallback = None;
         for text in [self.save_error, status].into_iter().flatten() {
-            let label = wide(text);
+            let label = wide(tr(text));
             let n = label.len() as i32 - 1;
             let mut size = SIZE::default();
             unsafe {

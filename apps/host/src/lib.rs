@@ -276,6 +276,10 @@ fn open_ui(hwnd: HWND) {
     })
 }
 
+fn caption(key: &str) -> Vec<u16> {
+    wide(locale::tr(key))
+}
+
 fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
     // Keep the host return code independent of the visible menu entries.
     let (status, game) = STATE.with_borrow(|s| (s.hotkey, s.game_mode));
@@ -284,18 +288,22 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         if m.is_null() {
             return 0;
         }
-        let capture = if surface::has_suspended() {
-            w!("返回截图或贴图")
+        let capture = caption(if surface::has_suspended() {
+            "返回截图或贴图"
         } else {
-            w!("截图")
-        };
+            "截图"
+        });
         let pins = surface::through_pins(hwnd);
-        let valid = AppendMenuW(m, MF_STRING, 1, w!("打开主界面")) != 0
-            && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture) != 0
+        let valid = AppendMenuW(m, MF_STRING, 1, caption("打开主界面").as_ptr()) != 0
+            && AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture.as_ptr()) != 0
             && surface::modes::append(m, game)
             && image_pin::file::append(m, game)
             && pins.iter().enumerate().all(|(index, (id, _, w, h))| {
-                let label = wide(&format!("贴图 #{id}  ·  {w} × {h}    退出穿透"));
+                let label = wide(&platform_win::tr_format!(
+                    "贴图 #{id}  ·  {w} × {h}    退出穿透",
+                    "Pin #{id}  ·  {w} × {h}    Exit click-through",
+                    "貼圖 #{id}  ·  {w} × {h}    結束穿透"
+                ));
                 AppendMenuW(m, MF_STRING, 1000 + index, label.as_ptr()) != 0
             })
             && (!surface::recovery_active(hwnd)
@@ -303,16 +311,16 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     m,
                     MF_STRING,
                     RECOVER_PINS,
-                    w!("恢复贴图鼠标操作"),
+                    caption("恢复贴图鼠标操作").as_ptr(),
                 ) != 0)
             && (!tools::has_answer()
-                || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, w!("恢复最近对话")) != 0)
+                || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
             && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
             && match proxy::status() {
                 proxy::Status::Running { .. } => AppendMenuW(
-                    m, MF_STRING, STOP_PROXY, w!("停止翻译代理（Index-Translate）")
+                    m, MF_STRING, STOP_PROXY, caption("停止翻译代理（Index-Translate）").as_ptr()
                 ) != 0,
-                proxy::Status::Error(reason) => AppendMenuW(m, MF_GRAYED, 0, wide(reason).as_ptr()) != 0,
+                proxy::Status::Error(reason) => AppendMenuW(m, MF_GRAYED, 0, caption(reason).as_ptr()) != 0,
                 proxy::Status::Idle => true,
             }
             && AppendMenuW(
@@ -323,15 +331,15 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     MF_CHECKED
                 },
                 11,
-                w!("截图时隐藏主界面"),
+                caption("截图时隐藏主界面").as_ptr(),
             ) != 0
             && AppendMenuW(
                 m,
                 if game { MF_CHECKED } else { MF_STRING },
                 10,
-                w!("游戏模式"),
+                caption("游戏模式").as_ptr(),
             ) != 0
-            && AppendMenuW(m, MF_STRING, 3, w!("退出")) != 0;
+            && AppendMenuW(m, MF_STRING, 3, caption("退出").as_ptr()) != 0;
         if valid {
             InsertMenuW(
                 m,
@@ -342,7 +350,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     MF_STRING
                 },
                 13,
-                w!("快速保存到截图导出目录"),
+                caption("快速保存到截图导出目录").as_ptr(),
             );
             InsertMenuW(
                 m,
@@ -353,7 +361,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     MF_CHECKED
                 },
                 12,
-                w!("截图工具栏显示取色"),
+                caption("截图工具栏显示取色").as_ptr(),
             );
         }
         let mut action = 0;
@@ -416,9 +424,33 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
     }
 }
 
+fn set_tip(icon: &mut NOTIFYICONDATAW, hotkey: Option<bool>, soak: bool) {
+    let tip = caption(if hotkey == Some(false) {
+        "Highlighter Native · 快捷键注册失败"
+    } else if soak {
+        "Highlighter Native · 托盘长测"
+    } else {
+        "Highlighter · 单击截图，双击打开主界面"
+    });
+    icon.szTip.fill(0);
+    icon.szTip[..tip.len()].copy_from_slice(&tip);
+}
+
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
+            locale::CHANGED => {
+                if locale::reload() {
+                    let icon = STATE.with_borrow_mut(|state| {
+                        set_tip(&mut state.icon, state.hotkey, false);
+                        state.show_tray.then_some(state.icon)
+                    });
+                    if let Some(icon) = icon {
+                        Shell_NotifyIconW(NIM_MODIFY, &icon);
+                    }
+                    surface::refresh_language();
+                }
+            }
             PROBE => return menu(hwnd, None),
             image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),
             surface::modes::FAILURE => surface::modes::failed(wp),
@@ -698,14 +730,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             hIcon: custom_icon.unwrap_or_else(|| LoadIconW(null_mut(), IDI_APPLICATION)),
             ..Default::default()
         };
-        let tip = wide(if hotkey == Some(false) {
-            "Highlighter Native · 快捷键注册失败"
-        } else if soak {
-            "Highlighter Native · 托盘长测"
-        } else {
-            "Highlighter · 单击截图，双击打开主界面"
-        });
-        icon.szTip[..tip.len()].copy_from_slice(&tip);
+        set_tip(&mut icon, hotkey, soak);
         let restored = RegisterWindowMessageW(w!("TaskbarCreated"));
         STATE.set(Host {
             icon,
@@ -804,7 +829,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             {
                 MessageBoxW(
                     null_mut(),
-                    w!("请从开始菜单重新打开 Highlighter Native。"),
+                    caption("请从开始菜单重新打开 Highlighter Native。").as_ptr(),
                     w!("Highlighter Native"),
                     MB_OK | MB_ICONERROR,
                 );
