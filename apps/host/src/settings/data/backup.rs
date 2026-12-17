@@ -494,6 +494,21 @@ fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'sta
     if log.try_exists().map_err(|_| BROKEN)? {
         stage.preserve(&log, "", "run.log")?;
     }
+    // Usage data is Native-owned JSON, never an open database handle. It is
+    // not a backup module yet, but a data-root move must not strand it.
+    let usage = root.join("usage");
+    if usage.try_exists().map_err(|_| BROKEN)? {
+        let _guard = files::lock(&usage).map_err(|_| BROKEN)?;
+        stage.folder_named("usage")?;
+        for item in fs::read_dir(&usage).map_err(|_| BROKEN)? {
+            let item = item.map_err(|_| BROKEN)?;
+            let raw = item.file_name();
+            let Some(name) = raw.to_str().filter(|name| matches!(*name, "usage.json" | "usage.json.bak" | "snapshots.json")) else {
+                continue;
+            };
+            stage.preserve(&item.path(), "usage", name)?;
+        }
+    }
     Ok(())
 }
 
