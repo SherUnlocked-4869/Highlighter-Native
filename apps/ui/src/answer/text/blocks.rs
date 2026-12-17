@@ -1,7 +1,6 @@
 //! Block boundaries index the same display string used by selection and
 //! quoting. The provider's Markdown is never rewritten in the conversation.
 use super::*;
-use std::borrow::Cow;
 
 // Bound the number of GPUI elements even for an unusually dense model reply.
 // Any overflow remains selectable and readable as text.
@@ -44,7 +43,38 @@ fn delimiter(line: &str) -> bool {
         })
 }
 
+// Like split('\n') after CRLF/CR normalization, but keep byte positions
+// relative to the original reply. An unterminated line can still change.
+fn lines_from(raw: &str, mut offset: usize) -> impl Iterator<Item = (&str, Option<usize>)> {
+    std::iter::from_fn(move || {
+        let rest = raw.get(offset..)?;
+        if let Some(i) = rest.find(['\r', '\n']) {
+            let (line, tail) = rest.split_at(i);
+            offset += i + if tail.starts_with("\r\n") { 2 } else { 1 };
+            Some((line, Some(offset)))
+        } else {
+            offset = raw.len() + 1;
+            Some((rest, None))
+        }
+    })
+}
+
 impl Markdown {
+    // A blank line outside a fence or a completed closing fence resets
+    // lists, tables and code. Only those boundaries are safe to resume at.
+    fn checkpoint(&mut self, next: Option<usize>, budget: usize) {
+        if let Some(source) = next {
+            self.stable = Boundary {
+                source,
+                text: self.text.len(),
+                spans: self.spans.len(),
+                links: self.links.len(),
+                blocks: self.blocks.len(),
+                cells: MAX_CELLS - budget,
+            };
+        }
+    }
+
     fn separate(&mut self) -> usize {
         if !self.text.is_empty() {
             self.text.push('\n');
@@ -77,26 +107,21 @@ impl Markdown {
         row
     }
 
-    pub(super) fn parse(raw: &str) -> Self {
-        let source = if raw.contains('\r') {
-            Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
-        } else {
-            Cow::Borrowed(raw)
-        };
-        let mut lines = source.split('\n').peekable();
-        let mut md = Self::default();
+    pub(super) fn parse(mut md: Self, raw: &str) -> Self {
+        let mut lines = lines_from(raw, md.stable.source).peekable();
         let mut ordered = 0;
-        let mut budget = MAX_CELLS;
-        while let Some(line) = lines.next() {
+        let mut budget = MAX_CELLS - md.stable.cells;
+        while let Some((line, next)) = lines.next() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 ordered = 0;
+                md.checkpoint(next, budget);
                 continue;
             }
             if md.blocks.len() >= MAX_BLOCKS {
                 let start = md.separate();
                 md.text.push_str(line);
-                for tail in lines {
+                for (tail, _) in lines {
                     md.text.push('\n');
                     md.text.push_str(tail);
                 }
@@ -107,9 +132,11 @@ impl Markdown {
             if trimmed.starts_with("```") {
                 ordered = 0;
                 let start = md.separate();
-                for (i, body) in lines.by_ref().enumerate() {
+                let mut closed = None;
+                for (i, (body, after)) in lines.by_ref().enumerate() {
                     let end = body.trim();
                     if end.len() >= 3 && end.bytes().all(|b| b == b'`') {
+                        closed = after;
                         break;
                     }
                     if i > 0 {
@@ -118,10 +145,11 @@ impl Markdown {
                     md.text.push_str(body);
                 }
                 md.blocks.push(Block::Code(start..md.text.len()));
+                md.checkpoint(closed, budget);
                 continue;
             }
             if trimmed.contains('|')
-                && lines.peek().is_some_and(|next| delimiter(next))
+                && lines.peek().is_some_and(|(next, _)| delimiter(next))
                 && cells(trimmed).count() <= MAX_COLUMNS.min(budget)
             {
                 ordered = 0;
@@ -130,7 +158,7 @@ impl Markdown {
                 let mut rows = vec![md.table_row(trimmed, &mut widths)];
                 let mut reserved = widths.len();
                 budget -= reserved;
-                while let Some(&next) = lines.peek() {
+                while let Some(&(next, _)) = lines.peek() {
                     if !next.contains('|') || next.trim_start().starts_with("```") {
                         break;
                     }

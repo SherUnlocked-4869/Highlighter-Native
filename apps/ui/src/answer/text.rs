@@ -42,8 +42,21 @@ pub(super) struct Document {
     links: Vec<(Range<usize>, String)>,
     blocks: Vec<Block>,
     streaming: bool,
+    stable: Boundary,
     pub(super) horizontal: Vec<ScrollHandle>,
     frame: RefCell<Option<render::Frame>>,
+}
+
+// Each offset points past the same complete fragment in the source,
+// displayed text and style arrays. No second copy of a streamed reply.
+#[derive(Clone, Copy, Default)]
+struct Boundary {
+    source: usize,
+    text: usize,
+    spans: usize,
+    links: usize,
+    blocks: usize,
+    cells: usize,
 }
 
 #[derive(Default)]
@@ -52,6 +65,7 @@ struct Markdown {
     spans: Vec<(Range<usize>, Inline)>,
     links: Vec<(Range<usize>, String)>,
     blocks: Vec<Block>,
+    stable: Boundary,
 }
 
 fn markdown_link(line: &str) -> Option<(&str, &str, &str)> {
@@ -148,7 +162,33 @@ impl Document {
     }
 
     pub(super) fn update_markdown(&mut self, raw: &str, streaming: bool) {
-        let md = Markdown::parse(raw);
+        // During streaming the caller only appends deltas. The final text
+        // may replace earlier content, so always reparse it from scratch.
+        let stable = if streaming && self.streaming {
+            self.stable
+        } else {
+            Boundary::default()
+        };
+        let mut md = Markdown {
+            text: String::with_capacity(raw.len()),
+            spans: std::mem::take(&mut self.spans),
+            links: std::mem::take(&mut self.links),
+            blocks: std::mem::take(&mut self.blocks),
+            stable,
+        };
+        md.text.push_str(&self.text[..stable.text]);
+        md.spans.truncate(stable.spans);
+        md.links.truncate(stable.links);
+        md.blocks.truncate(stable.blocks);
+        let md = Markdown::parse(md, raw);
+        let frame = self
+            .frame
+            .take()
+            .filter(|_| stable.text != 0)
+            .map(|mut frame| {
+                frame.keep_prefix(stable.text, self.text.len());
+                frame
+            });
         // Keep an in-progress pan on the same code block as the reply grows.
         let mut horizontal = std::mem::take(&mut self.horizontal);
         let count = md
@@ -163,8 +203,9 @@ impl Document {
             links: md.links,
             blocks: md.blocks,
             streaming,
+            stable: md.stable,
             horizontal,
-            frame: RefCell::default(),
+            frame: RefCell::new(frame),
         };
     }
 }

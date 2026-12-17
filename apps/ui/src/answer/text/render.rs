@@ -10,10 +10,11 @@ pub(super) struct Region {
     measured: Option<Rc<Measured>>,
 }
 
-// A document is immutable. Streaming creates a new document, so it cannot
-// inherit measurements from an earlier revision. Keep only the last layout.
+// Keep only the last layout. When new tokens arrive, only measurements
+// inside a completed block can be carried over to the next layout.
 pub(super) struct Frame {
     palette: Palette,
+    reusable: usize,
     width: Pixels,
     scale: f32,
     selection: Option<Range<usize>>,
@@ -22,6 +23,13 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub(super) fn keep_prefix(&mut self, stable: usize, previous_len: usize) {
+        // The old final run could include the stream cursor. Multiple
+        // batches can arrive before the window has painted another frame.
+        self.reusable = self.reusable.min(stable).min(previous_len.saturating_sub(1));
+        self.bounds.set(None);
+    }
+
     fn track(&self, body: Div) -> Div {
         let bounds = self.bounds.clone();
         body.relative().child(
@@ -160,6 +168,7 @@ struct Layout<'a> {
     regions: Vec<Region>,
     row: usize,
     retain: bool,
+    reusable: usize,
     previous: Option<Rc<[Region]>>,
 }
 
@@ -193,10 +202,12 @@ impl Layout<'_> {
         if source.is_empty() && !cursor {
             return div();
         }
-        if let Some(previous) = self
-            .previous
-            .as_ref()
-            .and_then(|old| old.get(self.regions.len()))
+        if range.end <= self.reusable
+            && let Some(previous) = self
+                .previous
+                .as_ref()
+                .and_then(|old| old.get(self.regions.len()))
+            && previous.range == *range
             && let Some(measured) = previous.measured.as_ref()
             && measured.size.get().is_some()
         {
@@ -320,7 +331,8 @@ impl Document {
     ) -> (Div, Rc<[Region]>) {
         let retain = self.text.len() >= 256 || self.blocks.len() >= 8;
         let mut previous = None;
-        if viewport.dragging
+        let mut reusable = 0;
+        if (viewport.dragging || self.streaming)
             && retain
             && let Some(frame) = self.frame.borrow().as_ref()
             && frame.palette == palette
@@ -329,7 +341,9 @@ impl Document {
         {
             // Preserve the extent of distant turns without rebuilding their
             // Markdown trees. Overscan covers nearby text as the viewport grows.
-            if let Some(area) = frame.bounds.get()
+            if viewport.dragging
+                && !self.streaming
+                && let Some(area) = frame.bounds.get()
                 && (area.bottom() < px(-180.) || area.top() > viewport.height + px(180.))
             {
                 let spacer = div()
@@ -341,6 +355,7 @@ impl Document {
             }
             if frame.width == viewport.width {
                 previous = Some(frame.regions.clone());
+                reusable = frame.reusable;
             }
         }
         let mut layout = Layout {
@@ -350,6 +365,7 @@ impl Document {
             regions: Vec::with_capacity(previous.as_ref().map_or(self.blocks.len(), |v| v.len())),
             row: 0,
             retain,
+            reusable,
             previous,
         };
         let mut body = if self.blocks.is_empty() {
@@ -427,6 +443,7 @@ impl Document {
         if retain {
             let frame = Frame {
                 palette,
+                reusable: usize::MAX,
                 width: viewport.width,
                 scale: viewport.scale,
                 selection: selected,
