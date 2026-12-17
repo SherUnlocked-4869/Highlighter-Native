@@ -1,6 +1,68 @@
 //! A region always names its original. Reordering and removing review rows
 //! cannot change the identity of a page, even for equal-sized screenshots.
 use super::*;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+pub(super) struct Request {
+    page: Option<transfer::Page>,
+    since: Instant,
+    result: mpsc::SyncSender<u8>,
+}
+
+// One blocking pipe read while the document window is alive, no polling
+// and no pixel buffers waiting behind a second transfer.
+pub(super) fn receive(
+    inbox: transfer::Inbox,
+    send: async_channel::Sender<Request>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("document-source".into())
+        .spawn(move || {
+            let _ = inbox.serve(|page| {
+                let (result, recv) = mpsc::sync_channel(1);
+                if send
+                    .send_blocking(Request {
+                        page,
+                        since: Instant::now(),
+                        result,
+                    })
+                    .is_err()
+                {
+                    return transfer::FINISHED;
+                }
+                recv.recv().unwrap_or(transfer::FINISHED)
+            });
+        })?;
+    Ok(())
+}
+
+pub(super) fn listen(
+    requests: async_channel::Receiver<Request>,
+    w: &mut Window,
+    cx: &mut Context<Document>,
+) {
+    cx.spawn_in(w, async move |this, cx| {
+        while let Ok(request) = requests.recv().await {
+            if this
+                .update_in(cx, |this, w, cx| {
+                    let status = if request.since.elapsed() >= Duration::from_secs(12) {
+                        transfer::BUSY
+                    } else {
+                        this.accept(request.page, w, cx)
+                    };
+                    let _ = request.result.send(status);
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
 
 #[derive(Clone)]
 pub(super) struct Source {
@@ -26,6 +88,47 @@ pub(super) struct Region {
 }
 
 impl Document {
+    fn accept(
+        &mut self,
+        page: Option<transfer::Page>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u8 {
+        if !self.review {
+            return transfer::FINISHED;
+        }
+        if self.draw.is_some() || self.drag.is_some() || self.adjusting.is_some() {
+            return transfer::BUSY;
+        }
+        if self.regions.len() >= MAX_REGIONS || self.sources.len() >= transfer::MAX_SOURCES {
+            return transfer::LIMIT;
+        }
+        if let Some(transfer::Page {
+            width,
+            height,
+            pixels,
+        }) = page
+        {
+            let source = self.sources.len();
+            self.sources.push(Source {
+                width,
+                height,
+                pixels: Arc::new(pixels),
+            });
+            self.regions.push(Region {
+                source,
+                rect: [0, 0, width, height],
+            });
+            self.set_region(self.regions.len() - 1, cx);
+            self.scroll.scroll_to_bottom();
+            self.show_result = false;
+            self.status.clear();
+            home::restore(w, cx);
+            w.focus(&self.focus, cx);
+        }
+        transfer::ACCEPTED
+    }
+
     pub(super) fn region_label(&self, index: usize) -> String {
         let mut name = format!("{} {}", tr("选区"), index + 1);
         if self.sources.len() > 1 {

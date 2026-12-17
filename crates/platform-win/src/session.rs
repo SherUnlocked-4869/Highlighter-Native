@@ -1,5 +1,6 @@
 //! Single-flight transfers on the two private handles inherited from UiChild.
 //! A broken exchange invalidates the link. Never replay a possibly stored item.
+pub mod document;
 pub mod regions;
 use crate::selection::Tool;
 use std::{
@@ -224,6 +225,13 @@ pub fn paragraph_editor() -> io::Result<(File, File)> {
 /// One-shot transfer from the tray, independent of clipboard listening.
 pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
     let (mut input, output, _) = inherited()?;
+    let (w, h) = source_size(&mut input)?;
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    input.read_exact(&mut pixels)?;
+    Ok((w, h, pixels, output))
+}
+
+fn source_size(input: &mut File) -> io::Result<(u32, u32)> {
     let mut header = [0u8; 12];
     input.read_exact(&mut header)?;
     if &header[..4] != b"HLS1" {
@@ -234,9 +242,7 @@ pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
     if w == 0 || h == 0 || w.max(h) > 65535 || u64::from(w) * u64::from(h) > 33_554_432 {
         return Err(invalid());
     }
-    let mut pixels = vec![0u8; w as usize * h as usize * 4];
-    input.read_exact(&mut pixels)?;
-    Ok((w, h, pixels, output))
+    Ok((w, h))
 }
 
 pub const MAX_TRANSCRIPT: usize = 2 * 1024 * 1024;

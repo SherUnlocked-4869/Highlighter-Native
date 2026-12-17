@@ -13,12 +13,11 @@ use gpui::{
 };
 use highlighter_host::ai::vision::{self, Block, Destination, Kind};
 use home::{control, note};
-use platform_win::{locale::tr, tr_format};
+use platform_win::{locale::tr, session::document as transfer, tr_format};
 use sources::{Region, Source};
 use std::{
     cell::Cell,
     collections::VecDeque,
-    io::Write,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -32,9 +31,18 @@ const PRIMARY: u32 = 0x165fa9;
 const PAPER: u32 = 0xf3f5f8;
 
 pub(super) fn launch() {
-    let Ok((width, height, pixels, mut ack)) = platform_win::session::split_source() else {
+    let Ok((
+        transfer::Page {
+            width,
+            height,
+            pixels,
+        },
+        inbox,
+    )) = transfer::open()
+    else {
         return;
     };
+    let (send, requests) = async_channel::bounded::<sources::Request>(1);
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
         let Some(display) = home::display(cx) else {
@@ -56,12 +64,19 @@ pub(super) fn launch() {
                 titlebar: window_frame::custom_titlebar("Highlighter 文档识别"),
                 ..Default::default()
             },
-            move |w, cx| cx.new(|cx| Document::new(width, height, pixels, w, cx)),
+            move |w, cx| {
+                cx.new(|cx| {
+                    sources::listen(requests, w, cx);
+                    Document::new(width, height, pixels, w, cx)
+                })
+            },
         );
         cx.spawn(async move |cx| {
             if window.await.is_ok() {
                 cx.update(|cx| cx.activate(true));
-                let _ = ack.write_all(&[1]);
+                if sources::receive(inbox, send).is_err() {
+                    cx.update(|cx| cx.quit());
+                }
             } else {
                 cx.update(|cx| cx.quit());
             }
@@ -403,7 +418,8 @@ impl Document {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .p(px(14.))
-            .child(div().mb_3().child(destination));
+            .child(div().mb_2().child(destination))
+            .child(note("确认前，再次截图并选择「文档识别」可追加源图。").mb_3());
         let count = self.regions.len();
         for index in 0..count {
             let mut row = horizontal()
@@ -463,6 +479,10 @@ impl Document {
                 );
         }
         let add = count < MAX_REGIONS;
+        // An incoming capture cannot ride along on a click rendered for an
+        // older set of regions. The user must see the revised list first.
+        let reviewed = self.regions.clone();
+        let can_submit = count != 0 && self.draw.is_none() && self.drag.is_none();
         let submit = if self.destination.is_some() {
             "确认识别"
         } else {
@@ -500,8 +520,18 @@ impl Document {
                 .child(
                     control("doc-start", submit, true)
                         .h(px(28.))
-                        .when(count == 0, |v| v.opacity(0.4).cursor_default())
-                        .on_click(cx.listener(|this, _, w, cx| this.start(None, w, cx))),
+                        .when(!can_submit, |v| v.opacity(0.4).cursor_default())
+                        .when(can_submit, |v| {
+                            v.on_click(cx.listener(move |this, _, w, cx| {
+                                if this.review
+                                    && this.draw.is_none()
+                                    && this.drag.is_none()
+                                    && this.regions == reviewed
+                                {
+                                    this.start(None, w, cx);
+                                }
+                            }))
+                        }),
                 ),
         )
     }

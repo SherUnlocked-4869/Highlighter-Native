@@ -2,6 +2,7 @@
 //! Source pixels travel on inherited handles, never on the clipboard or disk.
 use super::*;
 use crate::ui_process::UiChild;
+use platform_win::session::document as transfer;
 use std::{
     fs::OpenOptions,
     io::{BufWriter, Read, Write},
@@ -27,6 +28,7 @@ enum Kind {
 struct EditorProcess {
     child: UiChild,
     kind: Kind,
+    opened: bool,
     outcome: Arc<AtomicU8>,
     pending: Option<(HWND, HBITMAP, bool)>,
 }
@@ -49,19 +51,76 @@ pub(super) fn qr(hwnd: HWND) {
 pub(super) fn document(hwnd: HWND) {
     launch(hwnd, Kind::Document);
 }
-fn launch(hwnd: HWND, kind: Kind) {
-    let unavailable = EDITORS.with_borrow_mut(|editors| {
-        editors.retain(|p| p.pending.is_some() || !p.child.exited());
-        editors
-            .iter()
-            .any(|p| p.pending.is_some() || p.kind == kind)
+
+fn document_pipes(child: &UiChild) -> Option<(std::io::PipeWriter, std::io::PipeReader)> {
+    Some((
+        child.stdin.as_ref()?.try_clone().ok()?,
+        child.stdout.as_ref()?.try_clone().ok()?,
+    ))
+}
+
+// Reuse only an existing document review. Do not tear down an edited
+// document when another screenshot cannot be attached.
+fn append(hwnd: HWND, host: HWND, image: Snapshot, bitmap: HBITMAP, pinned: bool) {
+    let started = EDITORS.with_borrow_mut(|editors| {
+        let editor = editors
+            .iter_mut()
+            .find(|e| e.kind == Kind::Document && e.opened && e.pending.is_none())?;
+        let (mut pipe, mut reply) = document_pipes(&editor.child)?;
+        let pid = editor.child.id();
+        let dest = host as usize;
+        let result = Arc::new(AtomicU8::new(0));
+        let outcome = result.clone();
+        unsafe {
+            AllowSetForegroundWindow(pid);
+            if SetTimer(host, DEADLINE, 15000, None) == 0 {
+                return None;
+            }
+        }
+        if std::thread::Builder::new()
+            .name("document-append".into())
+            .spawn(move || {
+                let status = transfer::append(&mut pipe, &mut reply, image.frame())
+                    .unwrap_or(transfer::BROKEN);
+                result.store(status, Ordering::Release);
+                unsafe {
+                    PostMessageW(dest as HWND, READY, pid as usize, 0);
+                }
+            })
+            .is_err()
+        {
+            unsafe {
+                KillTimer(host, DEADLINE);
+            }
+            return None;
+        }
+        editor.outcome = outcome;
+        editor.pending = Some((hwnd, bitmap, pinned));
+        Some(())
     });
-    if unavailable {
+    if started.is_none() {
+        failure(hwnd, "无法追加源图，原图已保留");
+    } else if !pinned {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn launch(hwnd: HWND, kind: Kind) {
+    let (pending, existing) = EDITORS.with_borrow_mut(|editors| {
+        editors.retain(|p| p.pending.is_some() || !p.child.exited());
+        (
+            editors.iter().any(|p| p.pending.is_some()),
+            editors.iter().any(|p| p.kind == kind),
+        )
+    });
+    if pending || (existing && kind != Kind::Document) {
         failure(
             hwnd,
             match kind {
                 Kind::Qr => "请先关闭已打开的二维码识别窗口",
-                Kind::Document => "请先关闭已打开的文档识别窗口",
+                Kind::Document => "图片正在传输，请稍后再试",
                 Kind::Split => "请先关闭已打开的拆图编辑器",
             },
         );
@@ -80,6 +139,10 @@ fn launch(hwnd: HWND, kind: Kind) {
         return;
     };
     let host = crate::STATE.with_borrow(|s| s.icon.hWnd);
+    if existing {
+        append(hwnd, host, image, bitmap, pinned);
+        return;
+    }
     let launched = std::env::current_exe().and_then(|exe| {
         UiChild::spawn(
             &exe.with_file_name("highlighter-native.exe"),
@@ -95,7 +158,12 @@ fn launch(hwnd: HWND, kind: Kind) {
         failure(hwnd, "无法打开图片处理窗口");
         return;
     };
-    let (Some(mut pipe), Some(mut reply)) = (child.stdin.take(), child.stdout.take()) else {
+    let pipes = if kind == Kind::Document {
+        document_pipes(&child)
+    } else {
+        child.stdin.take().zip(child.stdout.take())
+    };
+    let Some((mut pipe, mut reply)) = pipes else {
         failure(hwnd, "图片处理窗口连接失败");
         return;
     };
@@ -141,6 +209,7 @@ fn launch(hwnd: HWND, kind: Kind) {
         s.push(EditorProcess {
             child,
             kind,
+            opened: false,
             outcome,
             pending: Some((hwnd, bitmap, pinned)),
         })
@@ -168,14 +237,20 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
         if result == 0 && !expired {
             return None;
         }
-        let ok = result == 1;
         let item = editor.pending.take()?;
-        if !ok {
+        let append = editor.opened;
+        if result == transfer::ACCEPTED {
+            editor.opened = true;
+        } else if !append {
             e.swap_remove(i);
+        } else if matches!(result, 0 | transfer::BROKEN) {
+            // A late reply cannot be allowed to acknowledge a later image.
+            editor.child.stdin.take();
+            editor.child.stdout.take();
         }
-        Some((item, ok))
+        Some((item, result, append))
     });
-    let Some(((hwnd, bmp, pinned), ok)) = pending else {
+    let Some(((hwnd, bmp, pinned), result, append)) = pending else {
         return;
     };
     unsafe {
@@ -187,7 +262,7 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
     }) {
         return;
     }
-    if ok {
+    if result == transfer::ACCEPTED {
         if !pinned {
             unsafe {
                 DestroyWindow(hwnd);
@@ -199,7 +274,16 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
                 ShowWindow(hwnd, SW_SHOWNORMAL);
             }
         }
-        failure(hwnd, "未能打开窗口，原图已保留");
+        failure(
+            hwnd,
+            match result {
+                transfer::FINISHED => "文档已结束预览，请关闭文档窗口后新建",
+                transfer::LIMIT => "文档已达源图、选区或内存上限，原图已保留",
+                transfer::BUSY => "请先完成文档中的框选或调整",
+                _ if append => "无法追加源图，原图已保留",
+                _ => "未能打开窗口，原图已保留",
+            },
+        );
     }
 }
 
