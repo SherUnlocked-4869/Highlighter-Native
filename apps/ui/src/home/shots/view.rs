@@ -28,7 +28,7 @@ impl Gallery {
             .id(("capture-preview", i))
             .relative()
             .role(Role::Button)
-            .aria_label("预览原图")
+            .aria_label(tr("预览原图"))
             .h(px(158.))
             .w_full()
             .bg(rgb(0xeaf0f6))
@@ -120,7 +120,7 @@ impl Gallery {
                     .text_color(rgb(0x758599))
                     .text_size(px(11.))
                     .cursor_text()
-                    .child("添加标签，回车确认")
+                    .child(tr("添加标签，回车确认"))
                     .on_click(handler(owner, item, Action::Tag)),
             );
         }
@@ -151,7 +151,7 @@ impl Gallery {
         if self.index.can_request(item) {
             actions = actions.child(div().flex_1()).child(
                 button(("more-shot", i), "⋯")
-                    .aria_label("更多操作")
+                    .aria_label(tr("更多操作"))
                     .border_0()
                     .bg(rgb(0xffffff))
                     .on_click(handler(owner, item, Action::Ocr)),
@@ -187,7 +187,7 @@ impl Gallery {
                             .gap_1()
                             .child(div().flex_1().min_w_0().child(note(format!(
                                 "{} · {}×{}",
-                                item.source.label(),
+                                tr(item.source.label()),
                                 item.width,
                                 item.height
                             ))))
@@ -196,7 +196,7 @@ impl Gallery {
                                     div()
                                         .id(("history-version", i))
                                         .role(Role::Button)
-                                        .aria_label("查看历史版本")
+                                        .aria_label(tr("查看历史版本"))
                                         .cursor_pointer()
                                         .flex_none()
                                         .rounded_full()
@@ -207,7 +207,12 @@ impl Gallery {
                                         .text_color(rgb(0x225d9a))
                                         .bg(rgb(0xeaf3ff))
                                         .text_size(px(11.))
-                                        .child(format!("版本 {}", item.version))
+                                        .child(platform_win::tr_format!(
+                                            "版本 {}",
+                                            "Version {}",
+                                            "版本 {}",
+                                            item.version
+                                        ))
                                         .on_click(handler(owner, item, Action::Versions)),
                                 )
                             }),
@@ -223,7 +228,7 @@ impl Gallery {
                     .left(px(8.))
                     .occlude()
                     .role(Role::Button)
-                    .aria_label("选择此项")
+                    .aria_label(tr("选择此项"))
                     .aria_toggled(if checked {
                         Toggled::True
                     } else {
@@ -332,7 +337,7 @@ impl Gallery {
                                 .when(count > 1, |v| {
                                     v.child(
                                         button("history-prev", "‹")
-                                            .aria_label("上一版")
+                                            .aria_label(tr("上一版"))
                                             .opacity(if index == 0 { 0.4 } else { 1. })
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.change_version(index.saturating_sub(1), w, cx);
@@ -340,14 +345,16 @@ impl Gallery {
                                     )
                                     .child(
                                         button("history-version", "")
-                                            .aria_label("选择截图版本")
-                                            .child(format!(
+                                            .aria_label(tr("选择截图版本"))
+                                            .child(platform_win::tr_format!(
+                                                "版本 {}{}  ▾",
+                                                "Version {}{}  ▾",
                                                 "版本 {}{}  ▾",
                                                 p.item.version,
                                                 if index + 1 == count {
-                                                    "（当前）"
+                                                    tr("（当前）")
                                                 } else if p.item.version == 1 {
-                                                    "（原图）"
+                                                    tr("（原图）")
                                                 } else {
                                                     ""
                                                 }
@@ -367,7 +374,7 @@ impl Gallery {
                                     )
                                     .child(
                                         button("history-next", "›")
-                                            .aria_label("下一版")
+                                            .aria_label(tr("下一版"))
                                             .opacity(if index + 1 == count { 0.4 } else { 1. })
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.change_version(index + 1, w, cx);
@@ -379,27 +386,30 @@ impl Gallery {
                                 ))
                                 .child(
                                     button("close-viewer", "关闭")
+                                        .flex_none()
                                         .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                                 ),
                         )
                         .child(stage)
                         .child(note(if self.message.is_empty() {
-                            format!(
+                            platform_win::tr_format!(
                                 "单击图片切换缩放，{}Esc 关闭    {:.0}%{}",
+                                "Click image to zoom, {}Esc to close    {:.0}%{}",
+                                "按一下圖片切換縮放，{}Esc 關閉    {:.0}%{}",
                                 if count > 1 {
-                                    "← → 切换版本，"
+                                    tr("← → 切换版本，")
                                 } else {
                                     ""
                                 },
                                 100. * scale,
                                 if p.width != p.item.width || p.height != p.item.height {
-                                    " · 大图缩小预览"
+                                    tr(" · 大图缩小预览")
                                 } else {
                                     ""
                                 }
                             )
                         } else {
-                            self.message.clone()
+                            tr(&self.message).to_owned()
                         })),
                 );
         gpui::deferred(
@@ -465,8 +475,10 @@ impl Render for Gallery {
                     .flex_1()
                     .min_w_0()
                     .child(note("搜索、筛选和批量管理截图。"))
-                    .child(note(format!(
+                    .child(note(platform_win::tr_format!(
                         "可用 {} 张    占用 {:.1} MiB",
+                        "{} captures    {:.1} MiB used",
+                        "可用 {} 張    占用 {:.1} MiB",
                         self.items.len(),
                         bytes as f64 / 1048576.
                     ))),
@@ -497,20 +509,20 @@ impl Render for Gallery {
             .child(
                 button("source-filter", "")
                     .px_2()
-                    .aria_label("来源")
+                    .aria_label(tr("来源"))
                     .child(format!(
                         "{}  ▾",
-                        self.source.map_or("全部来源", Source::label)
+                        tr(self.source.map_or("全部来源", Source::label))
                     ))
                     .on_click(cx.listener(|this, _, w, cx| this.choose(true, w, cx))),
             )
             .child(
                 button("tag-filter", "")
                     .max_w(px(130.))
-                    .aria_label("标签")
+                    .aria_label(tr("标签"))
                     .child(div().text_ellipsis().child(format!(
                         "{}  ▾",
-                        self.filter.as_deref().unwrap_or("全部标签")
+                        self.filter.as_deref().unwrap_or(tr("全部标签"))
                     )))
                     .on_click(cx.listener(|this, _, w, cx| this.choose(false, w, cx))),
             )
@@ -550,7 +562,12 @@ impl Render for Gallery {
                     cx.notify();
                 })),
             )
-            .child(note(format!("已选 {} 项", self.selected.len())))
+            .child(note(platform_win::tr_format!(
+                "已选 {} 项",
+                "{} selected",
+                "已選 {} 項",
+                self.selected.len()
+            )))
             .when(!self.selected.is_empty(), |v| {
                 v.child(
                     button("export-selected", "导出选中项")
@@ -567,7 +584,7 @@ impl Render for Gallery {
                 )
             })
             .when(!self.message.is_empty(), |v| {
-                v.child(note(self.message.clone()))
+                v.child(note(tr(&self.message).to_owned()))
             });
         div()
             .relative()

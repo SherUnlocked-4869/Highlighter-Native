@@ -13,6 +13,8 @@ pub(super) struct State {
     pending: HashSet<String>,
     jobs: VecDeque<String>,
     running: bool,
+    // Never identify a transient status by a translated prefix.
+    queued_message: Option<String>,
 }
 impl State {
     pub(super) fn cancel_search(&mut self) {
@@ -27,19 +29,26 @@ impl State {
     }
     pub(super) fn label(&self, item: &Item) -> String {
         if self.pending.contains(item.id()) {
-            return "识别中…".into();
+            return tr("识别中…").into();
         }
         match item.ocr {
-            Ocr::Missing => "未识别".into(),
-            Ocr::Failed => "识别失败".into(),
-            Ocr::Empty => "已识别 · 无文字".into(),
-            Ocr::Done(n) => format!("已识别 {n} 字"),
+            Ocr::Missing => tr("未识别").into(),
+            Ocr::Failed => tr("识别失败").into(),
+            Ocr::Empty => tr("已识别 · 无文字").into(),
+            Ocr::Done(n) => {
+                platform_win::tr_format!("已识别 {n} 字", "{n} characters", "已辨識 {n} 字")
+            }
         }
     }
     pub(super) fn progress(&self, items: &[Item]) -> Option<(String, bool)> {
         if !self.pending.is_empty() {
             return Some((
-                format!("正在识别图中文字 · 待处理 {} 条", self.pending.len()),
+                platform_win::tr_format!(
+                    "正在识别图中文字 · 待处理 {} 条",
+                    "Recognizing text · {} pending",
+                    "正在辨識圖中文字 · 待處理 {} 筆",
+                    self.pending.len()
+                ),
                 false,
             ));
         }
@@ -47,10 +56,14 @@ impl State {
         if n == 0 {
             return None;
         }
-        let mut label = format!("{n} 条截图还没有文字索引");
+        let mut label = platform_win::tr_format!(
+            "{n} 条截图还没有文字索引",
+            "{n} captures without a text index",
+            "{n} 筆截圖還沒有文字索引"
+        );
         if let Some(reason) = self.disabled {
             label.push_str(" · ");
-            label.push_str(reason);
+            label.push_str(tr(reason));
         }
         Some((label, self.disabled.is_none()))
     }
@@ -130,8 +143,13 @@ impl Gallery {
         } else if id.is_some() {
             "已开始识别图中文字".into()
         } else {
-            format!("已加入 {count} 项文字识别")
+            platform_win::tr_format!(
+                "已加入 {count} 项文字识别",
+                "Queued {count} recognition jobs",
+                "已加入 {count} 項文字辨識"
+            )
         };
+        self.index.queued_message = (count > 0).then(|| self.message.clone());
         self.next_ocr(cx);
         cx.notify();
     }
@@ -180,8 +198,7 @@ impl Gallery {
                         this.index.pending.clear();
                     }
                     if this.index.pending.is_empty()
-                        && (this.message.starts_with("已加入 ")
-                            || this.message == "已开始识别图中文字")
+                        && this.index.queued_message.take().as_ref() == Some(&this.message)
                     {
                         this.message.clear();
                     }

@@ -6,6 +6,7 @@ use highlighter_host::{
     gallery::{self, Item, Source},
     image_pin::ImagePin,
 };
+use platform_win::locale::tr;
 use std::{
     collections::{HashSet, VecDeque},
     sync::Arc,
@@ -130,10 +131,15 @@ impl Gallery {
             }
         })
         .detach();
-        updates::listen(w, highlighter_host::image_pin::HISTORY_CHANGED, cx, |this, cx| {
-            this.refresh_pending = true;
-            cx.notify();
-        });
+        updates::listen(
+            w,
+            highlighter_host::image_pin::HISTORY_CHANGED,
+            cx,
+            |this, cx| {
+                this.refresh_pending = true;
+                cx.notify();
+            },
+        );
         cx.on_release(|this, cx| {
             this.index.cancel_search();
             for (_, t) in this.thumbs.drain(..) {
@@ -241,6 +247,14 @@ impl Gallery {
             self.tag = None;
         }
         let query = &self.search;
+        // Check each source once. A library can contain hundreds of items.
+        let sources = Source::ALL.map(|source| {
+            let label = source.label();
+            (
+                source,
+                label.contains(query) || tr(label).to_lowercase().contains(query),
+            )
+        });
         self.rows = self
             .items
             .iter()
@@ -252,7 +266,9 @@ impl Gallery {
                     && (query.is_empty()
                         || item.id().to_lowercase().contains(query)
                         || item.date.contains(query)
-                        || item.source.label().contains(query)
+                        || sources
+                            .iter()
+                            .any(|&(source, found)| found && source == item.source)
                         || self.index.hits.contains(item.id())
                         || item.tags.iter().any(|t| t.to_lowercase().contains(query)))
             })
@@ -334,7 +350,7 @@ impl Gallery {
                 .source
                 .and_then(|s| Source::ALL.iter().position(|v| *v == s))
                 .map_or(0, |i| i + 1);
-            let Some(i) = toolbar::choose(&names, pos, w) else {
+            let Some(i) = toolbar::choose_setting(&names, pos, w) else {
                 return;
             };
             self.source = i.checked_sub(1).and_then(|n| Source::ALL.get(n).copied());
@@ -346,11 +362,11 @@ impl Gallery {
                 .collect::<Vec<_>>();
             tags.sort_unstable();
             tags.dedup();
-            tags.insert(0, "全部标签");
-            let pos = tags
+            tags.insert(0, tr("全部标签"));
+            let pos = tags[1..]
                 .iter()
                 .position(|v| Some(*v) == self.filter.as_deref())
-                .unwrap_or(0);
+                .map_or(0, |i| i + 1);
             let Some(i) = toolbar::choose(&tags, pos, w) else {
                 return;
             };
@@ -446,7 +462,7 @@ impl Gallery {
                 } else {
                     "识别文字"
                 };
-                if toolbar::choose(&[label], usize::MAX, w) == Some(0) {
+                if toolbar::choose_setting(&[label], usize::MAX, w) == Some(0) {
                     self.enqueue_ocr(Some(id), cx);
                 }
             }
@@ -502,11 +518,15 @@ impl Gallery {
             .map(|i| {
                 let v = document.version_at(i).unwrap_or_default();
                 if i + 1 == count {
-                    format!("版本 {v}（当前）")
+                    platform_win::tr_format!(
+                        "版本 {v}（当前）",
+                        "Version {v} (current)",
+                        "版本 {v}（目前）"
+                    )
                 } else if v == 1 {
-                    "版本 1（原图）".into()
+                    tr("版本 1（原图）").into()
                 } else {
-                    format!("版本 {v}")
+                    platform_win::tr_format!("版本 {v}", "Version {v}", "版本 {v}")
                 }
             })
             .collect::<Vec<_>>();
@@ -639,9 +659,16 @@ impl Gallery {
         }
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            &format!("确定删除 {} 条截图历史？", items.len()),
-            Some("原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。"),
-            &["删除", "取消"],
+            &platform_win::tr_format!(
+                "确定删除 {} 条截图历史？",
+                "Delete {} captures?",
+                "確定刪除 {} 筆截圖歷史？",
+                items.len()
+            ),
+            Some(tr(
+                "原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。",
+            )),
+            &[tr("删除"), tr("取消")],
             cx,
         );
         self.busy = true;
@@ -659,7 +686,11 @@ impl Gallery {
                     this.message = if failed == 0 {
                         "已删除".into()
                     } else {
-                        format!("{failed} 条未能删除")
+                        platform_win::tr_format!(
+                            "{failed} 条未能删除",
+                            "Failed to delete {failed}",
+                            "{failed} 筆未能刪除"
+                        )
                     };
                     this.refresh(false, cx);
                 }
@@ -688,15 +719,21 @@ impl Gallery {
                 this.busy = false;
                 this.message = match result {
                     Ok(None) => String::new(),
-                    Ok(Some(n)) if n == total => format!("已导出 {n} 页 PDF"),
+                    Ok(Some(n)) if n == total => platform_win::tr_format!(
+                        "已导出 {n} 页 PDF",
+                        "PDF pages exported · {n}",
+                        "已匯出 {n} 頁 PDF"
+                    ),
                     Ok(Some(n)) => {
                         let cap = if total > 50 {
-                            "，单次最多 50 页"
+                            tr("，单次最多 50 页")
                         } else {
                             ""
                         };
-                        format!(
+                        platform_win::tr_format!(
                             "已导出 {n} 页 PDF，{} 项未导出{cap}",
+                            "PDF pages exported · {n}. Skipped {}{cap}",
+                            "已匯出 {n} 頁 PDF，{} 項未匯出{cap}",
                             total.saturating_sub(n)
                         )
                     }
@@ -717,7 +754,7 @@ impl Gallery {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择导出目录".into()),
+            prompt: Some(tr("选择导出目录").into()),
         });
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -750,7 +787,12 @@ impl Gallery {
                             let _ = std::fs::remove_file(dest);
                         }
                     }
-                    format!("已导出 {count} / {} 张，重名文件保留", items.len())
+                    platform_win::tr_format!(
+                        "已导出 {count} / {} 张，重名文件保留",
+                        "Exported {count} / {} images. Existing files kept.",
+                        "已匯出 {count} / {} 張，同名檔案保留",
+                        items.len()
+                    )
                 })
                 .await
             } else {
