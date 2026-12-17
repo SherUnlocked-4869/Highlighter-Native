@@ -1,5 +1,5 @@
 //! Opt-in session clipboard. The message window emits only sequence numbers.
-//! Reads and writes are explicit operations, with no retries or persistence.
+//! Only a read that could not open the clipboard is retried. Writes are one-shot.
 use super::formats::{self, Bitmap, Content};
 use async_channel::Sender;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     ptr::{null, null_mut},
     sync::{
-        Arc, Weak,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU32, Ordering},
     },
 };
@@ -31,6 +31,7 @@ const DIB: u32 = 8; // CF_DIB
 const TEXT: u32 = 13; // CF_UNICODETEXT
 const FILES: u32 = 15; // CF_HDROP
 const LIMIT: usize = 32_768;
+pub(super) const BUSY: &str = "剪贴板忙，请稍后再试";
 const CHANGED: &str = "剪贴板已变化，请重新操作";
 const INACTIVE: &str = "面板或焦点已变化，未复制";
 const PRIVATE: &str = "内容标记为私密，已跳过";
@@ -86,6 +87,15 @@ pub(super) struct ReadRequest {
     access: Weak<AtomicU32>,
     exclusions: Arc<[String]>,
     sequence: u32,
+    owner: Arc<OnceLock<Owner>>,
+}
+
+// Capture on the first worker attempt. A retry can only inspect the same
+// revision and owner, including an initially null owner. Never hold an open
+// clipboard or a thread-affine window across an await.
+struct Owner {
+    handle: isize,
+    process: Option<(u32, u32)>,
 }
 
 impl ReadAccess {
@@ -99,6 +109,7 @@ impl ReadAccess {
             access: access.clone(),
             exclusions: exclusions.clone(),
             sequence,
+            owner: Arc::default(),
         }
     }
 
@@ -117,7 +128,22 @@ impl ReadRequest {
     }
 
     fn check(&self) -> Result<(), &'static str> {
-        self.active().then_some(()).ok_or("已取消收录")
+        if !self.active() {
+            return Err("已取消收录");
+        }
+        let owner = self.owner.get_or_init(|| {
+            let handle = unsafe { GetClipboardOwner() };
+            Owner {
+                handle: handle as isize,
+                process: owner_process(handle),
+            }
+        });
+        let handle = owner.handle as HWND;
+        if unchanged(self.sequence, handle) && owner.process == owner_process(handle) {
+            Ok(())
+        } else {
+            Err(CHANGED)
+        }
     }
 }
 
@@ -424,11 +450,10 @@ impl Drop for Open {
         }
     }
 }
-fn open(window: &Window) -> Result<Open, &'static str> {
-    if unsafe { OpenClipboard(window.0) } == 0 {
-        return Err("剪贴板忙，请稍后再试");
-    }
-    Ok(Open)
+fn try_open(window: &Window) -> Option<Open> {
+    // Construct the guard only on success. Dropping an eagerly constructed
+    // guard on a busy result would call CloseClipboard without ownership.
+    (unsafe { OpenClipboard(window.0) } != 0).then(|| Open)
 }
 
 // An old owner can already have exited. Compare the actual owner (including
@@ -747,32 +772,53 @@ fn source_name(pid: u32) -> Option<Arc<str>> {
     }
 }
 
-pub(super) fn collect(
+pub(super) async fn collect(
     request: &ReadRequest,
     options: u32,
+    executor: &gpui::BackgroundExecutor,
 ) -> Result<(Content, Option<Arc<str>>), &'static str> {
     // Keep the sequence from the user's action or notification, even when
     // this work was queued and a different owner has copied in the meantime.
     request.check()?;
-    let expected = request.sequence;
-    let owner = unsafe { GetClipboardOwner() };
-    if !unchanged(expected, owner) {
-        return Err(CHANGED);
-    }
     // The foreground application may already have changed. Attribute only
     // to a stable clipboard owner, never to the focused window or its title.
-    let identity = owner_process(owner);
-    let source = identity.and_then(|(pid, _)| source_name(pid));
+    let source = request
+        .owner
+        .get()
+        .and_then(|owner| owner.process)
+        .and_then(|(pid, _)| source_name(pid));
     if !request.exclusions.is_empty() {
         let source = source.as_deref().ok_or("剪贴板来源无法识别，已跳过")?;
         if request.exclusions.iter().any(|name| name == source) {
             return Err("已跳过排除应用的内容");
         }
     }
+    // Other listeners commonly race for the same update. Match the original
+    // short backoff, then allow slower readers to finish (650 ms total wait).
+    // This is event-driven: at most one active read and one newer notification.
+    for delay in [0, 5, 15, 30, 60, 120, 180, 240] {
+        if delay != 0 {
+            request.check()?;
+            executor.timer(std::time::Duration::from_millis(delay)).await;
+        }
+        request.check()?;
+        if selection_transfer(request.sequence) {
+            return Err(CHANGED);
+        }
+        if let Some(content) = read_once(request, options)? {
+            return Ok((content, source));
+        }
+    }
+    Err(BUSY)
+}
+
+fn read_once(request: &ReadRequest, options: u32) -> Result<Option<Content>, &'static str> {
     let window = Window::new()?;
+    let Some(opened) = try_open(&window) else {
+        return Ok(None);
+    };
     request.check()?;
-    let opened = open(&window)?;
-    if !unchanged(expected, owner) || identity != owner_process(owner) {
+    if unsafe { GetOpenClipboardWindow() } != window.0 || selection_transfer(request.sequence) {
         return Err(CHANGED);
     }
     let format = check_formats(request)?
@@ -788,9 +834,6 @@ pub(super) fn collect(
         return Err("已跳过未开启的类型");
     }
     // Reading a delayed-rendered policy flag can itself change the sequence.
-    if !unchanged(expected, owner) || identity != owner_process(owner) {
-        return Err(CHANGED);
-    }
     request.check()?;
     let content = with_bytes(format, |bytes| {
         // GetClipboardData may have waited on delayed rendering.
@@ -802,11 +845,9 @@ pub(super) fn collect(
             _ => Err("不支持此格式"),
         }
     })?;
-    if !unchanged(expected, owner) || identity != owner_process(owner) {
-        return Err(CHANGED);
-    }
+    request.check()?;
     opened.finish()?;
-    Ok((content, source))
+    Ok(Some(content))
 }
 
 fn encode(text: &str) -> Result<Vec<u16>, &'static str> {
@@ -909,7 +950,7 @@ pub(super) fn publish(
     let window = Window::new()?;
     let Prepared { format, block } = prepared;
     unsafe {
-        let opened = open(&window)?;
+        let opened = try_open(&window).ok_or(BUSY)?;
         if GetOpenClipboardWindow() != window.0 {
             return Err(CHANGED);
         }

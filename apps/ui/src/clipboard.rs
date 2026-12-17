@@ -294,9 +294,10 @@ async fn read(
     options: u32,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Item, &'static str> {
+    let executor = cx.background_executor().clone();
     let mut item = cx
         .background_spawn(async move {
-            let (content, source) = native::collect(&request, options)?;
+            let (content, source) = native::collect(&request, options, &executor).await?;
             if !request.active() {
                 return Err("已取消收录");
             }
