@@ -529,15 +529,23 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             }
             Action::Pick(tool) => update(hwnd, |c| c.editor.pick(tool)),
             Action::Palette | Action::Arrange | Action::More | Action::ConvertMenu => {
-                editor::menu(hwnd, action)
+                // The chosen action invalidates its own image and controls.
+                // Dismissing a native menu leaves the document untouched.
+                editor::menu(hwnd, action);
+                return;
             }
             Action::OutputStyle => output_style::toggle(hwnd),
             Action::Color(_)
             | Action::Width(_)
             | Action::Param(_)
             | Action::Delete
-            | Action::Layer(_) => update(hwnd, |c| c.modify_annotation(action)),
-            Action::SkipHistory => update(hwnd, |c| c.editor.skip_history = !c.editor.skip_history),
+            | Action::Layer(_)
+            | Action::Undo
+            | Action::Redo
+            | Action::SkipHistory => {
+                update(hwnd, |c| c.edit_command(hwnd, action));
+                return;
+            }
             Action::Close => {
                 DestroyWindow(hwnd);
                 return;
@@ -593,9 +601,6 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 }
                 return;
             }
-            Action::Undo | Action::Redo => update(hwnd, |c| {
-                c.editor.revise(action == Action::Redo, &mut c.caption)
-            }),
             Action::Recognize => session::start(hwnd),
             Action::Collect => session::collect(hwnd),
             Action::Save | Action::Copy => {
@@ -940,11 +945,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if placement::current(hwnd).is_some_and(|(_, pinned)| pinned) {
                     zoom::wheel(hwnd, p, delta);
                 } else if WindowFromPoint(POINT { x: p.0, y: p.1 }) == hwnd {
-                    update(hwnd, |c| {
-                        if c.step_width(delta) {
-                            InvalidateRect(hwnd, null_mut(), 0);
-                        }
-                    });
+                    update(hwnd, |c| c.step_width(hwnd, delta));
                 }
             }
             WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
@@ -1010,6 +1011,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     if c.pinned && button.is_none() {
                         drag = true
                     } else if let Some(action) = button {
+                        if !c.pinned {
+                            c.hover_button(hwnd, p);
+                            c.invalidate_hover(hwnd, Some(action));
+                        }
                         c.editor.pressed = Some(action);
                         if action == Action::Pin {
                             c.editor.pin_press = Some(std::time::Instant::now());
@@ -1147,7 +1152,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             c.invalidate_lens(hwnd, start, c.selection);
                         }
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
-                        run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
+                        let action = c.editor.pressed.take();
+                        run = action.filter(|&a| c.button(p) == Some(a));
+                        if !c.pinned {
+                            c.invalidate_hover(hwnd, action);
+                            c.hover_button(hwnd, p);
+                        }
                         copy_start = c.editor.copy_start.take();
                     } else if !c.release_label(hwnd, source_point, done) {
                         redraw = c.extend_stroke(hwnd, source_point, done);

@@ -232,6 +232,54 @@ impl Canvas {
         true
     }
 
+    pub(in crate::surface) fn edit_command(&mut self, hwnd: HWND, action: Action) {
+        if action == Action::SkipHistory {
+            self.invalidate_hover(hwnd, Some(action));
+            self.editor.skip_history = !self.editor.skip_history;
+            self.invalidate_hover(hwnd, Some(action));
+            return;
+        }
+        let redo = action == Action::Redo;
+        let edit = match action {
+            Action::Undo => self.editor.undo.last(),
+            Action::Redo => self.editor.redo.last(),
+            _ => None,
+        };
+        let full = self.output_panel.is_some()
+            || self.editor.tool == Tool::Watermark
+            || matches!(edit, Some(Edit::Finish(_)));
+        // A revision can replace or remove an object other than the current
+        // selection. Repaint its original position too, including any lens
+        // whose source the old redaction used to cover.
+        if !full
+            && let Some(Edit::Remove(i) | Edit::Replace(i, _)) = edit
+            && self.editor.selected != Some(*i)
+            && let Some(old) = self.editor.items.get(*i)
+        {
+            let area = self.editor.item_damage(self.selection, old, false);
+            self.invalidate_changes(hwnd, area, area);
+        }
+        let change = |c: &mut Self| {
+            if matches!(action, Action::Undo | Action::Redo) {
+                c.editor.revise(redo, &mut c.caption);
+            } else {
+                c.modify_annotation(action);
+            }
+        };
+        if full {
+            change(self);
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        } else {
+            let style = self.editor.style;
+            self.edit_item(hwnd, change);
+            if self.editor.style != style && !self.editor.hide_tools {
+                self.invalidate_strip(hwnd);
+            }
+        }
+    }
+
     // Return true when the partial update replaces the full-window redraw.
     pub(in crate::surface) fn begin_stroke(&mut self, hwnd: HWND, point: Pt) -> bool {
         if self.editor.tool == Tool::Serial && self.editor.selected.is_none() {

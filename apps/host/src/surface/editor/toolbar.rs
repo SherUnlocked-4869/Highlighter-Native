@@ -574,7 +574,7 @@ impl Canvas {
         }
     }
 
-    pub(super) fn invalidate_hover(&self, hwnd: HWND, action: Option<Action>) {
+    pub(in crate::surface) fn invalidate_hover(&self, hwnd: HWND, action: Option<Action>) {
         let Some(action) = action else {
             return;
         };

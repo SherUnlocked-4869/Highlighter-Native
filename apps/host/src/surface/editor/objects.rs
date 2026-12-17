@@ -451,7 +451,7 @@ impl Canvas {
             self.measure_label();
         }
     }
-    pub(in crate::surface) fn step_width(&mut self, delta: i16) -> bool {
+    pub(in crate::surface) fn step_width(&mut self, hwnd: HWND, delta: i16) {
         let e = &mut self.editor;
         if self.pinned
             || !self.editing
@@ -465,7 +465,7 @@ impl Canvas {
             || self.anchor.is_some()
             || (e.current().is_none() && e.tool.style_key().is_none())
         {
-            return false;
+            return;
         }
         e.width_wheel += delta as i32;
         let steps = e.width_wheel / (WHEEL_DELTA as i32);
@@ -477,10 +477,15 @@ impl Canvas {
             _ => 1,
         };
         let width = [2, 4, 8][(index + steps).clamp(0, 2) as usize];
-        if width == old {
-            return false;
+        if width != old {
+            if e.draft.is_some() {
+                self.modify_annotation(Action::Width(width));
+                unsafe {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            } else {
+                self.edit_command(hwnd, Action::Width(width));
+            }
         }
-        self.modify_annotation(Action::Width(width));
-        true
     }
 }
