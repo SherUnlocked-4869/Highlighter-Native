@@ -255,7 +255,7 @@ impl Layout {
                             matches!(tool, Tool::Copy | Tool::SingleLine)
                         }
                     })
-                    .map(|tool| (tool, tool.label()));
+                    .map(|tool| (tool, platform_win::locale::tr(tool.label())));
                 before.chain(builtin)
             })
             .map(move |(tool, label)| {
@@ -270,7 +270,14 @@ impl Layout {
                     Tool::Collect => Action::Collect,
                     _ => Action::Custom(tool),
                 };
-                let width = (46 + label.chars().count() as i32 * 14).clamp(70, 126);
+                // Fit the 12 dip font without forcing English actions onto
+                // another row. Custom labels keep their original sizing.
+                let advance = if label.is_ascii() && !matches!(action, Action::Custom(_)) {
+                    8
+                } else {
+                    14
+                };
+                let width = (46 + label.chars().count() as i32 * advance).clamp(70, 126);
                 if x > 23 && x + width > self.wrap_at {
                     x = 23;
                     y += 34

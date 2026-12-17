@@ -312,7 +312,7 @@ fn draw(hwnd: HWND) -> bool {
         LineTo(dc, width - px(13), px(1));
         if let Some(status) = view.status {
             drawn &= label(
-                &platform_win::wide(status),
+                &platform_win::wide(platform_win::locale::tr(status)),
                 Area(px(5), 0, width - px(5), height),
                 0xf3f6fb,
             );
@@ -730,7 +730,7 @@ impl Bar {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
                 class.lpszClassName,
-                w!("划词工具"),
+                platform_win::wide(platform_win::locale::tr("划词工具")).as_ptr(),
                 WS_POPUP,
                 area.0,
                 area.1,
