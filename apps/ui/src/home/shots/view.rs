@@ -334,18 +334,24 @@ impl Render for Gallery {
             self.queue.clear();
         }
         self.resizing = resizing;
-        let width = f32::from(crate::window_frame::breakpoint_width(w));
-        let pane = (width - if width < 840. { 188. } else { 224. } - 48.).min(980.);
-        let cols = (((pane + 16.) / 256.).floor() as usize).max(1);
-        if cols != self.cols {
-            let first = self.list.logical_scroll_top().item_ix * self.cols;
-            self.cols = cols;
-            self.layout(false);
-            if first < self.shown().len() {
-                self.list.scroll_to(gpui::ListOffset {
-                    item_ix: first / cols,
-                    offset_in_item: px(0.),
-                });
+        // Cards flex with the live viewport. Regroup them once on release
+        // so crossing several column thresholds cannot repeatedly round the
+        // anchor down to an earlier item or reset a partly scrolled row.
+        if !resizing {
+            let width = f32::from(w.viewport_size().width);
+            let pane = (width - if width < 840. { 188. } else { 224. } - 48.).min(980.);
+            let cols = (((pane + 16.) / 256.).floor() as usize).max(1);
+            if cols != self.cols {
+                let top = self.list.logical_scroll_top();
+                let first = top.item_ix * self.cols;
+                self.cols = cols;
+                self.layout(false);
+                if first < self.shown().len() {
+                    self.list.scroll_to(gpui::ListOffset {
+                        item_ix: first / cols,
+                        ..top
+                    });
+                }
             }
         }
         let owner = cx.weak_entity();
