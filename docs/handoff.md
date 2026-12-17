@@ -82,7 +82,7 @@
 
 - `cargo check -p highlighter-host --lib --offline`：通过。
 - `cargo check -p highlighter-native --bin highlighter-native --offline`：通过（仅既有 warning）。
-- `CARGO_TARGET_DIR=.tmp-usage-notes\target-dshopencode cargo test -p highlighter-host --lib usage:: --offline`：**19 passed，0 failed**（29 filtered out；codex 6、dsh 3、opencode 2、exchange 6、scan 2）。
+- `CARGO_TARGET_DIR=.tmp-usage-notes\target-dshopencode cargo test -p highlighter-host --lib usage:: --offline`：**20 passed，0 failed**（29 filtered out；codex 6、dsh 3、opencode 2、exchange 6、scan 2、store 1）。
 - `rustc --edition 2024 --test apps/ui/src/home/usage/format.rs -o .tmp-usage-notes\format-tests.exe` 后运行该 exe：**14 passed，0 failed**（格式化、费用五态、热力等级、月汇总等纯函数）。
 - 用固定原版交接的**合成**夹具在只读临时测试中核对 `scan_all`：11 个桶、总计 52,590 Token、`conversation_count` 12、Codex 30,250，和 golden 汇总一致（临时测试未提交，未读取任何真实会话）。
 - 没有运行全仓测试、CI、探针、基准、自动化交互或 UI 自动化；没有启动应用/原版、安装或打包。`cargo test -p highlighter-native --bin highlighter-native home::usage::format::` 的测试编译会被**未改动的既有** `apps/ui/src/clipboard/navigation.rs:312,315` 的 `Stop::Collect`/`Stop::Media`（枚举无此变体）阻塞，因此 UI 格式化单测改用上面的 rustc 独立验证。
