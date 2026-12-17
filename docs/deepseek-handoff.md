@@ -1,6 +1,8 @@
 # Highlighter Native · DeepSeek 开发交接
 
-2026-12-17 · Windows 11 x64 · Rust 2024 / GPUI 0.3.0 / Win32 · [直接复制接手提示词](#给-deepseek-的提示词)
+2026-12-17 · Windows 11 x64 · Rust 2024 / GPUI 0.3.0 / Win32 · [最新接手提示词与开发说明](region-recording-handoff.md)
+
+**下一项是截图工具栏「区域录制」。** 请按上方专项文档接手。下方本地搜索提示词、测试例外和推送状态保留为当时记录。
 
 ## 从哪里继续
 
