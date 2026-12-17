@@ -217,7 +217,11 @@ impl Home {
                 self.setting(
                     AUTO_SELECTION,
                     "启用划词工具栏",
-                    "选中文本后显示已启用的快捷操作",
+                    if self.states & (1 << 23) != 0 {
+                        "划词监听未能启动，关闭后重新开启可重试"
+                    } else {
+                        "选中文本后显示已启用的快捷操作"
+                    },
                     8,
                     cx,
                 )

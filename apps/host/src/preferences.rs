@@ -104,11 +104,6 @@ pub(crate) fn restore(hwnd: HWND) {
 pub(crate) fn save() {
     let value = STATE.with_borrow(|s| {
         let options = s.tools.as_ref()?.bindings(s.hotkey) as u32;
-        let options = if s.game_mode {
-            options | (get("Tools").unwrap_or_default() & 256)
-        } else {
-            options
-        };
         Some(
             (s.include_home as u32)
                 | ((s.hide_picker as u32) << 1)

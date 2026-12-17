@@ -1,7 +1,15 @@
-//! The low-level callback only queues pointer edges. No UIA, clipboard,
-//! process creation, or synchronous cross-window calls on the input path.
+//! Install the hook on its own message pump. The host can be busy capturing a
+//! desktop, encoding a PNG or waiting for a child. None of that should delay
+//! the low-level callback or make Windows silently remove the hook.
 use super::*;
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    sync::{Mutex, atomic::AtomicBool},
+};
+mod lifecycle;
+pub(super) use lifecycle::Automatic;
+pub(crate) use lifecycle::{RETRY, system};
 
 pub(crate) const EVENT: u32 = WM_APP + 51;
 const TIMER: usize = 51;
@@ -18,54 +26,107 @@ enum Event {
 }
 
 thread_local! {
-    static HOST_WINDOW:Cell<HWND>=const {Cell::new(null_mut())};
-    static DOWN:Cell<Option<Edge>>=const {Cell::new(None)};
-    static LAST:Cell<Option<Edge>>=const {Cell::new(None)};
-    static PENDING:Cell<Option<Event>>=const {Cell::new(None)};
+    static DOWN: Cell<Option<Edge>> = const { Cell::new(None) };
+    static LAST: Cell<Option<Edge>> = const { Cell::new(None) };
+    static WORKER: RefCell<Option<Arc<Inbox>>> = const { RefCell::new(None) };
 }
 
-pub(super) struct Monitor {
-    host: HWND,
-    hook: HHOOK,
+// One slot per hook generation. Posted messages only wake the host and
+// cannot supply coordinates or revive a previous generation's selection.
+struct Inbox {
+    host: usize,
+    stop: OwnedHandle,
+    pending: Mutex<Option<(Event, Instant)>>,
+    failed: AtomicBool,
+}
+
+struct Monitor {
+    inbox: Arc<Inbox>,
     selection: Option<(Target, Instant, [i32; 4])>,
 }
 
 impl Monitor {
-    pub(super) fn start(host: HWND) -> Option<Self> {
-        let hook =
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), GetModuleHandleW(null_mut()), 0) };
-        if hook.is_null() {
+    fn start(host: HWND) -> Option<Self> {
+        let stop = unsafe { CreateEventW(null_mut(), 1, 0, null_mut()) };
+        if stop.is_null() {
             return None;
         }
-        HOST_WINDOW.set(host);
+        let inbox = Arc::new(Inbox {
+            host: host as usize,
+            stop: unsafe { OwnedHandle::from_raw_handle(stop) },
+            pending: Mutex::new(None),
+            failed: AtomicBool::new(false),
+        });
+        let worker = inbox.clone();
+        std::thread::Builder::new()
+            .name("selection-input".into())
+            .spawn(move || run(worker))
+            .ok()?;
         Some(Self {
-            host,
-            hook,
+            inbox,
             selection: None,
         })
     }
 }
+
 impl Drop for Monitor {
     fn drop(&mut self) {
-        HOST_WINDOW.set(null_mut());
-        DOWN.set(None);
-        LAST.set(None);
-        PENDING.set(None);
         unsafe {
-            UnhookWindowsHookEx(self.hook);
-            KillTimer(self.host, TIMER);
+            KillTimer(self.inbox.host as HWND, TIMER);
+            SetEvent(self.inbox.stop.as_raw_handle());
+        }
+    }
+}
+
+fn run(inbox: Arc<Inbox>) {
+    let stop = inbox.stop.as_raw_handle();
+    unsafe {
+        if WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 {
+            return;
+        }
+        WORKER.set(Some(inbox.clone()));
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), GetModuleHandleW(null_mut()), 0);
+        if !hook.is_null() {
+            let mut message = MSG::default();
+            'pump: while MsgWaitForMultipleObjectsEx(
+                1,
+                &stop,
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            ) == WAIT_OBJECT_0 + 1
+            {
+                // PeekMessage also dispatches the hook's nonqueued messages.
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if message.message == WM_QUIT {
+                        break 'pump;
+                    }
+                    DispatchMessageW(&message);
+                }
+            }
+            UnhookWindowsHookEx(hook);
+        }
+        WORKER.take();
+        if WaitForSingleObject(stop, 0) != WAIT_OBJECT_0 {
+            inbox.failed.store(true, Ordering::Release);
+            PostMessageW(inbox.host as HWND, EVENT, 0, 0);
         }
     }
 }
 
 fn queue(event: Event) {
-    let host = HOST_WINDOW.get();
-    if !host.is_null()
-        && PENDING.replace(Some(event)).is_none()
-        && unsafe { PostMessageW(host, EVENT, 0, 0) } == 0
-    {
-        PENDING.set(None);
-    }
+    WORKER.with_borrow(|slot| {
+        let Some(inbox) = slot else { return };
+        // Never wait for the host on the system input path.
+        let Ok(mut pending) = inbox.pending.try_lock() else {
+            return;
+        };
+        *pending = Some((event, Instant::now()));
+        drop(pending);
+        unsafe {
+            PostMessageW(inbox.host as HWND, EVENT, 0, 0);
+        }
+    });
 }
 
 unsafe extern "system" fn mouse(code: i32, wp: usize, lp: isize) -> isize {
@@ -124,7 +185,19 @@ unsafe extern "system" fn mouse(code: i32, wp: usize, lp: isize) -> isize {
 }
 
 pub(crate) fn handle(hwnd: HWND) {
-    let Some(event) = PENDING.take() else { return };
+    let inbox = STATE.with(|state| {
+        state
+            .try_borrow_mut()
+            .ok()?
+            .tools
+            .as_mut()?
+            .automatic
+            .inbox(hwnd)
+    });
+    let Some(inbox) = inbox else { return };
+    let Some((event, time)) = inbox.pending.lock().ok().and_then(|mut slot| slot.take()) else {
+        return;
+    };
     let (Event::Down(point) | Event::Select(_, point)) = event;
     let window = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
     STATE.with(|state| {
@@ -138,9 +211,12 @@ pub(crate) fn handle(hwnd: HWND) {
         let Some(tools) = s.tools.as_mut() else {
             return;
         };
-        let Some(monitor) = &mut tools.automatic else {
+        let Some(monitor) = &mut tools.automatic.monitor else {
             return;
         };
+        if !Arc::ptr_eq(&inbox, &monitor.inbox) {
+            return;
+        }
         monitor.selection = None;
         unsafe {
             KillTimer(hwnd, TIMER);
@@ -150,6 +226,7 @@ pub(crate) fn handle(hwnd: HWND) {
         }
         tools.relay.answers.cancel(hwnd);
         if let Event::Select(start, end) = event
+            && time.elapsed() < Duration::from_millis(450)
             && let Some(target) = Target::current()
             && target.window == window as usize
             && !tools
@@ -160,7 +237,7 @@ pub(crate) fn handle(hwnd: HWND) {
             && !tools.relay.answers.owns(target.pid)
             && unsafe { SetTimer(hwnd, TIMER, 65, Some(finish)) } != 0
         {
-            monitor.selection = Some((target, Instant::now(), [start.x, start.y, end.x, end.y]));
+            monitor.selection = Some((target, time, [start.x, start.y, end.x, end.y]));
             return;
         }
         if let Some(bar) = &mut tools.toolbar {
@@ -176,7 +253,7 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
     }
     let pending = STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
-        let monitor = state.tools.as_mut()?.automatic.as_mut()?;
+        let monitor = state.tools.as_mut()?.automatic.monitor.as_mut()?;
         if monitor
             .selection
             .is_some_and(|(_, time, _)| time.elapsed() < Duration::from_millis(50))
@@ -186,12 +263,22 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
         unsafe {
             KillTimer(host, TIMER);
         }
-        monitor.selection.take()
+        let selected = monitor.selection.take();
+        if monitor.inbox.failed.load(Ordering::Acquire)
+            || monitor.inbox.pending.lock().ok()?.is_some()
+        {
+            return None;
+        }
+        selected
     });
     if let Some((target, time, points)) = pending
         && time.elapsed() < Duration::from_millis(450)
         && target.accepts(Target::current())
     {
-        request_selection(NextToolbar::Replace(target, time + RESELECT_LIMIT, Some(points)));
+        request_selection(NextToolbar::Replace(
+            target,
+            time + RESELECT_LIMIT,
+            Some(points),
+        ));
     }
 }

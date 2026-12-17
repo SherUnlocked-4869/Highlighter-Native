@@ -460,6 +460,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             tools::ARRIVAL => tools::incoming(hwnd),
             tools::RECEIPT => tools::poll(hwnd),
             tools::GESTURE => tools::gesture_event(hwnd),
+            WM_TIMER if wp == tools::gesture::RETRY => tools::gesture::system(hwnd, msg, wp),
+            WM_WTSSESSION_CHANGE => tools::gesture::system(hwnd, msg, wp),
+            WM_POWERBROADCAST => {
+                tools::gesture::system(hwnd, msg, wp);
+                return 1;
+            }
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
             tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
@@ -480,6 +486,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
+                tools::gesture::system(hwnd, msg, wp);
                 if let Some(icon) = STATE.with_borrow(|s| s.show_tray.then_some(s.icon)) {
                     tray::install(&icon);
                 }

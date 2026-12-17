@@ -6,7 +6,7 @@ mod focus;
 mod keys;
 pub(crate) use focus::owns as owns_clipboard;
 pub(super) use keys::{handle as hotkey, recording, request as shortcut_request, restore};
-mod gesture;
+pub(super) mod gesture;
 pub(super) use focus::Foreground;
 pub(super) use gesture::{EVENT as GESTURE, handle as gesture_event};
 mod relay;
@@ -35,7 +35,9 @@ enum NextToolbar {
 
 impl NextToolbar {
     fn hotkey(target: Option<Target>, now: Instant) -> Self {
-        target.map_or(Self::Dismiss, |t| Self::Replace(t, now + RESELECT_LIMIT, None))
+        target.map_or(Self::Dismiss, |t| {
+            Self::Replace(t, now + RESELECT_LIMIT, None)
+        })
     }
 
     fn take_fresh(
@@ -45,7 +47,9 @@ impl NextToolbar {
         current: impl FnOnce() -> Option<Target>,
     ) -> Option<Target> {
         match std::mem::take(self) {
-            Self::Replace(target, until, _) if enabled && now < until && target.accepts(current()) => {
+            Self::Replace(target, until, _)
+                if enabled && now < until && target.accepts(current()) =>
+            {
                 Some(target)
             }
             _ => None,
@@ -100,8 +104,7 @@ pub(super) struct Tools {
     relay: relay::Relay,
     notice: Option<&'static str>,
     keys: keys::Keys,
-    automatic: Option<gesture::Monitor>,
-    resume_automatic: bool,
+    automatic: gesture::Automatic,
     actions: ToolbarSettings,
     custom: Vec<(Tool, String, usize)>,
 }
@@ -109,7 +112,7 @@ pub(super) struct Tools {
 impl Tools {
     fn selection_enabled(&self) -> bool {
         (!self.actions.empty() || !self.custom.is_empty())
-            && (self.automatic.is_some() || self.selection == Some(true))
+            && (self.automatic.active() || self.selection == Some(true))
     }
 
     fn tool_enabled(&self, tool: Tool) -> bool {
@@ -137,7 +140,8 @@ impl Tools {
         64 | code(screenshot)
             | (code(self.selection) << 2)
             | (code(self.clipboard_key) << 4)
-            | ((self.automatic.is_some() as isize) << 8)
+            | ((self.automatic.enabled as isize) << 8)
+            | ((self.automatic.unavailable() as isize) << 23)
             | ((self.actions.engine as isize) << 9)
             | ((self.actions.enabled(Tool::Open) as isize) << 11)
             | ((self.actions.enabled(Tool::SingleLine) as isize) << 12)
@@ -151,13 +155,17 @@ impl Tools {
                 && AppendMenuW(
                     menu,
                     binding
-                        | if self.automatic.is_some() {
+                        | if self.automatic.enabled {
                             MF_CHECKED
                         } else {
                             0
                         },
                     AUTO_SELECTION,
-                    w!("划词工具栏"),
+                    if self.automatic.unavailable() {
+                        w!("划词工具栏（监听失败）")
+                    } else {
+                        w!("划词工具栏")
+                    },
                 ) != 0
                 && self
                     .notice
@@ -180,7 +188,7 @@ impl Tools {
     }
 
     pub fn stop(&mut self, hwnd: HWND) {
-        self.automatic.take();
+        self.automatic.configure(hwnd, false);
         focus::stop(self, hwnd);
         self.keys.pause(hwnd);
         self.toolbar.take();
@@ -223,15 +231,12 @@ pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
         let Some(tools) = s.tools.as_mut() else {
             return;
         };
+        tools.automatic.pause(hwnd, enabled);
         if enabled {
-            tools.resume_automatic = tools.automatic.take().is_some();
             tools.dismiss(hwnd);
             tools.keys.pause(hwnd);
         } else {
             tools.keys.resume(hwnd);
-            if std::mem::take(&mut tools.resume_automatic) {
-                tools.automatic = gesture::Monitor::start(hwnd);
-            }
         }
         tools.sync(&mut s.hotkey);
         s.game_mode = enabled;
@@ -286,13 +291,12 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
                 tools.toggle_key(hwnd, action - SCREENSHOT_KEY, &mut s.hotkey)
             }
             AUTO_SELECTION => {
-                if tools.automatic.take().is_some() {
+                let enabled = !tools.automatic.enabled;
+                tools.automatic.configure(hwnd, enabled);
+                if !enabled {
                     tools.dismiss(hwnd);
-                    None
-                } else {
-                    tools.automatic = gesture::Monitor::start(hwnd);
-                    tools.automatic.is_none().then_some("无法开启自动划词")
                 }
+                None
             }
             _ => return None,
         };
@@ -304,7 +308,7 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
         let tip = wide(&format!(
             "Highlighter · 截图 {} · 划词 {} · 剪贴板 {}",
             status(s.hotkey),
-            if tools.automatic.is_some() {
+            if tools.automatic.active() {
                 "开"
             } else {
                 status(tools.selection)

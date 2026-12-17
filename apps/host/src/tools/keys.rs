@@ -162,12 +162,7 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
                     ((options >> 9) & 3) as u8,
                 )
             });
-        if options & 256 != 0 {
-            t.automatic = gesture::Monitor::start(hwnd);
-            if t.automatic.is_none() {
-                t.notice = Some("自动划词未能恢复");
-            }
-        }
+        t.automatic.configure(hwnd, options & 256 != 0);
     });
 }
 pub(crate) fn request(hwnd: HWND, command: usize) -> isize {
