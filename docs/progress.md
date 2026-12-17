@@ -1,5 +1,10 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · DeepSeek 开发交接
+
+- [交接文档和可复制提示词](deepseek-handoff.md)以已推送的 `2da8730` 为基线。先修新增实机反馈，否则接入本地搜索。主窗仍为 10/11 个入口，最新安装包仍为 20:01 的 0.9.3。
+- 用户允许接手的 DeepSeek 针对实际改动做少量离线单元测试和必要编译。本次只改文档，未测试、运行 CI、编译、启动、安装或打包。
+
 ## 2026-12-17 · 重新构建 0.9.3 Setup 并推送筛选与趋势改版（20:01）
 
 - [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · 未签名。**31,846,807 字节**，SHA-256 `a5f64d6a3ecb26e7596d62d5177acc090ee6de0aa8da8bb12ec381dea8cf29ae`。

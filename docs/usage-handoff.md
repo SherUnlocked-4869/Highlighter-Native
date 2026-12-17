@@ -2,7 +2,7 @@
 
 2026-12-17 · 接手人使用 DeepSeek · 目标平台 Windows 11 x64
 
-**本页保留最初的跨设备接入方案。** 用量页已接入。当前请以[最新反馈与源码](handoff.md#usage-chart-update)为准。用户指定的时间粒度为小时、天、月，保留原始账本格式。 页面统计本机 Codex、DeepSeek Harness、OpenCode 的 CLI 用量，无需配置云端模型或登录计费账户。本文可在只有 Native 仓库的设备上使用。末尾有[可直接复制的提示词](#给-deepseek-的提示词)。
+**当前接手请先读 [DeepSeek 开发交接](deepseek-handoff.md)。** 本页保留最初的跨设备接入方案。 用量页已接入。当前请以[最新反馈与源码](handoff.md#usage-chart-update)为准。用户指定的时间粒度为小时、天、月，保留原始账本格式。页面统计本机 Codex、DeepSeek Harness、OpenCode 的 CLI 用量，无需配置云端模型或登录计费账户。本文可在只有 Native 仓库的设备上使用。
 
 ## 先定位两个仓库
 
@@ -15,7 +15,7 @@
 - [Rust 工具链](../rust-toolchain.toml)为 `1.100.1-x86_64-pc-windows-msvc`，[工作区](../Cargo.toml)使用 Rust 2024、GPUI 0.3.0 和 Win32。只读源码、写代码和文档无需启动任何产品。原版不可访问时可先按本文推进，列明尚未核对的差异。
 - **状态**　2026-12-17 20:01 基于 `51dd551` 重制 0.9.3 Setup，纳入[六处悬浮菜单、窄柱趋势及小时详情](handoff.md#usage-chart-update)。安装包摘要见[最新交付记录](handoff.md#最近交付和安装说明)。主窗现为 10/11 入口，仅剩本地搜索。本轮跳过测试和 CI，实机效果待确认。初次接入与原版规格的差异见[总交接的用量页接入记录](handoff.md#usage-delivery)。本文其余部分保留为原版行为规格与测试边界，新一轮实机反馈优先。
 
-## 第一批做出可用的页面
+## 最初接入顺序（历史参考，已接入）
 
 先打通「从侧栏进入 → 明确启用 → 后台读取一种来源 → 本地汇总 → 近 7 天指标和每日明细 → 刷新不重复」。建议以 Codex 的合成日志先完成这条路径，再补齐另外两个来源和全部交互。每一批按功能本地提交。未接入的来源和面板应诚实显示不可用或待补全，禁止在产品中填入演示数据。
 
@@ -63,9 +63,9 @@
 - **费用**　[usage-pricing.js](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/main/services/usage-pricing.js) 和 [usage-format.js](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/shared/usage-format.js)。手填人民币/百万 Token，模型与生效日组合唯一，最多 100 条。取统计当天已生效的最近一版。费用为未缓存输入、缓存读、缓存写、输出分别乘单价后求和再除以一百万，未填缓存写价回退输入价。未定价项不参与金额，区分无活动、未定价、部分计价、零费用、已计价。图表用问号、红顶、短横区分未定价、部分计价、零费用。调价使缓存失效。
 - **交换**　[usage-export.js](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/main/services/usage-export.js)、[usage-snapshot-store.js](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/main/services/usage-snapshot-store.js)。CSV/JSON 只导出当前筛选的聚合数据及必要的计价信息，不带会话正文、标题、原始路径。只导入 `usage-daily-aggregate` v1 JSON，先预览，确认时重新校验。上限 8 MiB、4000 条按日汇总记录、范围 800 天。同一快照重复导入不新增，其他快照与已导入区间相交时拒绝，即使来源不同。最多 240 份，快照单独存储，保持与本机统计分离。清除前说明会移除本机索引和导入快照，保留来源文件。
 
-## 另一台设备的有限测试
+## 用量相关的可选离线用例
 
-**用户允许另一台设备上的 DeepSeek 为本次用量页开发做有限测试。** 这是对仓库默认停止测试的特定例外。本机交接不执行测试。以功能开发为主，按本次实际改动挑选少量离线用例，允许这些用例所需的编译。无需跑完下表。不要执行全仓测试、CI、探针、基准、长测、采样或 UI 自动化，不启动 Native 或原版，不安装、不打包。
+当前授权范围以[本轮 DeepSeek 的有限测试](deepseek-handoff.md#本轮-deepseek-的有限测试)为准。以下仅供实际修改用量模块时选择。本地搜索开发无需重跑用量用例。
 
 | 改到哪一层 | 可选的小范围用例与可观察结果 |
 |---|---|
@@ -76,25 +76,8 @@
 
 样本不可用时用 Rust 内联最小合成记录。只在 Native 仓库的 `.tmp*/` 放临时副本，原版样本不就地写入。不要运行原版脚本、读取真实日志、提交用户数据或将真实会话发给模型。
 
-基线尚无用量专项测试。新增相应模块后，从下列命令中选匹配的一条，按真实模块名缩小过滤词。确认输出中确实运行了预期用例，零匹配、依赖缺失或未运行均不能写成通过。
-
-```powershell
-cargo test -p highlighter-host --lib usage::
-cargo test -p highlighter-native --bin highlighter-native home::usage::
-```
-
-仅做对应逻辑的单元测试。不要直接运行 `cargo test`、`--workspace` 或启动程序的集成测试。完成后列出提交、实际命令和结果、未做项、用户实机待确认项。更新 [总交接](handoff.md) 与 [进度](progress.md)，保持版本号，默认只做本地提交。此次文档推送授权不延续到下一轮开发。
+宿主已有用量测试，见[接入时的运行记录](handoff.md#usage-delivery)。按实际改动选具体测试名。例如只改报表导入的摘要校验时，可选 `cargo test --locked --offline -p highlighter-host --lib usage::exchange::tests::tampered_snapshot_id_and_content_are_rejected -- --exact`。零匹配、依赖缺失或未运行均不能写成通过。
 
 ## 给 DeepSeek 的提示词
 
-在另一台设备上打开包含本文的 Highlighter-Native 仓库，将下面整段作为用户消息发送。
-
-```text
-请接手当前 Highlighter-Native 仓库。先读 AGENTS.md、docs/handoff.md 开头与后续优先级、docs/usage-handoff.md，查看 Git 状态和最近提交，保留已有改动。「工具设置 → 用量」已接入，请以总交接的当前进度和后续缺口为准，避免重复接入。按功能小粒度本地提交，不推送。
-
-以交接文档固定的 Highlighter 原版源码为只读参照，保持原版交互、页面顺序和浅色与深色样式。使用 Rust、GPUI 和 Windows 本机能力。先打通侧栏入口、默认关闭和明确授权、Codex 增量统计、近 7 天指标和每日明细，再继续 DeepSeek Harness、OpenCode、筛选、趋势与热力图、项目和会话、技能与工具、价格、导入导出和清除。按文档处理半小时桶、去重、时区和隐私。原版不可访问时按交接中的明确规则继续，记录待核对项。不要停在方案、空页面或假数据。
-
-我允许你在这台设备上仅针对本次用量改动做有限的离线单元测试，以及这些测试所需的编译。这是 AGENTS.md 默认停止测试的特定例外。只挑与改动直接相关的少量用例，用合成或脱敏样本。不要读取真实会话，不跑全仓测试、CI、探针或 UI 自动化，不启动应用、不安装、不打包。保持现有排除范围，不改原版和用户数据。
-
-完成后更新交接和进度，说明本地提交、实际实现、有限测试的命令与结果、未实现项和实机待确认项。未运行和零匹配都不能算通过。
-```
+请使用[本轮接手提示词](deepseek-handoff.md#给-deepseek-的提示词)。旧版提示词针对从零接入用量页的阶段，现已撤下。
