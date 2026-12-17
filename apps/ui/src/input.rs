@@ -45,6 +45,7 @@ pub(crate) struct TextInput {
     label: &'static str,
     pub(crate) compact: bool,
     password: bool,
+    reveal_password: bool,
     focus_handle: FocusHandle,
     value: Value,
     // Keep the key so an open field can be relabelled without replacing
@@ -781,7 +782,11 @@ impl Render for TextInput {
             .id("edit")
             .role(gpui::Role::TextInput)
             .aria_label(tr(self.label))
-            .aria_value(self.display_text())
+            .aria_value(if self.password {
+                "*".repeat(self.value.content.encode_utf16().count()).into()
+            } else {
+                self.display_text()
+            })
             .aria_placeholder(tr(self.placeholder))
             .flex()
             .key_context("TextInput")
@@ -898,6 +903,7 @@ pub fn field(
             placeholder,
             compact: false,
             password: false,
+            reveal_password: false,
             composition: None,
             frame: None,
             lines: None,
@@ -913,11 +919,18 @@ impl TextInput {
     }
     pub(crate) fn set_password(&mut self, enabled: bool) {
         self.password = enabled;
+        self.reveal_password = false;
+        self.frame = None;
+    }
+    // Showing a secret changes only the shaped text, not clipboard access,
+    // accessibility output or the masked text supplied to an IME.
+    pub(crate) fn reveal_password(&mut self, visible: bool) {
+        self.reveal_password = self.password && visible;
         self.frame = None;
     }
     fn display_text(&self) -> SharedString {
         // Shaping and IME ranges use byte offsets into the input document.
-        if self.password {
+        if self.password && !self.reveal_password {
             "*".repeat(self.value.content.len()).into()
         } else {
             self.value.content.clone()

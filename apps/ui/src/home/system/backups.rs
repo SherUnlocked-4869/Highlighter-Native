@@ -1,17 +1,20 @@
-//! Folder pickers and preview stay in the home process. Restore sends only
-//! the selected locations and the digest approved in the confirmation.
+//! Passwords stay in the home process. Archive restore passes a temporary
+//! account-sealed ticket and the approved digest over the private host pipe.
 use super::*;
 use highlighter_host::settings::data::backup::{self, Inspection, Interrupted, Module, Preview};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use zeroize::Zeroizing;
 
 pub(super) struct Backups {
     modules: [bool; 4],
     target: Option<PathBuf>,
     source: Option<PathBuf>,
     external: Option<PathBuf>,
+    password: Option<Entity<input::TextInput>>,
+    visible: bool,
     preview: Option<Preview>,
     interrupted: Option<Interrupted>,
     busy: Option<&'static str>,
@@ -25,6 +28,8 @@ impl Default for Backups {
             target: None,
             source: None,
             external: None,
+            password: None,
+            visible: false,
             preview: None,
             interrupted: None,
             busy: None,
@@ -58,6 +63,8 @@ enum Location {
     Source,
     External,
     Restore,
+    Export,
+    Import,
 }
 impl Location {
     fn label(self) -> &'static str {
@@ -66,6 +73,8 @@ impl Location {
             Self::Source => "备份来源目录",
             Self::External => "外部截图历史目录",
             Self::Restore => "选择空文件夹作为新的软件数据目录",
+            Self::Export => "选择单文件备份的保存目录",
+            Self::Import => "选择 Native 单文件备份（.hnbackup）",
         }
     }
 }
@@ -76,14 +85,18 @@ enum Job {
     Inspect,
     Restore,
     Remove,
+    Export,
+    Import,
 }
 impl Job {
     fn label(self) -> &'static str {
         match self {
-            Self::Create => "创建备份",
+            Self::Create => "创建目录备份",
             Self::Inspect => "预览备份",
             Self::Restore => "恢复备份",
             Self::Remove => "删除未完成备份",
+            Self::Export => "导出单文件",
+            Self::Import => "导入单文件",
         }
     }
 }
@@ -116,16 +129,26 @@ fn preview_card(info: &Preview) -> Div {
         .child(
             div()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("备份预览"),
+                .child(tr(if info.is_archive() {
+                    "单文件备份预览"
+                } else {
+                    "备份预览"
+                })),
         )
-        .child(note(format!(
+        .child(note(platform_win::tr_format!(
             "Native {}   ·   格式 {}   ·   {} 个文件   ·   {}",
+            "Native {}   ·   Format {}   ·   {} files   ·   {}",
+            "Native {}   ·   格式 {}   ·   {} 個檔案   ·   {}",
             info.version,
             info.format,
             count + 1,
             size_label(info.total)
         )))
-        .child(note(format!("清单 SHA-256   {}…", &info.checksum[..16])));
+        .child(note(format!(
+            "{} SHA-256   {}…",
+            tr("清单"),
+            &info.checksum[..16]
+        )));
     for summary in &info.modules {
         let unit = if summary.module == Module::Settings {
             "项偏好"
@@ -133,12 +156,12 @@ fn preview_card(info: &Preview) -> Div {
             "个文件"
         };
         let value = if summary.count == 0 {
-            "无记录，恢复时保留当前数据".into()
+            tr("无记录，恢复时保留当前数据").into()
         } else {
             format!(
                 "{} {}   ·   {}",
                 summary.count,
-                unit,
+                tr(unit),
                 size_label(summary.bytes)
             )
         };
@@ -147,7 +170,7 @@ fn preview_card(info: &Preview) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(summary.module.label())
+                .child(tr(summary.module.label()))
                 .child(note(value)),
         );
     }
@@ -156,7 +179,7 @@ fn preview_card(info: &Preview) -> Div {
             "包含外部截图历史。恢复后从新数据目录读取，原外部目录保留。",
         ));
     }
-    if info.has(Module::Captures) {
+    if !info.is_archive() && info.has(Module::Captures) {
         card =
             card.child(note("截图、标签和识别文字未加密，请妥善保管。").text_color(rgb(0xb42318)));
     }
@@ -167,16 +190,62 @@ fn preview_card(info: &Preview) -> Div {
 }
 
 impl Home {
+    pub(in crate::home) fn archive_page(
+        &mut self,
+        active: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.system.backups;
+        if !active {
+            state.password = None;
+            state.visible = false;
+            if state.preview.as_ref().is_some_and(Preview::is_archive) {
+                state.preview = None;
+                state.source = None;
+            }
+        } else if state.password.is_none() {
+            let field = input::field(cx, w, "备份密码", "可选密码", 0, String::new());
+            field.update(cx, |f, _| {
+                f.compact = true;
+                f.set_password(true);
+            });
+            state.password = Some(field);
+        }
+    }
+
+    pub(in crate::home) fn archive_field(&self) -> Option<&Entity<input::TextInput>> {
+        self.system.backups.password.as_ref()
+    }
+
     fn backup_picker(&mut self, which: Location, w: &mut Window, cx: &mut Context<Self>) {
         if self.system.pending {
             return;
         }
+        let archive = matches!(which, Location::Export | Location::Import);
+        if which == Location::Export && !self.system.backups.modules.contains(&true) {
+            self.message = Some("请至少选择一个备份模块。");
+            cx.notify();
+            return;
+        }
+        if archive && let Some(field) = self.archive_field() {
+            let value = field.read(cx);
+            if value.composing() || value.query().encode_utf16().count() > 256 {
+                self.message = Some(if value.composing() {
+                    "请先完成密码输入。"
+                } else {
+                    "备份密码最多 256 个 UTF-16 单元。"
+                });
+                cx.notify();
+                return;
+            }
+        }
         self.system.pending = true;
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
+            files: which == Location::Import,
+            directories: which != Location::Import,
             multiple: false,
-            prompt: Some(which.label().into()),
+            prompt: Some(tr(which.label()).into()),
         });
         cx.spawn_in(w, async move |home, cx| {
             let choice = picker.await;
@@ -190,11 +259,22 @@ impl Home {
                         None
                     }
                 };
-                if let Some(path) = path {
+                if archive && (path.is_none() || this.page != 8) {
+                    this.system.backups.password = None;
+                    this.system.backups.visible = false;
+                    this.archive_page(this.page == 8, w, cx);
+                } else if let Some(path) = path {
                     this.message = None;
                     let state = &mut this.system.backups;
                     match which {
                         Location::Target => state.target = Some(path),
+                        Location::Export => this.start_backup(Job::Export, Some(path), w, cx),
+                        Location::Import => {
+                            state.source = Some(path);
+                            state.preview = None;
+                            state.interrupted = None;
+                            this.backup_action(Job::Import, w, cx);
+                        }
                         Location::Source => {
                             state.source = Some(path);
                             state.preview = None;
@@ -216,11 +296,21 @@ impl Home {
     }
 
     fn backup_action(&mut self, job: Job, w: &mut Window, cx: &mut Context<Self>) {
+        self.start_backup(job, None, w, cx)
+    }
+
+    fn start_backup(
+        &mut self,
+        job: Job,
+        export_folder: Option<PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.system.pending {
             return;
         }
         let state = &mut self.system.backups;
-        let create = job == Job::Create;
+        let create = matches!(job, Job::Create | Job::Export);
         let modules: Vec<_> = Module::ALL
             .into_iter()
             .zip(state.modules)
@@ -231,7 +321,9 @@ impl Home {
             cx.notify();
             return;
         }
-        let folder = if create {
+        let folder = if job == Job::Export {
+            export_folder
+        } else if create {
             state.target.clone()
         } else {
             state.source.clone()
@@ -260,8 +352,16 @@ impl Home {
         };
         let external = state.external.clone();
         state.interrupted = None;
-        if !create {
-            state.preview = None;
+        let existing = if create { None } else { state.preview.take() };
+        let archive = matches!(job, Job::Export | Job::Import)
+            || existing.as_ref().is_some_and(Preview::is_archive);
+        let mut password = Zeroizing::new(String::new());
+        if matches!(job, Job::Export | Job::Import) {
+            let Some(field) = state.password.take() else {
+                return;
+            };
+            password.push_str(field.read(cx).query());
+            state.visible = false;
         }
         state.busy = Some(if create {
             "正在创建备份…"
@@ -272,6 +372,7 @@ impl Home {
         });
         let cancel = Arc::new(AtomicBool::new(false));
         state.cancel = Some(cancel.clone());
+        self.archive_page(true, w, cx);
         self.system.pending = true;
         self.message = None;
         cx.spawn_in(w, async move |home, cx| {
@@ -279,9 +380,22 @@ impl Home {
                 .background_spawn(async move {
                     if let Some(info) = remove {
                         info.remove(&cancel).map(|_| None)
+                    } else if job == Job::Export {
+                        backup::export_archive(
+                            &folder,
+                            modules,
+                            external.as_deref(),
+                            &password,
+                            &cancel,
+                        )
+                        .map(|v| Some(Inspection::Complete(v)))
+                    } else if job == Job::Import {
+                        backup::inspect_archive(&folder, &password, &cancel).map(Some)
                     } else if create {
                         backup::create(&folder, modules, external.as_deref(), &cancel)
                             .map(|v| Some(Inspection::Complete(v)))
+                    } else if let Some(info) = existing {
+                        info.recheck(&cancel).map(Some)
                     } else {
                         backup::inspect(&folder, &cancel).map(Some)
                     }
@@ -297,7 +411,12 @@ impl Home {
                     return;
                 }
                 match result {
-                    Err(reason) => this.message = Some(reason),
+                    Err(reason) => {
+                        if archive && !create {
+                            state.source = None;
+                        }
+                        this.message = Some(reason);
+                    }
                     Ok(None) => {
                         state.source = None;
                         this.message = Some("已删除未完成的备份。");
@@ -308,10 +427,20 @@ impl Home {
                         this.message = Some("这份备份没有完成，无法恢复。");
                     }
                     Ok(Some(Inspection::Complete(preview))) => {
+                        if preview.is_archive() && this.page != 8 {
+                            state.source = None;
+                            state.preview = None;
+                            cx.notify();
+                            return;
+                        }
                         let changed = previous.is_some_and(|hash| hash != preview.checksum);
                         state.source = Some(preview.path.clone());
                         state.preview = Some(preview);
-                        this.message = Some(if create {
+                        this.message = Some(if job == Job::Export {
+                            "单文件备份已保存。"
+                        } else if job == Job::Import {
+                            "单文件校验完成，请核对预览后选择恢复备份。"
+                        } else if create {
                             "备份已创建，来源目录已更新。"
                         } else {
                             "备份校验完成。"
@@ -339,17 +468,19 @@ impl Home {
         let Some(info) = &self.system.backups.interrupted else {
             return;
         };
-        let detail = format!(
+        let detail = platform_win::tr_format!(
             "{}\n共 {} 个文件，{}。此操作不可撤销，中止清理也不会恢复已删除的文件。",
+            "{}\n{} files, {}. Deletion is permanent, even if you stop partway through.",
+            "{}\n共 {} 個檔案，{}。刪除後無法復原，中止清理也不會還原已刪除的檔案。",
             info.path.display(),
             info.count,
             size_label(info.bytes)
         );
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            "删除这个未完成的备份？",
+            tr("删除这个未完成的备份？"),
             Some(&detail),
-            &["取消", "删除未完成备份"],
+            &[tr("取消"), tr("删除未完成备份")],
             cx,
         );
         self.system.pending = true;
@@ -386,35 +517,44 @@ impl Home {
             .modules
             .iter()
             .filter(|s| s.count > 0)
-            .map(|s| s.module.label())
+            .map(|s| tr(s.module.label()))
             .collect::<Vec<_>>()
-            .join("、");
-        let mut detail = format!("从 {} 恢复{}。", info.path.display(), modules);
+            .join(platform_win::locale::pick("、", ", ", "、"));
+        let mut detail = platform_win::tr_format!(
+            "从 {} 恢复{}。",
+            "Restore from {}. Selected data includes {}. ",
+            "從 {} 還原{}。",
+            info.path.display(),
+            modules
+        );
         if select {
-            detail.push_str(
+            detail.push_str(tr(
                 "请选择新的空目录。备份中的历史将替代对应记录，其他历史沿用当前数据。原目录保留。",
-            );
+            ));
         }
         if info.has(Module::Captures) {
-            detail.push_str("截图历史将切换到新数据目录。");
+            detail.push_str(tr("截图历史将切换到新数据目录。"));
+            if info.is_archive() {
+                detail.push_str(tr("还原后的截图和识别文字为明文，请选择私有的本地目录。"));
+            }
         }
         if info.has(Module::Settings) {
-            detail.push_str(
-                "会覆盖快捷键、自动划词、剪贴板记录开关等偏好。保留供应商、API 密钥及自启动设置。",
-            );
+            detail.push_str(tr(
+                "会覆盖快捷键、界面语言、自动划词等偏好。保留供应商、API 密钥及自启动设置。",
+            ));
         }
-        detail.push_str("重启会关闭贴图和编辑窗口，请先保存工作。");
+        detail.push_str(tr("重启会关闭贴图和编辑窗口，请先保存工作。"));
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            "确定恢复备份并重启？",
+            tr("确定恢复备份并重启？"),
             Some(&detail),
             &[
                 if select {
-                    "选择目录并恢复"
+                    tr("选择目录并恢复")
                 } else {
-                    "恢复并重启"
+                    tr("恢复并重启")
                 },
-                "取消",
+                tr("取消"),
             ],
             cx,
         );
@@ -473,7 +613,7 @@ impl Home {
                     .id(("backup-module", i))
                     .tab_index(0)
                     .role(Role::Button)
-                    .aria_label(module.label())
+                    .aria_label(tr(module.label()))
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .flex()
                     .items_center()
@@ -493,7 +633,7 @@ impl Home {
                             .justify_center()
                             .child(if on { "✓" } else { "" }),
                     )
-                    .child(module.label())
+                    .child(tr(module.label()))
                     .when(!idle, |d| d.opacity(0.55).cursor_default())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.system.pending {
@@ -508,8 +648,8 @@ impl Home {
         let mut card = div().flex().flex_col().flex_none().overflow_hidden()
             .rounded(general::radius()).bg(rgb(0xffffff)).border_1().border_color(rgb(0xe0e6ee))
             .child(self.spot("备份模块", line()).flex_col().items_start()
-                .child("备份模块").child(options)
-                .child(note("勾选项只用于创建备份。截图和识别文字未加密。设置不含供应商、API 密钥和自启动。")));
+                .child(tr("备份模块")).child(options)
+                .child(note("勾选项用于创建目录备份和导出单文件。目录备份中的截图和识别文字未加密。设置不含供应商、API 密钥和自启动。")));
         for (which, path, hint) in [
             (
                 Location::Target,
@@ -531,14 +671,22 @@ impl Home {
             let value = path
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| hint.to_owned());
+                .unwrap_or_else(|| tr(hint).to_owned());
             card = card.child(
                 self.spot(name, line())
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(name)
+                            .child(tr(
+                                if which == Location::Source
+                                    && state.preview.as_ref().is_some_and(Preview::is_archive)
+                                {
+                                    "备份来源文件"
+                                } else {
+                                    name
+                                },
+                            ))
                             .child(note(value).truncate()),
                     )
                     .child(
@@ -627,6 +775,47 @@ impl Home {
                 })
                 .child(actions),
         )
+        .when_some(state.password.as_ref(), |card, field| {
+            let visible = state.visible;
+            let toggle = control("archive-show", if visible { "隐藏" } else { "显示" }, false)
+                .tab_index(0)
+                .on_click(cx.listener(|home, _, _, cx| {
+                    let state = &mut home.system.backups;
+                    if let Some(field) = &state.password {
+                        state.visible = !state.visible;
+                        field.update(cx, |f, cx| {
+                            f.reveal_password(state.visible);
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                }));
+            let mut actions = div().flex().flex_wrap().gap(px(8.));
+            for (job, which) in [(Job::Export, Location::Export), (Job::Import, Location::Import)] {
+                actions = actions.child(
+                    self.spot(job.label(), div()).rounded_md().child(
+                        control(("archive-job", job as usize), job.label(), job == Job::Export)
+                            .tab_index(0)
+                            .when(!idle, |d| d.opacity(0.55).cursor_default())
+                            .when(idle, |d| d.on_click(cx.listener(move |home, _, w, cx| {
+                                home.backup_picker(which, w, cx);
+                            }))),
+                    ),
+                );
+            }
+            card.child(
+                self.spot("单文件加密备份", line()).flex_col().items_start()
+                    .child(tr("单文件加密备份"))
+                    .child(note("单文件始终使用当前 Windows 账户加密。可再设密码，忘记后无法恢复。导入后先预览。"))
+                    .child(self.spot("备份密码", div()).w_full().flex().flex_wrap().gap(px(8.)).items_center()
+                        .child(tr("备份密码"))
+                        .child(div().flex_1().min_w(px(132.)).px_2().rounded_md()
+                            .border_1().border_color(rgb(0xd7e1ec)).bg(rgb(0xffffff))
+                            .child(field.clone()))
+                        .child(toggle)
+                        .child(actions)),
+            )
+        })
         .when_some(state.preview.as_ref(), |card, info| {
             card.child(preview_card(info))
         })
@@ -638,9 +827,11 @@ impl Home {
                         div()
                             .flex_1()
                             .min_w(px(160.))
-                            .child("未完成的备份")
-                            .child(note(format!(
+                            .child(tr("未完成的备份"))
+                            .child(note(platform_win::tr_format!(
                                 "{} 个文件，{}。仅能清理，无法恢复。",
+                                "{} files, {}. Can be removed but cannot be restored.",
+                                "{} 個檔案，{}。僅能清理，無法還原。",
                                 info.count,
                                 size_label(info.bytes)
                             ))),

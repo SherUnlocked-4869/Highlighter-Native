@@ -81,6 +81,7 @@ impl Home {
             (3, "历史数量上限") => Some(&self.shot_limit),
             (3, _) => self.capture_form.input_for(label),
             (7, _) => self.general.skin_field(label),
+            (8, "备份密码") => self.archive_field(),
             (8, _) => self.system.bridge_field(label),
             _ => None,
         };

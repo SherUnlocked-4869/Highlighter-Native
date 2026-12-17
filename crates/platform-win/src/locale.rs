@@ -2,6 +2,7 @@
 //! names untouched. Rendering reads a process-local snapshot, never HKCU.
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::{Foundation::*, System::Registry::*, UI::WindowsAndMessaging::WM_APP};
+mod backups;
 mod general;
 mod native;
 mod pages;
@@ -84,6 +85,7 @@ pub fn tr(key: &str) -> &str {
     let Some((en, tw)) = general::lookup(key)
         .or_else(|| shell::lookup(key))
         .or_else(|| tray::lookup(key))
+        .or_else(|| backups::lookup(key))
         .or_else(|| pages::lookup(key))
         .or_else(|| panels::lookup(key))
         .or_else(|| native::lookup(key))
