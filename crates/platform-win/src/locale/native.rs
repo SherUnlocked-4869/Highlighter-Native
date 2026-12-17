@@ -447,6 +447,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "保存修改后退出截图编辑？选择“否”将放弃修改，选择“取消”继续编辑。" => ("Save changes before closing? Choose No to discard changes or Cancel to keep editing.", "儲存修改後退出截圖編輯？選擇「否」將放棄修改，選擇「取消」繼續編輯。"),
         "本次不记录历史，退出会丢失修改。仍要退出吗？" => ("History is off for this edit. Close and discard changes?", "本次不記錄歷史，退出會遺失修改。仍要退出嗎？"),
         "已保存到截图历史，原图保留" => ("Saved to capture history. Original image kept.", "已儲存到截圖歷史，原圖保留"),
+        "PNG 已保存，历史版本未写入，请刷新截图历史" => ("PNG saved. Could not save the revision. Refresh capture history.", "PNG 已儲存，歷史版本未寫入，請重新整理截圖歷史"),
         "已保存合成图，标注不可单独编辑" => ("Saved a flattened image. Annotations cannot be edited separately.", "已儲存合成圖，標註無法單獨編輯"),
         "正在保存版本…" => ("Saving revision…", "正在儲存版本…"),
         "无法生成截图，原图保留" => ("Could not create capture. Original image kept.", "無法產生截圖，原圖保留"),

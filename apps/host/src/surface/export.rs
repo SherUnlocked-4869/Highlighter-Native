@@ -92,6 +92,14 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
             gallery::Source::Quick
         })
     });
+    // File export is independent of the history commit. The destination
+    // gets plain PNG pixels even when the editor's history is layered.
+    let revision = if archive.is_some() && reannotate::history(hwnd) {
+        Some(reannotate::revision(hwnd))
+    } else {
+        None
+    };
+    let updating = revision.is_some();
     match thread::Builder::new()
         .name("save-capture".into())
         .spawn(move || {
@@ -100,12 +108,23 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
                 Some(path) => file::write(&image, path, pdf),
                 None => write(&image),
             }?;
-            if let Some(source) = archive {
+            if let Some(revision) = revision {
+                let failed = "PNG 已保存，历史版本未写入，请刷新截图历史";
+                revision
+                    .ok()
+                    .flatten()
+                    .ok_or(failed)?
+                    .save(image.frame(), image.alpha, false)
+                    .map_err(|_| failed)?;
+            } else if let Some(source) = archive {
                 gallery::saved(&image, source);
             }
             Ok(None)
         }) {
         Ok(worker) => {
+            if updating {
+                update(hwnd, |c| reannotate::track_save(c, false));
+            }
             ACTIVE.set(Some(Job {
                 window: hwnd,
                 success: if pdf {

@@ -480,6 +480,13 @@ pub(super) fn saved(hwnd: HWND, success: bool) -> bool {
     })
 }
 
+pub(super) fn track_save(c: &mut Canvas, close: bool) {
+    let key = c.editor.content_key();
+    if let Some(session) = &mut c.editor.reedit {
+        session.saving = Some((key, close));
+    }
+}
+
 pub(super) fn save_history(hwnd: HWND, close: bool) {
     if !session::foreground(hwnd) {
         return;
@@ -520,10 +527,7 @@ pub(super) fn save_history(hwnd: HWND, close: bool) {
                 Ok(None)
             }) {
                 Ok(()) => {
-                    let key = c.editor.content_key();
-                    if let Some(session) = &mut c.editor.reedit {
-                        session.saving = Some((key, close));
-                    }
+                    track_save(c, close);
                     "正在保存版本…"
                 }
                 Err(message) => message,
