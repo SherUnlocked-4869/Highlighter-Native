@@ -1,6 +1,7 @@
 //! The host owns changes that require quiescent writers. A new location is
 //! published only after all selected files have been copied and flushed.
 use super::*;
+mod profile;
 use std::{
     ffi::OsString,
     io::Read,
@@ -59,11 +60,7 @@ fn directory(path: &Path) -> io::Result<bool> {
     Ok(meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
 }
 pub fn destination(path: &Path) -> Result<(), &'static str> {
-    use std::path::{Component, Prefix};
-    if !path.is_absolute()
-        || !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
-        || path.parent().is_none()
-        || path.ancestors().any(|p| !directory(p).unwrap_or(false))
+    if crate::gallery::checked_local(path).is_err()
         || encode(path).len() > LIMIT
         || fs::read_dir(path).map_err(|_| ACCESS)?.next().is_some()
     {
@@ -135,9 +132,7 @@ fn keep(folder: &str, name: &str) -> bool {
             ) || (hex(16) && matches!(ext, "dat" | "thumb"))
         }
         "Conversations-v1" => hex(32) && ext == "hln",
-        "Captures-v1" => {
-            stem.starts_with("HN1-") && matches!(ext, "png" | "tags" | "ocr" | "thumb")
-        }
+        "Captures-v1" => crate::gallery::managed_capture(name),
         _ => false,
     }
 }
@@ -154,6 +149,8 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<()> {
     if io::copy(&mut input, &mut output)? != meta.len() {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
+    // Capture OCR indexes and the recent conversation list depend on this.
+    output.set_modified(meta.modified()?)?;
     output.sync_all()
 }
 fn migrate(to: &Path) -> io::Result<()> {
@@ -185,70 +182,10 @@ fn migrate(to: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn reset() -> Result<(), &'static str> {
-    const FAILED: &str = "部分偏好未能重置，请检查当前账户权限。";
-    let mut key = null_mut();
-    if unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Highlighter-Native\\Preferences"),
-            0,
-            KEY_SET_VALUE,
-            &mut key,
-        )
-    } != ERROR_SUCCESS
-    {
-        return Err(FAILED);
-    }
-    let mut ok = true;
-    // Keep location and archives. Never delete the whole key or unrelated values.
-    let mut remove = |name: &str| {
-        let name = platform_win::wide(name);
-        let status = unsafe { RegDeleteValueW(key, name.as_ptr()) };
-        ok &= matches!(status, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND);
-    };
-    for name in [
-        "Theme",
-        "MainColor",
-        "BorderRadius",
-        "Tools",
-        "ToolbarLayout",
-        "Clipboard",
-        "ClipboardPolicyV1",
-        "ClipboardPanelSize",
-        "SelectionResultSize",
-        "SelectionClipboardFallback",
-        "SaveSelectionConversations",
-        "AIProvidersV1",
-        "AIToolbarV1",
-        "AIDefaultsV1",
-        "ScreenshotHistory",
-        "ScreenshotHistoryLimit",
-        "CaptureOutputStylePreset",
-        "LongCaptureHorizontal",
-        "SelectionMask",
-        "ScreenshotExportDirectory",
-    ] {
-        remove(name);
-    }
-    for flag in [TRAY, GAME, LOG, OCR, AI, TRANSLATION, DOUBLE_COPY, COMPACT] {
-        remove(flag.0);
-    }
-    for cmd in crate::home::KEY_COMMANDS {
-        remove(&format!("Shortcut.{cmd}"));
-    }
-    unsafe {
-        RegCloseKey(key);
-    }
-    if auto_start() {
-        ok &= set_auto_start(false);
-    }
-    ok.then_some(()).ok_or(FAILED)
-}
 pub(crate) fn finish(change: Change) {
     let result = match change {
         Change::Move(path) => destination(&path).and_then(|_| migrate(&path).map_err(|_| BROKEN)),
-        Change::Reset => reset(),
+        Change::Reset => profile::reset(),
     };
     if let Err(message) = result {
         unsafe {

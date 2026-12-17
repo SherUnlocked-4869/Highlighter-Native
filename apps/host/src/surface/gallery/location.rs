@@ -15,7 +15,7 @@ pub(super) struct Folder {
     pub(super) prefix: String,
 }
 
-fn custom() -> io::Result<Option<PathBuf>> {
+pub(super) fn custom() -> io::Result<Option<PathBuf>> {
     let Some(bytes) = preferences::binary(KEY, LIMIT).map_err(|_| io::ErrorKind::InvalidData)?
     else {
         return Ok(None);
@@ -113,6 +113,19 @@ fn validate_resolved(path: &Path) -> io::Result<()> {
     let resolved = path.canonicalize()?;
     normalize(resolved.to_str().ok_or(io::ErrorKind::InvalidData)?)?;
     Ok(())
+}
+
+pub(crate) fn checked_local(path: &Path) -> io::Result<PathBuf> {
+    let path = normalize(path.to_str().ok_or(io::ErrorKind::InvalidData)?)?;
+    local(&path, false)?;
+    validate_resolved(&path)?;
+    Ok(path)
+}
+
+pub(super) fn external_library(path: &Path) -> io::Result<(PathBuf, String)> {
+    let path = checked_local(path)?;
+    let prefix = namespace(&path)?;
+    Ok((path, prefix))
 }
 
 fn namespace(path: &Path) -> io::Result<String> {

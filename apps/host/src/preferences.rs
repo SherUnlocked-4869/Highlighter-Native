@@ -2,13 +2,18 @@
 //! Never store selected text, queries, screenshots or clipboard payloads here.
 use super::*;
 use windows_sys::Win32::System::Registry::*;
+mod protection;
+pub(crate) use protection::Blob;
 
-const ROOT: *const u16 = w!("Software\\Highlighter-Native\\Preferences");
+pub(crate) const ROOT: *const u16 = w!("Software\\Highlighter-Native\\Preferences");
 pub(crate) fn get(key: &str) -> Option<u32> {
+    read_number(key).ok().flatten()
+}
+pub(crate) fn read_number(key: &str) -> Result<Option<u32>, ()> {
     let mut value = 0u32;
     let mut bytes = 4u32;
     unsafe {
-        (RegGetValueW(
+        match RegGetValueW(
             HKEY_CURRENT_USER,
             ROOT,
             wide(key).as_ptr(),
@@ -16,9 +21,11 @@ pub(crate) fn get(key: &str) -> Option<u32> {
             null_mut(),
             (&mut value as *mut u32).cast(),
             &mut bytes,
-        ) == ERROR_SUCCESS
-            && bytes == 4)
-            .then_some(value)
+        ) {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+            ERROR_SUCCESS if bytes == 4 => Ok(Some(value)),
+            _ => Err(()),
+        }
     }
 }
 pub(crate) fn set(key: &str, value: u32) -> bool {

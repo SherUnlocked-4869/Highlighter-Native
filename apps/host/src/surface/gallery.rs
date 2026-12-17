@@ -10,6 +10,7 @@ mod rows;
 pub use index::{Ocr, index_access, matches_text};
 use location::{Folder, directory};
 pub use location::{history_directory, set_history_directory};
+pub(crate) use location::checked_local;
 use std::{
     fs,
     io::{self, Read, Write},
@@ -120,26 +121,7 @@ impl Item {
     }
     fn parse(folder: &Arc<Folder>, name: &str, bytes: u64) -> Option<Self> {
         let id = name.strip_suffix(".png")?;
-        let mut parts = id.strip_prefix(folder.prefix.as_str())?.split('-');
-        let timestamp = parts.next()?;
-        let local = parts.next()?;
-        let source = parts.next()?;
-        let width = parts.next()?.parse::<u32>().ok()?;
-        let height = parts.next()?.parse::<u32>().ok()?;
-        if parts.next().is_some()
-            || timestamp.len() != 20
-            || local.len() != 14
-            || !timestamp
-                .bytes()
-                .chain(local.bytes())
-                .all(|b| b.is_ascii_digit())
-            || width == 0
-            || height == 0
-            || width as u64 * height as u64 > 33_554_432
-        {
-            return None;
-        }
-        let source = Source::ALL.into_iter().find(|s| s.code() == source)?;
+        let (local, source, width, height) = parse_id(id.strip_prefix(folder.prefix.as_str())?)?;
         let date = format!(
             "{}-{}-{} {}:{}:{}",
             &local[..4],
@@ -161,6 +143,33 @@ impl Item {
             ocr: Ocr::Missing,
         })
     }
+}
+
+fn parse_id(id: &str) -> Option<(&str, Source, u32, u32)> {
+    let mut parts = id.split('-');
+    let timestamp = parts.next()?;
+    let local = parts.next()?;
+    let source = parts.next()?;
+    let width = parts.next()?.parse::<u32>().ok()?;
+    let height = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some()
+        || timestamp.len() != 20
+        || local.len() != 14
+        || !timestamp
+            .bytes()
+            .chain(local.bytes())
+            .all(|b| b.is_ascii_digit())
+        || width == 0
+        || height == 0
+        || width as u64 * height as u64 > 33_554_432
+    {
+        return None;
+    }
+    let source = Source::ALL.into_iter().find(|s| s.code() == source)?;
+    Some((local, source, width, height))
+}
+
+impl Item {
     fn path(&self, ext: &str) -> io::Result<PathBuf> {
         if directory(false)? != *self.folder {
             return Err(io::ErrorKind::NotFound.into());
@@ -219,6 +228,28 @@ impl Item {
         })
     }
 }
+// Export the active library or one explicitly selected, marked library.
+// Normalize its namespace so a restored copy can live in Captures-v1.
+pub(crate) fn backup_library(external: Option<&Path>) -> io::Result<(PathBuf, String)> {
+    if let Some(path) = external {
+        return location::external_library(path);
+    }
+    if let Some(path) = location::custom()? {
+        return location::external_library(&path);
+    }
+    Ok((crate::settings::data_root()?.join("Captures-v1"), "HN1-".into()))
+}
+
+pub(crate) fn managed_capture(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    if !matches!(ext, "png" | "tags" | "ocr" | "thumb")
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return false;
+    }
+    stem.strip_prefix("HN1-").and_then(parse_id).is_some()
+}
+
 fn scan(dir: Folder, tags: bool) -> io::Result<Vec<Item>> {
     let dir = Arc::new(dir);
     let mut items = Vec::new();

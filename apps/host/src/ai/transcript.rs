@@ -1,6 +1,7 @@
 //! Selection result transport and opt-in local history. Only the tray process
 //! accesses files. Restoring a result never starts an inference request.
-use super::{Conversation, Tool, configured, store::Blob, toolbar};
+use super::{Conversation, Tool, configured, toolbar};
+use crate::preferences::Blob;
 use crate::preferences;
 use platform_win::session::{Ack, MAX_TRANSCRIPT};
 use serde::{Deserialize, Serialize};

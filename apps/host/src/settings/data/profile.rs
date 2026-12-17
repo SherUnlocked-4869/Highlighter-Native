@@ -1,0 +1,128 @@
+//! Only known Native preferences may cross the backup boundary. Paths,
+//! provider credentials, startup and the dialog-history opt-in stay local.
+use super::*;
+use std::{collections::BTreeMap, ptr::null};
+use windows_sys::Win32::Storage::FileSystem::{
+    CommitTransaction, CreateTransaction, RollbackTransaction,
+};
+
+pub(super) type Profile = BTreeMap<String, Option<Vec<u8>>>;
+const FAILED: &str = "无法更新 Native 设置，原设置与数据目录未切换。";
+
+// A limit of four denotes REG_DWORD. All other values are REG_BINARY.
+fn fields() -> impl Iterator<Item = (String, usize)> {
+    [
+        "Theme", "MainColor", "BorderRadius", "Tools", "ToolbarLayout", "Clipboard",
+        "ClipboardPanelSize", "SelectionResultSize", "SelectionClipboardFallback",
+        "ScreenshotHistory", "ScreenshotHistoryLimit", "CaptureOutputStylePreset",
+        "LongCaptureHorizontal", "AfterOcr", "PinZoomStep",
+        TRAY.0, GAME.0, LOG.0, OCR.0, AI.0, TRANSLATION.0, DOUBLE_COPY.0, COMPACT.0,
+        SHUTTER.0, CAPTURE_CURSOR.0, AUTO_SAVE_COPY.0, KEEP_SERIAL.0,
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), 4))
+    .chain(crate::home::KEY_COMMANDS.map(|cmd| (format!("Shortcut.{cmd}"), 4)))
+    .chain([
+        ("ClipboardPolicyV1", 40_000),
+        ("AIToolbarV1", 2 * 1024 * 1024),
+        ("AIDefaultsV1", 2 * 1024 * 1024),
+        ("SelectionMask", 96),
+        ("ScreenshotWatermark", 2048),
+        ("ScreenshotNameTemplate", 1024),
+    ].map(|(name, limit)| (name.to_owned(), limit)))
+    .chain(["Rect", "Ellipse", "Arrow", "Line", "Pen", "Highlight", "Text", "Serial", "Blur"]
+        .map(|tool| (format!("CaptureStyle.{tool}"), 10)))
+}
+
+pub(super) fn snapshot() -> Result<Profile, &'static str> {
+    fields().map(|(name, limit)| {
+        let bytes = if limit == 4 {
+            preferences::read_number(&name).map(|n| n.map(|v| v.to_le_bytes().to_vec()))
+        } else {
+            preferences::binary(&name, limit)
+        }.map_err(|_| "无法完整读取偏好设置，备份已停止")?;
+        Ok((name, bytes))
+    }).collect()
+}
+
+pub(super) fn valid(values: &Profile) -> bool {
+    let allowed: BTreeMap<_, _> = fields().collect();
+    !values.is_empty() && values.iter().all(|(name, data)| {
+        allowed.get(name).is_some_and(|&limit| data.as_ref().is_none_or(|v| {
+            if limit == 4 { v.len() == 4 } else { v.len() <= limit }
+        }))
+    })
+}
+
+fn set_value(key: HKEY, name: &str, kind: u32, data: Option<&[u8]>) -> bool {
+    let name = platform_win::wide(name);
+    unsafe {
+        if let Some(data) = data {
+            RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32)
+                == ERROR_SUCCESS
+        } else {
+            matches!(RegDeleteValueW(key, name.as_ptr()), ERROR_SUCCESS | ERROR_FILE_NOT_FOUND)
+        }
+    }
+}
+
+// The location, active screenshot library and preferences become visible
+// together. No best-effort sequence of registry writes on the live profile.
+fn transaction(write: impl FnOnce(HKEY) -> bool) -> Result<(), &'static str> {
+    unsafe {
+        let tx = CreateTransaction(null_mut(), null_mut(), 0, 0, 0, 0, null());
+        if tx == INVALID_HANDLE_VALUE || tx.is_null() {
+            return Err(FAILED);
+        }
+        let mut key = null_mut();
+        let opened = RegCreateKeyTransactedW(
+            HKEY_CURRENT_USER, preferences::ROOT, 0, null(), 0, KEY_SET_VALUE, null(),
+            &mut key, null_mut(), tx, null(),
+        ) == ERROR_SUCCESS;
+        let written = opened && write(key);
+        if opened {
+            RegCloseKey(key);
+        }
+        let committed = written && CommitTransaction(tx) != 0;
+        if !committed {
+            RollbackTransaction(tx);
+        }
+        CloseHandle(tx);
+        committed.then_some(()).ok_or(FAILED)
+    }
+}
+
+pub(super) fn publish(
+    dest: Option<&Path>,
+    values: Option<&Profile>,
+    captures: bool,
+) -> Result<(), &'static str> {
+    transaction(|key| {
+        if let Some(profile) = values {
+            for (name, limit) in fields() {
+                let kind = if limit == 4 { REG_DWORD } else { REG_BINARY };
+                if let Some(value) = profile.get(&name)
+                    && !set_value(key, &name, kind, value.as_deref())
+                {
+                    return false;
+                }
+            }
+        }
+        (!captures || set_value(key, "ScreenshotHistoryDirectory", REG_BINARY, None))
+            && dest.is_none_or(|path| set_value(key, KEY, REG_BINARY, Some(&encode(path))))
+    })
+}
+
+pub(super) fn reset() -> Result<(), &'static str> {
+    transaction(|key| {
+        fields().all(|(name, _)| set_value(key, &name, REG_BINARY, None))
+            && [
+                "SaveSelectionConversations", "AIProvidersV1",
+                "ScreenshotExportDirectory", "LastScreenshotDirectory",
+            ].iter().all(|name| set_value(key, name, REG_BINARY, None))
+    })?;
+    if auto_start() && !set_auto_start(false) {
+        return Err("偏好已重置，但无法取消开机自启。");
+    }
+    Ok(())
+}
