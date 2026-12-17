@@ -38,6 +38,8 @@ pub const SHUTTER: Switch = Switch("ShutterSound", true);
 pub const CAPTURE_CURSOR: Switch = Switch("CaptureCursor", false);
 pub const AUTO_SAVE_COPY: Switch = Switch("AutoSaveOnCopy", false);
 pub const KEEP_SERIAL: Switch = Switch("KeepSerialAcrossCaptures", false);
+/// Usage collection is opt-in. No CLI log is enumerated while this is false.
+pub const USAGE: Switch = Switch("UsageEnabled", false);
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum AfterOcr {

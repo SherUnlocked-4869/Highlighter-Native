@@ -1,0 +1,374 @@
+//! Native-managed usage data under `<data root>/usage/`. The ledger, per-file
+//! parser cache, source status and detail index are one atomically replaced
+//! document; imported snapshots live in a separate file.
+use super::details::{ActivityRow, DetailStatus, DetailsIndex, SessionBucket};
+use super::time;
+use super::types::{Bucket, PriceVersion, Source, SourceStatus, Totals};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+const DATA_FILE: &str = "usage.json";
+const BACKUP_FILE: &str = "usage.json.bak";
+const SNAPSHOT_FILE: &str = "snapshots.json";
+const DATA_VERSION: u32 = 1;
+const MAX_DATA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreError {
+    Io,
+    Corrupt,
+    TooLarge,
+}
+
+impl StoreError {
+    pub fn message(self) -> &'static str {
+        match self {
+            StoreError::Io => "无法写入用量数据，请检查软件数据目录权限。",
+            StoreError::Corrupt => "本地用量数据库损坏，无法读取。",
+            StoreError::TooLarge => "本地用量数据超过大小上限。",
+        }
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(_: std::io::Error) -> Self { StoreError::Io }
+}
+
+/// Per-file parser cache. A file is reparsed only when its size or mtime
+/// changes, and its contribution is replaced (never added twice).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CachedFile {
+    pub stamp: String,
+    pub buckets: Vec<Bucket>,
+    pub sessions: Vec<SessionBucket>,
+    pub activities: Vec<ActivityRow>,
+    pub partial: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceCache {
+    /// Keyed by a digest of the absolute path, never by the raw path.
+    pub files: BTreeMap<String, CachedFile>,
+    /// Hashed session id -> title discovered outside the log (Codex index).
+    pub titles: BTreeMap<String, String>,
+    pub titles_stamp: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageData {
+    pub version: u32,
+    pub buckets: Vec<Bucket>,
+    pub sources: BTreeMap<Source, SourceStatus>,
+    pub cache: BTreeMap<Source, SourceCache>,
+    pub details: DetailsIndex,
+    pub prices: Vec<PriceVersion>,
+    pub last_scan_at: Option<i64>,
+    pub detail_scan_at: Option<i64>,
+}
+
+impl Default for UsageData {
+    fn default() -> Self {
+        Self {
+            version: DATA_VERSION,
+            buckets: Vec::new(),
+            sources: BTreeMap::new(),
+            cache: BTreeMap::new(),
+            details: DetailsIndex::default(),
+            prices: Vec::new(),
+            last_scan_at: None,
+            detail_scan_at: None,
+        }
+    }
+}
+
+impl UsageData {
+    pub fn totals(&self) -> Totals {
+        let mut out = Totals::default();
+        for bucket in &self.buckets { out.add(&bucket.totals); }
+        out
+    }
+
+    /// Rebuild the canonical ledger for one source from its cached files.
+    pub fn rebuild_source_buckets(&mut self, source: Source) {
+        let Some(cache) = self.cache.get(&source) else {
+            self.buckets.retain(|b| b.source != source);
+            return;
+        };
+        let mut merged: BTreeMap<(String, i64), Bucket> = BTreeMap::new();
+        for file in cache.files.values() {
+            for bucket in &file.buckets {
+                if bucket.source != source { continue; }
+                let key = (bucket.model.clone(), bucket.hour_start);
+                match merged.get_mut(&key) {
+                    Some(existing) => {
+                        existing.totals.add(&bucket.totals);
+                        if existing.usage_precision.as_deref() != Some("exact") {
+                            existing.usage_precision = bucket.usage_precision.clone();
+                        }
+                    }
+                    None => { merged.insert(key, bucket.clone()); }
+                }
+            }
+        }
+        self.buckets.retain(|b| b.source != source);
+        self.buckets.extend(merged.into_values());
+        self.buckets.sort_by(|a, b| {
+            a.hour_start.cmp(&b.hour_start).then_with(|| a.source.cmp(&b.source)).then_with(|| a.model.cmp(&b.model))
+        });
+    }
+
+    /// Enforce the 24-month retention boundary on cached contributions and the
+    /// derived ledger/details. The boundary is the first day of the UTC month
+    /// 24 months before the current UTC month, matching the original store.
+    pub fn prune_before(&mut self, cutoff: i64) {
+        for cache in self.cache.values_mut() {
+            for file in cache.files.values_mut() {
+                file.buckets.retain(|b| b.hour_start >= cutoff);
+                file.sessions.retain(|r| r.hour_start >= cutoff);
+                file.activities.retain(|r| r.hour_start >= cutoff);
+            }
+        }
+        self.buckets.retain(|b| b.hour_start >= cutoff);
+        self.details.sessions.retain(|r| r.hour_start >= cutoff);
+        self.details.activities.retain(|r| r.hour_start >= cutoff);
+        for source in Source::ALL { self.rebuild_source_buckets(source); }
+        self.rebuild_details();
+    }
+
+    /// Rebuild the detail index from the cached per-file detail rows.
+    pub fn rebuild_details(&mut self) {
+        let mut sessions: Vec<SessionBucket> = Vec::new();
+        let mut activities: Vec<ActivityRow> = Vec::new();
+        let mut status: BTreeMap<Source, DetailStatus> = BTreeMap::new();
+        for (source, cache) in &self.cache {
+            let mut source_status = if cache.files.is_empty() {
+                DetailStatus::Ready
+            } else if cache.files.values().any(|f| f.partial) {
+                DetailStatus::Partial
+            } else {
+                DetailStatus::Ready
+            };
+            for file in cache.files.values() {
+                for row in &file.sessions {
+                    let mut row = row.clone();
+                    if let Some(title) = cache.titles.get(&row.session) {
+                        row.title = title.clone();
+                    }
+                    sessions.push(row);
+                }
+                activities.extend(file.activities.iter().cloned());
+            }
+            // Rows are already aggregated per file; merge duplicate session/hour buckets
+            // when a session spans files (forks or compressed + plain copies).
+            merge_session_rows(&mut sessions);
+            merge_activity_rows(&mut activities);
+            if source_status == DetailStatus::Ready && sessions.iter().all(|r| r.source != *source) {
+                // No detail rows is still a complete (empty) detail scan.
+                source_status = DetailStatus::Ready;
+            }
+            status.insert(*source, source_status);
+        }
+        self.details = DetailsIndex { sessions, activities, status };
+        self.detail_scan_at = Some(time::now_epoch());
+    }
+}
+
+fn merge_session_rows(rows: &mut Vec<SessionBucket>) {
+    let mut merged: BTreeMap<(Source, String, String, String, i64), SessionBucket> = BTreeMap::new();
+    for row in rows.drain(..) {
+        let key = (row.source, row.session.clone(), row.project.clone(), row.model.clone(), row.hour_start);
+        match merged.get_mut(&key) {
+            Some(existing) => {
+                existing.totals.add(&row.totals);
+                existing.first_at = if existing.first_at == 0 { row.first_at } else { existing.first_at.min(row.first_at) };
+                existing.last_at = existing.last_at.max(row.last_at);
+                existing.active_seconds += row.active_seconds;
+                if !row.title.is_empty() { existing.title = row.title; }
+                if !row.project_name.is_empty() { existing.project_name = row.project_name; }
+            }
+            None => { merged.insert(key, row); }
+        }
+    }
+    *rows = merged.into_values().collect();
+}
+
+fn merge_activity_rows(rows: &mut Vec<ActivityRow>) {
+    let mut merged: BTreeMap<(Source, String, String, String, i64, String, String), ActivityRow> = BTreeMap::new();
+    for row in rows.drain(..) {
+        let key = (
+            row.source, row.session.clone(), row.project.clone(), row.model.clone(),
+            row.hour_start, row.kind.clone(), row.name.clone(),
+        );
+        match merged.get_mut(&key) {
+            Some(existing) => {
+                existing.calls = existing.calls.saturating_add(row.calls);
+                existing.last_at = existing.last_at.max(row.last_at);
+                if existing.project_name.is_empty() { existing.project_name = row.project_name; }
+            }
+            None => { merged.insert(key, row); }
+        }
+    }
+    *rows = merged.into_values().collect();
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+fn safe_dir(path: &Path) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        match fs::create_dir_all(parent) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn read_limited(path: &Path, max: u64) -> Result<Option<Vec<u8>>, StoreError> {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            if meta.len() > max { return Err(StoreError::TooLarge); }
+            fs::read(path).map(Some).map_err(Into::into)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], backup: Option<&Path>) -> Result<(), StoreError> {
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    if let Some(backup) = backup && path.exists() {
+        let _ = fs::copy(path, backup);
+    }
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn at(dir: PathBuf) -> Self { Self { dir } }
+
+    pub fn default_store() -> Result<Self, StoreError> {
+        let root = crate::settings::data_root().map_err(|_| StoreError::Io)?;
+        Ok(Self { dir: root.join("usage") })
+    }
+
+    pub fn dir(&self) -> &Path { &self.dir }
+
+    pub fn load(&self) -> Result<UsageData, StoreError> {
+        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        self.load_unlocked()
+    }
+
+    fn load_unlocked(&self) -> Result<UsageData, StoreError> {
+        let main = self.dir.join(DATA_FILE);
+        let bytes = match read_limited(&main, MAX_DATA_BYTES)? {
+            Some(bytes) => Some(bytes),
+            None => None,
+        };
+        if let Some(bytes) = bytes {
+            match serde_json::from_slice::<UsageData>(&bytes) {
+                Ok(mut data) => {
+                    if data.version == 0 { data.version = DATA_VERSION; }
+                    if data.version > DATA_VERSION { return Err(StoreError::Corrupt); }
+                    return Ok(data);
+                }
+                Err(_) => {}
+            }
+        }
+        let backup = self.dir.join(BACKUP_FILE);
+        if let Some(bytes) = read_limited(&backup, MAX_DATA_BYTES)? {
+            if let Ok(mut data) = serde_json::from_slice::<UsageData>(&bytes) {
+                data.version = DATA_VERSION;
+                return Ok(data);
+            }
+        }
+        if main.exists() || backup.exists() {
+            return Err(StoreError::Corrupt);
+        }
+        Ok(UsageData::default())
+    }
+
+    pub fn save(&self, data: &UsageData) -> Result<(), StoreError> {
+        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        self.save_unlocked(data)
+    }
+
+    fn save_unlocked(&self, data: &UsageData) -> Result<(), StoreError> {
+        safe_dir(&self.dir)?;
+        let bytes = serde_json::to_vec(data).map_err(|_| StoreError::Io)?;
+        if bytes.len() as u64 > MAX_DATA_BYTES { return Err(StoreError::TooLarge); }
+        write_atomic(&self.dir.join(DATA_FILE), &bytes, Some(&self.dir.join(BACKUP_FILE)))
+    }
+
+    pub fn update<R>(&self, f: impl FnOnce(&mut UsageData) -> Result<R, StoreError>) -> Result<R, StoreError> {
+        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        let mut data = self.load_unlocked()?;
+        let result = f(&mut data)?;
+        self.save_unlocked(&data)?;
+        Ok(result)
+    }
+
+    pub fn clear_usage(&self) -> Result<(), StoreError> {
+        self.update(|data| {
+            data.buckets.clear();
+            data.sources.clear();
+            data.cache.clear();
+            data.details = DetailsIndex::default();
+            data.last_scan_at = None;
+            data.detail_scan_at = None;
+            Ok(())
+        })?;
+        let _ = fs::remove_file(self.dir.join(SNAPSHOT_FILE));
+        Ok(())
+    }
+
+    pub fn snapshots_raw(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        read_limited(&self.dir.join(SNAPSHOT_FILE), MAX_SNAPSHOT_BYTES)
+    }
+
+    pub fn save_snapshots_raw(&self, bytes: &[u8]) -> Result<(), StoreError> {
+        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        if bytes.len() as u64 > MAX_SNAPSHOT_BYTES { return Err(StoreError::TooLarge); }
+        safe_dir(&self.dir)?;
+        write_atomic(&self.dir.join(SNAPSHOT_FILE), bytes, None)
+    }
+}
+
+/// Delete only files this app created inside its usage directory. Never touches
+/// CLI source logs or other application data.
+pub fn clear_snapshots_file(dir: &Path) -> Result<(), StoreError> {
+    match fs::remove_file(dir.join(SNAPSHOT_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn _unused_detail_status(_: DetailStatus) {}

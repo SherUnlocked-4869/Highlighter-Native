@@ -1,0 +1,699 @@
+//! Query layer for the usage page. All bucket aggregation is in local calendar
+//! days derived from UTC half-hour buckets; a project filter switches to the
+//! detail index because the ledger has no project dimension.
+use super::details::{ActivityRow, DetailStatus, SessionBucket};
+use super::pricing::{CostFields, PriceTable};
+use super::store::UsageData;
+use super::time::{self, DayRange, Period, RangeError, TimeZone};
+use super::types::{Source, Totals};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug)]
+pub struct QuerySpec {
+    pub period: Period,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub tz: TimeZone,
+    /// Empty means all sources.
+    pub sources: Vec<Source>,
+    pub model: Option<String>,
+    pub project: Option<String>,
+    pub now: i64,
+}
+
+impl QuerySpec {
+    pub fn all(tz: TimeZone, now: i64) -> Self {
+        Self { period: Period::Last7, from: None, to: None, tz, sources: Vec::new(), model: None, project: None, now }
+    }
+    pub fn range(&self) -> Result<DayRange, RangeError> {
+        time::resolve_period(self.period, self.from.as_deref(), self.to.as_deref(), self.tz, self.now)
+    }
+    pub fn includes(&self, source: Source) -> bool {
+        self.sources.is_empty() || self.sources.contains(&source)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PricedTotals {
+    pub totals: Totals,
+    pub cost_cny: Option<f64>,
+    pub unpriced_models: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RollingWindowInfo {
+    pub billable_total_tokens: u64,
+    pub conversation_count: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rolling {
+    pub last_7d: RollingWindowInfo,
+    pub last_30d: RollingWindowInfo,
+    pub avg_per_active_day: u64,
+    pub active_days: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SummaryPayload {
+    pub from: String,
+    pub to: String,
+    pub totals: PricedTotals,
+    pub details: Option<DetailsSummary>,
+    pub rolling: Rolling,
+    pub price_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DetailProject {
+    pub id: String,
+    pub name: String,
+    pub models: Vec<String>,
+    pub first: i64,
+    pub last: i64,
+    pub totals: Totals,
+    pub active_seconds: f64,
+    pub cost_cny: Option<f64>,
+    pub unpriced_models: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DetailSession {
+    pub id: String,
+    pub source: Source,
+    pub title: String,
+    pub project_name: String,
+    pub models: Vec<String>,
+    pub first: i64,
+    pub last: i64,
+    pub totals: Totals,
+    pub active_seconds: f64,
+    pub cost_cny: Option<f64>,
+    pub unpriced_models: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ActivityItem {
+    pub name: String,
+    pub calls: u64,
+    pub sessions: u64,
+    pub last: i64,
+    pub category: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ActivityCategory {
+    pub name: String,
+    pub calls: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ActivityWeek {
+    pub start: String,
+    pub calls: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ActivitySummary {
+    pub calls: u64,
+    pub sessions: u64,
+    pub count: u64,
+    pub top: Vec<ActivityItem>,
+    pub categories: Vec<ActivityCategory>,
+    pub weeks: Vec<ActivityWeek>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DetailsSummary {
+    pub status: DetailStatus,
+    pub projects: Vec<DetailProject>,
+    pub project_count: u64,
+    pub session_count: u64,
+    pub session_ranks: Vec<DetailSession>,
+    pub median: u64,
+    pub p90: u64,
+    pub active_seconds: f64,
+    pub skills: ActivitySummary,
+    pub tools: ActivitySummary,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DailyRow {
+    pub day: String,
+    pub totals: Totals,
+    pub active_hours: u64,
+    pub sessions: u64,
+    pub active_seconds: f64,
+    pub cost_cny: Option<f64>,
+    pub unpriced_models: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WeekdayHour {
+    pub total: u64,
+    pub without_cache: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DailyPayload {
+    pub from: String,
+    pub to: String,
+    pub rows: Vec<DailyRow>,
+    pub weekday_hours: Vec<WeekdayHour>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HourlyRow {
+    pub hour: String,
+    pub totals: Totals,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HourlyPayload {
+    pub day: String,
+    pub rows: Vec<HourlyRow>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BreakdownModel {
+    pub source: Source,
+    pub model: String,
+    pub totals: Totals,
+    pub cost_cny: Option<f64>,
+    pub unpriced_models: u64,
+    pub pricing: &'static str,
+    pub share_pct: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BreakdownSource {
+    pub source: Source,
+    pub label: String,
+    pub totals: Totals,
+    pub share_pct: f64,
+    pub model_count: u64,
+    pub conversation_count: u64,
+    pub models: Vec<BreakdownModel>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BreakdownPayload {
+    pub from: String,
+    pub to: String,
+    pub totals: PricedTotals,
+    pub sources: Vec<BreakdownSource>,
+    pub models: Vec<BreakdownModel>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeatCellModel {
+    pub model: String,
+    pub source: Source,
+    pub total_tokens: u64,
+    pub share_pct: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeatCell {
+    pub day: String,
+    pub value: u64,
+    pub level: u8,
+    pub total_tokens: u64,
+    pub conversation_count: u64,
+    pub models: Vec<HeatCellModel>,
+    pub more_models: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HeatmapPayload {
+    pub from: String,
+    pub to: String,
+    pub active_days: u64,
+    pub max: u64,
+    /// Weeks of seven cells; future days are None.
+    pub weeks: Vec<Vec<Option<HeatCell>>>,
+}
+
+#[derive(Clone)]
+struct ScopeRow {
+    hour_start: i64,
+    source: Source,
+    model: String,
+    totals: Totals,
+}
+
+/// Ledger rows for the selected filters. A project filter uses the detail index,
+/// exactly like the original session-bucket query method.
+fn scoped_rows(data: &UsageData, spec: &QuerySpec, range: &DayRange) -> Vec<ScopeRow> {
+    let mut out = Vec::new();
+    if let Some(project) = spec.project.as_deref() {
+        for row in &data.details.sessions {
+            if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
+            if row.project != project { continue; }
+            if let Some(model) = spec.model.as_deref() && row.model != model { continue; }
+            out.push(ScopeRow { hour_start: row.hour_start, source: row.source, model: row.model.clone(), totals: row.totals });
+        }
+    } else {
+        for row in &data.buckets {
+            if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
+            if let Some(model) = spec.model.as_deref() && row.model != model { continue; }
+            out.push(ScopeRow { hour_start: row.hour_start, source: row.source, model: row.model.clone(), totals: row.totals });
+        }
+    }
+    out
+}
+
+fn add_priced_cost(target: &mut CostFields, unpriced: &mut BTreeSet<String>, prices: &PriceTable, tz: TimeZone, row: &ScopeRow) {
+    if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { return; }
+    let day = time::zoned_day(row.hour_start, tz);
+    let cost = prices.model_cost(&row.model, &row.totals, Some(&day));
+    target.add(cost, &row.model, unpriced);
+}
+
+fn priced_totals(rows: &[ScopeRow], prices: &PriceTable, tz: TimeZone) -> PricedTotals {
+    let mut totals = Totals::default();
+    let mut cost = CostFields::default();
+    let mut unpriced = BTreeSet::new();
+    for row in rows {
+        totals.add(&row.totals);
+        add_priced_cost(&mut cost, &mut unpriced, prices, tz, row);
+    }
+    let mut cost = cost.finish(&unpriced);
+    if cost.cost_cny.is_none() { cost.cost_cny = None; }
+    PricedTotals { totals, cost_cny: cost.cost_cny, unpriced_models: cost.unpriced_models }
+}
+
+pub fn summary(data: &UsageData, spec: &QuerySpec) -> Result<SummaryPayload, RangeError> {
+    let range = spec.range()?;
+    let prices = PriceTable::new(&data.prices);
+    let rows = scoped_rows(data, spec, &range);
+    let totals = priced_totals(&rows, &prices, spec.tz);
+    let details = details_summary(data, spec, &range, &prices);
+    let last7 = time::rolling_days(7, spec.tz, spec.now);
+    let last30 = time::rolling_days(30, spec.tz, spec.now);
+    let rows7 = scoped_rows(data, spec, &last7);
+    let rows30 = scoped_rows(data, spec, &last30);
+    let t7 = rows7.iter().fold(Totals::default(), |mut acc, r| { acc.add(&r.totals); acc });
+    let t30 = rows30.iter().fold(Totals::default(), |mut acc, r| { acc.add(&r.totals); acc });
+    let mut active_days = BTreeSet::new();
+    for row in &rows30 {
+        if row.totals.active() { active_days.insert(time::zoned_day(row.hour_start, spec.tz)); }
+    }
+    let active_days = active_days.len() as u64;
+    let billable30 = if t30.billable_total_tokens != 0 { t30.billable_total_tokens } else { t30.total_tokens };
+    Ok(SummaryPayload {
+        from: range.from,
+        to: range.to,
+        totals,
+        details,
+        rolling: Rolling {
+            last_7d: RollingWindowInfo { billable_total_tokens: if t7.billable_total_tokens != 0 { t7.billable_total_tokens } else { t7.total_tokens }, conversation_count: t7.conversation_count },
+            last_30d: RollingWindowInfo { billable_total_tokens: billable30, conversation_count: t30.conversation_count },
+            avg_per_active_day: if active_days > 0 { (billable30 as f64 / active_days as f64).round() as u64 } else { 0 },
+            active_days,
+        },
+        price_version: prices.version.clone(),
+    })
+}
+
+pub fn daily(data: &UsageData, spec: &QuerySpec) -> Result<DailyPayload, RangeError> {
+    let range = spec.range()?;
+    let prices = PriceTable::new(&data.prices);
+    let rows = scoped_rows(data, spec, &range);
+    let mut by_hour: BTreeMap<i64, Totals> = BTreeMap::new();
+    for row in &rows { by_hour.entry(row.hour_start).or_default().add(&row.totals); }
+    let mut by_day: BTreeMap<String, (Totals, u64, Option<f64>, BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut weekday_hours = vec![WeekdayHour::default(); 7 * 24];
+    for (hour, totals) in &by_hour {
+        let day = time::zoned_day(*hour, spec.tz);
+        if day < range.from || day > range.to { continue; }
+        let entry = by_day.entry(day.clone()).or_insert_with(|| (Totals::default(), 0, None, BTreeSet::new(), BTreeSet::new()));
+        entry.0.add(totals);
+        if totals.active() {
+            entry.1 += 1;
+            let weekday = time::weekday_index(*hour, spec.tz) as usize;
+            let hour_of_day = time::zoned_hour(*hour, spec.tz) as usize;
+            if weekday < 7 && hour_of_day < 24 {
+                let cell = &mut weekday_hours[weekday * 24 + hour_of_day];
+                let total = if totals.total_tokens != 0 { totals.total_tokens } else { totals.billable_total_tokens };
+                cell.total = cell.total.saturating_add(total);
+                cell.without_cache = cell.without_cache.saturating_add(total.saturating_sub(totals.cached_input_tokens));
+            }
+        }
+    }
+    // Cost has to be folded per (local day, model): an effective date can change
+    // the rate inside the range for the same model.
+    for row in &rows {
+        let day = time::zoned_day(row.hour_start, spec.tz);
+        let Some(entry) = by_day.get_mut(&day) else { continue; };
+        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { continue; }
+        let cost = prices.model_cost(&row.model, &row.totals, Some(&day));
+        let mut costs = CostFields { cost_cny: entry.2, unpriced_models: 0 };
+        costs.add(cost, &row.model, &mut entry.3);
+        entry.2 = costs.cost_cny;
+        if cost.is_none() { entry.4.insert(row.model.clone()); }
+    }
+    let today = time::today(spec.tz, spec.now);
+    let last_fill = if range.to < today { range.to.clone() } else { today };
+    let mut out = Vec::new();
+    let mut cursor = range.from.clone();
+    let mut guard = 0;
+    while cursor <= last_fill && guard < 4000 {
+        let entry = by_day.get(&cursor);
+        out.push(DailyRow {
+            day: cursor.clone(),
+            totals: entry.map_or(Totals::default(), |v| v.0),
+            active_hours: entry.map_or(0, |v| v.1),
+            sessions: 0,
+            active_seconds: 0.0,
+            cost_cny: entry.and_then(|v| v.2),
+            unpriced_models: entry.map_or(0, |v| v.4.len() as u64),
+        });
+        cursor = time::add_days(&cursor, 1);
+        guard += 1;
+    }
+    // Sessions and estimated active time come from the detail index by local day.
+    let mut day_sessions: BTreeMap<String, (BTreeSet<(Source, String)>, f64)> = BTreeMap::new();
+    for row in &data.details.sessions {
+        if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
+        if let Some(model) = spec.model.as_deref() && row.model != model { continue; }
+        if let Some(project) = spec.project.as_deref() && row.project != project { continue; }
+        let day = time::zoned_day(row.hour_start, spec.tz);
+        let entry = day_sessions.entry(day).or_default();
+        entry.0.insert((row.source, row.session.clone()));
+        entry.1 += row.active_seconds;
+    }
+    for row in &mut out {
+        if let Some((sessions, seconds)) = day_sessions.get(&row.day) {
+            row.sessions = sessions.len() as u64;
+            row.active_seconds = *seconds;
+        }
+    }
+    Ok(DailyPayload { from: range.from, to: range.to, rows: out, weekday_hours })
+}
+
+pub fn hourly(data: &UsageData, spec: &QuerySpec, day: &str) -> Result<HourlyPayload, RangeError> {
+    let (start, end) = time::local_day_bounds(day, spec.tz).ok_or(RangeError::Invalid)?;
+    let range = DayRange { from: day.to_owned(), to: day.to_owned(), start_epoch: start, end_epoch: end };
+    let rows = scoped_rows(data, spec, &range);
+    let mut buckets = vec![Totals::default(); 24];
+    for row in &rows {
+        let hour = time::zoned_hour(row.hour_start, spec.tz) as usize;
+        if hour < 24 { buckets[hour].add(&row.totals); }
+    }
+    let out = buckets.into_iter().enumerate().map(|(hour, totals)| HourlyRow {
+        hour: format!("{day}T{hour:02}:00"), totals,
+    }).collect();
+    Ok(HourlyPayload { day: day.to_owned(), rows: out })
+}
+
+pub fn breakdown(data: &UsageData, spec: &QuerySpec) -> Result<BreakdownPayload, RangeError> {
+    let range = spec.range()?;
+    let prices = PriceTable::new(&data.prices);
+    let rows = scoped_rows(data, spec, &range);
+    let totals = priced_totals(&rows, &prices, spec.tz);
+    let total_billable = if totals.totals.billable_total_tokens != 0 { totals.totals.billable_total_tokens } else { totals.totals.total_tokens };
+    struct Acc { totals: Totals, cost: Option<f64>, unpriced: BTreeSet<String> }
+    impl Default for Acc { fn default() -> Self { Self { totals: Totals::default(), cost: None, unpriced: BTreeSet::new() } } }
+    let mut grouped: BTreeMap<(Source, String), Acc> = BTreeMap::new();
+    for row in &rows {
+        let acc = grouped.entry((row.source, row.model.clone())).or_default();
+        acc.totals.add(&row.totals);
+        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { continue; }
+        let day = time::zoned_day(row.hour_start, spec.tz);
+        match prices.model_cost(&row.model, &row.totals, Some(&day)) {
+            Some(cost) => acc.cost = Some(acc.cost.unwrap_or(0.0) + cost),
+            None => { acc.unpriced.insert(row.model.clone()); }
+        }
+    }
+    let mut flat_models: Vec<BreakdownModel> = grouped.iter().map(|((source, model), acc)| {
+        let billable = if acc.totals.billable_total_tokens != 0 { acc.totals.billable_total_tokens } else { acc.totals.total_tokens };
+        BreakdownModel {
+            source: *source, model: model.clone(), totals: acc.totals, cost_cny: acc.cost,
+            unpriced_models: acc.unpriced.len() as u64,
+            pricing: if prices.has(model) { "manual" } else { "none" },
+            share_pct: if total_billable > 0 { ((billable as f64 / total_billable as f64) * 10000.0).round() / 100.0 } else { 0.0 },
+        }
+    }).collect();
+    flat_models.sort_by(|a, b| b.totals.billable_total_tokens.cmp(&a.totals.billable_total_tokens).then_with(|| a.model.cmp(&b.model)));
+    let mut by_source: BTreeMap<Source, Vec<BreakdownModel>> = BTreeMap::new();
+    for model in &flat_models { by_source.entry(model.source).or_default().push(model.clone()); }
+    let mut sources: Vec<BreakdownSource> = by_source.into_iter().map(|(source, models)| {
+        let mut t = Totals::default();
+        for model in &models { t.add(&model.totals); }
+        let billable = if t.billable_total_tokens != 0 { t.billable_total_tokens } else { t.total_tokens };
+        BreakdownSource {
+            source, label: source.label().to_owned(), totals: t,
+            share_pct: if total_billable > 0 { ((billable as f64 / total_billable as f64) * 10000.0).round() / 100.0 } else { 0.0 },
+            model_count: models.len() as u64, conversation_count: t.conversation_count, models,
+        }
+    }).collect();
+    sources.sort_by(|a, b| b.totals.billable_total_tokens.cmp(&a.totals.billable_total_tokens).then_with(|| a.source.cmp(&b.source)));
+    Ok(BreakdownPayload { from: range.from, to: range.to, totals, sources, models: flat_models })
+}
+
+fn heatmap_level(value: u64, max: u64) -> u8 {
+    if value == 0 || max == 0 { return 0; }
+    let ratio = value as f64 / max as f64;
+    if ratio <= 0.25 { 1 } else if ratio <= 0.5 { 2 } else if ratio <= 0.75 { 3 } else { 4 }
+}
+
+pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<HeatmapPayload, RangeError> {
+    let weeks = weeks.clamp(1, 53);
+    let today = time::today(spec.tz, spec.now);
+    let week_index = time::weekday_index(spec.now, spec.tz) as i64;
+    let current_week_start = time::add_days(&today, -week_index);
+    let from = time::add_days(&current_week_start, -((weeks as i64 - 1) * 7));
+    let to = time::add_days(&current_week_start, 6);
+    let last_observed = if to < today { to.clone() } else { today.clone() };
+    let start = time::day_start_epoch(&from, spec.tz).ok_or(RangeError::Invalid)?;
+    let end = time::day_start_epoch(&time::add_days(&last_observed, 1), spec.tz).ok_or(RangeError::Invalid)?;
+    let range = DayRange { from: from.clone(), to: last_observed.clone(), start_epoch: start, end_epoch: end };
+    let rows = scoped_rows(data, spec, &range);
+    struct DayAgg { billable: u64, total: u64, conversations: u64, models: BTreeMap<(Source, String), u64> }
+    impl Default for DayAgg { fn default() -> Self { Self { billable: 0, total: 0, conversations: 0, models: BTreeMap::new() } } }
+    let mut days: BTreeMap<String, DayAgg> = BTreeMap::new();
+    for row in &rows {
+        let day = time::zoned_day(row.hour_start, spec.tz);
+        let agg = days.entry(day).or_default();
+        agg.billable = agg.billable.saturating_add(row.totals.billable_total_tokens);
+        agg.total = agg.total.saturating_add(row.totals.total_tokens);
+        agg.conversations = agg.conversations.saturating_add(row.totals.conversation_count);
+        *agg.models.entry((row.source, row.model.clone())).or_default() += row.totals.total_tokens;
+    }
+    let max = days.values().map(|d| d.billable).max().unwrap_or(0);
+    let mut active_days = 0;
+    let mut grid = Vec::with_capacity(weeks);
+    for week in 0..weeks {
+        let mut cells = Vec::with_capacity(7);
+        for index in 0..7 {
+            let day = time::add_days(&from, (week * 7 + index) as i64);
+            if day > today { cells.push(None); continue; }
+            let agg = days.get(&day);
+            let billable = agg.map_or(0, |a| a.billable);
+            let total = agg.map_or(0, |a| a.total);
+            let conv = agg.map_or(0, |a| a.conversations);
+            if billable > 0 { active_days += 1; }
+            let mut models: Vec<HeatCellModel> = Vec::new();
+            let mut more = 0u64;
+            if let Some(agg) = agg && billable > 0 {
+                let denominator = if agg.total > 0 { agg.total } else { agg.billable.max(1) };
+                let mut all: Vec<HeatCellModel> = agg.models.iter().map(|((source, model), tokens)| HeatCellModel {
+                    model: model.clone(), source: *source, total_tokens: *tokens,
+                    share_pct: ((*tokens as f64 / denominator as f64) * 100.0).round() as u64,
+                }).collect();
+                all.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.model.cmp(&b.model)));
+                if all.len() > 8 { more = (all.len() - 8) as u64; all.truncate(8); }
+                models = all;
+            }
+            cells.push(Some(HeatCell { day, value: billable, level: heatmap_level(billable, max), total_tokens: total, conversation_count: conv, models, more_models: more }));
+        }
+        grid.push(cells);
+    }
+    Ok(HeatmapPayload { from, to, active_days, max, weeks: grid })
+}
+
+fn tool_category(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("mcp.") || lower.starts_with("mcp_") { return "mcp"; }
+    match lower.as_str() {
+        "bash" | "shell" | "exec_command" | "shell_command" | "local_shell_call" => "shell",
+        "read" | "read_file" | "view" => "read",
+        "edit" | "apply_patch" | "multi_edit" | "multiedit" => "edit",
+        "write" | "write_file" => "write",
+        "grep" | "rg" | "search" => "grep",
+        "glob" | "find" | "list_files" => "glob",
+        "task" | "spawn_agent" | "subagent" => "task",
+        _ => "other",
+    }
+}
+
+fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices: &PriceTable) -> Option<DetailsSummary> {
+    let mut relevant = Vec::new();
+    for source in Source::ALL {
+        if spec.includes(source) && data.details.status.contains_key(&source) { relevant.push(source); }
+    }
+    if relevant.is_empty() { return None; }
+    let status = if relevant.iter().any(|s| data.details.status.get(s) == Some(&DetailStatus::Pending)) {
+        DetailStatus::Pending
+    } else if relevant.iter().any(|s| data.details.status.get(s) == Some(&DetailStatus::Partial)) {
+        DetailStatus::Partial
+    } else { DetailStatus::Ready };
+    let filtered_sessions: Vec<&SessionBucket> = data.details.sessions.iter().filter(|row| {
+        spec.includes(row.source) && range.contains_epoch(row.hour_start)
+            && spec.model.as_deref().is_none_or(|m| row.model == m)
+    }).collect();
+    let sessions_filtered: Vec<&SessionBucket> = filtered_sessions.iter().copied().filter(|row| {
+        spec.project.as_deref().is_none_or(|p| row.project == p)
+    }).collect();
+    // Projects ignore the project filter so the dropdown keeps every option.
+    struct GroupAgg {
+        id: String, name: String, source: Source, title: String, projects: String, models: BTreeSet<String>,
+        first: i64, last: i64, totals: Totals, active_seconds: f64, cost: Option<f64>, unpriced: BTreeSet<String>,
+    }
+    fn add_group(agg: &mut GroupAgg, row: &SessionBucket, prices: &PriceTable, tz: TimeZone) {
+        agg.totals.add(&row.totals);
+        agg.models.insert(row.model.clone());
+        if agg.first == 0 || row.first_at < agg.first { agg.first = row.first_at; }
+        if row.last_at > agg.last { agg.last = row.last_at; }
+        agg.active_seconds += row.active_seconds;
+        if row.title.len() > agg.title.len() { agg.title = row.title.clone(); }
+        if agg.name.is_empty() { agg.name = row.project_name.clone(); }
+        if agg.projects.is_empty() { agg.projects = row.project_name.clone(); }
+        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { return; }
+        let day = time::zoned_day(row.hour_start, tz);
+        match prices.model_cost(&row.model, &row.totals, Some(&day)) {
+            Some(cost) => agg.cost = Some(agg.cost.unwrap_or(0.0) + cost),
+            None => { agg.unpriced.insert(row.model.clone()); }
+        }
+    }
+    let mut project_map: BTreeMap<String, GroupAgg> = BTreeMap::new();
+    for row in &filtered_sessions {
+        if row.project.is_empty() { continue; }
+        let agg = project_map.entry(row.project.clone()).or_insert_with(|| GroupAgg {
+            id: row.project.clone(), name: row.project_name.clone(), source: row.source, title: String::new(),
+            projects: String::new(), models: BTreeSet::new(), first: 0, last: 0, totals: Totals::default(),
+            active_seconds: 0.0, cost: None, unpriced: BTreeSet::new(),
+        });
+        if agg.name.is_empty() { agg.name = row.project_name.clone(); }
+        add_group(agg, row, prices, spec.tz);
+    }
+    let project_count = project_map.len() as u64;
+    let mut projects: Vec<DetailProject> = project_map.into_values().map(|agg| DetailProject {
+        id: agg.id, name: agg.name, models: agg.models.into_iter().take(12).collect(), first: agg.first,
+        last: agg.last, totals: agg.totals, active_seconds: agg.active_seconds, cost_cny: agg.cost,
+        unpriced_models: agg.unpriced.len() as u64,
+    }).collect();
+    projects.sort_by(|a, b| b.totals.total_tokens.cmp(&a.totals.total_tokens).then_with(|| a.name.cmp(&b.name)));
+    projects.truncate(250);
+    let mut session_map: BTreeMap<(Source, String), GroupAgg> = BTreeMap::new();
+    for row in &sessions_filtered {
+        let agg = session_map.entry((row.source, row.session.clone())).or_insert_with(|| GroupAgg {
+            id: row.session.clone(), name: String::new(), source: row.source, title: row.title.clone(),
+            projects: row.project_name.clone(), models: BTreeSet::new(), first: 0, last: 0,
+            totals: Totals::default(), active_seconds: 0.0, cost: None, unpriced: BTreeSet::new(),
+        });
+        add_group(agg, row, prices, spec.tz);
+    }
+    let session_count = session_map.len() as u64;
+    let all_sessions: Vec<DetailSession> = session_map.into_values().map(|agg| DetailSession {
+        id: agg.id, source: agg.source, title: agg.title, project_name: agg.projects,
+        models: agg.models.into_iter().take(12).collect(), first: agg.first, last: agg.last,
+        totals: agg.totals, active_seconds: agg.active_seconds, cost_cny: agg.cost,
+        unpriced_models: agg.unpriced.len() as u64,
+    }).collect();
+    let mut amounts: Vec<u64> = all_sessions.iter().map(|s| s.totals.total_tokens).collect();
+    amounts.sort_unstable();
+    let percentile = |p: f64| -> u64 {
+        if amounts.is_empty() { return 0; }
+        let index = ((amounts.len() as f64 * p).ceil() as usize).saturating_sub(1).min(amounts.len() - 1);
+        amounts[index]
+    };
+    let median = percentile(0.5);
+    let p90 = percentile(0.9);
+    let active_seconds = all_sessions.iter().map(|s| s.active_seconds).sum();
+    let pick = |sort_by: &dyn Fn(&DetailSession, &DetailSession) -> std::cmp::Ordering| -> Vec<DetailSession> {
+        let mut list = all_sessions.clone();
+        list.sort_by(sort_by);
+        list.truncate(100);
+        list
+    };
+    let token_rank = pick(&|a, b| b.totals.total_tokens.cmp(&a.totals.total_tokens).then_with(|| a.id.cmp(&b.id)));
+    let cost_rank = pick(&|a, b| {
+        let x = a.cost_cny.unwrap_or(-1.0); let y = b.cost_cny.unwrap_or(-1.0);
+        y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.totals.total_tokens.cmp(&a.totals.total_tokens))
+    });
+    let active_rank = pick(&|a, b| b.active_seconds.partial_cmp(&a.active_seconds).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.totals.total_tokens.cmp(&a.totals.total_tokens)));
+    let mut seen = BTreeSet::new();
+    let mut session_ranks = Vec::new();
+    for row in token_rank.into_iter().chain(cost_rank).chain(active_rank) {
+        if seen.insert((row.source, row.id.clone())) { session_ranks.push(row); }
+    }
+    // Activities: scope by range/source/project. For a model filter, include a
+    // tool call when its own model matches or its session has a token bucket for
+    // that model in the range (mirrors the original EXISTS clause).
+    let mut model_sessions: BTreeSet<(Source, String)> = BTreeSet::new();
+    if let Some(model) = spec.model.as_deref() {
+        for row in &data.details.sessions {
+            if row.model == model && spec.includes(row.source) && range.contains_epoch(row.hour_start) {
+                if spec.project.as_deref().is_none_or(|p| row.project == p) {
+                    model_sessions.insert((row.source, row.session.clone()));
+                }
+            }
+        }
+    }
+    let activities: Vec<&ActivityRow> = data.details.activities.iter().filter(|row| {
+        if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { return false; }
+        if let Some(project) = spec.project.as_deref() && row.project != project { return false; }
+        if let Some(model) = spec.model.as_deref() {
+            if row.model != model && !model_sessions.contains(&(row.source, row.session.clone())) { return false; }
+        }
+        true
+    }).collect();
+    let build_activity = |kind: &str| -> ActivitySummary {
+        let rows: Vec<&&ActivityRow> = activities.iter().filter(|r| r.kind == kind).collect();
+        let mut totals: BTreeMap<String, (u64, BTreeSet<(Source, String)>, i64)> = BTreeMap::new();
+        let mut all_sessions = BTreeSet::new();
+        let mut calls = 0u64;
+        for row in &rows {
+            calls = calls.saturating_add(row.calls);
+            all_sessions.insert((row.source, row.session.clone()));
+            let entry = totals.entry(row.name.clone()).or_default();
+            entry.0 = entry.0.saturating_add(row.calls);
+            entry.1.insert((row.source, row.session.clone()));
+            entry.2 = entry.2.max(row.last_at);
+        }
+        let mut top: Vec<ActivityItem> = totals.iter().map(|(name, (calls, sessions, last))| ActivityItem {
+            name: name.clone(), calls: *calls, sessions: sessions.len() as u64, last: *last,
+            category: if kind == "tool" { Some(tool_category(name).to_owned()) } else { None },
+        }).collect();
+        top.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
+        let count = top.len() as u64;
+        top.truncate(64);
+        let mut summary = ActivitySummary { calls, sessions: all_sessions.len() as u64, count, top, categories: Vec::new(), weeks: Vec::new() };
+        if kind == "tool" {
+            let mut categories: BTreeMap<String, u64> = BTreeMap::new();
+            let mut week_map: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+            for row in &rows {
+                let category = tool_category(&row.name).to_owned();
+                *categories.entry(category.clone()).or_default() += row.calls;
+                let day = time::zoned_day(row.hour_start, spec.tz);
+                let weekday = time::weekday_index(row.hour_start, spec.tz) as i64;
+                let start = time::add_days(&day, -weekday);
+                *week_map.entry(start).or_default().entry(category).or_default() += row.calls;
+            }
+            let mut cats: Vec<ActivityCategory> = categories.into_iter().map(|(name, calls)| ActivityCategory { name, calls }).collect();
+            cats.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
+            summary.categories = cats;
+            let mut weeks: Vec<ActivityWeek> = week_map.into_iter().map(|(start, calls)| ActivityWeek { start, calls }).collect();
+            weeks.sort_by(|a, b| a.start.cmp(&b.start));
+            if weeks.len() > 104 { weeks = weeks.split_off(weeks.len() - 104); }
+            summary.weeks = weeks;
+        }
+        summary
+    };
+    Some(DetailsSummary {
+        status, projects, project_count, session_count, session_ranks, median, p90, active_seconds,
+        skills: build_activity("skill"), tools: build_activity("tool"),
+    })
+}

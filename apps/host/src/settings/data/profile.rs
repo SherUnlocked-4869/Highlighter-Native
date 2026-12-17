@@ -42,6 +42,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         CAPTURE_CURSOR.0,
         AUTO_SAVE_COPY.0,
         KEEP_SERIAL.0,
+        crate::settings::USAGE.0,
     ]
     .into_iter()
     .map(|name| (name.to_owned(), 4))
