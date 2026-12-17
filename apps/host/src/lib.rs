@@ -7,6 +7,7 @@ mod isolated_edit;
 mod preferences;
 pub mod proxy;
 pub mod settings;
+mod sha256;
 mod surface;
 pub mod table;
 pub use surface::{gallery, qr::decode_qr, split::write_block};
