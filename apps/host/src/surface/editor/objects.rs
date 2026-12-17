@@ -1,6 +1,7 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Style {
     pub grid: crate::settings::watermark::Grid,
     pub color: u32,
@@ -159,13 +160,18 @@ impl Style {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Shape {
     pub tool: Tool,
     pub style: Style,
+    #[serde(with = "super::layers::path")]
     pub path: Rc<Vec<Pt>>,
+    #[serde(with = "super::layers::Bounds")]
     pub base: Area,
+    #[serde(with = "super::layers::Bounds")]
     pub rect: Area,
+    #[serde(with = "super::layers::text")]
     pub text: Vec<u16>,
     pub lens: Option<Pt>,
 }
@@ -194,6 +200,13 @@ fn near(p: Pt, a: Pt, b: Pt, tolerance: i32) -> bool {
 }
 
 impl Shape {
+    pub(super) fn point_cost(&self) -> usize {
+        match self.tool {
+            Tool::Text | Tool::Serial | Tool::Watermark => 0,
+            _ => self.path.len(),
+        }
+    }
+
     pub(super) fn new(tool: Tool, style: Style, p: Pt) -> Self {
         Self {
             tool,

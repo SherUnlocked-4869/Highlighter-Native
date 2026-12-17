@@ -7,7 +7,8 @@ pub(super) use panel::{Panel, event, toggle};
 const PRESET: &str = "CaptureOutputStylePreset";
 pub(super) const TOO_LARGE: &str = "成品尺寸超出上限，已回到原图";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Style {
     pub enabled: bool,
     padding: i32,

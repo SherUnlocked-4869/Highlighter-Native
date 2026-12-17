@@ -90,6 +90,19 @@ fn color(s: &mut Style, row: usize) -> Option<&mut u32> {
         _ => None,
     }
 }
+
+impl Style {
+    // Check the panel's actual limits before geometry uses persisted values.
+    pub(in crate::surface) fn valid_for_history(mut self) -> bool {
+        (0..LABELS.len()).all(|row| {
+            if let Some((value, low, high)) = slider(&mut self, row) {
+                return (low..=high).contains(value);
+            }
+            color(&mut self, row).is_none_or(|value| *value <= 0xffffff)
+        })
+    }
+}
+
 fn choose_color(hwnd: HWND, old: u32) -> Option<u32> {
     let mut custom = [0u32; 16];
     let mut choose = CHOOSECOLORW {

@@ -18,6 +18,7 @@ const FULL: &str = "标注已满，可先撤销上一步";
 mod tests;
 
 mod damage;
+mod layers;
 mod objects;
 mod paint;
 mod patch;
@@ -27,7 +28,7 @@ use objects::{Drag, Shape, Style};
 use std::rc::Rc;
 pub(super) use toolbar::{hex, menu, pin_menu};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tool {
     #[default]
     Select,
@@ -214,7 +215,7 @@ impl Editor {
                 p.1 -= crop.y;
             }
         }
-        self.points = self.items.iter().map(|s| s.path.len()).sum();
+        self.points = self.items.iter().map(Shape::point_cost).sum();
         self.next_serial = source.next_serial;
         self.style = source.style;
     }
@@ -256,7 +257,20 @@ impl Editor {
             || self.pin_context
     }
 
+    // Reopened documents start with a fresh undo stack. Their existing
+    // objects still count, but may be changed or deleted at the limit.
+    fn can_insert(&mut self) -> bool {
+        if self.items.len() >= MAX_EDITS {
+            self.status = Some("标注已满，请先删除部分标注");
+            return false;
+        }
+        true
+    }
+
     fn commit(&mut self, edit: Edit) -> bool {
+        if matches!(edit, Edit::Insert(..)) && !self.can_insert() {
+            return false;
+        }
         if self.undo.len() >= MAX_EDITS {
             self.status = Some(FULL);
             return false;
@@ -315,7 +329,7 @@ impl Editor {
     }
 
     pub fn apply_watermark(&mut self) {
-        if self.watermark.is_none() {
+        if self.watermark.is_none() || !self.can_insert() {
             return;
         }
         if self.undo.len() >= MAX_EDITS {
@@ -365,7 +379,12 @@ impl Editor {
         if matches!(self.tool, Tool::Select | Tool::Text | Tool::Watermark) {
             return;
         }
-        if self.points + 2 > MAX_POINTS || self.undo.len() >= MAX_EDITS {
+        if !self.can_insert() {
+            return;
+        }
+        if (self.tool != Tool::Serial && self.points + 2 > MAX_POINTS)
+            || self.undo.len() >= MAX_EDITS
+        {
             self.status = Some(FULL);
             return;
         }
@@ -519,12 +538,10 @@ impl Editor {
         let Some(edit) = from.pop() else { return };
         // Deleting an object retains its path for undo. Only reversing or
         // replaying the original creation changes the retained point budget.
-        let counted =
-            |item: &Shape| !matches!(item.tool, Tool::Text | Tool::Serial | Tool::Watermark);
         match &edit {
-            Edit::Insert(_, item) if redo && counted(item) => self.points += item.path.len(),
-            Edit::Remove(i) if !redo && counted(&self.items[*i]) => {
-                self.points = self.points.saturating_sub(self.items[*i].path.len())
+            Edit::Insert(_, item) if redo => self.points += item.point_cost(),
+            Edit::Remove(i) if !redo => {
+                self.points = self.points.saturating_sub(self.items[*i].point_cost())
             }
             _ => {}
         }
