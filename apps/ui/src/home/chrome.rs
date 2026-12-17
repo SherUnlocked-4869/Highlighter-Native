@@ -87,10 +87,14 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
             }
         })
         .child(mark)
-        .on_click(cx.listener(move |this, _, w, _| {
+        .on_click(cx.listener(move |this, _, w, cx| {
             this.cancel_recording(w);
             if close {
-                w.remove_window();
+                if this.system.allow_close() {
+                    w.remove_window();
+                } else {
+                    cx.notify();
+                }
             } else {
                 w.minimize_window();
             }

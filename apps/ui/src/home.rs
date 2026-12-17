@@ -349,6 +349,16 @@ pub(crate) fn title(text: &'static str) -> Div {
 impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::window_frame::install(w);
+        // Let the backup worker remove only its own partial files before
+        // telling the tray that the last window is gone.
+        let owner = cx.weak_entity();
+        w.on_window_should_close(cx, move |_, cx| {
+            owner.update(cx, |this, cx| {
+                let close = this.system.allow_close();
+                if !close { cx.notify(); }
+                close
+            }).unwrap_or(true)
+        });
         let search = input::field(cx, w, "搜索设置", "搜索设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
         let mask = input::field(

@@ -113,7 +113,7 @@ pub(super) fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 
 // Clipboard originals can outlive their index entry after an interrupted
 // cleanup. Only include ids referenced by the current HLNCLP01 generation.
-fn clipboard(dir: &Path) -> io::Result<BTreeSet<String>> {
+fn clipboard(dir: &Path, cancel: &AtomicBool) -> io::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     let path = dir.join("records.bin");
     if !path.try_exists()? {
@@ -127,6 +127,9 @@ fn clipboard(dir: &Path) -> io::Result<BTreeSet<String>> {
     }
     let last = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
     for row in bytes[16..].chunks_exact(17) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let id = u64::from_le_bytes(row[..8].try_into().unwrap());
         if id == 0 || id > last || row[16] > 1 || !names.insert(format!("{id:016x}.dat")) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -149,7 +152,7 @@ fn clipboard(dir: &Path) -> io::Result<BTreeSet<String>> {
 }
 
 type List = BTreeMap<String, (PathBuf, Stamp)>;
-fn list(module: Module, dir: &Path, prefix: &str) -> io::Result<List> {
+fn list(module: Module, dir: &Path, prefix: &str, cancel: &AtomicBool) -> io::Result<List> {
     let mut result = List::new();
     let mut record = |name: String, path: PathBuf| -> io::Result<()> {
         let meta = stamp(fs::symlink_metadata(&path)?)?;
@@ -159,11 +162,17 @@ fn list(module: Module, dir: &Path, prefix: &str) -> io::Result<List> {
         Ok(())
     };
     if module == Module::Clipboard {
-        for name in clipboard(dir)? {
+        for name in clipboard(dir, cancel)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             record(name.clone(), dir.join(name))?;
         }
     } else {
         for entry in fs::read_dir(dir)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let entry = entry?;
             let file = entry.file_name();
             let Some(raw) = file.to_str() else { continue };
@@ -205,6 +214,7 @@ impl Library {
         module: Module,
         dir: PathBuf,
         prefix: String,
+        cancel: &AtomicBool,
     ) -> Result<Option<Self>, &'static str> {
         const SOURCE: &str = "无法读取完整历史，请检查原件、索引和目录权限。";
         if !dir.try_exists().map_err(|_| SOURCE)? {
@@ -215,7 +225,9 @@ impl Library {
         }
         crate::gallery::checked_local(&dir).map_err(|_| SOURCE)?;
         let hold = lock(&dir).map_err(|_| SOURCE)?;
-        let files = list(module, &dir, &prefix).map_err(|_| SOURCE)?;
+        let files = list(module, &dir, &prefix, cancel);
+        checkpoint(cancel)?;
+        let files = files.map_err(|_| SOURCE)?;
         Ok(Some(Self {
             module,
             dir,
@@ -225,7 +237,12 @@ impl Library {
         }))
     }
 
-    pub fn copy(&self, stage: &mut Stage, entries: &mut Vec<Entry>) -> Result<(), &'static str> {
+    pub fn copy(
+        &self,
+        stage: &mut Stage,
+        entries: &mut Vec<Entry>,
+        cancel: &AtomicBool,
+    ) -> Result<(), &'static str> {
         if self.files.len() + entries.len() > MAX_FILES {
             return Err("本次备份文件太多，请分模块备份。");
         }
@@ -235,7 +252,7 @@ impl Library {
         }
         for (name, (path, meta)) in &self.files {
             let output = stage.file(self.module.folder(), name)?;
-            let hash = stream(path, meta, Some(output), None)?;
+            let hash = stream(path, meta, Some(output), None, cancel)?;
             entries.push(Entry {
                 module: self.module,
                 name: name.clone(),
@@ -243,7 +260,9 @@ impl Library {
                 hash,
             });
         }
-        if list(self.module, &self.dir, &self.prefix).is_ok_and(|after| after == self.files) {
+        let after = list(self.module, &self.dir, &self.prefix, cancel);
+        checkpoint(cancel)?;
+        if after.is_ok_and(|after| after == self.files) {
             Ok(())
         } else {
             Err(CHANGED)
@@ -270,7 +289,9 @@ pub(super) fn stream(
     meta: &Stamp,
     mut output: Option<File>,
     expected: Option<[u8; 32]>,
+    cancel: &AtomicBool,
 ) -> Result<[u8; 32], &'static str> {
+    checkpoint(cancel)?;
     let reason = if expected.is_some() { DAMAGED } else { CHANGED };
     let mut input = open(path).map_err(|_| reason)?;
     let actual = stamp(input.metadata().map_err(|_| reason)?).map_err(|_| reason)?;
@@ -281,6 +302,7 @@ pub(super) fn stream(
     let mut block = [0u8; 64 * 1024];
     let mut left = meta.bytes;
     while left > 0 {
+        checkpoint(cancel)?;
         let n = left.min(block.len() as u64) as usize;
         input.read_exact(&mut block[..n]).map_err(|_| reason)?;
         hasher.update(&block[..n])?;

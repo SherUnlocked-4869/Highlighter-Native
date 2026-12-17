@@ -15,6 +15,10 @@ pub(super) struct System {
     backups: backups::Backups,
 }
 impl System {
+    pub(super) fn allow_close(&mut self) -> bool {
+        self.backups.allow_close()
+    }
+
     pub(super) fn show(&mut self) {
         self.root = Some(
             settings::data_root()

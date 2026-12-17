@@ -4,6 +4,7 @@ use super::*;
 use crate::gallery;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 mod files;
 use files::{Library, Stage, Stamp};
@@ -17,6 +18,13 @@ const INVALID: &str = "请选择完整的 Highlighter Native 备份目录。";
 const LOCAL: &str = "请选择可用的本地文件夹，不能使用网络盘、链接或原版目录。";
 const OUTPUT: &str = "无法保存备份，请检查磁盘空间和文件夹权限。";
 const SEPARATE: &str = "备份、软件数据和恢复目录应相互独立。";
+
+fn checkpoint(cancel: &AtomicBool) -> Result<(), &'static str> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("操作已取消。");
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Module {
@@ -102,7 +110,12 @@ impl Manifest {
         Ok(())
     }
 
-    fn transfer(&self, source: &Path, mut dest: Option<&mut Stage>) -> Result<(), &'static str> {
+    fn transfer(
+        &self,
+        source: &Path,
+        mut dest: Option<&mut Stage>,
+        cancel: &AtomicBool,
+    ) -> Result<(), &'static str> {
         if let Some(stage) = dest.as_ref() {
             files::space(&stage.root, self.files.iter().map(|f| f.meta.bytes))?;
         }
@@ -120,7 +133,13 @@ impl Manifest {
                     .as_mut()
                     .map(|s| s.file(module.folder(), &file.name))
                     .transpose()?;
-                files::stream(&dir.join(&file.name), &file.meta, output, Some(file.hash))?;
+                files::stream(
+                    &dir.join(&file.name),
+                    &file.meta,
+                    output,
+                    Some(file.hash),
+                    cancel,
+                )?;
             }
         }
         Ok(())
@@ -228,6 +247,7 @@ pub fn create(
     target: &Path,
     modules: Vec<Module>,
     external: Option<&Path>,
+    cancel: &AtomicBool,
 ) -> Result<Preview, &'static str> {
     if modules.is_empty() {
         return Err("请至少选择一个备份模块。");
@@ -255,6 +275,7 @@ pub fn create(
     let path = target.join(backup_name());
     let mut stage = Stage::new(path.clone(), true)?;
     for &module in &info.modules {
+        checkpoint(cancel)?;
         if module == Module::Settings {
             continue;
         }
@@ -269,11 +290,12 @@ pub fn create(
         } else {
             (root.join(module.folder()), String::new())
         };
-        if let Some(library) = Library::collect(module, dir, prefix)? {
-            library.copy(&mut stage, &mut info.files)?;
+        if let Some(library) = Library::collect(module, dir, prefix, cancel)? {
+            library.copy(&mut stage, &mut info.files, cancel)?;
         }
     }
     info.validate()?;
+    checkpoint(cancel)?;
     let data = Zeroizing::new(serde_json::to_vec(&info).map_err(|_| OUTPUT)?);
     let sealed = preferences::Blob::transform(&data, true).map_err(|_| OUTPUT)?;
     if sealed.data().len() as u64 > MAX_MANIFEST {
@@ -285,6 +307,7 @@ pub fn create(
         .and_then(|_| file.sync_all())
         .map_err(|_| OUTPUT)?;
     drop(file);
+    checkpoint(cancel)?;
     stage.commit();
     Ok(preview)
 }
@@ -298,11 +321,12 @@ fn load(path: &Path) -> Result<(Manifest, Preview), &'static str> {
     Ok((info, preview))
 }
 
-pub fn inspect(path: &Path) -> Result<Preview, &'static str> {
+pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Preview, &'static str> {
     let path = gallery::checked_local(path).map_err(|_| LOCAL)?;
     let _guard = files::lock(&path).map_err(|_| INVALID)?;
     let (info, preview) = load(&path)?;
-    info.transfer(&path, None)?;
+    info.transfer(&path, None, cancel)?;
+    checkpoint(cancel)?;
     Ok(preview)
 }
 
@@ -398,7 +422,7 @@ pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
     };
     check_destination(&source, &dest)?;
     let mut stage = Stage::new(dest.clone(), false)?;
-    info.transfer(&source, Some(&mut stage))?;
+    info.transfer(&source, Some(&mut stage), &AtomicBool::new(false))?;
     preserve(&mut stage, Some(&info))?;
     profile::publish(
         Some(&dest),

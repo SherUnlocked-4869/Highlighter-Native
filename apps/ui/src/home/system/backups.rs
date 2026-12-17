@@ -2,6 +2,10 @@
 //! the selected locations and the digest approved in the confirmation.
 use super::*;
 use highlighter_host::settings::data::backup::{self, Module, Preview};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) struct Backups {
     modules: [bool; 4],
@@ -10,6 +14,8 @@ pub(super) struct Backups {
     external: Option<PathBuf>,
     preview: Option<Preview>,
     busy: Option<&'static str>,
+    cancel: Option<Arc<AtomicBool>>,
+    closing: bool,
 }
 impl Default for Backups {
     fn default() -> Self {
@@ -20,7 +26,27 @@ impl Default for Backups {
             external: None,
             preview: None,
             busy: None,
+            cancel: None,
+            closing: false,
         }
+    }
+}
+
+impl Backups {
+    fn cancel(&mut self) {
+        if let Some(token) = &self.cancel {
+            token.store(true, Ordering::Relaxed);
+            self.busy = Some("正在取消…");
+        }
+    }
+
+    pub(super) fn allow_close(&mut self) -> bool {
+        if self.cancel.is_none() {
+            return true;
+        }
+        self.closing = true;
+        self.cancel();
+        false
     }
 }
 
@@ -229,15 +255,17 @@ impl Home {
         } else {
             "正在校验备份…"
         });
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.cancel = Some(cancel.clone());
         self.system.pending = true;
         self.message = None;
         cx.spawn_in(w, async move |home, cx| {
             let result = cx
                 .background_spawn(async move {
                     if create {
-                        backup::create(&folder, modules, external.as_deref())
+                        backup::create(&folder, modules, external.as_deref(), &cancel)
                     } else {
-                        backup::inspect(&folder)
+                        backup::inspect(&folder, &cancel)
                     }
                 })
                 .await;
@@ -245,6 +273,11 @@ impl Home {
                 this.system.pending = false;
                 let state = &mut this.system.backups;
                 state.busy = None;
+                state.cancel = None;
+                if state.closing {
+                    w.remove_window();
+                    return;
+                }
                 match result {
                     Err(reason) => this.message = Some(reason),
                     Ok(preview) => {
@@ -489,6 +522,19 @@ impl Home {
                         .flex_1()
                         .min_w(px(144.)),
                 )
+                .when_some(state.cancel.as_ref(), |d, token| {
+                    d.child(
+                        control("cancel-backup", "取消", false)
+                            .tab_index(0)
+                            .when(token.load(Ordering::Relaxed), |b| {
+                                b.opacity(0.55).cursor_default()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.system.backups.cancel();
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(actions),
         )
         .when_some(state.preview.as_ref(), |card, info| {
