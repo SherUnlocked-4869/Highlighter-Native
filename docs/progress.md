@@ -4,7 +4,7 @@
 
 按用户指定优先级接手「工具设置 → 用量」，在不改版本号、不启动/安装/打包、不推送的前提下完成源码接入。一级入口达到 10/11，仅剩本地搜索。开发与有限测试均使用合成数据，未读取真实会话，未运行全仓测试、CI、探针、基准或 UI 自动化。
 
-- 本地提交：`12e96dd` 宿主核心（授权设置、账本、时区、查询、价格）；`db8cf73` 三来源解析与增量扫描；`2437b05` 报表导出/快照导入；`e7bc6e6` 主窗用量页、三语文案与搜索入口；`adb10c0` 数据根迁移保留用量；`d247679` 扫描进度节流。
+- 本地提交：`12e96dd` 宿主核心（授权设置、账本、时区、查询、价格）；`db8cf73` 三来源解析与增量扫描；`2437b05` 报表导出/快照导入；`e7bc6e6` 主窗用量页、三语文案与搜索入口；`adb10c0` 数据根迁移保留用量；`d247679` 扫描进度节流。收尾另含 `aa57a65` 清除旧备份、`7500499` 清除定位高亮、`53e2c24` 文档计数等小提交。
 - 默认关闭，授权写入 `UsageEnabled`。未开启时只显示同意页和已存覆盖状态，不枚举日志。入口位于剪贴板历史之后、通用之前，Ctrl+K 可定位用量页面及其主要控制项。
 - 实现 Codex、DeepSeek Harness、OpenCode 三来源的真实解析；文件级 stamp 增量（变更文件整文件替换贡献，未变文件复用），UTC 半小时桶、24 个月保留、只读源日志、匿名会话/项目 ID。仪表盘包含六项指标、趋势与悬浮说明、排行、小时/52 周热力图、最耗会话、技能与工具、每日表、价格编辑、快照和覆盖状态/清除；价格版本按生效日逐日计价。
 - 有限测试：`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过；`CARGO_TARGET_DIR=.tmp-usage-notes\target-dshopencode cargo test -p highlighter-host --lib usage:: --offline` = **20 passed / 0 failed**；`rustc --edition 2024 --test apps/ui/src/home/usage/format.rs` 后运行 = **14 passed / 0 failed**；另以原版固定合成夹具临时只读核对 11 桶/52,590 Token/conv 12，与 golden 一致。未运行 UI cargo 测试（既有 `clipboard/navigation.rs:312,315` 的 Stop 枚举变体缺失阻塞测试编译）。
