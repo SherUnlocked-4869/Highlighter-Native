@@ -512,13 +512,15 @@ impl Panel {
         !search.composing() && !search.selecting() && search.query() == self.query
     }
     fn search_query(&mut self, query: String, cx: &mut Context<Self>) {
-        if self.query.trim() != query.trim() && self.detail_id().is_some() {
+        if self.detail_id().is_some()
+            && self.query.trim().to_lowercase() != query.trim().to_lowercase()
+        {
             // A retained row needs a new match location, including when its
             // original lives in this session and no archive scan is required.
             self.sync_preview(cx);
         }
         self.query = query;
-        self.refresh(None, cx);
+        self.rebuild(Change::Filter, cx);
     }
     fn show_lookup(&mut self, text: String, cx: &mut Context<Self>) -> bool {
         if !platform_win::session::valid_lookup(&text)
@@ -558,7 +560,7 @@ impl Panel {
             return;
         }
         self.category = category;
-        self.refresh(None, cx);
+        self.rebuild(Change::Filter, cx);
     }
     fn focus_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.search_ready(cx) {
@@ -1180,6 +1182,9 @@ impl Panel {
             self.invalidate_intent();
             self.preview = !self.preview;
             self.sync_preview(cx);
+            if !self.preview {
+                self.reveal_selection();
+            }
             self.confirming = false;
             cx.notify();
         }

@@ -3,6 +3,8 @@ use gpui::{HighlightStyle, SharedString, StyledText};
 use std::ops::Range;
 mod selection;
 
+pub(super) const MAX_HEIGHT: f32 = 0.62;
+
 struct Excerpt {
     text: String,
     hit: Option<Range<usize>>,
@@ -261,7 +263,7 @@ impl Panel {
             .left_0()
             .right_0()
             .occlude()
-            .max_h(gpui::relative(0.62))
+            .max_h(gpui::relative(MAX_HEIGHT))
             .flex()
             .flex_col()
             .bg(p.panel)

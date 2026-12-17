@@ -28,11 +28,12 @@ struct Results {
 
 #[derive(Default)]
 pub(super) struct Scan {
-    pub(super) advance: bool,
+    pub(super) move_after: Option<isize>,
     query: String,
     revision: u64,
     previous: Option<usize>,
     detail: Option<usize>,
+    pub(super) retained: Option<updates::RetainedTop>,
     filtering: bool,
     results: Results,
     job: Option<Job>,
@@ -102,7 +103,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> bool {
         let query = self.query.trim().to_lowercase();
-        let filtering = matches!(change, Change::Select(None));
+        let filtering = matches!(change, Change::Filter);
         if query == self.scan.query && self.scan.revision == self.history.saved_revision {
             if !self.scan.busy() && !self.scan.results.failed {
                 return false;
@@ -110,7 +111,7 @@ impl Panel {
             // The archive scan only uses the query. Category and pinned
             // filters are applied later by show_results, using live values.
             if self.scan.busy() && filtering && self.scan.filtering {
-                self.scan.advance = false;
+                self.scan.move_after = None;
                 cx.notify();
                 return true;
             }
@@ -124,12 +125,14 @@ impl Panel {
         let detail = self
             .detail_id()
             .or(self.scan.detail)
-            .filter(|id| Some(*id) == self.selected && filtering);
+            .filter(|id| {
+                Some(*id) == self.selected && matches!(change, Change::Filter | Change::Select(None))
+            });
         self.scan = Scan::default();
+        if detail.is_some() {
+            self.preview = true;
+        }
         if query.is_empty() {
-            if detail.is_some() {
-                self.preview = true;
-            }
             return false;
         }
         let records = self.history.records();
@@ -141,7 +144,13 @@ impl Panel {
         self.scan.query = query.clone();
         self.scan.revision = self.history.saved_revision;
         self.scan.previous = self.selected.take();
+        if let Change::Jump(id) = change {
+            // Another filter can supersede an in-flight Ctrl+J. Do not
+            // restore the unrelated selection that predated that jump.
+            self.scan.previous = Some(id);
+        }
         self.scan.detail = detail;
+        self.scan.retained = retained;
         self.scan.filtering = filtering;
         self.preview = false;
         self.sync_preview(cx);
@@ -178,11 +187,12 @@ impl Panel {
                 }
                 this.scan.results = results;
                 let recent = this.recent;
+                let retained = this.scan.retained.take();
                 this.show_results(change, retained, cx);
                 if recent.is_some() {
                     this.recent = recent;
                 }
-                if std::mem::take(&mut this.scan.advance)
+                if let Some(step) = this.scan.move_after.take()
                     && !this.parked
                     && !this.rows.is_empty()
                     && this.search_ready(cx)
@@ -193,7 +203,7 @@ impl Panel {
                         .update(cx, |_, w, _| w.is_window_active() && focus.is_focused(w))
                         .unwrap_or(false)
                     {
-                        this.move_in_grid(1, false, cx);
+                        this.move_in_grid(step, false, cx);
                     }
                 }
             });

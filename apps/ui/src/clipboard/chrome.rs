@@ -54,7 +54,7 @@ impl Panel {
     fn filter_pinned(&mut self, enabled: bool, revision: u64, cx: &mut Context<Self>) {
         if self.intent == revision && self.search_ready(cx) && self.pinned_only != enabled {
             self.pinned_only = enabled;
-            self.refresh(None, cx);
+            self.rebuild(Change::Filter, cx);
         }
     }
 

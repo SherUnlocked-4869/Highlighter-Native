@@ -163,14 +163,14 @@ impl Panel {
                 if self.scan.busy() {
                     // Down can beat the debounced archive search. Keep the
                     // navigation with that scan, never a copy/paste request.
-                    self.scan.advance = true;
+                    self.scan.move_after = Some(step);
                 } else {
                     self.move_in_grid(step, false, cx);
                 }
             }
             return;
         }
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && !self.scan.busy() {
             return;
         }
         if !matches!(self.nav.focused(w), Some(Stop::Search | Stop::History)) {
@@ -179,7 +179,11 @@ impl Panel {
             w.focus(self.nav.handle(Stop::History), cx);
             // Bring the existing selection into view first, without skipping
             // the first result after changing a category.
-            self.move_by(0, cx);
+            if self.scan.busy() {
+                self.scan.move_after = Some(0);
+            } else {
+                self.move_by(0, cx);
+            }
             return;
         }
         self.move_in_grid(step, true, cx);

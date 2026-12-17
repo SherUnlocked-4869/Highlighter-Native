@@ -600,6 +600,31 @@ impl Panel {
             offset_in_item: px(top - tops[item_ix]),
         });
     }
+    // ListState may have discarded all measured items on a page change.
+    // Leave a visible selection in place, otherwise use our line geometry.
+    pub(super) fn reveal_selection(&self) {
+        let Some(index) = self.rows.iter().position(|id| Some(*id) == self.selected) else {
+            return;
+        };
+        let line = self.grid.line_of(index);
+        let tops = &self.grid.tops;
+        let offset = self.list.logical_scroll_top();
+        let top = tops[offset.item_ix] + f32::from(offset.offset_in_item);
+        let detail = self.detail_id().is_some();
+        let visible = f32::from(self.list.viewport_bounds().size.height)
+            * if detail { 1. - sheet::MAX_HEIGHT } else { 1. };
+        if tops[line] >= top && tops[line + 1] <= top + visible {
+            return;
+        }
+        if detail || visible <= 0. {
+            self.scroll_anchor(ListOffset {
+                item_ix: index,
+                ..Default::default()
+            });
+        } else {
+            self.center_selection(index);
+        }
+    }
     fn image_at(&self, index: usize) -> bool {
         self.grid.images.get(index).copied().unwrap_or(false)
     }
@@ -661,7 +686,8 @@ impl Panel {
                         return;
                     }
                     if this.preview {
-                        this.toggle_preview(cx);
+                        this.preview = false;
+                        this.sync_preview(cx);
                     }
                     let double = event.click_count() == 2 && current && this.selected == Some(id);
                     this.invalidate_intent();
@@ -697,7 +723,8 @@ impl Panel {
                             && !this.recognition.busy()
                         {
                             if this.preview {
-                                this.toggle_preview(cx);
+                                this.preview = false;
+                                this.sync_preview(cx);
                             }
                             w.focus(this.nav.handle(Stop::History), cx);
                             this.invalidate_intent();

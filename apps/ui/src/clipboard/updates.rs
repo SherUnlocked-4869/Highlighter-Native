@@ -5,6 +5,7 @@ use gpui::ListOffset;
 
 #[derive(Clone, Copy)]
 pub(super) enum Change {
+    Filter,
     Select(Option<usize>),
     Jump(usize),
     Background(usize),
@@ -43,6 +44,17 @@ impl Change {
     // a gap. Keep the first surviving visible row without selecting it.
     // A new archive search may clear the old grid before it returns.
     fn retained_top(self, panel: &Panel) -> Option<RetainedTop> {
+        if matches!(self, Self::Filter) {
+            // While typing, several queries may replace one another before
+            // any results arrive. The old grid is already empty by then.
+            if panel.scan.busy() {
+                return panel.scan.retained;
+            }
+            panel.selected?;
+            let position = panel.item_anchor();
+            let id = *panel.rows.get(position.item_ix)?;
+            return Some(RetainedTop { id, position });
+        }
         let removed = match self {
             Self::Remove(id) => id,
             Self::Pin(id) if panel.pinned_only => id,
@@ -65,7 +77,7 @@ impl Change {
         let position = |id| rows.iter().position(|&row| id == row);
         let previous = selected.filter(|id| rows.contains(id));
         let next = match self {
-            Self::Select(None) => previous,
+            Self::Filter | Self::Select(None) => previous,
             Self::Select(Some(id)) => rows.contains(&id).then_some(id).or(previous),
             // Ctrl+J targets this exact record. An excluded or expired row
             // must not leave an unrelated item armed for the next Enter.
@@ -75,7 +87,7 @@ impl Change {
             Self::Remove(id) => previous.filter(|selected| *selected != id),
         };
         let recent = match self {
-            Self::Select(_) | Self::Jump(_) => None,
+            Self::Filter | Self::Select(_) | Self::Jump(_) => None,
             Self::Background(id) if rows.contains(&id) => Some(id),
             _ => recent,
         }
@@ -91,7 +103,10 @@ impl Change {
             _ => None,
         };
         let anchor = preserved_top.unwrap_or_else(|| ListOffset {
-            item_ix: if matches!(self, Self::Select(None) | Self::Remove(_) | Self::Pin(_)) {
+            item_ix: if matches!(
+                self,
+                Self::Filter | Self::Select(None) | Self::Remove(_) | Self::Pin(_)
+            ) {
                 0
             } else {
                 next.and_then(position).unwrap_or(0)
@@ -174,7 +189,10 @@ impl Panel {
         if self.parked
             && !self.preview
             && self.query.is_empty()
-            && matches!(change, Change::Background(_) | Change::Select(None))
+            && matches!(
+                change,
+                Change::Background(_) | Change::Filter | Change::Select(None)
+            )
         {
             return;
         }
@@ -204,7 +222,12 @@ impl Panel {
             Change::Jump(id) => Some(id),
             Change::Remove(_) => None,
             _ => self.selected,
-        };
+        }
+        .and_then(index_of);
+        // Search and chips retain the same record, even outside the first
+        // page. If it was filtered out, restart at the top with no selection.
+        // A deliberate Refresh still loads the newest page.
+        let retained = retained.filter(|_| !matches!(change, Change::Filter) || keep.is_some());
         let mut end = self.limit.max(grid::PAGE);
         if let Some(saved) = retained
             && let Some(index) = index_of(saved.id)
@@ -213,7 +236,11 @@ impl Panel {
             end = index.saturating_sub(saved.position.item_ix) + span;
         } else if matches!(
             change,
-            Change::Select(None) | Change::Jump(_) | Change::Remove(_) | Change::Pin(_)
+            Change::Filter
+                | Change::Select(None)
+                | Change::Jump(_)
+                | Change::Remove(_)
+                | Change::Pin(_)
         ) {
             end = grid::PAGE;
         } else if matches!(change, Change::Background(_)) && self.limit >= grid::VIEW {
@@ -222,12 +249,10 @@ impl Panel {
                 end = index + self.rows.len();
             }
         }
-        if !matches!(change, Change::Pin(_))
-            && let Some(index) = keep.and_then(index_of)
+        if let Some(index) = keep
+            && (index >= end || index < end.saturating_sub(grid::VIEW))
         {
-            if index >= end || index < end.saturating_sub(grid::VIEW) {
-                end = (index + 1).div_ceil(grid::PAGE) * grid::PAGE;
-            }
+            end = (index + 1).div_ceil(grid::PAGE) * grid::PAGE;
         }
         self.limit = end.min(matches.len());
         self.grid.stale = false;
@@ -235,7 +260,7 @@ impl Panel {
         let rows = matches[self.limit.saturating_sub(grid::VIEW)..self.limit].to_vec();
         let outside = match change {
             Change::Background(id) if !rows.contains(&id) && index_of(id).is_some() => Some(id),
-            Change::Select(_) | Change::Jump(_) => None,
+            Change::Filter | Change::Select(_) | Change::Jump(_) => None,
             _ => self
                 .recent
                 .filter(|id| !rows.contains(id) && index_of(*id).is_some()),
@@ -246,7 +271,7 @@ impl Panel {
         {
             update.anchor = ListOffset { item_ix, ..saved.position };
         }
-        let keep_detail = matches!(change, Change::Select(None))
+        let keep_detail = matches!(change, Change::Filter | Change::Select(None))
             && self
                 .detail_id()
                 .is_some_and(|id| update.selected == Some(id));
@@ -264,18 +289,13 @@ impl Panel {
             self.rows = Rc::new(rows);
             self.reset_grid();
         }
-        if matches!(change, Change::Select(None)) && !self.query.trim().is_empty()
-            && let Some(index) = self.selected.and_then(|id| self.rows.iter().position(|r| *r == id))
-        {
-            // A retained search result may now lie well below the first
-            // viewport. Keep the row above the bottom detail sheet, if open.
-            if self.preview {
-                self.scroll_anchor(ListOffset { item_ix: index, ..Default::default() });
-            } else {
-                self.center_selection(index);
-            }
-        } else if !self.rows.is_empty() {
+        if !self.rows.is_empty() {
             self.scroll_anchor(update.anchor);
+            if matches!(change, Change::Filter | Change::Pin(_))
+                || matches!(change, Change::Select(None)) && !self.query.trim().is_empty()
+            {
+                self.reveal_selection();
+            }
         }
         if let Change::Jump(id) = change {
             self.status = if self.selected == Some(id) {
