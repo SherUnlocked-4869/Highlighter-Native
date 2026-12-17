@@ -37,7 +37,7 @@ pub(super) struct Server {
 }
 
 impl Server {
-    pub fn bind(config: &Config, base: url::Url) -> Result<Self, &'static str> {
+    pub fn bind(config: &Config) -> Result<Self, &'static str> {
         let ip = if config.lan {
             Ipv4Addr::UNSPECIFIED
         } else {
@@ -63,7 +63,7 @@ impl Server {
         {
             return Err(FAILED);
         }
-        let service = Arc::new(upstream::Service::new(base));
+        let service = Arc::new(upstream::Service::new(config.port));
         let owner = service.clone();
         let signal = stop.clone();
         let task = thread::Builder::new()

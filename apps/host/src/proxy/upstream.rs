@@ -1,6 +1,9 @@
 //! Fixed-destination relay. Neither the model provider store nor its keys
 //! participate here. Each client supplies its own optional Authorization.
-use super::request::CORS;
+use super::{
+    Config,
+    request::{Body, CORS},
+};
 use platform_win::wide;
 use std::{
     ffi::c_void,
@@ -56,15 +59,15 @@ impl Session {
 }
 
 pub(super) struct Service {
-    base: Url,
+    bound_port: u16,
     session: OnceLock<Session>,
     cancelled: AtomicBool,
 }
 
 impl Service {
-    pub fn new(base: Url) -> Self {
+    pub fn new(bound_port: u16) -> Self {
         Self {
-            base,
+            bound_port,
             session: OnceLock::new(),
             cancelled: AtomicBool::new(false),
         }
@@ -76,13 +79,22 @@ impl Service {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    fn connect(&self) -> Result<Handle, ()> {
+    // Resolve once before accepting a POST body. New requests pick up an
+    // edited upstream immediately. Existing requests retain their destination.
+    pub fn destination(&self) -> Result<Url, ()> {
+        let config = Config::stored().map_err(|_| ())?.ok_or(())?;
+        // Bind changes are deferred until restart. Prevent a loop back into
+        // the actual port as well as the port saved for the next start.
+        config.upstream(Some(self.bound_port)).map_err(|_| ())
+    }
+
+    fn connect(&self, base: &Url) -> Result<Handle, ()> {
         if self.session.get().is_none() {
             let _ = self.session.set(Session::new()?);
         }
         let session = &self.session.get().ok_or(())?.0;
-        let host = wide(self.base.host_str().ok_or(())?);
-        let port = self.base.port_or_known_default().ok_or(())?;
+        let host = wide(base.host_str().ok_or(())?);
+        let port = base.port_or_known_default().ok_or(())?;
         Handle::new(unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) })
     }
 
@@ -91,21 +103,19 @@ impl Service {
     pub fn forward(
         &self,
         mut client: &TcpStream,
+        base: &Url,
         suffix: &str,
         auth: Option<&str>,
-        body: &[u8],
+        payload: Body,
     ) -> Result<(), ()> {
         if self.stopped() {
             return Ok(());
         }
         let start = Instant::now();
-        let conn = self.connect()?;
-        let path = wide(&format!(
-            "{}{suffix}",
-            self.base.path().trim_end_matches('/')
-        ));
+        let conn = self.connect(base)?;
+        let path = wide(&format!("{}{suffix}", base.path().trim_end_matches('/')));
         let flags = WINHTTP_FLAG_ESCAPE_DISABLE
-            | if self.base.scheme() == "https" {
+            | if base.scheme() == "https" {
                 WINHTTP_FLAG_SECURE
             } else {
                 0
@@ -130,6 +140,7 @@ impl Service {
             headers.push_str("\r\n");
         }
         let headers = Zeroizing::new(wide(&headers));
+        let body = &payload.bytes;
         let data = if body.is_empty() {
             null()
         } else {
@@ -170,6 +181,9 @@ impl Service {
                 return Err(());
             }
         }
+        // WinHTTP no longer references the optional request buffer after
+        // ReceiveResponse. Free its allocation before a long streamed answer.
+        drop(payload);
         let mut out = format!("HTTP/1.1 {status} Relay\r\n{CORS}");
         for (key, name) in [
             (WINHTTP_QUERY_CONTENT_TYPE, "Content-Type"),

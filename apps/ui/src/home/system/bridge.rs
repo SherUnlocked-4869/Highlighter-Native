@@ -18,7 +18,6 @@ pub(super) struct Form {
     status: Option<Status>,
     busy: bool,
     refresh: bool,
-    changed: bool,
     error: Option<&'static str>,
 }
 
@@ -47,7 +46,6 @@ impl Form {
             status: None,
             busy: false,
             refresh: false,
-            changed: false,
             error,
         }
     }
@@ -75,14 +73,10 @@ impl Form {
         if config == self.saved {
             return Ok(false);
         }
-        config.save()?;
-        if self.status.is_some_and(Status::running)
-            && (self.saved.port != config.port
-                || self.saved.lan != config.lan
-                || self.saved.api_base != config.api_base)
-        {
-            self.changed = true;
-        }
+        config.save(match self.status {
+            Some(Status::Running { port, .. }) => Some(port),
+            _ => None,
+        })?;
         self.saved = config;
         Ok(true)
     }
@@ -160,11 +154,6 @@ impl Home {
                 };
                 form.busy = false;
                 form.status = Some(status);
-                if let Status::Running { port, lan } = status {
-                    form.changed |= port != form.saved.port || lan != form.saved.lan;
-                } else {
-                    form.changed = false;
-                }
                 if home.page == 0 && matches!(action, Action::Toggle) {
                     home.message = Some(match status {
                         Status::Running { .. } => "翻译代理已启动",
@@ -281,7 +270,9 @@ impl Home {
         };
         let automatic = form.saved.auto_start;
         let lan = form.saved.lan;
-        let host_button = |id, name, all| {
+        let changed = matches!(form.status, Some(Status::Running { port, lan })
+            if port != form.saved.port || lan != form.saved.lan);
+        let host_button = |id: &'static str, name: &'static str, all: bool| {
             control(id, name, lan == all)
                 .tab_index(0)
                 .when(busy, |b| b.opacity(0.55).cursor_default())
@@ -302,7 +293,7 @@ impl Home {
                             home.bridge_command(Action::Start, cx);
                         }
                     }))))
-            .when(form.changed, |d| d.child(note("当前仍在使用启动时的地址和端口，停止并重新启动代理后应用新配置。")))
+            .when(changed, |d| d.child(note("监听地址和端口在重新启动代理后生效，复制配置使用当前端口。")))
             .when_some(form.error, |d, error| d.child(note(error).text_color(rgb(0xb42318))))
             .child(self.spot(AUTO, entry(false))
                 .child(label(AUTO, ""))
@@ -315,7 +306,7 @@ impl Home {
                 .child(label(ADDRESS, "建议使用 127.0.0.1。选择 0.0.0.0 将向局域网开放无鉴权接口。"))
                 .child(host_button("proxy-local", "127.0.0.1", false))
                 .child(host_button("proxy-lan", "0.0.0.0", true)))
-            .child(self.bridge_input(BASE, "留空使用内置云端接口。网页正文和客户端提供的授权信息会发往此地址。", &form.base, cx))
+            .child(self.bridge_input(BASE, "保存后，新请求的网页正文和客户端授权信息会发往此地址。留空使用内置云端接口。", &form.base, cx))
             .child(self.spot(COPY, entry(true))
                 .child(label(COPY, "复制接口地址、模型名与 API Key 的填写说明。"))
                 .child(control("proxy-copy", "复制配置", false).tab_index(0)

@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 pub(super) const CORS: &str = concat!(
     "Access-Control-Allow-Origin: *\r\n",
     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
-    "Access-Control-Allow-Headers: *\r\n",
+    "Access-Control-Allow-Headers: Authorization, Content-Type, *\r\n",
     "Access-Control-Allow-Private-Network: true\r\n",
     "Access-Control-Max-Age: 86400\r\n",
     "Connection: close\r\n",
@@ -68,8 +68,7 @@ impl Read for Incoming<'_> {
 
 fn line(input: &mut impl BufRead, left: &mut usize) -> Result<String, u16> {
     let mut bytes = Vec::new();
-    let count = input
-        .take(*left as u64)
+    let count = Read::take(input, *left as u64)
         .read_until(b'\n', &mut bytes)
         .map_err(|_| 400u16)?;
     *left -= count;
@@ -160,8 +159,8 @@ fn headers(input: &mut impl BufRead) -> Result<Head, u16> {
 // Requests share a single body budget. A group of clients cannot each
 // allocate the maximum, even when they send unbounded chunked input.
 #[derive(Default)]
-struct Body {
-    bytes: Zeroizing<Vec<u8>>,
+pub(super) struct Body {
+    pub(super) bytes: Zeroizing<Vec<u8>>,
     reserved: usize,
 }
 impl Drop for Body {
@@ -177,7 +176,8 @@ impl Body {
             .filter(|&n| n <= MAX_BODY)
             .ok_or(413u16)?;
         if end > self.reserved {
-            let extra = end.next_multiple_of(16 * 1024) - self.reserved;
+            let wanted = end.next_multiple_of(16 * 1024);
+            let extra = wanted.max((2 * self.reserved).min(MAX_BODY)) - self.reserved;
             BUFFERED
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                     (used + extra <= MAX_BODY).then_some(used + extra)
@@ -328,6 +328,9 @@ pub(super) fn serve(mut stream: &TcpStream, service: &Service) {
     if !h.chunked && h.size.is_none() {
         return error(stream, 411);
     }
+    let Ok(base) = service.destination() else {
+        return error(stream, 502);
+    };
     if h.expect && stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
         return;
     }
@@ -344,9 +347,10 @@ pub(super) fn serve(mut stream: &TcpStream, service: &Service) {
     if service
         .forward(
             stream,
+            &base,
             path,
             h.authorization.as_ref().map(|v| v.as_str()),
-            &body.bytes,
+            body,
         )
         .is_err()
     {

@@ -45,14 +45,18 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> Result<Self, &'static str> {
+        Ok(Self::stored()?.unwrap_or_default())
+    }
+
+    fn stored() -> Result<Option<Self>, &'static str> {
         const BAD: &str = "无法读取翻译服务配置，未启动代理";
         match preferences::binary(KEY, 16384).map_err(|_| BAD)? {
-            None => Ok(Self::default()),
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| BAD),
+            None => Ok(None),
+            Some(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| BAD),
         }
     }
 
-    fn upstream(&self) -> Result<Url, &'static str> {
+    fn upstream(&self, bound_port: Option<u16>) -> Result<Url, &'static str> {
         if self.port == 0 {
             return Err("端口范围为 1 到 65535");
         }
@@ -64,19 +68,35 @@ impl Config {
         let url = crate::ai::endpoint(base)
             .map_err(|_| "请使用不含密钥、参数或片段的 HTTPS 地址，HTTP 仅限本机")?;
         if (crate::ai::local(&url) || url.host_str() == Some("0.0.0.0"))
-            && url.port_or_known_default() == Some(self.port)
+            && url
+                .port_or_known_default()
+                .is_some_and(|p| p == self.port || Some(p) == bound_port)
         {
             return Err("上游 API 不能指向代理自身");
         }
         Ok(url)
     }
 
-    pub fn save(&self) -> Result<(), &'static str> {
-        self.upstream()?;
+    pub fn save(&self, bound_port: Option<u16>) -> Result<(), &'static str> {
+        self.upstream(bound_port)?;
         let bytes = serde_json::to_vec(self).map_err(|_| "翻译服务配置无效")?;
+        if bytes.len() > 16384 {
+            return Err("翻译服务配置过长");
+        }
         preferences::set_binary(KEY, &bytes)
             .then_some(())
             .ok_or("翻译服务配置保存失败")
+    }
+
+    // Persist defaults on first manual start. While running, a missing
+    // setting must never silently route a custom endpoint back to the cloud.
+    fn for_start() -> Result<Self, &'static str> {
+        if let Some(config) = Self::stored()? {
+            return Ok(config);
+        }
+        let config = Self::default();
+        config.save(None)?;
+        Ok(config)
     }
 
     pub fn endpoint(&self) -> String {
@@ -120,9 +140,9 @@ struct Controller {
 impl Controller {
     fn start(&mut self, config: Config) {
         let result = config
-            .upstream()
+            .upstream(None)
             .map_err(|_| INVALID)
-            .and_then(|url| listener::Server::bind(&config, url));
+            .and_then(|_| listener::Server::bind(&config));
         match result {
             Ok(server) => {
                 self.server = Some(server);
@@ -142,7 +162,7 @@ impl Controller {
             self.server.take();
             self.error = None;
         } else if (action == Action::Start as u8 || toggle) && self.server.is_none() {
-            match Config::load() {
+            match Config::for_start() {
                 Ok(config) => self.start(config),
                 Err(_) => self.error = Some(INVALID),
             }
