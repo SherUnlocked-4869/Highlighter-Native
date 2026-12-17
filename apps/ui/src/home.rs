@@ -268,6 +268,9 @@ fn icon(text: &'static str) -> Div {
 pub(crate) fn input_background() -> gpui::Rgba {
     rgb(0xffffff)
 }
+pub(crate) fn apply_input_theme(settings: highlighter_host::settings::Appearance, w: &Window) {
+    general::apply(settings, w);
+}
 pub(crate) fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .text_size(px(12.))
@@ -557,6 +560,9 @@ impl Home {
                     (7, 0, "主色"),
                     (7, 0, "圆角"),
                     (7, 0, "紧凑布局"),
+                    (7, 0, "皮肤图片路径"),
+                    (7, 0, "皮肤透明度"),
+                    (7, 0, "自定义 CSS"),
                     (7, 0, "界面缩放"),
                     (7, 0, "开机自动启动"),
                     (7, 0, "启用系统托盘"),
@@ -566,6 +572,12 @@ impl Home {
                     (7, 0, "翻译"),
                     (7, 0, "AI"),
                     (8, 0, "软件数据目录"),
+                    (8, 0, "代理状态"),
+                    (8, 0, "随 Highlighter 启动"),
+                    (8, 0, "端口"),
+                    (8, 0, "监听地址"),
+                    (8, 0, "上游 API 地址"),
+                    (8, 0, "沉浸式翻译配置"),
                     (8, 0, "备份模块"),
                     (8, 0, "备份目标目录"),
                     (8, 0, "备份来源目录"),
@@ -583,6 +595,10 @@ impl Home {
                         "快捷键" => "热键 hotkey shortcut",
                         "主题" => "外观 深色 浅色 跟随系统",
                         "主色" | "圆角" | "紧凑布局" => "外观",
+                        "皮肤图片路径" | "皮肤透明度" => "外观 背景 壁纸 图片 不透明度 skin",
+                        "自定义 CSS" => "外观 皮肤 样式 配色 css",
+                        "代理状态" | "随 Highlighter 启动" | "端口" | "监听地址"
+                        | "上游 API 地址" | "沉浸式翻译配置" => "翻译服务 代理 Index-Translate proxy",
                         "开机自动启动" => "启动与托盘 开机自启 登录",
                         "文本识别" | "翻译" | "AI" if page == 7 => "功能模块 插件",
                         "备份模块" => "本地备份与恢复 剪贴板 截图 对话 设置",
@@ -834,7 +850,7 @@ impl Home {
             }
         }
         if page == 8 {
-            self.system.show();
+            self.show_system(w, cx);
         }
         self.tab = tab;
         self.message = None;
