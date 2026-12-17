@@ -28,6 +28,38 @@ impl Row {
     }
 }
 impl Document {
+    // Offline recognition errors stay retryable until the user explicitly
+    // chooses to type. A late retry can never overwrite a manual paragraph.
+    pub(super) fn manual_text(&mut self, region: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy()
+            || self.destination.is_some()
+            || !self.failed.get(region).is_some_and(Option::is_some)
+        {
+            return;
+        }
+        self.failed[region] = None;
+        let at = self
+            .rows
+            .iter()
+            .position(|r| r.region > region)
+            .unwrap_or(self.rows.len());
+        self.insert_block(
+            at,
+            region,
+            Block {
+                kind: Kind::Paragraph,
+                text: String::new(),
+                rect: None,
+            },
+        );
+        self.list.splice(at..at, 1);
+        self.edit(self.rows[at].id, w, cx);
+        if self.failed.iter().all(Option::is_none) {
+            self.status.clear();
+        }
+        cx.notify();
+    }
+
     pub(super) fn insert_block(&mut self, at: usize, region: usize, mut block: Block) {
         self.next_id += 1;
         let [x, y, r, b] = self.regions[region].rect;

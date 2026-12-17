@@ -310,9 +310,9 @@ impl Document {
                         vision::recognize(&destination, width, height, &buffer, rect, &cancel)
                             .map(|blocks| (blocks, None))
                     } else {
-                        Ok(local::read(width, height, &buffer, rect, &cancel)
-                            .unwrap_or_default()
-                            .paragraph())
+                        local::read(width, height, &buffer, rect, &cancel)
+                            .map(local::Mapping::paragraph)
+                            .map_err(str::to_owned)
                     }
                 })
                 .await;
@@ -622,6 +622,13 @@ impl Document {
                                 tr(reason)
                             )),
                     )
+                    .when(self.destination.is_none(), |row| {
+                        row.child(
+                            button(("manual-ocr", index), "手动输入", !self.busy()).on_click(
+                                cx.listener(move |this, _, w, cx| this.manual_text(index, w, cx)),
+                            ),
+                        )
+                    })
                     .child(
                         button(("retry", index), "重试该选区", !self.busy()).on_click(
                             cx.listener(move |this, _, w, cx| this.start(Some(index), w, cx)),

@@ -105,6 +105,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "详情仅显示匹配处附近的 64 KiB，整条复制时保留完整原文。" => ("Showing 64 KiB around the match. Copy keeps the full original.", "僅顯示符合處附近的 64 KiB，整筆複製時保留完整原文。"),
         "详情仅显示前 64 KiB，整条复制时保留完整原文。" => ("Showing the first 64 KiB. Copy keeps the full original.", "僅顯示前 64 KiB，整筆複製時保留完整原文。"),
         "本机识字" => ("Local OCR", "本機辨識"),
+        "手动输入" => ("Type manually", "手動輸入"),
         "正在识别…" => ("Recognizing…", "正在辨識…"),
         "等待识别…" => ("Waiting for OCR…", "等待辨識…"),
         "请在「通用 → 功能模块」启用文本识别" => ("Enable text recognition in General → Modules.", "請在「通用 → 功能模組」啟用文字辨識"),
