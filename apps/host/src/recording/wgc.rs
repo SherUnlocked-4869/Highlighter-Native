@@ -163,6 +163,16 @@ impl Drop for Mapping<'_> {
     }
 }
 
+/// Physical source rectangle copied from the monitor frame. The right and
+/// bottom bounds are exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Crop {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub(super) struct Source {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
@@ -189,6 +199,24 @@ impl Source {
     /// Start capturing one physical monitor. Output dimensions are rounded
     /// down to even physical pixels so 4:2:0 encoders never receive an odd frame.
     pub(super) fn start_monitor(monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> io::Result<Self> {
+        Self::start(monitor, None)
+    }
+
+    /// Capture one display but copy only the validated physical rectangle on
+    /// the GPU. The capture item and frame pool still cover the whole display;
+    /// pixels outside the rectangle never reach the staging texture.
+    pub(super) fn start_region(
+        monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR,
+        crop: Crop,
+        expected: (u32, u32),
+    ) -> io::Result<Self> {
+        Self::start(monitor, Some((crop, expected)))
+    }
+
+    fn start(
+        monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR,
+        region: Option<(Crop, (u32, u32))>,
+    ) -> io::Result<Self> {
         let runtime = Runtime::start()?;
         if !GraphicsCaptureSession::IsSupported()? {
             return Err(io::Error::other("WGC not supported"));
@@ -199,8 +227,44 @@ impl Source {
         if size.Width < 2 || size.Height < 2 {
             return Err(io::Error::other("capture target too small"));
         }
-        let width = (size.Width as usize) & !1;
-        let height = (size.Height as usize) & !1;
+        let (crop, width, height) = match region {
+            Some((crop, (expected_width, expected_height))) => {
+                if size.Width != expected_width as i32 || size.Height != expected_height as i32 {
+                    return Err(io::Error::other("capture target size changed"));
+                }
+                let right = crop.left.checked_add(crop.width);
+                let bottom = crop.top.checked_add(crop.height);
+                if crop.width < 2
+                    || crop.height < 2
+                    || right.is_none_or(|right| i64::from(right) > i64::from(size.Width))
+                    || bottom.is_none_or(|bottom| i64::from(bottom) > i64::from(size.Height))
+                {
+                    return Err(io::Error::other("invalid capture region"));
+                }
+                (crop, crop.width as usize, crop.height as usize)
+            }
+            None => {
+                let width = (size.Width as usize) & !1;
+                let height = (size.Height as usize) & !1;
+                if width < 2 || height < 2 {
+                    return Err(io::Error::other("capture target too small"));
+                }
+                (
+                    Crop {
+                        left: 0,
+                        top: 0,
+                        width: width as u32,
+                        height: height as u32,
+                    },
+                    width,
+                    height,
+                )
+            }
+        };
+        let frame_bytes = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| io::Error::other("capture target too large"))?;
         let mut device = None;
         let mut context = None;
         unsafe {
@@ -221,8 +285,8 @@ impl Source {
         let dxgi: IDXGIDevice = device.cast()?;
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()? };
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: size.Width as u32,
-            Height: size.Height as u32,
+            Width: width as u32,
+            Height: height as u32,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -282,17 +346,17 @@ impl Source {
             staging,
             _device: device,
             region: D3D11_BOX {
-                left: 0,
-                top: 0,
+                left: crop.left,
+                top: crop.top,
                 front: 0,
-                right: width as u32,
-                bottom: height as u32,
+                right: crop.left + crop.width,
+                bottom: crop.top + crop.height,
                 back: 1,
             },
             item_size: size,
             width,
             height,
-            output: vec![0; width * height * 4],
+            output: vec![0; frame_bytes],
             last: None,
             _runtime: runtime,
         };
@@ -335,13 +399,18 @@ impl Source {
         Ok(stamp)
     }
 
-    /// Block until a new frame arrives and copy its top-left even-sized region
-    /// into `output`. All owner fields remain on the capture thread.
+    /// Block until a new frame arrives and copy the configured source
+    /// rectangle into `output`. Static desktops may legitimately emit no new
+    /// frame for a while (TimedOut); a closed item is a hard error so the
+    /// capture loop stops instead of waiting forever.
     pub(super) fn next_frame(&mut self) -> io::Result<(&[u8], usize, usize)> {
         let until = Instant::now() + Duration::from_secs(2);
         loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(io::Error::other("capture item closed"));
+            }
             let wait = until.saturating_duration_since(Instant::now());
-            if wait.is_zero() || self.closed.load(Ordering::Acquire) {
+            if wait.is_zero() {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "WGC frame timeout"));
             }
             match self.rx.recv_timeout(wait) {
@@ -382,12 +451,19 @@ impl Source {
                 )?;
                 let _mapping = Mapping(&self.context, &self.staging);
                 let pitch = data.RowPitch as usize;
-                if data.pData.is_null() || pitch < self.width * 4 {
+                let row_bytes = self.width * 4;
+                let mapped = pitch
+                    .checked_mul(self.height)
+                    .filter(|len| *len <= isize::MAX as usize);
+                let (false, Some(mapped)) = (data.pData.is_null(), mapped) else {
+                    return Err(io::Error::other("invalid mapped capture texture"));
+                };
+                if pitch < row_bytes {
                     return Err(io::Error::other("invalid mapped capture texture"));
                 }
-                let bytes = std::slice::from_raw_parts(data.pData.cast::<u8>(), pitch * self.height);
-                for (row, out) in bytes.chunks_exact(pitch).zip(self.output.chunks_exact_mut(self.width * 4)) {
-                    for (pixel, dest) in row[..self.width * 4].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+                let bytes = std::slice::from_raw_parts(data.pData.cast::<u8>(), mapped);
+                for (row, out) in bytes.chunks_exact(pitch).zip(self.output.chunks_exact_mut(row_bytes)) {
+                    for (pixel, dest) in row[..row_bytes].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
                         dest[..3].copy_from_slice(&pixel[..3]);
                         dest[3] = 255;
                     }
