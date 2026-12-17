@@ -64,6 +64,7 @@ pub(super) fn listen(
 
 #[derive(Clone)]
 pub(super) struct Source {
+    pub(super) number: usize,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) pixels: Arc<Vec<u8>>,
@@ -109,6 +110,7 @@ impl Document {
         {
             let source = self.sources.len();
             self.sources.push(Source {
+                number: source + 1,
                 width,
                 height,
                 pixels: Arc::new(pixels),
@@ -127,20 +129,42 @@ impl Document {
         transfer::ACCEPTED
     }
 
+    // Restore-preview needs every original until confirmation. Thereafter
+    // even a retry or export may only reference an explicitly retained page.
+    pub(super) fn keep_confirmed_sources(&mut self) {
+        let mut remap = [0usize; transfer::MAX_SOURCES];
+        let mut kept = 0;
+        self.sources.retain(|image| {
+            let old = image.number - 1;
+            if !self.regions.iter().any(|region| region.source == old) {
+                return false;
+            }
+            remap[old] = kept;
+            kept += 1;
+            true
+        });
+        for region in &mut self.regions {
+            region.source = remap[region.source];
+        }
+        // The selected preview was switched to the first confirmed region
+        // before releasing unused images. It can keep its existing texture.
+        self.source = self.regions[0].source;
+    }
+
     pub(super) fn region_label(&self, index: usize) -> String {
         let mut name = format!("{} {}", tr("选区"), index + 1);
-        if self.sources.len() > 1 {
-            name.push_str(&format!(
-                " · {} {}",
-                tr("源图"),
-                self.regions[index].source + 1
-            ));
+        let number = self.sources[self.regions[index].source].number;
+        if self.sources.len() > 1 || number > 1 {
+            name.push_str(&format!(" · {} {}", tr("源图"), number));
         }
         name
     }
 
     fn display_source(&mut self, source: usize, rect: Rect, cx: &mut Context<Self>) {
         self.stop_draw();
+        if self.review {
+            self.status.clear();
+        }
         if self.source != source || self.displayed != rect {
             let next = self.sources[source].thumbnail(rect, 1600);
             cx.drop_image(std::mem::replace(&mut self.display, next), None);

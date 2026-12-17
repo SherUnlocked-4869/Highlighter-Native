@@ -186,6 +186,7 @@ impl Document {
             focus,
             divider: cx.focus_handle().tab_stop(true),
             sources: vec![Source {
+                number: 1,
                 width,
                 height,
                 pixels,
@@ -259,6 +260,7 @@ impl Document {
             self.queue = (0..self.regions.len()).collect();
             self.scroll = ScrollHandle::new();
             self.set_region(0, cx);
+            self.keep_confirmed_sources();
         }
         self.stop_draw();
         self.show_result = true;
@@ -294,6 +296,7 @@ impl Document {
             width,
             height,
             pixels: buffer,
+            ..
         } = self.sources[source].clone();
         let dest = self.destination.clone();
         let cancel = self.cancel.clone();
