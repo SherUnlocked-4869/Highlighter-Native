@@ -28,7 +28,7 @@ use objects::{Drag, Shape, Style};
 use std::rc::Rc;
 pub(super) use toolbar::{hex, menu, pin_menu};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tool {
     #[default]
     Select,

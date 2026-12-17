@@ -163,6 +163,18 @@ impl Layers<'_> {
 }
 
 impl Editor {
+    // Local dirty check only. Undo depth can remain constant while a user
+    // nudges an object or replaces a redo branch. Ignore focus and selection.
+    pub(in crate::surface) fn content_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut state = DefaultHasher::new();
+        self.output.hash(&mut state);
+        for item in self.items.iter().chain(self.watermark.iter()) {
+            item.hash(&mut state);
+        }
+        state.finish()
+    }
+
     pub(in crate::surface) fn history_layers(
         &self,
         crop: Area,

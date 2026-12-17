@@ -444,6 +444,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "未能切换到剪贴板，已恢复原窗口" => ("Cannot open clipboard panel. Original window restored.", "未能切換到剪貼簿，已還原原視窗"),
         "本次不记录已开启，未写入截图历史" => ("History skipped for this capture", "本次不記錄已開啟，未寫入截圖歷史"),
         "截图历史已关闭，未保存" => ("Capture history disabled. Nothing saved.", "截圖歷史已關閉，未儲存"),
+        "保存修改后退出截图编辑？选择“否”将放弃修改，选择“取消”继续编辑。" => ("Save changes before closing? Choose No to discard changes or Cancel to keep editing.", "儲存修改後退出截圖編輯？選擇「否」將放棄修改，選擇「取消」繼續編輯。"),
+        "本次不记录历史，退出会丢失修改。仍要退出吗？" => ("History is off for this edit. Close and discard changes?", "本次不記錄歷史，退出會遺失修改。仍要退出嗎？"),
         "已保存到截图历史，原图保留" => ("Saved to capture history. Original image kept.", "已儲存到截圖歷史，原圖保留"),
         "已保存合成图，标注不可单独编辑" => ("Saved a flattened image. Annotations cannot be edited separately.", "已儲存合成圖，標註無法單獨編輯"),
         "正在保存版本…" => ("Saving revision…", "正在儲存版本…"),

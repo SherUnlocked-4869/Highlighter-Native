@@ -55,7 +55,7 @@ use windows_sys::{
     core::w,
 };
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Hash)]
 struct Area {
     x: i32,
     y: i32,
@@ -611,7 +611,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 return;
             }
             Action::Close => {
-                DestroyWindow(hwnd);
+                reannotate::close(hwnd);
                 return;
             }
             Action::Sample => update(hwnd, |c| {
@@ -1288,6 +1288,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
+            WM_CLOSE if reannotate::history(hwnd) => reannotate::close(hwnd),
             WM_KEYDOWN if wp == VK_ESCAPE as usize && first_press(lp) => {
                 let mut handled = false;
                 update(hwnd, |c| handled = c.editor.escape());
@@ -1295,7 +1296,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     interrupt(hwnd, WM_CANCELMODE);
                     InvalidateRect(hwnd, null_mut(), 0);
                 } else {
-                    DestroyWindow(hwnd);
+                    reannotate::close(hwnd);
                 }
             }
             WM_KEYDOWN
@@ -1353,7 +1354,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     let shift = GetKeyState(VK_SHIFT.into()) < 0;
                     match wp as u16 {
                         VK_C => dispatch(hwnd, Action::Copy, None, shift),
-                        VK_S if reannotate::history(hwnd) => reannotate::save_history(hwnd),
+                        VK_S if reannotate::history(hwnd) => reannotate::save_history(hwnd, false),
                         VK_S => execute(hwnd, Action::Save),
                         VK_I if shift => execute(hwnd, Action::Collect),
                         VK_O if shift => execute(hwnd, Action::Recognize),

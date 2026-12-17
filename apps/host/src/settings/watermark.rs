@@ -6,7 +6,7 @@ use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetL
 const KEY: &str = "ScreenshotWatermark";
 pub const MAX_UNITS: usize = 256;
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Grid {
     pub spacing: u8,
     pub font_size: u8,

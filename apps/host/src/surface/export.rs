@@ -303,8 +303,9 @@ pub(super) fn progress(hwnd: HWND) {
             Ok(None) => Ok(()),
             Err(message) => Err(message),
         };
+        let close_editor = reannotate::saved(hwnd, result.is_ok());
         if result.is_ok()
-            && job.close_on_success
+            && (job.close_on_success || close_editor)
             && session::foreground(hwnd)
             && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
         {

@@ -85,6 +85,9 @@ pub(super) struct Session {
     // History has no pin to restore. Its canvas owns the immutable base.
     target: Option<Target>,
     document: Option<gallery::Edit>,
+    clean: u64,
+    saving: Option<(u64, bool)>,
+    prompting: bool,
     view: Area,
     pub(super) header: Option<Area>,
     region: Option<[Option<Area>; 7]>,
@@ -270,6 +273,13 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
     edit.editor.reedit = Some(Session {
         target,
         document: None,
+        clean: if target.is_none() {
+            edit.editor.content_key()
+        } else {
+            0
+        },
+        saving: None,
+        prompting: false,
         view,
         header: target.is_none().then(|| {
             let width = w.max(dip(410)).min(screen_w);
@@ -360,14 +370,127 @@ pub(super) fn history(hwnd: HWND) -> bool {
     })
 }
 
-pub(super) fn save_history(hwnd: HWND) {
+pub(super) fn close(hwnd: HWND) {
+    enum Choice {
+        Close,
+        Ask(HBITMAP, bool, u64),
+        Keep,
+    }
+    let choice = CANVASES.with_borrow_mut(|all| {
+        let Some(c) = all.get_mut(&hwnd) else {
+            return Choice::Keep;
+        };
+        if !c
+            .editor
+            .reedit
+            .as_ref()
+            .is_some_and(|s| s.document.is_some())
+        {
+            return Choice::Close;
+        }
+        if c.editor.busy() || c.editor.composing {
+            return Choice::Keep;
+        }
+        let key = c.editor.content_key();
+        let Some(session) = &mut c.editor.reedit else {
+            return Choice::Keep;
+        };
+        if session.prompting || session.saving.is_some() {
+            return Choice::Keep;
+        }
+        if session.clean == key {
+            return Choice::Close;
+        }
+        session.prompting = true;
+        Choice::Ask(c.bmp, !c.editor.skip_history && gallery::enabled(), key)
+    });
+    match choice {
+        Choice::Keep => return,
+        Choice::Close => {}
+        Choice::Ask(bitmap, writable, key) => {
+            let (text, flags) = if writable {
+                (
+                    "保存修改后退出截图编辑？选择“否”将放弃修改，选择“取消”继续编辑。",
+                    MB_YESNOCANCEL | MB_DEFBUTTON3,
+                )
+            } else {
+                (
+                    "本次不记录历史，退出会丢失修改。仍要退出吗？",
+                    MB_YESNO | MB_DEFBUTTON2,
+                )
+            };
+            // MessageBox runs a nested message loop. Recheck the canvas
+            // and its content before applying the answer.
+            let answer = unsafe {
+                MessageBoxW(
+                    hwnd,
+                    wide(tr(text)).as_ptr(),
+                    wide(tr("截图历史")).as_ptr(),
+                    flags | MB_ICONQUESTION,
+                )
+            };
+            let current = CANVASES.with_borrow_mut(|all| {
+                let Some(c) = all.get_mut(&hwnd).filter(|c| c.bmp == bitmap) else {
+                    return false;
+                };
+                let Some(session) = &mut c.editor.reedit else {
+                    return false;
+                };
+                session.prompting = false;
+                session.saving.is_none()
+                    && !c.editor.busy()
+                    && !c.editor.composing
+                    && c.editor.content_key() == key
+            });
+            if !current {
+                return;
+            }
+            if writable && answer == IDYES {
+                save_history(hwnd, true);
+                return;
+            }
+            if answer != (if writable { IDNO } else { IDYES }) {
+                return;
+            }
+        }
+    }
+    unsafe {
+        DestroyWindow(hwnd);
+    }
+}
+
+// Only the export slot owned by this editor can complete a Ctrl+S.
+// A newer edit while the worker writes must survive a delayed success.
+pub(super) fn saved(hwnd: HWND, success: bool) -> bool {
+    CANVASES.with_borrow_mut(|all| {
+        let Some(c) = all.get_mut(&hwnd) else {
+            return false;
+        };
+        let Some(session) = &mut c.editor.reedit else {
+            return false;
+        };
+        let Some((key, close)) = session.saving.take() else {
+            return false;
+        };
+        if !success {
+            return false;
+        }
+        session.clean = key;
+        close && !c.editor.busy() && !c.editor.composing && c.editor.content_key() == key
+    })
+}
+
+pub(super) fn save_history(hwnd: HWND, close: bool) {
     if !session::foreground(hwnd) {
         return;
     }
     update(hwnd, |c| {
         if c.editor.busy()
             || c.editor.composing
-            || c.editor.reedit.as_ref().is_none_or(|s| s.target.is_some())
+            || c.editor
+                .reedit
+                .as_ref()
+                .is_none_or(|s| s.target.is_some() || s.prompting || s.saving.is_some())
         {
             return;
         }
@@ -396,7 +519,13 @@ pub(super) fn save_history(hwnd: HWND) {
                 revision.save(image.frame(), image.alpha, false)?;
                 Ok(None)
             }) {
-                Ok(()) => "正在保存版本…",
+                Ok(()) => {
+                    let key = c.editor.content_key();
+                    if let Some(session) = &mut c.editor.reedit {
+                        session.saving = Some((key, close));
+                    }
+                    "正在保存版本…"
+                }
                 Err(message) => message,
             }
         } else {
