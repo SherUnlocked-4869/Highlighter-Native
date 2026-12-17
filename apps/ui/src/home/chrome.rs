@@ -330,6 +330,7 @@ impl Home {
                         REGION_DELAY => this.ask_delay(w, cx),
                         OPEN_GALLERY => this.navigate(6, 0, w, cx),
                         EXPLAIN_CLIPBOARD => this.explain_clipboard(w, cx),
+                        TOGGLE_PROXY => this.toggle_bridge(w, cx),
                         _ => this.send(cmd, w, cx),
                     }));
                 row = row.child(launch);

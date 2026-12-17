@@ -51,6 +51,7 @@ const REAP_TIMER: usize = 20;
 const KEY: i32 = 1;
 const RECOVER_PINS: usize = 9;
 const RESTORE_ANSWER: usize = 101;
+const STOP_PROXY: usize = 102;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -306,6 +307,13 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, w!("恢复最近对话")) != 0)
             && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
+            && match proxy::status() {
+                proxy::Status::Running { .. } => AppendMenuW(
+                    m, MF_STRING, STOP_PROXY, w!("停止翻译代理（Index-Translate）")
+                ) != 0,
+                proxy::Status::Error(reason) => AppendMenuW(m, MF_GRAYED, 0, wide(reason).as_ptr()) != 0,
+                proxy::Status::Idle => true,
+            }
             && AppendMenuW(
                 m,
                 if STATE.with_borrow(|s| s.include_home) {
@@ -383,6 +391,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
+            STOP_PROXY => proxy::from_host(proxy::Action::Stop),
             n if n >= 1000 => {
                 if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
                     surface::recover_one(hwnd, pin, id);

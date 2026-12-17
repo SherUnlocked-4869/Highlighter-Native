@@ -1,5 +1,5 @@
-//! Reopening the home window can precede the host's PNG commit. Coalesce
-//! completion hints while this page exists, without polling the directory.
+//! Coalesce host change hints for an existing view. Neither the message
+//! nor its arguments can authorize an action or supply application data.
 use super::*;
 use std::{
     cell::RefCell,
@@ -24,9 +24,9 @@ unsafe extern "system" fn on_change(
     wp: WPARAM,
     lp: LPARAM,
     id: usize,
-    _: usize,
+    watched: usize,
 ) -> LRESULT {
-    if msg == highlighter_host::image_pin::HISTORY_CHANGED {
+    if msg as usize == watched {
         LISTENERS.with_borrow(|all| {
             if let Some(tx) = all.get(&id) {
                 let _ = tx.try_send(());
@@ -48,11 +48,16 @@ fn detach(hwnd: HWND, id: usize) {
     }
 }
 
-pub(super) fn listen(window: &Window, cx: &mut Context<Gallery>) {
+pub(super) fn listen<T: 'static>(
+    window: &Window,
+    message: u32,
+    cx: &mut Context<T>,
+    mut refresh: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let Some(hwnd) = handle(window) else { return };
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    if unsafe { SetWindowSubclass(hwnd, Some(on_change), id, 0) } == 0 {
+    if unsafe { SetWindowSubclass(hwnd, Some(on_change), id, message as usize) } == 0 {
         return;
     }
     let (tx, rx) = async_channel::bounded(1);
@@ -60,13 +65,7 @@ pub(super) fn listen(window: &Window, cx: &mut Context<Gallery>) {
     cx.on_release(move |_, _| detach(hwnd, id)).detach();
     cx.spawn(async move |this, cx| {
         while rx.recv().await.is_ok() {
-            if this
-                .update(cx, |this, cx| {
-                    this.refresh_pending = true;
-                    cx.notify();
-                })
-                .is_err()
-            {
+            if this.update(cx, |this, cx| refresh(this, cx)).is_err() {
                 break;
             }
         }

@@ -12,7 +12,6 @@ use std::{
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod index;
-mod updates;
 mod view;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
@@ -131,7 +130,10 @@ impl Gallery {
             }
         })
         .detach();
-        updates::listen(w, cx);
+        updates::listen(w, highlighter_host::image_pin::HISTORY_CHANGED, cx, |this, cx| {
+            this.refresh_pending = true;
+            cx.notify();
+        });
         cx.on_release(|this, cx| {
             this.index.cancel_search();
             for (_, t) in this.thumbs.drain(..) {

@@ -22,6 +22,7 @@ mod upstream;
 const KEY: &str = "TranslationBridgeV1";
 const CLOUD: &str = "https://index-translate.bilibili.com/v1";
 pub const MODEL: &str = "Index-Translate-35B-A3B";
+pub const CHANGED: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 131;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Config {
@@ -89,6 +90,7 @@ pub enum Action {
     Status = 1,
     Start,
     Stop,
+    Toggle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -135,10 +137,11 @@ impl Controller {
             self.server.take();
             self.error = Some(FAILED);
         }
-        if action == Action::Stop as u8 {
+        let toggle = action == Action::Toggle as u8;
+        if action == Action::Stop as u8 || (toggle && self.server.is_some()) {
             self.server.take();
             self.error = None;
-        } else if action == Action::Start as u8 && self.server.is_none() {
+        } else if (action == Action::Start as u8 || toggle) && self.server.is_none() {
             match Config::load() {
                 Ok(config) => self.start(config),
                 Err(_) => self.error = Some(INVALID),
@@ -178,6 +181,19 @@ pub(crate) fn shutdown() {
         host.client = 0;
         host.server.take();
     }
+}
+
+pub(crate) fn status() -> Status {
+    HOST.lock()
+        .map(|mut host| host.command(Action::Status as u8))
+        .unwrap_or(Status::Error(FAILED))
+}
+
+pub(crate) fn from_host(action: Action) {
+    if let Ok(mut host) = HOST.lock() {
+        host.command(action as u8);
+    }
+    crate::home::notify_proxy();
 }
 
 // Commands and replies travel only over the private child pipes. A window

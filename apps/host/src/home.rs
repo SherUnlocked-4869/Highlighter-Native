@@ -263,13 +263,14 @@ pub const GAME_ON: usize = 49;
 pub const GAME_OFF: usize = 50;
 pub const TOGGLE_PINS: usize = 51;
 pub const FULL_SCREEN_DRAW: usize = 52;
+pub const TOGGLE_PROXY: usize = 53;
 pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 22] = [
+pub const KEY_COMMANDS: [usize; 23] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -292,6 +293,7 @@ pub const KEY_COMMANDS: [usize; 22] = [
     EXIT_THROUGH,
     TOGGLE_PINS,
     FULL_SCREEN_DRAW,
+    TOGGLE_PROXY,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -578,6 +580,12 @@ fn home_window() -> Option<HWND> {
                 return Some(window);
             }
         }
+    }
+}
+
+pub(super) fn notify_proxy() {
+    if let Some(hwnd) = home_window() {
+        unsafe { PostMessageW(hwnd, crate::proxy::CHANGED, 0, 0); }
     }
 }
 

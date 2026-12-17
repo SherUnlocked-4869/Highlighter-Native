@@ -17,6 +17,7 @@ pub(super) struct Form {
     base: Entity<input::TextInput>,
     status: Option<Status>,
     busy: bool,
+    refresh: bool,
     changed: bool,
     error: Option<&'static str>,
 }
@@ -45,6 +46,7 @@ impl Form {
             saved,
             status: None,
             busy: false,
+            refresh: false,
             changed: false,
             error,
         }
@@ -105,9 +107,31 @@ impl System {
 }
 
 impl Home {
+    fn ensure_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.system.bridge.is_none() {
+            self.system.bridge = Some(Form::new(w, cx));
+            updates::listen(w, proxy::CHANGED, cx, |home, cx| {
+                if home.page == 8 {
+                    home.bridge_command(Action::Status, cx);
+                }
+            });
+        }
+    }
+
+    pub(in crate::home) fn toggle_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_recording(w);
+        if self.states & 128 != 0 {
+            self.message = Some("请先在「通用」或托盘关闭游戏模式");
+            cx.notify();
+            return;
+        }
+        self.ensure_bridge(w, cx);
+        self.bridge_command(Action::Toggle, cx);
+    }
+
     pub(in crate::home) fn show_system(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.system.show();
-        self.system.bridge.get_or_insert_with(|| Form::new(w, cx));
+        self.ensure_bridge(w, cx);
         self.bridge_command(Action::Status, cx);
     }
 
@@ -116,6 +140,12 @@ impl Home {
             return;
         };
         if form.busy {
+            if matches!(action, Action::Status) {
+                form.refresh = true;
+            } else {
+                self.message = Some("翻译代理正在切换，请稍后再试");
+                cx.notify();
+            }
             return;
         }
         form.busy = true;
@@ -134,6 +164,16 @@ impl Home {
                     form.changed |= port != form.saved.port || lan != form.saved.lan;
                 } else {
                     form.changed = false;
+                }
+                if home.page == 0 && matches!(action, Action::Toggle) {
+                    home.message = Some(match status {
+                        Status::Running { .. } => "翻译代理已启动",
+                        Status::Idle => "翻译代理已停止",
+                        Status::Error(message) => message,
+                    });
+                }
+                if std::mem::take(&mut form.refresh) && home.page == 8 {
+                    home.bridge_command(Action::Status, cx);
                 }
                 cx.notify();
             });

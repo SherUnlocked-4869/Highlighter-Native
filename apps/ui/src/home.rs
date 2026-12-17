@@ -84,6 +84,7 @@ mod prompts;
 mod recorder;
 mod search;
 mod system;
+mod updates;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
@@ -202,6 +203,12 @@ const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
             "取消全部穿透",
             "立即让所有贴图退出点击穿透状态",
             "\u{e718}",
+        ),
+        (
+            TOGGLE_PROXY,
+            "翻译代理开关",
+            "启动或停止 Index-Translate 本地代理（沉浸式翻译用）",
+            "\u{e945}",
         ),
     ],
     &[(

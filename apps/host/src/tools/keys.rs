@@ -26,6 +26,7 @@ const IDS: [i32; N] = [
     81,
     82,
     83,
+    84,
 ];
 const DEFAULTS: [u32; 3] = [
     (VK_F1 as u32) << 16,
@@ -220,6 +221,12 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
         Some(SELECTION_KEY) => show_selection(Target::current()),
         Some(CLIPBOARD) => open_clipboard(None),
         Some(home::OPEN_GALLERY) => home::open_route(hwnd, home::OPEN_GALLERY),
+        Some(home::TOGGLE_PROXY) => {
+            let key = ((lp as u32) >> 16) as i32;
+            if unsafe { GetAsyncKeyState(key) } < 0 {
+                crate::proxy::from_host(crate::proxy::Action::Toggle);
+            }
+        }
         Some(
             command @ (home::PIN_LOCAL
                 | home::OPEN_PICTURES
