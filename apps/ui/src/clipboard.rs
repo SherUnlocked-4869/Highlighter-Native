@@ -522,6 +522,11 @@ impl Panel {
         }
     }
     fn invalidate_intent(&mut self) {
+        // A tile action is valid only for this intent. An open preview has
+        // its own revision and can survive unrelated clipboard arrivals.
+        if !self.preview {
+            self.recognition.changed();
+        }
         self.menu = None;
         self.table_notice = None;
         self.intent += 1;

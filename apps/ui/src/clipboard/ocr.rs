@@ -1,30 +1,101 @@
 //! OCR is a user action on one in-memory bitmap. No file or clipboard access.
 use super::preview::{Completion, Request};
 use super::*;
-use formats::Bitmap;
-use windows::{
-    Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
-    Storage::Streams::DataWriter,
-    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-struct Runtime;
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        unsafe {
-            RoUninitialize();
-        }
+fn check_cancel(cancel: &AtomicBool) -> Result<(), &'static str> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("识别已取消");
     }
+    Ok(())
 }
 
 fn recognize_bitmap(
-    image: Bitmap,
+    content: Content,
+    cancel: &AtomicBool,
     #[cfg(feature = "input-probe")] on_ocr: Option<async_channel::Sender<media_probe::Request>>,
 ) -> Result<String, &'static str> {
+    check_cancel(cancel)?;
     if !highlighter_host::settings::enabled(highlighter_host::settings::OCR) {
         return Err("请在「通用 → 功能模块」启用文本识别");
     }
+    // Archived originals may require decryption. Only materialize the one
+    // running request, and check again before handing its pixels to OCR.
+    let image = content.original()?;
+    drop(content);
+    check_cancel(cancel)?;
+    #[cfg(feature = "input-probe")]
+    if let Some(tx) = on_ocr {
+        return recognize_tracked(image, cancel, tx);
+    }
+    let (width, height) = (image.width(), image.height());
+    let lines = highlighter_host::local_ocr::recognize_bgra(
+        width,
+        height,
+        image.pixels(),
+        false, // Bitmap normalizes both clipboard and screenshot rows to top-down.
+        [0, 0, width, height],
+        cancel,
+    )
+    .map_err(|reason| match reason {
+        "识字失败，原图已保留" => "本机识别失败，原图已保留",
+        "超过本机识别尺寸限制" => "超过本机识别尺寸限制，请缩小截图范围",
+        "文字过多，请缩小识字范围" => "识别文字超长，请缩小范围",
+        "文字过长或格式异常" => "文字超长或格式异常，原图已保留",
+        other => other,
+    })?;
+    drop(image);
+    collect_text(lines.into_iter().map(|line| Ok(line.text)), cancel)
+}
+
+fn collect_text(
+    lines: impl Iterator<Item = Result<String, &'static str>>,
+    cancel: &AtomicBool,
+) -> Result<String, &'static str> {
+    let mut text = String::new();
+    for (n, line) in lines.enumerate() {
+        check_cancel(cancel)?;
+        let line = line?;
+        if n > 0 {
+            text.push_str("\r\n");
+        }
+        if text.len().saturating_add(line.len()) > 3 * 32768 {
+            return Err("识别文字超长，请缩小范围");
+        }
+        text.push_str(&line);
+    }
+    if text.trim().is_empty() {
+        return Ok(String::new());
+    }
+    if text.contains('\0') || text.encode_utf16().count() > 32768 {
+        return Err("文字超长或格式异常，原图已保留");
+    }
+    Ok(text)
+}
+
+// The existing overlap hook needs the live WinRT operation handle. No
+// production path, or feature build without that hook, needs a second engine.
+#[cfg(feature = "input-probe")]
+fn recognize_tracked(
+    image: formats::Bitmap,
+    cancel: &AtomicBool,
+    tx: async_channel::Sender<media_probe::Request>,
+) -> Result<String, &'static str> {
+    use windows::{
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Media::Ocr::OcrEngine,
+        Storage::Streams::DataWriter,
+        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    };
+    struct Runtime;
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            unsafe {
+                RoUninitialize();
+            }
+        }
+    }
+
     const ERROR: &str = "本机识别失败，原图已保留";
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| ERROR)?;
@@ -40,6 +111,7 @@ fn recognize_bitmap(
     let data = DataWriter::new().map_err(|_| ERROR)?;
     let mut gray = vec![0; width as usize];
     for row in image.pixels().chunks_exact(width as usize * 4) {
+        check_cancel(cancel)?;
         for (v, &[b, g, r, _]) in gray.iter_mut().zip(row.as_chunks::<4>().0) {
             *v = ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29 + 128) >> 8) as u8;
         }
@@ -53,31 +125,23 @@ fn recognize_bitmap(
         height as i32,
     )
     .map_err(|_| ERROR)?;
+    check_cancel(cancel)?;
     let request = engine.RecognizeAsync(&bitmap).map_err(|_| ERROR)?;
-    #[cfg(feature = "input-probe")]
-    if let Some(tx) = on_ocr {
-        let _ = tx.try_send(request.clone());
-    }
+    let _ = tx.try_send(request.clone());
+    drop(tx);
     let result = request.join().map_err(|_| ERROR)?;
     let lines = result.Lines().map_err(|_| ERROR)?;
-    let mut text = String::new();
-    for n in 0..lines.Size().map_err(|_| ERROR)? {
-        let line = lines.GetAt(n).and_then(|v| v.Text()).map_err(|_| ERROR)?;
-        if n > 0 {
-            text.push_str("\r\n");
-        }
-        text.push_str(&line.to_string());
-        if text.len() > 3 * 32768 {
-            return Err("识别文字超长，请缩小范围");
-        }
-    }
-    if text.trim().is_empty() {
-        return Ok(String::new());
-    }
-    if text.contains('\0') || text.encode_utf16().count() > 32768 {
-        return Err("文字超长或格式异常，原图已保留");
-    }
-    Ok(text)
+    let count = lines.Size().map_err(|_| ERROR)?;
+    collect_text(
+        (0..count).map(|n| {
+            lines
+                .GetAt(n)
+                .and_then(|v| v.Text())
+                .map(|text| text.to_string())
+                .map_err(|_| ERROR)
+        }),
+        cancel,
+    )
 }
 
 impl Panel {
@@ -132,13 +196,15 @@ impl Panel {
         }
         let list_intent = (!self.preview).then_some(self.intent);
         let image = item.content.clone();
+        let cancel = self.recognition.cancel_on_change();
         #[cfg(feature = "input-probe")]
         let on_ocr = self.on_ocr.take();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     recognize_bitmap(
-                        image.original()?,
+                        image,
+                        &cancel,
                         #[cfg(feature = "input-probe")]
                         on_ocr,
                     )
@@ -159,9 +225,17 @@ impl Panel {
                     Some(request)
                 } else {
                     this.visible_preview()
-                };
+                }
+                .filter(|next| this.history.get(next.id).is_some_and(|v| v.content.image()));
                 cx.notify();
-                match this.recognition.finish_ocr(request, visible) {
+                // A completed result can satisfy an explicit re-request for
+                // the same bitmap. Never reuse a cancellation or an error.
+                let completion = if result.is_ok() {
+                    this.recognition.finish_ocr(request, visible)
+                } else {
+                    this.recognition.finish(request, visible)
+                };
+                match completion {
                     Completion::Ignore => return,
                     Completion::Start(next) => return this.run_ocr(next, cx),
                     Completion::Display => match result {

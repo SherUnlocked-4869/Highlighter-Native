@@ -1,6 +1,7 @@
 //! One active job per operation. Only IDs are queued, so rapid navigation
 //! cannot accumulate work or retain a sequence of source bitmaps.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
@@ -11,9 +12,16 @@ pub(super) struct Request {
 #[derive(Default)]
 pub(super) struct PreviewWork {
     running: Option<Request>,
+    stop: Option<Arc<AtomicBool>>,
     // Retain only the latest requested preview, never another bitmap. A
     // matching OCR request can use the running job without starting another.
     queued: Option<Request>,
+}
+
+impl Drop for PreviewWork {
+    fn drop(&mut self) {
+        self.changed();
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,14 +39,14 @@ impl PreviewWork {
     pub(super) fn current(&self, id: Option<usize>, revision: u64) -> bool {
         id.is_some_and(|id| {
             let request = Some(Request { id, revision });
-            self.running == request || self.queued == request
+            self.queued == request || self.running == request && !self.cancelled()
         })
     }
 
     pub(super) fn ocr_label(&self, id: usize, revision: u64) -> &'static str {
         if !self.current(Some(id), revision) {
             "本机识字"
-        } else if self.running.is_some_and(|job| job.id == id) {
+        } else if !self.cancelled() && self.running.is_some_and(|job| job.id == id) {
             "正在识别…"
         } else {
             "等待识别…"
@@ -47,11 +55,26 @@ impl PreviewWork {
 
     pub(super) fn changed(&mut self) {
         self.queued = None;
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    // Only OCR supports cooperative cancellation. Keep its slot occupied
+    // until the worker has actually returned, even after the preview closes.
+    pub(super) fn cancel_on_change(&mut self) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop = Some(stop.clone());
+        stop
+    }
+
+    fn cancelled(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire))
     }
 
     pub(super) fn start_or_queue(&mut self, request: Request) -> bool {
         if self.busy() {
-            if self.running != Some(request) {
+            if self.running != Some(request) || self.cancelled() {
                 self.queued = Some(request);
             }
             return false;
@@ -64,9 +87,11 @@ impl PreviewWork {
         if self.running != Some(request) {
             return Completion::Ignore;
         }
+        let cancelled = self.cancelled();
+        self.stop = None;
         self.running = None;
         let queued = self.queued.take();
-        if visible == Some(request) {
+        if !cancelled && visible == Some(request) {
             Completion::Display
         } else if let Some(next) = queued.filter(|next| Some(*next) == visible) {
             Completion::Start(next)
