@@ -406,8 +406,7 @@ impl Panel {
         cx.observe(&search, |this, field, cx| {
             let input = field.read(cx);
             if !input.composing() && input.query() != this.query {
-                this.query = input.query().to_owned();
-                this.refresh(None, cx);
+                this.search_query(input.query().to_owned(), cx);
             } else if input.composing() || input.selecting() {
                 // A drag or cancelled composition may end with the exact
                 // previous query. Do not revive a pending button press.
@@ -499,6 +498,15 @@ impl Panel {
         let search = self.search.read(cx);
         !search.composing() && !search.selecting() && search.query() == self.query
     }
+    fn search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.query.trim() != query.trim() && self.detail_id().is_some() {
+            // A retained row needs a new match location, including when its
+            // original lives in this session and no archive scan is required.
+            self.sync_preview(cx);
+        }
+        self.query = query;
+        self.refresh(None, cx);
+    }
     fn show_lookup(&mut self, text: String, cx: &mut Context<Self>) -> bool {
         if !platform_win::session::valid_lookup(&text)
             || !self.search_ready(cx)
@@ -526,11 +534,10 @@ impl Panel {
         {
             return false;
         }
-        self.query = text;
         self.category = Category::All;
         self.pinned_only = false;
         self.status = "已查找会话历史，未收录划词";
-        self.refresh(None, cx);
+        self.search_query(text, cx);
         true
     }
     fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {

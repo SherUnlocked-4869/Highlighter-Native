@@ -80,14 +80,7 @@ impl Labels {
         let Some(hit) = &self.hit else {
             return StyledText::new(self.preview.clone());
         };
-        StyledText::new(hit.fragment.clone()).with_highlights([(
-            hit.hit.clone(),
-            HighlightStyle {
-                background_color: Some(rgb(0xc8e2ff).into()),
-                color: Some(rgb(0x174d94).into()),
-                ..Default::default()
-            },
-        )])
+        StyledText::new(hit.fragment.clone()).with_highlights([(hit.hit.clone(), Hit::style())])
     }
 }
 
@@ -98,7 +91,22 @@ pub(super) struct Hit {
 }
 
 impl Hit {
-    pub(super) fn find(text: &str, query: &str) -> Option<Self> {
+    pub(super) fn style() -> HighlightStyle {
+        HighlightStyle {
+            background_color: Some(rgb(0xc8e2ff).into()),
+            color: Some(rgb(0x174d94).into()),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn range(text: &str, query: &str) -> Option<Range<usize>> {
+        if query.is_empty() {
+            return None;
+        }
+        if history::verbatim_query(query) {
+            let start = text.find(query)?;
+            return Some(start..start + query.len());
+        }
         let folded = text.to_lowercase();
         let start = folded.find(query)?;
         let end = start + query.len();
@@ -125,6 +133,11 @@ impl Hit {
             }
             (first, last)
         };
+        Some(start..end)
+    }
+
+    pub(super) fn find(text: &str, query: &str) -> Option<Self> {
+        let Range { start, end } = Self::range(text, query)?;
         let from = text[..start]
             .char_indices()
             .rev()

@@ -1,6 +1,53 @@
 use super::*;
 use gpui::{HighlightStyle, SharedString, StyledText};
+use std::ops::Range;
 mod selection;
+
+struct Excerpt {
+    text: String,
+    hit: Option<Range<usize>>,
+    notice: Option<&'static str>,
+}
+
+impl Excerpt {
+    fn new(text: &str, query: &str, ocr: bool) -> Self {
+        const LIMIT: usize = 64 * 1024;
+        let hit = grid::Hit::range(text, query);
+        // Keep the normal first page unless it would omit the search hit.
+        // The selection lives in this excerpt; whole-item actions still use
+        // the immutable original, regardless of the visible byte range.
+        let start = hit
+            .as_ref()
+            .filter(|r| !ocr && r.end > LIMIT)
+            .map_or(0, |r| {
+                let near = r.start.saturating_sub(LIMIT / 2).max(r.end - LIMIT);
+                text.ceil_char_boundary(near.min(r.start).min(text.len() - LIMIT))
+            });
+        let end = if ocr {
+            text.len()
+        } else {
+            text.floor_char_boundary(start + LIMIT)
+        };
+        let notice = if start != 0 {
+            Some("详情仅显示匹配处附近的 64 KiB，整条复制时保留完整原文。")
+        } else if end < text.len() {
+            Some("详情仅显示前 64 KiB，整条复制时保留完整原文。")
+        } else {
+            None
+        };
+        // CRLF occupies one byte in the displayed text. Compute offsets
+        // before normalizing, using the same case mapping as the row snippet.
+        let offset = |at: usize| at - start - text[start..at].matches("\r\n").count();
+        let hit = hit
+            .filter(|r| r.start >= start && r.start < end)
+            .map(|r| offset(r.start)..offset(r.end.min(end)));
+        Self {
+            text: text[start..end].replace("\r\n", "\n").replace('\r', "\n"),
+            hit,
+            notice,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Sheet {
@@ -12,7 +59,9 @@ pub(super) struct Sheet {
     pub(super) saving: Option<Task<()>>,
     error: Option<&'static str>,
     lines: usize,
-    truncated: bool,
+    notice: Option<&'static str>,
+    hit: Option<Range<usize>>,
+    reveal: Option<Rc<Cell<bool>>>,
     anchor: usize,
     caret: usize,
     drag: Option<selection::Drag>,
@@ -20,15 +69,11 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    fn fill(&mut self, text: &str) {
-        // Only the read-only detail is bounded. Copy and paste use the original.
-        let end = if self.ocr.is_none() {
-            text.floor_char_boundary(64 * 1024)
-        } else {
-            text.len()
-        };
-        self.truncated = end < text.len();
-        self.text = text[..end].replace("\r\n", "\n").replace('\r', "\n").into();
+    fn fill(&mut self, excerpt: Excerpt) {
+        self.notice = excerpt.notice;
+        self.hit = excerpt.hit;
+        self.reveal = self.hit.as_ref().map(|_| Rc::new(Cell::new(true)));
+        self.text = excerpt.text.into();
         if self.ocr.is_some() {
             self.lines = self.text.lines().count();
         }
@@ -45,7 +90,7 @@ impl Sheet {
             }
         }
     }
-    fn range(&self) -> std::ops::Range<usize> {
+    fn range(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
 }
@@ -75,17 +120,19 @@ impl Panel {
         let files;
         let text: &str = match &item.content {
             Content::Saved(record) => {
+                let query = self.query.trim().to_lowercase();
                 let record = record.clone();
                 let id = item.id;
                 let revision = self.preview_revision;
                 self.sheet.load = Some(cx.spawn(async move |panel, cx| {
                     let result = cx
                         .background_spawn(async move {
-                            match record.original()? {
-                                Content::Text(text) => Ok(text),
-                                Content::Files(paths) => Ok(paths.join("\n")),
-                                _ => Err("无法读取原记录，历史已保留"),
-                            }
+                            let text = match record.original()? {
+                                Content::Text(text) => text,
+                                Content::Files(paths) => paths.join("\n"),
+                                _ => return Err("无法读取原记录，历史已保留"),
+                            };
+                            Ok(Excerpt::new(&text, &query, false))
                         })
                         .await;
                     let _ = panel.update(cx, |panel, cx| {
@@ -96,7 +143,7 @@ impl Panel {
                             return;
                         }
                         match result {
-                            Ok(text) => panel.sheet.fill(&text),
+                            Ok(excerpt) => panel.sheet.fill(excerpt),
                             Err(reason) => panel.sheet.error = Some(reason),
                         }
                         panel.sheet.load.take();
@@ -116,7 +163,9 @@ impl Panel {
                 &files
             }
         };
-        self.sheet.fill(text);
+        let query = self.query.trim().to_lowercase();
+        let excerpt = Excerpt::new(text, &query, self.sheet.ocr.is_some());
+        self.sheet.fill(excerpt);
     }
 
     pub(super) fn selected_text(&self) -> Option<String> {
@@ -136,31 +185,70 @@ impl Panel {
                     ..Default::default()
                 },
             )]);
+        } else if let Some(hit) = &self.sheet.hit {
+            styled = styled.with_highlights([(hit.clone(), grid::Hit::style())]);
         }
         let layout = styled.layout().clone();
         if let Some(drag) = &self.sheet.drag {
             drag.layout.set(Some(layout.clone()));
         }
-        div()
+        let mut body = div()
             .w_full()
             .when_some(self.sheet.fixed_width, |d, width| d.w(width).flex_none())
             .cursor_text()
-            .child(styled)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, w, cx| {
-                    if this.preview_revision != revision {
-                        return;
+            .child(styled);
+        if let Some(hit) = &self.sheet.hit
+            && let Some(pending) = self.sheet.reveal.as_ref().filter(|flag| flag.get())
+        {
+            let at = hit.start;
+            let measured = layout.clone();
+            let scroll = self.nav.scroll.clone();
+            let pending = Rc::downgrade(pending);
+            // Resolve wrapped text after layout at the actual window width.
+            // A closed/replaced sheet or a manual scroll cancels this reveal.
+            body = body.on_children_prepainted(move |_, w, _| {
+                let Some(flag) = pending.upgrade() else { return };
+                if !flag.replace(false) {
+                    return;
+                }
+                let Some(pos) = measured.position_for_index(at) else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let line = measured.line_height();
+                if pos.y >= viewport.top() && pos.y + line <= viewport.bottom() {
+                    return;
+                }
+                let current = scroll.offset();
+                let mut next = current;
+                next.y += viewport.center().y - pos.y - line * 0.5;
+                next.y = next.y.clamp(-scroll.max_offset().y.max(px(0.)), px(0.));
+                let live = pending.clone();
+                let target = scroll.clone();
+                w.on_next_frame(move |w, _| {
+                    if live.upgrade().is_some() && target.offset() == current {
+                        target.set_offset(next);
+                        w.refresh();
                     }
-                    w.prevent_default();
-                    w.focus(this.nav.handle(Stop::History), cx);
-                    this.invalidate_intent();
-                    this.sheet.start_drag(e, layout.clone());
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_sheet_drag))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sheet_drag))
+                });
+            });
+        }
+        body.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &gpui::MouseDownEvent, w, cx| {
+                if this.preview_revision != revision {
+                    return;
+                }
+                w.prevent_default();
+                w.focus(this.nav.handle(Stop::History), cx);
+                this.invalidate_intent();
+                this.sheet.reveal = None;
+                this.sheet.start_drag(e, layout.clone());
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_sheet_drag))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_sheet_drag))
     }
 
     pub(super) fn detail(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -227,9 +315,7 @@ impl Panel {
                         d.child(self.selectable(cx))
                     }),
             )
-            .when(self.sheet.truncated, |d| {
-                d.child(home::note("详情仅显示前 64 KiB，复制时保留完整原文。"))
-            })
+            .when_some(self.sheet.notice, |d, notice| d.child(home::note(notice)))
     }
 
     fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {

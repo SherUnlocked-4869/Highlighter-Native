@@ -92,12 +92,17 @@ struct Search {
     verbatim: bool,
     scratch: String,
 }
+
+pub(super) fn verbatim_query(query: &str) -> bool {
+    // Chinese and numeric searches need no conversion. The combining
+    // dot can also be produced by the lowercase expansion of capital İ.
+    !query.chars().any(|c| c.is_lowercase() || c == '\u{307}')
+}
+
 impl Search {
     fn new(query: &str) -> Self {
         let query = query.trim().to_lowercase();
-        // Chinese and numeric searches need no conversion. The combining
-        // dot can also be produced by the lowercase expansion of capital İ.
-        let verbatim = !query.chars().any(|c| c.is_lowercase() || c == '\u{307}');
+        let verbatim = verbatim_query(&query);
         Self {
             query,
             verbatim,
