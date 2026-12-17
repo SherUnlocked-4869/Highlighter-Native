@@ -92,9 +92,66 @@ impl Item {
             .join(format!("{}-v{version:08}.png", self.document_id()))
     }
 
+    // A stale version-1 editor must not recreate version 2 after it has
+    // already rotated out. Query only this document's version suffixes.
+    fn revisions(&self) -> Option<Vec<u32>> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::{
+            Foundation::{
+                ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE,
+            },
+            Storage::FileSystem::{FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW},
+        };
+        let stem = format!("{}-v", self.document_id());
+        let pattern = self.folder.path.join(format!("{stem}????????.png"));
+        let wide = pattern
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>();
+        let mut data = WIN32_FIND_DATAW::default();
+        let mut versions = vec![];
+        unsafe {
+            let search = FindFirstFileW(wide.as_ptr(), &mut data);
+            if search == INVALID_HANDLE_VALUE {
+                return (GetLastError() == ERROR_FILE_NOT_FOUND).then_some(versions);
+            }
+            let complete = loop {
+                let n = data
+                    .cFileName
+                    .iter()
+                    .position(|&u| u == 0)
+                    .unwrap_or(data.cFileName.len());
+                if let Ok(name) = String::from_utf16(&data.cFileName[..n])
+                    && let Some(digits) = name
+                        .strip_prefix(&stem)
+                        .and_then(|s| s.strip_suffix(".png"))
+                    && digits.len() == 8
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(version) = digits.parse::<u32>()
+                    && version >= 2
+                {
+                    if version > self.version {
+                        break false;
+                    }
+                    versions.push(version);
+                }
+                if FindNextFileW(search, &mut data) == 0 {
+                    break GetLastError() == ERROR_NO_MORE_FILES;
+                }
+            };
+            FindClose(search);
+            if !complete {
+                return None;
+            }
+        }
+        versions.sort_unstable();
+        Some(versions)
+    }
+
     // Deletion runs in the home process and the writer in the host.
     // While either one owns the current PNG, the other can't claim it.
-    fn claim(&self, delete: bool) -> Option<fs::File> {
+    fn claim(&self, delete: bool) -> Option<(fs::File, Vec<u32>)> {
         let path = self.original()?;
         let share = if delete {
             FILE_SHARE_READ | FILE_SHARE_DELETE
@@ -112,11 +169,10 @@ impl Item {
         if !meta.is_file()
             || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
             || (meta.len(), meta.last_write_time()) != (self.bytes, self.modified)
-            || !matches!(fs::symlink_metadata(self.path_for(self.version + 1)), Err(e) if e.kind() == io::ErrorKind::NotFound)
         {
             return None;
         }
-        Some(file)
+        Some((file, self.revisions()?))
     }
 
     pub fn remove(&self) -> bool {
@@ -164,7 +220,11 @@ fn remove_file(path: &Path) -> bool {
 // A session survives repeated Ctrl+S. Only its own successful writes may
 // advance the expected head. No UI or editor pointers cross threads.
 #[derive(Clone)]
-pub(crate) struct Edit(Arc<Mutex<(Item, u64)>>);
+pub(crate) struct Edit {
+    current: Arc<Mutex<(Item, u64)>>,
+    panel: usize,
+    pid: u32,
+}
 
 #[derive(Clone)]
 pub(crate) struct Revision {
@@ -173,7 +233,13 @@ pub(crate) struct Revision {
 }
 
 impl Edit {
-    pub(crate) fn open(identity: &[u8], width: u32, height: u32) -> Option<Self> {
+    pub(crate) fn open(
+        identity: &[u8],
+        width: u32,
+        height: u32,
+        panel: HWND,
+        pid: u32,
+    ) -> Option<Self> {
         if identity.len() != IDENTITY {
             return None;
         }
@@ -194,7 +260,22 @@ impl Edit {
         {
             return None;
         }
-        Some(Self(Arc::new(Mutex::new((item, 0)))))
+        Some(Self {
+            current: Arc::new(Mutex::new((item, 0))),
+            panel: panel as usize,
+            pid,
+        })
+    }
+
+    fn notify(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
+        let panel = self.panel as HWND;
+        let mut pid = 0;
+        unsafe {
+            if GetWindowThreadProcessId(panel, &mut pid) != 0 && pid == self.pid {
+                PostMessageW(panel, crate::image_pin::HISTORY_CHANGED, 0, 0);
+            }
+        }
     }
 
     pub(crate) fn request(&self) -> Revision {
@@ -243,7 +324,7 @@ impl Revision {
             return Err("截图超过历史上限");
         }
         let _writer = WRITER.lock().map_err(|_| CHANGED)?;
-        let mut state = self.edit.0.lock().map_err(|_| CHANGED)?;
+        let mut state = self.edit.current.lock().map_err(|_| CHANGED)?;
         let (base, committed) = &mut *state;
         // A later Copy or Pin job can finish before a queued Ctrl+S.
         if *committed >= self.order {
@@ -255,7 +336,7 @@ impl Revision {
         if base.version >= MAX_VERSION {
             return Err("版本号已达上限，请另存图片");
         }
-        let _claim = base.claim(false).ok_or(CHANGED)?;
+        let (_claim, versions) = base.claim(false).ok_or(CHANGED)?;
         let old = base.original().ok_or(CHANGED)?;
         let next = base.version + 1;
         let path = base.path_for(next);
@@ -291,9 +372,13 @@ impl Revision {
             });
             // V1 stays as the immutable source. Keep it and the last 19
             // outputs, so an old document never grows without bound.
-            if next > KEEP {
-                remove_file(&base.path_for(next - KEEP + 1));
+            let expired = versions.len().saturating_sub((KEEP - 2) as usize);
+            for old_version in versions.into_iter().take(expired) {
+                // A viewer may still hold the old image. The next
+                // successful save repeats retention for the whole set.
+                let _ = remove_file(&base.path_for(old_version));
             }
+            self.edit.notify();
         }
         *committed = self.order;
         Ok(())

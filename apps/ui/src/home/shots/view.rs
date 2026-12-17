@@ -413,6 +413,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.refresh_pending && self.preview.is_none() {
+            self.refresh(false, cx);
+        }
         let resizing = crate::window_frame::resizing(w);
         if resizing && !self.resizing {
             // Rows in this queue belong to the previous viewport. After

@@ -7,6 +7,8 @@ pub(super) mod file;
 
 pub(super) const REQUEST: u32 = WM_APP + 52;
 pub(super) const EDIT_REQUEST: u32 = WM_APP + 105;
+// A completion hint only. The home UI always reloads its own library.
+pub const HISTORY_CHANGED: u32 = WM_APP + 130;
 const PROPERTY: *const u16 = w!("Highlighter.Panel.ImagePin");
 const EDIT_PROPERTY: *const u16 = w!("Highlighter.Home.HistoryEdit");
 const HEADER: usize = 16;
@@ -175,7 +177,8 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) ->
             return false;
         }
         if edit {
-            let Some(document) = gallery::Edit::open(&data[HEADER..offset(true)], width, height)
+            let Some(document) =
+                gallery::Edit::open(&data[HEADER..offset(true)], width, height, panel, pid)
             else {
                 return false;
             };

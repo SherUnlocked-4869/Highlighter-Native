@@ -12,6 +12,7 @@ use std::{
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod index;
+mod updates;
 mod view;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
@@ -55,6 +56,7 @@ pub(super) struct Gallery {
     reading: bool,
     resizing: bool,
     loading: bool,
+    refresh_pending: bool,
     index: index::State,
     busy: bool,
     focus: FocusHandle,
@@ -129,6 +131,7 @@ impl Gallery {
             }
         })
         .detach();
+        updates::listen(w, cx);
         cx.on_release(|this, cx| {
             this.index.cancel_search();
             for (_, t) in this.thumbs.drain(..) {
@@ -158,6 +161,7 @@ impl Gallery {
             reading: false,
             resizing: false,
             loading: false,
+            refresh_pending: false,
             index: index::State::default(),
             busy: false,
             focus: cx.focus_handle(),
@@ -172,12 +176,18 @@ impl Gallery {
             return;
         }
         self.loading = true;
+        self.refresh_pending = false;
         cx.spawn(async move |this, cx| {
             if after_capture {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(350))
                     .await;
-                if this.upgrade().is_none() {
+                // A revision published during the settle delay will already
+                // be part of the new scan. No additional scan is needed.
+                if this
+                    .update(cx, |this, _| this.refresh_pending = false)
+                    .is_err()
+                {
                     return;
                 }
             }
