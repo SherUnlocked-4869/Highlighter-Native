@@ -171,6 +171,12 @@ const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
             "\u{e718}",
         ),
         (
+            FULL_SCREEN_DRAW,
+            "全屏画布",
+            "在白色全屏画布中绘制",
+            "\u{e70f}",
+        ),
+        (
             TOGGLE_PINS,
             "显示/隐藏所有贴图",
             "批量控制桌面贴图",
@@ -655,6 +661,7 @@ impl Home {
             if matches!(
                 cmd,
                 CAPTURE
+                    | FULL_SCREEN_DRAW
                     | CLIPBOARD
                     | PIN_LOCAL
                     | TOGGLE_PINS

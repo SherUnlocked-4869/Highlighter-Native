@@ -196,11 +196,8 @@ fn confirm(hwnd: HWND, src: Source) -> bool {
 pub(in crate::surface) fn prepare(hwnd: HWND) -> Option<Source> {
     let selected = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        (!c.editor.marked() && c.editor.reedit.is_none() && !c.pinned).then_some((
-            c.bmp,
-            c.screen,
-            c.selection,
-        ))
+        (!c.editor.marked() && !c.editor.whiteboard && c.editor.reedit.is_none() && !c.pinned)
+            .then_some((c.bmp, c.screen, c.selection))
     });
     let Some((token, screen, a)) = selected else {
         notice(hwnd, "请重新框选未加标注的窗口区域");

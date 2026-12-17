@@ -117,6 +117,7 @@ impl Canvas {
         self.editing
             && !self.pinned
             && self.editor.reedit.is_none()
+            && (!self.editor.whiteboard || self.editor.tool == Tool::Select)
             && self.pass.interactive()
             && !self.editor.marked()
             && !self.editor.hide_tools

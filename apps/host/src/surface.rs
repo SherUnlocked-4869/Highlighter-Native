@@ -106,7 +106,7 @@ enum BitmapSource<'a> {
     Screen,
     Blit(HDC),
     Pixels(&'a [u8], bool),
-    Blank,
+    Fill(u8),
 }
 
 impl Canvas {
@@ -158,8 +158,8 @@ impl Canvas {
                         );
                         true
                     }
-                    BitmapSource::Blank => {
-                        bits.cast::<u8>().write_bytes(0, (w * h * 4) as usize);
+                    BitmapSource::Fill(value) => {
+                        bits.cast::<u8>().write_bytes(value, (w * h * 4) as usize);
                         true
                     }
                     BitmapSource::Blit(from) => BitBlt(dc, 0, 0, w, h, from, x, y, SRCCOPY) != 0,
@@ -190,7 +190,7 @@ impl Canvas {
                 return None;
             }
             GdiFlush();
-            if !result.premultiplied && !matches!(source, BitmapSource::Blank) {
+            if !result.premultiplied && !matches!(source, BitmapSource::Fill(_)) {
                 for pixel in std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize) {
                     *pixel |= 0xff000000;
                 }
@@ -1498,35 +1498,51 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         }
         return;
     }
+    let whiteboard = command == crate::home::FULL_SCREEN_DRAW;
     let screen = if quiet {
         secondary()
     } else {
         placement::monitor(point)
     };
-    let Some(s) = screen else { return };
+    let Some(s) = screen else {
+        if whiteboard {
+            crate::tools::surface_notice("无法定位全屏画布所在的显示器");
+        }
+        return;
+    };
     let a = Area {
         x: s.left,
         y: s.top,
         w: s.right - s.left,
         h: s.bottom - s.top,
     };
-    let hidden = (!quiet).then(crate::home::hide_for_capture).flatten();
-    let pointer = if quiet {
-        None
+    let canvas = if whiteboard {
+        // The whole physical display is the initial crop, including on a
+        // monitor with a negative origin. Never grab the screen or pointer.
+        Canvas::allocate_dib(a, BitmapSource::Fill(255)).map(|mut c| {
+            c.editor.whiteboard = true;
+            c.selection = Area { x: 0, y: 0, ..a };
+            c.editing = true;
+            c
+        })
     } else {
-        pointer::Pointer::capture(a)
+        let hidden = (!quiet).then(crate::home::hide_for_capture).flatten();
+        let pointer = (!quiet).then(|| pointer::Pointer::capture(a)).flatten();
+        let mut canvas = Canvas::allocate(a, None);
+        if let Some(window) = hidden {
+            crate::home::show_after_capture(window);
+        }
+        if let Some(c) = &mut canvas {
+            c.editor.pointer = pointer;
+        }
+        canvas
     };
-    let canvas = Canvas::allocate(a, None);
-    if let Some(window) = hidden {
-        crate::home::show_after_capture(window);
-    }
     if let Some(mut c) = canvas {
         use crate::home::*;
-        c.editor.pointer = pointer;
         c.editor.skip_history_locked = !gallery::enabled();
         c.editor.skip_history = quiet;
         c.editor.show_picker = !quiet && !crate::STATE.with_borrow(|host| host.hide_picker);
-        if !quiet {
+        if !quiet && !whiteboard {
             c.editor.output = output_style::Style::preferred();
         }
         c.editor.auto_action = match command {
@@ -1546,7 +1562,16 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         let window = show(owner, quiet, c);
         if !quiet && !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
             shutter::play();
+        } else if whiteboard {
+            if CANVASES.with_borrow(|all| all.get(&window).is_some_and(|c| c.editor.whiteboard)) {
+                unsafe {
+                    DestroyWindow(window);
+                }
+            }
+            crate::tools::surface_notice("无法显示全屏画布，请检查显示器状态");
         }
+    } else if whiteboard {
+        crate::tools::surface_notice("无法创建全屏画布，请检查分辨率和可用内存");
     } else {
         crate::tools::surface_notice("无法截取当前屏幕");
     }

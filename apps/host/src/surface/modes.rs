@@ -206,7 +206,7 @@ fn printed(hwnd: HWND, rect: Area) -> Option<dib::Packed> {
     if unsafe { IsHungAppWindow(hwnd) } != 0 {
         return None;
     }
-    let canvas = Canvas::allocate_dib(rect, BitmapSource::Blank)?;
+    let canvas = Canvas::allocate_dib(rect, BitmapSource::Fill(0))?;
     unsafe {
         if PrintWindow(hwnd, canvas.dc, 2) == 0 || GdiFlush() == 0 {
             return None;

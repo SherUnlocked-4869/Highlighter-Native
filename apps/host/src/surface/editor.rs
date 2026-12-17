@@ -160,6 +160,7 @@ pub(super) struct Editor {
     text_origin: Option<Pt>,
     placing: Option<(Pt, bool)>,
     pub tool: Tool,
+    pub whiteboard: bool,
     pub auto_action: Option<Action>,
     pub fast_save: Option<bool>,
     pub skip_history: bool,
@@ -220,6 +221,7 @@ impl Editor {
     pub fn new_selection(&mut self) {
         *self = Self {
             tool: self.tool,
+            whiteboard: self.whiteboard,
             style: self.style,
             show_picker: self.show_picker,
             strip_dpi: self.strip_dpi,

@@ -25,6 +25,7 @@ const IDS: [i32; N] = [
     80,
     81,
     82,
+    83,
 ];
 const DEFAULTS: [u32; 3] = [
     (VK_F1 as u32) << 16,
