@@ -5,6 +5,7 @@ use general::label;
 use highlighter_host::settings::{self, data, diagnostics};
 use std::path::PathBuf;
 mod backups;
+mod bridge;
 
 #[derive(Default)]
 pub(super) struct System {
@@ -13,13 +14,14 @@ pub(super) struct System {
     preview: Option<gpui::SharedString>,
     pending: bool,
     backups: backups::Backups,
+    bridge: Option<bridge::Form>,
 }
 impl System {
     pub(super) fn allow_close(&mut self) -> bool {
         self.backups.allow_close()
     }
 
-    pub(super) fn show(&mut self) {
+    fn show(&mut self) {
         self.root = Some(
             settings::data_root()
                 .map(|p| p.display().to_string())
@@ -187,7 +189,7 @@ impl Home {
                 .when(!idle, |b| b.opacity(0.55).cursor_default())
         };
         container
-            .child(note("软件数据目录、本地备份与恢复、诊断和重置。"))
+            .child(note("软件数据目录、本地备份与恢复、翻译服务、诊断和重置。"))
             .child(title("软件数据"))
             .child(
                 self.spot("软件数据目录", row())
@@ -221,6 +223,8 @@ impl Home {
             )
             .child(title("本地备份与恢复"))
             .child(self.backup_card(cx))
+            .child(title("翻译服务（Index-Translate 代理）"))
+            .child(self.bridge_card(cx))
             .child(title("本地诊断"))
             .child(
                 self.spot("预览诊断信息", row())

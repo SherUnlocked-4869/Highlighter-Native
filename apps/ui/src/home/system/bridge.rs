@@ -1,0 +1,292 @@
+//! The original bridge controls live between backups and diagnostics.
+//! Opening the card asks the host for state only, even for an opted-in user.
+use super::*;
+use crate::home::toolbar::{entry, group};
+use highlighter_host::proxy::{self, Action, Config, Status};
+
+const PORT: &str = "端口";
+const BASE: &str = "上游 API 地址";
+const AUTO: &str = "随 Highlighter 启动";
+const ADDRESS: &str = "监听地址";
+const STATUS: &str = "代理状态";
+const COPY: &str = "沉浸式翻译配置";
+
+pub(super) struct Form {
+    saved: Config,
+    port: Entity<input::TextInput>,
+    base: Entity<input::TextInput>,
+    status: Option<Status>,
+    busy: bool,
+    changed: bool,
+    error: Option<&'static str>,
+}
+
+impl Form {
+    fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let loaded = Config::load();
+        let error = loaded.as_ref().err().copied();
+        let saved = loaded.unwrap_or_default();
+        let mut field = |name, hint, content| {
+            let field = input::field(cx, w, name, hint, 0, content);
+            field.update(cx, |f, _| f.compact = true);
+            cx.on_blur(&field.focus_handle(cx), w, |home, _, cx| {
+                home.save_bridge(None, None, cx);
+            })
+            .detach();
+            field
+        };
+        Self {
+            port: field(PORT, "8080", saved.port.to_string()),
+            base: field(
+                BASE,
+                "https://index-translate.bilibili.com/v1",
+                saved.api_base.clone(),
+            ),
+            saved,
+            status: None,
+            busy: false,
+            changed: false,
+            error,
+        }
+    }
+
+    fn store(
+        &mut self,
+        auto: Option<bool>,
+        lan: Option<bool>,
+        cx: &App,
+    ) -> Result<bool, &'static str> {
+        let config = Config {
+            port: self
+                .port
+                .read(cx)
+                .query()
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or("端口范围为 1 到 65535")?,
+            api_base: self.base.read(cx).query().trim().to_owned(),
+            auto_start: auto.unwrap_or(self.saved.auto_start),
+            lan: lan.unwrap_or(self.saved.lan),
+        };
+        if config == self.saved {
+            return Ok(false);
+        }
+        config.save()?;
+        if self.status.is_some_and(Status::running)
+            && (self.saved.port != config.port
+                || self.saved.lan != config.lan
+                || self.saved.api_base != config.api_base)
+        {
+            self.changed = true;
+        }
+        self.saved = config;
+        Ok(true)
+    }
+
+    fn endpoint(&self) -> String {
+        match self.status {
+            Some(Status::Running { port, .. }) => format!("http://127.0.0.1:{port}/v1"),
+            _ => self.saved.endpoint(),
+        }
+    }
+}
+
+impl System {
+    pub(in crate::home) fn bridge_field(&self, label: &str) -> Option<&Entity<input::TextInput>> {
+        let form = self.bridge.as_ref()?;
+        match label {
+            PORT => Some(&form.port),
+            BASE => Some(&form.base),
+            _ => None,
+        }
+    }
+}
+
+impl Home {
+    pub(in crate::home) fn show_system(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.system.show();
+        self.system.bridge.get_or_insert_with(|| Form::new(w, cx));
+        self.bridge_command(Action::Status, cx);
+    }
+
+    fn bridge_command(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.system.bridge else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        form.busy = true;
+        cx.notify();
+        cx.spawn(async move |home, cx| {
+            let status = cx
+                .background_spawn(async move { proxy::control(action) })
+                .await;
+            let _ = home.update(cx, |home, cx| {
+                let Some(form) = &mut home.system.bridge else {
+                    return;
+                };
+                form.busy = false;
+                form.status = Some(status);
+                if let Status::Running { port, lan } = status {
+                    form.changed |= port != form.saved.port || lan != form.saved.lan;
+                } else {
+                    form.changed = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_bridge(
+        &mut self,
+        auto: Option<bool>,
+        lan: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(form) = &mut self.system.bridge else {
+            return false;
+        };
+        let saved = form.store(auto, lan, cx);
+        form.error = saved.err();
+        if saved == Ok(true) && self.page == 8 {
+            self.message = Some("翻译服务设置已保存");
+        }
+        cx.notify();
+        saved.is_ok()
+    }
+
+    fn bridge_address(&mut self, lan: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.system.pending
+            || self
+                .system
+                .bridge
+                .as_ref()
+                .is_none_or(|f| f.busy || f.saved.lan == lan)
+        {
+            return;
+        }
+        if !lan {
+            self.save_bridge(None, Some(false), cx);
+            return;
+        }
+        let response = w.prompt(gpui::PromptLevel::Warning,
+            "允许局域网设备访问翻译代理？",
+            Some("0.0.0.0 会监听所有网络接口。代理不校验客户端身份，能连接的设备均可提交请求。仅本机使用时请保留 127.0.0.1。"),
+            &["允许局域网访问", "取消"], cx);
+        self.system.pending = true;
+        cx.spawn(async move |home, cx| {
+            let allowed = matches!(response.await, Ok(0));
+            let _ = home.update(cx, |home, cx| {
+                home.system.pending = false;
+                if allowed {
+                    home.save_bridge(None, Some(true), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn bridge_input(
+        &self,
+        name: &'static str,
+        detail: &'static str,
+        field: &Entity<input::TextInput>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let input = field.clone();
+        self.spot(name, entry(false))
+            .child(label(name, detail))
+            .child(
+                div()
+                    .min_w_0()
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0xd7e1ec))
+                    .bg(rgb(0xffffff))
+                    .when(name == PORT, |d| d.w(px(96.)))
+                    .when(name == BASE, |d| d.w(gpui::relative(0.47)))
+                    .capture_key_down(cx.listener(move |home, ev: &KeyDownEvent, w, cx| {
+                        if ev.keystroke.key == "enter" && !input.read(cx).composing() {
+                            w.focus(&home.focus, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(field.clone()),
+            )
+    }
+
+    pub(super) fn bridge_card(&self, cx: &Context<Self>) -> Div {
+        let Some(form) = self.system.bridge.as_ref() else {
+            return group();
+        };
+        let running = form.status.is_some_and(Status::running);
+        let busy = form.busy || self.system.pending;
+        let (state, detail) = match form.status {
+            None => ("正在读取…", String::new()),
+            Some(Status::Error(reason)) => ("启动或停止失败", reason.to_owned()),
+            Some(status) => {
+                let mut detail = form.endpoint();
+                if matches!(status, Status::Running { lan: true, .. }) {
+                    detail.push_str(" · 局域网可访问");
+                }
+                (if running { "运行中" } else { "未运行" }, detail)
+            }
+        };
+        let automatic = form.saved.auto_start;
+        let lan = form.saved.lan;
+        let host_button = |id, name, all| {
+            control(id, name, lan == all)
+                .tab_index(0)
+                .when(busy, |b| b.opacity(0.55).cursor_default())
+                .on_click(cx.listener(move |home, _, w, cx| home.bridge_address(all, w, cx)))
+        };
+        group()
+            .child(self.spot(STATUS, entry(false))
+                .child(div().flex_1().min_w_0().child(STATUS).child(note(detail)))
+                .child(note(if form.busy && form.status.is_some() { "正在切换…" } else { state })
+                    .text_color(rgb(if running { 0x15803d } else { 0x637486 })))
+                .child(control("proxy-toggle", if running { "停止代理" } else { "启动代理" }, !running)
+                    .tab_index(0).when(busy, |b| b.opacity(0.55).cursor_default())
+                    .on_click(cx.listener(move |home, _, _, cx| {
+                        if busy { return; }
+                        if running {
+                            home.bridge_command(Action::Stop, cx);
+                        } else if home.save_bridge(None, None, cx) {
+                            home.bridge_command(Action::Start, cx);
+                        }
+                    }))))
+            .when(form.changed, |d| d.child(note("当前仍在使用启动时的地址和端口，停止并重新启动代理后应用新配置。")))
+            .when_some(form.error, |d, error| d.child(note(error).text_color(rgb(0xb42318))))
+            .child(self.spot(AUTO, entry(false))
+                .child(label(AUTO, ""))
+                .child(switch("proxy-auto", AUTO, automatic).tab_index(0)
+                    .on_click(cx.listener(move |home, _, _, cx| {
+                        if !home.system.pending { home.save_bridge(Some(!automatic), None, cx); }
+                    }))))
+            .child(self.bridge_input(PORT, "改动后需同步修改沉浸式翻译的接口地址。", &form.port, cx))
+            .child(self.spot(ADDRESS, entry(false))
+                .child(label(ADDRESS, "建议使用 127.0.0.1。选择 0.0.0.0 将向局域网开放无鉴权接口。"))
+                .child(host_button("proxy-local", "127.0.0.1", false))
+                .child(host_button("proxy-lan", "0.0.0.0", true)))
+            .child(self.bridge_input(BASE, "留空使用内置云端接口。网页正文和客户端提供的授权信息会发往此地址。", &form.base, cx))
+            .child(self.spot(COPY, entry(true))
+                .child(label(COPY, "复制接口地址、模型名与 API Key 的填写说明。"))
+                .child(control("proxy-copy", "复制配置", false).tab_index(0)
+                    .on_click(cx.listener(move |home, _, _, cx| {
+                        if busy || !home.save_bridge(None, None, cx) { return; }
+                        let Some(form) = &home.system.bridge else { return };
+                        let address = form.endpoint();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
+                            "翻译服务：OpenAI 兼容\n接口地址：{address}\n模型：{}\nAPI Key：任意字符串（如 index）\n最大请求频率：3~5", proxy::MODEL)));
+                        home.message = Some("配置已复制到剪贴板");
+                        cx.notify();
+                    }))))
+    }
+}
