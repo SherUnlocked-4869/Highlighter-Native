@@ -1,8 +1,12 @@
-//! A single image export in flight for the host. Closing a pin detaches only feedback.
+//! Closing a pin cancels pending table OCR, never a file write already requested.
 use super::*;
 pub(crate) mod file;
 use crate::table::Workbook;
 pub(super) mod pdf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{fs, os::windows::fs::MetadataExt, thread};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -17,6 +21,7 @@ struct Job {
     window: HWND,
     success: &'static str,
     close_on_success: bool,
+    table_cancel: Option<Arc<AtomicBool>>,
     worker: thread::JoinHandle<Result<Completed, &'static str>>,
 }
 thread_local! {
@@ -133,6 +138,7 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
             }
             ACTIVE.set(Some(Job {
                 window: hwnd,
+                table_cancel: None,
                 success: if pdf {
                     "已导出 PDF"
                 } else {
@@ -200,7 +206,7 @@ pub(super) fn document_job(
     success: &'static str,
     run: impl FnOnce() -> Result<Option<Workbook>, &'static str> + Send + 'static,
 ) -> Outcome {
-    schedule(hwnd, success, move || {
+    schedule(hwnd, success, None, move || {
         run().map(|book| book.map_or(Completed::File, Completed::Table))
     })
 }
@@ -210,12 +216,13 @@ pub(super) fn history_job(
     success: &'static str,
     run: impl FnOnce() -> Result<gallery::Saved, &'static str> + Send + 'static,
 ) -> Outcome {
-    schedule(hwnd, success, move || run().map(Completed::History))
+    schedule(hwnd, success, None, move || run().map(Completed::History))
 }
 
 fn schedule(
     hwnd: HWND,
     success: &'static str,
+    table_cancel: Option<Arc<AtomicBool>>,
     run: impl FnOnce() -> Result<Completed, &'static str> + Send + 'static,
 ) -> Outcome {
     if ACTIVE.with_borrow(|job| {
@@ -234,6 +241,7 @@ fn schedule(
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
+                table_cancel,
                 success,
                 close_on_success: false,
                 worker,
@@ -254,11 +262,12 @@ pub(super) fn table(hwnd: HWND) {
         feedback(hwnd, Err("无法读取图片"), "");
         return;
     };
+    let cancel = Arc::new(AtomicBool::new(false));
     feedback(
         hwnd,
-        document_job(hwnd, "表格已保存", move || {
+        schedule(hwnd, "表格已保存", Some(cancel.clone()), move || {
             let (w, h, pixels) = image.frame();
-            Workbook::recognize(w, h, pixels, true).map(Some)
+            Workbook::recognize(w, h, pixels, true, &cancel).map(Completed::Table)
         }),
         "正在识别表格…",
     );
@@ -390,12 +399,18 @@ pub(super) fn detach(hwnd: HWND) {
             && job.window == hwnd
         {
             job.window = null_mut();
+            if let Some(cancel) = &job.table_cancel {
+                cancel.store(true, Ordering::Release);
+            }
         }
     });
 }
 
 pub(crate) fn finish_export() {
     if let Some(job) = ACTIVE.take() {
+        if let Some(cancel) = &job.table_cancel {
+            cancel.store(true, Ordering::Release);
+        }
         let _ = job.worker.join();
     }
 }

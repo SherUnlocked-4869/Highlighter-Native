@@ -133,6 +133,7 @@ struct Editor {
     profile: Option<Profile>,
     boxes: bool,
     analyzing: bool,
+    stop_analysis: Arc<AtomicBool>,
     version: u64,
     status: Status,
     amount: Entity<input::TextInput>,
@@ -140,6 +141,12 @@ struct Editor {
     pending: bool,
     export: Option<Arc<AtomicBool>>,
     retry: Option<(PathBuf, Vec<usize>)>,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.stop_analysis.store(true, Ordering::Release);
+    }
 }
 
 pub(super) fn launch() {
@@ -224,6 +231,7 @@ impl Editor {
             profile: None,
             boxes: false,
             analyzing: false,
+            stop_analysis: Arc::default(),
             version: 0,
             status: "".into(),
             pending: false,
@@ -235,6 +243,9 @@ impl Editor {
         editor
     }
     fn analyze(&mut self, cx: &mut Context<Self>) {
+        self.stop_analysis.store(true, Ordering::Release);
+        self.stop_analysis = Arc::default();
+        let stop = self.stop_analysis.clone();
         let version = self.version;
         let source = self.source.thumbnail.clone();
         let [w, h] = self.source.thumb_size;
@@ -245,7 +256,7 @@ impl Editor {
             let result = cx
                 .background_spawn(async move {
                     let pixels = RgbaImage::from_raw(w, h, source.as_bytes(0)?.to_owned())?;
-                    Some(Profile::analyze(&pixels, dim))
+                    Profile::analyze(&pixels, dim, &stop)
                 })
                 .await;
             let _ = editor.update(cx, |this, cx| {

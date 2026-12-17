@@ -1,117 +1,58 @@
 //! Bounded, local table extraction. The workbook uses inline strings so
 //! leading zeroes, long IDs and formula-like text are always preserved as text.
 mod xlsx;
-pub(crate) use xlsx::zip;
 use crate::surface::export::file;
-use std::path::PathBuf;
-use windows::{
-    Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
-    Storage::Streams::DataWriter,
-    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use windows_sys::Win32::Foundation::HWND;
+pub(crate) use xlsx::zip;
 type Result<T> = std::result::Result<T, &'static str>;
 const NONE: &str = "未识别到至少两行两列的表格";
 const LIMIT: &str = "表格过大，请缩小识别范围";
-const INVALID: &str = "表格识别失败，原图已保留";
-
-struct Runtime;
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        unsafe {
-            RoUninitialize();
-        }
-    }
-}
 
 pub struct Workbook(Vec<u8>);
 impl Workbook {
-    pub fn recognize(w: u32, h: u32, pixels: &[u8], bottom_up: bool) -> Result<Self> {
-        let rows = grid(Self::words(w, h, pixels, bottom_up)?)?;
+    pub fn recognize(
+        w: u32,
+        h: u32,
+        pixels: &[u8],
+        bottom_up: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let blocks =
+            crate::local_ocr::regions_bgra(w, h, pixels, bottom_up, cancel).map_err(|reason| {
+                match reason {
+                    "文字过多，请缩小识字范围" | "超过本机识别尺寸限制" => {
+                        LIMIT
+                    }
+                    "识字失败，原图已保留" => "表格识别失败，原图已保留",
+                    "识别已取消" => "表格识别已取消",
+                    other => other,
+                }
+            })?;
+        let mut cells = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let Some([left, top, right, bottom]) = block.bounds else {
+                continue;
+            };
+            if block.text.len() > 32767 {
+                return Err(LIMIT);
+            }
+            cells.push(Cell {
+                x: left as f32,
+                end: right as f32,
+                mid: (top + bottom) as f32 * 0.5,
+                height: (bottom - top) as f32,
+                text: block.text,
+            });
+        }
+        let rows = grid(cells)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("表格识别已取消");
+        }
         Ok(Self(xlsx::encode(&rows)))
-    }
-    pub fn word_boxes(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<[f32; 4]>> {
-        Self::words(w, h, bgra, false).map(|cells| {
-            cells
-                .into_iter()
-                .map(|c| [c.x, c.mid - c.height * 0.5, c.end, c.mid + c.height * 0.5])
-                .collect()
-        })
-    }
-    fn words(w: u32, h: u32, pixels: &[u8], bottom_up: bool) -> Result<Vec<Cell>> {
-        if !crate::settings::enabled(crate::settings::OCR) {
-            return Err("请在「通用 → 功能模块」启用文本识别");
-        }
-        if w == 0
-            || h == 0
-            || u64::from(w) * u64::from(h) > 9_000_000
-            || pixels.len() != w as usize * h as usize * 4
-        {
-            return Err(LIMIT);
-        }
-        unsafe {
-            RoInitialize(RO_INIT_MULTITHREADED).map_err(|_| INVALID)?;
-        }
-        let _runtime = Runtime;
-        if w.max(h) > OcrEngine::MaxImageDimension().map_err(|_| INVALID)? {
-            return Err(LIMIT);
-        }
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-            .map_err(|_| "未找到可用的 Windows OCR 语言")?;
-        let buffer = DataWriter::new().map_err(|_| INVALID)?;
-        let mut row = vec![0; w as usize];
-        for y in 0..h {
-            let index = if bottom_up { h - y - 1 } else { y } as usize * w as usize * 4;
-            for (gray, pixel) in row.iter_mut().zip(pixels[index..].chunks_exact(4)) {
-                *gray = ((77 * u32::from(pixel[2])
-                    + 150 * u32::from(pixel[1])
-                    + 29 * u32::from(pixel[0])
-                    + 128)
-                    >> 8) as u8;
-            }
-            buffer.WriteBytes(&row).map_err(|_| INVALID)?;
-        }
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-            &buffer.DetachBuffer().map_err(|_| INVALID)?,
-            BitmapPixelFormat::Gray8,
-            w as i32,
-            h as i32,
-        )
-        .map_err(|_| INVALID)?;
-        let result = engine
-            .RecognizeAsync(&bitmap)
-            .and_then(|op| op.join())
-            .map_err(|_| INVALID)?;
-        let lines = result.Lines().map_err(|_| INVALID)?;
-        let mut cells = Vec::new();
-        let mut length = 0;
-        for i in 0..lines.Size().map_err(|_| INVALID)? {
-            let words = lines
-                .GetAt(i)
-                .and_then(|l| l.Words())
-                .map_err(|_| INVALID)?;
-            for j in 0..words.Size().map_err(|_| INVALID)? {
-                let word = words.GetAt(j).map_err(|_| INVALID)?;
-                let r = word.BoundingRect().map_err(|_| INVALID)?;
-                let text = word.Text().map_err(|_| INVALID)?.to_string();
-                if text.trim().is_empty() || r.Height <= 0. || r.Width <= 0. {
-                    continue;
-                }
-                length += text.len();
-                if length > 262144 || cells.len() >= 12000 {
-                    return Err(LIMIT);
-                }
-                cells.push(Cell {
-                    x: r.X,
-                    end: r.X + r.Width,
-                    mid: r.Y + r.Height * 0.5,
-                    height: r.Height,
-                    text,
-                });
-            }
-        }
-        Ok(cells)
     }
     pub fn choose(hwnd: HWND) -> Result<Option<PathBuf>> {
         file::choose_format(hwnd, "xlsx")

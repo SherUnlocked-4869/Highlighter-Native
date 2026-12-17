@@ -44,14 +44,35 @@ pub fn recognize_bgra(
     Image::bgra(w, h, pixels, bottom_up, region, cancel)?.recognize(cancel)
 }
 
+// Paddle's localized text blocks are used directly. On Windows, preserve
+// individual words so the space between table cells remains available.
+pub fn regions_bgra(
+    w: u32,
+    h: u32,
+    pixels: &[u8],
+    bottom_up: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<Line>> {
+    allowed(cancel)?;
+    Image::bgra(w, h, pixels, bottom_up, [0, 0, w, h], cancel)?.read(cancel, windows_ocr::words)
+}
+
 impl Image {
     pub fn recognize(&self, cancel: &AtomicBool) -> Result<Vec<Line>> {
+        self.read(cancel, windows_ocr::recognize)
+    }
+
+    fn read(
+        &self,
+        cancel: &AtomicBool,
+        fallback: fn(&Image, &AtomicBool) -> Result<Vec<Line>>,
+    ) -> Result<Vec<Line>> {
         allowed(cancel)?;
         let lines = match paddle::recognize(self, cancel) {
             Some(result) => result?,
             None => {
                 allowed(cancel)?;
-                windows_ocr::recognize(self, cancel)?
+                fallback(self, cancel)?
             }
         };
         allowed(cancel)?;

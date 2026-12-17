@@ -1,5 +1,6 @@
 //! Cut coordinates are always boundaries between original source pixels.
 //! The preview and the PNG writer use the same ordered half-open rectangles.
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct Profile {
     pub boxes: Vec<[u32; 4]>,
@@ -9,20 +10,34 @@ pub(super) struct Profile {
 }
 
 impl Profile {
-    pub fn analyze(image: &image::RgbaImage, dim: [u32; 2]) -> Self {
+    pub fn analyze(image: &image::RgbaImage, dim: [u32; 2], stop: &AtomicBool) -> Option<Self> {
         let preview = [image.width(), image.height()];
-        let words =
-            highlighter_host::table::Workbook::word_boxes(preview[0], preview[1], image.as_raw());
+        // The GPUI preview is stored in top-down BGRA, even though the
+        // image buffer type is RgbaImage.
+        let words = highlighter_host::local_ocr::regions_bgra(
+            preview[0],
+            preview[1],
+            image.as_raw(),
+            false,
+            stop,
+        );
+        if stop.load(Ordering::Acquire) {
+            return None;
+        }
         let ocr = words.is_ok();
         let boxes: Vec<[u32; 4]> = words
             .unwrap_or_default()
             .into_iter()
+            .filter_map(|word| word.bounds)
             .map(|rect| {
                 std::array::from_fn(|i| {
                     let d = i % 2;
-                    (rect[i] * dim[d] as f32 / preview[d] as f32)
-                        .round()
-                        .clamp(0., dim[d] as f32) as u32
+                    let edge = rect[i] * dim[d];
+                    if i < 2 {
+                        edge / preview[d]
+                    } else {
+                        edge.div_ceil(preview[d])
+                    }
                 })
             })
             .collect();
@@ -32,6 +47,9 @@ impl Profile {
         for d in 0..2 {
             let mut start = 0;
             for pos in 0..=preview[d] {
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
                 let flat = pos < preview[d] && {
                     let mut lo = [255u8; 3];
                     let mut hi = [0u8; 3];
@@ -78,12 +96,12 @@ impl Profile {
                 })
                 .collect()
         });
-        Self {
+        Some(Self {
             boxes,
             ocr,
             gaps,
             forbidden,
-        }
+        })
     }
     pub fn unsafe_at(&self, d: usize, pos: u32) -> bool {
         self.forbidden[d][pos as usize]
