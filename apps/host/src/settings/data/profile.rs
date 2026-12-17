@@ -15,6 +15,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         "Theme",
         "MainColor",
         "BorderRadius",
+        "SkinOpacity",
         "Tools",
         "ToolbarLayout",
         "Clipboard",
@@ -51,6 +52,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
             ("SelectionMask", 96),
             ("ScreenshotWatermark", 2048),
             ("ScreenshotNameTemplate", 1024),
+            ("CustomCss", crate::settings::skin::MAX_CSS_BYTES),
         ]
         .map(|(name, limit)| (name.to_owned(), limit)),
     )
@@ -185,6 +187,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
                 "AIProvidersV1",
                 "ScreenshotExportDirectory",
                 "LastScreenshotDirectory",
+                "SkinPath",
             ]
             .iter()
             .all(|name| set_value(key, name, REG_BINARY, None))
