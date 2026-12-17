@@ -217,6 +217,11 @@ impl Preview {
             .iter()
             .any(|s| s.module != Module::Settings && s.count > 0)
     }
+    pub fn open(&self) -> Result<(), &'static str> {
+        let path = gallery::checked_local(&self.path).map_err(|_| LOCAL)?;
+        let _guard = files::lock(&path).map_err(|_| INVALID)?;
+        open_directory(&path)
+    }
 }
 
 fn key(path: &Path) -> Result<PathBuf, &'static str> {
@@ -272,8 +277,7 @@ pub fn create(
         external: false,
     };
     info.validate()?;
-    let path = target.join(backup_name());
-    let mut stage = Stage::new(path.clone(), true)?;
+    let mut sources = Vec::new();
     for &module in &info.modules {
         checkpoint(cancel)?;
         if module == Module::Settings {
@@ -291,8 +295,22 @@ pub fn create(
             (root.join(module.folder()), String::new())
         };
         if let Some(library) = Library::collect(module, dir, prefix, cancel)? {
-            library.copy(&mut stage, &mut info.files, cancel)?;
+            sources.push(library);
         }
+    }
+    let count = sources.iter().map(|lib| lib.sizes().len()).sum::<usize>();
+    if count == 0 && info.settings.is_none() {
+        return Err("所选模块没有可备份的记录。");
+    }
+    if count > files::MAX_FILES {
+        return Err("本次备份文件太多，请分模块备份。");
+    }
+    files::space(&target, sources.iter().flat_map(|lib| lib.sizes()))?;
+    checkpoint(cancel)?;
+    let path = target.join(backup_name());
+    let mut stage = Stage::new(path.clone(), true)?;
+    for library in sources {
+        library.copy(&mut stage, &mut info.files, cancel)?;
     }
     info.validate()?;
     checkpoint(cancel)?;
@@ -352,6 +370,14 @@ pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &
     }
     if let Some(folder) = &dest {
         check_destination(&preview.path, folder)?;
+        files::space(
+            folder,
+            preview
+                .modules
+                .iter()
+                .filter(|s| s.module != Module::Settings)
+                .map(|s| s.bytes),
+        )?;
     }
     let request = Restore {
         source: preview.path.clone(),

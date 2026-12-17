@@ -237,17 +237,17 @@ impl Library {
         }))
     }
 
+    pub fn sizes(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.files.values().map(|(_, m)| m.bytes)
+    }
+
     pub fn copy(
         &self,
         stage: &mut Stage,
         entries: &mut Vec<Entry>,
         cancel: &AtomicBool,
     ) -> Result<(), &'static str> {
-        if self.files.len() + entries.len() > MAX_FILES {
-            return Err("本次备份文件太多，请分模块备份。");
-        }
         if !self.files.is_empty() {
-            space(&stage.root, self.files.values().map(|(_, m)| m.bytes))?;
             stage.folder(self.module)?;
         }
         for (name, (path, meta)) in &self.files {

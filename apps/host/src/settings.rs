@@ -200,9 +200,13 @@ fn ensure_directory(root: &Path) -> io::Result<()> {
 }
 
 pub fn open_root() -> Result<(), &'static str> {
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let root = data_root().map_err(|_| "无法确定软件数据目录")?;
     ensure_directory(&root).map_err(|_| "无法访问软件数据目录")?;
+    open_directory(&root)
+}
+
+fn open_directory(root: &Path) -> Result<(), &'static str> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let dir: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
     let opened = unsafe {
         ShellExecuteW(
@@ -216,7 +220,7 @@ pub fn open_root() -> Result<(), &'static str> {
     };
     (opened as isize > 32)
         .then_some(())
-        .ok_or("无法打开软件数据目录")
+        .ok_or("无法打开文件夹")
 }
 
 // Only lifecycle events, never window titles, paths or user content.

@@ -147,7 +147,7 @@ fn preview_card(info: &Preview) -> Div {
                 .child(note(value)),
         );
     }
-    if info.external {
+    if info.external && info.has(Module::Captures) {
         card = card.child(note(
             "包含外部截图历史。恢复后从新数据目录读取，原外部目录保留。",
         ));
@@ -240,12 +240,9 @@ impl Home {
             cx.notify();
             return;
         };
-        if job == Job::Restore && state.preview.as_ref().is_some_and(|p| p.path == folder) {
-            // The retiring host verifies every file while copying it. Use
-            // exactly this preview instead of silently approving a newer one.
-            self.confirm_restore(w, cx);
-            return;
-        }
+        // Recheck on Restore before closing any work. The host also binds
+        // the actual copy to the manifest approved in the prompt.
+        let previous = state.preview.as_ref().map(|p| p.checksum.clone());
         let external = state.external.clone();
         if !create {
             state.preview = None;
@@ -281,6 +278,7 @@ impl Home {
                 match result {
                     Err(reason) => this.message = Some(reason),
                     Ok(preview) => {
+                        let changed = previous.is_some_and(|hash| hash != preview.checksum);
                         state.source = Some(preview.path.clone());
                         state.preview = Some(preview);
                         this.message = Some(if create {
@@ -289,7 +287,11 @@ impl Home {
                             "备份校验完成。"
                         });
                         if job == Job::Restore && this.page == 8 {
-                            this.confirm_restore(w, cx);
+                            if changed {
+                                this.message = Some("备份已变化，请核对新预览后再恢复。");
+                            } else {
+                                this.confirm_restore(w, cx);
+                            }
                         }
                     }
                 }
@@ -481,6 +483,24 @@ impl Home {
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.backup_picker(which, w, cx)),
                             ),
+                    )
+                    .when(
+                        which == Location::Source && state.preview.is_some(),
+                        |line| {
+                            line.child(
+                                control("open-backup-folder", "打开", false)
+                                    .tab_index(0)
+                                    .when(!idle, |d| d.opacity(0.55).cursor_default())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.system.pending
+                                            && let Some(preview) = &this.system.backups.preview
+                                        {
+                                            this.message = preview.open().err();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        },
                     )
                     .when(which == Location::External, |line| {
                         line.child(
