@@ -647,9 +647,55 @@ impl Canvas {
         }
     }
 
+    // The whiteboard opens already selected. Its size chip follows the
+    // crop without putting the regular shortcut guide across the drawing.
+    pub(in crate::surface) fn size_chip_bounds(&self, area: Area) -> RECT {
+        let dpi = self.editor.strip_dpi.max(96);
+        let px = |v| (v * dpi + 48) / 96;
+        let margin = px(4);
+        let height = px(25);
+        let width = 160 + px(16);
+        let left = area
+            .x
+            .clamp(margin, (self.screen.w - width - margin).max(margin));
+        let top = (area.y - px(27)).max(margin);
+        RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    fn size_chip(&self, dc: HDC) {
+        let area = self.preview();
+        let mut bounds = self.size_chip_bounds(area);
+        unsafe {
+            if RectVisible(dc, &bounds) == 0 {
+                return;
+            }
+            let dpi = self.editor.strip_dpi.max(96);
+            let dip = |v| (v * 96 + dpi / 2) / dpi;
+            let mut label = wide(&format!("{} × {}", dip(area.w), dip(area.h)));
+            let mut size = windows_sys::Win32::Foundation::SIZE::default();
+            if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
+                return;
+            }
+            bounds.right = bounds.right.min(bounds.left + size.cx + 16 * dpi / 96);
+            round(dc, bounds, 0x3d3d3d, 0x3d3d3d, 10 * dpi / 96);
+            SetTextColor(dc, 0xffffff);
+            DrawTextW(
+                dc,
+                label.as_mut_ptr(),
+                -1,
+                &mut bounds,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+    }
+
     pub(in crate::surface) fn toolbar(&self, dc: HDC) {
-        if self.pinned || !self.editing || self.editor.hide_tools || self.editor.adjusting.is_some()
-        {
+        if self.pinned || !self.editing || self.editor.hide_tools {
             return;
         }
         unsafe {
@@ -659,6 +705,13 @@ impl Canvas {
             }
             dib::select_caption_font(dc);
             SetBkMode(dc, TRANSPARENT as _);
+            if self.editor.whiteboard {
+                self.size_chip(dc);
+            }
+            if self.editor.adjusting.is_some() {
+                RestoreDC(dc, saved);
+                return;
+            }
             let layout = self.strip();
             let a = layout.outer;
             round(

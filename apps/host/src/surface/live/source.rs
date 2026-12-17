@@ -194,9 +194,13 @@ fn confirm(hwnd: HWND, src: Source) -> bool {
 }
 
 pub(in crate::surface) fn prepare(hwnd: HWND) -> Option<Source> {
+    if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.whiteboard)) {
+        notice(hwnd, "全屏画布不支持实时贴图，请使用区域截图");
+        return None;
+    }
     let selected = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        (!c.editor.marked() && !c.editor.whiteboard && c.editor.reedit.is_none() && !c.pinned)
+        (!c.editor.marked() && c.editor.reedit.is_none() && !c.pinned)
             .then_some((c.bmp, c.screen, c.selection))
     });
     let Some((token, screen, a)) = selected else {

@@ -244,6 +244,47 @@ impl Canvas {
         }
     }
 
+    fn draw_guide(&self, dc: HDC, a: Area) {
+        let label = if self.editing {
+            let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
+                "拖动标注或手柄调整    Delete 删除    "
+            } else if self.editor.adjusting.is_some() {
+                "松开确认    Esc 取消调整    "
+            } else if self.editor.marked() {
+                "Esc 退出    "
+            } else {
+                "拖边角调整    Ctrl+拖动移动    Esc 退出    "
+            };
+            wide(&format!(
+                "{} × {}    {adjust}F8 文字定位    Shift+单击 新增文字    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+S 保存",
+                a.w, a.h
+            ))
+        } else {
+            wide(match self.editor.auto_action {
+                Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
+                Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
+                Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
+                Some(Action::Qr) => "拖动框选后识别二维码    Esc 取消",
+                Some(Action::Long) => "拖动框选后开始长截图    Esc 取消",
+                Some(Action::Copy) => "拖动框选后复制    Esc 取消",
+                Some(Action::Pin) => "拖动框选后贴图    Esc 取消",
+                Some(Action::Save) if self.editor.fast_save == Some(true) => {
+                    "拖动框选后快速保存    Esc 取消"
+                }
+                Some(Action::Save) => "拖动框选后另存为    Esc 取消",
+                _ => {
+                    "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车复制    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出"
+                }
+            })
+        };
+        unsafe {
+            dib::select_caption_font(dc);
+            SetBkColor(dc, 0x302118);
+            SetTextColor(dc, 0xffffff);
+            TextOutW(dc, 18, 18, label.as_ptr(), label.len() as i32 - 1);
+        }
+    }
+
     fn draw(&self, dc: HDC, crop: bool) -> bool {
         let a = if crop { self.selection } else { self.preview() };
         unsafe {
@@ -260,42 +301,9 @@ impl Canvas {
                 return false;
             }
             if !crop && !self.editor.hide_tools {
-                let label = if self.editing {
-                    let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
-                        "拖动标注或手柄调整    Delete 删除    "
-                    } else if self.editor.adjusting.is_some() {
-                        "松开确认    Esc 取消调整    "
-                    } else if self.editor.marked() {
-                        "Esc 退出    "
-                    } else {
-                        "拖边角调整    Ctrl+拖动移动    Esc 退出    "
-                    };
-                    wide(&format!(
-                        "{} × {}    {adjust}F8 文字定位    Shift+单击 新增文字    F2 画笔    F3 矩形    F4 箭头    F5 遮挡    F6 重选    F7 隐藏工具    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+S 保存",
-                        a.w, a.h
-                    ))
-                } else {
-                    wide(match self.editor.auto_action {
-                        Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
-                        Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
-                        Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
-                        Some(Action::Qr) => "拖动框选后识别二维码    Esc 取消",
-                        Some(Action::Long) => "拖动框选后开始长截图    Esc 取消",
-                        Some(Action::Copy) => "拖动框选后复制    Esc 取消",
-                        Some(Action::Pin) => "拖动框选后贴图    Esc 取消",
-                        Some(Action::Save) if self.editor.fast_save == Some(true) => {
-                            "拖动框选后快速保存    Esc 取消"
-                        }
-                        Some(Action::Save) => "拖动框选后另存为    Esc 取消",
-                        _ => {
-                            "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车复制    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出"
-                        }
-                    })
-                };
-                dib::select_caption_font(dc);
-                SetBkColor(dc, 0x302118);
-                SetTextColor(dc, 0xffffff);
-                TextOutW(dc, 18, 18, label.as_ptr(), label.len() as i32 - 1);
+                if !self.editor.whiteboard || !self.editing {
+                    self.draw_guide(dc, a);
+                }
                 SelectObject(dc, GetStockObject(DC_PEN));
                 SetDCPenColor(dc, self.editor.overlay.outline);
                 SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -1027,13 +1035,18 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             wp & CTRL_HELD != 0 || (selecting && inside && !c.editor.marked()),
                         ) {
                             adjusting = c.editor.adjusting.is_some();
-                        } else if (a.x..a.x + a.w).contains(&p.0) && (a.y..a.y + a.h).contains(&p.1)
-                        {
+                        } else if inside {
                             if c.editor.tool == Tool::Text {
                                 c.editor.begin_text(a, p, wp & SHIFT_HELD != 0);
                             } else if c.begin_stroke(hwnd, p) {
                                 return;
                             }
+                        } else if c.editor.whiteboard && selecting && c.adjustable() {
+                            // A press outside the crop, away from its resize grips,
+                            // starts another crop on the same blank bitmap.
+                            c.replace_selection(Area::default());
+                            c.anchor = Some(p);
+                            c.selection = area(p, p, c.screen);
                         }
                         InvalidateRect(hwnd, null_mut(), 0);
                     } else {
@@ -1086,17 +1099,22 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         redraw = c.track_adjust(p, msg == WM_LBUTTONUP, valid);
                         if redraw && valid && msg == WM_MOUSEMOVE {
                             mask::moved(hwnd, before, c.preview());
-                            // Changing the size can shift all the shortcut text.
-                            InvalidateRect(
-                                hwnd,
-                                &RECT {
-                                    left: 0,
-                                    top: 0,
-                                    right: c.screen.w,
-                                    bottom: 64,
-                                },
-                                0,
-                            );
+                            if c.editor.whiteboard {
+                                InvalidateRect(hwnd, &c.size_chip_bounds(before), 0);
+                                InvalidateRect(hwnd, &c.size_chip_bounds(c.preview()), 0);
+                            } else {
+                                // Changing the size can shift all the shortcut text.
+                                InvalidateRect(
+                                    hwnd,
+                                    &RECT {
+                                        left: 0,
+                                        top: 0,
+                                        right: c.screen.w,
+                                        bottom: 64,
+                                    },
+                                    0,
+                                );
+                            }
                             redraw = false;
                         }
                     } else if let Some(start) = c.anchor {
