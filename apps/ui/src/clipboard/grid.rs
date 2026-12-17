@@ -465,9 +465,15 @@ impl Panel {
         }
     }
     pub(super) fn scroll_anchor(&self, anchor: ListOffset) {
+        let item_ix = self.grid.line_of(anchor.item_ix);
+        // A removed photo can leave a shorter text line at the same spot.
+        // Keep its first surviving pixel inside the viewport.
+        let offset = self.grid.tops.get(item_ix..=item_ix + 1).map_or(px(0.), |y| {
+            anchor.offset_in_item.clamp(px(0.), px((y[1] - y[0] - 1.).max(0.)))
+        });
         self.list.scroll_to(ListOffset {
-            item_ix: self.grid.line_of(anchor.item_ix),
-            ..anchor
+            item_ix,
+            offset_in_item: offset,
         });
     }
     pub(super) fn resize_grid(&mut self, w: &Window, resizing: bool) {

@@ -95,7 +95,12 @@ fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Result
 }
 
 impl Panel {
-    pub(super) fn search_saved(&mut self, change: Change, cx: &mut Context<Self>) -> bool {
+    pub(super) fn search_saved(
+        &mut self,
+        change: Change,
+        retained: Option<updates::RetainedTop>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let query = self.query.trim().to_lowercase();
         let filtering = matches!(change, Change::Select(None));
         if query == self.scan.query && self.scan.revision == self.history.saved_revision {
@@ -173,7 +178,7 @@ impl Panel {
                 }
                 this.scan.results = results;
                 let recent = this.recent;
-                this.show_results(change, cx);
+                this.show_results(change, retained, cx);
                 if recent.is_some() {
                     this.recent = recent;
                 }

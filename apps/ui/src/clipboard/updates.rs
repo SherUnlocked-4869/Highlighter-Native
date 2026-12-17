@@ -32,7 +32,28 @@ struct Update {
     keep_preview: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RetainedTop {
+    id: usize,
+    position: ListOffset,
+}
+
 impl Change {
+    // A deleted item, or an unpinned item in the pinned filter, leaves
+    // a gap. Keep the first surviving visible row without selecting it.
+    // A new archive search may clear the old grid before it returns.
+    fn retained_top(self, panel: &Panel) -> Option<RetainedTop> {
+        let removed = match self {
+            Self::Remove(id) => id,
+            Self::Pin(id) if panel.pinned_only => id,
+            _ => return None,
+        };
+        let position = panel.item_anchor();
+        let (above, below) = panel.rows.split_at(position.item_ix.min(panel.rows.len()));
+        let id = below.iter().chain(above.iter().rev()).copied().find(|&id| id != removed)?;
+        Some(RetainedTop { id, position })
+    }
+
     fn reconcile(
         self,
         old: &[usize],
@@ -157,13 +178,19 @@ impl Panel {
         {
             return;
         }
-        if self.search_saved(change, cx) {
+        let retained = change.retained_top(self);
+        if self.search_saved(change, retained, cx) {
             return;
         }
-        self.show_results(change, cx);
+        self.show_results(change, retained, cx);
     }
 
-    pub(super) fn show_results(&mut self, change: Change, cx: &mut Context<Self>) {
+    pub(super) fn show_results(
+        &mut self,
+        change: Change,
+        retained: Option<RetainedTop>,
+        cx: &mut Context<Self>,
+    ) {
         let (matches, counts) =
             self.history
                 .filter_view(&self.query, self.category, self.pinned_only, |id| {
@@ -179,7 +206,12 @@ impl Panel {
             _ => self.selected,
         };
         let mut end = self.limit.max(grid::PAGE);
-        if matches!(
+        if let Some(saved) = retained
+            && let Some(index) = index_of(saved.id)
+        {
+            let span = self.limit.clamp(grid::PAGE, grid::VIEW);
+            end = index.saturating_sub(saved.position.item_ix) + span;
+        } else if matches!(
             change,
             Change::Select(None) | Change::Jump(_) | Change::Remove(_) | Change::Pin(_)
         ) {
@@ -208,7 +240,12 @@ impl Panel {
                 .recent
                 .filter(|id| !rows.contains(id) && index_of(*id).is_some()),
         };
-        let update = change.reconcile(&self.rows, &rows, self.selected, self.recent, top);
+        let mut update = change.reconcile(&self.rows, &rows, self.selected, self.recent, top);
+        if let Some(saved) = retained
+            && let Some(item_ix) = rows.iter().position(|&row| row == saved.id)
+        {
+            update.anchor = ListOffset { item_ix, ..saved.position };
+        }
         let keep_detail = matches!(change, Change::Select(None))
             && self
                 .detail_id()
