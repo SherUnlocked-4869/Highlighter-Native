@@ -4,6 +4,7 @@
 pub mod codex;
 pub mod details;
 pub mod dsh;
+pub mod exchange;
 pub mod opencode;
 pub mod pricing;
 pub mod query;
