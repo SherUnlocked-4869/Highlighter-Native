@@ -1,5 +1,6 @@
 //! The original bridge controls live between backups and diagnostics.
 //! Opening the card asks the host for state only, even for an opted-in user.
+use platform_win::locale::tr;
 use super::*;
 use crate::home::toolbar::{entry, group};
 use highlighter_host::proxy::{self, Action, Config, Status};
@@ -203,9 +204,9 @@ impl Home {
             return;
         }
         let response = w.prompt(gpui::PromptLevel::Warning,
-            "允许局域网设备访问翻译代理？",
-            Some("0.0.0.0 会监听所有网络接口。代理不校验客户端身份，能连接的设备均可提交请求。仅本机使用时请保留 127.0.0.1。"),
-            &["允许局域网访问", "取消"], cx);
+            tr("允许局域网设备访问翻译代理？"),
+            Some(tr("0.0.0.0 会监听所有网络接口。代理不校验客户端身份，能连接的设备均可提交请求。仅本机使用时请保留 127.0.0.1。")),
+            &[tr("允许局域网访问"), tr("取消")], cx);
         self.system.pending = true;
         cx.spawn(async move |home, cx| {
             let allowed = matches!(response.await, Ok(0));
@@ -259,11 +260,11 @@ impl Home {
         let busy = form.busy || self.system.pending;
         let (state, detail) = match form.status {
             None => ("正在读取…", String::new()),
-            Some(Status::Error(reason)) => ("启动或停止失败", reason.to_owned()),
+            Some(Status::Error(reason)) => ("启动或停止失败", tr(reason).to_owned()),
             Some(status) => {
                 let mut detail = form.endpoint();
                 if matches!(status, Status::Running { lan: true, .. }) {
-                    detail.push_str(" · 局域网可访问");
+                    detail.push_str(tr(" · 局域网可访问"));
                 }
                 (if running { "运行中" } else { "未运行" }, detail)
             }
@@ -280,7 +281,7 @@ impl Home {
         };
         group()
             .child(self.spot(STATUS, entry(false))
-                .child(div().flex_1().min_w_0().child(STATUS).child(note(detail)))
+                .child(div().flex_1().min_w_0().child(tr(STATUS)).child(note(detail)))
                 .child(note(if form.busy && form.status.is_some() { "正在切换…" } else { state })
                     .text_color(rgb(if running { 0x15803d } else { 0x637486 })))
                 .child(control("proxy-toggle", if running { "停止代理" } else { "启动代理" }, !running)
@@ -314,8 +315,12 @@ impl Home {
                         if busy || !home.save_bridge(None, None, cx) { return; }
                         let Some(form) = &home.system.bridge else { return };
                         let address = form.endpoint();
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
-                            "翻译服务：OpenAI 兼容\n接口地址：{address}\n模型：{}\nAPI Key：任意字符串（如 index）\n最大请求频率：3~5", proxy::MODEL)));
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(platform_win::tr_format!(
+                            "翻译服务：OpenAI 兼容\n接口地址：{address}\n模型：{}\nAPI Key：任意字符串（如 index）\n最大请求频率：3~5",
+                            "Translation service: OpenAI compatible\nEndpoint: {address}\nModel: {}\nAPI key: any string (e.g. index)\nMax request rate: 3–5",
+                            "翻譯服務：OpenAI 相容\n介面位址：{address}\n模型：{}\nAPI Key：任意字串（如 index）\n最大請求頻率：3~5",
+                            proxy::MODEL
+                        )));
                         home.message = Some("配置已复制到剪贴板");
                         cx.notify();
                     }))))

@@ -1,5 +1,6 @@
 //! System and data actions are explicit. Never enumerate archives or
 //! collect a report as part of opening or painting a page.
+use platform_win::locale::tr;
 use super::*;
 use general::label;
 use highlighter_host::settings::{self, data, diagnostics};
@@ -22,12 +23,9 @@ impl System {
     }
 
     fn show(&mut self) {
-        self.root = Some(
-            settings::data_root()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "软件数据目录不可用".into())
-                .into(),
-        );
+        self.root = settings::data_root()
+            .ok()
+            .map(|path| path.display().to_string().into());
     }
 }
 impl Home {
@@ -40,7 +38,7 @@ impl Home {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择空的软件数据目录".into()),
+            prompt: Some(tr("选择空的软件数据目录").into()),
         });
         cx.spawn_in(w, async move |home, cx| {
             let path = picker
@@ -68,13 +66,26 @@ impl Home {
             return;
         }
         let answer = if let Some(dest) = path.as_ref() {
-            w.prompt(gpui::PromptLevel::Warning,"更改软件数据目录并重启？",
-                Some(&format!("将剪贴板、截图历史、已保存的对话和日志复制到 {}。原目录会保留。重启将关闭贴图和编辑窗口，请先保存工作。",dest.display())),
-                &["更改并重启","取消"],cx)
+            w.prompt(
+                gpui::PromptLevel::Warning,
+                tr("更改软件数据目录并重启？"),
+                Some(&platform_win::tr_format!(
+                    "将剪贴板、截图历史、已保存的对话和日志复制到 {}。原目录会保留。重启将关闭贴图和编辑窗口，请先保存工作。",
+                    "Copy clipboard and capture history, saved conversations and logs to {}. The original folder will be kept. Save your work before restarting. Pinned images and editors will close.",
+                    "將剪貼簿、截圖歷史、已儲存的對話和記錄檔複製到 {}。原目錄會保留。重新啟動將關閉貼圖和編輯視窗，請先儲存工作。",
+                    dest.display()
+                )),
+                &[tr("更改并重启"), tr("取消")],
+                cx,
+            )
         } else {
-            w.prompt(gpui::PromptLevel::Warning,"确定恢复默认设置？",
-                Some("将清除快捷键、模型与 API 密钥、自定义功能和个人偏好。数据目录及历史文件保留。重启将关闭贴图和编辑窗口，请先保存工作。"),
-                &["恢复并重启","取消"],cx)
+            w.prompt(
+                gpui::PromptLevel::Warning,
+                tr("确定恢复默认设置？"),
+                Some(tr("将清除快捷键、模型与 API 密钥、自定义功能和个人偏好。数据目录及历史文件保留。重启将关闭贴图和编辑窗口，请先保存工作。")),
+                &[tr("恢复并重启"), tr("取消")],
+                cx,
+            )
         };
         self.system.pending = true;
         cx.spawn_in(w, async move |home, cx| {
@@ -102,9 +113,9 @@ impl Home {
         }
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
-            "确定清空截图历史并删除对应图片文件？",
-            Some("同时删除历史中的缩略图、标签和图中文字索引。手动保存的文件会保留。"),
-            &["清除", "取消"],
+            tr("确定清空截图历史并删除对应图片文件？"),
+            Some(tr("同时删除历史中的缩略图、标签和图中文字索引。手动保存的文件会保留。")),
+            &[tr("清除"), tr("取消")],
             cx,
         );
         self.system.pending = true;
@@ -197,14 +208,14 @@ impl Home {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child("软件数据目录")
+                            .child(tr("软件数据目录"))
                             .child(note("保存剪贴板历史、截图历史、划词对话和运行日志。"))
                             .child(
                                 div()
                                     .mt(px(4.))
                                     .text_size(px(12.))
                                     .truncate()
-                                    .child(self.system.root.clone().unwrap_or_default()),
+                                    .child(self.system.root.clone().unwrap_or_else(|| tr("软件数据目录不可用").into())),
                             ),
                     )
                     .child(button("open-root", "打开", false).on_click(cx.listener(

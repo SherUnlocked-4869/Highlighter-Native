@@ -1,3 +1,4 @@
+use platform_win::locale::tr;
 use super::*;
 use gpui::{Pixels, relative};
 use std::cell::Cell;
@@ -174,7 +175,7 @@ fn field_label(name: &'static str, field: &Entity<input::TextInput>) -> Stateful
         .id(name)
         .flex_1()
         .min_w_0()
-        .child(name)
+        .child(tr(name))
         .on_click(move |_, w, cx| {
             field.update(cx, |input, cx| input.focus_and_select_all(w, cx));
         })
@@ -301,9 +302,9 @@ impl Home {
         {
             let answer = w.prompt(
                 gpui::PromptLevel::Warning,
-                "降低上限可能清理普通记录。置顶记录不会自动删除。继续保存？",
+                tr("降低上限可能清理普通记录。置顶记录不会自动删除。继续保存？"),
                 None,
-                &["保存设置", "取消"],
+                &[tr("保存设置"), tr("取消")],
                 cx,
             );
             cx.spawn_in(w, async move |home, cx| {
@@ -370,9 +371,9 @@ impl Home {
         let rail = self.clips.rail.clone();
         let amount = ordinary.saturating_sub(value);
         let effect = if amount == 0 {
-            "不会淘汰普通记录".to_string()
+            tr("不会淘汰普通记录").to_string()
         } else {
-            format!("将淘汰 {amount} 条普通记录")
+            platform_win::tr_format!("将淘汰 {amount} 条普通记录", "{amount} unpinned items removed", "將移除 {amount} 筆普通記錄")
         };
         div()
             .flex()
@@ -384,7 +385,7 @@ impl Home {
                     .child(
                         div()
                             .flex_1()
-                            .child("降低数量上限预览")
+                            .child(tr("降低数量上限预览"))
                             .child(note("预计值，并发复制与保留天数也会影响最终数量。")),
                     )
                     .child(
@@ -399,7 +400,7 @@ impl Home {
                             .when(available, |d| {
                                 d.cursor_pointer()
                                     .tab_index(0)
-                                    .aria_label("降低数量上限预览")
+                                    .aria_label(tr("降低数量上限预览"))
                                     .on_key_down(cx.listener(
                                         move |this, e: &gpui::KeyDownEvent, w, cx| {
                                             let n = value as i32;
@@ -479,9 +480,9 @@ impl Home {
                     ),
             )
             .child(note(if available {
-                format!("上限 {value}，{effect}，置顶 {pins} 条保留。")
+                platform_win::tr_format!("上限 {value}，{effect}，置顶 {pins} 条保留。", "Limit {value}, {effect}, {pins} pinned items kept.", "上限 {value}，{effect}，保留 {pins} 筆置頂記錄。")
             } else {
-                "启用剪贴板历史后可按当前记录数预览。".into()
+                tr("启用剪贴板历史后可按当前记录数预览。").into()
             }))
     }
     fn management(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
@@ -562,10 +563,10 @@ impl Home {
                 .id(("clip-setting", flag as usize))
                 .tab_index(0)
                 .role(Role::Button)
-                .aria_label(label)
+                .aria_label(tr(label))
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .cursor_pointer()
-                .child(div().flex_1().min_w_0().child(label))
+                .child(div().flex_1().min_w_0().child(tr(label)))
                 .child(switch(("option", CLIP_SETTINGS | flag as usize), label, on))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.draft = Some(this.clipboard_draft() ^ flag);
@@ -581,12 +582,12 @@ impl Home {
             .children(BUDGETS.into_iter().zip(&self.clips.budgets)
                 .map(|((name, _, min, max), field)| self.spot(name.trim_end_matches("（MiB）"), numeric(name, min,max,field))))
             .child(self.spot("隐藏后释放面板", form_row())
-                .child(div().flex_1().min_w_0().child("隐藏后释放面板"))
+                .child(div().flex_1().min_w_0().child(tr("隐藏后释放面板")))
                 .child(control("release-clips",DELAYS[self.clips.release],false)
                     .w(relative(0.45)).max_w(px(220.)).h(px(if general::compact(){32.}else{36.}))
                     .justify_between().tab_index(0).child(icon("\u{e70d}").text_size(px(10.)))
                     .on_click(cx.listener(|this,_,w,cx|{
-                        if let Some(index)=toolbar::choose(&DELAYS,this.clips.release,w) {
+                        if let Some(index)=toolbar::choose_setting(&DELAYS,this.clips.release,w) {
                             this.clips.release=index;
                             this.message=None;
                             cx.notify();
@@ -605,10 +606,10 @@ impl Home {
                 .tab_index(0).on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
             .child(self.management(enabled,cx))
             .child(card().child(form_row().border_b(px(0.)).flex_wrap()
-                .child(div().flex_1().child("打开剪贴板历史")).child(self.shortcut(CLIPBOARD,cx))))
+                .child(div().flex_1().child(tr("打开剪贴板历史"))).child(self.shortcut(CLIPBOARD,cx))))
             .child(card().gap(px(8.)).py(px(12.))
                 .child(self.spot("容量与保留",div().flex().flex_wrap().items_center().gap(px(6.))
-                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child("容量与保留"))
+                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child(tr("容量与保留")))
                     .child(note("数据来自本机历史库的汇总统计，标有「估算」的值为近似值。"))))
                 .child(self.clips.capacity_card(enabled))
                 .child(self.preview_limit(cx)))
@@ -637,27 +638,27 @@ fn tile(label: &'static str, value: String, info: String) -> Div {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(value),
         )
-        .child(note(format!("{label} · {info}")))
+        .child(note(format!("{} · {info}", tr(label))))
 }
 
 impl Controls {
     fn summary(&self, enabled: bool) -> String {
         if !enabled {
-            return "启用后管理已保存记录。".into();
+            return tr("启用后管理已保存记录。").into();
         }
         let Some(stats) = self.stats else {
-            return "暂时无法读取状态，请刷新后重试。".into();
+            return tr("暂时无法读取状态，请刷新后重试。").into();
         };
         let state = if stats.listening {
-            "正在记录"
+            tr("正在记录")
         } else {
-            "已暂停"
+            tr("已暂停")
         };
         let size = stats
             .disk
             .map(mib)
-            .unwrap_or_else(|| "本地文件状态未确认".into());
-        format!("{state} · {} 条 · {size}", stats.ordinary + stats.pinned)
+            .unwrap_or_else(|| tr("本地文件状态未确认").into());
+        platform_win::tr_format!("{state} · {} 条 · {size}", "{state} · {} items · {size}", "{state} · {} 筆 · {size}", stats.ordinary + stats.pinned)
     }
 
     fn capacity_card(&self, enabled: bool) -> Div {
@@ -681,15 +682,14 @@ impl Controls {
                 tile(
                     "普通记录",
                     format!("{} / {}", stats.ordinary, self.saved_limit),
-                    format!(
-                        "剩余 {} 条",
+                    platform_win::tr_format!("剩余 {} 条", "{} left", "剩餘 {} 筆",
                         self.saved_limit.saturating_sub(stats.ordinary)
                     ),
                 ),
                 tile(
                     "置顶记录",
                     stats.pinned.to_string(),
-                    "不占普通上限，不会自动淘汰".into(),
+                    tr("不占普通上限，不会自动淘汰").into(),
                 ),
             ))
             .child(pair(
@@ -709,7 +709,7 @@ impl Controls {
             card = card
                 .child(
                     form_row()
-                        .child(div().flex_1().child("磁盘占用（估算）"))
+                        .child(div().flex_1().child(tr("磁盘占用（估算）")))
                         .child(note(format!(
                             "{} / {} MiB（{}）",
                             mib(disk),
@@ -717,8 +717,10 @@ impl Controls {
                             fraction(disk, limits.disk_mib)
                         ))),
                 )
-                .child(note(format!(
+                .child(note(platform_win::tr_format!(
                     "原件剩余 {}，磁盘软上限剩余约 {}。磁盘统计包含最近一次写入的加密原件和索引。",
+                    "{} for originals and about {} of the disk soft limit remain. Disk usage includes the last saved encrypted originals and index.",
+                    "原件剩餘 {}，磁碟軟上限剩餘約 {}。磁碟統計包含最近一次寫入的加密原件和索引。",
                     mib(bytes(limits.payload_mib).saturating_sub(stats.payload)),
                     mib(bytes(limits.disk_mib).saturating_sub(disk))
                 )));
@@ -735,12 +737,12 @@ impl Controls {
         let mut reasons = div().flex().flex_col().gap(px(3.)).flex_1().min_w_0();
         for (reason, n) in clipboard::REASONS.into_iter().zip(stats.skipped) {
             if n != 0 {
-                reasons = reasons.child(note(format!("{reason} × {n}")));
+                reasons = reasons.child(note(format!("{} × {n}", tr(reason))));
             }
         }
         reasons = reasons.child(note(match stats.last {
-            Some(i) => format!("最近一次为{} × {}", clipboard::REASONS[i], stats.skipped[i]),
-            None => "本次运行尚未跳过任何复制。".into(),
+            Some(i) => platform_win::tr_format!("最近一次为{} × {}", "Last skipped for {} × {}", "最近一次為{} × {}", tr(clipboard::REASONS[i]), stats.skipped[i]),
+            None => tr("本次运行尚未跳过任何复制。").into(),
         }));
         card.child(
             form_row()
@@ -748,7 +750,7 @@ impl Controls {
                 .child(
                     div()
                         .flex_1()
-                        .child("本次运行跳过的复制")
+                        .child(tr("本次运行跳过的复制"))
                         .child(note("只统计面板监听期间的原因和次数，不显示具体内容。")),
                 )
                 .child(reasons),
