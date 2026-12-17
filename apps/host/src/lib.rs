@@ -689,7 +689,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             change: None,
             show_tray: !real_tray || settings::enabled(settings::TRAY),
             include_home: false,
-            home_route: 0,
+            home_route: if show_home { settings::data::startup_route() } else { 0 },
             hide_picker: false,
             fast_save: false,
             restored,
@@ -762,16 +762,14 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         surface::finish_export();
         gallery::finish();
-        let restart = state.change.is_some();
-        if let Some(change) = state.change.take() {
-            settings::data::finish(change);
-        }
+        let restart = state.change.take().map(settings::data::finish);
         CloseHandle(lock);
-        if restart {
+        if let Some(result) = restart {
             use std::os::windows::process::CommandExt;
             if std::env::current_exe()
                 .and_then(|path| {
                     std::process::Command::new(path)
+                        .arg(result)
                         .creation_flags(CREATE_NO_WINDOW)
                         .spawn()
                 })

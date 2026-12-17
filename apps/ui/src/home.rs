@@ -776,12 +776,16 @@ impl Home {
         cx.notify();
     }
     fn open_requested_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let page = match Self::request(w, TAKE_ROUTE) {
+        let route = Self::request(w, TAKE_ROUTE);
+        let message = highlighter_host::settings::data::result_message(route);
+        let page = match route {
             OPEN_MODELS => 4,
             OPEN_GALLERY => 6,
+            _ if message.is_some() => 8,
             _ => return,
         };
         self.navigate(page, 0, w, cx);
+        self.message = message;
     }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);

@@ -150,11 +150,37 @@ fn keep(folder: &str, name: &str) -> bool {
         _ => false,
     }
 }
-pub(crate) fn finish(change: Change) {
-    let result = match change {
-        Change::Move(path) => backup::migrate(&path),
-        Change::Restore(request) => backup::restore(request),
-        Change::Reset => profile::reset(),
+// The restart carries only a presentation hint. It cannot authorize work
+// and never contains a filesystem path or any settings data.
+const RESULTS: [(&str, &str); 4] = [
+    (
+        "--after-data-error",
+        "操作未完成，请检查当前设置和数据目录。",
+    ),
+    ("--after-data-move", "已切换软件数据目录，原目录已保留。"),
+    ("--after-backup-restore", "已恢复备份。"),
+    (
+        "--after-settings-reset",
+        "已恢复默认设置，数据目录和历史文件已保留。",
+    ),
+];
+const RESULT_BASE: usize = 1 << 28;
+
+pub(crate) fn startup_route() -> usize {
+    std::env::args_os()
+        .find_map(|arg| RESULTS.iter().position(|(flag, _)| arg == *flag))
+        .map_or(0, |index| RESULT_BASE + index)
+}
+
+pub fn result_message(route: usize) -> Option<&'static str> {
+    RESULTS.get(route.checked_sub(RESULT_BASE)?).map(|v| v.1)
+}
+
+pub(crate) fn finish(change: Change) -> &'static str {
+    let (index, result) = match change {
+        Change::Move(path) => (1, backup::migrate(&path)),
+        Change::Restore(request) => (2, backup::restore(request)),
+        Change::Reset => (3, profile::reset()),
     };
     if let Err(message) = result {
         unsafe {
@@ -165,5 +191,7 @@ pub(crate) fn finish(change: Change) {
                 MB_OK | MB_ICONERROR,
             );
         }
+        return RESULTS[0].0;
     }
+    RESULTS[index].0
 }
