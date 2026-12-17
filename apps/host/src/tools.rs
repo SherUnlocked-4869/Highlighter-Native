@@ -106,15 +106,6 @@ pub(super) struct Tools {
     custom: Vec<(Tool, String, usize)>,
 }
 
-fn label(name: &str, chord: &str, state: Option<bool>) -> Vec<u16> {
-    let status = match state {
-        None => "启用",
-        Some(true) => "停用",
-        Some(false) => "注册失败，重试",
-    };
-    wide(&format!("{status}{name}\t{chord}"))
-}
-
 impl Tools {
     fn selection_enabled(&self) -> bool {
         (!self.actions.empty() || !self.custom.is_empty())
@@ -152,15 +143,11 @@ impl Tools {
             | ((self.actions.enabled(Tool::SingleLine) as isize) << 12)
     }
 
-    pub fn append(&self, menu: HMENU, screenshot: Option<bool>, game: bool) -> bool {
+    pub fn append(&self, menu: HMENU, game: bool) -> bool {
         let binding = if game { MF_GRAYED } else { MF_STRING };
-        let f1 = label("截图快捷键", &self.keys.label(0), screenshot);
-        let selection = label("划词快捷键", &self.keys.label(1), self.selection);
-        let clipboard = label("剪贴板快捷键", &self.keys.label(2), self.clipboard_key);
         unsafe {
             AppendMenuW(menu, MF_STRING, CLIPBOARD, w!("剪贴板")) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
-                && AppendMenuW(menu, binding, SCREENSHOT_KEY, f1.as_ptr()) != 0
                 && AppendMenuW(
                     menu,
                     binding
@@ -172,8 +159,6 @@ impl Tools {
                     AUTO_SELECTION,
                     w!("划词工具栏"),
                 ) != 0
-                && AppendMenuW(menu, binding, SELECTION_KEY, selection.as_ptr()) != 0
-                && AppendMenuW(menu, binding, CLIPBOARD_KEY, clipboard.as_ptr()) != 0
                 && self
                     .notice
                     .or_else(|| {
@@ -191,7 +176,6 @@ impl Tools {
                     .is_none_or(|message| {
                         AppendMenuW(menu, MF_GRAYED, 0, wide(message).as_ptr()) != 0
                     })
-                && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
         }
     }
 

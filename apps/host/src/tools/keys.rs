@@ -48,13 +48,6 @@ impl Keys {
     fn state(&self, i: usize) -> Option<bool> {
         (self.values[i] != 0).then_some(self.registered[i])
     }
-    pub(super) fn label(&self, i: usize) -> String {
-        home::chord(if self.values[i] == 0 {
-            DEFAULTS[i]
-        } else {
-            self.values[i]
-        })
-    }
     fn release(&mut self, hwnd: HWND, i: usize) -> bool {
         if self.registered[i] {
             unsafe {

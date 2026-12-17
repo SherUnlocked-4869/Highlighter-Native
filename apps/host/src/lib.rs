@@ -260,12 +260,7 @@ fn open_ui(hwnd: HWND) {
 }
 
 fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
-    let (status, game) = STATE.with_borrow(|s| (s.hotkey, s.game_mode));
-    let label = match status {
-        None => w!("未注册全局快捷键"),
-        Some(true) => w!("快捷键已就绪"),
-        Some(false) => w!("快捷键冲突，注册失败"),
-    };
+    let game = STATE.with_borrow(|s| s.game_mode);
     unsafe {
         let m = CreatePopupMenu();
         if m.is_null() {
@@ -290,14 +285,11 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     m,
                     MF_STRING,
                     RECOVER_PINS,
-                    w!("恢复贴图鼠标操作\tCtrl+Shift+F10"),
+                    w!("恢复贴图鼠标操作"),
                 ) != 0)
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, w!("恢复最近对话")) != 0)
-            && STATE.with_borrow(|s| match &s.tools {
-                Some(tools) => tools.append(m, status, game),
-                None => AppendMenuW(m, MF_GRAYED, 2, label) != 0,
-            })
+            && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
             && AppendMenuW(
                 m,
                 if STATE.with_borrow(|s| s.include_home) {
@@ -383,8 +375,8 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
-            0 => {}
-            other => tools::action(hwnd, other, previous),
+            command @ (home::CLIPBOARD | home::AUTO_SELECTION) => tools::action(hwnd, command, previous),
+            _ => {}
         }
         if !valid {
             0
