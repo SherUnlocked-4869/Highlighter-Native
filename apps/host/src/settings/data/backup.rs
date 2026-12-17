@@ -143,6 +143,9 @@ impl Manifest {
                     Some(file.hash),
                     cancel,
                 )?;
+                if let Some(output) = output {
+                    pending::keep_file(output)?;
+                }
             }
         }
         Ok(())

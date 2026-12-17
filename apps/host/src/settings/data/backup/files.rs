@@ -337,7 +337,7 @@ pub(super) fn stream_into(
 // into a chosen directory, even if another writer has added something to it.
 pub(super) struct Stage {
     pub root: PathBuf,
-    created: Vec<PathBuf>,
+    created: Vec<(PathBuf, pending::Identity)>,
     dirs: Vec<(PathBuf, File)>,
     own_root: bool,
     committed: bool,
@@ -368,8 +368,8 @@ impl Stage {
     }
     pub fn file(&mut self, folder: &str, name: &str) -> Result<File, &'static str> {
         let path = self.root.join(folder).join(name);
-        let file = File::create_new(&path).map_err(|_| COPY)?;
-        self.created.push(path);
+        let (file, identity) = pending::temporary(&path)?;
+        self.created.push((path, identity));
         Ok(file)
     }
     pub fn commit(mut self) {
@@ -386,7 +386,8 @@ impl Stage {
         meta.modified()
             .and_then(|m| output.set_modified(m))
             .and_then(|_| output.sync_all())
-            .map_err(|_| COPY)
+            .map_err(|_| COPY)?;
+        pending::keep_file(output)
     }
 }
 impl Drop for Stage {
@@ -394,8 +395,8 @@ impl Drop for Stage {
         if self.committed {
             return;
         }
-        for path in self.created.iter().rev() {
-            let _ = fs::remove_file(path);
+        for (path, identity) in self.created.iter().rev() {
+            pending::discard(path, *identity);
         }
         while let Some((path, hold)) = self.dirs.pop() {
             drop(hold);

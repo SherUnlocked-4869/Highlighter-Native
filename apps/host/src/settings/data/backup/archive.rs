@@ -314,6 +314,7 @@ impl Reader {
                 file.set_modified(entry.meta.modified)
                     .and_then(|_| file.sync_all())
                     .map_err(|_| OUTPUT)?;
+                pending::keep_file(file)?;
             }
         }
         if self.input.limit() != 0

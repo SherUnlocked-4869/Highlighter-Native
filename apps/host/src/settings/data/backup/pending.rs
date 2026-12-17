@@ -14,7 +14,7 @@ const BUSY: &str = "备份仍在写入或文件被占用，请稍后重新预览
 const PARTIAL: &str = "清理未完成，可能已移除部分备份文件。请重新预览后再操作。";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Identity {
+pub(super) struct Identity {
     volume: u32,
     index: u64,
     created: u64,
@@ -59,7 +59,7 @@ fn disposition(file: &File, delete: bool) -> io::Result<()> {
 
 // Keep the delete disposition until the receipt is durable. If the process
 // exits unexpectedly, Windows closes these handles and discards the batch.
-fn temporary(path: &Path) -> Result<(File, Identity), &'static str> {
+pub(super) fn temporary(path: &Path) -> Result<(File, Identity), &'static str> {
     let file = File::options()
         .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
         .share_mode(0)
@@ -71,6 +71,20 @@ fn temporary(path: &Path) -> Result<(File, Identity), &'static str> {
     let id = identity(&file, false);
     disposition(&file, true).map_err(|_| OUTPUT)?;
     Ok((file, id?))
+}
+
+pub(super) fn keep_file(file: File) -> Result<(), &'static str> {
+    disposition(&file, false).map_err(|_| OUTPUT)
+}
+
+// A sync provider or another process may have replaced an earlier file by
+// the time a later one fails. Only roll back the original file by handle.
+pub(super) fn discard(path: &Path, expected: Identity) {
+    if let Ok(file) = open_locked(path, false, true)
+        && identity(&file, false) == Ok(expected)
+    {
+        let _ = disposition(&file, true);
+    }
 }
 
 // A single-file export needs no journal. Its handle stays exclusive and
