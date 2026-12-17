@@ -4,7 +4,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 **最近交付为 0.9.2 Windows x64 安装包。** 截图时悬停可吸附控件和窗口，滚轮切换范围，单击确认或直接拖动框选。针对 0.9.1 实机反馈，调整了贴图缩放定位与重绘、剪贴板搜索框圆角和鼠标划词选区查找。实际效果待用户确认。[Winc 的 Windows 选区限制](docs/handoff.md#091-四项实机反馈)仍需留意。
 
-**0.9.2 之后的本地源码** 已加入多图文档识别、公式结构预览、本机识字行定位和截图历史独立副本。预览时再次截图并点「文档识别」追加源图。历史编辑中按 Ctrl+Shift+S 另存并切换到副本。详见[开发版说明](docs/tools-guide.txt)。这些改动尚未构建或打包。
+**0.9.2 之后的本地源码** 已接入 PaddleOCR v4 中英移动版和 Windows OCR 回退。在「截图与录制 → 文本识别」查看状态，设置方向检测、启动预热、最低置信度和识别后操作。新增竖向长截图分段识别、多图文档、公式预览、行定位和截图历史独立副本。详见[开发版说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。这些改动尚未构建或打包。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
@@ -68,6 +68,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 | 托盘、单实例与界面唤起 | [宿主](apps/host/src/lib.rs) 和 [工具管理](apps/host/src/tools.rs) |
 | 主界面与输入 | [GPUI 首页](apps/ui/src/home.rs)、[入口](apps/ui/src/main.rs) 和 [输入框](apps/ui/src/input.rs) |
 | 截图、编辑与贴图 | [窗口事件](apps/host/src/surface.rs)、[工具栏](apps/host/src/surface/editor/toolbar.rs)、[穿透](apps/host/src/surface/pin.rs) |
+| 本机识字与文档 | [识别入口](apps/host/src/local_ocr.rs)、[独立识别进程](apps/ocr)、[文本识别设置](apps/ui/src/home/ocr.rs)、[文档编辑](apps/ui/src/document.rs) |
 | 划词与剪贴板 | [划词浮条](tools/paste-lab/src/bin/selection-toolbar.rs)、[面板](apps/ui/src/clipboard.rs)、[交接协议](crates/platform-win/src/session.rs) |
 | 平台与录制 | [Windows 适配](crates/platform-win)、[录制模块](apps/recorder) |
 
