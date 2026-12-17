@@ -154,6 +154,20 @@ fn clipboard(
     }
 }
 
+pub(super) fn copy_text(owner: HWND, text: &str) -> Result<String, String> {
+    if text.is_empty() || text.contains('\0') {
+        return Err("没有可复制的内容".into());
+    }
+    // Encode directly into the final CF_UNICODETEXT allocation.
+    let bytes = (text.encode_utf16().count() + 1) * 2;
+    clipboard(owner, 13, bytes, |dst| {
+        let units = text.encode_utf16().chain([0]);
+        for (pair, unit) in dst.chunks_exact_mut(2).zip(units) {
+            pair.copy_from_slice(&unit.to_le_bytes());
+        }
+    })
+}
+
 fn figure(index: usize) -> String {
     format!("figure-{index:03}.png")
 }
@@ -259,7 +273,9 @@ fn choose(owner: HWND, png: Option<String>) -> Result<Option<PathBuf>, String> {
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
     {
         return Err(tr_format!(
-            "请使用 .{ext} 扩展名", "Use the .{ext} extension", "請使用 .{ext} 副檔名"
+            "请使用 .{ext} 扩展名",
+            "Use the .{ext} extension",
+            "請使用 .{ext} 副檔名"
         ));
     }
     Ok(Some(chosen))
@@ -339,7 +355,10 @@ fn save(
         let staging = parent.join(format!(".document-images-{id}"));
         // Stream one crop at a time from the shared BGRA originals. The
         // ordinal is global to the document and matches compose's links.
-        for entry in blocks.iter().filter(|(_, block)| block.kind == Kind::Figure) {
+        for entry in blocks
+            .iter()
+            .filter(|(_, block)| block.kind == Kind::Figure)
+        {
             let image = Figure::resolve(sources, entry).ok_or(UNFRAMED)?;
             if stage.images.is_none() {
                 fs::create_dir(&staging).map_err(|_| WRITE_FAILED)?;
@@ -366,7 +385,9 @@ fn save(
     }
     stage.document = None;
     Ok(tr_format!(
-        "已导出：{}", "Exported · {}", "已匯出：{}",
+        "已导出：{}",
+        "Exported · {}",
+        "已匯出：{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     ))
 }
@@ -397,17 +418,7 @@ pub(super) fn run(
     match action {
         Action::CopyMarkdown => {
             let markdown = compose(sources, blocks, "document_images");
-            if markdown.is_empty() || markdown.contains('\0') {
-                return Err("没有可复制的内容".into());
-            }
-            // Encode directly into the final CF_UNICODETEXT allocation.
-            let bytes = (markdown.encode_utf16().count() + 1) * 2;
-            clipboard(owner, 13, bytes, |dst| {
-                let units = markdown.encode_utf16().chain([0]);
-                for (pair, unit) in dst.chunks_exact_mut(2).zip(units) {
-                    pair.copy_from_slice(&unit.to_le_bytes());
-                }
-            })
+            copy_text(owner, &markdown)
         }
         Action::CopyFigure(source, rect) | Action::SaveFigure(source, rect) => {
             // The initiating row might have changed between render and click.

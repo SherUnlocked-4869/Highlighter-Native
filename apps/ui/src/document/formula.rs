@@ -340,31 +340,24 @@ impl Document {
         ] {
             let field = field.clone();
             buttons = buttons.child(button((key, id), label, true).on_click(cx.listener(
-                move |this, _, _, cx| {
+                move |this, _, w, cx| {
                     let source = field.read(cx).query();
                     let (copy, fallback) = match plain.then(|| parse(source.trim())) {
                         None => (source.to_owned(), false),
                         Some(Ok(parts)) => (linear(&parts).trim().to_owned(), false),
                         Some(Err(_)) => (source.to_owned(), true),
                     };
-                    if !copy.is_empty() {
-                        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
-                        let previous = unsafe { GetClipboardSequenceNumber() };
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy));
-                        this.status = if previous == unsafe { GetClipboardSequenceNumber() } {
-                            "复制失败".into()
-                        } else if fallback {
-                            platform_win::locale::pick(
-                                "无法转换为线性文本，已复制公式源码",
-                                "Linear conversion unavailable. Formula source copied.",
-                                "無法轉換為線性文字，已複製公式原始碼",
-                            )
-                            .into()
-                        } else {
-                            "已复制".into()
-                        };
-                        cx.notify();
-                    }
+                    let Some(owner) = home::handle(w) else { return };
+                    this.status = match export::copy_text(owner, &copy) {
+                        Ok(_) if fallback => platform_win::locale::pick(
+                            "无法转换为线性文本，已复制公式源码",
+                            "Linear conversion unavailable. Formula source copied.",
+                            "無法轉換為線性文字，已複製公式原始碼",
+                        )
+                        .into(),
+                        Ok(status) | Err(status) => status,
+                    };
+                    cx.notify();
                 },
             )));
         }
