@@ -126,6 +126,10 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "复制失败" => ("Copy failed", "複製失敗"),
 
         // Selection result and follow-up
+        "划词结果" => ("Selection result", "劃詞結果"),
+        "正在生成…" => ("Generating…", "正在產生…"),
+        "已完成" => ("Completed", "已完成"),
+        "生成失败" => ("Generation failed", "產生失敗"),
         "翻译" => ("Translate", "翻譯"),
         "解释" => ("Explain", "解釋"),
         "收起思考过程" => ("Collapse reasoning", "收合思考過程"),

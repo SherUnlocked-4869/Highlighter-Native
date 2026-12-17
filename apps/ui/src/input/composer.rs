@@ -1,6 +1,7 @@
 //! The follow-up textarea has a bounded document. Cache its visual rows, while
 //! edits, clipboard text and the IME keep addressing the original document.
 use super::*;
+use crate::panel_chrome::FIELD_HEIGHT;
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) const HEIGHT: Pixels = px(19.5);
@@ -116,7 +117,7 @@ pub(crate) fn draft(input: Entity<TextInput>) -> impl IntoElement {
 pub(super) fn field(input: Entity<TextInput>, locked: bool) -> impl IntoElement {
     div()
         .w_full()
-        .py(px(8.))
+        .py((FIELD_HEIGHT - HEIGHT - px(2.)) / 2.)
         .text_size(px(13.))
         .line_height(HEIGHT)
         .child(Composer { input, locked })
@@ -175,8 +176,9 @@ impl Element for Composer {
             });
             let mut flow = cache.cached.borrow_mut();
             flow.measure(&text, width, &cache.run, cache.dragging, w);
-            // The outer padding and border use 18 px of the CSS 120 px limit.
-            let height = (HEIGHT * flow.ranges.len() as f32).clamp(HEIGHT, px(102.));
+            // Keep the 120 px limit including the field padding and borders.
+            let max_height = px(120.) - (FIELD_HEIGHT - HEIGHT);
+            let height = (HEIGHT * flow.ranges.len() as f32).clamp(HEIGHT, max_height);
             size(width, height)
         });
         (id, layout)

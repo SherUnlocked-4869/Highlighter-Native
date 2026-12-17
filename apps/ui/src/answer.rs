@@ -216,7 +216,7 @@ impl Answer {
         crate::window_frame::install(w, cx, None);
         let focus = cx.focus_handle();
         let buttons = surface::Buttons::new(cx);
-        let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 2, String::new());
+        let input = input::field(cx, w, PLACEHOLDER, PLACEHOLDER, 3, String::new());
         input.update(cx, |edit, _| edit.composer());
         cx.observe_in(&input, w, |this, edit, w, cx| {
             if edit.update(cx, |field, cx| this.edits.observe(field, w, cx)) {

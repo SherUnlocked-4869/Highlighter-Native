@@ -27,6 +27,7 @@ mod sheet;
 mod updates;
 use super::*;
 use crate::palette::Palette;
+use crate::panel_chrome::{Hint, button};
 use platform_win::{locale::{self, panel_label as tr}, tr_format};
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
@@ -309,12 +310,6 @@ async fn read(
 }
 
 impl Panel {
-    fn palette(w: &Window) -> Palette {
-        let settings = highlighter_host::settings::Appearance::load();
-        home::apply_input_theme(settings, w);
-        Palette::from_appearance(settings, w)
-    }
-
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = input::field(
             cx,
@@ -325,10 +320,10 @@ impl Panel {
             String::new(),
         );
         search.update(cx, |input, _| input.compact = true);
-        let nav = Navigation::new(search.focus_handle(cx), Self::palette(w), cx);
+        let nav = Navigation::new(search.focus_handle(cx), Palette::load(w), cx);
         cx.observe_window_appearance(w, |this, w, cx| {
             if !this.parked {
-                this.nav.palette = Self::palette(w);
+                this.nav.palette = Palette::load(w);
                 cx.notify();
             }
         })
@@ -373,7 +368,7 @@ impl Panel {
                 }
                 cx.notify();
             } else if this.session {
-                this.nav.palette = Self::palette(w);
+                this.nav.palette = Palette::load(w);
                 this.presentation = this.presentation.wrapping_add(1);
                 this.paste_feedback.take();
                 if std::mem::take(&mut this.parked) {
@@ -1008,7 +1003,7 @@ impl Panel {
             .aria_label(tr(hint))
             .tooltip(move |_, cx| {
                 cx.new(|_| {
-                    grid::Hint(if paste {
+                    Hint(if paste {
                         "粘贴到呼出面板前的输入框"
                     } else if action.recognized.is_some() {
                         "Ctrl+T"
@@ -1291,41 +1286,6 @@ impl Panel {
     }
 }
 
-fn button(
-    p: Palette,
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    active: bool,
-) -> Stateful<Div> {
-    let label = tr(label);
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .cursor_pointer()
-        .h(px(28.))
-        .px(px(9.))
-        .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(p.radius.min(px(8.)))
-        .text_size(px(11.5))
-        .bg(if active { p.primary } else { p.surface })
-        .text_color(if active { p.on_primary } else { p.text })
-        .hover(move |v| {
-            v.bg(if active {
-                p.primary.blend(p.on_primary.alpha(0.08))
-            } else {
-                p.hover
-            })
-        })
-        .child(label)
-}
-
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.nav.palette;
@@ -1374,15 +1334,7 @@ impl Render for Panel {
             .on_mouse_move(cx.listener(Self::move_sheet_drag))
             .child(self.header(window, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .rounded(p.radius)
-                    .bg(p.background)
-                    .border_1()
-                    .border_color(p.line)
-                    .overflow_hidden()
+                panel_chrome::body(p)
                     .id("clip-list")
                     .role(Role::List)
                     .aria_label(tr("剪贴板历史"))
@@ -1441,12 +1393,7 @@ impl Render for Panel {
                 self.nav.button(Stop::More,("more",revision),"加载下一页",false)
                     .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
             ))
-            .child(self.footer(
-                pinned,
-                revision,
-                window_frame::breakpoint_width(window) < px(432.),
-                cx,
-            ))
+            .child(self.footer(pinned, revision, window, cx))
             .when_some(self.menu,|root,menu|root.child(self.image_menu(menu,window,cx)))
     }
 }

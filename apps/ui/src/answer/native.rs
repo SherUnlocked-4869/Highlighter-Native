@@ -93,10 +93,7 @@ pub(super) fn options(cx: &App, [x, y, _, _]: [i32; 4]) -> Option<WindowOptions>
             size(width, height),
         ))),
         window_min_size: Some(size(px(380.).min(width), px(340.).min(height))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(NAME.into()),
-            ..Default::default()
-        }),
+        titlebar: window_frame::custom_titlebar(NAME),
         ..Default::default()
     })
 }

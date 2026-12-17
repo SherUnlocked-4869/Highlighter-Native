@@ -1,13 +1,5 @@
 use super::*;
-
-fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
-    button
-        .h(px(26.))
-        .text_size(px(11.))
-        .bg(p.background.alpha(0.))
-        .border_color(p.line.alpha(0.))
-        .text_color(p.muted)
-}
+use crate::panel_chrome::quiet;
 
 fn chip(
     p: Palette,
@@ -100,39 +92,7 @@ impl Panel {
             self.image_status()
         };
         let active = self.pinned_only;
-        let top = crate::window_frame::title_region()
-            .bg(p.panel)
-            .h(px(52.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(px(18.))
-            .pr(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h_full()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child(tr("剪贴板历史")),
-                    )
-                    .child(
-                        div()
-                            .rounded_full()
-                            .text_size(px(10.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .bg(p.positive.alpha(0.14))
-                            .text_color(p.positive)
-                            .child(tr("本地")),
-                    ),
-            )
+        let top = panel_chrome::title(p, tr("剪贴板历史"), tr("本地"))
             .child(
                 quiet(
                     p,
@@ -154,40 +114,11 @@ impl Panel {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .child(
-                quiet(p, self.nav.button(Stop::Close, "close", "×", false))
-                    .occlude()
-                    .w(px(32.))
-                    .h(px(32.))
-                    .text_size(px(18.))
-                    .aria_label(tr("关闭"))
+                panel_chrome::close(p, self.nav.button(Stop::Close, "close", "×", false))
                     .on_click(cx.listener(|this, _, w, cx| this.hide(w, cx))),
             );
-        let rail = div()
-            .h(px(30.))
-            .border_t_1()
-            .border_color(p.line)
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .pl(px(18.))
-            .pr(px(12.))
-            .child(div().size(px(6.)).rounded(px(2.)).bg(if recording {
-                p.positive
-            } else {
-                p.muted
-            }))
-            .child(
-                div()
-                    .id("clipboard-status")
-                    .role(Role::Status)
-                    .aria_label(status.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_size(px(11.))
-                    .text_color(p.muted)
-                    .child(status),
-            )
+        let indicator = if recording { p.positive } else { p.muted };
+        let rail = panel_chrome::status(p, "clipboard-status", indicator, status)
             .when(capacity::offer_pinned_filter(self), |rail| {
                 const HINT: &str = "置顶记录可能占用预算，点击仅显示置顶记录";
                 rail.child(
@@ -202,7 +133,7 @@ impl Panel {
                     )
                     .flex_none()
                     .aria_label(tr(HINT))
-                    .tooltip(|_, cx| cx.new(|_| grid::Hint(HINT)).into())
+                    .tooltip(|_, cx| cx.new(|_| Hint(HINT)).into())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.nav.focused(w) == Some(Stop::PinnedJump) {
                             w.focus(this.nav.handle(Stop::Pinned), cx);
@@ -225,23 +156,13 @@ impl Panel {
                     }),
                 ),
             );
-        let search = div()
+        let search = panel_chrome::field(p, self.nav.handle(Stop::Search).is_focused(w))
             .mx(px(14.))
             .mt(px(6.))
-            .h(px(34.))
+            .h(panel_chrome::FIELD_HEIGHT)
             .flex()
             .items_center()
             .gap(px(7.))
-            .pl(px(11.))
-            .bg(home::input_background())
-            .border_1()
-            .border_color(if self.nav.handle(Stop::Search).is_focused(w) {
-                p.accent
-            } else {
-                p.divider
-            })
-            .rounded(p.radius)
-            .overflow_hidden()
             .child(
                 div()
                     .font_family("Segoe Fluent Icons")
@@ -328,22 +249,11 @@ impl Panel {
         &self,
         pinned: bool,
         revision: u64,
-        narrow: bool,
+        w: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.nav.palette;
-        let padding = px(if narrow { 5. } else { 9. });
-        let mut footer = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(if narrow { 4. } else { 7. }))
-            .h(px(45.))
-            .pl(px(if narrow { 12. } else { 18. }))
-            .pr(px(12.))
-            .border_t_1()
-            .border_color(p.line)
-            .bg(p.panel);
+        let (mut footer, padding) = panel_chrome::footer(p, w);
         if let Some(copy) = self.copy_action(false) {
             let action = copy.row;
             let image = self
@@ -359,7 +269,7 @@ impl Panel {
                             .button(Stop::Preview, action.key("detail"), "查看全文", false)
                             .px(padding)
                             .aria_expanded(self.preview)
-                            .tooltip(|_, cx| cx.new(|_| grid::Hint("Space")).into())
+                            .tooltip(|_, cx| cx.new(|_| Hint("Space")).into())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if action.valid(this.selected, this.intent) {
                                     this.toggle_preview(cx);
@@ -387,7 +297,7 @@ impl Panel {
                     self.nav
                         .button(Stop::Remove, action.key("delete"), "删除", false)
                         .px(padding)
-                        .tooltip(|_, cx| cx.new(|_| grid::Hint("Delete")).into())
+                        .tooltip(|_, cx| cx.new(|_| Hint("Delete")).into())
                         .text_color(p.danger)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if action.valid(this.selected, this.intent) {

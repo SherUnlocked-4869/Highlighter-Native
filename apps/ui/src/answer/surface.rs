@@ -1,24 +1,11 @@
 use super::*;
-use gpui::{Animation, AnimationExt as _, Div, MouseButton, Stateful};
+use crate::panel_chrome::Hint;
+use gpui::{Div, MouseButton, Stateful};
 use text::Part;
-
-struct Hint(&'static str);
-impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(9.))
-            .py(px(5.))
-            .rounded_md()
-            .shadow_sm()
-            .bg(rgb(0x263440))
-            .text_size(px(12.))
-            .text_color(rgb(0xffffff))
-            .child(tr(self.0))
-    }
-}
 
 pub(super) struct Buttons {
     pin: FocusHandle,
+    close: FocusHandle,
     send: FocusHandle,
     quote: FocusHandle,
     retry: FocusHandle,
@@ -28,132 +15,136 @@ pub(super) struct Buttons {
 impl Buttons {
     pub(super) fn new(cx: &mut Context<Answer>) -> Self {
         let stop = |index| cx.focus_handle().tab_index(index).tab_stop(true);
-        // The question field occupies tab index 2.
+        // The question field occupies tab index 3.
         Self {
             pin: stop(1),
-            send: stop(3),
-            quote: stop(4),
-            retry: stop(5),
-            copy: stop(6),
+            close: stop(2),
+            send: stop(4),
+            quote: stop(5),
+            retry: stop(6),
+            copy: stop(7),
         }
     }
 }
 
-fn button(
-    p: Palette,
-    id: &'static str,
-    hint: &'static str,
-    enabled: bool,
-    focus: &FocusHandle,
-    cx: &Context<Answer>,
-    perform: fn(&mut Answer, &mut Window, &mut Context<Answer>),
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(tr(hint))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(p.radius)
-        .border_1()
-        .border_color(p.line)
-        .text_color(p.muted)
-        .text_size(px(11.))
-        .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .track_focus(focus)
-                .focus_visible(move |s| s.border_color(p.accent))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        if !event.is_held {
-                            perform(this, w, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, w, cx| perform(this, w, cx)))
-                .hover(move |s| s.bg(p.surface).text_color(p.text))
-        })
-        .when(!enabled, |el| el.opacity(0.5))
-}
-
 impl Answer {
+    fn action(
+        &self,
+        button: Stateful<Div>,
+        hint: &'static str,
+        enabled: bool,
+        focus: &FocusHandle,
+        cx: &Context<Self>,
+        perform: fn(&mut Self, &mut Window, &mut Context<Self>),
+    ) -> Stateful<Div> {
+        let ring = self.palette.accent;
+        button
+            .aria_label(tr(hint))
+            .border_1()
+            .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+            .when(enabled, |el| {
+                el.track_focus(focus)
+                    .focus_visible(move |s| s.border_color(ring))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            && !event.keystroke.modifiers.modified()
+                        {
+                            if !event.is_held {
+                                perform(this, w, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, w, cx| perform(this, w, cx)))
+            })
+            .when(!enabled, |el| el.opacity(0.5).cursor_default())
+    }
+
     fn header(&self, cx: &Context<Self>) -> Div {
         let p = self.palette;
-        let translate = self.tool == Tool::Translate;
-        let label = self.display_label().to_owned();
         let pin_label = if self.pinned {
             "取消置顶"
         } else {
             "置顶"
         };
+        let pin = self.action(
+            panel_chrome::button(p, "pin", pin_label, false),
+            pin_label,
+            true,
+            &self.buttons.pin,
+            cx,
+            Self::pin,
+        );
+        let close = self.action(
+            panel_chrome::button(p, "close", "×", false),
+            "关闭",
+            true,
+            &self.buttons.close,
+            cx,
+            |_, w, _| w.remove_window(),
+        );
+        let top = panel_chrome::title(p, tr("划词结果"), self.display_label().to_owned())
+            .child(
+                panel_chrome::quiet(p, pin)
+                    .occlude()
+                    .flex_none()
+                    .aria_toggled(if self.pinned {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .when(self.pinned, |el| {
+                        el.bg(p.soft).border_color(p.outline).text_color(p.accent)
+                    }),
+            )
+            .child(panel_chrome::close(p, close));
+
+        let last = self.turns.last();
+        let (phase, color) = if self.busy() {
+            let phase = if self.pending.is_some() {
+                "正在思考..."
+            } else if self.turns.len() == 1 && self.tool == Tool::Translate {
+                "正在翻译..."
+            } else if last.is_some_and(|turn| !turn.raw.is_empty()) {
+                "正在生成…"
+            } else {
+                "正在思考..."
+            };
+            (phase, p.accent)
+        } else {
+            match last.map(|turn| &turn.status) {
+                Some(Status::Done) => ("已完成", p.positive),
+                Some(Status::Stopped(_)) => ("已停止生成", p.muted),
+                _ => ("生成失败", p.danger),
+            }
+        };
+        let mut status = tr(phase).to_owned();
+        let limit = self.route.limit;
+        if self.route.disabled.is_none()
+            && limit > 0
+            && self
+                .turns
+                .first()
+                .is_some_and(|turn| matches!(turn.status, Status::Done))
+        {
+            let count = self.turns.len().saturating_sub(1);
+            status.push_str(&tr_format!(
+                " · 追问 {count} / {limit}",
+                " · Follow-ups {count} / {limit}",
+                " · 追問 {count} / {limit}"
+            ));
+        }
         div()
             .flex_none()
             .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(16.))
-            .py(px(13.))
-            .border_b_1()
-            .border_color(p.line)
-            .bg(p.panel)
-            .child(
-                div()
-                    .font_family("Segoe Fluent Icons")
-                    .w(px(20.))
-                    .text_size(px(18.))
-                    .text_color(p.accent)
-                    .child(if translate {
-                        "\u{e774}"
-                    } else if self.tool.slot().is_some() {
-                        "\u{e734}"
-                    } else {
-                        "\u{ea80}"
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .min_w_0()
-                    .text_ellipsis()
-                    .child(label.clone()),
-            )
-            .child(
-                div()
-                    .max_w(gpui::relative(0.46))
-                    .text_ellipsis()
-                    .px(px(10.))
-                    .py(px(3.))
-                    .text_size(px(11.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(p.outline)
-                    .text_color(p.accent)
-                    .bg(p.soft)
-                    .child(label),
-            )
-            .child(div().flex_1())
-            .child(
-                button(p, "pin", pin_label, true, &self.buttons.pin, cx, Self::pin)
-                    .size(px(27.))
-                    .border_color(p.panel)
-                    .font_family("Segoe Fluent Icons")
-                    .text_size(px(15.))
-                    .when(self.pinned, |el| {
-                        el.bg(p.soft).border_color(p.outline).text_color(p.accent)
-                    })
-                    .child(if self.pinned { "\u{e77a}" } else { "\u{e718}" }),
-            )
+            .flex_col()
+            .child(top)
+            .child(panel_chrome::status(p, "answer-status", color, status))
     }
 
     fn content(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette;
+        let spacing = px(if p.compact { 8. } else { 12. });
         let mut content = div()
             .id("conversation")
             .flex_1()
@@ -162,7 +153,7 @@ impl Answer {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .py(px(16.))
+            .py(spacing)
             .pl(px(16.))
             .pr(px(16.) + w.viewport_size().width - self.flow.width)
             .on_scroll(cx.listener(|this, _, _, _| this.follow_stream = false))
@@ -177,11 +168,11 @@ impl Answer {
             .child(
                 div()
                     .rounded(p.radius)
-                    .bg(p.surface)
-                    .py(px(12.))
+                    .bg(p.panel)
+                    .py(spacing)
                     .border_1()
                     .border_color(p.line)
-                    .mb(px(18.))
+                    .mb(spacing)
                     .child(
                         div()
                             .relative()
@@ -189,11 +180,11 @@ impl Answer {
                                 div()
                                     .id("source")
                                     .px(px(14.))
-                                    .max_h(px(93.6))
+                                    .max_h(px(84.))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.source_scroll)
                                     .text_size(px(13.))
-                                    .line_height(px(23.4))
+                                    .line_height(px(21.))
                                     .text_color(p.muted)
                                     .child(self.body(Part::Source, cx)),
                             )
@@ -203,7 +194,7 @@ impl Answer {
         for (i, turn) in self.turns.iter().enumerate() {
             if turn.question.is_some() {
                 content = content.child(
-                    div().w_full().flex().justify_end().mb(px(18.)).child(
+                    div().w_full().flex().justify_end().mb(spacing).child(
                         div()
                             .max_w(gpui::relative(0.86))
                             .rounded(p.radius)
@@ -220,8 +211,12 @@ impl Answer {
             }
             let mut reply = div()
                 .w_full()
-                .line_height(px(23.8))
-                .mb(px(if i + 1 == self.turns.len() { 4. } else { 18. }));
+                .line_height(px(21.))
+                .mb(if i + 1 == self.turns.len() {
+                    px(4.)
+                } else {
+                    spacing
+                });
             if turn.omitted > 0 {
                 reply = reply.child(
                     div()
@@ -282,8 +277,8 @@ impl Answer {
                     .child(self.body(Part::Detail(i), cx));
                 reply = reply.child(
                     div()
-                        .mb(px(16.))
-                        .bg(p.surface)
+                        .mb(spacing)
+                        .bg(p.panel)
                         .rounded(p.radius)
                         .overflow_hidden()
                         .border_1()
@@ -291,12 +286,9 @@ impl Answer {
                         .text_size(px(12.))
                         .text_color(p.muted)
                         .child(header)
-                        .child(
-                            div()
-                                .relative()
-                                .child(body)
-                                .when(!expanded, |v| v.child(scroll::bar(&turn.preview, p.muted, cx))),
-                        ),
+                        .child(div().relative().child(body).when(!expanded, |v| {
+                            v.child(scroll::bar(&turn.preview, p.muted, cx))
+                        })),
                 );
             }
             if turn.answer.has_content() {
@@ -322,43 +314,6 @@ impl Answer {
                         .child(note),
                 );
             }
-            if matches!(turn.status, Status::Streaming)
-                && turn.raw.is_empty()
-                && !turn.detail.has_content()
-                && i == 0
-            {
-                let label = if self.tool == Tool::Translate {
-                    tr("正在翻译...")
-                } else {
-                    tr("正在思考...")
-                };
-                reply = reply.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .p(px(20.))
-                        .text_size(px(13.))
-                        .text_color(p.muted)
-                        .when(w.is_window_active(), |el| {
-                            el.child(
-                                div()
-                                    .size(px(18.))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(p.primary)
-                                    .with_animation(
-                                        "requesting",
-                                        Animation::new(Duration::from_millis(800))
-                                            .repeat()
-                                            .with_easing(gpui::pulsating_between(0.25, 1.)),
-                                        |ring, amount| ring.opacity(amount),
-                                    ),
-                            )
-                        })
-                        .child(label),
-                );
-            }
             content = content.child(reply);
         }
         content
@@ -372,21 +327,13 @@ impl Answer {
         let can_quote = can_type && self.selected_answer().is_some();
         let can_retry = !busy && self.turns.len() > 1 && self.route.disabled.is_none();
         let can_copy = self.turns.iter().any(|turn| !turn.raw.is_empty());
-        let hint = self.notice.as_deref().or(reason.as_deref()).map(|s| tr(s).to_owned());
-        let mut edit = div()
-            .flex_1()
-            .min_w_0()
-            .relative()
-            .px(px(10.))
-            .border_1()
-            .rounded(p.radius)
-            .border_color(if self.input.focus_handle(cx).is_focused(w) {
-                p.outline
-            } else {
-                p.line
-            })
-            .bg(p.surface)
-            .overflow_hidden();
+        let hint = self.notice.as_deref().or(reason.as_deref());
+        let mut edit =
+            panel_chrome::field(p, can_type && self.input.focus_handle(cx).is_focused(w))
+                .flex_1()
+                .min_w_0()
+                .relative()
+                .pr(px(11.));
         if can_type {
             edit = edit.child(self.input.clone()).on_mouse_down(
                 MouseButton::Left,
@@ -399,101 +346,93 @@ impl Answer {
         } else {
             edit = edit.opacity(0.6).child(input::draft(self.input.clone()));
         }
-        let send = button(
-            p,
-            "send",
-            if busy { "停止生成" } else { "发送" },
-            busy || can_type,
-            &self.buttons.send,
-            cx,
-            |this, w, cx| {
-                if this.busy() {
-                    this.stop("已停止生成", w, cx);
-                } else {
-                    this.submit(w, cx);
-                }
-            },
-        )
-        .size(px(34.))
-        .rounded_full()
-        .bg(if busy { p.surface } else { p.soft })
-        .border_color(p.outline)
-        .text_color(if busy { p.text } else { p.accent })
-        .when(busy, |el| {
-            el.child(div().size(px(10.)).rounded_sm().bg(p.text))
-        })
-        .when(!busy, |el| {
-            el.child(div().text_size(px(13.)).ml(px(2.)).child("▶"))
-        });
-        let commands = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .mt(px(6.))
-            .when_some(hint, |el, text| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .text_color(if self.notice.is_some() { p.danger } else { p.muted })
-                        .child(text),
-                )
-            })
+        let send_label = if busy { "停止生成" } else { "发送" };
+        let send = self
+            .action(
+                panel_chrome::button(p, "send", send_label, !busy),
+                send_label,
+                busy || can_type,
+                &self.buttons.send,
+                cx,
+                |this, w, cx| {
+                    if this.busy() {
+                        this.stop("已停止生成", w, cx);
+                    } else {
+                        this.submit(w, cx);
+                    }
+                },
+            )
+            .h(panel_chrome::FIELD_HEIGHT)
+            .flex_none()
+            .when(busy, |el| el.text_color(p.danger));
+
+        let (footer, padding) = panel_chrome::footer(p, w);
+        let commands = footer
             .child(
-                button(
-                    p,
-                    "quote",
+                self.action(
+                    panel_chrome::button(p, "quote", "引用选中", false),
                     "引用回答里选中的片段",
                     can_quote,
                     &self.buttons.quote,
                     cx,
                     Self::quote,
                 )
-                .px(px(10.))
-                .py(px(3.))
-                .child(tr("引用选中"))
+                .px(padding)
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default()),
             )
             .child(
-                button(
-                    p,
-                    "retry",
+                self.action(
+                    panel_chrome::button(p, "retry", "重新生成", false),
                     "重新生成最近一轮追问",
                     can_retry,
                     &self.buttons.retry,
                     cx,
                     Self::retry,
                 )
-                .px(px(10.))
-                .py(px(3.))
-                .child(tr("重新生成")),
+                .px(padding),
             )
+            .child(div().flex_1())
             .child(
-                button(
-                    p,
-                    "copy",
+                self.action(
+                    panel_chrome::button(p, "copy", self.copy_label, true),
                     "复制整段对话",
                     can_copy,
                     &self.buttons.copy,
                     cx,
                     Self::copy,
                 )
-                .px(px(10.))
-                .py(px(3.))
-                .child(tr(self.copy_label)),
+                .px(padding),
             );
         div()
             .flex_none()
             .w_full()
-            .border_t_1()
-            .border_color(p.line)
-            .px(px(12.))
-            .pt(px(10.))
-            .pb(px(8.))
-            .bg(p.panel)
-            .child(div().flex().items_end().gap(px(8.)).child(edit).child(send))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(7.))
+                    .mx(px(14.))
+                    .my(px(8.))
+                    .child(edit)
+                    .child(send),
+            )
+            .when_some(hint, |el, text| {
+                el.child(
+                    div()
+                        .mx(px(14.))
+                        .mb(px(8.))
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(if self.notice.is_some() {
+                            p.danger
+                        } else {
+                            p.muted
+                        })
+                        .child(tr(text).to_owned()),
+                )
+            })
             .child(commands)
     }
 }
@@ -503,14 +442,16 @@ impl Render for Answer {
         self.flow.update(w);
         self.prepare_drag(w, cx);
         div()
+            .id("selection-result")
+            .role(Role::Application)
+            .aria_label(tr("划词结果"))
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
             .bg(self.palette.background)
             .text_color(self.palette.text)
-            .text_size(px(14.))
-            .font_family("Microsoft YaHei UI")
+            .text_size(px(13.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, w, cx| {
@@ -534,10 +475,7 @@ impl Render for Answer {
             )
             .child(self.header(cx))
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
+                panel_chrome::body(self.palette)
                     .w_full()
                     .flex()
                     .flex_col()

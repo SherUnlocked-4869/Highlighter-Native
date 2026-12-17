@@ -15,21 +15,6 @@ pub(super) struct TileJobs {
     busy: bool,
 }
 
-pub(super) struct Hint(pub(super) &'static str);
-impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(9.))
-            .py(px(5.))
-            .rounded_md()
-            .shadow_sm()
-            .bg(rgb(0x263440))
-            .text_size(px(12.))
-            .text_color(rgb(0xffffff))
-            .child(tr(self.0))
-    }
-}
-
 pub(super) struct Grid {
     cols: usize,
     height: i32,

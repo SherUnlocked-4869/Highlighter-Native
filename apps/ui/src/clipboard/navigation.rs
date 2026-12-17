@@ -88,12 +88,7 @@ impl Navigation {
         label: &'static str,
         active: bool,
     ) -> Stateful<Div> {
-        let p = self.palette;
-        let border = if active { p.primary } else { p.divider };
-        self.track(
-            stop,
-            super::button(p, id, label, active).border_color(border),
-        )
+        self.track(stop, super::button(self.palette, id, label, active))
     }
 }
 

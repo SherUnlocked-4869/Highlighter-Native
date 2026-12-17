@@ -28,7 +28,9 @@ pub(super) struct Palette {
 
 impl Palette {
     pub(super) fn load(w: &Window) -> Self {
-        Self::from_appearance(Appearance::load(), w)
+        let settings = Appearance::load();
+        home::apply_input_theme(settings, w);
+        Self::from_appearance(settings, w)
     }
 
     pub(super) fn from_appearance(prefs: Appearance, w: &Window) -> Self {

@@ -1,0 +1,182 @@
+//! Clipboard and selection-result windows share the same frame and controls.
+//! Each window owns its focus order, commands and close policy.
+use super::*;
+use crate::palette::Palette;
+use gpui::{Div, Rgba, SharedString, Stateful};
+use platform_win::locale::panel_label as tr;
+
+pub(super) const FIELD_HEIGHT: gpui::Pixels = px(34.);
+
+pub(super) struct Hint(pub(super) &'static str);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .rounded_md()
+            .shadow_sm()
+            .bg(rgb(0x263440))
+            .text_size(px(12.))
+            .text_color(rgb(0xffffff))
+            .child(tr(self.0))
+    }
+}
+
+pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedString>) -> Div {
+    let badge: SharedString = badge.into();
+    window_frame::title_region()
+        .bg(p.panel)
+        .h(px(52.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(18.))
+        .pr(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h_full()
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(16.))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .rounded_full()
+                        .text_size(px(10.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .bg(p.positive.alpha(0.14))
+                        .text_color(p.positive)
+                        .child(badge),
+                ),
+        )
+}
+
+pub(super) fn status(p: Palette, id: &'static str, color: Rgba, status: String) -> Div {
+    div()
+        .h(px(30.))
+        .border_t_1()
+        .border_color(p.line)
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .pl(px(18.))
+        .pr(px(12.))
+        .child(div().size(px(6.)).rounded(px(2.)).bg(color))
+        .child(
+            div()
+                .id(id)
+                .role(Role::Status)
+                .aria_label(status.clone())
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .text_size(px(11.))
+                .text_color(p.muted)
+                .child(status),
+        )
+}
+
+pub(super) fn field(p: Palette, focused: bool) -> Div {
+    div()
+        .pl(px(11.))
+        .bg(home::input_background())
+        .border_1()
+        .border_color(if focused { p.accent } else { p.divider })
+        .rounded(p.radius)
+        .overflow_hidden()
+}
+
+pub(super) fn body(p: Palette) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .relative()
+        .rounded(p.radius)
+        .bg(p.background)
+        .border_1()
+        .border_color(p.line)
+        .overflow_hidden()
+}
+
+pub(super) fn footer(p: Palette, w: &Window) -> (Div, gpui::Pixels) {
+    let narrow = window_frame::breakpoint_width(w) < px(432.);
+    let bar = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(if narrow { 4. } else { 7. }))
+        .h(px(45.))
+        .pl(px(if narrow { 12. } else { 18. }))
+        .pr(px(12.))
+        .border_t_1()
+        .border_color(p.line)
+        .bg(p.panel);
+    (bar, px(if narrow { 5. } else { 9. }))
+}
+
+pub(super) fn button(
+    p: Palette,
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    primary: bool,
+) -> Stateful<Div> {
+    let label = tr(label);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .h(px(28.))
+        .px(px(9.))
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(p.radius.min(px(8.)))
+        .text_size(px(11.5))
+        .border_color(if primary { p.primary } else { p.divider })
+        .bg(if primary { p.primary } else { p.surface })
+        .text_color(if primary { p.on_primary } else { p.text })
+        .hover(move |v| {
+            v.bg(if primary {
+                p.primary.blend(p.on_primary.alpha(0.08))
+            } else {
+                p.hover
+            })
+        })
+        .child(label)
+}
+
+pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
+    button
+        .h(px(26.))
+        .text_size(px(11.))
+        .bg(p.background.alpha(0.))
+        .border_color(p.line.alpha(0.))
+        .text_color(p.muted)
+}
+
+pub(super) fn close(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
+    quiet(p, button)
+        .occlude()
+        .flex_none()
+        .w(px(32.))
+        .h(px(32.))
+        .text_size(px(18.))
+        .aria_label(tr("关闭"))
+}
