@@ -1,6 +1,7 @@
 //! OCR is a user action on one in-memory bitmap. No file or clipboard access.
 use super::preview::{Completion, Request};
 use super::*;
+use highlighter_host::{local_ocr::Options, settings};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), &'static str> {
@@ -172,7 +173,17 @@ impl Panel {
         }
         self.confirming = false;
         self.ocr_note = None;
-        if let Some(text) = self.history.get(id).and_then(|item| item.ocr.clone()) {
+        if !settings::enabled(settings::OCR) {
+            let reason = "请在「通用 → 功能模块」启用文本识别";
+            if self.preview {
+                self.ocr_note = Some(reason);
+            } else {
+                self.status = reason;
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(text) = self.history.cached_ocr(id, Options::load().recognition_key()) {
             self.show_result(Some(text), cx);
             return;
         }
@@ -196,6 +207,7 @@ impl Panel {
         }
         let list_intent = (!self.preview).then_some(self.intent);
         let image = item.content.clone();
+        let key = Options::load().recognition_key();
         let cancel = self.recognition.cancel_on_change();
         #[cfg(feature = "input-probe")]
         let on_ocr = self.on_ocr.take();
@@ -241,8 +253,8 @@ impl Panel {
                     Completion::Display => match result {
                         Ok(text) => {
                             let text = (!text.is_empty()).then(|| Arc::<str>::from(text));
-                            if let Some(text) = &text {
-                                this.history.remember_ocr(request.id, text.clone());
+                            if Options::load().recognition_key() == key {
+                                this.history.replace_ocr(request.id, key, text.clone());
                             }
                             this.show_result(text, cx);
                             if !this.parked {

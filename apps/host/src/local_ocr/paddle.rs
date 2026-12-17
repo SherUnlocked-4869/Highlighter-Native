@@ -139,9 +139,7 @@ fn exchange(
                     let options = Options::load();
                     input.write_all(&image.w.to_le_bytes()).ok()?;
                     input.write_all(&image.h.to_le_bytes()).ok()?;
-                    input
-                        .write_all(&[options.detect_angle as u8, options.percent()])
-                        .ok()?;
+                    input.write_all(&options.recognition_key()).ok()?;
                     input.write_all(&image.pixels).ok()?;
                     input.flush().ok()?;
                     let mut length = [0; 4];

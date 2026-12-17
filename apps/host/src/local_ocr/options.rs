@@ -41,6 +41,11 @@ impl Options {
         (self.min_confidence * 100.).round() as u8
     }
 
+    // Only these two fields change the response for the same pixels.
+    pub fn recognition_key(self) -> [u8; 2] {
+        [u8::from(self.detect_angle), self.percent()]
+    }
+
     pub fn save(self) -> bool {
         if !(0.0..=1.0).contains(&self.min_confidence) {
             return false;

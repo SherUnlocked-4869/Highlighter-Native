@@ -195,6 +195,7 @@ pub(super) struct Item {
     pub detail: String,
     pub thumbnail: Thumbnail,
     pub ocr: Option<Arc<str>>,
+    ocr_key: Option<[u8; 2]>,
     cost: usize,
     digest: Option<[u8; 32]>,
     verified: Option<Content>,
@@ -368,6 +369,7 @@ impl Item {
             detail,
             thumbnail,
             ocr: None,
+            ocr_key: None,
             cost,
             verified: None,
         })
@@ -604,8 +606,29 @@ impl History {
                 .min(item.recorded.saturating_add(self.limits.days * 86400));
         }
     }
-    // The searchable result belongs to the exact bitmap. Removing an item
-    // frees its budget. Never evict a user item just to cache OCR output.
+    pub(super) fn cached_ocr(&self, id: usize, key: [u8; 2]) -> Option<Arc<str>> {
+        self.get(id)
+            .filter(|item| item.ocr_key == Some(key))?
+            .ocr
+            .clone()
+    }
+
+    // A re-read with changed settings replaces the search text only after
+    // success. Failed or cancelled attempts preserve the previous index.
+    pub(super) fn replace_ocr(&mut self, id: usize, key: [u8; 2], text: Option<Arc<str>>) {
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id) else {
+            return;
+        };
+        if item.ocr.take().is_some() && let Some(base) = item.detail.strip_suffix("  ·  已识字") {
+            item.detail.truncate(base.len());
+        }
+        item.ocr_key = Some(key);
+        if let Some(text) = text {
+            self.remember_ocr(id, text);
+        }
+    }
+
+    // Never evict a user item just to cache OCR output.
     pub fn remember_ocr(&mut self, id: usize, text: Arc<str>) -> bool {
         let used: usize = self
             .items
