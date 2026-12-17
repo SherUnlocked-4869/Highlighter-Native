@@ -26,13 +26,16 @@ impl Drop for Document {
 pub(super) fn retain(source: &Canvas, pin: &mut Canvas) {
     let a = source.selection;
     let style = source.editor.output;
-    let vectors = source.editor.can_restore_objects();
+    // An explicit one-shot skip also excludes the in-memory editing base.
+    // Keep only card geometry when a styled pin needs to be reopened.
+    let keep_base = !source.editor.skip_history;
+    let vectors = keep_base && source.editor.can_restore_objects();
     if !style.enabled && (!vectors || !source.editor.marked()) {
         return;
     }
     let plan = style.plan(a);
     let bytes = a.w as usize * a.h as usize * 4;
-    let base = (bytes <= MAX_BASE && BASE_BYTES.get() + bytes <= TOTAL_BASE)
+    let base = (keep_base && bytes <= MAX_BASE && BASE_BYTES.get() + bytes <= TOTAL_BASE)
         .then(|| {
             let mut base = Canvas::allocate(a, Some(source.dc))?;
             if vectors {
