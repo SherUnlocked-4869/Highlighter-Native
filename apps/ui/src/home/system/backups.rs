@@ -552,7 +552,7 @@ impl Home {
                 if select {
                     tr("选择目录并恢复")
                 } else {
-                    tr("恢复并重启")
+                    tr("恢复备份并重启")
                 },
                 tr("取消"),
             ],

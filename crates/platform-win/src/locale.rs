@@ -78,18 +78,45 @@ pub fn pick<T>(zh: T, en: T, tw: T) -> T {
 /// Canonical captions double as stable search anchors. Translate only at
 /// display time, and keep the source caption if a translation is missing.
 pub fn tr(key: &str) -> &str {
-    let language = current();
-    if language == Language::Simplified {
-        return key;
-    }
-    let Some((en, tw)) = general::lookup(key)
+    localize(key, || {
+        common(key)
+            .or_else(|| panels::lookup(key))
+            .or_else(|| native::lookup(key))
+    })
+}
+
+fn common(key: &str) -> Option<(&'static str, &'static str)> {
+    general::lookup(key)
         .or_else(|| shell::lookup(key))
         .or_else(|| tray::lookup(key))
         .or_else(|| backups::lookup(key))
         .or_else(|| pages::lookup(key))
-        .or_else(|| panels::lookup(key))
-        .or_else(|| native::lookup(key))
-    else {
+}
+
+// Short labels take precedence in space-constrained tools. For instance,
+// "选择" is the Select tool in the editor but Choose in a folder picker.
+pub fn tool_label(key: &str) -> &str {
+    localize(key, || {
+        native::lookup(key)
+            .or_else(|| common(key))
+            .or_else(|| panels::lookup(key))
+    })
+}
+
+pub fn panel_label(key: &str) -> &str {
+    localize(key, || {
+        panels::lookup(key)
+            .or_else(|| common(key))
+            .or_else(|| native::lookup(key))
+    })
+}
+
+fn localize(key: &str, lookup: impl FnOnce() -> Option<(&'static str, &'static str)>) -> &str {
+    let language = current();
+    if language == Language::Simplified {
+        return key;
+    }
+    let Some((en, tw)) = lookup() else {
         return key;
     };
     if language == Language::English {

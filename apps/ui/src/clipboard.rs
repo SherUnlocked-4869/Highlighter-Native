@@ -27,7 +27,7 @@ mod sheet;
 mod updates;
 use super::*;
 use crate::palette::Palette;
-use platform_win::{locale::{self, tr}, tr_format};
+use platform_win::{locale::{self, panel_label as tr}, tr_format};
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
 use highlighter_host::home as prefs;

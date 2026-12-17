@@ -312,7 +312,9 @@ impl Home {
                             .justify_between()
                             .child(icon("\u{e70d}").text_size(px(10.)))
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(next) = toolbar::choose(&THEMES.map(tr), a.theme as usize, w) {
+                                if let Some(next) =
+                                    toolbar::choose(&THEMES.map(tr), a.theme as usize, w)
+                                {
                                     if Appearance::set_theme(next as u32) {
                                         this.general.appearance.theme = next as u32;
                                         this.message = None;
@@ -377,14 +379,20 @@ impl Home {
                     .child(label("界面语言", ""))
                     .child(
                         control("interface-language", locale::current().name(), false)
-                            .aria_label(format!("{} · {}", tr("界面语言"), locale::current().name()))
+                            .aria_label(format!(
+                                "{} · {}",
+                                tr("界面语言"),
+                                locale::current().name()
+                            ))
                             .tab_index(0)
                             .w(px(124.))
                             .justify_between()
                             .child(icon("\u{e70d}").text_size(px(10.)))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 let names = Language::ALL.map(Language::name);
-                                let Some(index) = toolbar::choose(&names, locale::current() as usize, w) else {
+                                let Some(index) =
+                                    toolbar::choose(&names, locale::current() as usize, w)
+                                else {
                                     return;
                                 };
                                 let language = Language::ALL[index];

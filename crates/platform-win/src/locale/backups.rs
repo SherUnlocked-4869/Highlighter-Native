@@ -11,6 +11,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "还原后的截图和识别文字为明文，请选择私有的本地目录。" => ("Restored images and OCR text will be unencrypted. Choose a private local folder. ", "還原後的截圖和辨識文字為明文，請選擇私人的本機目錄。"),
         "预览备份" => ("Preview backup", "預覽備份"),
         "恢复备份" => ("Restore backup", "還原備份"),
+        "恢复备份并重启" => ("Restore and restart", "還原備份並重新啟動"),
         "删除未完成备份" => ("Delete incomplete backup", "刪除未完成備份"),
         "导出单文件" => ("Export file", "匯出單檔"),
         "导入单文件" => ("Import file", "匯入單檔"),

@@ -41,7 +41,7 @@ pub(super) use export::finish_export;
 mod placement;
 pub use edges::edges;
 use platform_win::{
-    locale::{pick, tr},
+    locale::{pick, tool_label as tr},
     secondary, wide,
 };
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};

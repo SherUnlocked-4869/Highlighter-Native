@@ -255,7 +255,7 @@ impl Layout {
                             matches!(tool, Tool::Copy | Tool::SingleLine)
                         }
                     })
-                    .map(|tool| (tool, platform_win::locale::tr(tool.label())));
+                    .map(|tool| (tool, platform_win::locale::tool_label(tool.label())));
                 before.chain(builtin)
             })
             .map(move |(tool, label)| {
