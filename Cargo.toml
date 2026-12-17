@@ -9,6 +9,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+embed-resource = "=3.0.12"
 platform-win = { path = "crates/platform-win" }
 windows-sys = "=0.61.2"
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }

@@ -577,20 +577,21 @@ fn close_child(child: UiChild) {
     // Only terminate the owned child after its graceful shutdown deadline.
     child.terminate();
 }
-fn installed_icon() -> Option<HICON> {
-    use std::os::windows::ffi::OsStrExt;
-    let path = std::env::current_exe()
-        .ok()?
-        .with_file_name("Highlighter-Native.ico");
-    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+fn application_icon() -> Option<HICON> {
+    // Same resource as GPUI's window class, sized for the notification area.
+    // Keep a private handle for the lifetime of the tray entry.
     unsafe {
+        let module = GetModuleHandleW(null_mut());
+        if module.is_null() {
+            return None;
+        }
         let icon = LoadImageW(
-            null_mut(),
-            name.as_ptr(),
+            module,
+            1usize as *const u16,
             IMAGE_ICON,
             GetSystemMetrics(SM_CXSMICON),
             GetSystemMetrics(SM_CYSMICON),
-            LR_LOADFROMFILE,
+            LR_DEFAULTCOLOR,
         );
         (!icon.is_null()).then_some(icon)
     }
@@ -706,7 +707,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         };
         let hotkey =
             key.map(|(mods, key)| RegisterHotKey(hwnd, KEY, mods | MOD_NOREPEAT, key.into()) != 0);
-        let custom_icon = real_tray.then(installed_icon).flatten();
+        let custom_icon = real_tray.then(application_icon).flatten();
         let mut icon = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,

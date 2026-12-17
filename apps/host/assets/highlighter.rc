@@ -1,0 +1,2 @@
+// GPUI's Windows window class loads the executable's icon group #1.
+1 ICON "Highlighter-Native.ico"

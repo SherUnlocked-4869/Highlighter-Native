@@ -1,11 +1,15 @@
 [package]
 name = "highlighter-host"
+build = "../windows-icon.rs"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [features]
 session-probe = []
+
+[build-dependencies]
+embed-resource.workspace = true
 
 [dependencies]
 base64 = "=0.23.1"

@@ -2010,6 +2010,7 @@ version = "0.9.0"
 dependencies = [
  "async-channel",
  "base64",
+ "embed-resource",
  "flate2",
  "platform-win",
  "png",
@@ -2028,6 +2029,7 @@ name = "highlighter-native"
 version = "0.9.0"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "highlighter-host",
