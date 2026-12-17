@@ -29,6 +29,14 @@ $destination = Join-Path $outputRoot 'THIRD-PARTY-NOTICES.txt'
 if (Test-Path -LiteralPath $destination) { throw 'The notice file already exists.' }
 
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
+function Read-Utf8Text([string] $Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    try { return $utf8.GetString($bytes) }
+    catch {
+        # rav1e 0.8.1 PATENTS ships Windows-1252 curly quotes instead of UTF-8.
+        return [Text.Encoding]::GetEncoding(1252).GetString($bytes)
+    }
+}
 $target = 'x86_64-pc-windows-msvc'
 $workspaces = @(
     @{ Directory = $repo; Roots = @('highlighter-host', 'highlighter-native', 'paste-lab') }
@@ -171,7 +179,7 @@ foreach ($key in ($packages.Keys | Sort-Object)) {
         if ($name -match '^\.\./' -or [IO.Path]::IsPathRooted($name)) {
             throw "Out-of-package attribution file in $key."
         }
-        Add-NoticeText $name ([IO.File]::ReadAllText($path, $utf8))
+        Add-NoticeText $name (Read-Utf8Text $path)
         if ($name -match '^(LICEN[CS]ES?|COPYING|UNLICENSE)(?:[-_. /]|$)' -or
             ($package.license_file -and $path -eq [IO.Path]::GetFullPath($package.license_file, $dir))) {
             $hasLicense = $true
