@@ -28,6 +28,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         "CaptureOutputStylePreset",
         "LongCaptureHorizontal",
         "AfterOcr",
+        crate::local_ocr::KEY,
         "PinZoomStep",
         TRAY.0,
         GAME.0,
@@ -97,6 +98,10 @@ pub(super) fn valid(values: &Profile) -> bool {
                         <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
                             (u32::from_le_bytes(bytes) as usize)
                                 < platform_win::locale::Language::ALL.len()
+                        })
+                    } else if name == crate::local_ocr::KEY {
+                        <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
+                            crate::local_ocr::Options::valid(u32::from_le_bytes(bytes))
                         })
                     } else if limit == 4 {
                         v.len() == 4

@@ -1,9 +1,12 @@
 //! Local OCR has no network or clipboard access. All boxes use physical pixels
 //! in the original image, with exclusive right and bottom edges.
 mod image;
+mod options;
 mod windows_ocr;
 
 pub use image::Image;
+pub use options::Options;
+pub(crate) use options::KEY;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
