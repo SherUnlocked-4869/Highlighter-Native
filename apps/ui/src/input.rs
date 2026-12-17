@@ -615,9 +615,15 @@ impl Element for TextElement {
         let selected_range = input.value.selected_range.clone();
         let cursor_offset = input.cursor_offset();
         let style = window.text_style();
+        let dark_surface = style.color.l > 0.5;
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.52))
+            let hint = if dark_surface {
+                style.color.alpha(0.62)
+            } else {
+                hsla(0., 0., 0., 0.52)
+            };
+            (input.placeholder.clone(), hint)
         } else {
             (content, style.color)
         };
@@ -684,7 +690,7 @@ impl Element for TextElement {
                         visible_range(bounds, scroll, cursor_pos, cursor_pos).origin,
                         size(CARET_WIDTH, bounds.size.height),
                     ),
-                    gpui::blue(),
+                    if dark_surface { style.color } else { gpui::blue() },
                 )),
             )
         } else {
@@ -696,7 +702,7 @@ impl Element for TextElement {
                         line.x_for_index(selected_range.start),
                         line.x_for_index(selected_range.end),
                     ),
-                    rgba(0x3311ff30),
+                    rgba(if dark_surface { 0x7bb7ff55 } else { 0x3311ff30 }),
                 )),
                 None,
             )
