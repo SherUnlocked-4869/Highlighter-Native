@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · 0.9.3 四项实机反馈源码修复（未入包）
+
+用户用 17:14 重制的 0.9.3 安装包实机验证报告四项问题。按本轮最高优先级修复源码；未改版本号、未重制安装包、未推送。按 AGENTS 本轮不运行单元测试、自动化、程序或安装包，只做离线编译检查。
+
+- `6bcd6e8` OCR 原文覆盖偶发留用源图：右键附件截图可见仅 6 条浅蓝 OCR 画底，红框的多行（SHA/哈希、ProductVersion、安装包未签名）仍是源图字体/下划线。`overlay.rs::original()` 原先只用 18px 字体量，放不下就放弃；改为仅对绘制裁掉尾部空白并依次尝试 17–10px，完整放进源行矩形才重绘且用后恢复原字体，不改 OCR 结果文本。
+- `434e7d5` 用量每日趋势悬浮时新增说明行导致布局跳动：固定 17px 单行提示区始终占位（空时透明），悬浮只换文字，单行省略防折行。
+- `761e426` 截图马克笔/马赛克笔画空洞：`stroke()` 在 `WidenPath` 后、`SelectClipPath` 前设置 `SetPolyFillMode(dc, WINDING)`，避免 ALTERNATE 把粗折线重叠轮廓抵消出洞；整笔单剪裁、单次上色与马赛克采样逻辑不变。
+- `78da872` 贴图窗口十字光标：`resize::cursor` 原对 pinned 返回 None，`WM_SETCURSOR` 落到窗口类 `IDC_CROSS`。改为贴图未命中控件时箭头、命中 OCR/标注控件时手型；文字标注命中文本仍为 I-beam。
+
+- 验证：`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过。未运行测试、CI、探针或程序；四项修复待用户实机确认。
+- 当前 0.9.3 安装包仍为 17:14 的 `34f715d` 版本（31,768,543 字节，SHA-256 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`），未含本轮修复；如要交付需重新集中编译制包。详见[交接](handoff.md#feedback-093)。
+
 ## 2026-12-17 · 重新构建含用量页的 0.9.3 Setup
 
 按用户「重新构建 setup 安装包」指令，在用量页源码 `34f715d` 上离线 Release 编译四个入口（`highlighter-native`、`highlighter-host`、`paste-lab` 的 `selection-toolbar` 以及独立 OCR 工作区的 `highlighter-ocr`），再用 `tools/setup/build.ps1 -VerifyPayload` 制包并以 7-Zip 解包核对载荷。未改版本号。
