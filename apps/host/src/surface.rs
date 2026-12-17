@@ -509,10 +509,15 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
         return;
     };
     let private_copy = private_copy || skip;
-    let history_edit = matches!(
+    let revision = if matches!(
         action,
         Action::Copy | Action::Pin | Action::PinCopy | Action::Ocr
-    ) && reannotate::history(hwnd);
+    ) {
+        reannotate::revision(hwnd)
+    } else {
+        None
+    };
+    let history_edit = revision.is_some();
     let source = if history_edit {
         gallery::Source::History
     } else if whiteboard {
@@ -642,7 +647,8 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             if private_copy || c.pinned {
                                 return long_view::pack(c);
                             }
-                            let plan = gallery::Writes::for_copy(GetWindow(hwnd, GW_OWNER), source);
+                            let plan = gallery::Writes::for_copy(GetWindow(hwnd, GW_OWNER), source)
+                                .with_revision(revision);
                             if !plan.needed() {
                                 return long_view::pack(c);
                             }
@@ -791,7 +797,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         && let Some(image) =
                             CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::finished))
                     {
-                        gallery::Frame::Image(image).submit(source);
+                        gallery::Writes::history(source)
+                            .with_revision(revision)
+                            .submit(gallery::Frame::Image(image));
                     }
                     if let Some(source) = binding
                         && let Some(id) = pin::interactive_id(hwnd)

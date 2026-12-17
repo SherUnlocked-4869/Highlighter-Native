@@ -84,6 +84,7 @@ impl Target {
 pub(super) struct Session {
     // A history document owns only the flattened input and has no pin to restore.
     target: Option<Target>,
+    document: Option<gallery::Edit>,
     view: Area,
     pub(super) header: Option<Area>,
     region: Option<[Option<Area>; 7]>,
@@ -145,7 +146,7 @@ impl Session {
                     SetBkMode(dc, TRANSPARENT as i32);
                     SetTextColor(dc, 0xffffff);
                     dib::select_caption_font(dc);
-                    let mut title = wide("正在编辑历史截图    Ctrl+S 另存为新记录    Esc 退出");
+                    let mut title = wide("正在编辑历史截图    Ctrl+S 保存新版本    Esc 退出");
                     DrawTextW(
                         dc,
                         title.as_mut_ptr(),
@@ -268,6 +269,7 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
     };
     edit.editor.reedit = Some(Session {
         target,
+        document: None,
         view,
         header: target.is_none().then(|| {
             let width = w.max(dip(410)).min(screen_w);
@@ -290,6 +292,7 @@ pub(crate) fn open_history(
     w: i32,
     h: i32,
     pixels: &[u8],
+    document: gallery::Edit,
 ) -> bool {
     let authorized = || unsafe {
         let mut current = 0;
@@ -322,10 +325,20 @@ pub(crate) fn open_history(
     edit.selection = source;
     edit.editor.strip_dpi =
         unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(panel) }.clamp(96, 480) as i32;
-    let Some(edit) = layout(edit, None, info.rcWork, source) else {
+    let Some(mut edit) = layout(edit, None, info.rcWork, source) else {
         return false;
     };
+    if let Some(session) = &mut edit.editor.reedit {
+        session.document = Some(document);
+    }
     authorized() && !show(host, false, edit).is_null()
+}
+
+pub(super) fn revision(hwnd: HWND) -> Option<gallery::Revision> {
+    CANVASES.with_borrow(|all| {
+        let session = all.get(&hwnd)?.editor.reedit.as_ref()?;
+        Some(session.document.as_ref()?.request())
+    })
 }
 
 pub(super) fn history(hwnd: HWND) -> bool {
@@ -352,9 +365,17 @@ pub(super) fn save_history(hwnd: HWND) {
             "本次不记录已开启，未写入截图历史"
         } else if !gallery::enabled() {
             "截图历史已关闭，未保存"
-        } else if let Some(image) = Snapshot::finished(c) {
-            gallery::Frame::Image(image).submit(gallery::Source::History);
-            "已提交保存为新记录，原图保留"
+        } else if let Some(document) = c.editor.reedit.as_ref().and_then(|s| s.document.as_ref())
+            && let Some(image) = Snapshot::finished(c)
+        {
+            let revision = document.request();
+            match export::document_job(hwnd, "已保存到截图历史，原图保留", move || {
+                revision.save(image.frame(), image.alpha, false)?;
+                Ok(None)
+            }) {
+                Ok(()) => "正在保存版本…",
+                Err(message) => message,
+            }
         } else {
             "无法生成截图，原图保留"
         });

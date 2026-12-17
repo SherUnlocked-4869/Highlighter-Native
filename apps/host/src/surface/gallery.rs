@@ -6,11 +6,13 @@ mod copy;
 pub(super) use copy::Writes;
 mod index;
 mod location;
+mod revision;
 mod rows;
 pub use index::{Ocr, index_access, matches_text};
+pub(crate) use location::checked_local;
 use location::{Folder, directory};
 pub use location::{history_directory, set_history_directory};
-pub(crate) use location::checked_local;
+pub(crate) use revision::{Edit, IDENTITY, Revision};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -87,12 +89,15 @@ impl Source {
     }
 }
 
-fn regular(path: &Path) -> io::Result<u64> {
+fn stamp(path: &Path) -> io::Result<(u64, u64)> {
     let m = fs::symlink_metadata(path)?;
     if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(m.len())
+    Ok((m.len(), m.last_write_time()))
+}
+fn regular(path: &Path) -> io::Result<u64> {
+    stamp(path).map(|(bytes, _)| bytes)
 }
 fn bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
     let n = regular(path).ok()?;
@@ -111,6 +116,9 @@ fn bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
 pub struct Item {
     folder: Arc<Folder>,
     id: String,
+    modified: u64,
+    pub version: u32,
+    previous: Arc<[Item]>,
     pub source: Source,
     pub width: u32,
     pub height: u32,
@@ -123,9 +131,10 @@ impl Item {
     pub fn id(&self) -> &str {
         &self.id
     }
-    fn parse(folder: &Arc<Folder>, name: &str, bytes: u64) -> Option<Self> {
+    fn parse(folder: &Arc<Folder>, name: &str, (bytes, modified): (u64, u64)) -> Option<Self> {
         let id = name.strip_suffix(".png")?;
-        let (local, source, width, height) = parse_id(id.strip_prefix(folder.prefix.as_str())?)?;
+        let (local, source, width, height, version) =
+            parse_id(id.strip_prefix(folder.prefix.as_str())?)?;
         let date = format!(
             "{}-{}-{} {}:{}:{}",
             &local[..4],
@@ -138,6 +147,9 @@ impl Item {
         Some(Self {
             folder: Arc::clone(folder),
             id: id.into(),
+            version,
+            previous: Arc::default(),
+            modified,
             date,
             width,
             height,
@@ -149,7 +161,18 @@ impl Item {
     }
 }
 
-fn parse_id(id: &str) -> Option<(&str, Source, u32, u32)> {
+fn parse_id(id: &str) -> Option<(&str, Source, u32, u32, u32)> {
+    let (id, version) = match id.split_once("-v") {
+        None => (id, 1),
+        Some((root, suffix)) if suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()) => {
+            let version = suffix.parse::<u32>().ok()?;
+            if version < 2 {
+                return None;
+            }
+            (root, version)
+        }
+        _ => return None,
+    };
     let mut parts = id.split('-');
     let timestamp = parts.next()?;
     let local = parts.next()?;
@@ -170,7 +193,7 @@ fn parse_id(id: &str) -> Option<(&str, Source, u32, u32)> {
         return None;
     }
     let source = Source::ALL.into_iter().find(|s| s.code() == source)?;
-    Some((local, source, width, height))
+    Some((local, source, width, height, version))
 }
 
 impl Item {
@@ -182,7 +205,7 @@ impl Item {
     }
     pub fn original(&self) -> Option<PathBuf> {
         let path = self.path("png").ok()?;
-        (regular(&path).ok()? == self.bytes).then_some(path)
+        (stamp(&path).ok()? == (self.bytes, self.modified)).then_some(path)
     }
     pub fn thumbnail(&self) -> Option<(u32, u32, Vec<u8>)> {
         let mut data = bounded(&self.path("thumb").ok()?, 280 * 160 * 4 + 8)?;
@@ -197,25 +220,11 @@ impl Item {
         data.drain(..8);
         Some((w, h, data))
     }
-    pub fn remove(&self) -> bool {
-        let Ok(path) = self.path("png") else {
-            return false;
-        };
-        if regular(&path).ok() != Some(self.bytes) || fs::remove_file(&path).is_err() {
-            return false;
-        }
-        for ext in ["tags", "thumb", "ocr"] {
-            let side = path.with_extension(ext);
-            if regular(&side).is_ok() {
-                let _ = fs::remove_file(side);
-            }
-        }
-        true
-    }
     pub fn set_tags(&self, tags: &[String]) -> Result<(), &'static str> {
         let path = self
             .original()
             .ok_or("截图文件不存在")?
+            .with_file_name(self.document_id())
             .with_extension("tags");
         if tags.len() > 8
             || tags.iter().any(|s| {
@@ -241,11 +250,16 @@ pub(crate) fn backup_library(external: Option<&Path>) -> io::Result<(PathBuf, St
     if let Some(path) = location::custom()? {
         return location::external_library(&path);
     }
-    Ok((crate::settings::data_root()?.join("Captures-v1"), "HN1-".into()))
+    Ok((
+        crate::settings::data_root()?.join("Captures-v1"),
+        "HN1-".into(),
+    ))
 }
 
 pub(crate) fn managed_capture(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
     if !matches!(ext, "png" | "tags" | "ocr" | "thumb")
         || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
@@ -265,29 +279,39 @@ fn scan(dir: Folder, tags: bool) -> io::Result<Vec<Item>> {
         else {
             continue;
         };
-        let Ok(bytes) = regular(&entry.path()) else {
+        let Ok(identity) = stamp(&entry.path()) else {
             continue;
         };
-        let Some(mut item) = Item::parse(&dir, name, bytes) else {
+        let Some(item) = Item::parse(&dir, name, identity) else {
             continue;
         };
-        if tags {
-            item.ocr = item.index_status(&entry.path());
-        }
-        if tags
-            && let Some(data) = bounded(&entry.path().with_extension("tags"), 1024)
-            && let Ok(text) = String::from_utf8(data)
-        {
-            item.tags = text
-                .lines()
-                .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 24)
-                .take(8)
-                .map(str::to_owned)
-                .collect();
-        }
         items.push(item);
     }
-    items.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+    let mut items = revision::group(items);
+    if tags {
+        for item in &mut items {
+            let path = dir.path.join(item.id()).with_extension("png");
+            if item.dimensions(&path) {
+                item.ocr = item.index_status(&path);
+            } else {
+                // Leave a damaged version deletable without silently reverting
+                // to an older image whose contents may have been redacted.
+                item.ocr = Ocr::Failed;
+            }
+            if let Some(data) = bounded(
+                &dir.path.join(item.document_id()).with_extension("tags"),
+                1024,
+            ) && let Ok(text) = String::from_utf8(data)
+            {
+                item.tags = text
+                    .lines()
+                    .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 24)
+                    .take(8)
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
+    }
     if tags && directory(false)? != *dir {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -363,18 +387,41 @@ fn write_new(
     path: &Path,
     encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
 ) -> Result<(), &'static str> {
+    write_changed(path, None, encode).map(|_| ())
+}
+fn write_changed(
+    path: &Path,
+    previous: Option<&Path>,
+    encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
+) -> Result<bool, &'static str> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
-    let temp = path.with_extension("writing");
+    // A stale staging file from an interrupted write must not reserve the
+    // next revision number indefinitely.
+    let temp = path.with_extension(format!(
+        "{}.{}.writing",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
     let file = fs::File::create_new(&temp).map_err(|_| "无法写入截图历史")?;
     let result = encode(io::BufWriter::with_capacity(65536, &file)).and_then(|_| file.sync_all());
     drop(file);
+    if result.is_ok()
+        && let Some(previous) = previous
+        && revision::same_png(previous, &temp).unwrap_or(false)
+    {
+        let _ = fs::remove_file(temp);
+        return Ok(false);
+    }
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     if result.is_err() || unsafe { MoveFileW(wide(&temp).as_ptr(), wide(path).as_ptr()) } == 0 {
         let _ = fs::remove_file(temp);
         return Err("无法保存截图历史，请检查目录权限和同名文件");
     }
-    Ok(())
+    Ok(true)
 }
 
 fn publish(

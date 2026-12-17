@@ -469,7 +469,7 @@ impl Gallery {
                             }
                             let job = if action == Action::Edit {
                                 Some(
-                                    ImagePin::prepare_edit(item.width, item.height, image.as_raw())
+                                    ImagePin::prepare_edit(&item, image.as_raw())
                                         .ok_or("无法准备编辑图片")?,
                                 )
                             } else {

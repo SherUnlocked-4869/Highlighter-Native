@@ -7,6 +7,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 #[derive(Clone)]
 pub(in crate::surface) struct Writes {
     source: Source,
+    revision: Option<Revision>,
     history: bool,
     // None means no destination. Retain a read error until the clipboard
     // succeeds, so a broken preference never looks like a successful export.
@@ -15,9 +16,10 @@ pub(in crate::surface) struct Writes {
 }
 
 impl Writes {
-    pub(super) fn history(source: Source) -> Self {
+    pub(in crate::surface) fn history(source: Source) -> Self {
         Self {
             source,
+            revision: None,
             history: true,
             folder: None,
             host: 0,
@@ -36,6 +38,7 @@ impl Writes {
         };
         Self {
             source,
+            revision: None,
             history: enabled(),
             folder,
             host: host as usize,
@@ -44,6 +47,11 @@ impl Writes {
 
     pub(in crate::surface) fn needed(&self) -> bool {
         self.history || self.folder.is_some()
+    }
+
+    pub(in crate::surface) fn with_revision(mut self, revision: Option<Revision>) -> Self {
+        self.revision = revision;
+        self
     }
 
     pub(in crate::surface) fn missed(&self) {
@@ -92,6 +100,12 @@ impl Writes {
     }
 
     fn write(self, frame: (u32, u32, &[u8]), alpha: bool, top: bool) {
+        if let Some(revision) = &self.revision {
+            if self.history && revision.save(frame, alpha, top).is_err() {
+                failure();
+            }
+            return;
+        }
         let (width, height, bytes) = frame;
         let (w, h) = (width as usize, height as usize);
         if w == 0 || h == 0 || w.saturating_mul(h) > 33_554_432 || bytes.len() != w * h * 4 {

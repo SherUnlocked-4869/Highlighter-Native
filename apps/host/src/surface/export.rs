@@ -170,7 +170,7 @@ pub(super) fn start(hwnd: HWND) {
     }
 }
 
-fn document_job(
+pub(super) fn document_job(
     hwnd: HWND,
     success: &'static str,
     run: impl FnOnce() -> Result<Option<Workbook>, &'static str> + Send + 'static,
