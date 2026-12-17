@@ -3,6 +3,7 @@ pub mod data;
 pub mod diagnostics;
 pub mod mask;
 pub mod output;
+pub mod recording;
 pub mod search;
 pub mod skin;
 pub mod watermark;

@@ -1,0 +1,134 @@
+//! Video-recording workbench preferences. Recorded pixels and output paths are
+//! never stored here; only the current user's chosen controls are persisted.
+use crate::preferences;
+use serde::{Deserialize, Serialize};
+
+pub const KEY: &str = "RecordingSettingsV1";
+const LAST_OUTPUT_KEY: &str = "RecordingLastOutput";
+pub const MAX_BYTES: usize = 16 * 1024;
+pub const FRAME_RATES: [u32; 5] = [5, 16, 24, 30, 60];
+pub const QUALITY_LEVELS: [&str; 3] = ["standard", "high", "ultra"];
+pub const COUNTDOWNS: [u32; 3] = [0, 3, 5];
+pub const DEFAULT_FRAME_RATE: u32 = 24;
+pub const DEFAULT_QUALITY: &str = "standard";
+pub const DEFAULT_COUNTDOWN: u32 = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingSettings {
+    pub frame_rate: u32,
+    pub quality: String,
+    pub countdown: u32,
+    pub save_directory: String,
+    pub last_display_id: String,
+}
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self {
+            frame_rate: DEFAULT_FRAME_RATE,
+            quality: DEFAULT_QUALITY.to_owned(),
+            countdown: DEFAULT_COUNTDOWN,
+            save_directory: String::new(),
+            last_display_id: String::new(),
+        }
+    }
+}
+fn validate(value: RecordingSettings) -> Option<RecordingSettings> {
+    if !FRAME_RATES.contains(&value.frame_rate)
+        || !QUALITY_LEVELS.contains(&value.quality.as_str())
+        || !COUNTDOWNS.contains(&value.countdown)
+        || value.save_directory.len() > 1024
+        || value.save_directory.contains('\0')
+        || value.last_display_id.len() > 128
+        || value.last_display_id.contains('\0')
+    {
+        return None;
+    }
+    Some(value)
+}
+impl RecordingSettings {
+    pub fn load() -> Self {
+        let Ok(Some(bytes)) = preferences::binary(KEY, MAX_BYTES) else {
+            return Self::default();
+        };
+        serde_json::from_slice::<RecordingSettings>(&bytes)
+            .ok()
+            .and_then(validate)
+            .unwrap_or_default()
+    }
+    pub fn save(&self) -> bool {
+        let Some(value) = validate(self.clone()) else {
+            return false;
+        };
+        let Ok(bytes) = serde_json::to_vec(&value) else {
+            return false;
+        };
+        bytes.len() <= MAX_BYTES && preferences::set_binary(KEY, &bytes)
+    }
+pub fn save_changes(&self, next: RecordingSettings) -> Option<RecordingSettings> {
+        let value = validate(next)?;
+        value.save().then_some(value)
+    }
+}
+/// Last completed output path for display in the workbench. Kept out of
+/// settings backups because it describes one local file, not a preference.
+pub fn last_output() -> Option<String> {
+    let bytes = preferences::binary(LAST_OUTPUT_KEY, 4096).ok()??;
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+pub fn set_last_output(path: &std::path::Path) -> bool {
+    let text = path.to_string_lossy();
+    text.len() <= 4096 && preferences::set_binary(LAST_OUTPUT_KEY, text.as_bytes())
+}
+
+pub fn quality_key(quality: &str) -> &'static str {
+    match quality {
+        "high" => "高质量",
+        "ultra" => "极高画质",
+        _ => "标准画质",
+    }
+}
+pub fn frame_rate_key(frame_rate: u32) -> &'static str {
+    match frame_rate {
+        5 => "5 帧/秒",
+        16 => "16 帧/秒",
+        30 => "30 帧/秒",
+        60 => "60 帧/秒",
+        _ => "24 帧/秒",
+    }
+}
+pub fn countdown_key(seconds: u32) -> &'static str {
+    match seconds {
+        0 => "无倒计时",
+        5 => "5 秒倒计时",
+        _ => "3 秒倒计时",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_validation_and_keys_follow_original_recording_options() {
+        let value = RecordingSettings::default();
+        assert_eq!(value.frame_rate, 24);
+        assert_eq!(value.quality, "standard");
+        assert_eq!(value.countdown, 3);
+        assert!(validate(value.clone()).is_some());
+        let mut bad = value.clone();
+        bad.frame_rate = 99;
+        assert!(validate(bad).is_none());
+        let mut bad = value.clone();
+        bad.quality = "lossless".into();
+        assert!(validate(bad).is_none());
+        let mut bad = value.clone();
+        bad.countdown = 4;
+        assert!(validate(bad).is_none());
+        assert_eq!(quality_key("standard"), "标准画质");
+        assert_eq!(quality_key("high"), "高质量");
+        assert_eq!(quality_key("ultra"), "极高画质");
+        assert_eq!(frame_rate_key(60), "60 帧/秒");
+        assert_eq!(countdown_key(0), "无倒计时");
+    }
+}

@@ -51,6 +51,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         [
             ("ClipboardPolicyV1", 40_000),
             ("LocalSearchV1", crate::settings::search::MAX_BYTES),
+            ("RecordingSettingsV1", crate::settings::recording::MAX_BYTES),
             ("AIToolbarV1", 2 * 1024 * 1024),
             ("AIDefaultsV1", 2 * 1024 * 1024),
             ("SelectionMask", 96),
@@ -199,6 +200,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
                 "SaveSelectionConversations",
                 "AIProvidersV1",
                 "LocalSearchV1",
+                "RecordingSettingsV1",
                 "ScreenshotExportDirectory",
                 "LastScreenshotDirectory",
                 "SkinPath",
