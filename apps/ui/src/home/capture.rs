@@ -1,13 +1,13 @@
+use platform_win::locale::tr;
 use super::toolbar::{entry, group};
 use super::*;
 use highlighter_host::settings::{self as prefs, watermark::Watermark};
-use windows_sys::Win32::Foundation::POINT;
 
 pub(super) const SECTIONS: [&str; 3] = ["截图与输出", "文本识别", "固定到屏幕"];
 
 pub(super) struct CaptureForm {
     pub(super) tab: usize,
-    languages: Option<String>,
+    languages: Option<Result<Vec<String>, &'static str>>,
     reading_languages: bool,
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
@@ -22,7 +22,7 @@ const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明
 
 // Enumerate installed packs only when the user opens this section. No
 // recognition engine, image, or resident worker is needed for this row.
-fn installed_languages() -> Option<String> {
+fn installed_languages() -> Option<Vec<String>> {
     use windows::{
         Media::Ocr::OcrEngine,
         Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
@@ -39,9 +39,6 @@ fn installed_languages() -> Option<String> {
     let _runtime = Runtime;
     let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
     let count = languages.Size().ok()?;
-    if count == 0 {
-        return Some("未安装识别语言，请在 Windows 语言选项中安装光学字符识别组件。".into());
-    }
     let mut names = Vec::new();
     for i in 0..count {
         let language = languages.GetAt(i).ok()?;
@@ -51,7 +48,7 @@ fn installed_languages() -> Option<String> {
             .ok()?;
         names.push(name.to_string_lossy());
     }
-    Some(format!("已安装的识别语言　{}", names.join("、")))
+    Some(names)
 }
 
 impl CaptureForm {
@@ -106,7 +103,7 @@ impl Home {
             let _ = home.update(cx, |home, cx| {
                 home.capture_form.reading_languages = false;
                 home.capture_form.languages =
-                    Some(list.unwrap_or_else(|| "无法读取 Windows OCR 语言包".into()));
+                    Some(list.ok_or("无法读取 Windows OCR 语言包"));
                 if home.page == 3 && home.tab == 1 {
                     cx.notify();
                 }
@@ -311,12 +308,12 @@ impl Home {
         const LABELS: [&str; 3] = ["显示识别结果", "复制全部文本", "复制文本并关闭截图"];
         let current = self.capture_form.after_ocr as usize;
         let select = control("ocr-after-action", LABELS[current], false)
-            .aria_label(format!("识别后操作，{}", LABELS[current]))
+            .aria_label(format!("{} · {}", tr("识别后操作"), tr(LABELS[current])))
             .w(px(176.))
             .justify_between()
             .child(icon("\u{e70d}").text_size(px(11.)))
             .on_click(cx.listener(move |home, _, w, cx| {
-                let Some(index) = toolbar::choose(&LABELS, current, w) else {
+                let Some(index) = toolbar::choose_setting(&LABELS, current, w) else {
                     return;
                 };
                 let mode = prefs::AfterOcr::ALL[index];
@@ -338,14 +335,21 @@ impl Home {
                     .child(note("Windows OCR")),
             )
             .when(self.general.ocr_enabled(), |rows| {
-                let languages = self
-                    .capture_form
-                    .languages
-                    .as_deref()
-                    .unwrap_or("正在读取本机识别语言…");
+                let languages = match &self.capture_form.languages {
+                    None => note("正在读取本机识别语言…"),
+                    Some(Err(message)) => note(*message),
+                    Some(Ok(names)) if names.is_empty() => {
+                        note("未安装识别语言，请在 Windows 语言选项中安装光学字符识别组件。")
+                    }
+                    Some(Ok(names)) => note(format!(
+                        "{}　{}",
+                        tr("已安装的识别语言"),
+                        names.join(platform_win::locale::pick("、", ", ", "、"))
+                    )),
+                };
                 rows.child(
                     self.spot("运行状态", entry(false))
-                        .child(general::label("运行状态", "").child(note(languages.to_owned()))),
+                        .child(general::label("运行状态", "").child(languages)),
                 )
             })
             .when(!self.general.ocr_enabled(), |rows| {
@@ -379,7 +383,7 @@ impl Home {
             .position(|&s| s == step)
             .unwrap_or(1);
         let select = control("pin-zoom-step", LABELS[current], false)
-            .aria_label(format!("贴图滚轮缩放步进，{step}%"))
+            .aria_label(format!("{} · {step}%", tr("贴图滚轮缩放步进")))
             .w(px(128.))
             .justify_between()
             .child(icon("\u{e70d}").text_size(px(11.)))
@@ -496,7 +500,7 @@ impl Home {
                         div()
                             .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("延迟秒数"),
+                            .child(tr("延迟秒数")),
                     )
                     .child(
                         div()
@@ -534,46 +538,18 @@ impl Home {
         let horizontal = self.states & (1 << 22) != 0;
         let label = if horizontal { "横向" } else { "纵向" };
         entry(false)
-            .child(div().flex_1().text_size(px(14.)).child("长截图默认方向"))
+            .child(div().flex_1().text_size(px(14.)).child(tr("长截图默认方向")))
             .child(
                 control("long-direction", label, false)
-                    .aria_label(format!("长截图默认方向，{label}"))
+                    .aria_label(format!("{} · {}", tr("长截图默认方向"), tr(label)))
                     .w(px(128.))
                     .justify_between()
                     .child(icon("\u{e70d}").text_size(px(11.)))
                     .on_click(cx.listener(|this, _, w, cx| {
-                        let Some(hwnd) = handle(w) else {
-                            return;
-                        };
-                        let current = usize::from(this.states & (1 << 22) != 0) + 1;
-                        // A native popup keeps keyboard navigation, monitor
-                        // clipping and dismissal outside the field consistent.
-                        let choice = unsafe {
-                            let mut p = POINT::default();
-                            if GetCursorPos(&mut p) == 0 {
-                                return;
-                            }
-                            let menu = CreatePopupMenu();
-                            if menu.is_null() {
-                                return;
-                            }
-                            for (id, text) in [(1, "纵向"), (2, "横向")] {
-                                let flags = MF_STRING | if current == id { MF_CHECKED } else { 0 };
-                                AppendMenuW(menu, flags, id, platform_win::wide(text).as_ptr());
-                            }
-                            let id = TrackPopupMenu(
-                                menu,
-                                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN,
-                                p.x,
-                                p.y,
-                                0,
-                                hwnd,
-                                std::ptr::null(),
-                            );
-                            DestroyMenu(menu);
-                            id as usize
-                        };
-                        if matches!(choice, 1 | 2) && current != choice {
+                        let current = usize::from(this.states & (1 << 22) != 0);
+                        if let Some(choice) = toolbar::choose_setting(&["纵向", "横向"], current, w)
+                            && choice != current
+                        {
                             this.send(LONG_DIRECTION, w, cx);
                         }
                     })),

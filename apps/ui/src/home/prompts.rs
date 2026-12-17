@@ -1,6 +1,7 @@
+use platform_win::locale::tr;
 use super::*;
 use crate::ai;
-use toolbar::choose;
+use toolbar::choose_setting;
 
 pub(super) struct Prompts {
     pub(super) settings: Result<ai::Toolbar, String>,
@@ -126,7 +127,7 @@ impl Home {
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_size(px(14.))
-                                .child(label),
+                                .child(tr(label)),
                         )
                         .child(note(hint).mt(px(5.))),
                 )
@@ -192,7 +193,7 @@ impl Home {
                 page = page.child(group).child(toolbar::heading("划词追问"));
                 group=toolbar::group().child(
                     self.spot("划词追问", toolbar::entry(false))
-                        .child(div().flex_1().min_w_0().child("追问开关").child(note(
+                        .child(div().flex_1().min_w_0().child(tr("追问开关")).child(note(
                             "在结果窗口底部显示输入区，可就该结果继续提问。关闭后只影响追问，翻译与解释本身不受影响。",
                         )))
                         .child(
@@ -210,7 +211,7 @@ impl Home {
             }
             let enabled = id != 5 || s.follow_up;
             let button = control(("selection-options", id), names[current], false)
-                .aria_label(label)
+                .aria_label(tr(label))
                 .w(px(114.))
                 .h(px(if general::compact() { 32. } else { 36. }))
                 .flex_none()
@@ -221,7 +222,7 @@ impl Home {
                 })
                 .when(enabled, |v| {
                     v.on_click(cx.listener(move |this, _, w, cx| {
-                        let Some(next) = choose(names, current, w) else {
+                        let Some(next) = choose_setting(names, current, w) else {
                             return;
                         };
                         if next == current {
@@ -258,13 +259,13 @@ impl Home {
                 });
             group = group.child(
                 self.spot(label, toolbar::entry(true))
-                    .child(div().flex_1().min_w_0().child(label).child(note(hint)))
+                    .child(div().flex_1().min_w_0().child(tr(label)).child(note(hint)))
                     .child(button),
             );
         }
         group = group.child(
             self.spot("保存对话到本地", toolbar::entry(true))
-                .child(div().flex_1().min_w_0().child("保存对话到本地").child(note(
+                .child(div().flex_1().min_w_0().child(tr("保存对话到本地")).child(note(
                     "把已完成的划词对话存到本机，重启后仍可从托盘打开。关闭时会删除已保存的内容。",
                 )))
                 .child(
@@ -301,7 +302,7 @@ impl Home {
             )
             .children(p.notice.iter().map(|message| match message {
                 Ok(text) => note(*text),
-                Err(error) => note(error.clone()).text_color(rgb(0xad342f)),
+                Err(error) => note(tr(error).to_owned()).text_color(rgb(0xad342f)),
             }))
             .child(
                 control("save-selection", "保存划词工具设置", true).on_click(cx.listener(

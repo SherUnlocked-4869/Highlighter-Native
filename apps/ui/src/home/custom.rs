@@ -1,3 +1,4 @@
+use platform_win::locale::tr;
 use super::*;
 use crate::ai::{CUSTOM_LIMIT, CustomAction, Toolbar};
 use platform_win::selection::Tool;
@@ -178,7 +179,12 @@ impl Home {
                 let Some(hwnd) = handle(w) else {
                     return;
                 };
-                let question = format!("确定删除自定义功能“{}”？", item.name);
+                let question = platform_win::tr_format!(
+                    "确定删除自定义功能“{}”？",
+                    "Delete the custom action “{}”?",
+                    "確定刪除自訂功能「{}」？",
+                    item.name
+                );
                 let wide: Vec<u16> = question.encode_utf16().chain([0]).collect();
                 if unsafe {
                     MessageBoxW(
@@ -315,7 +321,7 @@ impl Home {
                             .justify_between()
                             .child("⌄")
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(level) = toolbar::choose(&THINKING, thinking, w)
+                                if let Some(level) = toolbar::choose_setting(&THINKING, thinking, w)
                                     && let Some(p) = &mut this.prompts
                                     && let Some(editor) = p.custom.get_mut(i)
                                 {
@@ -360,5 +366,5 @@ fn field_title(label: &'static str) -> Div {
     div()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_size(px(14.))
-        .child(label)
+        .child(tr(label))
 }

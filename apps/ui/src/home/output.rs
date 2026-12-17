@@ -1,4 +1,5 @@
 //! Screenshot exports and the managed screenshot history have separate roots.
+use platform_win::locale::tr;
 use super::*;
 use highlighter_host::settings::output as directory;
 
@@ -132,7 +133,7 @@ impl Home {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(kind.prompt().into()),
+            prompt: Some(tr(kind.prompt()).into()),
         });
         folder.picking = true;
         cx.spawn_in(w, async move |view, cx| {
@@ -200,7 +201,7 @@ impl Home {
             }))
             .child(folder.path.clone());
         let picker = control(("choose-output-folder", kind as usize), "选择", false)
-            .aria_label(kind.prompt())
+            .aria_label(tr(kind.prompt()))
             .flex_none()
             .when(folder.picking, |b| b.opacity(0.55))
             .when(!folder.picking, |b| {

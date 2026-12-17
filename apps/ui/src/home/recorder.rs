@@ -1,3 +1,4 @@
+use platform_win::locale::tr;
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -197,22 +198,22 @@ impl Home {
     fn shortcut_hint(&self, i: usize) -> gpui::SharedString {
         let code = self.keys[i] as u32;
         if self.recording == Some(i) {
-            return "请按组合键…".into();
+            return tr("请按组合键…").into();
         }
         if self.states == 0 || self.keys[i] == 0 {
-            return "无法读取快捷键".into();
+            return tr("无法读取快捷键").into();
         }
         if code == 0 {
-            return "点击录入快捷键".into();
+            return tr("点击录入快捷键").into();
         }
         if self.states & 128 != 0 {
-            return "游戏模式已暂停此快捷键".into();
+            return tr("游戏模式已暂停此快捷键").into();
         }
         if self.keys[i] & (1 << 32) == 0 {
-            return "快捷键已启用".into();
+            return tr("快捷键已启用").into();
         }
         if !valid_chord(code) {
-            return "快捷键格式无效".into();
+            return tr("快捷键格式无效").into();
         }
         let conflicts = self
             .keys
@@ -220,12 +221,18 @@ impl Home {
             .enumerate()
             .filter(|(j, value)| *j != i && **value as u32 == code)
             .filter_map(|(j, _)| quick_commands().find(|(_, row)| row.0 == KEY_COMMANDS[j]))
-            .map(|(_, row)| row.1)
+            .map(|(_, row)| tr(row.1))
             .collect::<Vec<_>>();
         if conflicts.is_empty() {
-            "已被系统或其他应用占用".into()
+            tr("已被系统或其他应用占用").into()
         } else {
-            format!("与“{}”重复", conflicts.join("、")).into()
+            platform_win::tr_format!(
+                "与“{}”重复",
+                "Also assigned to “{}”",
+                "與「{}」重複",
+                conflicts.join(platform_win::locale::pick("、", ", ", "、"))
+            )
+            .into()
         }
     }
 
@@ -240,15 +247,18 @@ impl Home {
             !recording && value as u32 != 0 && (value & (1 << 32) != 0 || self.states & 128 != 0);
         let hint = self.shortcut_hint(i);
         let label = if recording {
-            "请按组合键…".into()
+            tr("请按组合键…").into()
         } else {
-            self.key_labels[i].clone()
+            match self.key_labels[i].as_ref() {
+                "未设置" => tr("未设置").into(),
+                _ => self.key_labels[i].clone(),
+            }
         };
         div()
             .id(("shortcut", cmd))
             .role(Role::Button)
             .track_focus(&self.key_focus[i])
-            .aria_label(format!("{label}，{hint}，右键清除"))
+            .aria_label(format!("{label} · {hint} · {}", tr("右键清除")))
             .tooltip(move |_, cx| cx.new(|_| ShortcutHint(hint.clone())).into())
             .flex_none()
             .flex()

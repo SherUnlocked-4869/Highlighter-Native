@@ -1,3 +1,4 @@
+use platform_win::locale::tr;
 use super::*;
 use platform_win::selection::Tool;
 
@@ -55,6 +56,12 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
         Tool::Collect => ("\u{e896}", "将选中的原文收录到剪贴板面板"),
         _ => ("\u{e734}", "自定义 AI 功能"),
     }
+}
+
+// Keep names supplied by users (models, providers, tags) out of the catalog.
+pub(super) fn choose_setting(names: &[&str], current: usize, w: &Window) -> Option<usize> {
+    let captions: Vec<_> = names.iter().map(|name| tr(name)).collect();
+    choose(&captions, current, w)
 }
 
 pub(crate) fn choose(names: &[&str], current: usize, w: &Window) -> Option<usize> {
@@ -265,12 +272,13 @@ impl Home {
             let enabled = custom.map_or_else(|| self.toolbar.enabled(tool), |v| v.enabled);
             let movable = i < count;
             let (glyph, description) = description(tool);
-            let label = custom.map_or_else(|| tool.label().to_owned(), |v| v.name.clone());
+            let label = custom.map_or_else(|| tr(tool.label()).to_owned(), |v| v.name.clone());
             let hint = custom.map_or_else(
-                || description.to_owned(),
+                || tr(description).to_owned(),
                 |v| {
                     format!(
-                        "自定义 AI 功能 · {}",
+                        "{} · {}",
+                        tr("自定义 AI 功能"),
                         v.prompt
                             .chars()
                             .take(80)
@@ -335,7 +343,7 @@ impl Home {
                 let allowed = movable && if down { i + 1 < count } else { i > 0 };
                 moves = moves.child(
                     control(("toolbar-move", 2 * i + usize::from(down)), arrow, false)
-                        .aria_label(label)
+                        .aria_label(tr(label))
                         .size(px(32.))
                         .text_size(px(15.))
                         .px_0()
