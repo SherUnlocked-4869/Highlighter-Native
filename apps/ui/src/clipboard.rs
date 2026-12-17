@@ -1398,7 +1398,12 @@ impl Render for Panel {
                 self.nav.button(Stop::More,("more",revision),"加载下一页",false)
                     .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
             ))
-            .child(self.footer(pinned, revision, window.viewport_size().width < px(432.), cx))
+            .child(self.footer(
+                pinned,
+                revision,
+                window_frame::breakpoint_width(window) < px(432.),
+                cx,
+            ))
             .when_some(self.menu,|root,menu|root.child(self.image_menu(menu,window,cx)))
     }
 }

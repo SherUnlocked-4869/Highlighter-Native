@@ -103,7 +103,7 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
 
 impl Home {
     pub(super) fn narrow_sidebar(&self, w: &Window) -> bool {
-        let width = w.viewport_size().width;
+        let width = crate::window_frame::breakpoint_width(w);
         if self.page == 0 {
             width <= px(920.)
         } else {
@@ -250,7 +250,7 @@ impl Home {
     }
 
     pub(super) fn quick_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let width = w.viewport_size().width;
+        let width = crate::window_frame::breakpoint_width(w);
         let sidebar = if self.narrow_sidebar(w) {
             px(188.)
         } else {

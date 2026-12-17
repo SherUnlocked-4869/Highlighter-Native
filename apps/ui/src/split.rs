@@ -163,6 +163,7 @@ fn set_input(input: &Entity<input::TextInput>, value: String, w: &mut Window, cx
 }
 impl Editor {
     fn new(source: Source, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        window_frame::install(w);
         let focus = cx.focus_handle();
         let amount = input::field(cx, w, "份数或步长", "", 1, String::new());
         let coordinate = input::field(cx, w, "切线坐标", "源图像素", 2, String::new());

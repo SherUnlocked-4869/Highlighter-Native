@@ -334,7 +334,7 @@ impl Render for Gallery {
             self.queue.clear();
         }
         self.resizing = resizing;
-        let width = f32::from(w.viewport_size().width);
+        let width = f32::from(crate::window_frame::breakpoint_width(w));
         let pane = (width - if width < 840. { 188. } else { 224. } - 48.).min(980.);
         let cols = (((pane + 16.) / 256.).floor() as usize).max(1);
         if cols != self.cols {

@@ -269,7 +269,7 @@ impl Document {
                 .child(note(reason).text_color(rgb(0xb54729)))
                 .child(text.to_owned()),
         };
-        let narrow = f32::from(w.viewport_size().width) < 720.;
+        let narrow = narrow_layout(w);
         div()
             .flex()
             .gap_3()

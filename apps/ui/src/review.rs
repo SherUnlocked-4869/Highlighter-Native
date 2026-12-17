@@ -114,6 +114,7 @@ pub(super) fn launch() {
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let window = cx.open_window(options, move |w, cx| {
+            window_frame::install(w);
             if let Some(hwnd) = home::handle(w) {
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner as isize);

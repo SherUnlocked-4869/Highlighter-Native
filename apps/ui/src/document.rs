@@ -129,6 +129,9 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str, enabled: bool) ->
 fn horizontal() -> Div {
     div().flex().items_center().gap(px(6.))
 }
+fn narrow_layout(w: &Window) -> bool {
+    window_frame::breakpoint_width(w) < px(720.)
+}
 fn pane_head() -> Div {
     horizontal()
         .flex_none()
@@ -152,6 +155,7 @@ impl Document {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        window_frame::install(w);
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         let full = [0, 0, width, height];
@@ -551,7 +555,7 @@ impl Render for Document {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let area = w.viewport_size();
         let width = f32::from(area.width);
-        let narrow = width < 720.;
+        let narrow = narrow_layout(w);
         let height = f32::from(area.height) - 122.;
         let summary = if !self.status.is_empty() {
             self.status.clone()

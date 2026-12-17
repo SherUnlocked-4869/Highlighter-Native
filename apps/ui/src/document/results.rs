@@ -168,7 +168,7 @@ impl Document {
         let expanded = row.expanded;
         let (width, height) = dimensions(rect);
         let window_width = f32::from(w.viewport_size().width);
-        let available = if window_width < 720. {
+        let available = if narrow_layout(w) {
             window_width - 56.
         } else {
             window_width * (1. - self.split) - 62.

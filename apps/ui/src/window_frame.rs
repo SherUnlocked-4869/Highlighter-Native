@@ -1,20 +1,12 @@
-//! Keep the native drag loop in charge of window geometry. GPUI 0.3 resizes
-//! the DXGI swap chain synchronously on every WM_SIZE, even if it will draw
-//! only the last size. Collapse bursts during an interactive edge drag only.
+//! Native caption hit targets and interactive resizing for GPUI windows.
+//! GPUI 0.3 resizes the DXGI swap chain synchronously for every WM_SIZE.
+//! Keep only the latest bounds between draws during an edge drag.
 use crate::home;
-use gpui::{Div, InteractiveElement, TitlebarOptions, Window, WindowControlArea, div};
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    ptr::null,
-    time::{Duration, Instant},
-};
+use gpui::{Div, InteractiveElement, Pixels, TitlebarOptions, Window, WindowControlArea, div, px};
+use std::{cell::RefCell, collections::HashMap, ptr::null};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::{
-        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, InvalidateRect,
-        MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
-    },
+    Graphics::Gdi::InvalidateRect,
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -46,9 +38,9 @@ struct Frame {
     saved: Option<fn(HWND)>,
 }
 
+#[derive(Default)]
 struct Drag {
-    interval: Duration,
-    last: Option<Instant>,
+    breakpoint_width: Option<Pixels>,
     size: Option<LPARAM>,
     origin: Option<LPARAM>,
     replaying: bool,
@@ -76,6 +68,33 @@ pub(crate) fn resizing(w: &Window) -> bool {
         WINDOWS.with_borrow(|all| all.get(&hwnd).is_some_and(|frame| frame.drag.is_some()))
     })
 }
+
+/// Only for layout choices such as one vs. two panes. Keep the previous
+/// choice through small reversals near a breakpoint. Always size the actual
+/// controls and images against the live viewport, even during the gesture.
+pub(crate) fn breakpoint_width(w: &Window) -> Pixels {
+    let width = w.viewport_size().width;
+    let Some(hwnd) = home::handle(w) else {
+        return width;
+    };
+    let scale = w.scale_factor();
+    with_frame(hwnd, |frame| {
+        let Some(drag) = &mut frame.drag else {
+            return width;
+        };
+        let stable = drag.breakpoint_width.get_or_insert_with(|| {
+            frame
+                .initial
+                .map_or(width, |lp| px((lp & 0xffff) as f32 / scale))
+        });
+        if width > *stable + px(12.) || width < *stable - px(12.) {
+            *stable = width;
+        }
+        *stable
+    })
+    .unwrap_or(width)
+}
+
 fn with_frame<T>(hwnd: HWND, f: impl FnOnce(&mut Frame) -> T) -> Option<T> {
     WINDOWS.with_borrow_mut(|all| all.get_mut(&hwnd).map(f))
 }
@@ -85,29 +104,6 @@ fn client_size(hwnd: HWND) -> Option<LPARAM> {
         return None;
     }
     Some(((r.bottom as isize) << 16) | (r.right as isize & 0xffff))
-}
-
-fn interval(hwnd: HWND) -> Duration {
-    // Query once on the first edge gesture, never in the paint path.
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-    let mut mode = DEVMODEW {
-        dmSize: size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    let hz = unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0
-            && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
-            && mode.dmDisplayFrequency > 1
-        {
-            mode.dmDisplayFrequency
-        } else {
-            60
-        }
-    };
-    // Leave room for small variations in the compositor's scheduling.
-    Duration::from_nanos(850_000_000 / u64::from(hz.clamp(60, 165)))
 }
 
 fn queue(hwnd: HWND, msg: u32, lp: LPARAM) -> bool {
@@ -131,13 +127,9 @@ fn queue(hwnd: HWND, msg: u32, lp: LPARAM) -> bool {
 fn flush(hwnd: HWND) {
     let batch = with_frame(hwnd, |frame| {
         let drag = frame.drag.as_mut()?;
-        if drag.replaying
-            || (drag.size.is_none() && drag.origin.is_none())
-            || drag.last.is_some_and(|last| last.elapsed() < drag.interval)
-        {
+        if drag.replaying || (drag.size.is_none() && drag.origin.is_none()) {
             return None;
         }
-        drag.last = Some(Instant::now());
         drag.replaying = true;
         Some((drag.size.take(), drag.origin.take()))
     })
@@ -208,20 +200,23 @@ unsafe extern "system" fn frame_proc(
             });
         }
         WM_SIZING => {
+            with_frame(hwnd, |frame| {
+                if frame.initial.is_some() {
+                    frame.drag.get_or_insert_with(Drag::default);
+                }
+            });
+        }
+        WM_WINDOWPOSCHANGING if lp != 0 => {
+            // GPUI repaints the whole client area. Copying the old client
+            // pixels first can shift the page when dragging the top/left.
             if with_frame(hwnd, |frame| {
-                frame.initial.is_some() && frame.drag.is_none()
+                frame.drag.as_ref().is_some_and(|drag| !drag.replaying)
             }) == Some(true)
             {
-                let interval = interval(hwnd);
-                with_frame(hwnd, |frame| {
-                    frame.drag = Some(Drag {
-                        interval,
-                        last: None,
-                        size: None,
-                        origin: None,
-                        replaying: false,
-                    })
-                });
+                let pos = unsafe { &mut *(lp as *mut WINDOWPOS) };
+                if pos.flags & SWP_NOSIZE == 0 {
+                    pos.flags |= SWP_NOCOPYBITS;
+                }
             }
         }
         WM_SIZE if wp != SIZE_RESTORED as usize => {
@@ -237,17 +232,15 @@ unsafe extern "system" fn frame_proc(
                 let drag = frame.drag.as_mut()?;
                 drag.size = None;
                 drag.origin = None;
-                drag.last = None;
+                drag.breakpoint_width = None;
                 Some(std::mem::replace(&mut drag.replaying, true))
             })
             .flatten();
             let result = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
             if let Some(prior) = resume {
-                let interval = interval(hwnd);
                 with_frame(hwnd, |frame| {
                     if let Some(drag) = &mut frame.drag {
                         drag.replaying = prior;
-                        drag.interval = interval;
                     }
                 });
             }
@@ -259,6 +252,8 @@ unsafe extern "system" fn frame_proc(
             // and WM_PAINT, including when the pointer stops before release.
             return 0;
         }
+        // Both messages can draw. A second time gate here lets GPUI paint
+        // a stale viewport inside a window that Windows has already resized.
         WM_PAINT | WM_TIMER => flush(hwnd),
         WM_EXITSIZEMOVE => finish(hwnd),
         WM_NCDESTROY => {

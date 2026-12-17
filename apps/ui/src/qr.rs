@@ -29,6 +29,7 @@ pub(super) fn launch() {
                 ..Default::default()
             },
             move |w, cx| {
+                window_frame::install(w);
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     w.focus(&focus, cx);
