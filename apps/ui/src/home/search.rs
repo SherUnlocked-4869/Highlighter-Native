@@ -32,6 +32,7 @@ impl Home {
             8 => Some(&self.system.scroll),
             9 => Some(&self.usage_scroll),
             10 => Some(&self.local_search_scroll),
+            11 => Some(&self.video_scroll),
             _ => None,
         }
     }
@@ -59,6 +60,12 @@ impl Home {
         if page == 10 {
             if let Some(settings) = &self.local_search {
                 settings.update(cx, |settings, cx| settings.focus_hit(name, w, cx));
+            }
+            return;
+        }
+        if page == 11 {
+            if let Some(page) = &self.video_page {
+                page.update(cx, |page, cx| page.focus_hit(name, w, cx));
             }
             return;
         }

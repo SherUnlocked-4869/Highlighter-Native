@@ -7,6 +7,7 @@ mod general;
 mod native;
 mod pages;
 mod panels;
+mod recording;
 mod search;
 mod shell;
 mod tray;
@@ -105,6 +106,7 @@ fn common(key: &str) -> Option<(&'static str, &'static str)> {
         .or_else(|| pages::lookup(key))
         .or_else(|| usage::lookup(key))
         .or_else(|| search::lookup(key))
+        .or_else(|| recording::lookup(key))
 }
 
 // Short labels take precedence in space-constrained tools. For instance,

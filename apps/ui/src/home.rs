@@ -86,6 +86,7 @@ mod models;
 mod ocr;
 mod prompts;
 mod recorder;
+mod recording;
 mod search;
 mod system;
 mod updates;
@@ -93,7 +94,7 @@ mod usage;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 11] = [
+const PAGES: [(&str, &str); 12] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
@@ -105,6 +106,7 @@ const PAGES: [(&str, &str); 11] = [
     ("系统与数据", "\u{e950}"),
     ("用量", "\u{e9d9}"),
     ("本地搜索", "\u{e721}"),
+    ("录屏", "\u{e714}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const SHORTCUTS_TAB: usize = 2;
@@ -267,6 +269,8 @@ struct Home {
     usage_scroll: gpui::ScrollHandle,
     local_search: Option<Entity<local_search::Page>>,
     local_search_scroll: gpui::ScrollHandle,
+    video_page: Option<Entity<recording::Page>>,
+    video_scroll: gpui::ScrollHandle,
     prompts: Option<prompts::Prompts>,
     clips: history::Controls,
     draft: Option<u32>,
@@ -648,6 +652,12 @@ impl Home {
                     (10, 0, "单次结果上限"),
                     (10, 0, "自动启动内置 Everything"),
                     (10, 0, "搜索分类"),
+                    (11, 0, "当前状态"),
+                    (11, 0, "录制目标（显示器）"),
+                    (11, 0, "帧率"),
+                    (11, 0, "画质"),
+                    (11, 0, "倒计时"),
+                    (11, 0, "保存位置"),
                 ] {
                     let keywords = match name {
                         "其它" => "其他 桌面工具",
@@ -692,6 +702,10 @@ impl Home {
                         "运行状态" | "打开搜索窗口" | "匹配路径" | "单次结果上限"
                         | "自动启动内置 Everything" | "搜索分类" => {
                             "Everything 本地搜索 文件搜索 搜索窗口 快捷键 Alt+F 匹配路径 结果上限 分类 category"
+                        }
+                        "录屏" | "当前状态" | "录制目标（显示器）" | "帧率" | "画质" | "倒计时"
+                        | "录制参数" | "保存位置" | "开始录制" | "停止录制" | "打开保存目录" => {
+                            "录屏 录制 录影 视频 screen recording WebM WGC FFmpeg 显示器 帧率 画质 倒计时 保存位置 开始 停止"
                         }
                         _ => "",
                     };
@@ -761,6 +775,8 @@ impl Home {
             usage_scroll: gpui::ScrollHandle::new(),
             local_search: None,
             local_search_scroll: gpui::ScrollHandle::new(),
+            video_page: None,
+            video_scroll: gpui::ScrollHandle::new(),
             prompts: None,
             clips: history::Controls::new(w, cx),
             draft: None,
@@ -904,6 +920,7 @@ impl Home {
         let page = match route {
             OPEN_MODELS => 4,
             OPEN_GALLERY => 6,
+            OPEN_RECORDING => 11,
             _ if message.is_some() => 8,
             _ => return,
         };
@@ -922,6 +939,11 @@ impl Home {
             && let Some(settings) = &self.local_search
         {
             settings.update(cx, |settings, cx| settings.leave(cx));
+        }
+        if self.page == 11 && page != 11
+            && let Some(page) = &self.video_page
+        {
+            page.update(cx, |page, cx| page.leave(cx));
         }
         self.highlight = None;
         self.capture_form.ocr.pending_hit = None;
@@ -983,6 +1005,18 @@ impl Home {
                 settings.update(cx, |settings, cx| settings.show(w, cx));
             }
         }
+        if page == 11 {
+            if self.video_page.is_none() {
+                let owner = handle(w).unwrap_or(std::ptr::null_mut());
+                let page = cx.new(|cx| recording::Page::new(w, cx, owner));
+                self.video_scroll = page.read(cx).scroll_handle();
+                self.video_page = Some(page);
+            }
+            if let Some(page) = &self.video_page {
+                self.video_scroll = page.read(cx).scroll_handle();
+                page.update(cx, |page, cx| page.show(w, cx));
+            }
+        }
         if page == 2 {
             self.refresh_counts(w);
         }
@@ -1018,7 +1052,7 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for page in [0, 6, 1, 10, 2, 9, 7, 3, 4, 8, 5] {
+        for page in [0, 6, 11, 1, 10, 2, 9, 7, 3, 4, 8, 5] {
             let (label, mark) = PAGES[page];
             let label = tr(label);
             if matches!(page, 1 | 7 | 6) {
@@ -1178,6 +1212,7 @@ impl Home {
             7 => self.general_page(box_, cx),
             8 => self.system_page(box_, cx),
             10 => box_.children(self.local_search.iter().cloned()),
+            11 => box_.children(self.video_page.iter().cloned()),
             _ => box_
                 .child(title("Highlighter"))
                 .child(note(format!("Highlighter Native  {VERSION}"))),
