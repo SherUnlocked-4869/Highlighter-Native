@@ -12,56 +12,111 @@ const FAILED: &str = "无法更新 Native 设置，原设置与数据目录未�
 // A limit of four denotes REG_DWORD. All other values are REG_BINARY.
 fn fields() -> impl Iterator<Item = (String, usize)> {
     [
-        "Theme", "MainColor", "BorderRadius", "Tools", "ToolbarLayout", "Clipboard",
-        "ClipboardPanelSize", "SelectionResultSize", "SelectionClipboardFallback",
-        "ScreenshotHistory", "ScreenshotHistoryLimit", "CaptureOutputStylePreset",
-        "LongCaptureHorizontal", "AfterOcr", "PinZoomStep",
-        TRAY.0, GAME.0, LOG.0, OCR.0, AI.0, TRANSLATION.0, DOUBLE_COPY.0, COMPACT.0,
-        SHUTTER.0, CAPTURE_CURSOR.0, AUTO_SAVE_COPY.0, KEEP_SERIAL.0,
+        "Theme",
+        "MainColor",
+        "BorderRadius",
+        "Tools",
+        "ToolbarLayout",
+        "Clipboard",
+        "ClipboardPanelSize",
+        "SelectionResultSize",
+        "SelectionClipboardFallback",
+        "ScreenshotHistory",
+        "ScreenshotHistoryLimit",
+        "CaptureOutputStylePreset",
+        "LongCaptureHorizontal",
+        "AfterOcr",
+        "PinZoomStep",
+        TRAY.0,
+        GAME.0,
+        LOG.0,
+        OCR.0,
+        AI.0,
+        TRANSLATION.0,
+        DOUBLE_COPY.0,
+        COMPACT.0,
+        SHUTTER.0,
+        CAPTURE_CURSOR.0,
+        AUTO_SAVE_COPY.0,
+        KEEP_SERIAL.0,
     ]
     .into_iter()
     .map(|name| (name.to_owned(), 4))
     .chain(crate::home::KEY_COMMANDS.map(|cmd| (format!("Shortcut.{cmd}"), 4)))
-    .chain([
-        ("ClipboardPolicyV1", 40_000),
-        ("AIToolbarV1", 2 * 1024 * 1024),
-        ("AIDefaultsV1", 2 * 1024 * 1024),
-        ("SelectionMask", 96),
-        ("ScreenshotWatermark", 2048),
-        ("ScreenshotNameTemplate", 1024),
-    ].map(|(name, limit)| (name.to_owned(), limit)))
-    .chain(["Rect", "Ellipse", "Arrow", "Line", "Pen", "Highlight", "Text", "Serial", "Blur"]
-        .map(|tool| (format!("CaptureStyle.{tool}"), 10)))
+    .chain(
+        [
+            ("ClipboardPolicyV1", 40_000),
+            ("AIToolbarV1", 2 * 1024 * 1024),
+            ("AIDefaultsV1", 2 * 1024 * 1024),
+            ("SelectionMask", 96),
+            ("ScreenshotWatermark", 2048),
+            ("ScreenshotNameTemplate", 1024),
+        ]
+        .map(|(name, limit)| (name.to_owned(), limit)),
+    )
+    .chain(
+        [
+            "Rect",
+            "Ellipse",
+            "Arrow",
+            "Line",
+            "Pen",
+            "Highlight",
+            "Text",
+            "Serial",
+            "Blur",
+        ]
+        .map(|tool| (format!("CaptureStyle.{tool}"), 10)),
+    )
 }
 
 pub(super) fn snapshot() -> Result<Profile, &'static str> {
-    fields().map(|(name, limit)| {
-        let bytes = if limit == 4 {
-            preferences::read_number(&name).map(|n| n.map(|v| v.to_le_bytes().to_vec()))
-        } else {
-            preferences::binary(&name, limit)
-        }.map_err(|_| "无法完整读取偏好设置，备份已停止")?;
-        Ok((name, bytes))
-    }).collect()
+    fields()
+        .map(|(name, limit)| {
+            let bytes = if limit == 4 {
+                preferences::read_number(&name).map(|n| n.map(|v| v.to_le_bytes().to_vec()))
+            } else {
+                preferences::binary(&name, limit)
+            }
+            .map_err(|_| "无法完整读取偏好设置，备份已停止")?;
+            Ok((name, bytes))
+        })
+        .collect()
 }
 
 pub(super) fn valid(values: &Profile) -> bool {
     let allowed: BTreeMap<_, _> = fields().collect();
-    !values.is_empty() && values.iter().all(|(name, data)| {
-        allowed.get(name).is_some_and(|&limit| data.as_ref().is_none_or(|v| {
-            if limit == 4 { v.len() == 4 } else { v.len() <= limit }
-        }))
-    })
+    !values.is_empty()
+        && values.iter().all(|(name, data)| {
+            allowed.get(name).is_some_and(|&limit| {
+                data.as_ref().is_none_or(|v| {
+                    if limit == 4 {
+                        v.len() == 4
+                    } else {
+                        v.len() <= limit
+                    }
+                })
+            })
+        })
 }
 
 fn set_value(key: HKEY, name: &str, kind: u32, data: Option<&[u8]>) -> bool {
     let name = platform_win::wide(name);
     unsafe {
         if let Some(data) = data {
-            RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32)
-                == ERROR_SUCCESS
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                kind,
+                data.as_ptr(),
+                data.len() as u32,
+            ) == ERROR_SUCCESS
         } else {
-            matches!(RegDeleteValueW(key, name.as_ptr()), ERROR_SUCCESS | ERROR_FILE_NOT_FOUND)
+            matches!(
+                RegDeleteValueW(key, name.as_ptr()),
+                ERROR_SUCCESS | ERROR_FILE_NOT_FOUND
+            )
         }
     }
 }
@@ -76,8 +131,17 @@ fn transaction(write: impl FnOnce(HKEY) -> bool) -> Result<(), &'static str> {
         }
         let mut key = null_mut();
         let opened = RegCreateKeyTransactedW(
-            HKEY_CURRENT_USER, preferences::ROOT, 0, null(), 0, KEY_SET_VALUE, null(),
-            &mut key, null_mut(), tx, null(),
+            HKEY_CURRENT_USER,
+            preferences::ROOT,
+            0,
+            null(),
+            0,
+            KEY_SET_VALUE,
+            null(),
+            &mut key,
+            null_mut(),
+            tx,
+            null(),
         ) == ERROR_SUCCESS;
         let written = opened && write(key);
         if opened {
@@ -117,9 +181,13 @@ pub(super) fn reset() -> Result<(), &'static str> {
     transaction(|key| {
         fields().all(|(name, _)| set_value(key, &name, REG_BINARY, None))
             && [
-                "SaveSelectionConversations", "AIProvidersV1",
-                "ScreenshotExportDirectory", "LastScreenshotDirectory",
-            ].iter().all(|name| set_value(key, name, REG_BINARY, None))
+                "SaveSelectionConversations",
+                "AIProvidersV1",
+                "ScreenshotExportDirectory",
+                "LastScreenshotDirectory",
+            ]
+            .iter()
+            .all(|name| set_value(key, name, REG_BINARY, None))
     })?;
     if auto_start() && !set_auto_start(false) {
         return Err("偏好已重置，但无法取消开机自启。");

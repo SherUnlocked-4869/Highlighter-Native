@@ -1,6 +1,7 @@
 //! The host owns changes that require quiescent writers. A new location is
 //! published only after all selected files have been copied and flushed.
 use super::*;
+pub mod backup;
 mod profile;
 use std::{
     ffi::OsString,
@@ -15,9 +16,12 @@ const ACCESS: &str = "请选择空的本地文件夹，不能使用链接目录�
 const BROKEN: &str = "数据目录未切换。旧目录保留，请检查磁盘空间与权限。";
 const LIMIT: usize = 65534;
 pub(crate) const SIGNAL: u64 = 0xffff_fffe_0000_0000;
+const RESTORE: usize = 1 << 31;
+const RESTORE_LIMIT: usize = 256 * 1024;
 
 pub(crate) enum Change {
     Move(PathBuf),
+    Restore(backup::Restore),
     Reset,
 }
 static REQUEST: Mutex<Option<(u32, Instant, Change)>> = Mutex::new(None);
@@ -92,18 +96,28 @@ pub fn request_restart(folder: Option<&Path>) -> Result<(), &'static str> {
     } else {
         Vec::new()
     };
+    send(&bytes, 0)
+}
+fn send(bytes: &[u8], tag: usize) -> Result<(), &'static str> {
     let mut out = io::stdout().lock();
-    let signal = SIGNAL | bytes.len() as u64;
+    let signal = SIGNAL | (tag | bytes.len()) as u64;
     out.write_all(&signal.to_le_bytes())
-        .and_then(|_| out.write_all(&bytes))
+        .and_then(|_| out.write_all(bytes))
         .and_then(|_| out.flush())
         .map_err(|_| "无法通知主进程，请稍后重试")
 }
 pub(crate) fn receive(pid: u32, size: usize, reader: &mut impl Read) -> io::Result<()> {
-    if size > LIMIT {
+    let change = if size & RESTORE != 0 {
+        let len = size & !RESTORE;
+        if len == 0 || len > RESTORE_LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = vec![0; len];
+        reader.read_exact(&mut bytes)?;
+        Change::Restore(serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?)
+    } else if size > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
-    }
-    let change = if size == 0 {
+    } else if size == 0 {
         Change::Reset
     } else {
         let mut bytes = vec![0; size];
@@ -185,6 +199,7 @@ fn migrate(to: &Path) -> io::Result<()> {
 pub(crate) fn finish(change: Change) {
     let result = match change {
         Change::Move(path) => destination(&path).and_then(|_| migrate(&path).map_err(|_| BROKEN)),
+        Change::Restore(request) => backup::restore(request),
         Change::Reset => profile::reset(),
     };
     if let Err(message) = result {

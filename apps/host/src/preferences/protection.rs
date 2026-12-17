@@ -1,6 +1,6 @@
 //! Windows account protection shared by preferences, transcripts and backups.
-use std::ptr::{null, null_mut};
 use std::io;
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 use zeroize::Zeroize;
 

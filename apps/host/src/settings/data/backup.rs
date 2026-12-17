@@ -1,0 +1,388 @@
+//! Native directory backups. The account-sealed manifest is written last.
+//! The UI may export and inspect, but only the retiring host can publish.
+use super::*;
+use crate::gallery;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use zeroize::Zeroizing;
+mod files;
+use files::{Library, Stage, Stamp};
+
+const MANIFEST: &str = "Highlighter-Native.backup";
+const FORMAT: u32 = 1;
+const MAX_MANIFEST: u64 = 12 * 1024 * 1024;
+const DAMAGED: &str = "备份文件缺失或校验失败，未恢复。";
+const ACCOUNT: &str = "无法解密备份，请使用创建备份时的 Windows 账户。";
+const INVALID: &str = "请选择完整的 Highlighter Native 备份目录。";
+const LOCAL: &str = "请选择可用的本地文件夹，不能使用网络盘、链接或原版目录。";
+const OUTPUT: &str = "无法保存备份，请检查磁盘空间和文件夹权限。";
+const SEPARATE: &str = "备份、软件数据和恢复目录应相互独立。";
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Module {
+    Captures,
+    Clipboard,
+    Conversations,
+    Settings,
+}
+impl Module {
+    pub const ALL: [Self; 4] = [
+        Self::Captures,
+        Self::Clipboard,
+        Self::Conversations,
+        Self::Settings,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Captures => "截图历史",
+            Self::Clipboard => "剪贴板历史",
+            Self::Conversations => "划词对话",
+            Self::Settings => "设置",
+        }
+    }
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Captures => "Captures-v1",
+            Self::Clipboard => "History-v1",
+            Self::Conversations => "Conversations-v1",
+            Self::Settings => "",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    module: Module,
+    name: String,
+    meta: Stamp,
+    hash: [u8; 32],
+}
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    format: u32,
+    version: String,
+    modules: Vec<Module>,
+    external: bool,
+    files: Vec<Entry>,
+    settings: Option<profile::Profile>,
+}
+
+impl Manifest {
+    fn contains(&self, module: Module) -> bool {
+        match module {
+            Module::Settings => self.settings.is_some(),
+            _ => self.files.iter().any(|e| e.module == module),
+        }
+    }
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.format != FORMAT {
+            return Err("不支持此备份格式，请使用对应版本的 Highlighter Native。");
+        }
+        let modules: HashSet<_> = self.modules.iter().copied().collect();
+        if modules.is_empty()
+            || modules.len() != self.modules.len()
+            || self.files.len() > files::MAX_FILES
+            || self.version.len() > 64
+            || self.version.chars().any(char::is_control)
+            || modules.contains(&Module::Settings) != self.settings.is_some()
+            || self.settings.as_ref().is_some_and(|p| !profile::valid(p))
+        {
+            return Err(INVALID);
+        }
+        let mut names = HashSet::new();
+        for item in &self.files {
+            if item.module == Module::Settings
+                || !modules.contains(&item.module)
+                || !keep(item.module.folder(), &item.name)
+                || !names.insert((item.module, item.name.to_ascii_lowercase()))
+            {
+                return Err(DAMAGED);
+            }
+        }
+        Ok(())
+    }
+
+    fn transfer(&self, source: &Path, mut dest: Option<&mut Stage>) -> Result<(), &'static str> {
+        if let Some(stage) = dest.as_ref() {
+            files::space(&stage.root, self.files.iter().map(|f| f.meta.bytes))?;
+        }
+        for module in &self.modules {
+            if *module == Module::Settings || !self.contains(*module) {
+                continue;
+            }
+            let dir = source.join(module.folder());
+            let _guard = files::lock(&dir).map_err(|_| DAMAGED)?;
+            if let Some(stage) = dest.as_mut() {
+                stage.folder(*module)?;
+            }
+            for file in self.files.iter().filter(|f| f.module == *module) {
+                let output = dest
+                    .as_mut()
+                    .map(|s| s.file(module.folder(), &file.name))
+                    .transpose()?;
+                files::stream(&dir.join(&file.name), &file.meta, output, Some(file.hash))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Summary {
+    pub module: Module,
+    pub count: usize,
+    pub bytes: u64,
+}
+pub struct Preview {
+    pub path: PathBuf,
+    pub version: String,
+    pub format: u32,
+    pub checksum: String,
+    pub modules: Vec<Summary>,
+    pub external: bool,
+    pub total: u64,
+}
+impl Preview {
+    fn new(path: PathBuf, info: &Manifest, sealed: &[u8]) -> Result<Self, &'static str> {
+        let mut hash = files::Sha256::new()?;
+        hash.update(sealed)?;
+        let checksum = hash
+            .finish()?
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let modules = info
+            .modules
+            .iter()
+            .map(|&module| {
+                let (count, bytes) = if module == Module::Settings {
+                    let profile = info.settings.as_ref().unwrap();
+                    (
+                        profile.len(),
+                        profile.values().flatten().map(|v| v.len() as u64).sum(),
+                    )
+                } else {
+                    info.files
+                        .iter()
+                        .filter(|f| f.module == module)
+                        .fold((0, 0u64), |(count, bytes), entry| {
+                            (count + 1, bytes.saturating_add(entry.meta.bytes))
+                        })
+                };
+                Summary {
+                    module,
+                    count,
+                    bytes,
+                }
+            })
+            .collect();
+        Ok(Self {
+            path,
+            modules,
+            external: info.external,
+            format: info.format,
+            version: info.version.clone(),
+            checksum,
+            total: info
+                .files
+                .iter()
+                .fold(sealed.len() as u64, |n, f| n.saturating_add(f.meta.bytes)),
+        })
+    }
+    pub fn has(&self, module: Module) -> bool {
+        self.modules
+            .iter()
+            .any(|s| s.module == module && s.count > 0)
+    }
+    pub fn needs_folder(&self) -> bool {
+        self.modules
+            .iter()
+            .any(|s| s.module != Module::Settings && s.count > 0)
+    }
+}
+
+fn key(path: &Path) -> Result<PathBuf, &'static str> {
+    let resolved = path.canonicalize().map_err(|_| LOCAL)?;
+    Ok(PathBuf::from(
+        resolved.to_str().ok_or(LOCAL)?.to_lowercase(),
+    ))
+}
+
+fn local_root() -> Result<PathBuf, &'static str> {
+    let root = data_root().map_err(|_| LOCAL)?;
+    if root.try_exists().map_err(|_| LOCAL)? {
+        gallery::checked_local(&root).map_err(|_| LOCAL)?;
+    }
+    Ok(root)
+}
+
+fn backup_name() -> String {
+    let mut t = SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!(
+        "highlighter-native-backup-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    )
+}
+
+pub fn create(
+    target: &Path,
+    modules: Vec<Module>,
+    external: Option<&Path>,
+) -> Result<Preview, &'static str> {
+    if modules.is_empty() {
+        return Err("请至少选择一个备份模块。");
+    }
+    let target = gallery::checked_local(target).map_err(|_| LOCAL)?;
+    let _guard = files::lock(&target).map_err(|_| LOCAL)?;
+    let root = local_root()?;
+    let parent = key(&target)?;
+    if root.try_exists().map_err(|_| LOCAL)? && parent.starts_with(key(&root)?) {
+        return Err(SEPARATE);
+    }
+    let settings = modules
+        .contains(&Module::Settings)
+        .then(profile::snapshot)
+        .transpose()?;
+    let mut info = Manifest {
+        format: FORMAT,
+        version: env!("CARGO_PKG_VERSION").into(),
+        modules,
+        settings,
+        files: vec![],
+        external: false,
+    };
+    info.validate()?;
+    let path = target.join(backup_name());
+    let mut stage = Stage::new(path.clone(), true)?;
+    for &module in &info.modules {
+        if module == Module::Settings {
+            continue;
+        }
+        let (dir, prefix) = if module == Module::Captures {
+            let (dir, prefix) = gallery::backup_library(external)
+                .map_err(|_| "无法读取截图历史，请选择包含 Native 标记的有效历史目录。")?;
+            info.external = prefix.starts_with("HN2-");
+            if info.external && parent.starts_with(key(&dir)?) {
+                return Err(SEPARATE);
+            }
+            (dir, prefix)
+        } else {
+            (root.join(module.folder()), String::new())
+        };
+        if let Some(library) = Library::collect(module, dir, prefix)? {
+            library.copy(&mut stage, &mut info.files)?;
+        }
+    }
+    info.validate()?;
+    let data = Zeroizing::new(serde_json::to_vec(&info).map_err(|_| OUTPUT)?);
+    let sealed = preferences::Blob::transform(&data, true).map_err(|_| OUTPUT)?;
+    if sealed.data().len() as u64 > MAX_MANIFEST {
+        return Err("备份清单过大，请分模块备份。");
+    }
+    let preview = Preview::new(path, &info, sealed.data())?;
+    let mut file = stage.file("", MANIFEST)?;
+    file.write_all(sealed.data())
+        .and_then(|_| file.sync_all())
+        .map_err(|_| OUTPUT)?;
+    drop(file);
+    stage.commit();
+    Ok(preview)
+}
+
+fn load(path: &Path) -> Result<(Manifest, Preview), &'static str> {
+    let data = files::read(&path.join(MANIFEST), MAX_MANIFEST).map_err(|_| INVALID)?;
+    let raw = preferences::Blob::transform(&data, false).map_err(|_| ACCOUNT)?;
+    let info: Manifest = serde_json::from_slice(raw.data()).map_err(|_| INVALID)?;
+    info.validate()?;
+    let preview = Preview::new(path.to_owned(), &info, &data)?;
+    Ok((info, preview))
+}
+
+pub fn inspect(path: &Path) -> Result<Preview, &'static str> {
+    let path = gallery::checked_local(path).map_err(|_| LOCAL)?;
+    let _guard = files::lock(&path).map_err(|_| INVALID)?;
+    let (info, preview) = load(&path)?;
+    info.transfer(&path, None)?;
+    Ok(preview)
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Restore {
+    source: PathBuf,
+    dest: Option<PathBuf>,
+    checksum: String,
+}
+
+fn check_destination(source: &Path, path: &Path) -> Result<(), &'static str> {
+    destination(path)?;
+    let (source, path) = (key(source)?, key(path)?);
+    if source.starts_with(&path) || path.starts_with(&source) {
+        return Err(SEPARATE);
+    }
+    Ok(())
+}
+
+pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &'static str> {
+    if preview.needs_folder() != dest.is_some() {
+        return Err(ACCESS);
+    }
+    if let Some(folder) = &dest {
+        check_destination(&preview.path, folder)?;
+    }
+    let request = Restore {
+        source: preview.path.clone(),
+        checksum: preview.checksum.clone(),
+        dest,
+    };
+    let bytes = serde_json::to_vec(&request).map_err(|_| INVALID)?;
+    if bytes.len() > RESTORE_LIMIT {
+        return Err("文件夹路径过长。");
+    }
+    send(&bytes, RESTORE)
+}
+
+// After the UI, clipboard and gallery writers stop, re-open the exact
+// manifest the user approved. An empty module never clears existing data.
+pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
+    let source = gallery::checked_local(&request.source).map_err(|_| LOCAL)?;
+    let _guard = files::lock(&source).map_err(|_| INVALID)?;
+    let (info, preview) = load(&source)?;
+    if preview.checksum != request.checksum || preview.needs_folder() != request.dest.is_some() {
+        return Err("备份已变化，请重新预览后再恢复。");
+    }
+    if info.contains(Module::Conversations) && !crate::ai::transcript::enabled() {
+        return Err("请先启用保存划词对话，再恢复含对话的备份。");
+    }
+    let Some(dest) = request.dest else {
+        let values = info.settings.as_ref().ok_or("备份中没有可恢复的数据。")?;
+        return profile::publish(None, Some(values), false);
+    };
+    check_destination(&source, &dest)?;
+    let root = local_root()?;
+    let mut stage = Stage::new(dest.clone(), false)?;
+    info.transfer(&source, Some(&mut stage))?;
+    for module in Module::ALL {
+        if module == Module::Settings || info.contains(module) {
+            continue;
+        }
+        let dir = root.join(module.folder());
+        if let Some(library) = Library::collect(module, dir, "HN1-".into())? {
+            library.copy(&mut stage, &mut Vec::new())?;
+        }
+    }
+    let log = root.join("run.log");
+    if log.try_exists().map_err(|_| BROKEN)? {
+        let mut input = files::open(&log).map_err(|_| BROKEN)?;
+        let mut output = stage.file("", "run.log")?;
+        io::copy(&mut input, &mut output)
+            .and_then(|_| output.sync_all())
+            .map_err(|_| BROKEN)?;
+    }
+    profile::publish(
+        Some(&dest),
+        info.settings.as_ref(),
+        info.contains(Module::Captures),
+    )?;
+    stage.commit();
+    Ok(())
+}
