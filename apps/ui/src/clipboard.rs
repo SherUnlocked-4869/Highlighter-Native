@@ -162,6 +162,7 @@ struct Panel {
     managing: bool,
     preview: bool,
     sheet: sheet::Sheet,
+    detail_scroll: Option<(usize, gpui::Pixels)>,
     menu: Option<images::Menu>,
     image_busy: bool,
     tile_jobs: grid::TileJobs,
@@ -467,6 +468,7 @@ impl Panel {
             managing: false,
             preview: false,
             sheet: sheet::Sheet::default(),
+            detail_scroll: None,
             menu: None,
             image_busy: false,
             tile_jobs: grid::TileJobs::default(),
@@ -512,12 +514,16 @@ impl Panel {
         !search.composing() && !search.selecting() && search.query() == self.query
     }
     fn search_query(&mut self, query: String, cx: &mut Context<Self>) {
-        if self.detail_id().is_some()
+        let open = self.detail_id().is_some();
+        if (open || self.detail_scroll.is_some())
             && self.query.trim().to_lowercase() != query.trim().to_lowercase()
         {
             // A retained row needs a new match location, including when its
             // original lives in this session and no archive scan is required.
-            self.sync_preview(cx);
+            self.detail_scroll = None;
+            if open {
+                self.sync_preview(cx);
+            }
         }
         self.query = query;
         self.rebuild(Change::Filter, cx);
@@ -939,12 +945,11 @@ impl Panel {
         };
         if self.selected != Some(self.rows[index]) || self.preview {
             self.invalidate_intent();
+            self.dismiss_preview(cx);
             self.selected = Some(self.rows[index]);
             if !self.session && self.selected == self.recent {
                 self.recent = None;
             }
-            self.preview = false;
-            self.sync_preview(cx);
         }
         self.center_selection(index);
         self.confirming = false;
@@ -1180,10 +1185,12 @@ impl Panel {
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if self.selected.is_some() && !self.search.read(cx).composing() {
             self.invalidate_intent();
-            self.preview = !self.preview;
-            self.sync_preview(cx);
-            if !self.preview {
+            if self.preview {
+                self.dismiss_preview(cx);
                 self.reveal_selection();
+            } else {
+                self.preview = true;
+                self.sync_preview(cx);
             }
             self.confirming = false;
             cx.notify();

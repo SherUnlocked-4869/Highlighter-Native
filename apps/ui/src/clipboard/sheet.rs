@@ -120,6 +120,33 @@ impl Panel {
         })
     }
 
+    // Keep only a vertical offset for the last text/file detail in this
+    // panel. Never restore a text selection, decrypted content or OCR state.
+    pub(super) fn dismiss_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.sheet.text.is_empty()
+            && let Some(id) = self.detail_id()
+        {
+            self.detail_scroll = Some((id, self.nav.scroll.offset().y));
+        }
+        self.preview = false;
+        self.sync_preview(cx);
+    }
+
+    fn fill_sheet(&mut self, excerpt: Excerpt) {
+        self.sheet.fill(excerpt);
+        if let Some(id) = self.detail_id()
+            && let Some((previous, y)) = self.detail_scroll.take()
+            && previous == id
+        {
+            // Wait for the original to load before setting the offset. A
+            // loading placeholder would clamp it to zero on its first paint.
+            self.sheet.reveal = None;
+            let mut position = self.nav.scroll.offset();
+            position.y = y;
+            self.nav.scroll.set_offset(position);
+        }
+    }
+
     pub(super) fn prepare_sheet(&mut self, cx: &mut Context<Self>) {
         if !self.preview
             || !self.sheet.text.is_empty()
@@ -157,7 +184,7 @@ impl Panel {
                             return;
                         }
                         match result {
-                            Ok(excerpt) => panel.sheet.fill(excerpt),
+                            Ok(excerpt) => panel.fill_sheet(excerpt),
                             Err(reason) => panel.sheet.error = Some(reason),
                         }
                         panel.sheet.load.take();
@@ -179,7 +206,7 @@ impl Panel {
         };
         let query = self.query.trim().to_lowercase();
         let excerpt = Excerpt::new(text, &query, self.sheet.ocr.is_some());
-        self.sheet.fill(excerpt);
+        self.fill_sheet(excerpt);
     }
 
     pub(super) fn selected_text(&self) -> Option<String> {

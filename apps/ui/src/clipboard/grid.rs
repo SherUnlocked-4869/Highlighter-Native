@@ -686,8 +686,7 @@ impl Panel {
                         return;
                     }
                     if this.preview {
-                        this.preview = false;
-                        this.sync_preview(cx);
+                        this.dismiss_preview(cx);
                     }
                     let double = event.click_count() == 2 && current && this.selected == Some(id);
                     this.invalidate_intent();
@@ -723,8 +722,7 @@ impl Panel {
                             && !this.recognition.busy()
                         {
                             if this.preview {
-                                this.preview = false;
-                                this.sync_preview(cx);
+                                this.dismiss_preview(cx);
                             }
                             w.focus(this.nav.handle(Stop::History), cx);
                             this.invalidate_intent();

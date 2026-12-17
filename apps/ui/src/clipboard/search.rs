@@ -143,6 +143,7 @@ impl Panel {
         let cancelled = stop.clone();
         self.scan.query = query.clone();
         self.scan.revision = self.history.saved_revision;
+        self.dismiss_preview(cx);
         self.scan.previous = self.selected.take();
         if let Change::Jump(id) = change {
             // Another filter can supersede an in-flight Ctrl+J. Do not
@@ -152,8 +153,6 @@ impl Panel {
         self.scan.detail = detail;
         self.scan.retained = retained;
         self.scan.filtering = filtering;
-        self.preview = false;
-        self.sync_preview(cx);
         self.wait_for_search();
         self.more = false;
         self.recent = None;

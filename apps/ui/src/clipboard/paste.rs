@@ -93,6 +93,7 @@ impl Panel {
     pub(super) fn hide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.confirming = false;
+        self.detail_scroll = None;
         if self.preview {
             self.preview = false;
             self.sync_preview(cx);

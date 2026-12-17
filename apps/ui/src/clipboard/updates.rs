@@ -275,16 +275,15 @@ impl Panel {
             && self
                 .detail_id()
                 .is_some_and(|id| update.selected == Some(id));
+        if !update.keep_preview && !keep_detail {
+            self.dismiss_preview(cx);
+        }
         self.selected = update.selected;
         self.recent = if matches!(change, Change::Remove(_) | Change::Pin(_)) {
             None
         } else {
             outside.or(update.recent)
         };
-        if !update.keep_preview && !keep_detail {
-            self.preview = false;
-            self.sync_preview(cx);
-        }
         if rows != *self.rows {
             self.rows = Rc::new(rows);
             self.reset_grid();
