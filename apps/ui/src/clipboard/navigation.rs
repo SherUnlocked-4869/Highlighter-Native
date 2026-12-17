@@ -157,7 +157,7 @@ impl Panel {
                     // navigation with that scan, never a copy/paste request.
                     self.scan.advance = true;
                 } else {
-                    self.move_by(step, cx);
+                    self.move_in_grid(step, false, cx);
                 }
             }
             return;
@@ -174,8 +174,7 @@ impl Panel {
             self.move_by(0, cx);
             return;
         }
-        let delta = self.vertical_step(step);
-        self.move_by(delta, cx);
+        self.move_in_grid(step, true, cx);
     }
 
     // Returning true bypasses the panel's global accelerators. A native
@@ -226,8 +225,8 @@ impl Panel {
             match key {
                 "delete" if !event.is_held => self.remove(cx),
                 "space" if !event.is_held => self.toggle_preview(cx),
-                "left" => self.move_by(-1, cx),
-                "right" => self.move_by(1, cx),
+                "left" => self.move_in_grid(-1, false, cx),
+                "right" => self.move_in_grid(1, false, cx),
                 _ => {}
             }
             return true;

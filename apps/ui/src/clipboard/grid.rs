@@ -34,6 +34,7 @@ pub(super) struct Grid {
     cols: usize,
     height: i32,
     resizing: bool,
+    pub(super) stale: bool,
     images: Vec<bool>,
     lines: Vec<Range<usize>>,
     line: Vec<usize>,
@@ -210,6 +211,7 @@ impl Grid {
             cols,
             height,
             resizing: false,
+            stale: false,
             images: Vec::new(),
             lines: Vec::new(),
             line: Vec::new(),
@@ -323,30 +325,35 @@ impl Panel {
                     });
                 });
             }
-            if !event.is_scrolled || event.visible_range.end < event.count {
+            if !event.is_scrolled {
                 return;
             }
             let panel = panel.clone();
             let Some(view) = panel.upgrade() else { return };
             let current = view.read(cx);
-            if !current.more {
+            if current.grid.stale || (!current.more && current.limit <= current.rows.len()) {
                 return;
             }
             let revision = current.intent;
-            // The ListState is still mutably borrowed by its scroll listener.
+            // GPUI 0.3 reports the range before applying this wheel delta.
+            // Read the new position after ListState releases its borrow, so
+            // reaching an edge in a single scroll doesn't need another tick.
             cx.defer(move |cx| {
                 let _ = panel.update(cx, |this, cx| {
-                    if this.intent != revision || !this.more || this.grid.len() == 0 {
+                    if this.intent != revision || this.grid.len() == 0 {
                         return;
                     }
-                    if this
-                        .list
-                        .bounds_for_item(this.grid.len() - 1)
-                        .is_some_and(|r| {
-                            r.bottom() <= this.list.viewport_bounds().bottom() + px(1.)
-                        })
-                    {
-                        this.more_rows(cx);
+                    let top = this.list.logical_scroll_top();
+                    let height = this.list.viewport_bounds().size.height;
+                    let tops = &this.grid.tops;
+                    let Some(&y) = tops.get(top.item_ix) else { return };
+                    let at_top = top.item_ix == 0 && top.offset_in_item <= px(1.);
+                    // The last line may not be measured yet. This grid also
+                    // knows the heights of the virtual rows outside the view.
+                    let at_end = px(tops[this.grid.len()] - y)
+                        <= top.offset_in_item + height + px(1.);
+                    if height > px(0.) && at_top != at_end {
+                        this.turn_page(at_end, cx);
                     }
                 });
             });
@@ -354,14 +361,29 @@ impl Panel {
         list
     }
     pub(super) fn more_rows(&mut self, cx: &mut Context<Self>) {
-        if !self.more
+        self.turn_page(true, cx);
+    }
+    fn can_page(&self, forward: bool) -> bool {
+        if self.grid.stale {
+            false
+        } else if forward {
+            self.more
+        } else {
+            self.limit > self.rows.len()
+        }
+    }
+    fn turn_page(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_page(forward)
+            || self.parked
+            || self.scan.busy()
+            || self.rows.is_empty()
             || self.preview
             || self.confirming
             || self.publishing
             || self.pending_copy.is_some()
             || !self.search_ready(cx)
         {
-            return;
+            return false;
         }
         let mut top = self.item_anchor();
         let (rows, _) =
@@ -372,19 +394,30 @@ impl Panel {
         let old_start = self.limit.saturating_sub(self.rows.len());
         if rows.get(old_start..self.limit) != Some(self.rows.as_slice()) {
             if self.recent.is_some() {
+                // Keep the frozen list until the user accepts new results.
+                // Repeated wheel ticks must not re-filter a stale window.
+                self.grid.stale = true;
                 self.more = false;
                 cx.notify();
             } else {
                 self.refresh(None, cx);
             }
-            return;
+            return false;
         }
-        self.limit = (self.limit + PAGE).min(rows.len());
+        // Keep three pages in either direction. A short last page must
+        // still be able to reach the very first entry on a reverse scroll.
+        self.limit = if forward {
+            (self.limit + PAGE).min(rows.len())
+        } else {
+            (old_start.saturating_sub(PAGE) + VIEW).min(rows.len())
+        };
         self.more = rows.len() > self.limit;
         let start = self.limit.saturating_sub(VIEW);
         // Mixed tiles may straddle the trimmed prefix. The first surviving
         // cell shares the old row's vertical offset even if columns shift.
-        top.item_ix = top.item_ix.saturating_sub(start - old_start);
+        top.item_ix = (old_start + top.item_ix)
+            .saturating_sub(start)
+            .min(self.limit - start - 1);
         self.rows = Rc::new(rows[start..self.limit].to_vec());
         if self.selected.is_some_and(|id| !self.rows.contains(&id)) {
             self.selected = None;
@@ -395,6 +428,30 @@ impl Panel {
         self.scroll_anchor(top);
         self.page_fragments(cx);
         cx.notify();
+        true
+    }
+
+    // Keyboard navigation does not emit ListScrollEvent. Move the bounded
+    // window before resolving the next row, preserving the selection by ID
+    // across tile regrouping. A stale cursor cannot retarget the key press.
+    pub(super) fn move_in_grid(&mut self, step: isize, vertical: bool, cx: &mut Context<Self>) {
+        if self.can_page(step > 0)
+            && let Some(index) = self.rows.iter().position(|id| Some(*id) == self.selected)
+        {
+            let (at, len) = if vertical {
+                (self.grid.line_of(index), self.grid.len())
+            } else {
+                (index, self.rows.len())
+            };
+            if at.checked_add_signed(step).is_none_or(|i| i >= len)
+                && !self.preview
+                && (!self.turn_page(step > 0, cx) || self.selected.is_none())
+            {
+                return;
+            }
+        }
+        let delta = if vertical { self.vertical_step(step) } else { step };
+        self.move_by(delta, cx);
     }
     pub(super) fn item_anchor(&self) -> ListOffset {
         let top = self.list.logical_scroll_top();
@@ -507,7 +564,7 @@ impl Panel {
     fn image_at(&self, index: usize) -> bool {
         self.grid.images.get(index).copied().unwrap_or(false)
     }
-    pub(super) fn vertical_step(&self, step: isize) -> isize {
+    fn vertical_step(&self, step: isize) -> isize {
         let Some(index) = self.rows.iter().position(|id| Some(*id) == self.selected) else {
             return step.signum();
         };

@@ -188,7 +188,7 @@ impl Panel {
                         .update(cx, |_, w, _| w.is_window_active() && focus.is_focused(w))
                         .unwrap_or(false)
                     {
-                        this.move_by(1, cx);
+                        this.move_in_grid(1, false, cx);
                     }
                 }
             });

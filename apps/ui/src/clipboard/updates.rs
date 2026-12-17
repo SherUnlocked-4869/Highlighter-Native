@@ -198,6 +198,7 @@ impl Panel {
             }
         }
         self.limit = end.min(matches.len());
+        self.grid.stale = false;
         self.more = matches.len() > self.limit;
         let rows = matches[self.limit.saturating_sub(grid::VIEW)..self.limit].to_vec();
         let outside = match change {
