@@ -1,5 +1,4 @@
-//! Pin zoom is a view transform. No second bitmap, changes to the source
-//! selection, or timer-driven redraws.
+//! Pin zoom is a view transform. The cropped DIB stays at source resolution.
 use super::*;
 
 const MIN_ZOOM: f64 = 0.2;
@@ -31,8 +30,25 @@ impl Default for Zoom {
 impl Zoom {
     // Snapshot once when showing a new pin, after any initial image fitting.
     // Temporary capture canvases never need to read this preference.
-    pub(super) fn configure(&mut self) {
+    pub(super) fn configure(&mut self, source: Area, view: Area) {
         self.wheel_factor = 1. + f64::from(crate::settings::pin_zoom_step()) / 100.;
+        // Gallery pins inherit the fitted editor viewport without passing
+        // through fit_image. Keep any more precise fit we already computed.
+        let pixels = |n| (f64::from(n) * self.scale).round() as i32;
+        if source.w > 0
+            && source.h > 0
+            && view.w > 0
+            && view.h > 0
+            && (pixels(source.w), pixels(source.h)) != (view.w, view.h)
+        {
+            self.scale = if source.w >= source.h {
+                f64::from(view.w) / f64::from(source.w)
+            } else {
+                f64::from(view.h) / f64::from(source.h)
+            };
+            self.initial_fit = self.initial_fit.min(self.scale);
+            self.interrupt();
+        }
     }
 
     pub(super) fn fit_image(&mut self, source: Area, work: RECT) -> Area {
@@ -95,12 +111,12 @@ impl Zoom {
                 .min(self.initial_fit)
                 .min(high);
             let requested = self.scale * self.wheel_factor.powi(steps);
-            // A pin may already exceed this monitor after a drag. An upward
-            // notch must never make it smaller, even under the new cap.
+            // A pin may already exceed this monitor after a drag. Cap any
+            // further growth but let it shrink one step at a time.
             if steps > 0 {
                 requested.min(high).max(self.scale)
             } else {
-                requested.clamp(low, high).min(self.scale)
+                requested.max(low).min(self.scale)
             }
         } else {
             self.end_wheel();
@@ -124,10 +140,20 @@ impl Zoom {
         let axis = |at: i32, start: i32, old: i32, new: i32, near: i32, far: i32| {
             let offset = (i64::from(at) - i64::from(start)).clamp(0, i64::from(old - 1));
             let scaled = (offset * i64::from(new) + i64::from(old / 2)) / i64::from(old);
-            // Keep even the last pixel under the pointer. At 1:1 on a smaller
-            // display the leading edge remains reachable without cropping data.
+            // Keep the existing overhang of a pin straddling a monitor seam
+            // or the taskbar. Only shift by the extra space needed to grow,
+            // and leave a draggable strip if it shrinks offscreen.
+            let grip = (new / 2).clamp(1, 24).min(far.saturating_sub(near));
+            let low = near
+                .min(start)
+                .max(near.saturating_add(grip).saturating_sub(new));
+            let high = far
+                .max(start.saturating_add(old))
+                .saturating_sub(new)
+                .min(far.saturating_sub(grip))
+                .max(low);
             at.saturating_sub((scaled as i32).min(new - 1))
-                .clamp(near, far.saturating_sub(new).max(near))
+                .clamp(low, high)
         };
         self.anchor = Some((point, base));
         Some(Area {
@@ -231,34 +257,48 @@ fn apply(hwnd: HWND, pointer: Option<POINT>, delta: Option<i16>) {
         {
             return;
         }
-        let monitor = match pointer {
-            Some(p) => MonitorFromPoint(p, MONITOR_DEFAULTTONULL),
-            None => MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-        };
+        // Match the monitor containing most of the pin, even when the mouse
+        // is over a sliver of the window on another display.
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             return;
         }
     }
+    let live = live::pointer_zoom(hwnd);
     let Some((view, before, mode, next)) = CANVASES.with_borrow_mut(|all| {
         let c = all.get_mut(&hwnd)?;
-        if !c.pinned || !c.pass.interactive() || c.editor.composing || c.editor.busy() {
+        if !c.pinned
+            || c.zoom.sizing
+            || !c.pass.interactive()
+            || c.editor.composing
+            || c.editor.busy()
+        {
             return None;
         }
         let view = c.screen;
-        let point = pointer.map_or_else(
-            || {
-                (
-                    view.x.saturating_add(view.w / 2),
-                    view.y.saturating_add(view.h / 2),
-                )
-            },
-            |p| (p.x, p.y),
-        );
+        // Only live pins follow the pointer on a wheel step. If growth has
+        // pushed a static pin away from an edge, shrink in place from its
+        // current corner instead of bouncing back toward the edge.
         let before = c.zoom;
+        let point = if delta.is_some() && !live {
+            c.zoom.anchor = None;
+            (view.x, view.y)
+        } else if let Some(p) = pointer {
+            (p.x, p.y)
+        } else {
+            (
+                view.x.saturating_add(view.w / 2),
+                view.y.saturating_add(view.h / 2),
+            )
+        };
         let mut bounds = info.rcWork;
-        if delta.is_none()
-            && (c.selection.w > bounds.right.saturating_sub(bounds.left)
-                || c.selection.h > bounds.bottom.saturating_sub(bounds.top))
+        if view.x >= bounds.right
+            || view.y >= bounds.bottom
+            || view.x.saturating_add(view.w) <= bounds.left
+            || view.y.saturating_add(view.h) <= bounds.top
+            || (delta.is_none()
+                && (c.selection.w > bounds.right.saturating_sub(bounds.left)
+                    || c.selection.h > bounds.bottom.saturating_sub(bounds.top)))
         {
             bounds = info.rcMonitor;
         }
@@ -268,6 +308,9 @@ fn apply(hwnd: HWND, pointer: Option<POINT>, delta: Option<i16>) {
         // across the reentrant User32 call.
         c.screen = next;
         c.zoom.sizing = true;
+        if !live {
+            c.prepare_zoom_frame(hwnd);
+        }
         let mode = std::mem::replace(&mut c.pass, pin::Mode::Changing);
         Some((view, before, mode, next))
     }) else {
@@ -282,23 +325,46 @@ fn apply(hwnd: HWND, pointer: Option<POINT>, delta: Option<i16>) {
             next.y,
             next.w,
             next.h,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS,
+            SWP_NOACTIVATE
+                | SWP_NOZORDER
+                | SWP_NOCOPYBITS
+                | if (next.x, next.y) == (view.x, view.y) {
+                    SWP_NOMOVE
+                } else {
+                    0
+                },
         ) != 0
     };
     update(hwnd, |c| {
         if c.zoom.sizing {
             c.pass = mode;
-            c.zoom.sizing = false;
             if !ok {
+                c.release_zoom_frame();
                 c.screen = view;
                 c.zoom = before;
             }
         }
     });
     if ok {
+        // WM_PAINT is low priority. Leaving it queued during a wheel burst
+        // shows the previous pixels inside several different window sizes.
         unsafe {
-            InvalidateRect(hwnd, null_mut(), 0);
+            if RedrawWindow(
+                hwnd,
+                null_mut(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE | RDW_NOCHILDREN,
+            ) == 0
+            {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
         }
+        update(hwnd, |c| {
+            if c.zoom.sizing {
+                c.release_zoom_frame();
+                c.zoom.sizing = false;
+            }
+        });
     }
 }
 

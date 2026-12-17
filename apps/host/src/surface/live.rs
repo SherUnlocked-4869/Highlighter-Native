@@ -82,6 +82,12 @@ impl Live {
 thread_local! {
     static SESSIONS:RefCell<HashMap<HWND,Live>>=RefCell::new(HashMap::new());
 }
+pub(super) fn pointer_zoom(hwnd: HWND) -> bool {
+    SESSIONS.with_borrow(|all| {
+        all.get(&hwnd)
+            .is_some_and(|live| live.state != State::Static)
+    })
+}
 fn edit<T>(hwnd: HWND, f: impl FnOnce(&mut Live) -> T) -> Option<T> {
     SESSIONS.with_borrow_mut(|all| all.get_mut(&hwnd).map(f))
 }

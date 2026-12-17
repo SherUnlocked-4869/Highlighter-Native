@@ -7,11 +7,14 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Shape {
-    width: i32,
-    height: i32,
-    dpi: u32,
-    layered: bool,
+pub(super) enum Shape {
+    Composited,
+    Region {
+        width: i32,
+        height: i32,
+        dpi: u32,
+        layered: bool,
+    },
 }
 
 fn dpi(hwnd: HWND) -> u32 {
@@ -35,13 +38,18 @@ fn attribute(hwnd: HWND, name: DWMWINDOWATTRIBUTE, value: i32) -> bool {
 pub(in crate::surface) fn shape(hwnd: HWND) {
     let dpi = dpi(hwnd);
     let layered = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0 };
-    let Some((next, previous)) = CANVASES.with(|all| {
+    let Some((next, previous, width, height)) = CANVASES.with(|all| {
         let mut all = all.try_borrow_mut().ok()?;
         let c = all.get_mut(&hwnd)?;
         if !c.pinned || c.editor.pin.id == 0 || c.screen.w <= 0 || c.screen.h <= 0 {
             return None;
         }
-        let next = Shape {
+        // DWM tracks the physical client size automatically. Removing and
+        // reinstalling the frame on each WM_SIZE flashes the shadow.
+        if !layered && c.editor.pin.frame == Some(Shape::Composited) {
+            return None;
+        }
+        let next = Shape::Region {
             width: c.screen.w,
             height: c.screen.h,
             dpi,
@@ -52,11 +60,14 @@ pub(in crate::surface) fn shape(hwnd: HWND) {
         }
         // Region changes can synchronously send WM_SIZE.
         let previous = c.editor.pin.frame.replace(next);
-        Some((next, previous))
+        Some((next, previous, c.screen.w, c.screen.h))
     }) else {
         return;
     };
     unsafe {
+        if previous.is_none() {
+            attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+        }
         if !layered {
             // Also remove a previous fallback region if the compositor has
             // recovered between zoom operations.
@@ -73,16 +84,19 @@ pub(in crate::surface) fn shape(hwnd: HWND) {
                 ..Default::default()
             };
             if enabled && corners && DwmExtendFrameIntoClientArea(hwnd, &margin) >= 0 {
+                update(hwnd, |c| {
+                    if c.editor.pin.frame == Some(next) {
+                        c.editor.pin.frame = Some(Shape::Composited);
+                    }
+                });
                 return;
             }
         }
-        let diameter = ((16 * dpi as i32 + 48) / 96)
-            .min(next.width)
-            .min(next.height);
+        let diameter = ((16 * dpi as i32 + 48) / 96).min(width).min(height);
         let clip = if diameter < 3 {
-            CreateRectRgn(0, 0, next.width, next.height)
+            CreateRectRgn(0, 0, width, height)
         } else {
-            CreateRoundRectRgn(0, 0, next.width + 1, next.height + 1, diameter, diameter)
+            CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter)
         };
         if clip.is_null() || SetWindowRgn(hwnd, clip, 0) == 0 {
             if !clip.is_null() {

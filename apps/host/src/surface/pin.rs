@@ -438,7 +438,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
         update(hwnd, |c| {
             // Region capture replaces the canvas in the same window.
             // All new pins, including these conversions, pass through Place.
-            c.zoom.configure();
+            c.zoom.configure(c.selection, c.screen);
             c.editor.pin = Info {
                 id: new_id(),
                 long: c.editor.pin.long.take(),

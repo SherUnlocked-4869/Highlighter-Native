@@ -1,9 +1,15 @@
 //! Compose all screenshot editor layers offscreen, including active strokes.
 //! One reusable bitmap serves small updates and tiles of a large repaint.
 use super::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 const TILE: i32 = 1024;
 const LIMIT: i64 = TILE as i64 * TILE as i64;
+
+struct Preview {
+    dpi: u32,
+    notice: Option<&'static str>,
+}
 
 fn rounded(width: i32, height: i32) -> (i32, i32) {
     ((width + 63) & !63, (height + 31) & !31)
@@ -16,6 +22,7 @@ pub(super) struct Buffer {
     width: i32,
     height: i32,
     saved: i32,
+    zoom: Option<Preview>,
 }
 
 impl Drop for Buffer {
@@ -53,12 +60,47 @@ impl Buffer {
                 width,
                 height,
                 saved: 0,
+                zoom: None,
             })
         }
     }
 }
 
 impl Canvas {
+    // Finish the expensive resample and overlay passes before changing the
+    // window rectangle. Use at most 8 MiB for a single synchronous resize.
+    // Larger windows and allocation failures keep the direct paint path.
+    pub(in crate::surface) fn prepare_zoom_frame(&mut self, hwnd: HWND) {
+        let Area { w, h, .. } = self.screen;
+        if i64::from(w) * i64::from(h) > 2 * LIMIT {
+            return;
+        }
+        let Some(mut buffer) = Buffer::allocate(self.dc, w, h) else {
+            return;
+        };
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        let forwarded = self.notices.forwarded;
+        let _ = self.paint_layers(hwnd, buffer.dc, rect);
+        // Notices become visible only if this frame is actually presented.
+        buffer.zoom = Some(Preview {
+            dpi: unsafe { GetDpiForWindow(hwnd) },
+            notice: std::mem::replace(&mut self.notices.forwarded, forwarded),
+        });
+        // Finish any batched GDI work while the old frame is still visible.
+        if unsafe { GdiFlush() } != 0 {
+            self.editor.patch = Some(buffer);
+        }
+    }
+
+    pub(in crate::surface) fn release_zoom_frame(&mut self) {
+        self.editor.patch = None;
+    }
+
     pub(in crate::surface) fn paint_region(
         &mut self,
         hwnd: HWND,
@@ -70,12 +112,26 @@ impl Canvas {
         if display.is_null() || width <= 0 || height <= 0 {
             return None;
         }
+        if self.pinned {
+            if let Some(buffer) = &self.editor.patch
+                && let Some(preview) = &buffer.zoom
+                && (buffer.width, buffer.height) == (self.screen.w, self.screen.h)
+                && preview.dpi == unsafe { GetDpiForWindow(hwnd) }
+                && unsafe {
+                    BitBlt(
+                        display, dirty.left, dirty.top, width, height, buffer.dc, dirty.left,
+                        dirty.top, SRCCOPY,
+                    )
+                } != 0
+            {
+                let old = std::mem::replace(&mut self.notices.forwarded, preview.notice);
+                return preview.notice.filter(|&text| old != Some(text));
+            }
+            return self.paint_layers(hwnd, display, dirty);
+        }
         // Before the selection is committed, the mask is also multi-pass:
         // a solid fill followed by AlphaBlend and the magnifier. Showing
         // any one of those passes directly makes the swept edge flash.
-        if self.pinned {
-            return self.paint_layers(hwnd, display, dirty);
-        }
         // Keep narrow strips in one transfer. A large selection or a full
         // refresh must not fall back to drawing intermediate layers onscreen.
         let (w, h) = rounded(width, height);
