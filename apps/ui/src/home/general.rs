@@ -1,6 +1,7 @@
 use super::*;
 use highlighter_host::settings::{self as prefs, Appearance, Switch};
 use std::cell::Cell;
+mod skin;
 
 const THEMES: [&str; 3] = ["跟随系统", "浅色", "深色"];
 const MODULES: [(Switch, &str, &str); 3] = [
@@ -86,15 +87,16 @@ pub(super) struct General {
     tray: bool,
     log: bool,
     modules: [bool; 3],
-    track: Rc<Cell<Bounds<gpui::Pixels>>>,
-    dragging: bool,
+    tracks: [Rc<Cell<Bounds<gpui::Pixels>>>; 2],
+    dragging: Option<Slider>,
+    skin: skin::Skin,
 }
 impl General {
     pub(super) fn ocr_enabled(&self) -> bool {
         self.modules[0]
     }
 
-    pub(super) fn new() -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         Self {
             appearance: Appearance::load(),
             scroll: Default::default(),
@@ -102,10 +104,17 @@ impl General {
             tray: prefs::enabled(prefs::TRAY),
             log: prefs::enabled(prefs::LOG),
             modules: MODULES.map(|(key, _, _)| prefs::enabled(key)),
-            track: Rc::default(),
-            dragging: false,
+            tracks: Default::default(),
+            dragging: None,
+            skin: skin::Skin::new(w, cx),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slider {
+    Radius,
+    Opacity,
 }
 
 #[derive(Clone, Copy)]
@@ -173,29 +182,45 @@ impl Home {
                 .on_click(cx.listener(move |this, _, w, cx| this.preference(id, !on, w, cx))),
         )
     }
-    fn drag_radius(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
-        let bounds = self.general.track.get();
+    fn drag_style(&mut self, id: Slider, x: gpui::Pixels, cx: &mut Context<Self>) {
+        let bounds = self.general.tracks[id as usize].get();
         if bounds.size.width > px(0.) {
-            self.general.appearance.radius =
-                (((x - bounds.left()) / bounds.size.width).clamp(0., 1.) * 20.).round() as u32;
+            let ratio = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+            match id {
+                Slider::Radius => self.general.appearance.radius = (ratio * 20.).round() as u32,
+                Slider::Opacity => self.general.skin.opacity = (ratio * 100.).round() as u32,
+            }
             cx.notify();
         }
     }
-    pub(super) fn save_radius(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.general.dragging) {
-            return;
-        }
-        if !Appearance::set_radius(self.general.appearance.radius) {
-            self.general.appearance = Appearance::load();
-            self.message = Some("无法保存圆角");
+    pub(super) fn save_style_slider(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.general.dragging.take() {
+            None => return,
+            Some(Slider::Radius) => {
+                if !Appearance::set_radius(self.general.appearance.radius) {
+                    self.general.appearance = Appearance::load();
+                    self.message = Some("无法保存圆角");
+                }
+            }
+            Some(Slider::Opacity) => {
+                if !prefs::skin::set_opacity(self.general.skin.opacity) {
+                    self.general.skin.opacity = prefs::skin::opacity();
+                    self.message = Some("无法保存皮肤透明度");
+                }
+                self.load_skin(w, cx);
+            }
         }
         cx.notify();
     }
-    fn radius_slider(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let track = self.general.track.clone();
-        let ratio = self.general.appearance.radius as f32 / 20.;
+    fn style_slider(&self, id: Slider, cx: &Context<Self>) -> Stateful<Div> {
+        let track = self.general.tracks[id as usize].clone();
+        let (label, ratio) = match id {
+            Slider::Radius => ("圆角", self.general.appearance.radius as f32 / 20.),
+            Slider::Opacity => ("皮肤透明度", self.general.skin.opacity as f32 / 100.),
+        };
         div()
-            .id("corner-radius")
+            .id(("style-slider", id as usize))
+            .aria_label(label)
             .w(px(148.))
             .h(px(32.))
             .px(px(8.))
@@ -204,23 +229,24 @@ impl Home {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                    this.general.dragging = true;
-                    this.drag_radius(e.position.x, cx);
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    this.general.dragging = Some(id);
+                    this.drag_style(id, e.position.x, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
-                if this.general.dragging && e.pressed_button == Some(MouseButton::Left) {
-                    this.drag_radius(e.position.x, cx);
+            .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
+                if this.general.dragging == Some(id) && e.pressed_button == Some(MouseButton::Left)
+                {
+                    this.drag_style(id, e.position.x, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.save_radius(cx)),
+                cx.listener(|this, _, w, cx| this.save_style_slider(w, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.save_radius(cx)),
+                cx.listener(|this, _, w, cx| this.save_style_slider(w, cx)),
             )
             .child(
                 div()
@@ -318,9 +344,16 @@ impl Home {
                 self.spot("圆角", row())
                     .child(label("圆角", ""))
                     .child(note(a.radius.to_string()))
-                    .child(self.radius_slider(cx)),
+                    .child(self.style_slider(Slider::Radius, cx)),
             )
             .child(self.toggle_row(OptionId::Compact, "紧凑布局", "", a.compact, cx))
+            .child(self.skin_path_row(cx))
+            .child(
+                self.spot("皮肤透明度", row())
+                    .child(label("皮肤透明度", ""))
+                    .child(note(format!("{}%", self.general.skin.opacity)))
+                    .child(self.style_slider(Slider::Opacity, cx)),
+            )
             .child(title("界面"))
             .child(
                 self.spot("界面缩放", row())

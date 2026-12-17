@@ -116,7 +116,7 @@ impl Home {
             .flex()
             .h(px(48.))
             .items_center()
-            .bg(rgb(0xfcfdff))
+            .bg(self.general.surface(0xfcfdff))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(
@@ -182,7 +182,7 @@ impl Home {
             .flex()
             .items_center()
             .overflow_hidden()
-            .bg(rgb(0xfcfdff))
+            .bg(self.general.surface(0xfcfdff))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(cell("识别引擎", "Windows OCR", OK, gap).flex_none())
@@ -286,7 +286,7 @@ impl Home {
                 .border_1()
                 .rounded(general::radius())
                 .border_color(rgb(LINE))
-                .bg(rgb(0xffffff))
+                .bg(self.general.surface(0xffffff))
                 .text_size(px(14.))
                 .hover(|s| s.bg(rgb(0xf2f6fb)).border_color(rgb(0xcdd8e5)));
             row = self.spot(label, row);

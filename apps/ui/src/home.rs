@@ -641,7 +641,7 @@ impl Home {
         let mut home = Self {
             states: 0,
             rail_model: Self::rail_model(),
-            general: general::General::new(),
+            general: general::General::new(w, cx),
             system: system::System::default(),
             capture_form: capture::CaptureForm::new(w, cx),
             folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
@@ -680,6 +680,7 @@ impl Home {
             message: None,
         };
         home.refresh(w);
+        home.load_skin(w, cx);
         home.open_requested_page(w, cx);
         home
     }
@@ -801,7 +802,7 @@ impl Home {
     }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
-        self.save_radius(cx);
+        self.save_style_slider(w, cx);
         self.highlight = None;
         self.delay = None;
         if self.page == 4
@@ -935,7 +936,7 @@ impl Home {
             .flex_col()
             .border_r_1()
             .border_color(rgb(0xd8e1eb))
-            .bg(rgb(0xeef3f9))
+            .bg(self.general.surface(0xeef3f9))
             .child(
                 window_frame::title_region()
                     .h(px(76.))
@@ -1092,6 +1093,7 @@ impl Render for Home {
             .bg(rgb(0xf7f9fc))
             .text_color(rgb(0x152d47))
             .capture_key_down(cx.listener(Self::key))
+            .children(self.general.background())
             .child(self.sidebar(w, cx))
             .child(
                 div()
