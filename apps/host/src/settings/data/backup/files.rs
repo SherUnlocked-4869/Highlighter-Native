@@ -243,16 +243,12 @@ impl Library {
 
     pub fn copy(
         &self,
-        stage: &mut Stage,
+        journal: &mut pending::Writer,
         entries: &mut Vec<Entry>,
         cancel: &AtomicBool,
     ) -> Result<(), &'static str> {
-        if !self.files.is_empty() {
-            stage.folder(self.module)?;
-        }
         for (name, (path, meta)) in &self.files {
-            let output = stage.file(self.module.folder(), name)?;
-            let hash = stream(path, meta, Some(output), None, cancel)?;
+            let hash = journal.copy(self.module, name, path, meta, cancel)?;
             entries.push(Entry {
                 module: self.module,
                 name: name.clone(),
@@ -287,7 +283,7 @@ pub(super) fn space(root: &Path, sizes: impl Iterator<Item = u64>) -> Result<(),
 pub(super) fn stream(
     path: &Path,
     meta: &Stamp,
-    mut output: Option<File>,
+    mut output: Option<&mut File>,
     expected: Option<[u8; 32]>,
     cancel: &AtomicBool,
 ) -> Result<[u8; 32], &'static str> {
@@ -306,7 +302,7 @@ pub(super) fn stream(
         let n = left.min(block.len() as u64) as usize;
         input.read_exact(&mut block[..n]).map_err(|_| reason)?;
         hasher.update(&block[..n])?;
-        if let Some(out) = &mut output {
+        if let Some(out) = output.as_deref_mut() {
             out.write_all(&block[..n]).map_err(|_| COPY)?;
         }
         left -= n as u64;

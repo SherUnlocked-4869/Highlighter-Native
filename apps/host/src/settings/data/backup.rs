@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 mod files;
+mod pending;
 use files::{Library, Stage, Stamp};
+pub use pending::Interrupted;
 
 const MANIFEST: &str = "Highlighter-Native.backup";
 const FORMAT: u32 = 1;
@@ -129,14 +131,14 @@ impl Manifest {
                 stage.folder(*module)?;
             }
             for file in self.files.iter().filter(|f| f.module == *module) {
-                let output = dest
+                let mut output = dest
                     .as_mut()
                     .map(|s| s.file(module.folder(), &file.name))
                     .transpose()?;
                 files::stream(
                     &dir.join(&file.name),
                     &file.meta,
-                    output,
+                    output.as_mut(),
                     Some(file.hash),
                     cancel,
                 )?;
@@ -309,8 +311,9 @@ pub fn create(
     checkpoint(cancel)?;
     let path = target.join(backup_name());
     let mut stage = Stage::new(path.clone(), true)?;
+    let mut journal = pending::Writer::start(&mut stage, &sources)?;
     for library in sources {
-        library.copy(&mut stage, &mut info.files, cancel)?;
+        library.copy(&mut journal, &mut info.files, cancel)?;
     }
     info.validate()?;
     checkpoint(cancel)?;
@@ -320,12 +323,7 @@ pub fn create(
         return Err("备份清单过大，请分模块备份。");
     }
     let preview = Preview::new(path, &info, sealed.data())?;
-    let mut file = stage.file("", MANIFEST)?;
-    file.write_all(sealed.data())
-        .and_then(|_| file.sync_all())
-        .map_err(|_| OUTPUT)?;
-    drop(file);
-    checkpoint(cancel)?;
+    journal.finish(sealed.data(), cancel)?;
     stage.commit();
     Ok(preview)
 }
@@ -339,13 +337,25 @@ fn load(path: &Path) -> Result<(Manifest, Preview), &'static str> {
     Ok((info, preview))
 }
 
-pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Preview, &'static str> {
+pub enum Inspection {
+    Complete(Preview),
+    Incomplete(Interrupted),
+}
+
+pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Inspection, &'static str> {
     let path = gallery::checked_local(path).map_err(|_| LOCAL)?;
+    match fs::symlink_metadata(path.join(MANIFEST)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return pending::preview(&path, cancel).map(Inspection::Incomplete);
+        }
+        Err(_) => return Err(INVALID),
+        Ok(_) => {}
+    }
     let _guard = files::lock(&path).map_err(|_| INVALID)?;
     let (info, preview) = load(&path)?;
     info.transfer(&path, None, cancel)?;
     checkpoint(cancel)?;
-    Ok(preview)
+    Ok(Inspection::Complete(preview))
 }
 
 #[derive(Serialize, Deserialize)]

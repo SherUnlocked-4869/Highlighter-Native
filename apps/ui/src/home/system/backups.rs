@@ -1,7 +1,7 @@
 //! Folder pickers and preview stay in the home process. Restore sends only
 //! the selected locations and the digest approved in the confirmation.
 use super::*;
-use highlighter_host::settings::data::backup::{self, Module, Preview};
+use highlighter_host::settings::data::backup::{self, Inspection, Interrupted, Module, Preview};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -13,6 +13,7 @@ pub(super) struct Backups {
     source: Option<PathBuf>,
     external: Option<PathBuf>,
     preview: Option<Preview>,
+    interrupted: Option<Interrupted>,
     busy: Option<&'static str>,
     cancel: Option<Arc<AtomicBool>>,
     closing: bool,
@@ -25,6 +26,7 @@ impl Default for Backups {
             source: None,
             external: None,
             preview: None,
+            interrupted: None,
             busy: None,
             cancel: None,
             closing: false,
@@ -73,6 +75,7 @@ enum Job {
     Create,
     Inspect,
     Restore,
+    Remove,
 }
 impl Job {
     fn label(self) -> &'static str {
@@ -80,6 +83,7 @@ impl Job {
             Self::Create => "创建备份",
             Self::Inspect => "预览备份",
             Self::Restore => "恢复备份",
+            Self::Remove => "删除未完成备份",
         }
     }
 }
@@ -194,6 +198,7 @@ impl Home {
                         Location::Source => {
                             state.source = Some(path);
                             state.preview = None;
+                            state.interrupted = None;
                             this.backup_action(Job::Inspect, w, cx);
                         }
                         Location::External => {
@@ -243,12 +248,25 @@ impl Home {
         // Recheck on Restore before closing any work. The host also binds
         // the actual copy to the manifest approved in the prompt.
         let previous = state.preview.as_ref().map(|p| p.checksum.clone());
+        let remove = if job == Job::Remove {
+            let Some(info) = state.interrupted.take().filter(|v| v.path == folder) else {
+                self.message = Some("请重新预览未完成的备份。");
+                cx.notify();
+                return;
+            };
+            Some(info)
+        } else {
+            None
+        };
         let external = state.external.clone();
+        state.interrupted = None;
         if !create {
             state.preview = None;
         }
         state.busy = Some(if create {
             "正在创建备份…"
+        } else if remove.is_some() {
+            "正在核对并删除未完成的备份…"
         } else {
             "正在校验备份…"
         });
@@ -259,10 +277,13 @@ impl Home {
         cx.spawn_in(w, async move |home, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if create {
+                    if let Some(info) = remove {
+                        info.remove(&cancel).map(|_| None)
+                    } else if create {
                         backup::create(&folder, modules, external.as_deref(), &cancel)
+                            .map(|v| Some(Inspection::Complete(v)))
                     } else {
-                        backup::inspect(&folder, &cancel)
+                        backup::inspect(&folder, &cancel).map(Some)
                     }
                 })
                 .await;
@@ -277,7 +298,16 @@ impl Home {
                 }
                 match result {
                     Err(reason) => this.message = Some(reason),
-                    Ok(preview) => {
+                    Ok(None) => {
+                        state.source = None;
+                        this.message = Some("已删除未完成的备份。");
+                    }
+                    Ok(Some(Inspection::Incomplete(info))) => {
+                        state.source = Some(info.path.clone());
+                        state.interrupted = Some(info);
+                        this.message = Some("这份备份没有完成，无法恢复。");
+                    }
+                    Ok(Some(Inspection::Complete(preview))) => {
                         let changed = previous.is_some_and(|hash| hash != preview.checksum);
                         state.source = Some(preview.path.clone());
                         state.preview = Some(preview);
@@ -294,6 +324,41 @@ impl Home {
                             }
                         }
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_delete_backup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.system.pending {
+            return;
+        }
+        let Some(info) = &self.system.backups.interrupted else {
+            return;
+        };
+        let detail = format!(
+            "{}\n共 {} 个文件，{}。此操作不可撤销，中止清理也不会恢复已删除的文件。",
+            info.path.display(),
+            info.count,
+            size_label(info.bytes)
+        );
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            "删除这个未完成的备份？",
+            Some(&detail),
+            &["取消", "删除未完成备份"],
+            cx,
+        );
+        self.system.pending = true;
+        cx.spawn_in(w, async move |home, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            let _ = home.update_in(cx, |home, w, cx| {
+                home.system.pending = false;
+                if confirmed && home.page == 8 {
+                    home.backup_action(Job::Remove, w, cx);
                 }
                 cx.notify();
             });
@@ -521,6 +586,7 @@ impl Home {
         }
         let mut actions = div().flex().items_center().flex_wrap().gap(px(8.));
         for job in [Job::Create, Job::Inspect, Job::Restore] {
+            let disabled = !idle || (job == Job::Restore && state.interrupted.is_some());
             actions = actions.child(
                 self.spot(job.label(), div()).rounded_md().child(
                     control(
@@ -529,8 +595,12 @@ impl Home {
                         job == Job::Create,
                     )
                     .tab_index(0)
-                    .when(!idle, |d| d.opacity(0.55).cursor_default())
-                    .on_click(cx.listener(move |this, _, w, cx| this.backup_action(job, w, cx))),
+                    .when(disabled, |d| d.opacity(0.55).cursor_default())
+                    .when(!disabled, |d| {
+                        d.on_click(
+                            cx.listener(move |this, _, w, cx| this.backup_action(job, w, cx)),
+                        )
+                    }),
                 ),
             );
         }
@@ -559,6 +629,34 @@ impl Home {
         )
         .when_some(state.preview.as_ref(), |card, info| {
             card.child(preview_card(info))
+        })
+        .when_some(state.interrupted.as_ref(), |card, info| {
+            card.child(
+                line()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .child("未完成的备份")
+                            .child(note(format!(
+                                "{} 个文件，{}。仅能清理，无法恢复。",
+                                info.count,
+                                size_label(info.bytes)
+                            ))),
+                    )
+                    .child(
+                        control("remove-incomplete-backup", Job::Remove.label(), false)
+                            .tab_index(0)
+                            .text_color(rgb(0xb42318))
+                            .when(!idle, |d| d.opacity(0.55).cursor_default())
+                            .when(idle, |d| {
+                                d.on_click(
+                                    cx.listener(|home, _, w, cx| home.confirm_delete_backup(w, cx)),
+                                )
+                            }),
+                    ),
+            )
         })
     }
 }
