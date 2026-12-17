@@ -110,7 +110,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "本次不存历史" => ("Skip history", "本次不存歷史"),
         "历史已关闭，勾选可跳过复制后自动保存" => ("History is off. Select to skip autosave on copy.", "歷史已關閉，勾選可略過複製後自動儲存"),
         "本次截图不写入历史、修订或缩略图，只对这次截图有效，不改变设置" => ("Skip history, revisions and thumbnails for this capture only. Your settings stay unchanged.", "本次截圖不寫入歷史、修訂或縮圖，只對這次截圖有效，不變更設定"),
-        "本次不写入截图历史、修订和缩略图，复制时的自动保存也会跳过。复制仍会进入 Windows 剪贴板，系统和其他工具可能保留副本。长截图不受此开关影响。" => ("Skip history, revisions, thumbnails and autosave on copy. Windows and other tools may keep clipboard copies. Scrolling captures are unaffected.", "本次不寫入截圖歷史、修訂和縮圖，複製時也會略過自動儲存。複製仍會進入 Windows 剪貼簿，系統和其他工具可能保留副本。長截圖不受此開關影響。"),
+        "本次不写入截图历史、修订和缩略图，复制时的自动保存也会跳过。复制仍会进入 Windows 剪贴板，系统和其他工具可能保留副本。长截图与区域录制不受此开关影响。" => ("Skip history, revisions, thumbnails and autosave on copy. Windows and other tools may keep clipboard copies. Scrolling captures and region recordings are unaffected.", "本次不寫入截圖歷史、修訂和縮圖，複製時也會略過自動儲存。複製仍會進入 Windows 剪貼簿，系統和其他工具可能保留副本。長截圖與區域錄製不受此開關影響。"),
         "重新标注" => ("Annotate again", "重新標註"),
         "复制原图\tCtrl+C" => ("Copy original\tCtrl+C", "複製原圖\tCtrl+C"),
         "复制图片\tCtrl+C" => ("Copy image\tCtrl+C", "複製圖片\tCtrl+C"),
@@ -462,6 +462,13 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "截图格式无效" => ("Invalid capture format", "截圖格式無效"),
         "保存失败，未能清理残缺文件" => ("Save failed. Could not remove incomplete file.", "儲存失敗，未能清理不完整檔案"),
         "截图写入失败" => ("Could not write capture", "截圖寫入失敗"),
+        "区域录制" => ("Record region", "區域錄製"),
+        "区域录制将忽略当前标注，是否继续？" => ("Region recording will ignore the current annotations. Continue?", "區域錄製將忽略目前標註，是否繼續？"),
+        "马赛克和遮挡不会保护视频里的内容。" => ("Mosaic and cover marks do not protect the content of the video.", "馬賽克和遮擋不會保護影片裡的內容。"),
+        "区域录制选区已失效，请重新框选" => ("The region recording selection is no longer valid. Select the area again.", "區域錄製選取範圍已失效，請重新框選"),
+        "区域录制选区至少需要 2 × 2 像素，请重新框选" => ("Region recording needs a selection of at least 2 × 2 pixels. Select the area again.", "區域錄製選取範圍至少需要 2 × 2 像素，請重新框選"),
+        "无法隐藏截图窗口，已取消区域录制" => ("Could not hide the screenshot window. Region recording was cancelled.", "無法隱藏截圖視窗，已取消區域錄製"),
+        "录屏控制条无法安全显示，已保持隐藏；请用托盘菜单停止录制" => ("The recording control bar could not be shown safely and stays hidden. Stop recording from the tray menu.", "錄影控制列無法安全顯示，已保持隱藏；請用系統匣選單停止錄影"),
         _ => return None,
     })
 }
