@@ -5,6 +5,7 @@ pub mod image_pin;
 #[cfg(feature = "session-probe")]
 mod isolated_edit;
 mod preferences;
+pub mod proxy;
 pub mod settings;
 mod surface;
 pub mod table;
@@ -60,12 +61,14 @@ struct Warm {
     deadline: Option<Instant>,
 }
 impl Warm {
-    fn connect(hwnd: HWND, child: &mut UiChild) -> Option<Self> {
-        let mut pipe = child.stdin.take()?;
+    fn connect(hwnd: HWND, child: &mut UiChild, home_ui: bool) -> Option<Self> {
+        let pipe = Arc::new(std::sync::Mutex::new(child.stdin.take()?));
+        let replies = Arc::downgrade(&pipe);
         let mut events = child.stdout.take()?;
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             while rx.recv_blocking().is_ok() {
+                let Ok(mut pipe) = pipe.lock() else { break };
                 if pipe.write_all(b"A1").is_err() {
                     break;
                 }
@@ -74,11 +77,23 @@ impl Warm {
         let idle = Arc::new(AtomicU64::new(0));
         let latest = idle.clone();
         let pid = child.id();
+        if home_ui {
+            proxy::attach(pid);
+        }
         let target = hwnd as usize;
         std::thread::spawn(move || {
             let mut data = [0u8; 8];
             while events.read_exact(&mut data).is_ok() {
                 let event = u64::from_le_bytes(data);
+                if home_ui && event & home::EXPLAIN_SIGNAL == proxy::SIGNAL {
+                    let Some(pipe) = replies.upgrade() else { break };
+                    let frame = proxy::receive(pid, event as u32);
+                    let Ok(mut pipe) = pipe.lock() else { break };
+                    if pipe.write_all(&frame).is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 let message = if event & home::EXPLAIN_SIGNAL == settings::data::SIGNAL {
                     if settings::data::receive(pid, event as u32 as usize, &mut events).is_err() {
                         break;
@@ -250,10 +265,11 @@ fn open_ui(hwnd: HWND) {
                 }
             }
             if s.warm {
+                let home_ui = s.tools.is_some();
                 s.warm_signal = s
                     .child
                     .as_mut()
-                    .and_then(|child| Warm::connect(hwnd, child));
+                    .and_then(|child| Warm::connect(hwnd, child, home_ui));
             }
         }
     })
@@ -718,6 +734,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         if real_tray {
             preferences::restore(hwnd);
+            proxy::startup();
             if settings::enabled(settings::GAME) {
                 tools::game_mode(hwnd, true);
             }
@@ -735,6 +752,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             DispatchMessageW(&msg);
         }
         if real_tray {
+            proxy::shutdown();
             settings::log("exit");
         }
         let mut state = STATE.take();

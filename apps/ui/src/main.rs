@@ -759,8 +759,14 @@ fn main() {
             use std::io::Read;
             let mut pipe = std::io::stdin().lock();
             let mut signal = [0; 2];
-            while pipe.read_exact(&mut signal).is_ok() && signal == *b"A1" {
-                if tx.send_blocking(()).is_err() {
+            while pipe.read_exact(&mut signal).is_ok() {
+                if signal[0] == b'P' && home {
+                    let mut rest = [0; 6];
+                    if pipe.read_exact(&mut rest).is_err() {
+                        break;
+                    }
+                    highlighter_host::proxy::reply(signal[1], rest);
+                } else if signal != *b"A1" || tx.send_blocking(()).is_err() {
                     break;
                 }
             }

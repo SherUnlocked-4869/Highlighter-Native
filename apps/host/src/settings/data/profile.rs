@@ -188,6 +188,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
                 "ScreenshotExportDirectory",
                 "LastScreenshotDirectory",
                 "SkinPath",
+                "TranslationBridgeV1",
             ]
             .iter()
             .all(|name| set_value(key, name, REG_BINARY, None))
