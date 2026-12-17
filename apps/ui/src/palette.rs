@@ -1,5 +1,5 @@
-//! The result window lives in its own GPUI process. Resolve preferences when
-//! opening or returning to it, never for each text fragment or mouse event.
+//! The clipboard panel and selection results use the same surface colors.
+//! Resolve preferences on activation, never per row or text fragment.
 use super::*;
 use gpui::{Pixels, Rgba, WindowAppearance};
 use highlighter_host::settings::Appearance;
@@ -25,7 +25,10 @@ pub(super) struct Palette {
 
 impl Palette {
     pub(super) fn load(w: &Window) -> Self {
-        let prefs = Appearance::load();
+        Self::from_appearance(Appearance::load(), w)
+    }
+
+    pub(super) fn from_appearance(prefs: Appearance, w: &Window) -> Self {
         let dark = match prefs.theme {
             1 => false,
             2 => true,

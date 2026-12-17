@@ -14,12 +14,11 @@ use std::{
     },
     time::Duration,
 };
-use palette::Palette;
+use crate::palette::Palette;
 use text::{Document, Selection};
 
 mod draft;
 mod native;
-mod palette;
 mod scroll;
 mod surface;
 mod text;

@@ -10,6 +10,7 @@ mod home;
 mod input;
 #[cfg(feature = "input-probe")]
 mod input_probe;
+mod palette;
 mod qr;
 mod review;
 mod selection;
