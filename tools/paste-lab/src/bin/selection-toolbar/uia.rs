@@ -365,10 +365,17 @@ fn locate(
             return None;
         }
         // A native editor may expose its TextPattern on the HWND peer
-        // outside the virtual control's filtered parent chain. A hotkey has
-        // no pointer evidence, so require the peer itself to own focus.
-        let root = (gesture.is_some() && target.focus != target.window).then_some(target.window);
-        for hwnd in [Some(target.focus), root].into_iter().flatten() {
+        // outside the virtual control's filtered parent chain. Only use this
+        // fallback when the selection also matches the mouse gesture.
+        let peers = gesture.into_iter().flat_map(|_| {
+            [
+                Some(target.focus),
+                (target.focus != target.window).then_some(target.window),
+            ]
+            .into_iter()
+            .flatten()
+        });
+        for hwnd in peers {
             if !active() {
                 return None;
             }
@@ -381,7 +388,6 @@ fn locate(
                 .flatten()
                 .any(|p| same(p, &peer))
                 || peer.CurrentNativeWindowHandle().ok().map(|h| h.0 as usize) != Some(hwnd)
-                || (gesture.is_none() && !peer.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool()))
                 || confirmed(&peer, target).is_none()
             {
                 continue;
