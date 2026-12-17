@@ -4,9 +4,8 @@
 use super::*;
 use gpui::{
     AnyElement, Bounds, Context, Div, EntityInputHandler, HighlightStyle, ImageFormat,
-    KeyDownEvent, MouseButton, Role, ScrollStrategy, Stateful, StyledText, UniformListScrollHandle,
-    Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
-    uniform_list,
+    KeyDownEvent, MouseButton, Role, Stateful, StyledText, Window, WindowBounds, WindowOptions,
+    div, point, prelude::*, px, size,
 };
 use highlighter_host::local_search::{self as search, Preview, QueryResult, SearchItem, Status};
 use highlighter_host::settings::search::{self as search_settings, SearchSettings};
@@ -231,12 +230,13 @@ pub(super) struct Search {
     status_task: Option<gpui::Task<()>>,
     results: Vec<SearchItem>,
     total: u32,
+    visible: usize,
     active: Option<usize>,
     searching: bool,
     error: Option<String>,
     seq: u64,
     query_task: Option<gpui::Task<()>>,
-    list_scroll: UniformListScrollHandle,
+    scroll: gpui::ScrollHandle,
     preview: Option<PreviewState>,
     preview_seq: u64,
     preview_task: Option<gpui::Task<()>>,
@@ -333,12 +333,13 @@ impl Search {
             status_task: None,
             results: Vec::new(),
             total: 0,
+            visible: 0,
             active: None,
             searching: false,
             error: None,
             seq: 0,
             query_task: None,
-            list_scroll: UniformListScrollHandle::new(),
+            scroll: gpui::ScrollHandle::new(),
             preview: None,
             preview_seq: 0,
             preview_task: None,
@@ -422,6 +423,7 @@ impl Search {
         self.error = None;
         self.results.clear();
         self.total = 0;
+        self.visible = 0;
         let keyword = self.keyword.clone();
         if keyword.trim().is_empty() {
             self.searching = false;
@@ -471,6 +473,7 @@ impl Search {
                 } else {
                     this.results = merged.items;
                     this.total = merged.total;
+                    this.visible = this.results.len().min(search_settings::PAGE_SIZE);
                     this.active = None;
                     this.error = None;
                 }
@@ -483,13 +486,22 @@ impl Search {
     fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.active = index.filter(|index| *index < self.results.len());
         if let Some(index) = self.active {
-            self.list_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            self.scroll.scroll_to_item(index);
             if self.preview.is_some() {
                 self.start_preview(index, cx);
                 return;
             }
         }
         cx.notify();
+    }
+
+    fn extend_results(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.visible >= self.results.len() {
+            return false;
+        }
+        self.visible = (self.visible + search_settings::PAGE_SIZE).min(self.results.len());
+        cx.notify();
+        true
     }
 
     fn close_preview(&mut self, cx: &mut Context<Self>) {
@@ -650,6 +662,9 @@ impl Search {
                     (Some(i), "down") => (i + 1).min(len - 1),
                     (Some(i), _) => i.saturating_sub(1),
                 };
+                if next >= self.visible {
+                    self.extend_results(cx);
+                }
                 if self.active != Some(next) {
                     self.set_active(Some(next), cx);
                 }
@@ -1418,16 +1433,27 @@ impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let weak = cx.entity().downgrade();
-        let render_weak = weak.clone();
         let n = self.results.len();
-        let list = uniform_list("local-search-results", n, move |range, _, cx| {
-            range
-                .map(|index| render_row(&render_weak, index, cx))
-                .collect::<Vec<_>>()
-        })
-        .track_scroll(&self.list_scroll)
-        .w_full()
-        .h_full();
+        let loaded = self.visible.min(n);
+        let rows = (0..loaded)
+            .map(|index| render_row(&weak, index, cx))
+            .collect::<Vec<_>>();
+        let scroll = self.scroll.clone();
+        let list = div()
+            .id("local-search-results")
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(move |this, _: &gpui::ScrollEvent, _, cx| {
+                let max = scroll.max_offset().y;
+                let offset = scroll.offset().y;
+                if max - offset <= px(120.) {
+                    this.extend_results(cx);
+                }
+            }))
+            .children(rows);
         let empty_text = if self.keyword.trim().is_empty() {
             Some(tr("输入关键字开始搜索").to_owned())
         } else if self.searching {
@@ -1440,7 +1466,7 @@ impl Render for Search {
             None
         };
         let mut area = div().relative().flex_1().min_h_0().w_full();
-        if n > 0 {
+        if loaded > 0 {
             area = area.child(list);
         } else if let Some(text) = empty_text {
             area = area.child(
