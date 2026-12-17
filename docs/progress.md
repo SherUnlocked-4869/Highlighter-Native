@@ -1,5 +1,15 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · 视频录制首批源码接入（未打包）
+
+用户随后明确「视频录制相关功能也可以开始了」，解除此前的视频录制排除。本轮按原版「录屏」工作台开始首批全屏画面录制闭环，版本仍为 0.9.3。**未启动应用/WGC 录制设备/FFmpeg，未构建、安装、打包或推送；20:01 的 0.9.3 安装包不含本功能，全部交互及采集编码效果待实机确认。当前源码含原 10 个入口 + 本地搜索 + 录屏共 12 个目标入口。**
+
+- `35beb5f` 录制设置存储 `RecordingSettingsV1`（帧率 5/16/24/30/60 默认 24、画质 standard/high/ultra、倒计时 0/3/5 默认 3、自定义目录、上次显示器），接入备份白名单/恢复清理；最近输出单列不进备份。
+- `fab836f` 宿主录制引擎：显示器枚举、对所选 HMONITOR 的 WGC 会话采帧（偶数物理像素、光标采集/去边框尝试、最近帧复写保持静止画面）、倒计时、本机 FFmpeg 路径探测、rawvideo BGRA→libvpx VP8 WebM 写入 `%USERPROFILE%\Videos\Highlighter Native\录屏\录屏-YYYYMMDD-HHMMSS.webm`；状态机与错误码、开始/停止命令、托盘开始/停止与工作台入口、宿主退出收尾和失败删除半成品。首批仅画面，无声音/暂停/控制条/区域窗口/历史/编辑。
+- `a3989a2`、`e0f0e7c` 主窗页号 11「录屏」工作台（截图历史之后、划词工具之前）：显示器单选、帧率/画质/倒计时下拉、当前状态/计时/错误、开始/停止、打开保存目录、最近保存与 500ms 轮询，Ctrl+K 定位到设置分区、托盘直达；三语文案表。
+- 有限离线验证：`cargo test -p highlighter-host --lib recording:: --offline` = 2 passed；`cargo test -p highlighter-host --lib settings::recording:: --offline` = 1 passed；`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）。未运行 FFmpeg/WGC 实机采集、UI/全仓测试、CI、自动化、探针，未启动/安装/制包。
+- 依赖与风险：首批依赖本机 `ffmpeg.exe`/PATH 的 FFmpeg + libvpx，未内置打包；实际 WGC 启动/权限、HDR/多屏/DPI/显卡、实时编码性能（尤其 4K/60fps）、文件可播放性、托盘/轮询与退出收尾均待实机确认。声音、控制条、暂停、区域/单窗、历史、播放与编辑导出为下一批优先项。
+
 ## 2026-12-17 · 本地搜索源码接入（未打包）
 
 核对用户本轮新增附件后，确认均对应交接前已处理的用量筛选/趋势反馈，没有更新的实机问题。按 [DeepSeek 交接](deepseek-handoff.md#本地搜索接手记录)把「工具设置 → 本地搜索」接入源码，保留悬浮筛选、方案 A 和 Ctrl+K 设置定位；版本号仍为 0.9.3。**未启动、安装、构建、打包或推送，最新安装包仍是 20:01 的 0.9.3（10/11 入口，不含本地搜索）；当前源码已接入 11/11 入口，全部交互待实机确认。**

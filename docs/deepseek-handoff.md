@@ -4,12 +4,12 @@
 
 ## 从哪里继续
 
-**接手结果（2026-12-17）**　先核对用户新增实机附件，均对应交接前已按[用量筛选与趋势改版](handoff.md#usage-chart-update)处理的反馈，没有更新的问题。因此按本页实现「工具设置 → 本地搜索」源码：当前主窗源码 **11/11** 入口，详见下方[本地搜索接手记录](#本地搜索接手记录)。**未构建、未打包、未安装、未推送；最新交付仍是 20:01 的 0.9.3，不含本地搜索。** 后续先处理用户新实机反馈，再补本地搜索收尾或下方缺口。
+**接手结果（2026-12-17）**　先核对用户新增实机附件，均对应交接前已按[用量筛选与趋势改版](handoff.md#usage-chart-update)处理的反馈，没有更新的问题。因此按本页实现「工具设置 → 本地搜索」源码；随后用户又明确授权开始视频录制，已完成[首批录屏源码接入](handoff.md#视频录制首批接入源码未打包)与[本地搜索接手记录](#本地搜索接手记录)。当前主窗源码含原 10 个入口 + 本地搜索 + 录屏共 12 个目标入口。**未构建、未打包、未安装、未推送；最新交付仍是 20:01 的 0.9.3，不含本地搜索和录屏。** 后续先处理用户新实机反馈，再补录屏/本地搜索收尾或下方缺口。
 
 - 只在 [Highlighter-Native](https://github.com/SherUnlocked-4869/Highlighter-Native) 工作。先看 [AGENTS.md](../AGENTS.md)、[总交接](handoff.md#新会话从这里接手)，再看 `git status --short --branch`、`git log -8 --oneline`。本次交接前已推送的 `main` 为 [2da8730](https://github.com/SherUnlocked-4869/Highlighter-Native/commit/2da87300fd89dda06a1af46d4cd989a1a1e7875a)。若分支更新，先读后续改动，保留工作区、用户附件和历史安装包，别重置到这个提交。
 - **交付基线**　0.9.3 Setup 于 20:01 按 `51dd551` 构建，程序变更至 `c3c8c21`，`2da8730` 只更新交付记录。[包与摘要](handoff.md#最近交付和安装说明)留在制包设备，31,846,807 字节，SHA-256 前缀 `a5f64d6a3ecb`。同版本有多次制包，先按摘要区分。仅核对过 14 项载荷哈希，未跑本轮功能测试、CI 或安装，尚无新版实机结论。
 - 原版 [Highlighter 固定提交 620455b](https://github.com/SherUnlocked-4869/Highlighter/tree/620455b6a15295fac8db0a810694a8bf45e6ffc6) 只读。有相邻仓库时可用 `git -C ../Highlighter show 620455b:search/search-utils.js` 阅读。换机无原版时用下文链接或行为说明推进，记录还没核对的部分。不要运行、修改或依赖原版安装、文件、索引目录或自启动项。
-- 继续排除设备电量、视频录制、独立 AI 对话页和独立翻译页。保留手动选择安装目录，生产入口支持单屏、多屏，不强加 `--secondary`。版本保持 0.9.3，按功能小粒度本地提交。上次打包、推送授权已用完。
+- 设备电量、独立 AI 对话页和独立翻译页继续排除；**视频录制已由用户 2026-12-17 晚新授权开始首批接入**（见[首批录屏记录](handoff.md#视频录制首批接入源码未打包)）。保留手动选择安装目录，生产入口支持单屏、多屏，不强加 `--secondary`。版本保持 0.9.3，按功能小粒度本地提交。上次打包、推送授权已用完。
 
 ## 本地搜索怎么接
 
@@ -83,3 +83,13 @@
 **有限离线验证**　`cargo test -p highlighter-host --lib local_search:: --offline` 5 passed；`cargo test -p highlighter-host --lib settings::search:: --offline` 1 passed；`cargo check -p highlighter-host --bins --offline` 与 `cargo check -p highlighter-native --bin highlighter-native --offline` 通过（仅有既有 UI 未使用代码警告）。没有运行 UI/全仓测试、CI、探针、自动化或真实日志读取，没有启动、安装、打包或推送。
 
 **未完成 / 原版差异 / 待实机确认**　本版未随包提供 Everything，`use_bundled_everything` 仅保存开关，内置启动不可用并在设置页说明；没有逐文件 Shell 图标、文件拖出，Markdown/代码按纯文本显示，avif 图片回退到元数据；没有资源管理器菜单/拖拽等资源管理扩展。搜索面板、设置页、热键/托盘唤起、焦点与前景切换、Win32 IPC 对本机 Everything 的实际连通、预览布局和深浅色均待用户安装实机确认。当前最新安装包仍是 20:01 的 0.9.3，不含这些提交。
+
+## 视频录制首批接手记录（用户后续授权）
+
+用户 2026-12-17 晚明确「视频录制相关功能也可以开始了」。本轮只开始首批全屏画面录制，不修改此前排除的独立 AI 对话/翻译页和设备电量页。提交 `35beb5f`（设置存储/备份）、`fab836f`（宿主 WGC 采集 + FFmpeg WebM、命令/托盘/退出收尾）、`a3989a2`、`e0f0e7c`（主窗页 11 录屏工作台/三语与设置搜索定位），详见[总交接](handoff.md#视频录制首批接入源码未打包)。
+
+**已实现**　侧栏页号 11「录屏」；选择活动显示器并保存；帧率 5/16/24/30/60（默认 24）、画质 standard/high/ultra、倒计时 0/3/5；开始/停止与状态/计时/错误轮询；托盘开始/停止与打开工作台；保存到用户视频目录下 `Highlighter Native/录屏`；宿主退出先结束并保存当前文件。仅画面（video-only WebM/VP8），依赖安装目录/`tools` 或 PATH 中的 FFmpeg + libvpx。
+
+**有限离线验证**　`cargo test -p highlighter-host --lib recording:: --offline` 2 passed；`cargo test -p highlighter-host --lib settings::recording:: --offline` 1 passed；`cargo check -p highlighter-host --bins --offline` 与 `cargo check -p highlighter-native --bin highlighter-native --offline` 通过（既有 UI 警告）。未运行 FFmpeg/WGC 实机采集、UI/全仓测试、CI、自动化或探针，未启动、安装、打包、推送。
+
+**首批未完成 / 风险**　无系统声音/麦克风/混音、独立控制条/全局录制快捷键、暂停继续、区域/单窗模式、设备检查、历史/项目/预览/编辑导出；FFmpeg 未随包。WGC 启动与权限、多屏/DPI/HDR、实时编码性能、文件可播放性、轮询与托盘交互、退出收尾均需用户实机确认。
