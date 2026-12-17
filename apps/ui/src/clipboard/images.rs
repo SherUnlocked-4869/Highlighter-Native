@@ -67,6 +67,7 @@ impl Panel {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let p = self.nav.palette;
         let size = w.viewport_size();
         let height = 32. * ACTIONS.len() as f32 + 8.;
         div()
@@ -84,20 +85,20 @@ impl Panel {
                     .max(px(4.)),
             )
             .left(menu.position.x.min(size.width - px(172.)).max(px(4.)))
-            .bg(rgb(0xffffff))
+            .bg(p.panel)
             .border_1()
-            .border_color(rgb(0xd5dfe9))
+            .border_color(p.divider)
             .shadow_lg()
-            .rounded_lg()
+            .rounded(p.radius)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
             }))
             .children(ACTIONS.into_iter().enumerate().map(|(i, (action, label))| {
-                button(("menu", i), label, false)
+                button(p, ("menu", i), label, false)
                     .h(px(32.))
                     .justify_start()
-                    .bg(rgb(if i == menu.active { 0xe5effc } else { 0xffffff }))
+                    .bg(if i == menu.active { p.soft } else { p.panel })
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.menu.is_some_and(|v| v.id == menu.id) {

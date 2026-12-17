@@ -15,12 +15,15 @@ pub(super) struct Palette {
     pub text: Rgba,
     pub muted: Rgba,
     pub danger: Rgba,
+    pub positive: Rgba,
     pub primary: Rgba,
+    pub on_primary: Rgba,
     pub accent: Rgba,
     pub soft: Rgba,
     pub outline: Rgba,
     pub selection: Rgba,
     pub radius: Pixels,
+    pub compact: bool,
 }
 
 impl Palette {
@@ -32,7 +35,10 @@ impl Palette {
         let dark = match prefs.theme {
             1 => false,
             2 => true,
-            _ => matches!(w.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+            _ => matches!(
+                w.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
         };
         let tone = |light, deep| rgb(if dark { deep } else { light });
         let text = tone(0x1d1a16, 0xf4efe4);
@@ -55,12 +61,19 @@ impl Palette {
             text,
             muted: tone(0x453f32, 0xd2cab4),
             danger: tone(0xb8382c, 0xe0736a),
+            positive: tone(0x2e7d51, 0x63b98a),
             primary,
-            accent: primary.blend(text.alpha(mix)),
+            on_primary: rgb(if brightness > 0.54 {
+                0x1d1a16
+            } else {
+                0xffffff
+            }),
+            accent: primary.blend(text.alpha(mix.clamp(0., 1.))),
             soft: primary.alpha(if dark { 0.14 } else { 0.13 }),
             outline: primary.alpha(if dark { 0.42 } else { 0.40 }),
             selection: tone(0xb6d9ff, 0x365682),
             radius: px(prefs.radius.saturating_sub(3) as f32),
+            compact: prefs.compact,
         }
     }
 }

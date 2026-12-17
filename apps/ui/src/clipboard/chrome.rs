@@ -1,12 +1,53 @@
 use super::*;
 
-fn quiet(button: Stateful<Div>) -> Stateful<Div> {
+fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
     button
         .h(px(26.))
         .text_size(px(11.))
-        .bg(rgb(0xf6f8fb))
-        .border_color(rgb(0xf6f8fb))
-        .text_color(rgb(0x546478))
+        .bg(p.background.alpha(0.))
+        .border_color(p.line.alpha(0.))
+        .text_color(p.muted)
+}
+
+fn chip(
+    p: Palette,
+    label: &'static str,
+    revision: u64,
+    active: bool,
+    pinned: bool,
+) -> Stateful<Div> {
+    div()
+        .id((if pinned { "pinned" } else { label }, revision))
+        .role(if pinned { Role::Button } else { Role::Tab })
+        .aria_label(label)
+        .rounded_full()
+        .h(px(24.))
+        .px(px(10.))
+        .text_size(px(11.5))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .border_1()
+        .border_color(if active { p.outline } else { p.line.alpha(0.) })
+        .bg(if active { p.soft } else { p.background })
+        .text_color(if active { p.accent } else { p.muted })
+        .when(active, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+        .when(!active, |d| {
+            d.hover(move |d| d.bg(p.surface).text_color(p.text))
+        })
+        .when(pinned, |d| {
+            d.child(
+                div()
+                    .size(px(6.))
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(if active { p.outline } else { p.divider })
+                    .when(active, |d| d.bg(p.accent)),
+            )
+        })
+        .child(label)
 }
 
 impl Panel {
@@ -18,6 +59,7 @@ impl Panel {
     }
 
     pub(super) fn header(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.nav.palette;
         let recording = self.recording.is_some();
         let revision = self.intent;
         let status = if self.confirming {
@@ -55,6 +97,7 @@ impl Panel {
         };
         let active = self.pinned_only;
         let top = crate::window_frame::title_region()
+            .bg(p.panel)
             .h(px(52.))
             .flex_none()
             .flex()
@@ -77,34 +120,37 @@ impl Panel {
                     )
                     .child(
                         div()
-                            .rounded_md()
+                            .rounded_full()
                             .text_size(px(10.))
                             .px(px(8.))
                             .py(px(4.))
-                            .bg(rgb(0xe1ebfa))
-                            .text_color(rgb(0x2e5581))
+                            .bg(p.positive.alpha(0.14))
+                            .text_color(p.positive)
                             .child("本地"),
                     ),
             )
             .child(
-                quiet(self.nav.button(
-                    Stop::Listen,
-                    "pause",
-                    if recording {
-                        "暂停记录"
-                    } else if self.options & prefs::ENABLED == 0 {
-                        "启用记录"
-                    } else {
-                        "恢复记录"
-                    },
-                    false,
-                ))
+                quiet(
+                    p,
+                    self.nav.button(
+                        Stop::Listen,
+                        "pause",
+                        if recording {
+                            "暂停记录"
+                        } else if self.options & prefs::ENABLED == 0 {
+                            "启用记录"
+                        } else {
+                            "恢复记录"
+                        },
+                        false,
+                    ),
+                )
                 .occlude()
                 .aria_keyshortcuts("Control+Shift+H")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .child(
-                quiet(self.nav.button(Stop::Close, "close", "×", false))
+                quiet(p, self.nav.button(Stop::Close, "close", "×", false))
                     .occlude()
                     .w(px(32.))
                     .h(px(32.))
@@ -115,17 +161,17 @@ impl Panel {
         let rail = div()
             .h(px(30.))
             .border_t_1()
-            .border_color(rgb(0xdce4ee))
+            .border_color(p.line)
             .flex()
             .items_center()
             .gap(px(9.))
             .pl(px(18.))
             .pr(px(12.))
-            .child(div().size(px(6.)).rounded(px(2.)).bg(rgb(if recording {
-                0x16835f
+            .child(div().size(px(6.)).rounded(px(2.)).bg(if recording {
+                p.positive
             } else {
-                0xb18a39
-            })))
+                p.muted
+            }))
             .child(
                 div()
                     .id("clipboard-status")
@@ -135,18 +181,21 @@ impl Panel {
                     .min_w_0()
                     .text_ellipsis()
                     .text_size(px(11.))
-                    .text_color(rgb(0x536982))
+                    .text_color(p.muted)
                     .child(status),
             )
             .when(capacity::offer_pinned_filter(self), |rail| {
                 const HINT: &str = "置顶记录可能占用预算，点击仅显示置顶记录";
                 rail.child(
-                    quiet(self.nav.button(
-                        Stop::PinnedJump,
-                        ("pinned-jump", revision),
-                        "仅看置顶",
-                        false,
-                    ))
+                    quiet(
+                        p,
+                        self.nav.button(
+                            Stop::PinnedJump,
+                            ("pinned-jump", revision),
+                            "仅看置顶",
+                            false,
+                        ),
+                    )
                     .flex_none()
                     .aria_label(HINT)
                     .tooltip(|_, cx| cx.new(|_| grid::Hint(HINT)).into())
@@ -159,7 +208,7 @@ impl Panel {
                 )
             })
             .child(
-                quiet(self.nav.button(Stop::Refresh, "refresh", "刷新", false)).on_click(
+                quiet(p, self.nav.button(Stop::Refresh, "refresh", "刷新", false)).on_click(
                     cx.listener(|this, _, _, cx| {
                         if this.search_ready(cx) && !this.publishing {
                             this.refresh(None, cx);
@@ -180,20 +229,20 @@ impl Panel {
             .items_center()
             .gap(px(7.))
             .pl(px(11.))
-            .bg(rgb(0xffffff))
+            .bg(home::input_background())
             .border_1()
-            .border_color(rgb(if self.nav.handle(Stop::Search).is_focused(w) {
-                0x1759ae
+            .border_color(if self.nav.handle(Stop::Search).is_focused(w) {
+                p.accent
             } else {
-                0xc2cddc
-            }))
-            .rounded_md()
+                p.divider
+            })
+            .rounded(p.radius)
             .overflow_hidden()
             .child(
                 div()
                     .font_family("Segoe Fluent Icons")
                     .text_size(px(13.))
-                    .text_color(rgb(0x64768a))
+                    .text_color(p.muted)
                     .child("\u{e721}"),
             )
             .child(div().flex_1().min_w_0().child(self.search.clone()));
@@ -210,17 +259,11 @@ impl Panel {
                 let name = category.name();
                 let active = self.category == category;
                 let count = self.counts[i];
-                button((name, revision), name, active)
-                    .role(Role::Tab)
+                chip(p, name, revision, active, false)
                     .aria_selected(active)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(Category::TABS.len())
                     .aria_label(format!("{name}，{count} 条，Ctrl+{}", i + 1))
-                    .rounded_full()
-                    .h(px(26.))
-                    .px(px(10.))
-                    .border_1()
-                    .border_color(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
                     .when(active, |tab| self.nav.track(Stop::Category, tab))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if revision == this.intent {
@@ -231,14 +274,12 @@ impl Panel {
             .child(div().flex_1())
             .child(
                 self.nav
-                    .button(Stop::Pinned, ("pinned", revision), "置顶", active)
+                    .track(Stop::Pinned, chip(p, "置顶", revision, active, true))
                     .aria_toggled(if active {
                         Toggled::True
                     } else {
                         Toggled::False
                     })
-                    .h(px(26.))
-                    .rounded_full()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.filter_pinned(!active, revision, cx);
                     })),
@@ -283,6 +324,7 @@ impl Panel {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let p = self.nav.palette;
         let padding = px(if narrow { 5. } else { 9. });
         let mut footer = div()
             .flex_none()
@@ -293,7 +335,8 @@ impl Panel {
             .pl(px(if narrow { 12. } else { 18. }))
             .pr(px(12.))
             .border_t_1()
-            .border_color(rgb(0xdce4ee));
+            .border_color(p.line)
+            .bg(p.panel);
         if let Some(copy) = self.copy_action(false) {
             let action = copy.row;
             let image = self
@@ -338,7 +381,7 @@ impl Panel {
                         .button(Stop::Remove, action.key("delete"), "删除", false)
                         .px(padding)
                         .tooltip(|_, cx| cx.new(|_| grid::Hint("Delete")).into())
-                        .text_color(rgb(0xad3e35))
+                        .text_color(p.danger)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if action.valid(this.selected, this.intent) {
                                 this.remove(cx);
@@ -347,7 +390,7 @@ impl Panel {
                 );
         } else {
             let disabled = |id: &'static str, name| {
-                button(id, name, id == "copy")
+                button(p, id, name, id == "copy")
                     .px(padding)
                     .opacity(0.5)
                     .cursor_default()
@@ -360,16 +403,19 @@ impl Panel {
                 .child(disabled("delete", "删除"));
         }
         footer.child(
-            quiet(self.nav.button(
-                Stop::Clear,
-                ("clear", revision),
-                if self.confirming {
-                    "确认清空"
-                } else {
-                    "清空普通记录"
-                },
-                false,
-            ))
+            quiet(
+                p,
+                self.nav.button(
+                    Stop::Clear,
+                    ("clear", revision),
+                    if self.confirming {
+                        "确认清空"
+                    } else {
+                        "清空普通记录"
+                    },
+                    false,
+                ),
+            )
             .text_size(px(10.5))
             .px(px(7.))
             .on_click(cx.listener(move |this, _, _, cx| {

@@ -32,14 +32,16 @@ pub(super) enum Stop {
 pub(super) struct Navigation {
     handles: Vec<(Stop, FocusHandle)>,
     pub(super) scroll: ScrollHandle,
+    pub(super) palette: Palette,
 }
 
 impl Navigation {
-    pub(super) fn new(search: FocusHandle, cx: &mut Context<Panel>) -> Self {
+    pub(super) fn new(search: FocusHandle, palette: Palette, cx: &mut Context<Panel>) -> Self {
         use Stop::*;
         let handles = [
-            Listen, Close, PinnedJump, Refresh, Search, Category, Pinned, Recent, History, Recognize,
-            Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin, Remove, Clear,
+            Listen, Close, PinnedJump, Refresh, Search, Category, Pinned, Recent, History,
+            Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin,
+            Remove, Clear,
         ]
         .into_iter()
         .enumerate()
@@ -55,6 +57,7 @@ impl Navigation {
         Self {
             handles,
             scroll: ScrollHandle::new(),
+            palette,
         }
     }
 
@@ -69,13 +72,14 @@ impl Navigation {
     }
 
     pub(super) fn track(&self, stop: Stop, element: Stateful<Div>) -> Stateful<Div> {
+        let ring = self.palette.accent;
         element
             .track_focus(self.handle(stop))
             // Mouse presses must not change the focus snapshot taken for a
             // copy, or cancel the user's active query/selection.
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .border_1()
-            .focus_visible(|style| style.border_color(rgb(0xd87908)))
+            .focus_visible(move |style| style.border_color(ring))
     }
     pub(super) fn button(
         &self,
@@ -84,8 +88,12 @@ impl Navigation {
         label: &'static str,
         active: bool,
     ) -> Stateful<Div> {
-        let bg = if active { 0x1759ae } else { 0xe9eff6 };
-        self.track(stop, super::button(id, label, active).border_color(rgb(bg)))
+        let p = self.palette;
+        let border = if active { p.primary } else { p.divider };
+        self.track(
+            stop,
+            super::button(p, id, label, active).border_color(border),
+        )
     }
 }
 

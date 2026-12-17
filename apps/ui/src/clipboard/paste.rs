@@ -201,7 +201,8 @@ impl Panel {
                         && this.session
                         && this.options & prefs::ENABLED != 0
                         && let Some(hwnd) = home::handle(w)
-                        && let Some(popup) = feedback::Popup::show(hwnd, result == CANCELLED)
+                        && let Some(popup) =
+                            feedback::Popup::show(hwnd, result == CANCELLED, this.nav.palette)
                     {
                         // Owned by this presentation, immediately retired on
                         // reopening. Only the two-pixel countdown is animated.

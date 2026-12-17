@@ -174,6 +174,7 @@ impl Panel {
     }
 
     fn selectable(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.nav.palette;
         let revision = self.preview_revision;
         let range = self.sheet.range();
         let mut styled = StyledText::new(self.sheet.text.clone());
@@ -181,12 +182,12 @@ impl Panel {
             styled = styled.with_highlights([(
                 range,
                 HighlightStyle {
-                    background_color: Some(rgb(0xb4d6ff).into()),
+                    background_color: Some(p.selection.into()),
                     ..Default::default()
                 },
             )]);
         } else if let Some(hit) = &self.sheet.hit {
-            styled = styled.with_highlights([(hit.clone(), grid::Hit::style())]);
+            styled = styled.with_highlights([(hit.clone(), grid::Hit::style(p))]);
         }
         let layout = styled.layout().clone();
         if let Some(drag) = &self.sheet.drag {
@@ -252,6 +253,7 @@ impl Panel {
     }
 
     pub(super) fn detail(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.nav.palette;
         div()
             .id(("detail-sheet", self.preview_revision))
             .absolute()
@@ -262,9 +264,9 @@ impl Panel {
             .max_h(gpui::relative(0.62))
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
+            .bg(p.panel)
             .border_t_1()
-            .border_color(rgb(0xd5dfe9))
+            .border_color(p.divider)
             .shadow_lg()
             .child(
                 div()
@@ -276,16 +278,16 @@ impl Panel {
                     .pt(px(9.))
                     .pb(px(7.))
                     .border_b_1()
-                    .border_color(rgb(0xe5ebf2))
+                    .border_color(p.line)
                     .font_family("Consolas")
-                    .text_color(rgb(0x576a80))
+                    .text_color(p.muted)
                     .child(
                         div()
                             .flex_none()
                             .px(px(6.))
                             .py(px(4.))
-                            .rounded_md()
-                            .bg(rgb(0xf0f4f8))
+                            .rounded(p.radius.min(px(8.)))
+                            .bg(p.hover)
                             .text_size(px(10.5))
                             .child(item.stamp()),
                     )
@@ -339,6 +341,7 @@ impl Panel {
     }
 
     pub(super) fn image_sheet(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.nav.palette;
         let revision = self.preview_revision;
         let ocr = self.sheet.ocr.is_some();
         let title = if ocr { "提取文字" } else { "图片预览" };
@@ -353,9 +356,10 @@ impl Panel {
             if let Some(action) = self.copy_action(true) {
                 head = head.child(
                     self.copy_button(action, false, cx)
-                        .bg(rgb(0xe9eff6))
-                        .text_color(rgb(0x234260))
-                        .hover(|s| s.bg(rgb(0xd8e5f4)))
+                        .bg(p.surface)
+                        .border_color(p.divider)
+                        .text_color(p.text)
+                        .hover(move |s| s.bg(p.hover))
                         .when(self.publishing, |d| d.opacity(0.5).cursor_default()),
                 );
                 if item.ocr.is_none() {
@@ -376,7 +380,7 @@ impl Panel {
                 }
             } else {
                 head = head.child(
-                    button("empty-ocr", "复制文本", false)
+                    button(p, "empty-ocr", "复制文本", false)
                         .opacity(0.5)
                         .cursor_default(),
                 );
@@ -405,10 +409,10 @@ impl Panel {
             .id((if ocr { "ocr-body" } else { "preview-body" }, revision))
             .flex_1()
             .min_h_0()
-            .rounded_md()
-            .bg(rgb(0xffffff))
+            .rounded(p.radius)
+            .bg(p.panel)
             .border_1()
-            .border_color(rgb(0xdce4ee));
+            .border_color(p.line);
         let loading = !ocr && self.scaling.current(Some(item.id), revision);
         let picture = if ocr {
             None
@@ -436,13 +440,13 @@ impl Panel {
                 .justify_center()
                 .p(px(10.))
                 .overflow_hidden()
-                .when(loading || failed, |d| d.bg(rgb(0xeff3f8)))
+                .when(loading || failed, |d| d.bg(p.hover))
                 .when(failed, |d| {
                     d.aria_label("缩略图不可用").child(
                         div()
                             .font_family("Segoe Fluent Icons")
                             .text_size(px(18.))
-                            .text_color(rgb(0x98a9ba))
+                            .text_color(p.muted)
                             .child("\u{e711}"),
                     )
                 })
@@ -510,8 +514,8 @@ impl Panel {
             .px(px(14.))
             .pt(px(12.))
             .pb(px(14.))
-            .bg(rgb(0xf6f8fb))
-            .text_color(rgb(0x152d47))
+            .bg(p.background)
+            .text_color(p.text)
             .capture_key_down(cx.listener(Self::shortcut))
             .on_mouse_move(cx.listener(Self::move_sheet_drag))
             .child(head)

@@ -26,6 +26,7 @@ mod search;
 mod sheet;
 mod updates;
 use super::*;
+use crate::palette::Palette;
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
 use highlighter_host::home as prefs;
@@ -305,6 +306,12 @@ async fn read(
 }
 
 impl Panel {
+    fn palette(w: &Window) -> Palette {
+        let settings = highlighter_host::settings::Appearance::load();
+        home::apply_input_theme(settings, w);
+        Palette::from_appearance(settings, w)
+    }
+
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = input::field(
             cx,
@@ -315,7 +322,14 @@ impl Panel {
             String::new(),
         );
         search.update(cx, |input, _| input.compact = true);
-        let nav = Navigation::new(search.focus_handle(cx), cx);
+        let nav = Navigation::new(search.focus_handle(cx), Self::palette(w), cx);
+        cx.observe_window_appearance(w, |this, w, cx| {
+            if !this.parked {
+                this.nav.palette = Self::palette(w);
+                cx.notify();
+            }
+        })
+        .detach();
         // Dynamic controls disappear after actions such as OCR completion,
         // removing the last row or leaving a preview. Restore a reachable stop.
         cx.on_focus_lost(w, |this, w, cx| {
@@ -356,6 +370,7 @@ impl Panel {
                 }
                 cx.notify();
             } else if this.session {
+                this.nav.palette = Self::palette(w);
                 this.presentation = this.presentation.wrapping_add(1);
                 this.paste_feedback.take();
                 if std::mem::take(&mut this.parked) {
@@ -1262,7 +1277,12 @@ impl Panel {
     }
 }
 
-fn button(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> Stateful<Div> {
+fn button(
+    p: Palette,
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    active: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -1277,20 +1297,27 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> 
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded(p.radius.min(px(8.)))
         .text_size(px(11.5))
-        .bg(rgb(if active { 0x1759ae } else { 0xe9eff6 }))
-        .text_color(rgb(if active { 0xffffff } else { 0x234260 }))
-        .hover(move |v| v.bg(rgb(if active { 0x104a94 } else { 0xd8e5f4 })))
+        .bg(if active { p.primary } else { p.surface })
+        .text_color(if active { p.on_primary } else { p.text })
+        .hover(move |v| {
+            v.bg(if active {
+                p.primary.blend(p.on_primary.alpha(0.08))
+            } else {
+                p.hover
+            })
+        })
         .child(label)
 }
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.nav.palette;
         if self.parked {
             // A hidden listener can receive notifications and render frames.
             // Never recreate image tiles or the list until activation.
-            return div().id("clipboard").size_full().bg(rgb(0xf6f8fb));
+            return div().id("clipboard").size_full().bg(p.background);
         }
         let recording = self.recording.is_some();
         let selected = self.selected;
@@ -1323,8 +1350,8 @@ impl Render for Panel {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xf6f8fb))
-            .text_color(rgb(0x152d47))
+            .bg(p.background)
+            .text_color(p.text)
             .on_action(cx.listener(|this, _: &Older, w, cx| this.move_from_key(1, w, cx)))
             .on_action(cx.listener(|this, _: &Newer, w, cx| this.move_from_key(-1, w, cx)))
             .capture_key_down(cx.listener(Self::shortcut))
@@ -1335,10 +1362,10 @@ impl Render for Panel {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .rounded_lg()
-                    .bg(rgb(0xffffff))
+                    .rounded(p.radius)
+                    .bg(p.background)
                     .border_1()
-                    .border_color(rgb(0xdce4ee))
+                    .border_color(p.line)
                     .overflow_hidden()
                     .id("clip-list")
                     .role(Role::List)
@@ -1351,7 +1378,7 @@ impl Render for Panel {
                     })
                     .track_focus(self.nav.handle(Stop::History))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .focus_visible(|s| s.border_color(rgb(0x1759ae)))
+                    .focus_visible(move |s| s.border_color(p.accent))
                     .when(rows.is_empty() && self.scan.busy(),|v|v.flex().items_center().justify_center().child("正在搜索…"))
                     .when(rows.is_empty() && !self.scan.busy(), |v| {
                         v.flex()
@@ -1366,7 +1393,7 @@ impl Render for Panel {
                             } else {
                                 "还没有收录内容"
                             })
-                            .child(div().text_sm().text_color(rgb(0x61738b)).child(
+                            .child(div().text_sm().text_color(p.muted).child(
                                 if self.history.len() > 0 {
                                     "试试其他分类或关键词"
                                 } else {

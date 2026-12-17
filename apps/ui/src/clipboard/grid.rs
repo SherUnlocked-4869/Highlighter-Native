@@ -33,6 +33,7 @@ impl Render for Hint {
 pub(super) struct Grid {
     cols: usize,
     height: i32,
+    text_height: f32,
     resizing: bool,
     pub(super) stale: bool,
     images: Vec<bool>,
@@ -75,13 +76,17 @@ impl Labels {
             Some(found) => (found.fragment, Some(found.hit)),
             None => (item.preview.to_string().into(), None),
         };
-        Self { description: description.into(), preview, hit }
+        Self {
+            description: description.into(),
+            preview,
+            hit,
+        }
     }
-    fn snippet(&self) -> StyledText {
+    fn snippet(&self, p: Palette) -> StyledText {
         let Some(hit) = &self.hit else {
             return StyledText::new(self.preview.clone());
         };
-        StyledText::new(self.preview.clone()).with_highlights([(hit.clone(), Hit::style())])
+        StyledText::new(self.preview.clone()).with_highlights([(hit.clone(), Hit::style(p))])
     }
 }
 
@@ -92,10 +97,10 @@ pub(super) struct Hit {
 }
 
 impl Hit {
-    pub(super) fn style() -> HighlightStyle {
+    pub(super) fn style(p: Palette) -> HighlightStyle {
         HighlightStyle {
-            background_color: Some(rgb(0xc8e2ff).into()),
-            color: Some(rgb(0x174d94).into()),
+            background_color: Some(p.soft.into()),
+            color: Some(p.accent.into()),
             ..Default::default()
         }
     }
@@ -210,6 +215,7 @@ impl Grid {
         Self {
             cols,
             height,
+            text_height: 64.,
             resizing: false,
             stale: false,
             images: Vec::new(),
@@ -346,12 +352,14 @@ impl Panel {
                     let top = this.list.logical_scroll_top();
                     let height = this.list.viewport_bounds().size.height;
                     let tops = &this.grid.tops;
-                    let Some(&y) = tops.get(top.item_ix) else { return };
+                    let Some(&y) = tops.get(top.item_ix) else {
+                        return;
+                    };
                     let at_top = top.item_ix == 0 && top.offset_in_item <= px(1.);
                     // The last line may not be measured yet. This grid also
                     // knows the heights of the virtual rows outside the view.
-                    let at_end = px(tops[this.grid.len()] - y)
-                        <= top.offset_in_item + height + px(1.);
+                    let at_end =
+                        px(tops[this.grid.len()] - y) <= top.offset_in_item + height + px(1.);
                     if height > px(0.) && at_top != at_end {
                         this.turn_page(at_end, cx);
                     }
@@ -450,7 +458,11 @@ impl Panel {
                 return;
             }
         }
-        let delta = if vertical { self.vertical_step(step) } else { step };
+        let delta = if vertical {
+            self.vertical_step(step)
+        } else {
+            step
+        };
         self.move_by(delta, cx);
     }
     pub(super) fn item_anchor(&self) -> ListOffset {
@@ -468,9 +480,15 @@ impl Panel {
         let item_ix = self.grid.line_of(anchor.item_ix);
         // A removed photo can leave a shorter text line at the same spot.
         // Keep its first surviving pixel inside the viewport.
-        let offset = self.grid.tops.get(item_ix..=item_ix + 1).map_or(px(0.), |y| {
-            anchor.offset_in_item.clamp(px(0.), px((y[1] - y[0] - 1.).max(0.)))
-        });
+        let offset = self
+            .grid
+            .tops
+            .get(item_ix..=item_ix + 1)
+            .map_or(px(0.), |y| {
+                anchor
+                    .offset_in_item
+                    .clamp(px(0.), px((y[1] - y[0] - 1.).max(0.)))
+            });
         self.list.scroll_to(ListOffset {
             item_ix,
             offset_in_item: offset,
@@ -483,10 +501,16 @@ impl Panel {
             return;
         }
         let (cols, height) = Grid::geometry(w);
-        if cols != self.grid.cols || height != self.grid.height {
+        // Like the original panel, compact mode changes text density only.
+        let text_height = if self.nav.palette.compact { 52. } else { 64. };
+        if cols != self.grid.cols
+            || height != self.grid.height
+            || text_height != self.grid.text_height
+        {
             let anchor = self.item_anchor();
             self.grid.cols = cols;
             self.grid.height = height;
+            self.grid.text_height = text_height;
             self.layout_grid();
             if !self.rows.is_empty() {
                 self.scroll_anchor(anchor);
@@ -540,7 +564,7 @@ impl Panel {
                 }
             } else {
                 i += 1;
-                y += 64.;
+                y += self.grid.text_height;
             }
             previous_image = image;
             self.grid.line.resize(i, self.grid.lines.len());
@@ -583,6 +607,7 @@ impl Panel {
         (next.start + index - current.start).min(next.end - 1) as isize - index as isize
     }
     fn row(&self, item: &Item, index: usize, owner: &WeakEntity<Self>) -> Stateful<Div> {
+        let p = self.nav.palette;
         let id = item.id;
         let current = self.selected == Some(id);
         let weak = owner.clone();
@@ -613,8 +638,14 @@ impl Panel {
             .cursor_pointer()
             .overflow_hidden()
             .min_w_0()
-            .bg(rgb(if current { 0xe3efff } else { 0xffffff }))
-            .hover(move |s| s.bg(rgb(if current { 0xdcecff } else { 0xf3f7fb })))
+            .bg(if current {
+                p.hover
+            } else if image {
+                p.surface
+            } else {
+                p.background
+            })
+            .hover(move |s| s.bg(if current || image { p.hover } else { p.surface }))
             .on_click(move |event, w, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if this.rows.get(index) != Some(&id) || !this.search_ready(cx) {
@@ -678,7 +709,7 @@ impl Panel {
                 .flex_1()
                 .relative()
                 .h(px(self.grid.height as f32))
-                .rounded_md()
+                .rounded(p.radius.min(px(8.)))
                 .aria_keyshortcuts("Space")
                 .tooltip(move |_, cx| {
                     let hint = if failed {
@@ -689,14 +720,14 @@ impl Panel {
                     cx.new(move |_| Hint(hint)).into()
                 })
                 .border_2()
-                .border_color(rgb(if current { 0x1759ae } else { 0xdce4ee }))
+                .border_color(if current { p.primary } else { p.line })
                 .justify_center()
-                .when(thumb.is_none(), |d| d.bg(rgb(0xf0f4f8)))
+                .when(thumb.is_none(), |d| d.bg(p.hover))
                 .when(failed, |d| {
                     d.aria_label(format!("缩略图不可用 · {description}"))
                         .font_family("Segoe Fluent Icons")
                         .text_size(px(14.))
-                        .text_color(rgb(0x899cb2))
+                        .text_color(p.muted)
                         .child("\u{e711}")
                 })
                 .when_some(thumb, |r, thumb| {
@@ -714,18 +745,18 @@ impl Panel {
                             .right(px(6.))
                             .rounded(px(2.))
                             .size(px(6.))
-                            .bg(rgb(0x1759ae)),
+                            .bg(p.accent),
                     )
                 });
         }
-        let summary = label.snippet();
-        row.h(px(64.))
+        let summary = label.snippet(p);
+        row.h(px(self.grid.text_height))
             .w_full()
             .relative()
             .px(px(16.))
             .gap(px(12.))
             .border_b_1()
-            .border_color(rgb(0xe5ebf2))
+            .border_color(p.line)
             .when(current, |row| {
                 row.child(
                     div()
@@ -734,7 +765,7 @@ impl Panel {
                         .top_0()
                         .bottom_0()
                         .w(px(2.))
-                        .bg(rgb(0x1759ae)),
+                        .bg(p.primary),
                 )
             })
             .child(
@@ -750,10 +781,10 @@ impl Panel {
                     .text_size(px(8.5))
                     .px(px(5.))
                     .border_1()
-                    .border_color(rgb(if current { 0xc2cddc } else { 0xe5ebf2 }))
-                    .rounded_md()
-                    .bg(rgb(if current { 0xffffff } else { 0xf0f4f8 }))
-                    .text_color(rgb(0x47688a))
+                    .border_color(if current { p.divider } else { p.line })
+                    .rounded(p.radius.min(px(8.)))
+                    .bg(if current { p.panel } else { p.hover })
+                    .text_color(p.muted)
                     .child(item.stamp()),
             )
             .child(
@@ -777,9 +808,9 @@ impl Panel {
                             .gap(px(6.))
                             .font_family("Consolas")
                             .text_size(px(9.5))
-                            .text_color(rgb(0x576a80))
+                            .text_color(p.muted)
                             .when(item.pinned, |row| {
-                                row.child(div().flex_none().text_color(rgb(0x1759ae)).child("置顶"))
+                                row.child(div().flex_none().text_color(p.accent).child("置顶"))
                             })
                             .child(div().min_w_0().text_ellipsis().child(description)),
                     ),

@@ -13,10 +13,15 @@ use windows_sys::{
 };
 
 const CLASS: *const u16 = w!("Highlighter.Native.ClipboardPasteResult");
+// Four COLORREFs in the window's extra bytes, no borrowed GPUI objects.
+const BACKGROUND: i32 = 0;
+const TEXT: i32 = 4;
+const MUTED: i32 = 8;
+const ACCENT: i32 = 12;
 pub(super) struct Popup(HWND);
 
 impl Popup {
-    pub(super) fn show(panel: HWND, cancelled: bool) -> Option<Self> {
+    pub(super) fn show(panel: HWND, cancelled: bool, p: crate::palette::Palette) -> Option<Self> {
         unsafe {
             let mut bounds = RECT::default();
             let mut monitor = MONITORINFO {
@@ -42,6 +47,7 @@ impl Popup {
             let instance = GetModuleHandleW(null_mut());
             let class = WNDCLASSW {
                 hInstance: instance,
+                cbWndExtra: ACCENT + 4,
                 lpszClassName: CLASS,
                 lpfnWndProc: Some(window_proc),
                 ..Default::default()
@@ -77,6 +83,15 @@ impl Popup {
             // The sign distinguishes cancellation; the magnitude is remaining
             // time in milliseconds. The window procedure never owns a pointer.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, if cancelled { -4000 } else { 4000 });
+            for (offset, ink) in [
+                (BACKGROUND, p.panel),
+                (TEXT, p.text),
+                (MUTED, p.muted),
+                (ACCENT, p.accent),
+            ] {
+                let color = u32::from(ink).swap_bytes() & 0x00ff_ffff;
+                SetWindowLongW(hwnd, offset, color as i32);
+            }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Some(popup)
         }
@@ -121,9 +136,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let mut area = RECT::default();
                 GetClientRect(hwnd, &mut area);
                 let remaining = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-                let color = |rgb: u32| rgb.swap_bytes() >> 8;
+                let color = |slot| GetWindowLongW(hwnd, slot) as u32;
                 let brush = GetStockObject(DC_BRUSH);
-                SetDCBrushColor(dc, color(0xf6f8fb));
+                SetDCBrushColor(dc, color(BACKGROUND));
                 FillRect(dc, &area, brush);
                 let top = area.bottom - thickness(hwnd);
                 if paint.rcPaint.top < top {
@@ -153,7 +168,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             w!("Microsoft YaHei UI"),
                         );
                         let old = SelectObject(dc, font);
-                        SetTextColor(dc, color(ink));
+                        SetTextColor(dc, ink);
                         DrawTextW(
                             dc,
                             platform_win::wide(text).as_ptr(),
@@ -168,7 +183,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         "Highlighter",
                         11,
                         true,
-                        0x1759ae,
+                        color(ACCENT),
                         RECT {
                             left: px(18),
                             top: px(13),
@@ -177,7 +192,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         DT_SINGLELINE,
                     );
                     let mid = area.right / 2;
-                    SetDCBrushColor(dc, color(0xc3842c));
+                    SetDCBrushColor(dc, 0x2c84c3);
                     let old = SelectObject(dc, brush);
                     let pen = SelectObject(dc, GetStockObject(NULL_PEN));
                     Ellipse(dc, mid - px(4), px(39), mid + px(4), px(47));
@@ -191,7 +206,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         },
                         13,
                         false,
-                        0x152d47,
+                        color(TEXT),
                         RECT {
                             left: px(22),
                             right: area.right - px(22),
@@ -204,7 +219,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         "粘贴结果",
                         9,
                         false,
-                        0x64768a,
+                        color(MUTED),
                         RECT {
                             top: px(102),
                             ..area
@@ -214,7 +229,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 area.top = top;
                 area.right = area.right * remaining.unsigned_abs().min(4000) as i32 / 4000;
-                SetDCBrushColor(dc, color(0x1759ae));
+                SetDCBrushColor(dc, color(ACCENT));
                 FillRect(dc, &area, brush);
                 EndPaint(hwnd, &paint);
                 0
