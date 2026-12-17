@@ -82,7 +82,7 @@ impl Target {
 }
 
 pub(super) struct Session {
-    // A history document owns only the flattened input and has no pin to restore.
+    // History has no pin to restore. Its canvas owns the immutable base.
     target: Option<Target>,
     document: Option<gallery::Edit>,
     view: Area,
@@ -293,6 +293,7 @@ pub(crate) fn open_history(
     h: i32,
     pixels: &[u8],
     document: gallery::Edit,
+    layers: &[u8],
 ) -> bool {
     let authorized = || unsafe {
         let mut current = 0;
@@ -323,6 +324,9 @@ pub(crate) fn open_history(
         return false;
     };
     edit.selection = source;
+    if !layers.is_empty() && !edit.editor.restore_layers(layers, source, document.output) {
+        return false;
+    }
     edit.editor.strip_dpi =
         unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(panel) }.clamp(96, 480) as i32;
     let Some(mut edit) = layout(edit, None, info.rcWork, source) else {
@@ -334,10 +338,17 @@ pub(crate) fn open_history(
     authorized() && !show(host, false, edit).is_null()
 }
 
-pub(super) fn revision(hwnd: HWND) -> Option<gallery::Revision> {
+pub(super) fn revision(hwnd: HWND) -> Result<Option<gallery::Revision>, &'static str> {
     CANVASES.with_borrow(|all| {
-        let session = all.get(&hwnd)?.editor.reedit.as_ref()?;
-        Some(session.document.as_ref()?.request())
+        let Some(c) = all.get(&hwnd) else {
+            return Ok(None);
+        };
+        let Some(document) = c.editor.reedit.as_ref().and_then(|s| s.document.as_ref()) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            document.request(c.editor.history_layers(c.selection)?),
+        ))
     })
 }
 
@@ -368,8 +379,20 @@ pub(super) fn save_history(hwnd: HWND) {
         } else if let Some(document) = c.editor.reedit.as_ref().and_then(|s| s.document.as_ref())
             && let Some(image) = Snapshot::finished(c)
         {
-            let revision = document.request();
-            match export::document_job(hwnd, "已保存到截图历史，原图保留", move || {
+            let layers = match c.editor.history_layers(c.selection) {
+                Ok(layers) => layers,
+                Err(message) => {
+                    c.editor.status = Some(message);
+                    return;
+                }
+            };
+            let message = if layers.is_none() && c.editor.marked() {
+                "已保存合成图，标注不可单独编辑"
+            } else {
+                "已保存到截图历史，原图保留"
+            };
+            let revision = document.request(layers);
+            match export::document_job(hwnd, message, move || {
                 revision.save(image.frame(), image.alpha, false)?;
                 Ok(None)
             }) {

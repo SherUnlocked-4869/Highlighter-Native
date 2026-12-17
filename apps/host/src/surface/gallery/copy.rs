@@ -79,7 +79,7 @@ impl Writes {
         let bytes = match &frame {
             Frame::Image(image) => image.frame().2.len(),
             Frame::Bytes(_, _, p, _) => p.len(),
-        };
+        } + self.revision.as_ref().map_or(0, Revision::layer_bytes);
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|(_, job)| !job.is_finished());
         if pending.len() >= 2

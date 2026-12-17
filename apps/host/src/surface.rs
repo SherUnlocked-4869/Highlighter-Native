@@ -535,15 +535,32 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
         return;
     };
     let private_copy = private_copy || skip;
-    let revision = if matches!(
+    if output(action) {
+        update(hwnd, output_style::enforce_budget);
+    }
+    let history_edit = matches!(
         action,
         Action::Copy | Action::Pin | Action::PinCopy | Action::Ocr
-    ) {
-        reannotate::revision(hwnd)
+    ) && reannotate::history(hwnd);
+    let revision = if history_edit
+        && !skip
+        && action != Action::Ocr
+        && !(action == Action::Copy && private_copy)
+        && gallery::enabled()
+    {
+        match reannotate::revision(hwnd) {
+            Ok(plan) => plan,
+            Err(message) => {
+                update(hwnd, |c| c.editor.status = Some(message));
+                unsafe {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                return;
+            }
+        }
     } else {
         None
     };
-    let history_edit = revision.is_some();
     let source = if history_edit {
         gallery::Source::History
     } else if whiteboard {
@@ -551,9 +568,6 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     } else {
         gallery::Source::Region
     };
-    if output(action) {
-        update(hwnd, output_style::enforce_budget);
-    }
     if (output(action) || transfer(action)) && !live::allow(hwnd, action) {
         return;
     }

@@ -1,18 +1,21 @@
-//! Screenshot history owns only flattened, completed output in its own directory.
+//! Screenshot history owns completed PNGs in its own directory. Edited
+//! versions may also contain account-protected annotation commands.
 //! The file name is the index. A missing thumbnail never invalidates an original.
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
 mod copy;
 pub(super) use copy::Writes;
 mod index;
+mod layers;
 mod location;
 mod revision;
 mod rows;
 pub use index::{Ocr, index_access, matches_text};
+pub(crate) use layers::MAX_LAYERS;
 pub(crate) use location::checked_local;
 use location::{Folder, directory};
 pub use location::{history_directory, set_history_directory};
-pub(crate) use revision::{Edit, IDENTITY, Revision};
+pub(crate) use revision::{Edit, EditInput, IDENTITY, Revision};
 use std::{
     fs,
     io::{self, Read, Write},

@@ -366,6 +366,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "无法准备编辑图片" => ("Could not prepare the image for editing", "無法準備編輯圖片"),
         "窗口已切换，已取消" => ("Window changed. Operation canceled.", "視窗已切換，已取消"),
         "已打开编辑器" => ("Editor opened", "已開啟編輯器"),
+        "无法还原标注，已打开合成图" => ("Could not restore annotations. Opened the flattened image.", "無法還原標註，已開啟合成圖"),
         "无法打开编辑器，请刷新历史或先完成当前截图" => ("Could not open the editor. Refresh history or finish the current capture.", "無法開啟編輯器，請重新整理歷史或先完成目前截圖"),
         "已复制图片" => ("Image copied", "已複製圖片"),
         "原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。" => ("The original, all versions, text indexes and tags will be deleted. Manually saved files will be kept.", "原圖、所有版本、文字索引和標籤將被刪除。手動儲存的檔案會保留。"),

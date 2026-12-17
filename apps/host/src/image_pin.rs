@@ -13,7 +13,7 @@ const PROPERTY: *const u16 = w!("Highlighter.Panel.ImagePin");
 const EDIT_PROPERTY: *const u16 = w!("Highlighter.Home.HistoryEdit");
 const HEADER: usize = 16;
 const TAG: [u8; 8] = *b"HLPINBG1";
-const EDIT_TAG: [u8; 8] = *b"HLEDIT02";
+const EDIT_TAG: [u8; 8] = *b"HLEDIT03";
 
 fn offset(edit: bool) -> usize {
     if edit {
@@ -51,22 +51,37 @@ pub struct ImagePin {
 }
 impl ImagePin {
     pub fn prepare(w: u32, h: u32, pixels: &[u8]) -> Option<Self> {
-        Self::prepare_for(w, h, pixels, None)
+        Self::prepare_for(w, h, pixels, None, &[])
     }
-    pub fn prepare_edit(item: &gallery::Item, pixels: &[u8]) -> Option<Self> {
-        Self::prepare_for(item.width, item.height, pixels, Some(item.identity()?))
+    pub fn prepare_edit(
+        item: &gallery::Item,
+        decode: impl Fn(&gallery::Item) -> Result<Vec<u8>, &'static str>,
+    ) -> Result<(Self, bool), &'static str> {
+        let input = gallery::EditInput::prepare(item, decode)?;
+        let job = Self::prepare_for(
+            input.width,
+            input.height,
+            &input.pixels,
+            Some(input.identity),
+            &input.layers,
+        )
+        .ok_or("无法准备编辑图片")?;
+        Ok((job, input.degraded))
     }
     fn prepare_for(
         w: u32,
         h: u32,
         pixels: &[u8],
         identity: Option<[u8; gallery::IDENTITY]>,
+        layers: &[u8],
     ) -> Option<Self> {
         let edit = identity.is_some();
         let len = bytes(w, h, edit)?;
-        if pixels.len() != len - offset(edit) {
+        if pixels.len() != len - offset(edit) || layers.len() > gallery::MAX_LAYERS {
             return None;
         }
+        let end = len;
+        let len = end + layers.len();
         let dimensions = ((w as usize) << 32) | h as usize;
         unsafe {
             let handle = CreateFileMappingW(
@@ -88,7 +103,8 @@ impl ImagePin {
             if let Some(identity) = identity {
                 dst[HEADER..offset(true)].copy_from_slice(&identity);
             }
-            dst[offset(edit)..].copy_from_slice(pixels);
+            dst[offset(edit)..end].copy_from_slice(pixels);
+            dst[end..].copy_from_slice(layers);
             Some(Self {
                 mapping,
                 dimensions,
@@ -177,8 +193,25 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) ->
             return false;
         }
         if edit {
-            let Some(document) =
-                gallery::Edit::open(&data[HEADER..offset(true)], width, height, panel, pid)
+            let identity = &data[HEADER..offset(true)];
+            let size =
+                u32::from_le_bytes(identity[gallery::IDENTITY - 4..].try_into().unwrap()) as usize;
+            if size > gallery::MAX_LAYERS {
+                return false;
+            }
+            // The initial mapping covers exactly the checked pixel span.
+            // Map the bounded extension only for editable revisions.
+            let extended;
+            let layers = if size != 0 {
+                let Some(full) = View::map(&mapping, FILE_MAP_READ, len + size) else {
+                    return false;
+                };
+                extended = full;
+                std::slice::from_raw_parts(extended.0.Value.cast::<u8>().add(len), size)
+            } else {
+                &[]
+            };
+            let Some(document) = gallery::Edit::open(identity, layers, width, height, panel, pid)
             else {
                 return false;
             };
@@ -190,6 +223,7 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) ->
                 height as i32,
                 &data[offset(true)..],
                 document,
+                layers,
             );
         }
         surface::pin_image(host, panel, width as i32, height as i32, &data[HEADER..])

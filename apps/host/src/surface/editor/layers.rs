@@ -1,11 +1,11 @@
 //! A history revision stores only the visible object stack in source pixels.
 //! The image, its identity and the revision lifetime belong to the gallery.
+use super::super::gallery::MAX_LAYERS as LIMIT;
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 
 const VERSION: u8 = 1;
-const LIMIT: usize = 6 * 1024 * 1024;
 const INVALID: &str = "无法保存标注，请另存图片";
 
 #[derive(Serialize, Deserialize)]

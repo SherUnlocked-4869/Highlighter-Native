@@ -562,6 +562,10 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) {
         let from_viewer = self.preview.is_some();
+        enum Loaded {
+            Edit(ImagePin, bool),
+            Pixels(image::RgbaImage),
+        }
         let seq = unsafe { GetClipboardSequenceNumber() };
         self.busy = true;
         self.message = "正在读取图片…".into();
@@ -571,6 +575,12 @@ impl Gallery {
                     let item = document
                         .preview_at(index)
                         .ok_or("截图版本已变更或损坏，请刷新")?;
+                    if action == Action::Edit {
+                        let (job, degraded) = ImagePin::prepare_edit(&item, |source| {
+                            decode(source).map(|image| image.into_raw())
+                        })?;
+                        return Ok((document, item, Loaded::Edit(job, degraded)));
+                    }
                     let mut image = decode(&item)?;
                     if action == Action::Preview
                         && (item.width.max(item.height) > 8192
@@ -578,15 +588,7 @@ impl Gallery {
                     {
                         image = image::imageops::thumbnail(&image, 4096, 4096);
                     }
-                    let job = if action == Action::Edit {
-                        Some(
-                            ImagePin::prepare_edit(&item, image.as_raw())
-                                .ok_or("无法准备编辑图片")?,
-                        )
-                    } else {
-                        None
-                    };
-                    Ok::<_, &'static str>((document, item, image, job))
+                    Ok::<_, &'static str>((document, item, Loaded::Pixels(image)))
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
@@ -600,15 +602,19 @@ impl Gallery {
                 this.message = match result {
                     Err(e) => e.into(),
                     Ok(_) if !w.is_window_active() => "窗口已切换，已取消".into(),
-                    Ok((document, item, image, job)) => {
+                    Ok((_, _, Loaded::Edit(job, degraded))) => {
                         let Some(hwnd) = handle(w) else { return };
-                        if let Some(job) = job {
-                            if job.send(hwnd) {
-                                "已打开编辑器".into()
-                            } else {
-                                "无法打开编辑器，请刷新历史或先完成当前截图".into()
-                            }
-                        } else if action == Action::Copy {
+                        if !job.send(hwnd) {
+                            "无法打开编辑器，请刷新历史或先完成当前截图".into()
+                        } else if degraded {
+                            "无法还原标注，已打开合成图".into()
+                        } else {
+                            "已打开编辑器".into()
+                        }
+                    }
+                    Ok((document, item, Loaded::Pixels(image))) => {
+                        let Some(hwnd) = handle(w) else { return };
+                        if action == Action::Copy {
                             match gallery::copy_bgra(
                                 hwnd as isize,
                                 seq,

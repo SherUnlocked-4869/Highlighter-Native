@@ -8,7 +8,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const KEEP: u32 = 20;
 const MAX_VERSION: u32 = 99_999_999;
-pub(crate) const IDENTITY: usize = 160;
+const ITEM_ID: usize = 160;
+pub(crate) const IDENTITY: usize = 2 * ITEM_ID + 32 + 4;
 const CHANGED: &str = "原截图已变更或被占用，请刷新截图历史后重试";
 
 pub(super) fn group(mut files: Vec<Item>) -> Vec<Item> {
@@ -152,6 +153,11 @@ impl Item {
     // Deletion runs in the home process and the writer in the host.
     // While either one owns the current PNG, the other can't claim it.
     fn claim(&self, delete: bool) -> Option<(fs::File, Vec<u32>)> {
+        let file = self.lock_png(delete)?;
+        Some((file, self.revisions()?))
+    }
+
+    fn lock_png(&self, delete: bool) -> Option<fs::File> {
         let path = self.original()?;
         let share = if delete {
             FILE_SHARE_READ | FILE_SHARE_DELETE
@@ -172,7 +178,51 @@ impl Item {
         {
             return None;
         }
-        Some((file, self.revisions()?))
+        Some(file)
+    }
+
+    // V1 and the new head are already accounted for. For an upgraded
+    // legacy or redacted document, a later flat PNG can be the immutable
+    // base. Reserve its slot before considering older dependent versions.
+    fn trim(&self, versions: &[u32], anchor: u32) {
+        let budget = (KEEP - 2) as usize;
+        if versions.len() <= budget {
+            return;
+        }
+        let mut keep = Vec::with_capacity(budget);
+        if anchor > 1 {
+            keep.push(anchor);
+        }
+        for &version in versions.iter().rev() {
+            if keep.len() == budget {
+                break;
+            }
+            if keep.contains(&version) {
+                continue;
+            }
+            let Ok(base) = layers::dependency(&self.path_for(version)) else {
+                // Never expire potential bases when their owner is busy.
+                return;
+            };
+            if let Some(base) = base
+                && base > 1
+                && base < version
+                && !keep.contains(&base)
+                && versions.binary_search(&base).is_ok()
+            {
+                if keep.len() + 2 > budget {
+                    continue;
+                }
+                keep.push(base);
+            }
+            keep.push(version);
+        }
+        for &old in versions.iter().rev() {
+            if !keep.contains(&old) && !remove_file(&self.path_for(old)) {
+                // Retry on the next save. Leave earlier dependencies intact.
+                break;
+            }
+        }
     }
 
     pub fn remove(&self) -> bool {
@@ -193,14 +243,83 @@ impl Item {
 
     // The edit mapping carries a validated, namespace-relative identity,
     // never a filesystem path. Reject files changed since the grid was read.
-    pub(crate) fn identity(&self) -> Option<[u8; IDENTITY]> {
+    fn identity(&self) -> Option<[u8; ITEM_ID]> {
         self.original()?;
-        let mut data = [0; IDENTITY];
+        let mut data = [0; ITEM_ID];
         data[..8].copy_from_slice(&self.bytes.to_le_bytes());
         data[8..16].copy_from_slice(&self.modified.to_le_bytes());
         data.get_mut(16..16 + self.id.len())?
             .copy_from_slice(self.id.as_bytes());
         Some(data)
+    }
+
+    fn from_identity(identity: &[u8], folder: &Arc<Folder>) -> Option<Self> {
+        let bytes = u64::from_le_bytes(identity[..8].try_into().ok()?);
+        let modified = u64::from_le_bytes(identity[8..16].try_into().ok()?);
+        let id = std::str::from_utf8(&identity[16..])
+            .ok()?
+            .trim_end_matches('\0');
+        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        let mut item = Item::parse(folder, &format!("{id}.png"), (bytes, modified))?;
+        let path = item.original()?;
+        (item.source != Source::Long && item.dimensions(&path)).then_some(item)
+    }
+}
+
+// Prepared on the gallery worker. Only decode the original when both its
+// reference and the finished image authenticate. Never show a bare base
+// on an error: the finished image could include a redaction.
+pub(crate) struct EditInput {
+    pub identity: [u8; IDENTITY],
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+    pub layers: Vec<u8>,
+    pub degraded: bool,
+}
+
+impl EditInput {
+    pub fn prepare(
+        head: &Item,
+        decode: impl Fn(&Item) -> Result<Vec<u8>, &'static str>,
+    ) -> Result<Self, &'static str> {
+        let mut degraded = false;
+        let restored = match layers::read(head) {
+            Ok(Some(saved)) => {
+                let image = decode(&saved.anchor)
+                    .ok()
+                    .filter(|data| layers::digest(data) == Some(saved.pixels));
+                degraded = image.is_none();
+                image.map(|data| (saved.anchor, data, saved.pixels, saved.layers))
+            }
+            Ok(None) => None,
+            Err(_) => {
+                degraded = true;
+                None
+            }
+        };
+        let (anchor, pixels, digest, layers) = if let Some(result) = restored {
+            result
+        } else {
+            let pixels = decode(head)?;
+            let digest = layers::digest(&pixels).ok_or(CHANGED)?;
+            (head.clone(), pixels, digest, Vec::new())
+        };
+        let mut identity = [0; IDENTITY];
+        identity[..ITEM_ID].copy_from_slice(&head.identity().ok_or(CHANGED)?);
+        identity[ITEM_ID..2 * ITEM_ID].copy_from_slice(&anchor.identity().ok_or(CHANGED)?);
+        identity[2 * ITEM_ID..IDENTITY - 4].copy_from_slice(&digest);
+        identity[IDENTITY - 4..].copy_from_slice(&(layers.len() as u32).to_le_bytes());
+        Ok(Self {
+            identity,
+            width: anchor.width,
+            height: anchor.height,
+            pixels,
+            layers,
+            degraded,
+        })
     }
 }
 
@@ -221,20 +340,31 @@ fn remove_file(path: &Path) -> bool {
 // advance the expected head. No UI or editor pointers cross threads.
 #[derive(Clone)]
 pub(crate) struct Edit {
-    current: Arc<Mutex<(Item, u64)>>,
+    current: Arc<Mutex<Head>>,
+    anchor: Arc<Item>,
+    pixels: [u8; 32],
+    pub(crate) output: (u32, u32),
     panel: usize,
     pid: u32,
+}
+
+struct Head {
+    item: Item,
+    committed: u64,
+    layers: Option<[u8; 32]>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Revision {
     edit: Edit,
     order: u64,
+    layers: Option<Arc<Vec<u8>>>,
 }
 
 impl Edit {
     pub(crate) fn open(
         identity: &[u8],
+        layers: &[u8],
         width: u32,
         height: u32,
         panel: HWND,
@@ -243,25 +373,33 @@ impl Edit {
         if identity.len() != IDENTITY {
             return None;
         }
-        let bytes = u64::from_le_bytes(identity[..8].try_into().ok()?);
-        let modified = u64::from_le_bytes(identity[8..16].try_into().ok()?);
-        let id = std::str::from_utf8(&identity[16..])
-            .ok()?
-            .trim_end_matches('\0');
-        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return None;
-        }
         let folder = Arc::new(directory(false).ok()?);
-        let mut item = Item::parse(&folder, &format!("{id}.png"), (bytes, modified))?;
-        let path = item.original()?;
-        if item.source == Source::Long
-            || !item.dimensions(&path)
-            || (item.width, item.height) != (width, height)
+        let item = Item::from_identity(&identity[..ITEM_ID], &folder)?;
+        let anchor = Item::from_identity(&identity[ITEM_ID..2 * ITEM_ID], &folder)?;
+        if item.document_id() != anchor.document_id()
+            || (anchor.width, anchor.height) != (width, height)
+            || if layers.is_empty() {
+                anchor.id != item.id
+            } else {
+                anchor.version >= item.version
+            }
         {
             return None;
         }
+        let digest = if layers.is_empty() {
+            None
+        } else {
+            Some(layers::digest(layers)?)
+        };
         Some(Self {
-            current: Arc::new(Mutex::new((item, 0))),
+            output: (item.width, item.height),
+            current: Arc::new(Mutex::new(Head {
+                item,
+                committed: 0,
+                layers: digest,
+            })),
+            anchor: Arc::new(anchor),
+            pixels: identity[2 * ITEM_ID..IDENTITY - 4].try_into().ok()?,
             panel: panel as usize,
             pid,
         })
@@ -278,11 +416,12 @@ impl Edit {
         }
     }
 
-    pub(crate) fn request(&self) -> Revision {
+    pub(crate) fn request(&self, layers: Option<Vec<u8>>) -> Revision {
         use std::sync::atomic::{AtomicU64, Ordering};
         static REQUESTS: AtomicU64 = AtomicU64::new(0);
         Revision {
             edit: self.clone(),
+            layers: layers.map(Arc::new),
             order: REQUESTS.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
@@ -309,6 +448,10 @@ pub(super) fn same_png(path: &Path, candidate: &Path) -> io::Result<bool> {
 }
 
 impl Revision {
+    pub(super) fn layer_bytes(&self) -> usize {
+        self.layers.as_ref().map_or(0, |v| v.len())
+    }
+
     pub(crate) fn save(
         &self,
         frame: (u32, u32, &[u8]),
@@ -325,7 +468,11 @@ impl Revision {
         }
         let _writer = WRITER.lock().map_err(|_| CHANGED)?;
         let mut state = self.edit.current.lock().map_err(|_| CHANGED)?;
-        let (base, committed) = &mut *state;
+        let Head {
+            item: base,
+            committed,
+            layers: previous,
+        } = &mut *state;
         // A later Copy or Pin job can finish before a queued Ctrl+S.
         if *committed >= self.order {
             return Ok(());
@@ -337,6 +484,23 @@ impl Revision {
             return Err("版本号已达上限，请另存图片");
         }
         let (_claim, versions) = base.claim(false).ok_or(CHANGED)?;
+        let anchor = &self.edit.anchor;
+        let _anchor = if self.layers.is_some() && anchor.version != base.version {
+            Some(anchor.lock_png(false).ok_or(CHANGED)?)
+        } else {
+            None
+        };
+        let digest = if let Some(layers) = &self.layers {
+            Some(layers::digest(layers).ok_or(CHANGED)?)
+        } else {
+            None
+        };
+        // DPAPI seals identical inputs differently. Compare the committed
+        // commands before encoding instead of rotating an unchanged version.
+        if digest.is_some() && digest == *previous {
+            *committed = self.order;
+            return Ok(());
+        }
         let old = base.original().ok_or(CHANGED)?;
         let next = base.version + 1;
         let path = base.path_for(next);
@@ -347,7 +511,17 @@ impl Revision {
             return Err("新版本文件已存在，请刷新截图历史");
         }
         let result = write_changed(&path, Some(&old), |out| {
-            save::encode_frame(frame, alpha, top, out)?;
+            if let Some(layers) = &self.layers {
+                layers::Record {
+                    anchor,
+                    pixels: self.edit.pixels,
+                    version: next,
+                    layers,
+                }
+                .encode(frame, alpha, top, out)?;
+            } else {
+                save::encode_frame(frame, alpha, top, out)?;
+            }
             if !enabled() || base.original().as_ref() != Some(&old) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
@@ -363,6 +537,7 @@ impl Revision {
             base.version = next;
             base.width = w;
             base.height = h;
+            *previous = digest;
             // An interrupted thumbnail write must not block the next save.
             // The grid can open the finished PNG even without this cache.
             let small = thumbnail(w as usize, h as usize, pixels, alpha, top);
@@ -370,14 +545,7 @@ impl Revision {
                 out.write_all(&small)?;
                 out.flush()
             });
-            // V1 stays as the immutable source. Keep it and the last 19
-            // outputs, so an old document never grows without bound.
-            let expired = versions.len().saturating_sub((KEEP - 2) as usize);
-            for old_version in versions.into_iter().take(expired) {
-                // A viewer may still hold the old image. The next
-                // successful save repeats retention for the whole set.
-                let _ = remove_file(&base.path_for(old_version));
-            }
+            base.trim(&versions, anchor.version);
             self.edit.notify();
         }
         *committed = self.order;

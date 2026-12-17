@@ -38,6 +38,14 @@ impl<'a> Image<'a> {
     }
 
     fn encode(&self, output: impl Write) -> Result<(), png::EncodingError> {
+        self.encode_with(output, None)
+    }
+
+    fn encode_with(
+        &self,
+        output: impl Write,
+        extra: Option<&mut dyn FnMut() -> io::Result<(png::chunk::ChunkType, Vec<u8>)>>,
+    ) -> Result<(), png::EncodingError> {
         let mut encoder = png::Encoder::new(
             CheckedOutput {
                 inner: output,
@@ -68,6 +76,10 @@ impl<'a> Image<'a> {
             stream.write_all(&row)?;
         }
         stream.finish()?;
+        if let Some(extra) = extra {
+            let (name, data) = extra()?;
+            writer.write_chunk(name, &data)?;
+        }
         writer.finish()
     }
 }
@@ -136,6 +148,23 @@ pub(super) fn encode_frame(
     image.alpha = alpha;
     image.top = top;
     image.encode(output).map_err(io::Error::other)
+}
+
+// Only a history revision may carry editor state. Wait until the final
+// IDAT has been written so its exact encoded bytes can authenticate it.
+pub(super) fn encode_revision(
+    frame: (u32, u32, &[u8]),
+    alpha: bool,
+    top: bool,
+    output: impl Write,
+    mut extra: impl FnMut() -> io::Result<(png::chunk::ChunkType, Vec<u8>)>,
+) -> io::Result<()> {
+    let mut image = Image::from_frame(frame).ok_or(io::ErrorKind::InvalidInput)?;
+    image.alpha = alpha;
+    image.top = top;
+    image
+        .encode_with(output, Some(&mut extra))
+        .map_err(io::Error::other)
 }
 
 pub(super) fn png(snapshot: &Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
