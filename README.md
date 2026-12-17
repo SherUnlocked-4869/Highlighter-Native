@@ -2,7 +2,7 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**最近交付为 0.9.0 Windows x64 安装包。** 本版补充划词选区查找、剪贴板搜索定位和截图历史标注再次编辑。根据用户在 0.8.0 上的实机反馈，后续源码已按剪贴板历史的设计统一划词结果窗样式。这项调整尚未打包。
+**最近交付为 0.9.1 Windows x64 安装包。** 针对 0.8.0 实机反馈，按剪贴板历史的设计统一划词结果窗，改进浮条抗锯齿、结果窗前置、剪贴板收录和截图时主窗的隐藏与恢复。托盘菜单已调整，任务栏与托盘使用同一图标。实际效果待用户确认。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
@@ -22,12 +22,14 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- [Highlighter Native 0.9.0 安装包](dist/Highlighter-Native-Setup-0.9.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对包内文件。未启动、安装或做功能测试。
+- [Highlighter Native 0.9.1 安装包](dist/Highlighter-Native-Setup-0.9.1-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.1-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对包内文件。未启动、安装或做功能测试。
 - 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复或导入原版 ZIP。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
 - 当前 11 个一级入口已接入 9 个，剩余本地搜索和用量。设备电量页、独立 AI 对话页、独立翻译页和录屏已排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
 
 ### 历史版本
+
+- [Highlighter Native 0.9.0 安装包](dist/Highlighter-Native-Setup-0.9.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.0-x64.exe.sha256)。补充划词选区查找、剪贴板搜索定位和截图历史标注再次编辑。
 
 - [Highlighter Native 0.8.0 安装包](dist/Highlighter-Native-Setup-0.8.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.8.0-x64.exe.sha256)。包含界面语言、单文件加密备份及针对 [0.7.0 六项实机反馈](docs/handoff.md#070-实机反馈与源码处理)的修改。0.8.0 仅能查看新版修订的合成图，旧版淘汰历史时可能删除新版需要的底图。
 
