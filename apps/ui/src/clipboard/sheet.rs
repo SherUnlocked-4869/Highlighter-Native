@@ -345,17 +345,27 @@ impl Panel {
         let revision = self.preview_revision;
         let ocr = self.sheet.ocr.is_some();
         let title = if ocr { "提取文字" } else { "图片预览" };
-        let mut head = div().flex().items_center().gap_2().flex_none().child(
-            div()
-                .flex_1()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        );
+        // These sheets replace the entire panel, including the usual
+        // draggable header. Keep their buttons outside the caption hit area.
+        let mut head = crate::window_frame::title_region()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            );
         if ocr {
             if let Some(action) = self.copy_action(true) {
                 head = head.child(
                     self.copy_button(action, false, cx)
+                        .occlude()
                         .bg(p.surface)
                         .border_color(p.divider)
                         .text_color(p.text)
@@ -371,6 +381,7 @@ impl Panel {
                                 "收录识别文字",
                                 false,
                             )
+                            .occlude()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.preview_revision == revision && this.sheet.ocr.is_some() {
                                     this.keep_text(action.row.id, cx);
@@ -381,6 +392,7 @@ impl Panel {
             } else {
                 head = head.child(
                     button(p, "empty-ocr", "复制文本", false)
+                        .occlude()
                         .opacity(0.5)
                         .cursor_default(),
                 );
@@ -394,6 +406,7 @@ impl Panel {
                     "×",
                     false,
                 )
+                .occlude()
                 .aria_label(if ocr {
                     "关闭提取结果"
                 } else {
