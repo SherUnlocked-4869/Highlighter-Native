@@ -2,11 +2,11 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**最近交付为 0.9.3 Windows x64 安装包（2026-12-17 19:00 再次重制）。** 本次纳入 PaddleOCR v4 中英移动版本机识别和 Windows OCR 回退，以及竖向长截图分段识别、多图文档、公式预览、行定位和截图历史独立副本。文本识别设置可选方向检测、启动预热、最低置信度和识别后操作。实际效果待用户确认。[Winc 的 Windows 选区限制](docs/handoff.md#091-四项实机反馈)仍需留意。
+**最近交付为 0.9.3 Windows x64 安装包（2026-12-17 20:01 重制）。** 本次更新了[六处悬浮菜单、每日趋势和趋势详情](docs/handoff.md#usage-chart-update)，支持按小时、天、月查看用量。0.9.3 包含 PaddleOCR v4 中英移动版本机识别和 Windows OCR 回退，以及竖向长截图分段识别、多图文档、公式预览、行定位和截图历史独立副本。文本识别设置可选方向检测、启动预热、最低置信度和识别后操作。实际效果待用户确认。[Winc 的 Windows 选区限制](docs/handoff.md#091-四项实机反馈)仍需留意。
 
 0.9.3 安装包新增独立 `highlighter-ocr.exe`、三份模型和 ONNX Runtime 1.27.0，可在「截图与录制 → 文本识别」查看状态。详见[使用说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。
 
-2026-12-17 19:00 按用户指令再次重新构建 0.9.3 Setup（**31,772,243 字节**，SHA-256 `d7a1ab5dd1a8b2611f9846fc6841166bef368d0421873c635642333f0af576be`，源码 `218b0c1`），包含[用量页接入记录](docs/handoff.md#usage-delivery)和 [0.9.3 四项实机反馈修复](docs/handoff.md#feedback-093)。17:14 的 `34f715d` 和原 `41fc412` 安装包分别保留在 `dist/history/0.9.3-34f715d/`、`dist/history/0.9.3-41fc412/`。
+本次制包基于 `51dd551`（**31,846,807 字节**，SHA-256 `a5f64d6a3ecb26e7596d62d5177acc090ee6de0aa8da8bb12ec381dea8cf29ae`），包含[用量页](docs/handoff.md#usage-delivery)和 [0.9.3 四项实机反馈修复](docs/handoff.md#feedback-093)。同版本的历史构建见[交付记录](docs/handoff.md#最近交付和安装说明)。安装包和校验文件仅保存在打包机器的 `dist/` 目录。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
@@ -26,7 +26,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。2026-12-17 19:00 重制，纳入用量页及四项实机反馈修复。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对 14 项包内文件。未启动、安装或做功能测试。
+- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。2026-12-17 20:01 重制，纳入悬浮筛选、窄柱趋势和小时详情。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对 14 项包内文件。未启动、安装或做功能测试。
 - 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复或导入原版 ZIP。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
 - 当前 11 个一级入口已接入 10 个，剩余本地搜索。设备电量页、独立 AI 对话页、独立翻译页和录屏已排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
