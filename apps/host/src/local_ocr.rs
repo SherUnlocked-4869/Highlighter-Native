@@ -11,7 +11,7 @@ mod windows_ocr;
 pub use image::Image;
 pub(crate) use options::KEY;
 pub use options::Options;
-pub(crate) use paddle::refresh;
+pub(crate) use paddle::{refresh, status};
 pub use resources::{Backend, backend};
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -182,6 +182,12 @@ impl Home {
             ("已关闭", MUTED)
         } else {
             match &self.capture_form.ocr.engine {
+                ocr::Engine::Unknown | ocr::Engine::Paddle(_)
+                    if self.capture_form.ocr.runtime == OCR_FALLBACK =>
+                {
+                    ("Windows OCR", WARN)
+                }
+                ocr::Engine::Unknown if self.capture_form.ocr.runtime == OCR_WARM => ("PaddleOCR v4", OK),
                 ocr::Engine::Unknown => ("本机识字", MUTED),
                 ocr::Engine::Checking => ("检查中", MUTED),
                 ocr::Engine::Paddle(_) => ("PaddleOCR v4", OK),

@@ -270,6 +270,12 @@ pub const TOGGLE_PROXY: usize = 53;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
+pub const OCR_STATUS: usize = 57;
+pub const OCR_STATE_CHANGED: u32 = WM_APP + 135;
+pub const OCR_IDLE: usize = 1;
+pub const OCR_LOADING: usize = 2;
+pub const OCR_WARM: usize = 3;
+pub const OCR_FALLBACK: usize = 4;
 pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
@@ -467,9 +473,10 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     match command {
         STATUS => {}
         OCR_CHANGED => {
-            crate::local_ocr::refresh();
+            crate::local_ocr::refresh(host);
             return 1;
         }
+        OCR_STATUS => return crate::local_ocr::status() as isize,
         TRAY_ON | TRAY_OFF | GAME_ON | GAME_OFF => {
             if unsafe { GetForegroundWindow() } != window {
                 return 0;
@@ -604,6 +611,12 @@ fn home_window() -> Option<HWND> {
                 }
             }
         }
+    }
+}
+
+pub(super) fn notify_ocr() {
+    if let Some(hwnd) = home_window() {
+        unsafe { PostMessageW(hwnd, OCR_STATE_CHANGED, 0, 0); }
     }
 }
 

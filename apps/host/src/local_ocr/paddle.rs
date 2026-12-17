@@ -1,17 +1,18 @@
 //! Exactly one connection per process, no pending image queue. The tray may
 //! prewarm it. A short reuse window in GPUI covers serial document/index jobs.
 use super::{Image, Line, Options, Result, allowed, protocol::*, resources::Package};
-use crate::{settings, ui_process::UiChild};
+use crate::{home, settings, ui_process::UiChild};
 use std::{
     io::{Read, Write},
     sync::{
         Condvar, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::PostMessageW};
 
 const TICK: Duration = Duration::from_millis(32);
 const WARM_IDLE: Duration = Duration::from_secs(300);
@@ -20,6 +21,8 @@ const RETRY: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(120);
 const FAILED: &str = "识字失败，原图已保留";
 static COLD: AtomicBool = AtomicBool::new(true);
+static OWNER: AtomicUsize = AtomicUsize::new(0);
+static STATUS: AtomicUsize = AtomicUsize::new(home::OCR_IDLE);
 static CHANGED: Condvar = Condvar::new();
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
     idle: None,
@@ -33,6 +36,21 @@ struct Cache {
     timer: bool,
 }
 
+// Only the tray reports the state of the screenshot engine. Other callers
+// have separate, short-lived sessions. A notification carries no text.
+fn publish(state: usize) {
+    let owner = OWNER.load(Ordering::Acquire) as HWND;
+    if !owner.is_null() && STATUS.swap(state, Ordering::AcqRel) != state {
+        unsafe {
+            PostMessageW(owner, home::OCR_STATE_CHANGED, 0, 0);
+        }
+    }
+}
+
+pub(crate) fn status() -> usize {
+    STATUS.load(Ordering::Acquire)
+}
+
 fn lock() -> MutexGuard<'static, Cache> {
     CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -43,6 +61,7 @@ fn expire() {
         let delay = deadline.saturating_duration_since(Instant::now());
         if delay.is_zero() {
             cache.idle = None;
+            publish(home::OCR_IDLE);
             break;
         }
         (cache, _) = CHANGED
@@ -78,6 +97,7 @@ impl Cache {
         let (child, package) = match cached {
             Some((child, _)) => (child, None),
             None => {
+                publish(home::OCR_LOADING);
                 let package = Package::open(cancel)?;
                 allowed(cancel).ok()?;
                 let child = UiChild::spawn(&package.exe, &[ARG], true).ok()?;
@@ -97,9 +117,17 @@ impl Cache {
         let result = self.request(image, cancel);
         if result.is_some() {
             self.retry_at = None;
+            publish(if self.idle.is_some() {
+                home::OCR_WARM
+            } else {
+                home::OCR_IDLE
+            });
         } else if !cancel.load(Ordering::Acquire) {
             // A failed initialization should not relaunch for every history item.
             self.retry_at = Some(Instant::now() + RETRY);
+            publish(home::OCR_FALLBACK);
+        } else {
+            publish(home::OCR_IDLE);
         }
         if self.idle.is_none() {
             CHANGED.notify_one();
@@ -219,9 +247,11 @@ pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Option<Result<Vec
 
 // Called only by the production host at startup and on settings changes.
 // Never wait for another user's OCR action on the message thread.
-pub(crate) fn refresh() {
-    let cold = !settings::enabled(settings::OCR) || !Options::load().hot_start;
-    if COLD.swap(cold, Ordering::AcqRel) == cold {
+pub(crate) fn refresh(host: HWND) {
+    let first = OWNER.swap(host as usize, Ordering::AcqRel) == 0;
+    let enabled = settings::enabled(settings::OCR);
+    let cold = !enabled || !Options::load().hot_start;
+    if COLD.swap(cold, Ordering::AcqRel) == cold && (first || enabled) {
         return;
     }
     let _ = thread::Builder::new().name("ocr-startup".into()).spawn(|| {
@@ -229,6 +259,7 @@ pub(crate) fn refresh() {
         cache.retry_at = None;
         if COLD.load(Ordering::Acquire) {
             cache.idle = None;
+            publish(home::OCR_IDLE);
             CHANGED.notify_one();
         } else {
             cache.run(None, &COLD);

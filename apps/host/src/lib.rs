@@ -502,6 +502,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
             }
             surface::OCR_READY => surface::complete_ocr(),
+            home::OCR_STATE_CHANGED => home::notify_ocr(),
             tools::ARRIVAL => tools::incoming(hwnd),
             tools::RECEIPT => tools::poll(hwnd),
             tools::GESTURE => tools::gesture_event(hwnd),
@@ -758,7 +759,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if real_tray {
             preferences::restore(hwnd);
             proxy::startup();
-            local_ocr::refresh();
+            local_ocr::refresh(hwnd);
             if settings::enabled(settings::GAME) {
                 tools::game_mode(hwnd, true);
             }

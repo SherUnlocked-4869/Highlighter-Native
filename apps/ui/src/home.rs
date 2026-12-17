@@ -731,6 +731,9 @@ impl Home {
     }
     fn request(w: &Window, cmd: usize) -> usize {
         let Some(window) = handle(w) else { return 0 };
+        Self::request_from(window, cmd)
+    }
+    fn request_from(window: HWND, cmd: usize) -> usize {
         let mut result = 0;
         unsafe {
             let host = FindWindowW(platform_win::HOST, std::ptr::null());

@@ -16,6 +16,7 @@ pub(super) enum Engine {
 
 pub(super) struct Settings {
     pub(super) engine: Engine,
+    pub(super) runtime: usize,
     pub(super) pending_hit: Option<&'static str>,
     pub(super) confidence: Entity<input::TextInput>,
     after: AfterOcr,
@@ -29,8 +30,20 @@ impl Settings {
             home.edit_confidence(0, w, cx);
         })
         .detach();
+        // Keep the status row current without polling or disturbing a
+        // partially typed confidence value when the worker starts or expires.
+        if let Some(window) = handle(w) {
+            let owner = window as usize;
+            updates::listen(w, OCR_STATE_CHANGED, cx, move |home, cx| {
+                home.capture_form.ocr.runtime = Home::request_from(owner as HWND, OCR_STATUS);
+                if matches!(home.page, 0 | 3 | 4) {
+                    cx.notify();
+                }
+            });
+        }
         Self {
             engine: Engine::Unknown,
+            runtime: Home::request(w, OCR_STATUS),
             pending_hit: None,
             confidence,
             after: AfterOcr::load(),
@@ -91,7 +104,13 @@ impl Home {
             return;
         }
         // Reopening the active tab can start a new request before blur runs.
-        if self.capture_form.ocr.confidence.focus_handle(cx).is_focused(w) {
+        if self
+            .capture_form
+            .ocr
+            .confidence
+            .focus_handle(cx)
+            .is_focused(w)
+        {
             self.edit_confidence(0, w, cx);
         }
         self.capture_form.ocr.engine = Engine::Checking;
@@ -107,6 +126,7 @@ impl Home {
             let _ = home.update_in(cx, |home, w, cx| {
                 let settings = &mut home.capture_form.ocr;
                 settings.engine = engine;
+                settings.runtime = Home::request(w, OCR_STATUS);
                 if let Engine::Paddle(options) = settings.engine {
                     settings.show_confidence(options.min_confidence, w, cx);
                 }
@@ -235,6 +255,16 @@ impl Home {
 
     fn paddle_rows(&self, options: Options, cx: &Context<Self>) -> Div {
         const MODEL: &str = "PaddleOCR v4 中英移动版";
+        let (state, detail, color) = match self.capture_form.ocr.runtime {
+            OCR_LOADING => ("加载中", "正在加载截图识别模型", 0x52667b),
+            OCR_WARM => ("准备就绪", "截图识别模型已加载", 0x36865e),
+            OCR_FALLBACK => (
+                "已回退",
+                "上次加载或识别失败，截图暂用 Windows OCR。稍后识别时自动重试。",
+                0xa15d12,
+            ),
+            _ => ("可用", "本地模型资源已就绪", 0x36865e),
+        };
         let model = control("ocr-model", MODEL, false)
             .aria_label(format!("{} · {}", tr("识别模型"), tr(MODEL)))
             .justify_between()
@@ -271,8 +301,8 @@ impl Home {
             )
             .child(
                 self.spot("运行状态", entry(false))
-                    .child(general::label("运行状态", "本地模型资源已就绪"))
-                    .child(note("可用").text_color(rgb(0x36865e))),
+                    .child(general::label("运行状态", detail))
+                    .child(note(state).text_color(rgb(color))),
             )
             .child(toggle(
                 "文字方向检测",
