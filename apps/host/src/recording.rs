@@ -2,6 +2,7 @@
 //! Windows Graphics Capture and encode it as video-only WebM through FFmpeg.
 //! The recorder runs only in the resident host; UI processes ask for start/stop/status.
 mod wgc;
+mod audio;
 use crate::{
     STATE,
     home::{RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
@@ -578,6 +579,17 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         "high" => "28",
         _ => "34",
     };
+    let audio_enabled = settings.audio_system;
+    let audio_wav = output.with_extension("audio.wav");
+    let video_path = if audio_enabled {
+        output.with_extension("video.webm")
+    } else {
+        output.clone()
+    };
+    let _ = fs::remove_file(&video_path);
+    if audio_enabled {
+        let _ = fs::remove_file(&audio_wav);
+    }
     let args = vec![
         "-y".to_owned(),
         "-hide_banner".to_owned(),
@@ -610,7 +622,7 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         "yuv420p".to_owned(),
         "-f".to_owned(),
         "webm".to_owned(),
-        output.to_string_lossy().into_owned(),
+        video_path.to_string_lossy().into_owned(),
     ];
     let mut command = Command::new(&ffmpeg);
     command
@@ -633,6 +645,8 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         let _ = child.wait();
         let _ = capture.join();
         let _ = fs::remove_file(&output);
+        let _ = fs::remove_file(&video_path);
+        let _ = fs::remove_file(&audio_wav);
         return Err(ERROR_ENCODER);
     };
     {
@@ -644,6 +658,17 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
     }
     let frame_time = Duration::from_secs_f64(1.0 / f64::from(fps));
     let paused = rec.paused.clone();
+    let audio_thread = if audio_enabled {
+        let wav = audio_wav.clone();
+        let stop_audio = stop.clone();
+        let paused_audio = paused.clone();
+        thread::Builder::new()
+            .name("highlighter-wasapi".into())
+            .spawn(move || audio::loopback(&wav, stop_audio, paused_audio))
+            .ok()
+    } else {
+        None
+    };
     let mut active_since = Instant::now();
     let mut accumulated = Duration::ZERO;
     let mut paused_at: Option<Instant> = None;
@@ -743,23 +768,74 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
     drop(stdin);
     let encoded = child.wait().map(|status| status.success()).unwrap_or(false);
     let _ = capture.join();
+    let audio_ok = audio_thread
+        .and_then(|handle| handle.join().ok())
+        .and_then(Result::ok)
+        .is_some();
     if let Some(code) = failure {
+        let _ = fs::remove_file(&video_path);
+        let _ = fs::remove_file(&audio_wav);
         let _ = fs::remove_file(&output);
         return Err(code);
     }
     if !encoded && frames_written == 0 {
-        let _ = fs::remove_file(&output);
+        let _ = fs::remove_file(&video_path);
+        let _ = fs::remove_file(&audio_wav);
         return Ok(RecordOutcome::Cancelled);
     }
     if !encoded {
-        let _ = fs::remove_file(&output);
+        let _ = fs::remove_file(&video_path);
+        let _ = fs::remove_file(&audio_wav);
         return Err(ERROR_ENCODER);
     }
-    if !output.is_file() || fs::metadata(&output).map_or(true, |m| m.len() == 0) {
-        let _ = fs::remove_file(&output);
+    if !video_path.is_file() || fs::metadata(&video_path).map_or(true, |m| m.len() == 0) {
+        let _ = fs::remove_file(&video_path);
+        let _ = fs::remove_file(&audio_wav);
         return Err(ERROR_ENCODER);
     }
+    if audio_enabled
+        && audio_ok
+        && fs::metadata(&audio_wav).map(|meta| meta.len() > 44).unwrap_or(false)
+    {
+        let _ = fs::remove_file(&output);
+        if mux_audio(&ffmpeg, &video_path, &audio_wav, &output) {
+            let _ = fs::remove_file(&video_path);
+            let _ = fs::remove_file(&audio_wav);
+            return Ok(RecordOutcome::Saved(elapsed));
+        }
+        let _ = fs::remove_file(&output);
+    }
+    if video_path != output {
+        let _ = fs::remove_file(&output);
+        if fs::rename(&video_path, &output).is_err() {
+            let _ = fs::remove_file(&video_path);
+            let _ = fs::remove_file(&audio_wav);
+            return Err(ERROR_ENCODER);
+        }
+    }
+    let _ = fs::remove_file(&audio_wav);
     Ok(RecordOutcome::Saved(elapsed))
+}
+
+fn mux_audio(ffmpeg: &Path, video: &Path, audio: &Path, output: &Path) -> bool {
+    let status = Command::new(ffmpeg)
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
+        .arg("-i")
+        .arg(video)
+        .arg("-i")
+        .arg(audio)
+        .args([
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "libvorbis",
+            "-q:a", "5",
+        ])
+        .arg(output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    status.map(|status| status.success()).unwrap_or(false)
+        && output.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
 }
 
 #[cfg(test)]

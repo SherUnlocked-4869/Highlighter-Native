@@ -18,8 +18,13 @@ pub struct RecordingSettings {
     pub frame_rate: u32,
     pub quality: String,
     pub countdown: u32,
+    #[serde(default = "default_audio_system")]
+    pub audio_system: bool,
     pub save_directory: String,
     pub last_display_id: String,
+}
+fn default_audio_system() -> bool {
+    true
 }
 impl Default for RecordingSettings {
     fn default() -> Self {
@@ -27,6 +32,7 @@ impl Default for RecordingSettings {
             frame_rate: DEFAULT_FRAME_RATE,
             quality: DEFAULT_QUALITY.to_owned(),
             countdown: DEFAULT_COUNTDOWN,
+            audio_system: true,
             save_directory: String::new(),
             last_display_id: String::new(),
         }
@@ -115,6 +121,7 @@ mod tests {
         assert_eq!(value.frame_rate, 24);
         assert_eq!(value.quality, "standard");
         assert_eq!(value.countdown, 3);
+        assert!(value.audio_system);
         assert!(validate(value.clone()).is_some());
         let mut bad = value.clone();
         bad.frame_rate = 99;
@@ -130,5 +137,11 @@ mod tests {
         assert_eq!(quality_key("ultra"), "极高画质");
         assert_eq!(frame_rate_key(60), "60 帧/秒");
         assert_eq!(countdown_key(0), "无倒计时");
+        let legacy: RecordingSettings = serde_json::from_str(
+            r#"{"frame_rate":30,"quality":"high","countdown":0,"save_directory":"","last_display_id":""}"#,
+        )
+        .unwrap();
+        assert!(legacy.audio_system);
+        assert_eq!(legacy.frame_rate, 30);
     }
 }

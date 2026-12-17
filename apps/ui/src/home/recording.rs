@@ -274,6 +274,12 @@ impl Page {
         self.save_settings(next, cx);
     }
 
+    fn toggle_audio_system(&mut self, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        next.audio_system = !self.settings.audio_system;
+        self.save_settings(next, cx);
+    }
+
     fn start_recording(&mut self, cx: &mut Context<Self>) {
         if self.status.active() {
             self.message = Some(tr("已有录制正在进行").to_owned());
@@ -670,6 +676,16 @@ impl Render for Page {
                     ),
             )
             .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e8d6}"))
+                    .child(general::label("系统声音", "通过 WASAPI 回环录制默认播放设备；不含麦克风/混音，失败时回退无声"))
+                    .child(
+                        switch("record-system-audio", "系统声音", self.settings.audio_system)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_audio_system(cx))),
+                    ),
+            )
+            .child(
                 toolbar::entry(true)
                     .child(icon("\u{e823}"))
                     .child(general::label("倒计时", "点击开始到实际录制前的准备时间；期间可以停止"))
@@ -681,7 +697,7 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
-            .child(note("首批录制仅采集所选显示器的画面，不含系统声音或麦克风；暂停、区域/窗口录制、录制历史、预览与后期裁剪暂未接入。输出为 video-only WebM。"))
+            .child(note("首批录制采集所选显示器的画面，并可通过 WASAPI 回环录制默认播放设备的系统声音（默认开启）；不含麦克风或混音，采集失败时会回退为无声视频。区域/窗口录制、录制项目、剪辑导出与音频轨道编辑暂未接入。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
         let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
@@ -739,7 +755,7 @@ impl Render for Page {
             .flex_col()
             .gap(px(10.))
             .track_focus(&self.focus)
-            .child(note("先选择显示器、帧率、画质与倒计时，再开始录制。首批仅录制画面并依赖本机 FFmpeg 编码 WebM。"))
+            .child(note("先选择显示器、帧率、画质、系统声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音可选。"))
             .when_some(self.message.clone(), |page, message| {
                 page.child(div().px(px(4.)).child(note(message).text_color(rgb(0xb42318))))
             })
