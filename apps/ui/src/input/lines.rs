@@ -22,6 +22,12 @@ pub(super) struct Lines {
     visible: Vec<Line>,
 }
 impl Lines {
+    pub(super) fn reveal_caret(&mut self) {
+        // Repeating an external selection must undo manual wheel scrolling
+        // even when the text and caret offset did not change.
+        self.last = None;
+    }
+
     fn height(&self) -> Pixels {
         if self.flow.is_some() {
             composer::HEIGHT

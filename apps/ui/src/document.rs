@@ -91,6 +91,9 @@ struct Row {
     kind: Kind,
     rect: Option<Rect>,
     text: String,
+    // Keep the editor text when toggling a block's type, but never put
+    // hidden paragraph or formula text into an exported image caption.
+    figure_caption: bool,
     locations: Option<local::Mapping>,
     editor: Option<Entity<input::TextInput>>,
     picture: Option<Arc<RenderImage>>,
@@ -355,7 +358,11 @@ impl Document {
                     self.regions[row.region].source,
                     Block {
                         kind: row.kind,
-                        text: row.value(cx).to_owned(),
+                        text: if row.kind == Kind::Figure && !row.figure_caption {
+                            String::new()
+                        } else {
+                            row.value(cx).to_owned()
+                        },
                         rect: row.rect,
                     },
                 )

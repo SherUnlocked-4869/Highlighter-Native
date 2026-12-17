@@ -42,6 +42,7 @@ impl Document {
                 kind: block.kind,
                 rect: block.rect,
                 text: block.text,
+                figure_caption: block.kind == Kind::Figure,
                 locations: None,
                 editor: None,
                 picture: None,
@@ -90,6 +91,7 @@ impl Document {
             row.text = editor.read(cx).query().to_owned();
         }
         row.kind = KINDS[kind];
+        row.figure_caption = false;
         row.expanded = false;
         self.list.remeasure_items(index..index + 1);
         self.select(id, cx);

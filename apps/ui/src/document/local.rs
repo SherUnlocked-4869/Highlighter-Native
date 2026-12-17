@@ -137,7 +137,8 @@ pub(super) fn read(
         .Lines()
         .ok()?;
     let mut mapping = Mapping::default();
-    for n in 0..lines.Size().ok()? {
+    let count = lines.Size().ok()?;
+    for n in 0..count {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -157,7 +158,7 @@ pub(super) fn read(
         }
     }
     // Always retain the complete editable paragraph on dense pages.
-    if mapping.original.len() > 98_304 || lines.Size().ok()? > 2048 {
+    if mapping.original.len() > 98_304 || count > 2048 {
         mapping.lines.clear();
     }
     Some(mapping)
