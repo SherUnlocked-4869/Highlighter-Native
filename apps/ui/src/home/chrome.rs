@@ -45,7 +45,7 @@ fn cell(label: &'static str, value: impl Into<SharedString>, tone: u32, gap: f32
                 .border_color(rgb(LINE))
         })
         .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tone)))
-        .child(div().flex_none().child(label))
+        .child(div().flex_none().child(tr(label)))
         .child(
             div()
                 .min_w_0()
@@ -65,7 +65,7 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(title)
+        .aria_label(tr(title))
         .tab_index(0)
         .cursor_pointer()
         .flex_none()
@@ -155,19 +155,23 @@ impl Home {
             self.rail_model.clone()
         };
         let model = model.unwrap_or_else(|| "读取失败".to_owned());
-        let tone = if matches!(model.as_str(), "读取失败" | "未配置") {
-            WARN
-        } else {
-            ACCENT
+        let (model, tone) = match model.as_str() {
+            "读取失败" | "未配置" => (tr(&model).to_owned(), WARN),
+            _ => (model, ACCENT),
         };
         // Host replies carry conflict and availability flags in the high
         // bits. Count saved key chords independent of registration status.
         let configured = self.keys.iter().filter(|&&key| key as u32 != 0).count();
         let readable = self.states != 0 && self.keys.iter().all(|key| *key != 0);
         let keys = if readable {
-            format!("{configured}/{} 已配置", KEY_COMMANDS.len())
+            platform_win::tr_format!(
+                "{configured}/{} 已配置",
+                "{configured}/{} set",
+                "{configured}/{} 已設定",
+                KEY_COMMANDS.len()
+            )
         } else {
-            "读取失败".to_owned()
+            tr("读取失败").to_owned()
         };
         let key_tone = if !readable || configured == 0 {
             WARN
@@ -204,6 +208,7 @@ impl Home {
             .border_color(rgb(LINE))
             .bg(rgb(0xeff3f8));
         for (i, &label) in labels.iter().enumerate() {
+            let label = tr(label);
             let active = self.tab == i;
             let tab = div()
                 .id(("home-tab", page * 8 + i))
@@ -256,7 +261,7 @@ impl Home {
         } else {
             px(224.)
         };
-        let narrow = width - sidebar - px(48.) < px(560.);
+        let narrow = width - sidebar - px(48.) < px(platform_win::locale::pick(560., 720., 560.));
         let shortcuts = self.tab == SHORTCUTS_TAB;
         let mut list = div()
             .flex()
@@ -290,6 +295,7 @@ impl Home {
                 .text_size(px(14.))
                 .hover(|s| s.bg(rgb(0xf2f6fb)).border_color(rgb(0xcdd8e5)));
             row = self.spot(label, row);
+            let (label, detail) = (tr(label), tr(detail));
             if shortcuts {
                 row = row.child(mark).child(div().flex_1().min_w_0().child(label));
             } else {
@@ -310,7 +316,7 @@ impl Home {
                 let launch = div()
                     .id(("home-action", cmd))
                     .role(Role::Button)
-                    .aria_label(format!("{label}，{detail}"))
+                    .aria_label(format!("{label} · {detail}"))
                     .tab_index(0)
                     .flex_1()
                     .min_w_0()
@@ -356,7 +362,7 @@ impl Home {
                     .text_size(px(13.))
                     .text_color(rgb(MUTED))
                     .mb(px(20.))
-                    .child(description),
+                    .child(tr(description)),
             )
             .child(self.page_tabs(&TABS, cx))
             .child(
@@ -364,7 +370,7 @@ impl Home {
                     .mb(px(12.))
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(TABS[self.tab]),
+                    .child(tr(TABS[self.tab])),
             )
             .child(list)
     }

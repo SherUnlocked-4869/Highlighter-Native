@@ -904,6 +904,7 @@ impl Home {
             .py(px(6.));
         for page in [0, 6, 1, 2, 7, 3, 4, 8, 5] {
             let (label, mark) = PAGES[page];
+            let label = tr(label);
             if matches!(page, 1 | 7 | 6) {
                 nav = nav.child(
                     div()
@@ -913,11 +914,11 @@ impl Home {
                         .text_size(px(10.5))
                         .text_color(rgb(0x7c899a))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(match page {
+                        .child(tr(match page {
                             1 => "工具设置",
                             6 => "工具箱",
                             _ => "设置",
-                        }),
+                        })),
                 );
             }
             let active = page == self.page;
@@ -928,18 +929,18 @@ impl Home {
                     .aria_label(label)
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(platform_win::locale::pick(10., 8., 10.)))
                     .h(px(if general::compact() { 34. } else { 40. }))
                     .my(px(2.))
                     .when(page == 5, |v| {
                         v.mt(px(14.)).border_t_1().border_color(rgb(0xd9e2ee))
                     })
-                    .px(px(12.))
+                    .px(px(platform_win::locale::pick(12., 10., 12.)))
                     .rounded_md()
                     .cursor_pointer()
                     .text_size(px(13.5))
                     .child(icon(mark))
-                    .child(label)
+                    .child(div().flex_1().min_w_0().text_ellipsis().child(label))
                     .when(active, |v| {
                         v.bg(rgb(0xffffff))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1070,7 +1071,7 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.general.apply(w);
-        let heading = PAGES[self.page].0;
+        let heading = tr(PAGES[self.page].0);
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
             .flex_1()
@@ -1160,7 +1161,7 @@ impl Render for Home {
                             .track_scroll(&self.results_scroll)
                             .top(px(114.))
                             .left(px(10.))
-                            .w(px(310.))
+                            .w(px(platform_win::locale::pick(310., 384., 310.)))
                             .p(px(6.))
                             .rounded_md()
                             .shadow_lg()
@@ -1219,7 +1220,7 @@ impl Render for Home {
                                 .rounded_lg()
                                 .bg(rgb(0x24364b))
                                 .text_color(rgb(0xffffff))
-                                .child(format!("将在 {seconds} 秒后截图")),
+                                .child(platform_win::tr_format!("将在 {seconds} 秒后截图", "Capturing in {seconds} seconds", "將在 {seconds} 秒後截圖")),
                         ),
                 )
             })
