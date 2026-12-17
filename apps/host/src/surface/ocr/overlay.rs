@@ -37,13 +37,41 @@ fn draw(dc: HDC, rect: &mut RECT, text: &[u16], flags: u32) -> i32 {
         )
     }
 }
+// Trailing whitespace never draws, but DT_CALCRECT still adds its advance to
+// the measured width. Trim it only for this overlay pass so the visible line
+// can use the largest font that fits; the OCR result text itself is untouched.
+fn display(text: &[u16]) -> &[u16] {
+    let (mut end, mut keep) = (0, 0);
+    for ch in char::decode_utf16(text.iter().copied()) {
+        match ch {
+            Ok(ch) => {
+                end += ch.len_utf16();
+                if !ch.is_whitespace() {
+                    keep = end;
+                }
+            }
+            Err(_) => {
+                end += 1;
+                keep = end;
+            }
+        }
+    }
+    &text[..keep]
+}
+
 fn original(dc: HDC, mut r: RECT, text: &[u16]) {
     if r.bottom - r.top < 8 || r.right <= r.left {
         return;
     }
-    // Never replace a small but complete source line with clipped OCR.
-    let mut needed = r;
+    let text = display(text);
+    if text.is_empty() {
+        return;
+    }
+    // Never replace a small but complete source line with clipped OCR. Try
+    // the caller's 18px caption font first, then shrink through the shared
+    // sizes until the whole line is measured inside its immutable rectangle.
     let flags = DT_LEFT | DT_SINGLELINE;
+    let mut needed = r;
     if draw(dc, &mut needed, text, flags | DT_CALCRECT) > 0
         && needed.right <= r.right
         && needed.bottom <= r.bottom
@@ -52,7 +80,42 @@ fn original(dc: HDC, mut r: RECT, text: &[u16]) {
             FillRect(dc, &r, GetStockObject(DC_BRUSH));
         }
         draw(dc, &mut r, text, flags | DT_VCENTER);
+        return;
     }
+    FONTS.with(|fonts| {
+        for (index, size) in SIZES.into_iter().enumerate() {
+            if size >= 18 {
+                continue;
+            }
+            let font = fonts.0[index];
+            if font.is_null() {
+                continue;
+            }
+            let previous = unsafe { SelectObject(dc, font) };
+            if previous.is_null() {
+                continue;
+            }
+            let mut needed = r;
+            let fits = draw(dc, &mut needed, text, flags | DT_CALCRECT) > 0
+                && needed.right <= r.right
+                && needed.bottom <= r.bottom;
+            if fits {
+                unsafe {
+                    FillRect(dc, &r, GetStockObject(DC_BRUSH));
+                }
+                let mut body = r;
+                draw(dc, &mut body, text, flags | DT_VCENTER);
+            }
+            // Always restore so the next line again starts from the caller's
+            // caption font instead of this candidate's size.
+            unsafe {
+                SelectObject(dc, previous);
+            }
+            if fits {
+                return;
+            }
+        }
+    });
 }
 
 fn vertical(dc: HDC, r: RECT, inner: RECT, step: i32, text: &[u16]) -> bool {
