@@ -79,26 +79,28 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪保存结果，未保存");
     }
-    let archive = !pdf
-        && gallery::enabled()
-        && CANVASES.with_borrow(|all| {
-            all.get(&hwnd)
-                .is_some_and(|c| !c.pinned && !c.editor.skip_history)
-        });
+    let archive = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        if pdf || c.pinned || c.editor.skip_history || !gallery::enabled() {
+            return None;
+        }
+        Some(if c.editor.whiteboard {
+            gallery::Source::Canvas
+        } else if path.is_some() {
+            gallery::Source::SaveAs
+        } else {
+            gallery::Source::Quick
+        })
+    });
     match thread::Builder::new()
         .name("save-capture".into())
         .spawn(move || {
             let image = if pdf { image.opaque() } else { image };
-            let source = if path.is_some() {
-                gallery::Source::SaveAs
-            } else {
-                gallery::Source::Quick
-            };
             match path {
                 Some(path) => file::write(&image, path, pdf),
                 None => write(&image),
             }?;
-            if archive {
+            if let Some(source) = archive {
                 gallery::saved(&image, source);
             }
             Ok(None)

@@ -28,7 +28,7 @@ impl Writes {
     // and explicitly skipped captures bypass both writes in the caller.
     pub(in crate::surface) fn for_copy(host: HWND, source: Source) -> Self {
         let folder = if crate::settings::enabled(crate::settings::AUTO_SAVE_COPY)
-            && matches!(source, Source::Region | Source::Focus)
+            && matches!(source, Source::Region | Source::Focus | Source::Canvas)
         {
             crate::settings::output::preferred().transpose()
         } else {

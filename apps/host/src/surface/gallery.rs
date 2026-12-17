@@ -51,15 +51,17 @@ pub enum Source {
     Quick,
     SaveAs,
     History,
+    Canvas,
 }
 impl Source {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Region,
         Self::Long,
         Self::Focus,
         Self::Quick,
         Self::SaveAs,
         Self::History,
+        Self::Canvas,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -69,6 +71,7 @@ impl Source {
             Self::Quick => "快速保存",
             Self::SaveAs => "另存为",
             Self::History => "历史编辑",
+            Self::Canvas => "全屏画布",
         }
     }
     fn code(self) -> &'static str {
@@ -79,6 +82,7 @@ impl Source {
             Self::Quick => "quick",
             Self::SaveAs => "save",
             Self::History => "edit",
+            Self::Canvas => "canvas",
         }
     }
 }
