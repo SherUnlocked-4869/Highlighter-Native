@@ -63,7 +63,7 @@ impl Drop for Sha256 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Stamp {
     pub bytes: u64,
-    modified: SystemTime,
+    pub modified: SystemTime,
 }
 fn stamp(meta: fs::Metadata) -> io::Result<Stamp> {
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
@@ -243,12 +243,12 @@ impl Library {
 
     pub fn copy(
         &self,
-        journal: &mut pending::Writer,
+        mut copy_file: impl FnMut(Module, &str, &Path, &Stamp) -> Result<[u8; 32], &'static str>,
         entries: &mut Vec<Entry>,
         cancel: &AtomicBool,
     ) -> Result<(), &'static str> {
         for (name, (path, meta)) in &self.files {
-            let hash = journal.copy(self.module, name, path, meta, cancel)?;
+            let hash = copy_file(self.module, name, path, meta)?;
             entries.push(Entry {
                 module: self.module,
                 name: name.clone(),
@@ -287,6 +287,27 @@ pub(super) fn stream(
     expected: Option<[u8; 32]>,
     cancel: &AtomicBool,
 ) -> Result<[u8; 32], &'static str> {
+    let hash = stream_into(path, meta, expected, cancel, |block| {
+        if let Some(out) = output.as_deref_mut() {
+            out.write_all(block).map_err(|_| COPY)?;
+        }
+        Ok(())
+    })?;
+    if let Some(out) = output {
+        out.set_modified(meta.modified)
+            .and_then(|_| out.sync_all())
+            .map_err(|_| COPY)?;
+    }
+    Ok(hash)
+}
+
+pub(super) fn stream_into(
+    path: &Path,
+    meta: &Stamp,
+    expected: Option<[u8; 32]>,
+    cancel: &AtomicBool,
+    mut consume: impl FnMut(&[u8]) -> Result<(), &'static str>,
+) -> Result<[u8; 32], &'static str> {
     checkpoint(cancel)?;
     let reason = if expected.is_some() { DAMAGED } else { CHANGED };
     let mut input = open(path).map_err(|_| reason)?;
@@ -295,26 +316,19 @@ pub(super) fn stream(
         return Err(reason);
     }
     let mut hasher = Sha256::new()?;
-    let mut block = [0u8; 64 * 1024];
+    let mut block = Zeroizing::new([0u8; 64 * 1024]);
     let mut left = meta.bytes;
     while left > 0 {
         checkpoint(cancel)?;
         let n = left.min(block.len() as u64) as usize;
         input.read_exact(&mut block[..n]).map_err(|_| reason)?;
         hasher.update(&block[..n])?;
-        if let Some(out) = output.as_deref_mut() {
-            out.write_all(&block[..n]).map_err(|_| COPY)?;
-        }
+        consume(&block[..n])?;
         left -= n as u64;
     }
     let hash = hasher.finish()?;
     if expected.is_some_and(|digest| hash != digest) {
         return Err(DAMAGED);
-    }
-    if let Some(out) = output {
-        out.set_modified(meta.modified)
-            .and_then(|_| out.sync_all())
-            .map_err(|_| COPY)?;
     }
     Ok(hash)
 }

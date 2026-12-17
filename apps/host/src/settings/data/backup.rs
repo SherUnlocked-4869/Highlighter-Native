@@ -1,4 +1,4 @@
-//! Native directory backups. The account-sealed manifest is written last.
+//! Native directory and single-file backups. The sealed manifest is written last.
 //! The UI may export and inspect, but only the retiring host can publish.
 use super::*;
 use crate::gallery;
@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
+mod archive;
 mod files;
 mod pending;
 use files::{Library, Stage, Stamp};
@@ -161,6 +162,8 @@ pub struct Preview {
     pub modules: Vec<Summary>,
     pub external: bool,
     pub total: u64,
+    // Account-sealed, kept only for the current preview and private restore pipe.
+    archive: Option<Vec<u8>>,
 }
 impl Preview {
     fn new(path: PathBuf, info: &Manifest, sealed: &[u8]) -> Result<Self, &'static str> {
@@ -198,6 +201,7 @@ impl Preview {
             .collect();
         Ok(Self {
             path,
+            archive: None,
             modules,
             external: info.external,
             format: info.format,
@@ -219,8 +223,23 @@ impl Preview {
             .iter()
             .any(|s| s.module != Module::Settings && s.count > 0)
     }
+    pub fn is_archive(&self) -> bool {
+        self.archive.is_some()
+    }
+    pub fn recheck(self, cancel: &AtomicBool) -> Result<Inspection, &'static str> {
+        if let Some(ticket) = self.archive {
+            archive::inspect(&self.path, archive::Access::Ticket(&ticket), cancel)
+        } else {
+            inspect(&self.path, cancel)
+        }
+    }
     pub fn open(&self) -> Result<(), &'static str> {
-        let path = gallery::checked_local(&self.path).map_err(|_| LOCAL)?;
+        let folder = if self.is_archive() {
+            self.path.parent().ok_or(LOCAL)?
+        } else {
+            &self.path
+        };
+        let path = gallery::checked_local(folder).map_err(|_| LOCAL)?;
         let _guard = files::lock(&path).map_err(|_| INVALID)?;
         open_directory(&path)
     }
@@ -254,6 +273,34 @@ pub fn create(
     target: &Path,
     modules: Vec<Module>,
     external: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<Preview, &'static str> {
+    create_backup(target, modules, external, None, cancel)
+}
+
+pub fn export_archive(
+    target: &Path,
+    modules: Vec<Module>,
+    external: Option<&Path>,
+    password: &str,
+    cancel: &AtomicBool,
+) -> Result<Preview, &'static str> {
+    create_backup(target, modules, external, Some(password), cancel)
+}
+
+pub fn inspect_archive(
+    path: &Path,
+    password: &str,
+    cancel: &AtomicBool,
+) -> Result<Inspection, &'static str> {
+    archive::inspect(path, archive::Access::Password(password), cancel)
+}
+
+fn create_backup(
+    target: &Path,
+    modules: Vec<Module>,
+    external: Option<&Path>,
+    archive_password: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Preview, &'static str> {
     if modules.is_empty() {
@@ -310,10 +357,23 @@ pub fn create(
     files::space(&target, sources.iter().flat_map(|lib| lib.sizes()))?;
     checkpoint(cancel)?;
     let path = target.join(backup_name());
+    if let Some(password) = archive_password {
+        return archive::write(
+            path.with_extension("hnbackup"),
+            sources,
+            info,
+            password,
+            cancel,
+        );
+    }
     let mut stage = Stage::new(path.clone(), true)?;
     let mut journal = pending::Writer::start(&mut stage, &sources)?;
     for library in sources {
-        library.copy(&mut journal, &mut info.files, cancel)?;
+        library.copy(
+            |module, name, path, meta| journal.copy(module, name, path, meta, cancel),
+            &mut info.files,
+            cancel,
+        )?;
     }
     info.validate()?;
     checkpoint(cancel)?;
@@ -363,6 +423,8 @@ pub(crate) struct Restore {
     source: PathBuf,
     dest: Option<PathBuf>,
     checksum: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive: Option<Vec<u8>>,
 }
 
 fn check_destination(source: &Path, path: &Path) -> Result<(), &'static str> {
@@ -392,6 +454,7 @@ pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &
     let request = Restore {
         source: preview.path.clone(),
         checksum: preview.checksum.clone(),
+        archive: preview.archive.clone(),
         dest,
     };
     let bytes = serde_json::to_vec(&request).map_err(|_| INVALID)?;
@@ -443,9 +506,18 @@ pub(super) fn migrate(dest: &Path) -> Result<(), &'static str> {
 // After the UI, clipboard and gallery writers stop, re-open the exact
 // manifest the user approved. An empty module never clears existing data.
 pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
-    let source = gallery::checked_local(&request.source).map_err(|_| LOCAL)?;
-    let _guard = files::lock(&source).map_err(|_| INVALID)?;
-    let (info, preview) = load(&source)?;
+    let _guard;
+    let (info, preview, mut archive) = if let Some(ticket) = request.archive {
+        let (info, preview, reader) =
+            archive::load(&request.source, archive::Access::Ticket(&ticket))?;
+        (info, preview, Some(reader))
+    } else {
+        let source = gallery::checked_local(&request.source).map_err(|_| LOCAL)?;
+        _guard = files::lock(&source).map_err(|_| INVALID)?;
+        let (info, preview) = load(&source)?;
+        (info, preview, None)
+    };
+    let source = &preview.path;
     if preview.checksum != request.checksum || preview.needs_folder() != request.dest.is_some() {
         return Err("备份已变化，请重新预览后再恢复。");
     }
@@ -454,11 +526,19 @@ pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
     }
     let Some(dest) = request.dest else {
         let values = info.settings.as_ref().ok_or("备份中没有可恢复的数据。")?;
+        if let Some(reader) = archive.as_mut() {
+            reader.transfer(&info, None, &AtomicBool::new(false))?;
+        }
         return profile::publish(None, Some(values), false);
     };
-    check_destination(&source, &dest)?;
+    check_destination(source, &dest)?;
     let mut stage = Stage::new(dest.clone(), false)?;
-    info.transfer(&source, Some(&mut stage), &AtomicBool::new(false))?;
+    let cancel = AtomicBool::new(false);
+    if let Some(reader) = archive.as_mut() {
+        reader.transfer(&info, Some(&mut stage), &cancel)?;
+    } else {
+        info.transfer(source, Some(&mut stage), &cancel)?;
+    }
     preserve(&mut stage, Some(&info))?;
     profile::publish(
         Some(&dest),

@@ -7,6 +7,17 @@ use zeroize::Zeroize;
 pub(crate) struct Blob(CRYPT_INTEGER_BLOB);
 impl Blob {
     pub(crate) fn transform(input: &[u8], seal: bool) -> io::Result<Self> {
+        Self::with_entropy(input, seal, &[])
+    }
+    pub(crate) fn with_entropy(input: &[u8], seal: bool, extra: &[u8]) -> io::Result<Self> {
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: extra
+                .len()
+                .try_into()
+                .map_err(|_| io::ErrorKind::InvalidInput)?,
+            pbData: extra.as_ptr().cast_mut(),
+        };
+        let entropy_ptr = if extra.is_empty() { null() } else { &entropy };
         let src = CRYPT_INTEGER_BLOB {
             cbData: input
                 .len()
@@ -20,7 +31,7 @@ impl Blob {
                 CryptProtectData(
                     &src,
                     null(),
-                    null(),
+                    entropy_ptr,
                     null(),
                     null(),
                     CRYPTPROTECT_UI_FORBIDDEN,
@@ -30,7 +41,7 @@ impl Blob {
                 CryptUnprotectData(
                     &src,
                     null_mut(),
-                    null(),
+                    entropy_ptr,
                     null(),
                     null(),
                     CRYPTPROTECT_UI_FORBIDDEN,

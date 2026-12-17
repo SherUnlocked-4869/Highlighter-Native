@@ -73,6 +73,21 @@ fn temporary(path: &Path) -> Result<(File, Identity), &'static str> {
     Ok((file, id?))
 }
 
+// A single-file export needs no journal. Its handle stays exclusive and
+// delete-pending until the authenticated footer has reached disk.
+pub(super) fn single_file(
+    path: &Path,
+    cancel: &AtomicBool,
+    write: impl FnOnce(&mut File) -> Result<Preview, &'static str>,
+) -> Result<Preview, &'static str> {
+    let (mut file, _) = temporary(path)?;
+    let preview = write(&mut file)?;
+    file.sync_all().map_err(|_| OUTPUT)?;
+    checkpoint(cancel)?;
+    disposition(&file, false).map_err(|_| OUTPUT)?;
+    Ok(preview)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Header {
     format: u32,
