@@ -89,13 +89,21 @@ impl Drop for Snapshot {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Content {
+    Render,
+    Finished,
+    Recognition,
+    PinRegion(Area),
+}
+
 impl Snapshot {
     pub(super) fn render(canvas: &Canvas) -> Option<Self> {
-        Self::build(canvas, false, false)
+        Self::build(canvas, Content::Render)
     }
 
     pub(super) fn finished(canvas: &Canvas) -> Option<Self> {
-        Self::build(canvas, true, false)
+        Self::build(canvas, Content::Finished)
     }
 
     pub(super) fn marked(canvas: &Canvas) -> Option<Self> {
@@ -133,31 +141,35 @@ impl Snapshot {
         {
             return None;
         }
-        let mut cropped = Canvas::allocate(
-            Area {
+        // Copy the pin's already flattened pixels straight into the job DIB.
+        // A second full-size canvas is especially expensive on long captures.
+        Self::build(
+            canvas,
+            Content::PinRegion(Area {
                 x: area.x + r.x,
                 y: area.y + r.y,
                 ..area
-            },
-            Some(canvas.dc),
-        )?;
-        cropped.selection = Area { x: 0, y: 0, ..area };
-        cropped.premultiplied = canvas.premultiplied;
-        Self::render(&cropped)
+            }),
+        )
     }
 
     pub(super) fn recognition(canvas: &Canvas) -> Option<Self> {
-        Self::build(canvas, false, true)
+        Self::build(canvas, Content::Recognition)
     }
 
-    fn build(canvas: &Canvas, finished: bool, recognize: bool) -> Option<Self> {
+    fn build(canvas: &Canvas, content: Content) -> Option<Self> {
+        let finished = matches!(content, Content::Finished);
+        let crop = match content {
+            Content::PinRegion(area) => area,
+            _ => canvas.selection,
+        };
         let decorate = finished && canvas.editor.output.enabled && !canvas.pinned;
         let plan = if decorate {
             canvas.editor.output
         } else {
             output_style::Style::default()
         }
-        .plan(canvas.selection);
+        .plan(crop);
         let (w, h) = (plan.w, plan.h);
         if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 33_554_432 {
             return None;
@@ -207,14 +219,15 @@ impl Snapshot {
             // the same content rectangle, without a second full-size image.
             let drawn = (!decorate
                 || SetWindowOrgEx(dc.0, -plan.content.x, -plan.content.y, null_mut()) != 0)
-                && if recognize {
-                    let a = canvas.selection;
-                    BitBlt(dc.0, 0, 0, a.w, a.h, canvas.dc, a.x, a.y, SRCCOPY) != 0
-                        && canvas.editor.mask_source(dc.0, canvas.dc, a)
-                } else {
-                    canvas.draw(dc.0, true)
+                && match content {
+                    Content::PinRegion(_) | Content::Recognition => {
+                        BitBlt(dc.0, 0, 0, w, h, canvas.dc, crop.x, crop.y, SRCCOPY) != 0
+                            && (matches!(content, Content::PinRegion(_))
+                                || canvas.editor.mask_source(dc.0, canvas.dc, crop))
+                    }
+                    Content::Render | Content::Finished => canvas.draw(dc.0, true),
                 };
-            if drawn && finished && !recognize && !canvas.pinned {
+            if drawn && finished && !canvas.pinned {
                 canvas.stamp_pointer(dc.0);
             }
             let detached = SelectObject(dc.0, old) == bmp;

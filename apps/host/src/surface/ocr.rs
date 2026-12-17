@@ -528,14 +528,11 @@ fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
         }
         return;
     }
-    let image = CANVASES.with_borrow(|all| {
-        let c = all.get(&hwnd)?;
-        (i64::from(c.selection.w) * i64::from(c.selection.h) <= 9_000_000)
-            .then(|| Snapshot::render(c))
-            .flatten()
-    });
+    // Snapshot already bounds the original DIB. The worker reduces the
+    // recognition buffer to at most 3000 x 3000, even on larger monitors.
+    let image = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render));
     let Some(image) = image else {
-        return notice(hwnd, "无法生成识字图片，请将选区缩小到 900 万像素以内");
+        return notice(hwnd, "无法生成识字图片");
     };
     launch(hwnd, id, image, translate, annotate, None, after);
 }

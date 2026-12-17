@@ -85,7 +85,7 @@ fn crop(c: &Canvas, r: Area) -> Option<Area> {
     let y = axis(r.y, image.y, size.h, image.h, false);
     let w = axis(r.x + r.w, image.x, size.w, image.w, true) - x;
     let h = axis(r.y + r.h, image.y, size.h, image.h, true) - y;
-    (w >= 4 && h >= 4 && i64::from(w) * i64::from(h) <= 9_000_000).then_some(Area { x, y, w, h })
+    (w >= 4 && h >= 4).then_some(Area { x, y, w, h })
 }
 
 pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
