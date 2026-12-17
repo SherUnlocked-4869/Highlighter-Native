@@ -50,10 +50,21 @@ pub(super) fn parse(source: &str) -> Parsed<Expr> {
         cells: 128,
     };
     let body = parser.sequence(0, &[])?;
-    if body.is_empty() {
-        return Err(Error::Empty);
+    if !visible(&body) {
+        return Err(Error::Syntax);
     }
     Ok(body)
+}
+
+// Spacing commands and empty text are legal between terms, but on their
+// own would leave the preview and linear copy deceptively blank.
+fn visible(parts: &[Part]) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Text(text) => !text.trim().is_empty(),
+        Part::Style(_, body) => visible(body),
+        Part::Fence(l, body, r) => !l.is_empty() || !r.is_empty() || visible(body),
+        _ => true,
+    })
 }
 
 impl<'a> Parser<'a> {
@@ -241,29 +252,34 @@ impl<'a> Parser<'a> {
         let mut rows = Vec::new();
         let mut row = Vec::new();
         loop {
-            self.cells = self.cells.checked_sub(1).ok_or(Error::Limit)?;
             let cell = self.sequence(depth + 1, &["&", "\\\\", "\\end"])?;
             let end = self.next()?;
             if end == "\\end" {
                 if self.literal()?.trim() != name {
                     return Err(Error::Syntax);
                 }
-                if !row.is_empty() || !cell.is_empty() {
-                    row.push(cell);
-                    rows.push(row);
+                if row.is_empty() && cell.is_empty() {
+                    break;
                 }
-                break;
             }
+            if row.len() >= 24 || rows.len() >= 32 {
+                return Err(Error::Limit);
+            }
+            self.cells = self.cells.checked_sub(1).ok_or(Error::Limit)?;
             row.push(cell);
-            if end == "\\\\" {
+            if end != "&" {
                 rows.push(std::mem::take(&mut row));
+            }
+            if end == "\\end" {
+                break;
             }
         }
         let columns = rows.iter().map(Vec::len).max().ok_or(Error::Syntax)?;
-        if rows.len() * columns > 128 || rows.len() > 32 || columns > 24 {
-            return Err(Error::Limit);
-        }
-        if rows.iter().flatten().all(Vec::is_empty) {
+        // A ragged grid also lays out the missing cells in shorter rows.
+        // All tables, including nested ones, share the same cell allowance.
+        let padding = rows.iter().map(|row| columns - row.len()).sum();
+        self.cells = self.cells.checked_sub(padding).ok_or(Error::Limit)?;
+        if !rows.iter().flatten().any(|cell| visible(cell)) {
             return Err(Error::Syntax);
         }
         Ok(Part::Table(name, rows))
