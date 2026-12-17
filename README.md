@@ -4,6 +4,8 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 **最近交付为 0.7.0 Windows x64 安装包。** 用户实机反馈了开机与网页划词、文档窗口拖动、托盘菜单、截图遮罩、窗口缩放和截图隐藏主窗六项问题。对应修改已写入[本地源码](docs/handoff.md)，尚未交付，实际效果待确认。
 
+本地源码还新增了主窗皮肤与部分 CSS 样式、翻译代理、未完成备份清理、截图历史版本和剪贴板双向翻页。这些功能尚未包含在 0.7.0 安装包内。
+
 [新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
 ## 当前开发范围
