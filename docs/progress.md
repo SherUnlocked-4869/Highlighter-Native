@@ -1,8 +1,17 @@
 # 开发进度 · Windows 11 x64
 
-## 2026-12-17 · 0.9.3 四项实机反馈源码修复（未入包）
+## 2026-12-17 · 修复四项实机反馈后重新构建 0.9.3 Setup（19:00）
 
-用户用 17:14 重制的 0.9.3 安装包实机验证报告四项问题。按本轮最高优先级修复源码；未改版本号、未重制安装包、未推送。按 AGENTS 本轮不运行单元测试、自动化、程序或安装包，只做离线编译检查。
+按用户「构建setup安装包」指令，在 `218b0c1`（四项实机反馈修复已提交）上再次离线 Release 编译四个入口 `highlighter-native`、`highlighter-host`、`selection-toolbar`、`highlighter-ocr`，再用 `tools/setup/build.ps1 -VerifyPayload` 制包并以 7-Zip 解包核对载荷。未改版本号。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **31,772,243 字节** · 未签名。摘要为 `d7a1ab5dd1a8b2611f9846fc6841166bef368d0421873c635642333f0af576be`，LastWriteTime 2026-12-17 19:00:54，ProductVersion 0.9.3；`.sha256` 与包摘要一致。
+- 包内纳入用量页、更新后的使用说明和四项实机反馈修复（`6bcd6e8`、`434e7d5`、`761e426`、`78da872`）。制包脚本报告 **Verified 14 payload hashes**；第三方声明覆盖 **284 个 crate、210 份文本**；geo-types v0.7.19 和 seahash v4.1.0 仍缺独立许可文件。
+- 前次 17:14 的 `34f715d` 包（31,768,543 字节、摘要 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`）原样移存 `dist/history/0.9.3-34f715d/`，保留安装包与 `.sha256`；更早的 41fc412 包仍在 `dist/history/0.9.3-41fc412/`。
+- 未运行测试、CI、应用或安装程序，未安装、未推送；四项修复与安装体验仍待用户实机确认。
+
+## 2026-12-17 · 0.9.3 四项实机反馈源码修复（随后已重制安装包）
+
+用户用 17:14 重制的 0.9.3 安装包实机验证报告四项问题。按最高优先级先修源码；随后按用户指令于 19:00 重新构建 0.9.3 Setup（见上节）。未改版本号、未推送。本轮不运行单元测试、自动化、程序或安装包，只做离线编译检查。
 
 - `6bcd6e8` OCR 原文覆盖偶发留用源图：右键附件截图可见仅 6 条浅蓝 OCR 画底，红框的多行（SHA/哈希、ProductVersion、安装包未签名）仍是源图字体/下划线。`overlay.rs::original()` 原先只用 18px 字体量，放不下就放弃；改为仅对绘制裁掉尾部空白并依次尝试 17–10px，完整放进源行矩形才重绘且用后恢复原字体，不改 OCR 结果文本。
 - `434e7d5` 用量每日趋势悬浮时新增说明行导致布局跳动：固定 17px 单行提示区始终占位（空时透明），悬浮只换文字，单行省略防折行。
@@ -10,13 +19,13 @@
 - `78da872` 贴图窗口十字光标：`resize::cursor` 原对 pinned 返回 None，`WM_SETCURSOR` 落到窗口类 `IDC_CROSS`。改为贴图未命中控件时箭头、命中 OCR/标注控件时手型；文字标注命中文本仍为 I-beam。
 
 - 验证：`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过。未运行测试、CI、探针或程序；四项修复待用户实机确认。
-- 当前 0.9.3 安装包仍为 17:14 的 `34f715d` 版本（31,768,543 字节，SHA-256 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`），未含本轮修复；如要交付需重新集中编译制包。详见[交接](handoff.md#feedback-093)。
+- 此节记录源码修复当时的安装包状态；随后已于 19:00 重制 0.9.3 Setup 并纳入四项修复（见上节）。详见[交接](handoff.md#feedback-093)。
 
-## 2026-12-17 · 重新构建含用量页的 0.9.3 Setup
+## 2026-12-17 · 前次重新构建含用量页的 0.9.3 Setup（已归档）
 
 按用户「重新构建 setup 安装包」指令，在用量页源码 `34f715d` 上离线 Release 编译四个入口（`highlighter-native`、`highlighter-host`、`paste-lab` 的 `selection-toolbar` 以及独立 OCR 工作区的 `highlighter-ocr`），再用 `tools/setup/build.ps1 -VerifyPayload` 制包并以 7-Zip 解包核对载荷。未改版本号。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **31,768,543 字节** · 未签名。摘要为 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`，ProductVersion/FileVersion 为 0.9.3/0.9.3.0，`.sha256` 与包摘要一致。
+- [前次 0.9.3 安装包（已归档）](../dist/history/0.9.3-34f715d/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-34f715d/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **31,768,543 字节** · 未签名。摘要为 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`，ProductVersion/FileVersion 为 0.9.3/0.9.3.0，`.sha256` 与包摘要一致。
 - 包内含用量页源码、更新后的使用说明和此前四个 Release 入口；制包脚本报告 **Verified 14 payload hashes**。第三方声明覆盖 **284 个 crate、210 份文本**；geo-types v0.7.19 和 seahash v4.1.0 仍缺独立许可文件。
 - 重制前的 41fc412 版本（29,575,751 字节、摘要 `79318405f6240794b6bf0f5e358d20708f58a126ee0c9b254bcf5fb785c13569`）原样移存 `dist/history/0.9.3-41fc412/`，保留安装包及原 `.sha256`。
 - 未运行测试、CI、应用或安装程序，未安装、未推送；页面与安装体验仍待用户实机确认。
