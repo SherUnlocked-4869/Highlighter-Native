@@ -277,7 +277,8 @@ fn open_ui(hwnd: HWND) {
 }
 
 fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
-    let game = STATE.with_borrow(|s| s.game_mode);
+    // Keep the host return code independent of the visible menu entries.
+    let (status, game) = STATE.with_borrow(|s| (s.hotkey, s.game_mode));
     unsafe {
         let m = CreatePopupMenu();
         if m.is_null() {
