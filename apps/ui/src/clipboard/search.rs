@@ -42,6 +42,9 @@ impl Scan {
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
+    pub(super) fn failed(&self) -> bool {
+        self.results.failed
+    }
     pub(super) fn matches(&self, id: usize) -> bool {
         self.results.ids.contains(&id)
     }

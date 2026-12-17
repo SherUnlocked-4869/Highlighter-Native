@@ -6,6 +6,7 @@ use gpui::ListOffset;
 #[derive(Clone, Copy)]
 pub(super) enum Change {
     Select(Option<usize>),
+    Jump(usize),
     Background(usize),
     Pin(usize),
     Remove(usize),
@@ -45,12 +46,15 @@ impl Change {
         let next = match self {
             Self::Select(None) => previous,
             Self::Select(Some(id)) => rows.contains(&id).then_some(id).or(previous),
+            // Ctrl+J targets this exact record. An excluded or expired row
+            // must not leave an unrelated item armed for the next Enter.
+            Self::Jump(id) => rows.contains(&id).then_some(id),
             Self::Background(id) => previous.or_else(|| rows.contains(&id).then_some(id)),
             Self::Pin(id) => previous.filter(|selected| *selected == id),
             Self::Remove(id) => previous.filter(|selected| *selected != id),
         };
         let recent = match self {
-            Self::Select(_) => None,
+            Self::Select(_) | Self::Jump(_) => None,
             Self::Background(id) if rows.contains(&id) => Some(id),
             _ => recent,
         }
@@ -170,13 +174,14 @@ impl Panel {
         let index_of = |id| matches.iter().position(|&row| row == id);
         let keep = match change {
             Change::Select(id) => id,
+            Change::Jump(id) => Some(id),
             Change::Remove(_) => None,
             _ => self.selected,
         };
         let mut end = self.limit.max(grid::PAGE);
         if matches!(
             change,
-            Change::Select(None) | Change::Remove(_) | Change::Pin(_)
+            Change::Select(None) | Change::Jump(_) | Change::Remove(_) | Change::Pin(_)
         ) {
             end = grid::PAGE;
         } else if matches!(change, Change::Background(_)) && self.limit >= grid::VIEW {
@@ -197,7 +202,7 @@ impl Panel {
         let rows = matches[self.limit.saturating_sub(grid::VIEW)..self.limit].to_vec();
         let outside = match change {
             Change::Background(id) if !rows.contains(&id) && index_of(id).is_some() => Some(id),
-            Change::Select(_) => None,
+            Change::Select(_) | Change::Jump(_) => None,
             _ => self
                 .recent
                 .filter(|id| !rows.contains(id) && index_of(*id).is_some()),
@@ -221,8 +226,27 @@ impl Panel {
             self.rows = Rc::new(rows);
             self.reset_grid();
         }
-        if !self.rows.is_empty() {
+        if matches!(change, Change::Select(None)) && !self.query.trim().is_empty()
+            && let Some(index) = self.selected.and_then(|id| self.rows.iter().position(|r| *r == id))
+        {
+            // A retained search result may now lie well below the first
+            // viewport. Keep the row above the bottom detail sheet, if open.
+            if self.preview {
+                self.scroll_anchor(ListOffset { item_ix: index, ..Default::default() });
+            } else {
+                self.center_selection(index);
+            }
+        } else if !self.rows.is_empty() {
             self.scroll_anchor(update.anchor);
+        }
+        if let Change::Jump(id) = change {
+            self.status = if self.selected == Some(id) {
+                "已定位新收录的条目"
+            } else if self.scan.failed() {
+                "部分历史暂时无法搜索，记录已保留"
+            } else {
+                "当前筛选中没有这条新记录"
+            };
         }
         self.page_fragments(cx);
         cx.notify();
@@ -233,26 +257,11 @@ impl Panel {
         if !self.search_ready(cx) || self.pending_copy.is_some() || self.publishing {
             return;
         }
-        if !self.rows.contains(&id) {
-            self.limit = grid::PAGE;
-            self.refresh(Some(id), cx);
-        }
-        let Some(item_ix) = self.rows.iter().position(|&row| row == id) else {
-            return;
-        };
-        self.invalidate_intent();
-        self.confirming = false;
-        self.recent = None;
-        self.selected = Some(id);
-        self.preview = false;
-        self.sync_preview(cx);
-        self.scroll_anchor(ListOffset {
-            item_ix,
-            ..Default::default()
-        });
-        self.status = "已定位新收录的条目";
+        // Reconcile even a duplicate already visible on this page: its
+        // position may have changed since the frozen list was displayed.
+        // Hand focus over now, never from the delayed archive callback.
         w.focus(self.nav.handle(Stop::History), cx);
-        cx.notify();
+        self.rebuild(Change::Jump(id), cx);
     }
 }
 
