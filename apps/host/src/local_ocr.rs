@@ -14,6 +14,7 @@ pub use options::Options;
 pub(crate) use paddle::{refresh, status};
 pub use resources::{Backend, backend};
 use std::sync::atomic::{AtomicBool, Ordering};
+use windows_ocr::Output;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
@@ -54,28 +55,60 @@ pub fn regions_bgra(
     cancel: &AtomicBool,
 ) -> Result<Vec<Line>> {
     allowed(cancel)?;
-    Image::bgra(w, h, pixels, bottom_up, [0, 0, w, h], cancel)?.read(cancel, windows_ocr::words)
+    Image::bgra(w, h, pixels, bottom_up, [0, 0, w, h], cancel)?.read(cancel, Output::Words)
 }
 
 impl Image {
     pub fn recognize(&self, cancel: &AtomicBool) -> Result<Vec<Line>> {
-        self.read(cancel, windows_ocr::recognize)
+        self.read(cancel, Output::Lines)
     }
 
-    fn read(
-        &self,
-        cancel: &AtomicBool,
-        fallback: fn(&Image, &AtomicBool) -> Result<Vec<Line>>,
-    ) -> Result<Vec<Line>> {
+    fn read(&self, cancel: &AtomicBool, output: Output) -> Result<Vec<Line>> {
         allowed(cancel)?;
-        let lines = match paddle::recognize(self, cancel) {
-            Some(result) => result?,
-            None => {
+        let frames = self.frames(Options::load().recognition_key());
+        // Keep the engine, options and output budget consistent across the
+        // whole crop. Never append a Windows suffix to partial Paddle output.
+        'engine: for windows in [false, true] {
+            let (count, limit, error) = match output {
+                Output::Words if windows => (
+                    windows_ocr::MAX_WORDS,
+                    windows_ocr::MAX_WORD_BYTES,
+                    "表格过大，请缩小识别范围",
+                ),
+                _ => (
+                    protocol::MAX_LINES,
+                    protocol::MAX_BYTES,
+                    "文字过多，请缩小识字范围",
+                ),
+            };
+            let mut bytes = 0;
+            let mut lines = Vec::new();
+            for frame in &frames {
                 allowed(cancel)?;
-                fallback(self, cancel)?
+                let batch = if windows {
+                    windows_ocr::request(frame, cancel, output)?
+                } else if let Some(result) = paddle::recognize(frame, cancel) {
+                    result?
+                } else {
+                    continue 'engine;
+                };
+                for line in batch {
+                    if !frame.owns(line.bounds) {
+                        continue;
+                    }
+                    bytes += line.text.len();
+                    if !lines.is_empty() && !(windows && matches!(output, Output::Words)) {
+                        bytes += 2;
+                    }
+                    if lines.len() >= count || bytes > limit {
+                        return Err(error);
+                    }
+                    lines.push(line);
+                }
             }
-        };
-        allowed(cancel)?;
-        Ok(lines)
+            allowed(cancel)?;
+            return Ok(lines);
+        }
+        Err("识字失败，原图已保留")
     }
 }

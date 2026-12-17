@@ -1,6 +1,6 @@
 //! Exactly one connection per process, no pending image queue. The tray may
 //! prewarm it. A short reuse window in GPUI covers serial document/index jobs.
-use super::{Image, Line, Options, Result, allowed, protocol::*, resources::Package};
+use super::{Line, Options, Result, allowed, image::Frame, protocol::*, resources::Package};
 use crate::{home, settings, ui_process::UiChild};
 use std::{
     io::{Read, Write},
@@ -89,7 +89,7 @@ impl Cache {
         }
     }
 
-    fn request(&mut self, image: Option<&Image>, cancel: &AtomicBool) -> Option<Reply> {
+    fn request(&mut self, image: Option<&Frame<'_>>, cancel: &AtomicBool) -> Option<Reply> {
         let cached = self
             .idle
             .take()
@@ -110,7 +110,7 @@ impl Cache {
         Some(response)
     }
 
-    fn run(&mut self, image: Option<&Image>, cancel: &AtomicBool) -> Option<Reply> {
+    fn run(&mut self, image: Option<&Frame<'_>>, cancel: &AtomicBool) -> Option<Reply> {
         if self.retry_at.is_some_and(|t| Instant::now() < t) {
             return None;
         }
@@ -142,7 +142,7 @@ impl Cache {
 fn exchange(
     mut child: UiChild,
     starting: bool,
-    image: Option<&Image>,
+    image: Option<&Frame<'_>>,
     cancel: &AtomicBool,
 ) -> Option<(UiChild, Reply)> {
     if !starting && image.is_none() {
@@ -164,11 +164,10 @@ fn exchange(
                 }
                 let reply = if let Some(image) = image {
                     allowed(cancel).ok()?;
-                    let options = Options::load();
                     input.write_all(&image.w.to_le_bytes()).ok()?;
                     input.write_all(&image.h.to_le_bytes()).ok()?;
-                    input.write_all(&options.recognition_key()).ok()?;
-                    input.write_all(&image.pixels).ok()?;
+                    input.write_all(&image.options).ok()?;
+                    input.write_all(image.pixels).ok()?;
                     input.flush().ok()?;
                     let mut length = [0; 4];
                     output.read_exact(&mut length).ok()?;
@@ -206,7 +205,7 @@ fn exchange(
 
 // None means initialization or transport failed. A successful empty result
 // (including filtering by confidence) must NOT be retried by Windows OCR.
-pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Option<Result<Vec<Line>>> {
+pub(super) fn recognize(image: &Frame<'_>, cancel: &AtomicBool) -> Option<Result<Vec<Line>>> {
     if image.w.min(image.h) < 3 || image.w.max(image.h) > MAX_SIDE {
         return None;
     }

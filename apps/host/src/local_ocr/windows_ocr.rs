@@ -1,6 +1,9 @@
 //! One local OCR request on the caller's worker thread. No resident engine
 //! or extra thread is required to cancel a pending WinRT operation.
-use super::{Image, Line, Result, image::CANCELLED};
+use super::{
+    Line, Result,
+    image::{CANCELLED, Frame},
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -22,10 +25,11 @@ const MAX_LINES: u32 = 2048;
 const MAX_BYTES: usize = 96 * 1024;
 const TABLE_FAILED: &str = "表格识别失败，原图已保留";
 const TABLE_LIMIT: &str = "表格过大，请缩小识别范围";
-const MAX_WORDS: usize = 12_000;
-const MAX_WORD_BYTES: usize = 262_144;
+pub(super) const MAX_WORDS: usize = 12_000;
+pub(super) const MAX_WORD_BYTES: usize = 262_144;
 
-enum Output {
+#[derive(Clone, Copy)]
+pub(super) enum Output {
     Lines,
     Words,
 }
@@ -45,15 +49,7 @@ fn check(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-pub(super) fn recognize(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
-    request(image, cancel, Output::Lines)
-}
-
-pub(super) fn words(image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
-    request(image, cancel, Output::Words)
-}
-
-fn request(image: &Image, cancel: &AtomicBool, output: Output) -> Result<Vec<Line>> {
+pub(super) fn request(image: &Frame<'_>, cancel: &AtomicBool, output: Output) -> Result<Vec<Line>> {
     let (failed, too_large) = match output {
         Output::Lines => (FAILED, "超过本机识别尺寸限制"),
         Output::Words => (TABLE_FAILED, TABLE_LIMIT),
@@ -71,7 +67,7 @@ fn request(image: &Image, cancel: &AtomicBool, output: Output) -> Result<Vec<Lin
     check(cancel)?;
     let bitmap = {
         let data = DataWriter::new().map_err(|_| failed)?;
-        data.WriteBytes(&image.pixels).map_err(|_| failed)?;
+        data.WriteBytes(image.pixels).map_err(|_| failed)?;
         SoftwareBitmap::CreateCopyFromBuffer(
             &data.DetachBuffer().map_err(|_| failed)?,
             BitmapPixelFormat::Gray8,
@@ -121,7 +117,7 @@ fn request(image: &Image, cancel: &AtomicBool, output: Output) -> Result<Vec<Lin
     Ok(lines)
 }
 
-fn collect_lines(result: &OcrResult, image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
+fn collect_lines(result: &OcrResult, image: &Frame<'_>, cancel: &AtomicBool) -> Result<Vec<Line>> {
     let lines = result.Lines().map_err(|_| FAILED)?;
     let count = lines.Size().map_err(|_| FAILED)?;
     if count > MAX_LINES {
@@ -157,7 +153,7 @@ fn collect_lines(result: &OcrResult, image: &Image, cancel: &AtomicBool) -> Resu
 }
 
 // Both table columns and split points rely on gaps within a single OCR line.
-fn collect_words(result: &OcrResult, image: &Image, cancel: &AtomicBool) -> Result<Vec<Line>> {
+fn collect_words(result: &OcrResult, image: &Frame<'_>, cancel: &AtomicBool) -> Result<Vec<Line>> {
     let lines = result.Lines().map_err(|_| TABLE_FAILED)?;
     let mut output = Vec::new();
     let mut bytes = 0usize;
@@ -195,14 +191,14 @@ fn collect_words(result: &OcrResult, image: &Image, cancel: &AtomicBool) -> Resu
     Ok(output)
 }
 
-fn word_bounds(rect: Rect, image: &Image) -> Option<[u32; 4]> {
+fn word_bounds(rect: Rect, image: &Frame<'_>) -> Option<[u32; 4]> {
     let edges = [rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height];
     image.map_edges(edges.map(f64::from))
 }
 
 // Invalid geometry affects only this line's overlay. Keep the text and the
 // row index intact for document editing, search and translation.
-fn line_bounds(line: &OcrLine, image: &Image, cancel: &AtomicBool) -> Option<[u32; 4]> {
+fn line_bounds(line: &OcrLine, image: &Frame<'_>, cancel: &AtomicBool) -> Option<[u32; 4]> {
     let words = line.Words().ok()?;
     let count = words.Size().ok()?;
     if !(1..=4096).contains(&count) {

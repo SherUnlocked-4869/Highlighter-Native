@@ -3,21 +3,45 @@
 use super::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_SIDE: u32 = 3000;
+const MAX_SIDE: u32 = super::protocol::MAX_SIDE;
+const BAND: u32 = 1800;
+const OVERLAP: u32 = 96;
+const MAX_BANDS: u32 = 6;
 const MAX_PIXELS: u64 = 80_000_000;
 const INVALID: &str = "超过本机识别尺寸限制";
 pub(super) const CANCELLED: &str = "识别已取消";
 
 pub struct Image {
-    pub(super) w: u32,
-    pub(super) h: u32,
-    pub(super) pixels: Vec<u8>,
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
     source: [u32; 4],
+}
+
+// Views borrow contiguous rows. Keep one original scale across all bands so
+// rounding cannot drift as subsequent text is mapped back onto a long pin.
+pub(super) struct Frame<'a> {
+    pub w: u32,
+    pub h: u32,
+    pub pixels: &'a [u8],
+    pub options: [u8; 2],
+    image: &'a Image,
+    offset: u32,
+    start: u32,
+    end: u32,
 }
 
 fn dimensions(w: u32, h: u32) -> Result<(u32, u32)> {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(INVALID);
+    }
+    // Long scrolling captures are processed sequentially. Give them the same
+    // total Gray8 budget as a square still without crushing every line of text.
+    if h > MAX_SIDE && h >= w * 2 {
+        let limit = (u64::from(MAX_SIDE).pow(2) * u64::from(h) / u64::from(w)).isqrt();
+        let height = h.min(BAND * MAX_BANDS).min(limit as u32);
+        let width = (u64::from(w) * u64::from(height) / u64::from(h)).max(1);
+        return Ok((width as u32, height));
     }
     let long = w.max(h).max(MAX_SIDE);
     let scale = |n: u32| (u64::from(n) * u64::from(MAX_SIDE) / u64::from(long)).max(1) as u32;
@@ -149,7 +173,71 @@ impl Image {
         })
     }
 
-    pub fn map(&self, rect: [u32; 4]) -> Option<[u32; 4]> {
+    // Prefer a quiet gap between lines. The overlap provides context on
+    // both sides even when the image contains no blank separator.
+    fn seam(&self, target: u32) -> u32 {
+        let w = self.w as usize;
+        (target - 48..=target + 48)
+            .min_by_key(|&y| {
+                let at = y as usize * w;
+                let row = &self.pixels[at..at + w];
+                let previous = &self.pixels[at - w..at];
+                let ink: u32 = row.windows(2).map(|p| u32::from(p[0].abs_diff(p[1]))).sum();
+                let change: u32 = row
+                    .iter()
+                    .zip(previous)
+                    .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+                    .sum();
+                (ink + change, y.abs_diff(target))
+            })
+            .unwrap_or(target)
+    }
+
+    pub(super) fn frames(&self, options: [u8; 2]) -> Vec<Frame<'_>> {
+        let count = if self.h > MAX_SIDE {
+            self.h.div_ceil(BAND)
+        } else {
+            1
+        };
+        let mut start = 0u32;
+        let mut frames = Vec::with_capacity(count as usize);
+        for i in 1..=count {
+            let end = if i == count {
+                self.h
+            } else {
+                self.seam(i * self.h / count)
+            };
+            let offset = start.saturating_sub(OVERLAP);
+            let bottom = (end + OVERLAP).min(self.h);
+            let y = |n: u32| {
+                self.source[1]
+                    + ((u64::from(n) * u64::from(self.source[3] - self.source[1]))
+                        .div_ceil(u64::from(self.h))) as u32
+            };
+            frames.push(Frame {
+                image: self,
+                w: self.w,
+                h: bottom - offset,
+                pixels: &self.pixels[(offset * self.w) as usize..(bottom * self.w) as usize],
+                options,
+                offset,
+                start: y(start),
+                end: y(end),
+            });
+            start = end;
+        }
+        frames
+    }
+}
+
+impl Frame<'_> {
+    pub(super) fn owns(&self, bounds: Option<[u32; 4]>) -> bool {
+        bounds.is_none_or(|[_, top, _, bottom]| {
+            (self.start..self.end).contains(&((top + bottom) / 2))
+        })
+    }
+
+    pub(super) fn map(&self, rect: [u32; 4]) -> Option<[u32; 4]> {
         self.map_edges(rect.map(f64::from))
     }
 
@@ -160,11 +248,13 @@ impl Image {
         if !rect.into_iter().all(f64::is_finite) || x1 <= x0 || y1 <= y0 {
             return None;
         }
-        let [left, top, right, bottom] = self.source;
+        let [left, top, right, bottom] = self.image.source;
         let x =
             |v: f64| v.clamp(0., f64::from(self.w)) * f64::from(right - left) / f64::from(self.w);
-        let y =
-            |v: f64| v.clamp(0., f64::from(self.h)) * f64::from(bottom - top) / f64::from(self.h);
+        let y = |v: f64| {
+            (f64::from(self.offset) + v.clamp(0., f64::from(self.h))) * f64::from(bottom - top)
+                / f64::from(self.image.h)
+        };
         let l = left + x(x0).floor() as u32;
         let t = top + y(y0).floor() as u32;
         let r = left + x(x1).ceil() as u32;
