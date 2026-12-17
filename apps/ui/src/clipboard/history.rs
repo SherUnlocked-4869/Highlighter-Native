@@ -158,6 +158,9 @@ impl Thumbnail {
     pub(super) fn is_some(&self) -> bool {
         self.0.is_some()
     }
+    pub(super) fn failed(&self) -> bool {
+        self.0.as_ref().is_some_and(|tile| tile.failed)
+    }
     pub(super) fn ready(&self) -> Option<&Arc<RenderImage>> {
         self.0.as_ref()?.rendered.get()
     }

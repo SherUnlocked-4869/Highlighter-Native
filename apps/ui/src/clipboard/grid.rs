@@ -46,7 +46,7 @@ pub(super) struct Grid {
 struct Labels {
     description: SharedString,
     preview: SharedString,
-    hit: Option<Hit>,
+    hit: Option<Range<usize>>,
 }
 impl Labels {
     fn new(item: &Item, image: bool, query: &str, scan: &search::Scan) -> Self {
@@ -70,17 +70,17 @@ impl Labels {
                 _ => None,
             }
         };
-        Self {
-            description: description.into(),
-            preview: item.preview.to_string().into(),
-            hit,
-        }
+        let (preview, hit) = match hit {
+            Some(found) => (found.fragment, Some(found.hit)),
+            None => (item.preview.to_string().into(), None),
+        };
+        Self { description: description.into(), preview, hit }
     }
     fn snippet(&self) -> StyledText {
         let Some(hit) = &self.hit else {
             return StyledText::new(self.preview.clone());
         };
-        StyledText::new(hit.fragment.clone()).with_highlights([(hit.hit.clone(), Hit::style())])
+        StyledText::new(self.preview.clone()).with_highlights([(hit.clone(), Hit::style())])
     }
 }
 
@@ -138,6 +138,21 @@ impl Hit {
 
     pub(super) fn find(text: &str, query: &str) -> Option<Self> {
         let Range { start, end } = Self::range(text, query)?;
+        // Keep the original one-line whitespace treatment. Compute highlight
+        // boundaries from the displayed bytes, not the uncollapsed source.
+        fn inline(out: &mut String, chars: impl Iterator<Item = char>, mut space: bool) {
+            for c in chars {
+                if c.is_control() || c.is_whitespace() {
+                    if !space {
+                        out.push(' ');
+                    }
+                    space = true;
+                } else {
+                    out.push(c);
+                    space = false;
+                }
+            }
+        }
         let from = text[..start]
             .char_indices()
             .rev()
@@ -148,14 +163,20 @@ impl Hit {
         } else {
             String::new()
         };
-        let clean = |c: char| if c.is_control() { ' ' } else { c };
-        fragment.extend(text[from..start].chars().map(clean));
+        inline(&mut fragment, text[from..start].chars(), from != 0);
         let begin = fragment.len();
-        fragment.extend(text[start..end].chars().take(96).map(clean));
+        let mut matched = text[start..end].chars();
+        inline(&mut fragment, matched.by_ref().take(96), false);
         let finish = fragment.len();
         let mut tail = text[end..].chars();
-        fragment.extend(tail.by_ref().take(64).map(clean));
+        if matched.next().is_some() {
+            fragment.push('…');
+        }
+        inline(&mut fragment, tail.by_ref().take(48), false);
         if tail.next().is_some() {
+            if fragment.ends_with(' ') {
+                fragment.pop();
+            }
             fragment.push('…');
         }
         Some(Self {
@@ -554,6 +575,7 @@ impl Panel {
                 });
             });
         if image {
+            let failed = item.thumbnail.failed();
             let thumb = if self.grid.resizing {
                 item.thumbnail.ready()
             } else {
@@ -595,18 +617,24 @@ impl Panel {
                 .h(px(self.grid.height as f32))
                 .rounded_md()
                 .aria_keyshortcuts("Space")
-                .tooltip(|_, cx| cx.new(|_| Hint("Space 预览，Space 或 Esc 关闭")).into())
+                .tooltip(move |_, cx| {
+                    let hint = if failed {
+                        "缩略图不可用，按 Space 尝试预览原图"
+                    } else {
+                        "Space 预览，Space 或 Esc 关闭"
+                    };
+                    cx.new(move |_| Hint(hint)).into()
+                })
                 .border_2()
                 .border_color(rgb(if current { 0x1759ae } else { 0xdce4ee }))
                 .justify_center()
-                .when(thumb.is_none(), |d| {
-                    d.text_size(px(11.)).text_color(rgb(0x718195)).child(
-                        if self.grid.resizing || item.tile_request().is_some() {
-                            "…"
-                        } else {
-                            "无法读取图片"
-                        },
-                    )
+                .when(thumb.is_none(), |d| d.bg(rgb(0xf0f4f8)))
+                .when(failed, |d| {
+                    d.aria_label(format!("缩略图不可用 · {description}"))
+                        .font_family("Segoe Fluent Icons")
+                        .text_size(px(14.))
+                        .text_color(rgb(0x899cb2))
+                        .child("\u{e711}")
                 })
                 .when_some(thumb, |r, thumb| {
                     r.child(
