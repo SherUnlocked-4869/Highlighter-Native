@@ -540,6 +540,9 @@ impl Render for Gallery {
                     let mut tags: Vec<&str> = self.items.iter()
                         .flat_map(|item| item.tags.iter().map(String::as_str))
                         .collect();
+                    // A background refresh may remove the last image with this
+                    // tag. Keep the current filter visible until the user clears it.
+                    tags.extend(self.filter.as_deref());
                     tags.sort_unstable();
                     tags.dedup();
                     let mut choices = vec![(None, tr("全部标签").to_owned())];
