@@ -23,16 +23,52 @@ fn script(mark: char, text: &str) -> String {
     format!("{mark}({text})")
 }
 
+// Adjacent math tokens share a text node in the preview. Recover operator
+// spacing for linear copy without modifying text-mode arguments or LaTeX.
+fn append_math(out: &mut String, run: &str) {
+    const OPERATORS: &str = "+-−=*/<>±∓×÷·∗⊕⊖⊗≤≥≠≈≡∼≃∝∈∉⊂⊆⊃⊇∪∩∖→←↔⇒⇐⇔↦∧∨∥⊥";
+    for ch in run.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            continue;
+        }
+        if OPERATORS.contains(ch) {
+            let prev = out.trim_end().chars().next_back();
+            let unary = matches!(ch, '+' | '-' | '−' | '±' | '∓')
+                && prev.is_none_or(|p| OPERATORS.contains(p) || "([{,⟨".contains(p));
+            if !unary && prev.is_some() && !out.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            out.push(ch);
+            if !unary {
+                out.push(' ');
+            }
+        } else {
+            if ",)]}⟩".contains(ch) {
+                out.truncate(out.trim_end().len());
+            }
+            out.push(ch);
+            if ch == ',' {
+                out.push(' ');
+            }
+        }
+    }
+}
+
 fn linear(parts: &[Part]) -> String {
     let mut out = String::new();
     for part in parts {
         match part {
-            Part::Text(s) => out.push_str(s),
+            Part::Text(s) => append_math(&mut out, s),
+            Part::Literal(s) => out.push_str(s),
             Part::Function(s) => {
                 out.push_str(s);
                 out.push(' ');
             }
             Part::Fraction(n, d) => out.push_str(&format!("({}) / ({})", linear(n), linear(d))),
+            Part::Binomial(n, k) => out.push_str(&format!("C({}, {})", linear(n), linear(k))),
             Part::Root(index, x) => {
                 if !index.is_empty() {
                     out.push_str(&script('^', &linear(index)));
@@ -90,8 +126,8 @@ fn linear(parts: &[Part]) -> String {
                         out.push_str("; ");
                     }
                     for (j, cell) in row.iter().enumerate() {
-                        if j != 0 && name != "aligned" {
-                            out.push_str(", ");
+                        if j != 0 {
+                            out.push_str(if name == "aligned" { " " } else { ", " });
                         }
                         out.push_str(&linear(cell));
                     }
@@ -165,7 +201,7 @@ fn typeset(parts: &[Part], size: f32) -> Div {
     let mut row = line(size);
     for part in parts {
         let element = match part {
-            Part::Text(s) => div().flex_none().child(s.clone()),
+            Part::Text(s) | Part::Literal(s) => div().flex_none().child(s.clone()),
             Part::Function(s) => div().flex_none().pr(px(3.)).child(s.clone()),
             Part::Root(index, x) => {
                 let radical = line(size * 1.22).child("√");
@@ -180,6 +216,11 @@ fn typeset(parts: &[Part], size: f32) -> Div {
                             .border_color(rgb(0x35475a))
                             .px(px(2.)),
                     )
+            }
+            Part::Binomial(n, k) => {
+                let inner = (size * 0.9).max(10.);
+                let stack = column().child(typeset(n, inner)).child(typeset(k, inner));
+                fenced("(", stack, ")", size, 2)
             }
             Part::Fraction(n, d) => {
                 let inner = (size * 0.9).max(10.);
@@ -250,7 +291,7 @@ fn typeset(parts: &[Part], size: f32) -> Div {
             Part::Fence(l, body, r) => {
                 let rows = if body
                     .iter()
-                    .any(|p| matches!(p, Part::Fraction(..) | Part::Table(..)))
+                    .any(|p| matches!(p, Part::Fraction(..) | Part::Binomial(..) | Part::Table(..)))
                 {
                     2
                 } else {
@@ -260,6 +301,7 @@ fn typeset(parts: &[Part], size: f32) -> Div {
             }
             Part::Table(name, rows) => {
                 let cols = rows.iter().map(Vec::len).max().unwrap_or(1);
+                let size = if name == "smallmatrix" { small } else { size };
                 let mut grid = div()
                     .grid()
                     .grid_cols_max_content(cols as u16)

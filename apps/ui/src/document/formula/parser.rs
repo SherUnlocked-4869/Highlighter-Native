@@ -5,8 +5,10 @@ pub(super) type Expr = Vec<Part>;
 
 pub(super) enum Part {
     Text(String),
+    Literal(String),
     Function(String),
     Fraction(Expr, Expr),
+    Binomial(Expr, Expr),
     Root(Expr, Expr),
     Scripts {
         base: Box<Part>,
@@ -60,7 +62,7 @@ pub(super) fn parse(source: &str) -> Parsed<Expr> {
 // own would leave the preview and linear copy deceptively blank.
 fn visible(parts: &[Part]) -> bool {
     parts.iter().any(|part| match part {
-        Part::Text(text) => !text.trim().is_empty(),
+        Part::Text(text) | Part::Literal(text) => !text.trim().is_empty(),
         Part::Style(_, body) => visible(body),
         Part::Fence(l, body, r) => !l.is_empty() || !r.is_empty() || visible(body),
         _ => true,
@@ -246,6 +248,13 @@ impl<'a> Parser<'a> {
                 | "Vmatrix"
                 | "cases"
                 | "aligned"
+                | "align"
+                | "align*"
+                | "split"
+                | "gather"
+                | "gather*"
+                | "gathered"
+                | "smallmatrix"
         ) {
             return Err(Error::Unsupported(name));
         }
@@ -275,6 +284,11 @@ impl<'a> Parser<'a> {
             }
         }
         let columns = rows.iter().map(Vec::len).max().ok_or(Error::Syntax)?;
+        let name = match name.as_str() {
+            "align" | "align*" | "split" => "aligned".to_owned(),
+            "gather" | "gather*" | "gathered" if columns != 1 => return Err(Error::Syntax),
+            _ => name,
+        };
         // A ragged grid also lays out the missing cells in shorter rows.
         // All tables, including nested ones, share the same cell allowance.
         let padding = rows.iter().map(|row| columns - row.len()).sum();
@@ -303,6 +317,9 @@ impl<'a> Parser<'a> {
         Ok(match name {
             "frac" | "tfrac" | "dfrac" => {
                 Part::Fraction(self.argument(depth)?, self.argument(depth)?)
+            }
+            "binom" | "dbinom" | "tbinom" => {
+                Part::Binomial(self.argument(depth)?, self.argument(depth)?)
             }
             "sqrt" => {
                 self.skip();
@@ -361,7 +378,7 @@ impl<'a> Parser<'a> {
                     _ => "roman",
                 };
                 let content = if name.starts_with("text") || name == "mbox" {
-                    vec![Part::Text(self.literal()?)]
+                    vec![Part::Literal(self.literal()?)]
                 } else {
                     self.argument(depth)?
                 };
