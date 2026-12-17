@@ -272,6 +272,7 @@ pub const RECORD_START: usize = 59;
 pub const RECORD_STOP: usize = 60;
 pub const RECORD_STATUS: usize = 61;
 pub const OPEN_RECORDING: usize = 62;
+pub const RECORD_TOGGLE_PAUSE: usize = 63;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -572,6 +573,10 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         RECORD_STOP => {
             crate::recording::stop();
             return 1;
+        }
+        RECORD_TOGGLE_PAUSE => {
+            crate::recording::toggle_pause();
+            return crate::recording::packed_status() as isize;
         }
         RECORD_STATUS => {
             return crate::recording::packed_status() as isize;

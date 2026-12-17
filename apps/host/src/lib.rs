@@ -59,6 +59,7 @@ const RESTORE_ANSWER: usize = 101;
 const STOP_PROXY: usize = 102;
 const RECORDING_MENU: usize = 201;
 const RECORDING_PAGE_MENU: usize = 202;
+const RECORDING_PAUSE_MENU: usize = 203;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -200,6 +201,7 @@ struct Host {
     grace_ms: u32,
     retiring: Option<std::thread::JoinHandle<()>>,
     search: Option<UiChild>,
+    record_bar: Option<UiChild>,
     layout: bool,
     warm: bool,
     trim_gpu: bool,
@@ -296,6 +298,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         if m.is_null() {
             return 0;
         }
+        let recording = crate::recording::status();
         let capture = caption(if surface::has_suspended() {
             "返回截图或贴图"
         } else {
@@ -333,8 +336,15 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 m,
                 MF_STRING,
                 RECORDING_MENU,
-                caption(if crate::recording::status().active() { "停止录屏" } else { "开始全屏录制" }).as_ptr(),
+                caption(if recording.active() { "停止录屏" } else { "开始全屏录制" }).as_ptr(),
             ) != 0
+            && (!matches!(recording.phase, crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED)
+                || AppendMenuW(
+                    m,
+                    MF_STRING,
+                    RECORDING_PAUSE_MENU,
+                    caption(if recording.phase == crate::recording::PHASE_PAUSED { "继续录制" } else { "暂停录制" }).as_ptr(),
+                ) != 0)
             && AppendMenuW(
                 m,
                 MF_STRING,
@@ -417,6 +427,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 }
             }
             RECORDING_PAGE_MENU => home::open_route(hwnd, home::OPEN_RECORDING),
+            RECORDING_PAUSE_MENU => crate::recording::toggle_pause(),
             image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
@@ -546,6 +557,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 1;
             }
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
+            recording::BAR_MESSAGE => return recording::bar_dispatch(hwnd, wp, lp as HWND),
             tools::TOOLBAR_EXITED => tools::toolbar_exited(hwnd, wp),
             WM_TIMER if wp == tools::TRANSFER_TIMER => tools::poll(hwnd),
             WM_HOTKEY if wp != surface::PIN_RECOVER && STATE.with_borrow(|s| s.game_mode) => {}
@@ -781,6 +793,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             },
             warm_signal: None,
             search: None,
+            record_bar: None,
             layout,
             retiring: None,
             bench,
@@ -834,6 +847,9 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             close_child(child);
         }
         if let Some(child) = state.search.take() {
+            child.terminate();
+        }
+        if let Some(child) = state.record_bar.take() {
             child.terminate();
         }
         if let Some(retiring) = state.retiring.take() {

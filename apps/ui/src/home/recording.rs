@@ -3,6 +3,7 @@
 use super::*;
 use highlighter_host::{
     home::{RECORD_START, RECORD_STATUS, RECORD_STOP},
+    home::RECORD_TOGGLE_PAUSE,
     recording as host_recording,
     settings::recording::{
         self as recording_settings, RecordingSettings, COUNTDOWNS, FRAME_RATES, QUALITY_LEVELS,
@@ -21,6 +22,7 @@ pub(super) struct Page {
     status: host_recording::Status,
     status_known: bool,
     last_output: Option<String>,
+    recent: Vec<host_recording::RecordedFile>,
     message: Option<String>,
     visible: bool,
     poll_task: Option<gpui::Task<()>>,
@@ -46,6 +48,19 @@ fn duration_text(seconds: u32) -> String {
         format!("{m:02}:{s:02}")
     }
 }
+fn size_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < units.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    format!("{value:.1} {}", units[unit])
+}
 
 impl Page {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, owner: HWND) -> Self {
@@ -61,6 +76,7 @@ impl Page {
         } else {
             String::new()
         };
+        let recent = host_recording::recent_recordings(&settings, 6);
         let _ = w;
         Self {
             owner: owner as usize,
@@ -71,6 +87,7 @@ impl Page {
             status: idle_status(),
             status_known: false,
             last_output: recording_settings::last_output(),
+            recent,
             message: None,
             visible: false,
             poll_task: None,
@@ -89,6 +106,7 @@ impl Page {
         self.refresh_status(cx);
         if !self.status.active() {
             self.refresh_monitors(cx);
+            self.recent = host_recording::recent_recordings(&self.settings, 6);
         }
         self.start_poll(w, cx);
     }
@@ -115,6 +133,7 @@ impl Page {
                 this.refresh_status(cx);
                 if was_active && !this.status.active() && this.status.phase == host_recording::PHASE_IDLE {
                     this.last_output = recording_settings::last_output();
+                    this.recent = host_recording::recent_recordings(&this.settings, 6);
                 }
                 cx.notify();
             });
@@ -134,6 +153,7 @@ impl Page {
         let target = match name {
             "开始录制" | "停止录制" | "当前状态" => "当前状态",
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
+            "最近录制" => "最近录制",
             "帧率" | "画质" | "倒计时" | "录制参数" => "录制参数",
             "录制目标（显示器）" => "录制目标（显示器）",
             _ => name,
@@ -294,7 +314,10 @@ impl Page {
     }
 
     fn stop_recording(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.status.phase, host_recording::PHASE_STARTING | host_recording::PHASE_RECORDING) {
+        if !matches!(
+            self.status.phase,
+            host_recording::PHASE_STARTING | host_recording::PHASE_RECORDING | host_recording::PHASE_PAUSED
+        ) {
             return;
         }
         let answer = Home::request_from(self.owner as HWND, RECORD_STOP);
@@ -307,11 +330,39 @@ impl Page {
         cx.notify();
     }
 
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.status.phase,
+            host_recording::PHASE_RECORDING | host_recording::PHASE_PAUSED
+        ) {
+            return;
+        }
+        let answer = Home::request_from(self.owner as HWND, RECORD_TOGGLE_PAUSE);
+        if answer == 0 {
+            self.message = Some(tr("录制状态不可用").to_owned());
+        } else {
+            let (phase, elapsed_secs, error_code) = host_recording::unpack(answer);
+            self.status = host_recording::Status { phase, elapsed_secs, error_code };
+            self.status_known = true;
+            self.message = None;
+        }
+        cx.notify();
+    }
+
     fn open_directory(&mut self, cx: &mut Context<Self>) {
         match host_recording::open_output_dir(&self.settings) {
             Ok(()) => self.message = None,
             Err(message) => self.message = Some(tr(message).to_owned()),
         }
+        cx.notify();
+    }
+
+    fn open_recorded(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.recent.get(index) else { return };
+        let path = file.path.to_string_lossy().into_owned();
+        self.message = highlighter_host::local_search::open_path(&path)
+            .err()
+            .map(|message| tr(message).to_owned());
         cx.notify();
     }
 
@@ -362,11 +413,12 @@ impl Render for Page {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stoppable = matches!(
             self.status.phase,
-            host_recording::PHASE_STARTING | host_recording::PHASE_RECORDING
+            host_recording::PHASE_STARTING | host_recording::PHASE_RECORDING | host_recording::PHASE_PAUSED
         );
         let (state_text, state_color) = match self.status.phase {
             host_recording::PHASE_STARTING => (tr("准备中"), 0xb56a00),
             host_recording::PHASE_RECORDING => (tr("录制中"), 0x2e7d51),
+            host_recording::PHASE_PAUSED => (tr("已暂停"), 0xb56a00),
             host_recording::PHASE_STOPPING => (tr("正在停止"), 0xb56a00),
             host_recording::PHASE_ERROR => (tr("录制失败"), 0xb42318),
             _ if !self.status_known => (tr("录制状态不可用"), 0x637486),
@@ -377,6 +429,11 @@ impl Render for Page {
             host_recording::PHASE_RECORDING => format!(
                 "{} · {}",
                 tr("录制中"),
+                duration_text(self.status.elapsed_secs)
+            ),
+            host_recording::PHASE_PAUSED => format!(
+                "{} · {}",
+                tr("已暂停"),
                 duration_text(self.status.elapsed_secs)
             ),
             host_recording::PHASE_STOPPING => tr("正在停止录制...").to_owned(),
@@ -403,6 +460,21 @@ impl Render for Page {
                 .tab_index(0)
                 .w(px(92.))
                 .on_click(cx.listener(|this, _, _, cx| this.start_recording(cx)))
+        };
+        let pause_action = match self.status.phase {
+            host_recording::PHASE_RECORDING => Some(
+                control("record-pause", "暂停录制", false)
+                    .tab_index(0)
+                    .w(px(92.))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+            ),
+            host_recording::PHASE_PAUSED => Some(
+                control("record-resume", "继续录制", true)
+                    .tab_index(0)
+                    .w(px(92.))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+            ),
+            _ => None,
         };
         let status_group = self
             .spot("当前状态", toolbar::group().px(px(18.)).py(px(10.)))
@@ -436,10 +508,13 @@ impl Render for Page {
                             .when(
                                 matches!(
                                     self.status.phase,
-                                    host_recording::PHASE_RECORDING | host_recording::PHASE_STOPPING
+                                    host_recording::PHASE_RECORDING
+                                        | host_recording::PHASE_PAUSED
+                                        | host_recording::PHASE_STOPPING
                                 ),
                                 |row| row.child(note(timer.clone())),
                             )
+                            .when_some(pause_action, |row, button| row.child(button))
                             .child(action),
                     ),
             )
@@ -609,6 +684,55 @@ impl Render for Page {
             .child(note("首批录制仅采集所选显示器的画面，不含系统声音或麦克风；暂停、区域/窗口录制、录制历史、预览与后期裁剪暂未接入。输出为 video-only WebM。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
+        let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
+        if self.recent.is_empty() {
+            recent_list = recent_list.child(note("尚无录制文件"));
+        }
+        for (index, file) in self.recent.iter().enumerate() {
+            recent_list = recent_list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(34.))
+                    .px(px(10.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0xd7e1ec))
+                    .bg(rgb(0xfafcfe))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .truncate()
+                            .child(file.name.clone()),
+                    )
+                    .child(note(size_text(file.size)))
+                    .child(
+                        control(("record-file-open", index), "打开", false)
+                            .tab_index(0)
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_recorded(index, cx))),
+                    ),
+            );
+        }
+        let recent_group = self
+            .spot("最近录制", toolbar::group().px(px(18.)).py(px(10.)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr("最近录制"))
+                            .child(note("最近保存的录制文件；点击打开默认播放器")),
+                    ),
+            )
+            .child(recent_list);
+
         div()
             .id("recording-workbench")
             .flex()
@@ -625,6 +749,8 @@ impl Render for Page {
             .child(monitors_group)
             .child(toolbar::heading("录制参数"))
             .child(params_group)
+            .child(toolbar::heading("最近录制"))
+            .child(recent_group)
             .child(toolbar::heading("首批录制说明"))
             .child(notes_group)
     }

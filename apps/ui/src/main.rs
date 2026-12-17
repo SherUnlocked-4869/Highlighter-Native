@@ -9,6 +9,7 @@ mod frames;
 mod home;
 mod input;
 mod local_search;
+mod recording_bar;
 #[cfg(feature = "input-probe")]
 mod input_probe;
 mod palette;
@@ -727,6 +728,10 @@ fn main() {
     }
     if std::env::args_os().skip(1).eq(["--local-search-ui"]) {
         local_search::launch();
+        return;
+    }
+    if std::env::args_os().skip(1).eq(["--recording-bar"]) {
+        recording_bar::launch();
         return;
     }
     if std::env::args_os().any(|arg| arg == "--clipboard") {

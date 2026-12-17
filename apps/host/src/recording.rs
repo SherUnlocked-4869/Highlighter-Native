@@ -2,6 +2,11 @@
 //! Windows Graphics Capture and encode it as video-only WebM through FFmpeg.
 //! The recorder runs only in the resident host; UI processes ask for start/stop/status.
 mod wgc;
+use crate::{
+    STATE,
+    home::{RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
+    ui_process::UiChild,
+};
 use crate::settings::recording::{self, RecordingSettings};
 use std::{
     fs,
@@ -21,14 +26,16 @@ use windows_sys::Win32::{
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MonitorFromPoint},
     Foundation::SYSTEMTIME,
     System::SystemInformation::GetLocalTime,
-    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{MONITORINFOF_PRIMARY, SW_SHOWNORMAL}},
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{FindWindowW, MONITORINFOF_PRIMARY, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWNORMAL, SendMessageTimeoutW, WM_APP}},
 };
 
+pub const BAR_MESSAGE: u32 = WM_APP + 136;
 pub const PHASE_IDLE: u8 = 1;
 pub const PHASE_STARTING: u8 = 2;
 pub const PHASE_RECORDING: u8 = 3;
 pub const PHASE_STOPPING: u8 = 4;
 pub const PHASE_ERROR: u8 = 5;
+pub const PHASE_PAUSED: u8 = 6;
 pub const ERROR_NO_MONITOR: u8 = 1;
 pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
@@ -43,6 +50,12 @@ pub struct MonitorInfo {
     pub height: u32,
     pub primary: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub phase: u8,
@@ -51,7 +64,7 @@ pub struct Status {
 }
 impl Status {
     pub fn active(&self) -> bool {
-        matches!(self.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_STOPPING)
+        matches!(self.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED | PHASE_STOPPING)
     }
 }
 pub fn error_key(code: u8) -> &'static str {
@@ -67,7 +80,7 @@ pub fn error_key(code: u8) -> &'static str {
 /// Pack phase, elapsed seconds and error code into the usize reply used by
 /// the existing host command channel.
 pub fn pack(phase: u8, elapsed_secs: u32, error_code: u8) -> usize {
-    let phase = usize::from(phase.clamp(1, 5));
+    let phase = usize::from(phase.clamp(1, 6));
     let error = usize::from(error_code);
     phase | ((elapsed_secs as usize) << 8) | (error << 40)
 }
@@ -97,6 +110,7 @@ type SlotSync = (Mutex<Slot>, Condvar);
 struct Recorder {
     status: Mutex<Status>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 fn recorder() -> &'static Recorder {
@@ -104,6 +118,7 @@ fn recorder() -> &'static Recorder {
     RECORDER.get_or_init(|| Recorder {
         status: Mutex::new(Status { phase: PHASE_IDLE, elapsed_secs: 0, error_code: 0 }),
         stop: Arc::new(AtomicBool::new(false)),
+        paused: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
     })
 }
@@ -191,6 +206,29 @@ pub fn output_dir(settings: &RecordingSettings) -> PathBuf {
     } else {
         PathBuf::from(custom)
     }
+}
+/// Completed-looking WebM files in the output folder, newest first. An active
+/// recording is still growing; callers refresh only when idle.
+pub fn recent_recordings(settings: &RecordingSettings, limit: usize) -> Vec<RecordedFile> {
+    let dir = output_dir(settings);
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut files: Vec<(std::time::SystemTime, RecordedFile)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()).map(|ext| !ext.eq_ignore_ascii_case("webm")).unwrap_or(true) {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return None;
+            }
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((meta.modified().ok()?, RecordedFile { path, name, size: meta.len() }))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.name.cmp(&a.1.name)));
+    files.into_iter().take(limit.min(20)).map(|(_, file)| file).collect()
 }
 fn output_file_path(dir: &Path) -> PathBuf {
     let mut now = SYSTEMTIME::default();
@@ -281,6 +319,7 @@ pub fn start() -> Result<(), &'static str> {
     let output = output_file_path(&dir);
     let monitor = monitor as usize;
     rec.stop.store(false, Ordering::Release);
+    rec.paused.store(false, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
         *status = Status { phase: PHASE_STARTING, elapsed_secs: 0, error_code: 0 };
     }
@@ -315,16 +354,102 @@ pub fn start() -> Result<(), &'static str> {
     if let Ok(mut worker) = rec.worker.lock() {
         *worker = Some(handle);
     }
+    launch_bar();
     Ok(())
 }
 pub fn stop() {
     let rec = recorder();
     if let Ok(mut status) = rec.status.lock() {
-        if matches!(status.phase, PHASE_STARTING | PHASE_RECORDING) {
+        if matches!(status.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) {
             status.phase = PHASE_STOPPING;
             rec.stop.store(true, Ordering::Release);
         }
     }
+}
+pub fn pause() {
+    let rec = recorder();
+    if let Ok(mut status) = rec.status.lock() {
+        if status.phase == PHASE_RECORDING {
+            rec.paused.store(true, Ordering::Release);
+            status.phase = PHASE_PAUSED;
+        }
+    }
+}
+pub fn resume() {
+    let rec = recorder();
+    if let Ok(mut status) = rec.status.lock() {
+        if status.phase == PHASE_PAUSED {
+            rec.paused.store(false, Ordering::Release);
+            status.phase = PHASE_RECORDING;
+        }
+    }
+}
+pub fn toggle_pause() {
+    match status().phase {
+        PHASE_RECORDING => pause(),
+        PHASE_PAUSED => resume(),
+        _ => {}
+    }
+}
+fn launch_bar() {
+    let alive = STATE.with_borrow_mut(|state| {
+        if state.record_bar.as_ref().is_some_and(UiChild::exited) {
+            state.record_bar = None;
+        }
+        state.record_bar.is_some()
+    });
+    if alive {
+        return;
+    }
+    let child = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("highlighter-native.exe"))
+        .and_then(|program| UiChild::spawn(&program, &["--recording-bar"], false).ok());
+    STATE.with_borrow_mut(|state| state.record_bar = child);
+}
+/// Sent by the recording control bar. It is separate from the home UI command
+/// channel so a bar status poll never steals HOME_WINDOW from the main window.
+pub(crate) fn bar_dispatch(_host: windows_sys::Win32::Foundation::HWND, command: usize, window: windows_sys::Win32::Foundation::HWND) -> isize {
+    let mut pid = 0;
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(window, &mut pid) };
+    let owns = pid != 0 && STATE.with_borrow(|state| {
+        state.record_bar.as_ref().is_some_and(|child| child.id() == pid && !child.exited())
+    });
+    if !owns {
+        return 0;
+    }
+    match command {
+        RECORD_STATUS => packed_status() as isize,
+        RECORD_TOGGLE_PAUSE => {
+            toggle_pause();
+            packed_status() as isize
+        }
+        RECORD_STOP => {
+            stop();
+            1
+        }
+        _ => 0,
+    }
+}
+/// UI-side helper used only by the recording control-bar process.
+pub fn request_bar(window: windows_sys::Win32::Foundation::HWND, command: usize) -> usize {
+    let host = unsafe { FindWindowW(platform_win::HOST, std::ptr::null()) };
+    if host.is_null() {
+        return 0;
+    }
+    let mut result = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            host,
+            BAR_MESSAGE,
+            command,
+            window as isize,
+            SMTO_BLOCK | SMTO_ABORTIFHUNG,
+            350,
+            &mut result,
+        );
+    }
+    result
 }
 /// Called on host exit: finish the active file before the process disappears.
 pub fn shutdown() {
@@ -517,8 +642,11 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
             status.error_code = 0;
         }
     }
-    let started = Instant::now();
     let frame_time = Duration::from_secs_f64(1.0 / f64::from(fps));
+    let paused = rec.paused.clone();
+    let mut active_since = Instant::now();
+    let mut accumulated = Duration::ZERO;
+    let mut paused_at: Option<Instant> = None;
     let mut next = Instant::now();
     let mut last_report = Instant::now();
     let mut failure = None;
@@ -526,6 +654,42 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
     loop {
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        if paused.load(Ordering::Acquire) {
+            if paused_at.is_none() {
+                accumulated = accumulated.saturating_add(active_since.elapsed());
+                paused_at = Some(Instant::now());
+            }
+            if last_report.elapsed() >= Duration::from_millis(200) {
+                last_report = Instant::now();
+                let secs = accumulated.as_secs().min(u64::from(u32::MAX)) as u32;
+                if let Ok(mut status) = rec.status.lock() {
+                    if matches!(status.phase, PHASE_RECORDING | PHASE_PAUSED) {
+                        status.phase = PHASE_PAUSED;
+                        status.elapsed_secs = secs;
+                    }
+                }
+            }
+            let (lock, _) = &*slot;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.error.is_some() {
+                failure = Some(ERROR_CAPTURE);
+                drop(guard);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+            drop(guard);
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        if paused_at.take().is_some() {
+            active_since = Instant::now();
+            next = Instant::now();
+            if let Ok(mut status) = rec.status.lock() {
+                if status.phase == PHASE_PAUSED {
+                    status.phase = PHASE_RECORDING;
+                }
+            }
         }
         let now = Instant::now();
         if next > now {
@@ -535,9 +699,8 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         }
         let (lock, _) = &*slot;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(error) = guard.error {
+        if guard.error.is_some() {
             failure = Some(ERROR_CAPTURE);
-            let _ = error;
         }
         if failure.is_none() {
             if guard.ready && guard.frame.len() == width * height * 4 {
@@ -555,10 +718,11 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
             stop.store(true, Ordering::Release);
             break;
         }
+        let elapsed = accumulated + active_since.elapsed();
         if last_report.elapsed() >= Duration::from_millis(200) {
             last_report = Instant::now();
             if let Ok(mut status) = rec.status.lock() {
-                status.elapsed_secs = started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
+                status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
             }
         }
         next = next + frame_time;
@@ -566,12 +730,15 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
             next = Instant::now();
         }
     }
+    let elapsed = accumulated
+        + if paused_at.is_some() { Duration::ZERO } else { active_since.elapsed() };
     if let Ok(mut status) = rec.status.lock() {
-        status.elapsed_secs = started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
+        status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
         if status.phase != PHASE_ERROR {
             status.phase = PHASE_STOPPING;
         }
     }
+
     stop.store(true, Ordering::Release);
     drop(stdin);
     let encoded = child.wait().map(|status| status.success()).unwrap_or(false);
@@ -588,7 +755,6 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         let _ = fs::remove_file(&output);
         return Err(ERROR_ENCODER);
     }
-    let elapsed = started.elapsed();
     if !output.is_file() || fs::metadata(&output).map_or(true, |m| m.len() == 0) {
         let _ = fs::remove_file(&output);
         return Err(ERROR_ENCODER);
@@ -602,12 +768,13 @@ mod tests {
 
     #[test]
     fn packed_status_round_trips_and_preserves_nonzero_reply() {
-        for (phase, secs, err) in [(PHASE_IDLE, 0, 0), (PHASE_STARTING, 59, 0), (PHASE_RECORDING, 3600, 0), (PHASE_STOPPING, 12, 0), (PHASE_ERROR, 77, ERROR_ENCODER)] {
+        for (phase, secs, err) in [(PHASE_IDLE, 0, 0), (PHASE_STARTING, 59, 0), (PHASE_RECORDING, 3600, 0), (PHASE_PAUSED, 42, 0), (PHASE_STOPPING, 12, 0), (PHASE_ERROR, 77, ERROR_ENCODER)] {
             let packed = pack(phase, secs, err);
             assert_ne!(packed, 0);
             assert_eq!(unpack(packed), (phase, secs, err));
         }
         assert!(Status { phase: PHASE_STOPPING, ..Default::default() }.active());
+        assert!(Status { phase: PHASE_PAUSED, ..Default::default() }.active());
         assert!(!Status { phase: PHASE_IDLE, ..Default::default() }.active());
         assert_eq!(unpack(0), (0, 0, 0));
     }
