@@ -23,7 +23,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 ## 现有版本
 
 - [Highlighter Native 0.7.0 安装包](dist/Highlighter-Native-Setup-0.7.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.7.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。未签名、未测试、未代为安装。
-- 按当前范围共 12 个一级导航，已接入 9 个。独立 AI 对话页、独立翻译页和录屏不在范围内。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
+- 当前 11 个一级入口已接入 9 个，剩余本地搜索和用量。设备电量页、独立 AI 对话页、独立翻译页和录屏已排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
 
 ### 历史版本
