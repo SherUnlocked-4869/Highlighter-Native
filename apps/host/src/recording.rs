@@ -1,0 +1,614 @@
+//! First product recording slice: capture one selected physical monitor with
+//! Windows Graphics Capture and encode it as video-only WebM through FFmpeg.
+//! The recorder runs only in the resident host; UI processes ask for start/stop/status.
+mod wgc;
+use crate::settings::recording::{self, RecordingSettings};
+use std::{
+    fs,
+    io::{self, Write},
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    ptr::null_mut,
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MonitorFromPoint},
+    Foundation::SYSTEMTIME,
+    System::SystemInformation::GetLocalTime,
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{MONITORINFOF_PRIMARY, SW_SHOWNORMAL}},
+};
+
+pub const PHASE_IDLE: u8 = 1;
+pub const PHASE_STARTING: u8 = 2;
+pub const PHASE_RECORDING: u8 = 3;
+pub const PHASE_STOPPING: u8 = 4;
+pub const PHASE_ERROR: u8 = 5;
+pub const ERROR_NO_MONITOR: u8 = 1;
+pub const ERROR_NO_ENCODER: u8 = 2;
+pub const ERROR_OUTPUT: u8 = 3;
+pub const ERROR_CAPTURE: u8 = 4;
+pub const ERROR_ENCODER: u8 = 5;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub phase: u8,
+    pub elapsed_secs: u32,
+    pub error_code: u8,
+}
+impl Status {
+    pub fn active(&self) -> bool {
+        matches!(self.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_STOPPING)
+    }
+}
+pub fn error_key(code: u8) -> &'static str {
+    match code {
+        ERROR_NO_MONITOR => "找不到所选的录制显示器",
+        ERROR_NO_ENCODER => "未找到 FFmpeg 编码组件（请安装并在 PATH 中提供）",
+        ERROR_OUTPUT => "无法创建录制保存目录",
+        ERROR_CAPTURE => "屏幕捕获启动或读取失败",
+        ERROR_ENCODER => "FFmpeg 编码进程异常退出，录制文件可能不完整",
+        _ => "录制失败",
+    }
+}
+/// Pack phase, elapsed seconds and error code into the usize reply used by
+/// the existing host command channel.
+pub fn pack(phase: u8, elapsed_secs: u32, error_code: u8) -> usize {
+    let phase = usize::from(phase.clamp(1, 5));
+    let error = usize::from(error_code);
+    phase | ((elapsed_secs as usize) << 8) | (error << 40)
+}
+pub fn unpack(value: usize) -> (u8, u32, u8) {
+    (
+        (value & 0xff) as u8,
+        ((value >> 8) & 0xffff_ffff) as u32,
+        ((value >> 40) & 0xff) as u8,
+    )
+}
+
+struct Slot {
+    frame: Vec<u8>,
+    width: usize,
+    height: usize,
+    ready: bool,
+    error: Option<&'static str>,
+    closed: bool,
+}
+impl Default for Slot {
+    fn default() -> Self {
+        Self { frame: Vec::new(), width: 0, height: 0, ready: false, error: None, closed: false }
+    }
+}
+type SlotSync = (Mutex<Slot>, Condvar);
+
+struct Recorder {
+    status: Mutex<Status>,
+    stop: Arc<AtomicBool>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+fn recorder() -> &'static Recorder {
+    static RECORDER: OnceLock<Recorder> = OnceLock::new();
+    RECORDER.get_or_init(|| Recorder {
+        status: Mutex::new(Status { phase: PHASE_IDLE, elapsed_secs: 0, error_code: 0 }),
+        stop: Arc::new(AtomicBool::new(false)),
+        worker: Mutex::new(None),
+    })
+}
+
+unsafe extern "system" fn enum_monitor(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut windows_sys::Win32::Foundation::RECT,
+    lp: isize,
+) -> windows_sys::core::BOOL {
+    let out = unsafe { &mut *(lp as *mut Vec<MonitorInfo>) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>()) } != 0 {
+        let end = info.szDevice.iter().position(|c| *c == 0).unwrap_or(info.szDevice.len());
+        let id = String::from_utf16_lossy(&info.szDevice[..end]);
+        out.push(MonitorInfo {
+            id,
+            width: (info.monitorInfo.rcMonitor.right - info.monitorInfo.rcMonitor.left).max(0) as u32,
+            height: (info.monitorInfo.rcMonitor.bottom - info.monitorInfo.rcMonitor.top).max(0) as u32,
+            primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+    }
+    1
+}
+/// Enumerate active physical displays, primary first.
+pub fn monitors() -> Vec<MonitorInfo> {
+    let mut result: Vec<MonitorInfo> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(null_mut(), null_mut(), Some(enum_monitor), (&mut result as *mut Vec<MonitorInfo>) as isize);
+    }
+    result.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.id.cmp(&b.id)));
+    result
+}
+fn monitor_handle(id: &str) -> Option<HMONITOR> {
+    struct Search<'a> {
+        id: &'a str,
+        found: Option<HMONITOR>,
+    }
+    unsafe extern "system" fn find(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut windows_sys::Win32::Foundation::RECT,
+        lp: isize,
+    ) -> windows_sys::core::BOOL {
+        let search = unsafe { &mut *(lp as *mut Search<'_>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if search.found.is_none()
+            && unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>()) } != 0
+        {
+            let end = info.szDevice.iter().position(|c| *c == 0).unwrap_or(info.szDevice.len());
+            if String::from_utf16_lossy(&info.szDevice[..end]) == search.id {
+                search.found = Some(monitor);
+                return 0;
+            }
+        }
+        1
+    }
+    let mut search = Search { id, found: None };
+    unsafe { EnumDisplayMonitors(null_mut(), null_mut(), Some(find), (&mut search as *mut Search<'_>) as isize) };
+    search.found
+}
+fn cursor_monitor() -> Option<HMONITOR> {
+    let mut point = windows_sys::Win32::Foundation::POINT::default();
+    unsafe {
+        if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) == 0 {
+            return None;
+        }
+        let monitor = MonitorFromPoint(point, 2);
+        (!monitor.is_null()).then_some(monitor)
+    }
+}
+
+pub fn default_output_dir() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        return PathBuf::from(profile).join("Videos").join("Highlighter Native").join("录屏");
+    }
+    std::env::temp_dir().join("Highlighter Native").join("录屏")
+}
+pub fn output_dir(settings: &RecordingSettings) -> PathBuf {
+    let custom = settings.save_directory.trim();
+    if custom.is_empty() {
+        default_output_dir()
+    } else {
+        PathBuf::from(custom)
+    }
+}
+fn output_file_path(dir: &Path) -> PathBuf {
+    let mut now = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut now) };
+    let stem = format!(
+        "录屏-{:04}{:02}{:02}-{:02}{:02}{:02}",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+    );
+    let mut path = dir.join(format!("{stem}.webm"));
+    let mut suffix = 1u32;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{suffix}.webm"));
+        suffix += 1;
+    }
+    path
+}
+pub fn open_output_dir(settings: &RecordingSettings) -> Result<(), &'static str> {
+    let dir = output_dir(settings);
+    fs::create_dir_all(&dir).map_err(|_| "无法创建录制保存目录")?;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let verb = windows_sys::core::w!("open");
+    let result = unsafe {
+        ShellExecuteW(null_mut(), verb, wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+    };
+    if result as isize > 32 { Ok(()) } else { Err("无法打开录制保存目录") }
+}
+fn find_ffmpeg() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for candidate in [dir.join("ffmpeg.exe"), dir.join("tools").join("ffmpeg.exe")] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let status = Command::new("ffmpeg")
+        .args(["-version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .ok()?;
+    status.success().then(|| PathBuf::from("ffmpeg"))
+}
+fn set_error(code: u8) {
+    if let Ok(mut status) = recorder().status.lock() {
+        status.phase = PHASE_ERROR;
+        status.error_code = code;
+    }
+}
+pub fn status() -> Status {
+    recorder().status.lock().map(|s| s.clone()).unwrap_or(Status { phase: PHASE_ERROR, elapsed_secs: 0, error_code: 0 })
+}
+pub fn packed_status() -> usize {
+    let status = status();
+    pack(status.phase, status.elapsed_secs, status.error_code)
+}
+pub fn start() -> Result<(), &'static str> {
+    let rec = recorder();
+    {
+        let status = rec.status.lock().map_err(|_| "录制状态不可用")?;
+        if status.active() {
+            return Err("已有录制正在进行");
+        }
+    }
+    if let Ok(mut worker) = rec.worker.lock() && let Some(previous) = worker.take() {
+        let _ = previous.join();
+    }
+    let settings = RecordingSettings::load();
+    let monitor = if settings.last_display_id.is_empty() {
+        cursor_monitor()
+    } else {
+        monitor_handle(&settings.last_display_id)
+    }
+    .or_else(cursor_monitor)
+    ;
+    let Some(monitor) = monitor else {
+        set_error(ERROR_NO_MONITOR);
+        return Err("找不到所选的录制显示器");
+    };
+    let dir = output_dir(&settings);
+    if fs::create_dir_all(&dir).is_err() {
+        set_error(ERROR_OUTPUT);
+        return Err("无法创建录制保存目录");
+    }
+    let output = output_file_path(&dir);
+    let monitor = monitor as usize;
+    rec.stop.store(false, Ordering::Release);
+    if let Ok(mut status) = rec.status.lock() {
+        *status = Status { phase: PHASE_STARTING, elapsed_secs: 0, error_code: 0 };
+    }
+    let handle = thread::Builder::new()
+        .name("highlighter-recording".into())
+        .spawn(move || {
+            let result = run_recording(monitor, settings, output.clone());
+            if let Ok(mut status) = rec.status.lock() {
+                match result {
+                    Ok(RecordOutcome::Saved(elapsed)) => {
+                        status.phase = PHASE_IDLE;
+                        status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
+                        status.error_code = 0;
+                        recording::set_last_output(&output);
+                    }
+                    Ok(RecordOutcome::Cancelled) => {
+                        status.phase = PHASE_IDLE;
+                        status.elapsed_secs = 0;
+                        status.error_code = 0;
+                    }
+                    Err(code) => {
+                        status.phase = PHASE_ERROR;
+                        status.error_code = code;
+                    }
+                }
+            }
+        })
+        .map_err(|_| {
+            set_error(ERROR_CAPTURE);
+            "无法启动录制线程"
+        })?;
+    if let Ok(mut worker) = rec.worker.lock() {
+        *worker = Some(handle);
+    }
+    Ok(())
+}
+pub fn stop() {
+    let rec = recorder();
+    if let Ok(mut status) = rec.status.lock() {
+        if matches!(status.phase, PHASE_STARTING | PHASE_RECORDING) {
+            status.phase = PHASE_STOPPING;
+            rec.stop.store(true, Ordering::Release);
+        }
+    }
+}
+/// Called on host exit: finish the active file before the process disappears.
+pub fn shutdown() {
+    let rec = recorder();
+    let worker = rec.worker.lock().ok().and_then(|mut w| w.take());
+    if let Some(handle) = worker {
+        stop();
+        let _ = handle.join();
+    }
+}
+
+enum RecordOutcome {
+    Saved(Duration),
+    Cancelled,
+}
+fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -> Result<RecordOutcome, u8> {
+    let rec = recorder();
+    let stop = rec.stop.clone();
+    let ffmpeg = find_ffmpeg().ok_or(ERROR_NO_ENCODER)?;
+    // Countdown is interruptible by the Stop button and never creates a file.
+    for _ in 0..settings.countdown {
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            if stop.load(Ordering::Acquire) {
+                return Ok(RecordOutcome::Cancelled);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    if stop.load(Ordering::Acquire) {
+        return Ok(RecordOutcome::Cancelled);
+    }
+    let slot: Arc<SlotSync> = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
+    let capture_slot = slot.clone();
+    let capture_stop = stop.clone();
+    let capture = thread::Builder::new()
+        .name("highlighter-wgc-capture".into())
+        .spawn(move || {
+            let monitor = monitor as HMONITOR;
+            let mut source = match wgc::Source::start_monitor(monitor) {
+                Ok(source) => source,
+                Err(_) => {
+                    let (lock, cv) = &*capture_slot;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.error = Some(error_key(ERROR_CAPTURE));
+                    guard.closed = true;
+                    cv.notify_all();
+                    return;
+                }
+            };
+            loop {
+                if capture_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match source.next_frame() {
+                    Ok((bytes, width, height)) => {
+                        let (lock, cv) = &*capture_slot;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.frame.clear();
+                        guard.frame.extend_from_slice(bytes);
+                        guard.width = width;
+                        guard.height = height;
+                        guard.ready = true;
+                        cv.notify_all();
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                    Err(_) => {
+                        let (lock, cv) = &*capture_slot;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.error = Some(error_key(ERROR_CAPTURE));
+                        guard.closed = true;
+                        cv.notify_all();
+                        break;
+                    }
+                }
+            }
+            let (lock, cv) = &*capture_slot;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+            cv.notify_all();
+        })
+        .map_err(|_| ERROR_CAPTURE)?;
+    // Wait for the first real frame. A capture failure is reported before ffmpeg starts.
+    let first = {
+        let (lock, cv) = &*slot;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if stop.load(Ordering::Acquire) {
+                guard.closed = true;
+                cv.notify_all();
+                break None;
+            }
+            if guard.error.is_some() {
+                break Some(Err(ERROR_CAPTURE));
+            }
+            if guard.ready {
+                break Some(Ok((guard.width, guard.height)));
+            }
+            if guard.closed {
+                break Some(Err(ERROR_CAPTURE));
+            }
+            let (next, _) = cv
+                .wait_timeout(guard, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+        }
+    };
+    let Some(first) = first else {
+        let _ = capture.join();
+        return Ok(RecordOutcome::Cancelled);
+    };
+    let (width, height) = match first {
+        Ok(size) => size,
+        Err(code) => {
+            let _ = capture.join();
+            return Err(code);
+        }
+    };
+    if stop.load(Ordering::Acquire) {
+        let _ = capture.join();
+        return Ok(RecordOutcome::Cancelled);
+    }
+    let fps = settings.frame_rate.max(1);
+    let crf = match settings.quality.as_str() {
+        "ultra" => "20",
+        "high" => "28",
+        _ => "34",
+    };
+    let args = vec![
+        "-y".to_owned(),
+        "-hide_banner".to_owned(),
+        "-loglevel".to_owned(),
+        "error".to_owned(),
+        "-f".to_owned(),
+        "rawvideo".to_owned(),
+        "-pix_fmt".to_owned(),
+        "bgra".to_owned(),
+        "-video_size".to_owned(),
+        format!("{width}x{height}"),
+        "-framerate".to_owned(),
+        fps.to_string(),
+        "-i".to_owned(),
+        "pipe:0".to_owned(),
+        "-an".to_owned(),
+        "-c:v".to_owned(),
+        "libvpx".to_owned(),
+        "-b:v".to_owned(),
+        "0".to_owned(),
+        "-crf".to_owned(),
+        crf.to_owned(),
+        "-deadline".to_owned(),
+        "realtime".to_owned(),
+        "-cpu-used".to_owned(),
+        "8".to_owned(),
+        "-g".to_owned(),
+        fps.saturating_mul(2).to_string(),
+        "-pix_fmt".to_owned(),
+        "yuv420p".to_owned(),
+        "-f".to_owned(),
+        "webm".to_owned(),
+        output.to_string_lossy().into_owned(),
+    ];
+    let mut command = Command::new(&ffmpeg);
+    command
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            stop.store(true, Ordering::Release);
+            let _ = capture.join();
+            return Err(ERROR_NO_ENCODER);
+        }
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        stop.store(true, Ordering::Release);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = capture.join();
+        let _ = fs::remove_file(&output);
+        return Err(ERROR_ENCODER);
+    };
+    {
+        if let Ok(mut status) = rec.status.lock() {
+            status.phase = PHASE_RECORDING;
+            status.elapsed_secs = 0;
+            status.error_code = 0;
+        }
+    }
+    let started = Instant::now();
+    let frame_time = Duration::from_secs_f64(1.0 / f64::from(fps));
+    let mut next = Instant::now();
+    let mut last_report = Instant::now();
+    let mut failure = None;
+    let mut frames_written = 0u64;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let now = Instant::now();
+        if next > now {
+            let wait = (next - now).min(Duration::from_millis(10));
+            thread::sleep(wait);
+            continue;
+        }
+        let (lock, _) = &*slot;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(error) = guard.error {
+            failure = Some(ERROR_CAPTURE);
+            let _ = error;
+        }
+        if failure.is_none() {
+            if guard.ready && guard.frame.len() == width * height * 4 {
+                if stdin.write_all(&guard.frame).is_err() {
+                    failure = Some(ERROR_ENCODER);
+                } else {
+                    frames_written += 1;
+                }
+            } else {
+                failure = Some(ERROR_CAPTURE);
+            }
+        }
+        drop(guard);
+        if failure.is_some() {
+            stop.store(true, Ordering::Release);
+            break;
+        }
+        if last_report.elapsed() >= Duration::from_millis(200) {
+            last_report = Instant::now();
+            if let Ok(mut status) = rec.status.lock() {
+                status.elapsed_secs = started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
+            }
+        }
+        next = next + frame_time;
+        if next + frame_time < Instant::now() {
+            next = Instant::now();
+        }
+    }
+    if let Ok(mut status) = rec.status.lock() {
+        status.elapsed_secs = started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
+        if status.phase != PHASE_ERROR {
+            status.phase = PHASE_STOPPING;
+        }
+    }
+    stop.store(true, Ordering::Release);
+    drop(stdin);
+    let encoded = child.wait().map(|status| status.success()).unwrap_or(false);
+    let _ = capture.join();
+    if let Some(code) = failure {
+        let _ = fs::remove_file(&output);
+        return Err(code);
+    }
+    if !encoded && frames_written == 0 {
+        let _ = fs::remove_file(&output);
+        return Ok(RecordOutcome::Cancelled);
+    }
+    if !encoded {
+        let _ = fs::remove_file(&output);
+        return Err(ERROR_ENCODER);
+    }
+    let elapsed = started.elapsed();
+    if !output.is_file() || fs::metadata(&output).map_or(true, |m| m.len() == 0) {
+        let _ = fs::remove_file(&output);
+        return Err(ERROR_ENCODER);
+    }
+    Ok(RecordOutcome::Saved(elapsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_status_round_trips_and_preserves_nonzero_reply() {
+        for (phase, secs, err) in [(PHASE_IDLE, 0, 0), (PHASE_STARTING, 59, 0), (PHASE_RECORDING, 3600, 0), (PHASE_STOPPING, 12, 0), (PHASE_ERROR, 77, ERROR_ENCODER)] {
+            let packed = pack(phase, secs, err);
+            assert_ne!(packed, 0);
+            assert_eq!(unpack(packed), (phase, secs, err));
+        }
+        assert!(Status { phase: PHASE_STOPPING, ..Default::default() }.active());
+        assert!(!Status { phase: PHASE_IDLE, ..Default::default() }.active());
+        assert_eq!(unpack(0), (0, 0, 0));
+    }
+}

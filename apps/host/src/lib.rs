@@ -8,6 +8,7 @@ pub mod local_search;
 mod isolated_edit;
 mod preferences;
 pub mod proxy;
+pub mod recording;
 pub mod settings;
 mod sha256;
 mod surface;
@@ -56,6 +57,8 @@ const KEY: i32 = 1;
 const RECOVER_PINS: usize = 9;
 const RESTORE_ANSWER: usize = 101;
 const STOP_PROXY: usize = 102;
+const RECORDING_MENU: usize = 201;
+const RECORDING_PAGE_MENU: usize = 202;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -326,6 +329,18 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 home::LOCAL_SEARCH,
                 caption("本地搜索").as_ptr(),
             ) != 0
+            && AppendMenuW(
+                m,
+                MF_STRING,
+                RECORDING_MENU,
+                caption(if crate::recording::status().active() { "停止录屏" } else { "开始全屏录制" }).as_ptr(),
+            ) != 0
+            && AppendMenuW(
+                m,
+                MF_STRING,
+                RECORDING_PAGE_MENU,
+                caption("录屏工作台").as_ptr(),
+            ) != 0
             && match proxy::status() {
                 proxy::Status::Running { .. } => AppendMenuW(
                     m, MF_STRING, STOP_PROXY, caption("停止翻译代理（Index-Translate）").as_ptr()
@@ -394,6 +409,14 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             11 => preferences::capture_option(home::INCLUDE_HOME),
             13 => preferences::capture_option(home::FAST_SAVE),
             home::LOCAL_SEARCH if !game => crate::local_search::open(hwnd),
+            RECORDING_MENU => {
+                if crate::recording::status().active() {
+                    crate::recording::stop();
+                } else {
+                    let _ = crate::recording::start();
+                }
+            }
+            RECORDING_PAGE_MENU => home::open_route(hwnd, home::OPEN_RECORDING),
             image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
@@ -816,6 +839,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if let Some(retiring) = state.retiring.take() {
             let _ = retiring.join();
         }
+        recording::shutdown();
         surface::finish_export();
         gallery::finish();
         let restart = state.change.take().map(settings::data::finish);

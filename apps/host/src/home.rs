@@ -268,6 +268,10 @@ pub const TOGGLE_PINS: usize = 51;
 pub const FULL_SCREEN_DRAW: usize = 52;
 pub const TOGGLE_PROXY: usize = 53;
 pub const LOCAL_SEARCH: usize = 58;
+pub const RECORD_START: usize = 59;
+pub const RECORD_STOP: usize = 60;
+pub const RECORD_STATUS: usize = 61;
+pub const OPEN_RECORDING: usize = 62;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -561,6 +565,16 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         LOCAL_SEARCH if !STATE.with_borrow(|s| s.game_mode) => {
             crate::local_search::open(host);
+        }
+        RECORD_START => {
+            return crate::recording::start().is_ok() as isize;
+        }
+        RECORD_STOP => {
+            crate::recording::stop();
+            return 1;
+        }
+        RECORD_STATUS => {
+            return crate::recording::packed_status() as isize;
         }
         _ => return 0,
     }
