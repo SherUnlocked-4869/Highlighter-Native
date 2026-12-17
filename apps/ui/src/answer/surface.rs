@@ -13,7 +13,7 @@ impl Render for Hint {
             .bg(rgb(0x263440))
             .text_size(px(12.))
             .text_color(rgb(0xffffff))
-            .child(self.0)
+            .child(tr(self.0))
     }
 }
 
@@ -51,7 +51,7 @@ fn button(
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(hint)
+        .aria_label(tr(hint))
         .flex_none()
         .flex()
         .items_center()
@@ -86,7 +86,7 @@ impl Answer {
     fn header(&self, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let translate = self.tool == Tool::Translate;
-        let label = self.route.label.clone();
+        let label = self.display_label().to_owned();
         let pin_label = if self.pinned {
             "取消置顶"
         } else {
@@ -228,8 +228,10 @@ impl Answer {
                         .mb(px(6.))
                         .text_size(px(12.))
                         .text_color(p.muted)
-                        .child(format!(
+                        .child(tr_format!(
                             "已省略更早的 {} 轮对话以控制上下文长度",
+                            "Earlier turns omitted to fit the context window · {}",
+                            "已略過較早的 {} 輪對話以控制上下文長度",
                             turn.omitted
                         )),
                 );
@@ -240,9 +242,9 @@ impl Answer {
                     .id(("detail", i))
                     .role(Role::Button)
                     .aria_label(if expanded {
-                        "收起思考过程"
+                        tr("收起思考过程")
                     } else {
-                        "展开思考过程"
+                        tr("展开思考过程")
                     })
                     .flex()
                     .items_center()
@@ -252,7 +254,7 @@ impl Answer {
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))
                     .child(div().font_family("Segoe Fluent Icons").child("\u{ea80}"))
-                    .child(div().flex_1().child("思考过程"))
+                    .child(div().flex_1().child(tr("思考过程")))
                     .child(
                         div()
                             .text_size(px(11.))
@@ -307,8 +309,8 @@ impl Answer {
                 );
             }
             let note = match &turn.status {
-                Status::Failed(reason) => Some((reason.clone(), p.danger)),
-                Status::Stopped(reason) => Some((reason.to_string(), p.muted)),
+                Status::Failed(reason) => Some((tr(reason).to_owned(), p.danger)),
+                Status::Stopped(reason) => Some((tr(reason).to_owned(), p.muted)),
                 _ => None,
             };
             if let Some((note, hue)) = note {
@@ -326,9 +328,9 @@ impl Answer {
                 && i == 0
             {
                 let label = if self.tool == Tool::Translate {
-                    "正在翻译..."
+                    tr("正在翻译...")
                 } else {
-                    "正在思考..."
+                    tr("正在思考...")
                 };
                 reply = reply.child(
                     div()
@@ -370,7 +372,7 @@ impl Answer {
         let can_quote = can_type && self.selected_answer().is_some();
         let can_retry = !busy && self.turns.len() > 1 && self.route.disabled.is_none();
         let can_copy = self.turns.iter().any(|turn| !turn.raw.is_empty());
-        let hint = self.notice.clone().or(reason);
+        let hint = self.notice.as_deref().or(reason.as_deref()).map(|s| tr(s).to_owned());
         let mut edit = div()
             .flex_1()
             .min_w_0()
@@ -451,7 +453,7 @@ impl Answer {
                 )
                 .px(px(10.))
                 .py(px(3.))
-                .child("引用选中")
+                .child(tr("引用选中"))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default()),
             )
             .child(
@@ -466,7 +468,7 @@ impl Answer {
                 )
                 .px(px(10.))
                 .py(px(3.))
-                .child("重新生成"),
+                .child(tr("重新生成")),
             )
             .child(
                 button(
@@ -480,7 +482,7 @@ impl Answer {
                 )
                 .px(px(10.))
                 .py(px(3.))
-                .child(self.copy_label),
+                .child(tr(self.copy_label)),
             );
         div()
             .flex_none()

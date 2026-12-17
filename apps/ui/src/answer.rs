@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use crate::palette::Palette;
+use platform_win::{locale::tr, tr_format};
 use text::{Document, Selection};
 
 mod draft;
@@ -287,14 +288,24 @@ impl Answer {
         self.cancel.is_some()
     }
 
+    fn display_label(&self) -> &str {
+        if self.tool.slot().is_some() {
+            &self.route.label
+        } else {
+            tr(&self.route.label)
+        }
+    }
+
     fn unavailable(&self) -> Option<String> {
         if let Some(message) = self.route.disabled {
             Some(message.into())
         } else if !matches!(self.turns.first().map(|t| &t.status), Some(Status::Done)) {
             Some("首次请求失败，无法继续追问，请重新划词".into())
         } else if self.turns.len().saturating_sub(1) >= self.route.limit {
-            Some(format!(
+            Some(tr_format!(
                 "已达到最大追问轮数（{}），请重新划词开始新会话",
+                "Follow-up limit reached ({}). Select text again to start a new chat.",
+                "已達追問次數上限（{}），請重新劃詞開始新對話",
                 self.route.limit
             ))
         } else {
@@ -627,12 +638,19 @@ impl Answer {
 
     fn copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
-        let mut text = format!("【划词原文】\n{}", self.source.text.trim());
+        let mut text = tr_format!(
+            "【划词原文】\n{}", "[Selection]\n{}", "【劃詞原文】\n{}", self.source.text.trim()
+        );
         for (i, turn) in self.turns.iter().enumerate() {
             if let Some(q) = &turn.question {
-                text.push_str(&format!("\n\n【追问 {i}】\n{}\n", q.text.trim()));
+                text.push_str(&tr_format!(
+                    "\n\n【追问 {i}】\n{}\n", "\n\n[Follow-up {i}]\n{}\n", "\n\n【追問 {i}】\n{}\n",
+                    q.text.trim()
+                ));
             } else {
-                text.push_str(&format!("\n\n【{}】\n", self.route.label));
+                text.push_str(&tr_format!(
+                    "\n\n【{}】\n", "\n\n[{}]\n", "\n\n【{}】\n", self.display_label()
+                ));
             }
             let content = turn.raw.trim();
             text.push_str(content);
@@ -645,7 +663,7 @@ impl Answer {
             if !content.is_empty() {
                 text.push('\n');
             }
-            text.push_str(note);
+            text.push_str(tr(note));
         }
         text.truncate(clip(&text, 65536).len());
         let before = unsafe { GetClipboardSequenceNumber() };
