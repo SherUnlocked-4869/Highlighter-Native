@@ -55,11 +55,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
             display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(680.).min(area.width), px(450.).min(area.height))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(NAME.into()),
-                appears_transparent: true,
-                ..Default::default()
-            }),
+            titlebar: window_frame::custom_titlebar(NAME),
             ..Default::default()
         },
         |w, cx| cx.new(|cx| Home::new(w, cx)),
@@ -925,7 +921,7 @@ impl Home {
             .border_color(rgb(0xd8e1eb))
             .bg(rgb(0xeef3f9))
             .child(
-                div()
+                window_frame::title_region()
                     .h(px(76.))
                     .flex_none()
                     .flex()
@@ -933,7 +929,6 @@ impl Home {
                     .justify_center()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_size(px(22.))
-                    .window_control_area(gpui::WindowControlArea::Drag)
                     .child(div().text_color(rgb(0x1759ae)).child("High"))
                     .child("lighter"),
             )

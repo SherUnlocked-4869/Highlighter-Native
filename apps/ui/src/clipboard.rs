@@ -234,11 +234,7 @@ pub(super) fn launch() {
                 show: !passive,
                 window_min_size: Some(minimum),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Highlighter · 剪贴板".into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
+                titlebar: window_frame::custom_titlebar("Highlighter · 剪贴板"),
                 ..Default::default()
             },
             move |w, cx| {

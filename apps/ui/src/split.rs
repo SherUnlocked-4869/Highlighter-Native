@@ -136,11 +136,7 @@ pub(super) fn launch() {
                     cx,
                 ))),
                 window_min_size: Some(size(px(720.).min(area.width), px(560.).min(area.height))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Highlighter 智能拆图".into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
+                titlebar: window_frame::custom_titlebar("Highlighter 智能拆图"),
                 ..Default::default()
             },
             move |w, cx| cx.new(|cx| Editor::new(Source::new(rgba), w, cx)),

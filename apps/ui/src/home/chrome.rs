@@ -120,7 +120,7 @@ impl Home {
             .border_b_1()
             .border_color(rgb(LINE))
             .child(
-                div()
+                crate::window_frame::title_region()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -129,8 +129,7 @@ impl Home {
                     .items_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(heading)
-                    .window_control_area(gpui::WindowControlArea::Drag),
+                    .child(heading),
             )
             .child(caption_button(false, cx))
             .child(caption_button(true, cx))

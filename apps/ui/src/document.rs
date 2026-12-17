@@ -50,11 +50,7 @@ pub(super) fn launch() {
                     cx,
                 ))),
                 window_min_size: Some(size(px(480.).min(area.width), px(440.).min(area.height))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Highlighter 文档识别".into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
+                titlebar: window_frame::custom_titlebar("Highlighter 文档识别"),
                 ..Default::default()
             },
             move |w, cx| cx.new(|cx| Document::new(width, height, pixels, w, cx)),
@@ -573,7 +569,10 @@ impl Render for Document {
         } else {
             "视觉模型"
         };
-        let head = horizontal()
+        let head = window_frame::title_region()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .h(px(64.))
             .flex_none()
             .px_4()
@@ -597,6 +596,7 @@ impl Render for Document {
                 {
                     d = d.child(
                         control(id, name, self.show_result == result)
+                            .occlude()
                             .rounded_full()
                             .h(px(25.))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -609,6 +609,7 @@ impl Render for Document {
             })
             .child(
                 div()
+                    .occlude()
                     .rounded_full()
                     .px_3()
                     .py_1()
@@ -619,6 +620,8 @@ impl Render for Document {
             )
             .child(
                 button("doc-close", "×", true)
+                    .occlude()
+                    .aria_label("关闭")
                     .size(px(32.))
                     .text_size(px(19.))
                     .on_click(cx.listener(|this, _, w, _| {

@@ -54,10 +54,9 @@ impl Panel {
             self.image_status().to_owned()
         };
         let active = self.pinned_only;
-        let top = div()
+        let top = crate::window_frame::title_region()
             .h(px(52.))
             .flex_none()
-            .window_control_area(gpui::WindowControlArea::Drag)
             .flex()
             .items_center()
             .gap(px(6.))

@@ -309,14 +309,13 @@ impl Editor {
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let [width, height] = self.source.dim;
         let mut row = group().h(px(HEADER)).px(px(10.)).bg(rgb(0xffffff)).child(
-            div()
+            crate::window_frame::title_region()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .window_control_area(gpui::WindowControlArea::Drag)
                 .child(
                     div()
                         .text_size(px(16.))

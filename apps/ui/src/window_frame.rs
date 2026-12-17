@@ -2,7 +2,7 @@
 //! the DXGI swap chain synchronously on every WM_SIZE, even if it will draw
 //! only the last size. Collapse bursts during an interactive edge drag only.
 use crate::home;
-use gpui::Window;
+use gpui::{Div, InteractiveElement, TitlebarOptions, Window, WindowControlArea, div};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -22,6 +22,22 @@ use windows_sys::Win32::{
 };
 
 const SUBCLASS: usize = 0x484c5246;
+
+/// Pair every transparent title bar with a `title_region()` in its view.
+/// Windows has no system caption to drag when we draw the title ourselves.
+pub(crate) fn custom_titlebar(title: &'static str) -> Option<TitlebarOptions> {
+    Some(TitlebarOptions {
+        title: Some(title.into()),
+        appears_transparent: true,
+        ..Default::default()
+    })
+}
+
+/// Let Windows handle dragging, snapping and double-clicks. Keep controls
+/// outside this region, or use `.occlude()` on each interactive child.
+pub(crate) fn title_region() -> Div {
+    div().window_control_area(WindowControlArea::Drag)
+}
 
 #[derive(Default)]
 struct Frame {

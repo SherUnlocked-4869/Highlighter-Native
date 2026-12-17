@@ -25,11 +25,7 @@ pub(super) fn launch() {
                     cx,
                 ))),
                 window_min_size: Some(size(px(480.).min(area.width), px(320.).min(area.height))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Highlighter 二维码识别".into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
+                titlebar: window_frame::custom_titlebar("Highlighter 二维码识别"),
                 ..Default::default()
             },
             move |w, cx| {
@@ -195,7 +191,7 @@ impl Render for ResultView {
         } else {
             "已识别文本内容"
         };
-        let header = div()
+        let header = window_frame::title_region()
             .flex()
             .items_center()
             .gap(px(12.))
@@ -210,7 +206,6 @@ impl Render for ResultView {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .window_control_area(gpui::WindowControlArea::Drag)
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -221,6 +216,7 @@ impl Render for ResultView {
             )
             .child(
                 note("本地识别")
+                    .occlude()
                     .px(px(10.))
                     .py(px(4.))
                     .rounded_full()
@@ -229,6 +225,7 @@ impl Render for ResultView {
             )
             .child(
                 control("qr-close", "×", false)
+                    .occlude()
                     .aria_label("关闭")
                     .on_click(|_, w, _| w.remove_window()),
             );
