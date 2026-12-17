@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-17 · 视频录制控制条、暂停与系统声音（继续源码，未打包）
+
+用户要求继续视频录制剩余部分。本轮在首批全屏录制源码上补齐独立控制条、暂停/继续、托盘控制、最近录制列表与默认播放设备的 WASAPI 系统声音，版本仍为 0.9.3。**未启动应用/录制设备/FFmpeg/WASAPI，未构建、安装、打包或推送；20:01 的 0.9.3 安装包仍不含录屏，全部实机效果待确认。**
+
+- `c49d534` 新增 `--recording-bar` 独立置顶控制条（460×56、鼠标所在显示器工作区顶部、工具窗、尝试 `WDA_EXCLUDEFROMCAPTURE` 从画面排除），通过独立 `BAR_MESSAGE` 通道轮询/暂停/继续/停止并在录制结束约 1.2 秒退出；宿主增加 `PHASE_PAUSED=6`、`RECORD_TOGGLE_PAUSE=63` 与暂停期间不写帧/不计时，恢复后时间轴对齐；托盘增加暂停/继续，工作台增加暂停/继续与最近 6 个 WebM 列表（打开默认程序），Ctrl+K 可定位「最近录制」。
+- `ebaa17c` 新增可选 WASAPI 回环声音：独立线程打开默认渲染端点共享回环流，写带静音补齐的临时 WAV WAVEFORMAT 原文格式；视频先写临时 video.webm，停止后用 FFmpeg `-c:v copy -c:a libvorbis` 合并，失败或无声卡则删除临时音频并回退无声成片。`RecordingSettingsV1` 增加带 serde 缺省 true 的 `audio_system`（旧保存兼容），工作台增加系统声音开关与三语文案，默认尝试录制系统声音，无麦克风/混音。
+- 有限离线验证：`cargo test -p highlighter-host --lib recording:: --offline` = 2 passed（含 PHASE_PAUSED 往返）；`cargo test -p highlighter-host --lib settings::recording:: --offline` = 1 passed（含缺省 audio_system 的旧 JSON 兼容）；`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用警告）。未运行 FFmpeg/WGC/WASAPI 实机采集、UI/全仓测试、CI、探针或自动化。
+- 剩余/风险：无麦克风/增益/混音、无音频逐次失败提示（静默回退无声）、无全局录制快捷键/控制条重开入口、无区域/单窗录制、无项目式历史/回放/剪辑/MP4 导出；控制条置顶与排除捕获、暂停计时与静音补齐、音画同步、FFmpeg libvorbis 可用性、WASAPI 回环（含 HDR/多声卡）与文件可播放性均待实机确认。
+
 ## 2026-12-17 · 视频录制首批源码接入（未打包）
 
 用户随后明确「视频录制相关功能也可以开始了」，解除此前的视频录制排除。本轮按原版「录屏」工作台开始首批全屏画面录制闭环，版本仍为 0.9.3。**未启动应用/WGC 录制设备/FFmpeg，未构建、安装、打包或推送；20:01 的 0.9.3 安装包不含本功能，全部交互及采集编码效果待实机确认。当前源码含原 10 个入口 + 本地搜索 + 录屏共 12 个目标入口。**

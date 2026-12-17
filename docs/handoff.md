@@ -6,7 +6,7 @@
 
 **DeepSeek 接手进展**　已按[交接顺序](deepseek-handoff.md#本地搜索怎么接)接入[本地搜索](deepseek-handoff.md#本地搜索接手记录)源码：设置页、Alt+F 面板、已有 Everything 实例只读查询、分类/排序、打开定位、空格预览分页与三语提示。本地提交见 `7deaa5e`、`4b6021b`、`1d2706a`、`b9fcbdb`、`83317ef`、`139bc71`；**未构建、未打包、未推送**，最新安装包仍是 20:01 的 0.9.3，本地搜索待实机确认。
 
-**视频录制首批已开始（源码，未打包）**　用户于 2026-12-17 晚明确「视频录制相关功能也可以开始了」，解除此前排除。已接入侧栏「录屏」工作台（页号 11）、录制设置保存与备份、全屏 WGC 采帧 + 本机 FFmpeg 编码 WebM、倒计时与开始/停止、托盘入口/状态及退出收尾。提交见 `35beb5f`、`fab836f`、`a3989a2`、`e0f0e7c`；**未构建、未打包、未安装、未推送**。首批仅画面，无声音/暂停/控制条/区域窗口/历史/剪辑，依赖本机 FFmpeg；最新 0.9.3 包不含本功能。
+**视频录制持续接入中（源码，未打包）**　用户于 2026-12-17 晚解除视频录制排除并两轮要求继续开发。已接入侧栏「录屏」工作台（页号 11）、设置保存与备份、全屏 WGC 采帧 + 本机 FFmpeg WebM、倒计时/开始/停止、**独立置顶控制条（从捕获排除）、暂停继续、托盘暂停/停止、最近录制文件列表、WASAPI 默认播放设备系统声音回环与 mux（失败回退无声）**。提交见 `35beb5f`、`fab836f`、`a3989a2`、`e0f0e7c`、`c49d534`、`ebaa17c`；**未构建、未打包、未安装、未推送**。仍无麦克风/混音、区域/窗口、录制项目历史、剪辑导出；依赖本机 FFmpeg，最新 0.9.3 包不含本功能。
 
 **最新反馈与源码**　用户反馈用量筛选展开过大、会推开下方卡片，并选定窄柱方案 A。基于同步到的 `0d1776f` 完成[六处悬浮菜单与趋势详情](#usage-chart-update)。用户明确要求小时统计，不需要半小时视图。相关改动已制包，待实机确认。反馈截图未标注具体安装包。
 
@@ -28,7 +28,7 @@
 |---|---|
 | 最近有实机反馈的版本 | [0.9.3 四项实机反馈](#feedback-093)（2026-12-17）：文本识别原文覆盖偶发留用源图、用量趋势悬浮导致布局跳动、马克笔/马赛克笔画空洞、贴图文字标注时十字指针。修复提交 `6bcd6e8`、`434e7d5`、`761e426`、`78da872`，已纳入 19:00 重制的 0.9.3 Setup，待实机确认。此前[0.9.1 四项实机反馈](#091-四项实机反馈)仍无逐项确认。 |
 | 最新交付 | [0.9.3 安装包](#最近交付和安装说明)于 2026-12-17 20:01 重制，**31,846,807 字节**，SHA-256 `a5f64d6a3ecb26e7596d62d5177acc090ee6de0aa8da8bb12ec381dea8cf29ae`。四个 Release 入口编译完成，14 项包内文件哈希一致。未启动、安装、测试或运行 CI。 |
-| 当前源码 | 程序变更截至 `e0f0e7c`，含本地搜索与录屏首批源码（均未打包）；制包基线 `51dd551` 含更新后的使用说明。版本号仍为 0.9.3。 |
+| 当前源码 | 程序变更截至 `ebaa17c`，含本地搜索与录屏首批源码（均未打包）；制包基线 `51dd551` 含更新后的使用说明。版本号仍为 0.9.3。 |
 | 历史 0.9.3 包 | 17:14 的 `34f715d` 版本（31,768,543 字节、摘要 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`）移存 `dist/history/0.9.3-34f715d/`；41fc412 首次交付版本（29,575,751 字节、摘要 `79318405f6240794b6bf0f5e358d20708f58a126ee0c9b254bcf5fb785c13569`）移存 `dist/history/0.9.3-41fc412/`，均保留包与同名 `.sha256`。 |
 | 实机待确认 | 悬浮筛选、窄柱趋势、小时统计、趋势详情与此前四项反馈修复均待用户安装确认。Winc 缺少可确认的 Windows 选区发布接口，不能记为已修复。此前[0.8.0 五项反馈](#080-新增五项实机反馈)及[结果窗样式](#080-实机反馈与划词结果窗调整)仍无逐项确认。 |
 
@@ -49,10 +49,12 @@
 - `fab836f`　[录制宿主引擎](../apps/host/src/recording.rs)与[WGC 采帧](../apps/host/src/recording/wgc.rs)：只读枚举活动显示器（主屏优先、设备名标识），对所选 HMONITOR 建 `Direct3D11CaptureFramePool`/WGC 会话；输出宽高向下取偶数物理像素，实时线程取最近帧，主录制线程按设定帧率复写当前帧避免静止画面断流。按设置倒计时后启动本机 FFmpeg（优先安装目录/`tools` 下的 `ffmpeg.exe`，否则 PATH），以 `rawvideo bgra` → `libvpx`/VP8 (`-b:v 0 -crf 34/28/20`) 写入 `%USERPROFILE%\Videos\Highlighter Native\录屏\录屏-YYYYMMDD-HHMMSS.webm`（重名加后缀）。
   - 状态机未录制/准备/录制/停止/错误通过 `RECORD_STATUS=61` 打包返回，`RECORD_START=59`/`RECORD_STOP=60` 接入[宿主命令](../apps/host/src/home.rs)；托盘新增「开始全屏录制/停止录屏」与「录屏工作台」，宿主退出先停止并完成当前文件；失败时删除不完整文件并保留错误码，从未开始/立即停止不产生文件。
 - `a3989a2`　[录屏工作台](../apps/ui/src/home/recording.rs)：主窗页号 11 位于截图历史之后、划词工具之前，支持侧栏导航、托盘直达、Ctrl+K 行定位；选择显示器、下拉开帧率/画质/倒计时、实时状态/计时/错误、开始/停止、打开保存目录、显示最近保存与 500ms 状态轮询，切页停止轮询不中断宿主录制。三语文案见[语言表](../crates/platform-win/src/locale/recording.rs)；`e0f0e7c` 补录屏设置的 Ctrl+K 分区定位与搜索条目。
+- `c49d534`　**控制条、暂停与最近录制**：[控制条窗口](../apps/ui/src/recording_bar.rs)（`--recording-bar`，460×56，按鼠标显示器工作区顶部居中，置顶/工具窗，尝试 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 从录制排除）由宿主在开始录制后拉起，200ms 轮询独立 `BAR_MESSAGE` 通道，支持暂停/继续/停止、显示状态/用时/错误，录制结束约 1.2 秒后自行退出。宿主新增 `PHASE_PAUSED=6`、`RECORD_TOGGLE_PAUSE=63` 与暂停期间不写帧/不计时、恢复对齐时间轴；托盘显示「暂停录制/继续录制」，工作台新增暂停/继续按钮，并在停止后刷新最近保存的 6 个 WebM（仅文件名/大小/打开默认程序，不含项目/编辑）。
+- `ebaa17c`　**系统声音回环**：[audio.rs](../apps/host/src/recording/audio.rs)在独立线程初始化 COM/WASAPI，打开默认渲染端点的共享回环流，将混合格式 WAV（`audio.wav` 临时文件）按活动时间补静音并随暂停跳过采集；视频先写 `video.webm`，结束时用 FFmpeg `-c:v copy -c:a libvorbis` 合并为目标 WebM，成功清理临时文件；无设备、初始化/写盘/合并失败均删除临时音频并回退保留无声视频。设置新增 `audio_system`（缺省字段反序列化为 true，接入工作台开关与三语；旧 `RecordingSettingsV1` 保存值兼容），默认尝试录制系统声音，无麦克风/混音。
 
-**有限离线验证**　`cargo test -p highlighter-host --lib recording:: --offline`：**2 passed / 0 failed**（状态打包往返）；`cargo test -p highlighter-host --lib settings::recording:: --offline`：**1 passed / 0 failed**；`cargo check -p highlighter-host --bins --offline` 与 `cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅有既有未使用代码警告）。未运行 FFmpeg/WGC 实机采集、UI/全仓测试、CI、探针、自动化，未启动、安装、制包或推送。
+**有限离线验证**　`cargo test -p highlighter-host --lib recording:: --offline`：**2 passed / 0 failed**（状态打包往返，含暂停相位）；`cargo test -p highlighter-host --lib settings::recording:: --offline`：**1 passed / 0 failed**（选项/校验及缺省 `audio_system` 兼容）；`cargo check -p highlighter-host --bins --offline` 与 `cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅有既有未使用代码警告）。未运行 FFmpeg/WGC/WASAPI 实机采集、UI/全仓测试、CI、探针、自动化，未启动、安装、制包或推送。
 
-**首批限制 / 未完成**　仅所选显示器画面，**无系统声音、麦克风或混音**；无独立录制控制条/全局快捷键、暂停/继续、区域与单窗口选取、多模式项目/录制历史列表、回放、编辑导出 MP4、设备授权检查与失败重试 UI。依赖本机 FFmpeg/libvpx，未随包提供；录制期间的编码实时性（尤其高分辨率/60fps）、WGC 捕获启动/HDR/多屏/DPI、驱动权限/安全桌面、状态轮询与 GC 释放、托盘菜单动作、实际文件能否播放全部待实机确认。原版 WebM 编码在工作台/预览中的进一步对齐、音频采集与独立控制条是下一批优先项。
+**当前限制 / 未完成（截至 `ebaa17c`）**　系统声音仅默认播放设备回环，**无麦克风、增益/混音/独立音轨**，WASAPI 或 FFmpeg 音频合并失败时静默回退无声（无逐次界面警告）；控制条无全局快捷键/打开工作台按钮，Alt+F4 关闭后录制继续但本轮不会自动重开；工作台最近文件仅目录列表，**无录制项目/模式/音轨历史、回放/剪辑/MP4 导出、区域/单窗录制、设备授权预检与失败重试页面**。依赖本机 FFmpeg + libvpx（系统声音 mux 另需 libvorbis），未随包提供。WGC/WASAPI 实机启动与权限、HDR/多屏/DPI、驱动与安全桌面、暂停时间轴与静音补齐精度、音画同步、编码实时性（尤其 4K/60fps）、控制条置顶/从捕获排除/点击命中、暂停/停止/最近文件/退出收尾及最终文件可播放性全部待实机确认。
 
 ## 本地搜索接入（源码，未打包）
 

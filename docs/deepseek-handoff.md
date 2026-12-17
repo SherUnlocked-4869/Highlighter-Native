@@ -86,10 +86,10 @@
 
 ## 视频录制首批接手记录（用户后续授权）
 
-用户 2026-12-17 晚明确「视频录制相关功能也可以开始了」。本轮只开始首批全屏画面录制，不修改此前排除的独立 AI 对话/翻译页和设备电量页。提交 `35beb5f`（设置存储/备份）、`fab836f`（宿主 WGC 采集 + FFmpeg WebM、命令/托盘/退出收尾）、`a3989a2`、`e0f0e7c`（主窗页 11 录屏工作台/三语与设置搜索定位），详见[总交接](handoff.md#视频录制首批接入源码未打包)。
+用户 2026-12-17 晚明确「视频录制相关功能也可以开始了」，随后要求继续剩余部分。已完成首批全屏画面录制及第二批控制条/暂停继续/最近列表/WASAPI 默认播放设备系统声音（失败回退无声），不修改此前排除的独立 AI 对话/翻译页和设备电量页。提交 `35beb5f`、`fab836f`、`a3989a2`、`e0f0e7c`、`c49d534`、`ebaa17c`，详见[总交接](handoff.md#视频录制首批接入源码未打包)。
 
 **已实现**　侧栏页号 11「录屏」；选择活动显示器并保存；帧率 5/16/24/30/60（默认 24）、画质 standard/high/ultra、倒计时 0/3/5；开始/停止与状态/计时/错误轮询；托盘开始/停止与打开工作台；保存到用户视频目录下 `Highlighter Native/录屏`；宿主退出先结束并保存当前文件。仅画面（video-only WebM/VP8），依赖安装目录/`tools` 或 PATH 中的 FFmpeg + libvpx。
 
 **有限离线验证**　`cargo test -p highlighter-host --lib recording:: --offline` 2 passed；`cargo test -p highlighter-host --lib settings::recording:: --offline` 1 passed；`cargo check -p highlighter-host --bins --offline` 与 `cargo check -p highlighter-native --bin highlighter-native --offline` 通过（既有 UI 警告）。未运行 FFmpeg/WGC 实机采集、UI/全仓测试、CI、自动化或探针，未启动、安装、打包、推送。
 
-**首批未完成 / 风险**　无系统声音/麦克风/混音、独立控制条/全局录制快捷键、暂停继续、区域/单窗模式、设备检查、历史/项目/预览/编辑导出；FFmpeg 未随包。WGC 启动与权限、多屏/DPI/HDR、实时编码性能、文件可播放性、轮询与托盘交互、退出收尾均需用户实机确认。
+**当前未完成 / 风险**　已补独立控制条、暂停继续、托盘暂停/停止、最近录制列表与系统声音回环（无麦克风/增益/混音，音频失败静默回退无声）；仍无全局录制快捷键、区域/单窗、项目式历史/回放/剪辑/MP4 导出，FFmpeg + libvorbis 未随包。WGC/WASAPI 实机启动与权限、多屏/DPI/HDR、暂停时间轴/静音补齐/音画同步、编码性能、控制条置顶与排除捕获、文件可播放性、轮询与退出收尾均需实机确认。
