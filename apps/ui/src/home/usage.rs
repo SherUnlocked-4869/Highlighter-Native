@@ -248,6 +248,8 @@ impl Usage {
             return;
         };
         self.trend_hover = None;
+        self.hit_label = None;
+        self.hit_pending.set(false);
         let data = match store.load() {
             Ok(data) => data,
             Err(error) => {
