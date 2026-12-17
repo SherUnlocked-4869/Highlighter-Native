@@ -107,6 +107,11 @@ impl Drag {
 
 impl Canvas {
     pub(super) fn preview(&self) -> Area {
+        if !self.editing
+            && let Some(a) = self.smart.as_ref().and_then(|s| s.current())
+        {
+            return a;
+        }
         self.editor
             .adjusting
             .as_ref()

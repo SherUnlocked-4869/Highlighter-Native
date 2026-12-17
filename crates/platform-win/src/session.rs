@@ -1,5 +1,6 @@
 //! Single-flight transfers on the two private handles inherited from UiChild.
 //! A broken exchange invalidates the link. Never replay a possibly stored item.
+pub mod regions;
 use crate::selection::Tool;
 use std::{
     fs::File,

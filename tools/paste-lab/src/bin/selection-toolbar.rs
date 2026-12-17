@@ -6,6 +6,8 @@
 mod bar;
 #[path = "selection-toolbar/model.rs"]
 mod model;
+#[path = "selection-toolbar/regions.rs"]
+mod regions;
 #[path = "selection-toolbar/uia.rs"]
 mod uia;
 #[path = "selection-toolbar/watch.rs"]
@@ -172,6 +174,10 @@ fn publish(
 fn run() -> Option<()> {
     let until = Instant::now() + Duration::from_secs(12);
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--capture-regions"] {
+        platform_win::initialize().ok()?;
+        return regions::run();
+    }
     if args.iter().any(|arg| arg == "--overlap-bar") {
         // Never let a missing feature or malformed probe command reach the
         // foreground, clipboard, session or UIA path.

@@ -33,6 +33,7 @@ mod resize;
 mod save;
 mod session;
 mod shutter;
+mod smart;
 pub(super) mod split;
 mod zoom;
 pub(super) use dib::Snapshot;
@@ -83,6 +84,7 @@ struct Canvas {
     zoom: zoom::Zoom,
     notices: Notices,
     anchor: Option<Pt>,
+    smart: Option<Box<smart::Regions>>,
     editor: Editor,
     output_panel: Option<output_style::Panel>,
     // Decorated pins own a single premultiplied DIB for display and export.
@@ -220,6 +222,7 @@ impl Canvas {
                 zoom: zoom::Zoom::default(),
                 notices: Notices::default(),
                 anchor: None,
+                smart: None,
                 editor: Editor::default(),
                 output_panel: None,
                 premultiplied: matches!(source, BitmapSource::Pixels(_, true)),
@@ -305,7 +308,7 @@ impl Canvas {
                 a.w, a.h
             ))
         } else {
-            wide(tr(match self.editor.auto_action {
+            let action = tr(match self.editor.auto_action {
                 Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
                 Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
                 Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
@@ -320,7 +323,17 @@ impl Canvas {
                 _ => {
                     "拖动框选    Ctrl+A 全屏    方向键微调    Shift+方向键调整大小    回车复制    Ctrl+Shift+I 收图    Ctrl+Shift+O 收录识字    Ctrl+C 复制    Ctrl+Shift+C 标记跳过历史    Esc 退出"
                 }
-            }))
+            });
+            if self.smart.is_some() {
+                let snap = pick(
+                    "单击选择    滚轮切换区域",
+                    "Click to select    Wheel to change region",
+                    "按一下選取    滾輪切換區域",
+                );
+                wide(&format!("{snap}    {action}"))
+            } else {
+                wide(action)
+            }
         };
         unsafe {
             dib::select_caption_font(dc);
@@ -355,7 +368,9 @@ impl Canvas {
                 if a.w > 0 && a.h > 0 {
                     Rectangle(dc, a.x, a.y, a.x + a.w, a.y + a.h);
                 }
-                if let Some(start) = self.anchor {
+                if let Some(start) = self.anchor
+                    && self.smart.as_ref().is_none_or(|s| s.current().is_none())
+                {
                     self.magnify(dc, start);
                 } else if self.adjustable() {
                     self.handles(dc, a);
@@ -481,6 +496,9 @@ fn interrupt(hwnd: HWND, msg: u32) {
         }
         if c.anchor.take().is_some() {
             c.selection = Area::default();
+            if let Some(s) = &mut c.smart {
+                s.reset(hwnd);
+            }
             unsafe {
                 InvalidateRect(hwnd, null_mut(), 0);
             }
@@ -912,7 +930,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         }
         if msg == WM_MOUSEMOVE || msg == 0x02a3 {
             update(hwnd, |c| {
-                c.hover_button(hwnd, if msg == WM_MOUSEMOVE { p } else { (-1, -1) })
+                let at = if msg == WM_MOUSEMOVE { p } else { (-1, -1) };
+                if !c.editing
+                    && c.anchor.is_none()
+                    && let Some(s) = &mut c.smart
+                {
+                    s.hover(hwnd, at);
+                }
+                c.hover_button(hwnd, at)
             });
         }
         match msg {
@@ -960,6 +985,15 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_SETFOCUS => {
                 convert::reactivate(hwnd);
                 return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            smart::READY | WM_TIMER
+                if msg == smart::READY || matches!(wp, smart::DWELL | smart::TIMEOUT) =>
+            {
+                update(hwnd, |c| {
+                    if let Some(s) = &mut c.smart {
+                        s.event(hwnd, msg, wp);
+                    }
+                });
             }
             WM_TIMER if wp == FEEDBACK => {
                 KillTimer(hwnd, FEEDBACK);
@@ -1010,7 +1044,16 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 if placement::current(hwnd).is_some_and(|(_, pinned)| pinned) {
                     zoom::wheel(hwnd, p, delta);
                 } else if WindowFromPoint(POINT { x: p.0, y: p.1 }) == hwnd {
-                    update(hwnd, |c| c.step_width(hwnd, delta));
+                    update(hwnd, |c| {
+                        if !c.editing
+                            && c.anchor.is_none()
+                            && let Some(s) = &mut c.smart
+                        {
+                            s.wheel(hwnd, p, delta);
+                        } else {
+                            c.step_width(hwnd, delta);
+                        }
+                    });
                 }
             }
             WM_MOUSEWHEEL if wp & 0xffff == CTRL_HELD && GetKeyState(VK_MENU.into()) >= 0 => {
@@ -1121,9 +1164,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         }
                         InvalidateRect(hwnd, null_mut(), 0);
                     } else {
+                        if let Some(s) = &mut c.smart {
+                            s.press(hwnd, p);
+                        }
                         c.anchor = Some(p);
                         c.selection = area(p, p, c.screen);
-                        c.invalidate_lens(hwnd, p, c.selection);
+                        if c.smart.is_none() {
+                            c.invalidate_lens(hwnd, p, c.selection);
+                        }
                     }
                 });
                 if drag {
@@ -1191,8 +1239,18 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             redraw = false;
                         }
                     } else if let Some(start) = c.anchor {
-                        let before = c.selection;
-                        c.selection = area(start, p, c.screen);
+                        let before = c.preview();
+                        let mut next = area(start, p, c.screen);
+                        if let Some(s) = &mut c.smart {
+                            if s.selecting(start, p, next) {
+                                if !done {
+                                    return;
+                                }
+                                next = s.current().unwrap_or_default();
+                            }
+                            s.stop(hwnd);
+                        }
+                        c.selection = next;
                         if msg == WM_LBUTTONUP {
                             redraw = true;
                             c.anchor = None;
@@ -1210,6 +1268,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                                 }
                             } else {
                                 c.selection = Area::default();
+                                if let Some(s) = &mut c.smart {
+                                    s.reset(hwnd);
+                                }
                             }
                         } else if before != c.selection {
                             mask::moved(hwnd, before, c.selection);
@@ -1394,6 +1455,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         let shift = GetKeyState(VK_SHIFT.into()) < 0;
                         if !c.nudge_item(hwnd, wp as u16, shift) {
                             c.reframe(wp as u16, shift);
+                            if wp == VK_F6 as usize
+                                && !c.editing
+                                && c.anchor.is_none()
+                                && let Some(s) = &mut c.smart
+                            {
+                                s.reset(hwnd);
+                            }
                             InvalidateRect(hwnd, null_mut(), 0);
                         }
                     });
@@ -1404,7 +1472,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     .with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.sampling)) => {}
             WM_CHAR if wp == 1 && GetKeyState(VK_CONTROL.into()) < 0 => {
                 session::changed(hwnd);
-                update(hwnd, |c| c.reframe(VK_A, false));
+                update(hwnd, |c| {
+                    c.reframe(VK_A, false);
+                    if c.editing
+                        && let Some(s) = &mut c.smart
+                    {
+                        s.stop(hwnd);
+                    }
+                });
                 InvalidateRect(hwnd, null_mut(), 0);
             }
             // Copy, transfer and save are handled at key down. A translated control can
@@ -1830,6 +1905,9 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
         }
         c.editor.strip_dpi =
             windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).clamp(96, 480) as i32;
+        if opening_mask {
+            c.smart = Some(smart::Regions::new(hwnd, a, c.editor.strip_dpi));
+        }
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
         if !reannotate::shape(hwnd) {
             DestroyWindow(hwnd);

@@ -68,7 +68,7 @@ fn begin_copy() -> Option<(u32, HWND)> {
     Some(unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) })
 }
 
-fn application_window(hwnd: HWND) -> bool {
+pub(super) fn application_window(hwnd: HWND) -> bool {
     unsafe {
         if hwnd.is_null()
             || hwnd == GetDesktopWindow()
@@ -311,7 +311,7 @@ fn packed(width: usize, height: usize, pixels: &mut [u8]) -> Option<dib::Packed>
     dib::Packed::from_top_down(width, height, pixels)
 }
 
-fn bounds(hwnd: HWND) -> Option<(u32, Area)> {
+pub(super) fn bounds(hwnd: HWND) -> Option<(u32, Area)> {
     unsafe {
         let mut rect = RECT::default();
         let mut pid = 0;
