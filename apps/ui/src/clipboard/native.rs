@@ -204,14 +204,22 @@ impl ClearRequest {
                 return false;
             }
             let prompt = if self.all {
-                format!("清空全部 {count} 条记录（含置顶）？此操作无法撤销。")
+                platform_win::tr_format!(
+                    "清空全部 {count} 条记录（含置顶）？此操作无法撤销。",
+                    "Clear all {count} items including pinned items? This cannot be undone.",
+                    "清空全部 {count} 筆記錄（含置頂）？此操作無法復原。"
+                )
             } else {
-                format!("清空 {count} 条普通记录？置顶记录保留。")
+                platform_win::tr_format!(
+                    "清空 {count} 条普通记录？置顶记录保留。",
+                    "Clear {count} unpinned items? Pinned items will be kept.",
+                    "清空 {count} 筆一般記錄？置頂記錄會保留。"
+                )
             };
             MessageBoxW(
                 owner,
                 platform_win::wide(&prompt).as_ptr(),
-                w!("Highlighter · 剪贴板历史"),
+                platform_win::wide(&format!("Highlighter · {}", platform_win::locale::tr("剪贴板历史"))).as_ptr(),
                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             ) == IDYES
                 && IsWindow(owner) != 0

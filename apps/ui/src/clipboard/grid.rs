@@ -26,7 +26,7 @@ impl Render for Hint {
             .bg(rgb(0x263440))
             .text_size(px(12.))
             .text_color(rgb(0xffffff))
-            .child(self.0)
+            .child(tr(self.0))
     }
 }
 
@@ -41,6 +41,7 @@ pub(super) struct Grid {
     line: Vec<usize>,
     tops: Vec<f32>,
     labels: RefCell<HashMap<usize, Labels>>,
+    language: locale::Language,
 }
 
 // Only materialized rows of this page have labels. Avoid timezone conversion,
@@ -223,6 +224,7 @@ impl Grid {
             line: Vec::new(),
             tops: Vec::new(),
             labels: RefCell::default(),
+            language: locale::current(),
         }
     }
     pub(super) fn len(&self) -> usize {
@@ -233,6 +235,13 @@ impl Grid {
     }
     pub(super) fn clear_labels(&mut self) {
         self.labels.get_mut().clear();
+    }
+    pub(super) fn refresh_language(&mut self) {
+        let language = locale::current();
+        if language != self.language {
+            self.language = language;
+            self.clear_labels();
+        }
     }
     pub(super) fn invalidate_label(&mut self, id: usize) {
         self.labels.get_mut().remove(&id);
@@ -624,7 +633,7 @@ impl Panel {
             .when(!image, |r| {
                 r.aria_label(label.preview.clone())
                     .aria_description(if item.pinned {
-                        SharedString::from(format!("置顶 · {description}"))
+                        SharedString::from(format!("{} · {description}", tr("已置顶")))
                     } else {
                         description.clone()
                     })
@@ -724,7 +733,7 @@ impl Panel {
                 .justify_center()
                 .when(thumb.is_none(), |d| d.bg(p.hover))
                 .when(failed, |d| {
-                    d.aria_label(format!("缩略图不可用 · {description}"))
+                    d.aria_label(format!("{} · {description}", tr("缩略图不可用")))
                         .font_family("Segoe Fluent Icons")
                         .text_size(px(14.))
                         .text_color(p.muted)
@@ -810,7 +819,7 @@ impl Panel {
                             .text_size(px(9.5))
                             .text_color(p.muted)
                             .when(item.pinned, |row| {
-                                row.child(div().flex_none().text_color(p.accent).child("置顶"))
+                                row.child(div().flex_none().text_color(p.accent).child(locale::pick("置顶", "Pinned", "置頂")))
                             })
                             .child(div().min_w_0().text_ellipsis().child(description)),
                     ),

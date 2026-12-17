@@ -22,12 +22,11 @@ const ACTIONS: [(Action, &str); 3] = [
 ];
 
 impl Panel {
-    pub(super) fn image_status(&self) -> &str {
-        if self.status == "表格已保存" {
-            self.table_notice.as_deref().unwrap_or(self.status)
-        } else {
-            self.status
+    pub(super) fn image_status(&self) -> String {
+        if self.status == "表格已保存" && let Some(file) = &self.table_notice {
+            return tr_format!("已保存表格：{file}", "Saved table · {file}", "已儲存表格：{file}");
         }
+        tr(self.status).to_owned()
     }
 
     pub(super) fn menu_key(
@@ -221,7 +220,7 @@ impl Panel {
             if let Ok(Some(path)) = path {
                 let name = path
                     .file_name()
-                    .map(|file| format!("已保存表格：{}", file.to_string_lossy()));
+                    .map(|file| file.to_string_lossy().into_owned());
                 let saved = cx
                     .background_spawn(async move { workbook.save(path) })
                     .await;

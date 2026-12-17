@@ -311,8 +311,8 @@ impl Panel {
                     .font_family("Consolas")
                     .text_size(px(11.5))
                     .line_height(px(19.))
-                    .when(self.sheet.load.is_some(), |d| d.child("正在读取…"))
-                    .when_some(self.sheet.error, |d, reason| d.child(reason))
+                    .when(self.sheet.load.is_some(), |d| d.child(tr("正在读取…")))
+                    .when_some(self.sheet.error, |d, reason| d.child(tr(reason)))
                     .when(!self.sheet.text.is_empty(), |d| {
                         d.child(self.selectable(cx))
                     }),
@@ -344,7 +344,7 @@ impl Panel {
         let p = self.nav.palette;
         let revision = self.preview_revision;
         let ocr = self.sheet.ocr.is_some();
-        let title = if ocr { "提取文字" } else { "图片预览" };
+        let title = tr(if ocr { "提取文字" } else { "图片预览" });
         // These sheets replace the entire panel, including the usual
         // draggable header. Keep their buttons outside the caption hit area.
         let mut head = crate::window_frame::title_region()
@@ -408,9 +408,9 @@ impl Panel {
                 )
                 .occlude()
                 .aria_label(if ocr {
-                    "关闭提取结果"
+                    tr("关闭提取结果")
                 } else {
-                    "关闭预览"
+                    tr("关闭预览")
                 })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if this.preview_revision == revision && this.sheet.ocr.is_some() == ocr {
@@ -446,7 +446,7 @@ impl Panel {
                 .when(!self.sheet.text.is_empty(), |d| {
                     d.child(self.selectable(cx))
                 })
-                .when(self.sheet.text.is_empty(), |d| d.child("未识别到文字"))
+                .when(self.sheet.text.is_empty(), |d| d.child(tr("未识别到文字")))
         } else {
             body.flex()
                 .items_center()
@@ -455,7 +455,7 @@ impl Panel {
                 .overflow_hidden()
                 .when(loading || failed, |d| d.bg(p.hover))
                 .when(failed, |d| {
-                    d.aria_label("缩略图不可用").child(
+                    d.aria_label(tr("缩略图不可用")).child(
                         div()
                             .font_family("Segoe Fluent Icons")
                             .text_size(px(18.))
@@ -476,15 +476,18 @@ impl Panel {
         };
         let mut meta = item.image_label(!ocr);
         if failed {
-            meta.push_str(" · 缩略图不可用");
+            meta.push_str(" · ");
+            meta.push_str(tr("缩略图不可用"));
         }
         if ocr && self.sheet.lines > 0 {
-            meta.push_str(&format!(" · 识别到 {} 行文字", self.sheet.lines));
+            meta.push_str(&tr_format!(
+                " · 识别到 {} 行文字", " · Lines detected {}", " · 辨識到 {} 行文字", self.sheet.lines
+            ));
         }
-        let message: Option<&str> = if !ocr && self.recognition.current(Some(item.id), revision) {
-            Some(self.recognition.ocr_label(item.id, revision))
+        let message = if !ocr && self.recognition.current(Some(item.id), revision) {
+            Some(tr(self.recognition.ocr_label(item.id, revision)).to_owned())
         } else if let Some(note) = self.ocr_note {
-            Some(note)
+            Some(tr(note).to_owned())
         } else if !ocr
             && (self.image_busy
                 || self.status != self.sheet.initial_status
@@ -502,7 +505,7 @@ impl Panel {
             .child(home::note(meta).text_size(px(10.)).text_ellipsis())
             .when_some(message, |d, text| {
                 d.child(
-                    home::note(text.to_owned())
+                    home::note(text)
                         .text_size(px(9.5))
                         .text_ellipsis(),
                 )

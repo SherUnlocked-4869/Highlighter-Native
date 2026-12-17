@@ -19,7 +19,7 @@ fn chip(
     div()
         .id((if pinned { "pinned" } else { label }, revision))
         .role(if pinned { Role::Button } else { Role::Tab })
-        .aria_label(label)
+        .aria_label(tr(label))
         .rounded_full()
         .h(px(24.))
         .px(px(10.))
@@ -47,7 +47,7 @@ fn chip(
                     .when(active, |d| d.bg(p.accent)),
             )
         })
-        .child(label)
+        .child(tr(label))
 }
 
 impl Panel {
@@ -63,7 +63,7 @@ impl Panel {
         let recording = self.recording.is_some();
         let revision = self.intent;
         let status = if self.confirming {
-            "再次清空以确认，置顶条目会保留".to_owned()
+            tr("再次清空以确认，置顶条目会保留").to_owned()
         } else if self.session
             && matches!(
                 self.status,
@@ -82,10 +82,14 @@ impl Panel {
             } else {
                 "已暂停"
             };
-            let mut parts = vec![phase.to_owned(), format!("{} 条", self.history.len())];
+            let count = self.history.len();
+            let mut parts = vec![
+                tr(phase).to_owned(),
+                tr_format!("{count} 条", "Items {count}", "{count} 筆"),
+            ];
             let pins = (self.history.counts() >> 16) & 0xffff;
             if pins > 0 {
-                parts.push(format!("置顶 {pins}"));
+                parts.push(tr_format!("置顶 {pins}", "{pins} pinned", "置頂 {pins}"));
             }
             let disk = self.history.disk.load(std::sync::atomic::Ordering::Relaxed);
             if disk != usize::MAX {
@@ -93,7 +97,7 @@ impl Panel {
             }
             parts.join(" · ")
         } else {
-            self.image_status().to_owned()
+            self.image_status()
         };
         let active = self.pinned_only;
         let top = crate::window_frame::title_region()
@@ -116,7 +120,7 @@ impl Panel {
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_size(px(16.))
-                            .child("剪贴板历史"),
+                            .child(tr("剪贴板历史")),
                     )
                     .child(
                         div()
@@ -126,7 +130,7 @@ impl Panel {
                             .py(px(4.))
                             .bg(p.positive.alpha(0.14))
                             .text_color(p.positive)
-                            .child("本地"),
+                            .child(tr("本地")),
                     ),
             )
             .child(
@@ -155,7 +159,7 @@ impl Panel {
                     .w(px(32.))
                     .h(px(32.))
                     .text_size(px(18.))
-                    .aria_label("关闭")
+                    .aria_label(tr("关闭"))
                     .on_click(cx.listener(|this, _, w, cx| this.hide(w, cx))),
             );
         let rail = div()
@@ -197,7 +201,7 @@ impl Panel {
                         ),
                     )
                     .flex_none()
-                    .aria_label(HINT)
+                    .aria_label(tr(HINT))
                     .tooltip(|_, cx| cx.new(|_| grid::Hint(HINT)).into())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.nav.focused(w) == Some(Stop::PinnedJump) {
@@ -249,7 +253,7 @@ impl Panel {
         let chips = div()
             .id("clip-categories")
             .role(Role::TabList)
-            .aria_label("按类型筛选剪贴板历史")
+            .aria_label(tr("按类型筛选剪贴板历史"))
             .h(px(46.))
             .mx(px(14.))
             .flex()
@@ -263,7 +267,10 @@ impl Panel {
                     .aria_selected(active)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(Category::TABS.len())
-                    .aria_label(format!("{name}，{count} 条，Ctrl+{}", i + 1))
+                    .aria_label(tr_format!(
+                        "{}，{count} 条，Ctrl+{}", "{}, {count}, Ctrl+{}", "{}，{count} 筆，Ctrl+{}",
+                        tr(name), i + 1
+                    ))
                     .when(active, |tab| self.nav.track(Stop::Category, tab))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if revision == this.intent {
@@ -274,7 +281,7 @@ impl Panel {
             .child(div().flex_1())
             .child(
                 self.nav
-                    .track(Stop::Pinned, chip(p, "置顶", revision, active, true))
+                    .track(Stop::Pinned, chip(p, locale::pick("置顶", "Pinned", "置頂"), revision, active, true))
                     .aria_toggled(if active {
                         Toggled::True
                     } else {

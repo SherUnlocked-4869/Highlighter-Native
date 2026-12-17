@@ -27,6 +27,7 @@ mod sheet;
 mod updates;
 use super::*;
 use crate::palette::Palette;
+use platform_win::{locale::{self, tr}, tr_format};
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
 use highlighter_host::home as prefs;
@@ -997,7 +998,7 @@ impl Panel {
         };
         self.nav
             .button(stop, action.row.key(key), label, !paste)
-            .aria_label(hint)
+            .aria_label(tr(hint))
             .tooltip(move |_, cx| {
                 cx.new(|_| {
                     grid::Hint(if paste {
@@ -1284,6 +1285,7 @@ fn button(
     label: &'static str,
     active: bool,
 ) -> Stateful<Div> {
+    let label = tr(label);
     div()
         .id(id)
         .role(Role::Button)
@@ -1324,6 +1326,7 @@ impl Render for Panel {
         let selected = self.selected;
         let revision = self.intent;
         let resizing = crate::window_frame::resizing(window);
+        self.grid.refresh_language();
         self.resize_grid(window, resizing);
         self.sheet.reflow(resizing, &self.nav.scroll);
         for old in self.history.retired.drain(..) {
@@ -1346,7 +1349,7 @@ impl Render for Panel {
             .id("clipboard")
             .relative()
             .role(Role::Application)
-            .aria_label("剪贴板历史")
+            .aria_label(tr("剪贴板历史"))
             .key_context("ClipboardPanel")
             .size_full()
             .flex()
@@ -1370,17 +1373,17 @@ impl Render for Panel {
                     .overflow_hidden()
                     .id("clip-list")
                     .role(Role::List)
-                    .aria_label("剪贴板历史")
+                    .aria_label(tr("剪贴板历史"))
                     .aria_keyshortcuts("ArrowUp ArrowDown ArrowLeft ArrowRight Space Delete Home End Enter Control+Enter")
                     .aria_description(if self.preview {
-                        "正在查看全文，翻页键滚动内容，Esc 收起"
+                        tr("正在查看全文，翻页键滚动内容，Esc 收起")
                     } else {
-                        "方向键选择，回车复制，Ctrl+Enter 粘贴，空格预览"
+                        tr("方向键选择，回车复制，Ctrl+Enter 粘贴，空格预览")
                     })
                     .track_focus(self.nav.handle(Stop::History))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .focus_visible(move |s| s.border_color(p.accent))
-                    .when(rows.is_empty() && self.scan.busy(),|v|v.flex().items_center().justify_center().child("正在搜索…"))
+                    .when(rows.is_empty() && self.scan.busy(),|v|v.flex().items_center().justify_center().child(tr("正在搜索…")))
                     .when(rows.is_empty() && !self.scan.busy(), |v| {
                         v.flex()
                             .flex_col()
@@ -1388,17 +1391,17 @@ impl Render for Panel {
                             .justify_center()
                             .gap_2()
                             .child(if self.history.len() > 0 {
-                                "暂无匹配记录"
+                                tr("暂无匹配记录")
                             } else if recording {
-                                "等待下一次复制"
+                                tr("等待下一次复制")
                             } else {
-                                "还没有收录内容"
+                                tr("还没有收录内容")
                             })
                             .child(div().text_sm().text_color(p.muted).child(
                                 if self.history.len() > 0 {
-                                    "试试其他分类或关键词"
+                                    tr("试试其他分类或关键词")
                                 } else {
-                                    "开启记录后，在其他应用中复制内容"
+                                    tr("开启记录后，在其他应用中复制内容")
                                 },
                             ))
                     })

@@ -1,6 +1,7 @@
 //! Only entries collected by the opted-in listener are eligible for storage.
 pub(super) mod archive;
 use super::formats::{Bitmap, Content};
+use platform_win::{locale::tr, tr_format};
 use gpui::{AppContext, RenderImage};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -211,13 +212,22 @@ fn link(value: &str) -> bool {
 
 impl Item {
     pub(super) fn image_label(&self, preview: bool) -> String {
-        let mut parts = vec![self.preview.to_string()];
+        // Search keeps the original index. Relabel just the display metadata
+        // without loading an archived image or editing its stored preview.
+        let (width, height) = match &self.content {
+            Content::Image(image) => (image.width(), image.height()),
+            Content::Archived(photo) => photo.size(),
+            _ => return self.preview.to_string(),
+        };
+        let mut parts = vec![tr_format!(
+            "图片  {width} × {height}", "Image  {width} × {height}", "圖片  {width} × {height}"
+        )];
         if !preview && let Some(source) = &self.source {
             parts.push(source.to_string());
         }
         if let Some(time) = super::native::recorded_time(self.recorded) {
             parts.push(if preview {
-                format!("创建于 {time}")
+                tr_format!("创建于 {time}", "Created {time}", "建立於 {time}")
             } else {
                 time
             });
@@ -226,7 +236,7 @@ impl Item {
             parts.push(source.to_string());
         }
         if self.pinned {
-            parts.push("已置顶".into());
+            parts.push(tr("已置顶").into());
         }
         parts.join(" · ")
     }
@@ -236,7 +246,7 @@ impl Item {
     pub(super) fn text_label(&self, row: bool) -> String {
         let mut parts = Vec::new();
         if self.pinned && !row {
-            parts.push("已置顶".into());
+            parts.push(tr("已置顶").into());
         }
         if row {
             let count = match &self.content {
@@ -245,7 +255,7 @@ impl Item {
                 _ => 0,
             };
             if count > 1 {
-                parts.push(format!("{count} 个文件"));
+                parts.push(tr_format!("{count} 个文件", "{count} files", "{count} 個檔案"));
             }
         }
         if let Some(source) = &self.source {

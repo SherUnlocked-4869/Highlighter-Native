@@ -62,7 +62,7 @@ impl Popup {
                     | WS_EX_TOPMOST
                     | WS_EX_LAYERED,
                 CLASS,
-                w!("粘贴结果"),
+                platform_win::wide(platform_win::locale::tr("粘贴结果")).as_ptr(),
                 WS_POPUP,
                 bounds.left.clamp(work.left, work.right - width),
                 bounds.top.clamp(work.top, work.bottom - height),
@@ -171,7 +171,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         SetTextColor(dc, ink);
                         DrawTextW(
                             dc,
-                            platform_win::wide(text).as_ptr(),
+                            platform_win::wide(platform_win::locale::tr(text)).as_ptr(),
                             -1,
                             &mut rect,
                             flags | DT_NOPREFIX,
