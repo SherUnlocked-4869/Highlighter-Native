@@ -30,12 +30,12 @@ enum NextToolbar {
     #[default]
     Idle,
     Dismiss,
-    Replace(Target, Instant),
+    Replace(Target, Instant, Option<[i32; 4]>),
 }
 
 impl NextToolbar {
     fn hotkey(target: Option<Target>, now: Instant) -> Self {
-        target.map_or(Self::Dismiss, |t| Self::Replace(t, now + RESELECT_LIMIT))
+        target.map_or(Self::Dismiss, |t| Self::Replace(t, now + RESELECT_LIMIT, None))
     }
 
     fn take_fresh(
@@ -45,7 +45,7 @@ impl NextToolbar {
         current: impl FnOnce() -> Option<Target>,
     ) -> Option<Target> {
         match std::mem::take(self) {
-            Self::Replace(target, until) if enabled && now < until && target.accepts(current()) => {
+            Self::Replace(target, until, _) if enabled && now < until && target.accepts(current()) => {
                 Some(target)
             }
             _ => None,
@@ -418,7 +418,10 @@ pub(super) fn matches(lp: isize, modifiers: u32, key: u16) -> bool {
 }
 
 fn show_selection(target: Option<Target>) {
-    let request = NextToolbar::hotkey(target, Instant::now());
+    request_selection(NextToolbar::hotkey(target, Instant::now()));
+}
+
+fn request_selection(request: NextToolbar) {
     STATE.with_borrow_mut(|s| {
         let Some(tools) = s.tools.as_mut() else {
             return;
@@ -466,6 +469,12 @@ pub(super) fn toolbar_exited(hwnd: HWND, pid: usize) {
 impl Tools {
     fn launch_toolbar(&mut self, host: HWND, mut next: NextToolbar) {
         self.relay.cancel_toolbar();
+        let gesture = match &next {
+            NextToolbar::Replace(_, _, Some([x1, y1, x2, y2])) => {
+                Some(format!("--selection-gesture:{x1}:{y1}:{x2}:{y2}"))
+            }
+            _ => None,
+        };
         let Some(target) =
             next.take_fresh(self.selection_enabled(), Instant::now(), Target::current)
         else {
@@ -476,6 +485,9 @@ impl Tools {
         let snapshot = target.session_args();
         let mut args = snapshot.iter().map(String::as_str).collect::<Vec<_>>();
         args.push(&options);
+        if let Some(flag) = gesture.as_deref() {
+            args.push(flag);
+        }
         let launched = child_path("selection-toolbar.exe")
             .and_then(|exe| UiChild::spawn(&exe, &args, true))
             .and_then(|child| {

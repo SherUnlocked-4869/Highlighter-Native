@@ -14,7 +14,7 @@ struct Edge {
 #[derive(Clone, Copy)]
 enum Event {
     Down(POINT),
-    Select(POINT),
+    Select(POINT, POINT),
 }
 
 thread_local! {
@@ -27,7 +27,7 @@ thread_local! {
 pub(super) struct Monitor {
     host: HWND,
     hook: HHOOK,
-    selection: Option<(Target, Instant)>,
+    selection: Option<(Target, Instant, [i32; 4])>,
 }
 
 impl Monitor {
@@ -107,7 +107,7 @@ unsafe extern "system" fn mouse(code: i32, wp: usize, lp: isize) -> isize {
                             });
                             LAST.set((!drag).then_some(start));
                             if drag || multi {
-                                queue(Event::Select(edge.point));
+                                queue(Event::Select(start.point, edge.point));
                             }
                         }
                     }
@@ -125,7 +125,7 @@ unsafe extern "system" fn mouse(code: i32, wp: usize, lp: isize) -> isize {
 
 pub(crate) fn handle(hwnd: HWND) {
     let Some(event) = PENDING.take() else { return };
-    let (Event::Down(point) | Event::Select(point)) = event;
+    let (Event::Down(point) | Event::Select(_, point)) = event;
     let window = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
     STATE.with(|state| {
         let Ok(mut s) = state.try_borrow_mut() else {
@@ -149,7 +149,7 @@ pub(crate) fn handle(hwnd: HWND) {
             return;
         }
         tools.relay.answers.cancel(hwnd);
-        if matches!(event, Event::Select(_))
+        if let Event::Select(start, end) = event
             && let Some(target) = Target::current()
             && target.window == window as usize
             && !tools
@@ -160,7 +160,7 @@ pub(crate) fn handle(hwnd: HWND) {
             && !tools.relay.answers.owns(target.pid)
             && unsafe { SetTimer(hwnd, TIMER, 65, Some(finish)) } != 0
         {
-            monitor.selection = Some((target, Instant::now()));
+            monitor.selection = Some((target, Instant::now(), [start.x, start.y, end.x, end.y]));
             return;
         }
         if let Some(bar) = &mut tools.toolbar {
@@ -179,7 +179,7 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
         let monitor = state.tools.as_mut()?.automatic.as_mut()?;
         if monitor
             .selection
-            .is_some_and(|(_, time)| time.elapsed() < Duration::from_millis(50))
+            .is_some_and(|(_, time, _)| time.elapsed() < Duration::from_millis(50))
         {
             return None;
         }
@@ -188,10 +188,10 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
         }
         monitor.selection.take()
     });
-    if let Some((target, time)) = pending
+    if let Some((target, time, points)) = pending
         && time.elapsed() < Duration::from_millis(450)
         && target.accepts(Target::current())
     {
-        show_selection(Some(target));
+        request_selection(NextToolbar::Replace(target, time + RESELECT_LIMIT, Some(points)));
     }
 }
