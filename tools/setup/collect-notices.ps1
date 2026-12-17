@@ -95,6 +95,13 @@ function Add-NoticeText([string] $Name, [string] $Content) {
 [void]$index.AppendLine('Adapted from gpui 0.3.0 examples/input.rs, Zed Industries (Apache-2.0).')
 [void]$index.AppendLine('Local changes include the Win32 keymap, focus, styling, search, scrolling and IME.')
 Add-NoticeText 'LICENSE-GPUI' ([IO.File]::ReadAllText((Join-Path $repo 'apps/ui/LICENSE-GPUI'), $utf8))
+[void]$index.AppendLine()
+[void]$index.AppendLine('Index-Translate local relay protocol, bilibili/Index-Translate (Apache-2.0).')
+[void]$index.AppendLine('https://github.com/bilibili/Index-Translate/blob/9aff74ca50c60873916f99269b10cd0d79237b4a/inference/llm/call_api.py')
+[void]$index.AppendLine('Highlighter Native reimplements run_proxy_server in Rust using Winsock and WinHTTP.')
+[void]$index.AppendLine('Changes include bounded request buffering, streaming and host-managed startup and shutdown.')
+[void]$index.AppendLine('The model and the cloud service are operated separately by Bilibili.')
+Add-NoticeText 'Index-Translate LICENSE' ([IO.File]::ReadAllText((Join-Path $licenseDir 'Index-Translate-LICENSE.txt'), $utf8))
 
 $options = [IO.EnumerationOptions]::new()
 $options.RecurseSubdirectories = $true
