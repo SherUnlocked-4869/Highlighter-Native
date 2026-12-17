@@ -758,6 +758,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if real_tray {
             preferences::restore(hwnd);
             proxy::startup();
+            local_ocr::refresh();
             if settings::enabled(settings::GAME) {
                 tools::game_mode(hwnd, true);
             }

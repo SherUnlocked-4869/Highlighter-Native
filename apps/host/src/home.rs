@@ -269,6 +269,7 @@ pub const FULL_SCREEN_DRAW: usize = 52;
 pub const TOGGLE_PROXY: usize = 53;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
+pub const OCR_CHANGED: usize = 56;
 pub const EXPLAIN_SIGNAL: u64 = 0xffff_ffff_0000_0000;
 pub const INCLUDE_HOME: usize = 19;
 pub const SHOW_PICKER: usize = 20;
@@ -465,6 +466,10 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     HOME_WINDOW.set(window);
     match command {
         STATUS => {}
+        OCR_CHANGED => {
+            crate::local_ocr::refresh();
+            return 1;
+        }
         TRAY_ON | TRAY_OFF | GAME_ON | GAME_OFF => {
             if unsafe { GetForegroundWindow() } != window {
                 return 0;

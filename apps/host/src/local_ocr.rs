@@ -2,11 +2,17 @@
 //! in the original image, with exclusive right and bottom edges.
 mod image;
 mod options;
+mod paddle;
+#[path = "../../ocr/src/protocol.rs"]
+mod protocol;
+mod resources;
 mod windows_ocr;
 
 pub use image::Image;
-pub use options::Options;
 pub(crate) use options::KEY;
+pub use options::Options;
+pub(crate) use paddle::refresh;
+pub use resources::{Backend, backend};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -41,7 +47,13 @@ pub fn recognize_bgra(
 impl Image {
     pub fn recognize(&self, cancel: &AtomicBool) -> Result<Vec<Line>> {
         allowed(cancel)?;
-        let lines = windows_ocr::recognize(self, cancel)?;
+        let lines = match paddle::recognize(self, cancel) {
+            Some(result) => result?,
+            None => {
+                allowed(cancel)?;
+                windows_ocr::recognize(self, cancel)?
+            }
+        };
         allowed(cancel)?;
         Ok(lines)
     }
