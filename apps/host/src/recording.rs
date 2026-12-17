@@ -25,12 +25,17 @@ use std::{
 };
 use windows_sys::Win32::{
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MonitorFromPoint},
-    Foundation::SYSTEMTIME,
+    Foundation::{HWND, SYSTEMTIME},
     System::SystemInformation::GetLocalTime,
-    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{FindWindowW, MONITORINFOF_PRIMARY, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWNORMAL, SendMessageTimeoutW, WM_APP}},
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{FindWindowW, MONITORINFOF_PRIMARY, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWNORMAL, SendMessageTimeoutW, WM_APP}},
 };
 
 pub const BAR_MESSAGE: u32 = WM_APP + 136;
+pub const BAR_UNSAFE: usize = 64;
+/// Notices posted to the host window by a region recording worker.
+pub(crate) const REGION_EVENT: u32 = WM_APP + 137;
+pub(crate) const REGION_FIRST_FRAME: usize = 1;
+pub(crate) const REGION_FINISHED: usize = 2;
 pub const PHASE_IDLE: u8 = 1;
 pub const PHASE_STARTING: u8 = 2;
 pub const PHASE_RECORDING: u8 = 3;
@@ -42,7 +47,10 @@ pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
 pub const ERROR_CAPTURE: u8 = 4;
 pub const ERROR_ENCODER: u8 = 5;
+pub const ERROR_REGION: u8 = 6;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const REGION_EXPIRED: &str = "区域录制选区已失效，请重新框选";
+pub(crate) const REGION_TOO_SMALL: &str = "区域录制选区至少需要 2 × 2 像素，请重新框选";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorInfo {
@@ -75,6 +83,7 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_OUTPUT => "无法创建录制保存目录",
         ERROR_CAPTURE => "屏幕捕获启动或读取失败",
         ERROR_ENCODER => "FFmpeg 编码进程异常退出，录制文件可能不完整",
+        ERROR_REGION => "区域录制选区已失效，请重新框选",
         _ => "录制失败",
     }
 }
@@ -91,6 +100,61 @@ pub fn unpack(value: usize) -> (u8, u32, u8) {
         ((value >> 8) & 0xffff_ffff) as u32,
         ((value >> 40) & 0xff) as u8,
     )
+}
+
+/// One-shot region selected in the screenshot window. Coordinates are
+/// physical desktop pixels. `monitor_rect` is the source display's
+/// `rcMonitor` captured at the same moment as the selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RegionTarget {
+    pub monitor_id: String,
+    pub monitor_rect: [i32; 4],
+    pub selection: [i32; 4],
+}
+
+/// Validated local rectangle and final even output size. The top-left stays at
+/// the original odd offset; only the width and height are rounded down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RegionPlan {
+    left: u32,
+    top: u32,
+    display_width: u32,
+    display_height: u32,
+    width: u32,
+    height: u32,
+}
+
+/// Prepared value passed from the screenshot thread to `start_region`
+/// without re-reading the selection or settings after the window is hidden.
+pub(crate) struct RegionStart {
+    target: RegionTarget,
+    plan: RegionPlan,
+    settings: RecordingSettings,
+    ffmpeg: PathBuf,
+    output: PathBuf,
+    host: usize,
+    token: usize,
+}
+
+enum RunTarget {
+    Display(usize),
+    Region {
+        target: RegionTarget,
+        plan: RegionPlan,
+        host: usize,
+        token: usize,
+    },
+}
+impl RunTarget {
+    fn notice(&self, kind: usize) {
+        if let Self::Region { host, token, .. } = self
+            && *host != 0
+        {
+            unsafe {
+                PostMessageW(*host as HWND, REGION_EVENT, *token, kind as isize);
+            }
+        }
+    }
 }
 
 struct Slot {
@@ -194,6 +258,68 @@ fn cursor_monitor() -> Option<HMONITOR> {
     }
 }
 
+fn monitor_rect(id: &str) -> Option<[i32; 4]> {
+    let monitor = monitor_handle(id)?;
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>()) } == 0 {
+        return None;
+    }
+    let r = info.monitorInfo.rcMonitor;
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
+/// Check the original selection before rounding down, then keep the top-left
+/// and return a local WGC source rectangle and even output dimensions.
+fn plan_region(target: &RegionTarget) -> Result<RegionPlan, &'static str> {
+    let rect = monitor_rect(&target.monitor_id).ok_or(REGION_EXPIRED)?;
+    if rect != target.monitor_rect {
+        return Err(REGION_EXPIRED);
+    }
+    let [left, top, right, bottom] = rect.map(i64::from);
+    let [selected_left, selected_top, selected_right, selected_bottom] =
+        target.selection.map(i64::from);
+    if right <= left
+        || bottom <= top
+        || selected_right <= selected_left
+        || selected_bottom <= selected_top
+        || selected_left < left
+        || selected_top < top
+        || selected_right > right
+        || selected_bottom > bottom
+    {
+        return Err(REGION_EXPIRED);
+    }
+    let width = (selected_right - selected_left) & !1;
+    let height = (selected_bottom - selected_top) & !1;
+    if width < 2 || height < 2 {
+        return Err(REGION_TOO_SMALL);
+    }
+    let display_width = u32::try_from(right - left).map_err(|_| REGION_EXPIRED)?;
+    let display_height = u32::try_from(bottom - top).map_err(|_| REGION_EXPIRED)?;
+    let width = u32::try_from(width).map_err(|_| REGION_EXPIRED)?;
+    let height = u32::try_from(height).map_err(|_| REGION_EXPIRED)?;
+    let left = u32::try_from(selected_left - left).map_err(|_| REGION_EXPIRED)?;
+    let top = u32::try_from(selected_top - top).map_err(|_| REGION_EXPIRED)?;
+    if left.checked_add(width).is_none_or(|end| end > display_width)
+        || top.checked_add(height).is_none_or(|end| end > display_height)
+        || (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .is_none()
+    {
+        return Err(REGION_EXPIRED);
+    }
+    Ok(RegionPlan {
+        left,
+        top,
+        display_width,
+        display_height,
+        width,
+        height,
+    })
+}
+
 pub fn default_output_dir() -> PathBuf {
     if let Ok(profile) = std::env::var("USERPROFILE") {
         return PathBuf::from(profile).join("Videos").join("Highlighter Native").join("录屏");
@@ -289,8 +415,7 @@ pub fn packed_status() -> usize {
     let status = status();
     pack(status.phase, status.elapsed_secs, status.error_code)
 }
-pub fn start() -> Result<(), &'static str> {
-    let rec = recorder();
+fn begin_recording(rec: &'static Recorder) -> Result<(), &'static str> {
     {
         let status = rec.status.lock().map_err(|_| "录制状态不可用")?;
         if status.active() {
@@ -300,34 +425,28 @@ pub fn start() -> Result<(), &'static str> {
     if let Ok(mut worker) = rec.worker.lock() && let Some(previous) = worker.take() {
         let _ = previous.join();
     }
-    let settings = RecordingSettings::load();
-    let monitor = if settings.last_display_id.is_empty() {
-        cursor_monitor()
-    } else {
-        monitor_handle(&settings.last_display_id)
-    }
-    .or_else(cursor_monitor)
-    ;
-    let Some(monitor) = monitor else {
-        set_error(ERROR_NO_MONITOR);
-        return Err("找不到所选的录制显示器");
-    };
-    let dir = output_dir(&settings);
-    if fs::create_dir_all(&dir).is_err() {
-        set_error(ERROR_OUTPUT);
-        return Err("无法创建录制保存目录");
-    }
-    let output = output_file_path(&dir);
-    let monitor = monitor as usize;
+    Ok(())
+}
+
+fn reset_for_start(rec: &'static Recorder) {
     rec.stop.store(false, Ordering::Release);
     rec.paused.store(false, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
         *status = Status { phase: PHASE_STARTING, elapsed_secs: 0, error_code: 0 };
     }
+}
+
+fn spawn_worker(
+    rec: &'static Recorder,
+    target: RunTarget,
+    settings: RecordingSettings,
+    ffmpeg: Option<PathBuf>,
+    output: PathBuf,
+) -> Result<(), &'static str> {
     let handle = thread::Builder::new()
         .name("highlighter-recording".into())
         .spawn(move || {
-            let result = run_recording(monitor, settings, output.clone());
+            let result = run_recording(&target, settings, output.clone(), ffmpeg);
             if let Ok(mut status) = rec.status.lock() {
                 match result {
                     Ok(RecordOutcome::Saved(elapsed)) => {
@@ -347,6 +466,7 @@ pub fn start() -> Result<(), &'static str> {
                     }
                 }
             }
+            target.notice(REGION_FINISHED);
         })
         .map_err(|_| {
             set_error(ERROR_CAPTURE);
@@ -355,7 +475,77 @@ pub fn start() -> Result<(), &'static str> {
     if let Ok(mut worker) = rec.worker.lock() {
         *worker = Some(handle);
     }
-    launch_bar();
+    Ok(())
+}
+
+pub fn start() -> Result<(), &'static str> {
+    let rec = recorder();
+    begin_recording(rec)?;
+    let settings = RecordingSettings::load();
+    let monitor = if settings.last_display_id.is_empty() {
+        cursor_monitor()
+    } else {
+        monitor_handle(&settings.last_display_id)
+    }
+    .or_else(cursor_monitor)
+    ;
+    let Some(monitor) = monitor else {
+        set_error(ERROR_NO_MONITOR);
+        return Err("找不到所选的录制显示器");
+    };
+    let dir = output_dir(&settings);
+    if fs::create_dir_all(&dir).is_err() {
+        set_error(ERROR_OUTPUT);
+        return Err("无法创建录制保存目录");
+    }
+    let output = output_file_path(&dir);
+    reset_for_start(rec);
+    spawn_worker(rec, RunTarget::Display(monitor as usize), settings, None, output)?;
+    launch_bar(None);
+    Ok(())
+}
+
+/// Check the one-shot selection, settings, output directory and encoder
+/// before the screenshot window is hidden. No recorder state is changed.
+pub(crate) fn prepare_region(
+    target: RegionTarget,
+    host: usize,
+    token: usize,
+) -> Result<RegionStart, &'static str> {
+    if status().active() {
+        return Err("已有录制正在进行");
+    }
+    let plan = plan_region(&target)?;
+    let settings = RecordingSettings::load();
+    let dir = output_dir(&settings);
+    if fs::create_dir_all(&dir).is_err() {
+        return Err("无法创建录制保存目录");
+    }
+    let ffmpeg = find_ffmpeg().ok_or("未找到 FFmpeg 编码组件（请安装并在 PATH 中提供）")?;
+    let output = output_file_path(&dir);
+    Ok(RegionStart { target, plan, settings, ffmpeg, output, host, token })
+}
+
+/// Start a prepared region recording. The worker revalidates the display after
+/// the countdown and before creating the WGC item.
+pub(crate) fn start_region(prepared: RegionStart) -> Result<(), &'static str> {
+    let rec = recorder();
+    let RegionStart { target, plan, settings, ffmpeg, output, host, token } = prepared;
+    begin_recording(rec)?;
+    let bar_region = target.selection;
+    match plan_region(&target) {
+        Ok(current) if current == plan => {}
+        _ => return Err(REGION_EXPIRED),
+    }
+    reset_for_start(rec);
+    spawn_worker(
+        rec,
+        RunTarget::Region { target, plan, host, token },
+        settings,
+        Some(ffmpeg),
+        output,
+    )?;
+    launch_bar(Some(bar_region));
     Ok(())
 }
 pub fn stop() {
@@ -392,7 +582,7 @@ pub fn toggle_pause() {
         _ => {}
     }
 }
-fn launch_bar() {
+fn launch_bar(region: Option<[i32; 4]>) {
     let alive = STATE.with_borrow_mut(|state| {
         if state.record_bar.as_ref().is_some_and(UiChild::exited) {
             state.record_bar = None;
@@ -405,7 +595,22 @@ fn launch_bar() {
     let child = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("highlighter-native.exe"))
-        .and_then(|program| UiChild::spawn(&program, &["--recording-bar"], false).ok());
+        .and_then(|program| match region {
+            Some([left, top, right, bottom]) => {
+                // UiChild accepts only ASCII alphanumerics and -_: in flags.
+                let encoded = format!(
+                    "{:08x}{:08x}{:08x}{:08x}",
+                    left as u32, top as u32, right as u32, bottom as u32
+                );
+                UiChild::spawn(
+                    &program,
+                    &["--recording-bar", "--region", &encoded],
+                    false,
+                )
+                .ok()
+            }
+            None => UiChild::spawn(&program, &["--recording-bar"], false).ok(),
+        });
     STATE.with_borrow_mut(|state| state.record_bar = child);
 }
 /// Sent by the recording control bar. It is separate from the home UI command
@@ -427,6 +632,10 @@ pub(crate) fn bar_dispatch(_host: windows_sys::Win32::Foundation::HWND, command:
         }
         RECORD_STOP => {
             stop();
+            1
+        }
+        BAR_UNSAFE => {
+            crate::tools::surface_notice("录屏控制条无法安全显示，已保持隐藏；请用托盘菜单停止录制");
             1
         }
         _ => 0,
@@ -466,10 +675,18 @@ enum RecordOutcome {
     Saved(Duration),
     Cancelled,
 }
-fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -> Result<RecordOutcome, u8> {
+fn run_recording(
+    target: &RunTarget,
+    settings: RecordingSettings,
+    output: PathBuf,
+    ffmpeg: Option<PathBuf>,
+) -> Result<RecordOutcome, u8> {
     let rec = recorder();
     let stop = rec.stop.clone();
-    let ffmpeg = find_ffmpeg().ok_or(ERROR_NO_ENCODER)?;
+    let ffmpeg = match ffmpeg {
+        Some(path) => path,
+        None => find_ffmpeg().ok_or(ERROR_NO_ENCODER)?,
+    };
     // Countdown is interruptible by the Stop button and never creates a file.
     for _ in 0..settings.countdown {
         let until = Instant::now() + Duration::from_secs(1);
@@ -483,6 +700,18 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
     if stop.load(Ordering::Acquire) {
         return Ok(RecordOutcome::Cancelled);
     }
+    let (monitor, region) = match target {
+        RunTarget::Display(monitor) => (*monitor as HMONITOR, None),
+        RunTarget::Region { target, plan, .. } => {
+            match plan_region(target) {
+                Ok(current) if &current == plan => {}
+                _ => return Err(ERROR_REGION),
+            }
+            let monitor = monitor_handle(&target.monitor_id).ok_or(ERROR_REGION)?;
+            (monitor, Some(plan.clone()))
+        }
+    };
+    let monitor = monitor as usize;
     let slot: Arc<SlotSync> = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
     let capture_slot = slot.clone();
     let capture_stop = stop.clone();
@@ -490,7 +719,20 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         .name("highlighter-wgc-capture".into())
         .spawn(move || {
             let monitor = monitor as HMONITOR;
-            let mut source = match wgc::Source::start_monitor(monitor) {
+            let started = match region {
+                Some(plan) => wgc::Source::start_region(
+                    monitor,
+                    wgc::Crop {
+                        left: plan.left,
+                        top: plan.top,
+                        width: plan.width,
+                        height: plan.height,
+                    },
+                    (plan.display_width, plan.display_height),
+                ),
+                None => wgc::Source::start_monitor(monitor),
+            };
+            let mut source = match started {
                 Ok(source) => source,
                 Err(_) => {
                     let (lock, cv) = &*capture_slot;
@@ -534,6 +776,9 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         })
         .map_err(|_| ERROR_CAPTURE)?;
     // Wait for the first real frame. A capture failure is reported before ffmpeg starts.
+    // A broken WGC item or a desktop that never produces a frame must not hang
+    // preparation forever; stopping stays responsive through the same flag.
+    let first_deadline = Instant::now() + Duration::from_secs(10);
     let first = {
         let (lock, cv) = &*slot;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -550,6 +795,10 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
                 break Some(Ok((guard.width, guard.height)));
             }
             if guard.closed {
+                break Some(Err(ERROR_CAPTURE));
+            }
+            if Instant::now() >= first_deadline {
+                stop.store(true, Ordering::Release);
                 break Some(Err(ERROR_CAPTURE));
             }
             let (next, _) = cv
@@ -573,6 +822,11 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
         let _ = capture.join();
         return Ok(RecordOutcome::Cancelled);
     }
+    let Some(frame_bytes) = width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4)) else {
+        stop.store(true, Ordering::Release);
+        let _ = capture.join();
+        return Err(ERROR_CAPTURE);
+    };
     let fps = settings.frame_rate.max(1);
     let crf = match settings.quality.as_str() {
         "ultra" => "20",
@@ -728,11 +982,18 @@ fn run_recording(monitor: usize, settings: RecordingSettings, output: PathBuf) -
             failure = Some(ERROR_CAPTURE);
         }
         if failure.is_none() {
-            if guard.ready && guard.frame.len() == width * height * 4 {
+            if guard.ready
+                && guard.width == width
+                && guard.height == height
+                && guard.frame.len() == frame_bytes
+            {
                 if stdin.write_all(&guard.frame).is_err() {
                     failure = Some(ERROR_ENCODER);
                 } else {
                     frames_written += 1;
+                    if frames_written == 1 {
+                        target.notice(REGION_FIRST_FRAME);
+                    }
                 }
             } else {
                 failure = Some(ERROR_CAPTURE);
