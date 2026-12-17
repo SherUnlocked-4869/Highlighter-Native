@@ -23,7 +23,7 @@ impl Row {
 impl Document {
     pub(super) fn insert_block(&mut self, at: usize, region: usize, mut block: Block) {
         self.next_id += 1;
-        let [x, y, r, b] = self.regions[region];
+        let [x, y, r, b] = self.regions[region].rect;
         block.rect = block.rect.filter(|[l, t, right, bottom]| {
             *l >= x && *t >= y && *right <= r && *bottom <= b && right > l && bottom > t
         });
@@ -69,7 +69,8 @@ impl Document {
             return;
         };
         let current = self.rows[index].kind_index();
-        let Some(kind) = home::toolbar::choose(&LABELS.map(tr), current, w).filter(|k| *k != current)
+        let Some(kind) =
+            home::toolbar::choose(&LABELS.map(tr), current, w).filter(|k| *k != current)
         else {
             return;
         };
@@ -157,6 +158,7 @@ impl Document {
 
     fn figure(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let row = &self.rows[index];
+        let origin = self.regions[row.region].source;
         let id = row.id;
         let Some(rect) = row.rect else {
             return horizontal().child(note("插图区域待确认")).child(
@@ -191,7 +193,7 @@ impl Document {
         };
         if row.picture.is_none() || row.picture_bounds != Some(tile) {
             let edge = if expanded { 3328 } else { 640 };
-            let thumb = stage::thumbnail(self.width, self.height, &self.pixels, tile, edge);
+            let thumb = self.sources[origin].thumbnail(tile, edge);
             let size = thumb.size(0);
             if let Some(previous) = self.rows[index].picture.take() {
                 cx.drop_image(previous, Some(w));
@@ -262,8 +264,16 @@ impl Document {
                     .on_click(cx.listener(move |this, _, w, cx| this.draw_figure(id, None, w, cx))),
             );
         for (key, label, action) in [
-            ("copy-picture", "复制图片", export::Action::CopyFigure(rect)),
-            ("save-picture", "保存 PNG", export::Action::SaveFigure(rect)),
+            (
+                "copy-picture",
+                "复制图片",
+                export::Action::CopyFigure(origin, rect),
+            ),
+            (
+                "save-picture",
+                "保存 PNG",
+                export::Action::SaveFigure(origin, rect),
+            ),
         ] {
             actions = actions.child(
                 button((key, id), label, !self.busy())
@@ -343,6 +353,9 @@ impl Document {
                     .child(tr(LABELS[row.kind_index()])),
             )
             .child(note(format!("#{}", index + 1)).text_size(px(10.)))
+            .when(self.regions.len() > 1, |d| {
+                d.child(note(self.region_label(row.region)).text_size(px(10.)))
+            })
             .child(div().flex_1())
             .child(controls)
     }

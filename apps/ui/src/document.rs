@@ -1,9 +1,10 @@
-//! One isolated document per source. The original remains bottom-up BGRA,
-//! shared with the current operation. Only explicit confirmation sends crops.
+//! One review session with ordered crops. Keep originals in bottom-up BGRA
+//! and share them with the current operation. Only confirmation sends crops.
 mod export;
 mod formula;
 mod local;
 mod results;
+mod sources;
 mod stage;
 use super::*;
 use gpui::{
@@ -13,6 +14,7 @@ use gpui::{
 use highlighter_host::ai::vision::{self, Block, Destination, Kind};
 use home::{control, note};
 use platform_win::{locale::tr, tr_format};
+use sources::{Region, Source};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -83,9 +85,8 @@ struct Row {
 struct Document {
     focus: FocusHandle,
     divider: FocusHandle,
-    width: u32,
-    height: u32,
-    pixels: Arc<Vec<u8>>,
+    sources: Vec<Source>,
+    source: usize,
     display: Arc<RenderImage>,
     displayed: Rect,
     image_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -95,7 +96,7 @@ struct Document {
     list: ListState,
     picture_cache: VecDeque<(usize, usize)>,
     review: bool,
-    regions: Vec<Rect>,
+    regions: Vec<Region>,
     region: usize,
     selected: Option<usize>,
     draw: Option<stage::Draw>,
@@ -165,9 +166,12 @@ impl Document {
         Self {
             focus,
             divider: cx.focus_handle().tab_stop(true),
-            width,
-            height,
-            pixels,
+            sources: vec![Source {
+                width,
+                height,
+                pixels,
+            }],
+            source: 0,
             display,
             displayed: full,
             image_bounds: Rc::default(),
@@ -177,7 +181,10 @@ impl Document {
             list: ListState::new(0, ListAlignment::Top, px(140.)),
             picture_cache: VecDeque::new(),
             review: true,
-            regions: vec![full],
+            regions: vec![Region {
+                source: 0,
+                rect: full,
+            }],
             region: 0,
             selected: None,
             draw: None,
@@ -199,7 +206,7 @@ impl Document {
         self.active.is_some() || self.exporting
     }
     fn full(&self) -> Rect {
-        [0, 0, self.width, self.height]
+        self.sources[self.source].full()
     }
     fn summary(&self) -> String {
         let figures = self
@@ -208,8 +215,10 @@ impl Document {
             .filter(|row| row.kind == Kind::Figure)
             .count();
         tr_format!(
-            "{} 个块 · {figures} 张插图", "Blocks {} · Figures {figures}",
-            "{} 個區塊 · {figures} 張插圖", self.rows.len()
+            "{} 个块 · {figures} 张插图",
+            "Blocks {} · Figures {figures}",
+            "{} 個區塊 · {figures} 張插圖",
+            self.rows.len()
         )
     }
     fn start(&mut self, single: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
@@ -261,8 +270,12 @@ impl Document {
         self.active = Some(index);
         self.status.clear();
         cx.notify();
-        let rect = self.regions[index];
-        let (width, height, buffer) = (self.width, self.height, self.pixels.clone());
+        let Region { source, rect } = self.regions[index];
+        let Source {
+            width,
+            height,
+            pixels: buffer,
+        } = self.sources[source].clone();
         let dest = self.destination.clone();
         let cancel = self.cancel.clone();
         cx.spawn_in(w, async move |this, cx| {
@@ -323,20 +336,23 @@ impl Document {
         let blocks = self
             .rows
             .iter()
-            .map(|row| Block {
-                kind: row.kind,
-                text: row.value(cx).to_owned(),
-                rect: row.rect,
+            .map(|row| {
+                (
+                    self.regions[row.region].source,
+                    Block {
+                        kind: row.kind,
+                        text: row.value(cx).to_owned(),
+                        rect: row.rect,
+                    },
+                )
             })
             .collect::<Vec<_>>();
-        let (width, height, pixels) = (self.width, self.height, self.pixels.clone());
+        let sources = self.sources.clone();
         self.exporting = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    export::run(action, owner, width, height, &pixels, &blocks)
-                })
+                .background_spawn(async move { export::run(action, owner, &sources, &blocks) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.exporting = false;
@@ -370,10 +386,15 @@ impl Document {
         let destination = self
             .destination
             .as_ref()
-            .map(|d| tr_format!(
-                "将发送所选区域至 {} · {}", "Send selected regions to {} · {}",
-                "將傳送所選區域至 {} · {}", d.name, d.model
-            ))
+            .map(|d| {
+                tr_format!(
+                    "将发送所选区域至 {} · {}",
+                    "Send selected regions to {} · {}",
+                    "將傳送所選區域至 {} · {}",
+                    d.name,
+                    d.model
+                )
+            })
             .unwrap_or_else(|| tr("请先配置支持视觉的模型").to_owned());
         let mut rows = div()
             .id("review-rows")
@@ -401,7 +422,7 @@ impl Document {
                         } else {
                             PAPER
                         }))
-                        .child(format!("{} {}", tr("选区"), index + 1))
+                        .child(self.region_label(index))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_region(index, cx);
                             this.show_result = false;
@@ -436,15 +457,7 @@ impl Document {
                             if index >= this.regions.len() {
                                 return;
                             }
-                            this.regions.remove(index);
-                            this.set_region(
-                                if this.region > index {
-                                    this.region - 1
-                                } else {
-                                    this.region
-                                },
-                                cx,
-                            );
+                            this.remove_region(index, cx);
                         }),
                     )),
                 );
@@ -471,7 +484,15 @@ impl Document {
                 .child(
                     button("doc-reset", "恢复预览选区", true).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.regions = vec![this.full()];
+                            this.regions = this
+                                .sources
+                                .iter()
+                                .enumerate()
+                                .map(|(source, image)| Region {
+                                    source,
+                                    rect: image.full(),
+                                })
+                                .collect();
                             this.set_region(0, cx);
                         },
                     )),
@@ -522,8 +543,11 @@ impl Document {
                             .text_ellipsis()
                             .text_size(px(12.))
                             .child(tr_format!(
-                                "选区 {} · 该选区识别失败  {}", "Region {} · Recognition failed  {}",
-                                "選區 {} · 該選區辨識失敗  {}", index + 1, tr(reason)
+                                "选区 {} · 该选区识别失败  {}",
+                                "Region {} · Recognition failed  {}",
+                                "選區 {} · 該選區辨識失敗  {}",
+                                index + 1,
+                                tr(reason)
                             )),
                     )
                     .child(
@@ -571,8 +595,11 @@ impl Render for Document {
             tr(&self.status).to_owned()
         } else if let Some(index) = self.active {
             tr_format!(
-                "正在分析版面… 选区 {} / {}", "Analyzing layout… Region {} / {}",
-                "正在分析版面… 選區 {} / {}", index + 1, self.regions.len()
+                "正在分析版面… 选区 {} / {}",
+                "Analyzing layout… Region {} / {}",
+                "正在分析版面… 選區 {} / {}",
+                index + 1,
+                self.regions.len()
             )
         } else if self.review {
             String::new()

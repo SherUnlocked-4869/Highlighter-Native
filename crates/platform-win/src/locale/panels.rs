@@ -214,6 +214,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "确认识别" => ("Recognize", "確認辨識"),
         "在本地编辑" => ("Edit locally", "在本機編輯"),
         "在源图上再框选" => ("Add region on source", "在來源圖上再框選"),
+        "选区太小，请重新框选" => ("Region too small. Draw a larger box.", "選區太小，請重新框選"),
+        "该源图已有相同选区" => ("This region already exists on this source.", "此來源圖已有相同選區"),
         "恢复预览选区" => ("Restore preview regions", "還原預覽選區"),
         "识别结果" => ("Results", "辨識結果"),
         "重试该选区" => ("Retry region", "重試該選區"),

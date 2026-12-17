@@ -48,21 +48,6 @@ impl Document {
         self.adjusting = None;
         self.draft = None;
     }
-    pub(super) fn set_region(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.stop_draw();
-        self.region = index.min(self.regions.len().saturating_sub(1));
-        let r = if self.review {
-            self.full()
-        } else {
-            self.regions[self.region]
-        };
-        if r != self.displayed {
-            let next = thumbnail(self.width, self.height, &self.pixels, r, 1600);
-            cx.drop_image(std::mem::replace(&mut self.display, next), None);
-            self.displayed = r;
-        }
-        cx.notify();
-    }
     pub(super) fn select(&mut self, id: usize, cx: &mut Context<Self>) {
         let Some(index) = self.rows.iter().position(|row| row.id == id) else {
             return;
@@ -129,7 +114,7 @@ impl Document {
         } else if self.adjusting.is_some() || self.review {
             let Some(r) = self
                 .draft
-                .or_else(|| self.regions.get(self.region).copied())
+                .or_else(|| self.regions.get(self.region).map(|region| region.rect))
             else {
                 return;
             };
@@ -209,16 +194,32 @@ impl Document {
         if self.review {
             self.draft = None;
             let new = self.draw.take().is_some();
-            if width * 100 < self.width || height * 100 < self.height {
+            let image = &self.sources[self.source];
+            if width < 8 || height < 8 || width * 100 < image.width || height * 100 < image.height {
+                self.status = "选区太小，请重新框选".into();
                 return;
             }
+            let next = Region {
+                source: self.source,
+                rect: r,
+            };
+            if self
+                .regions
+                .iter()
+                .enumerate()
+                .any(|(i, region)| (new || i != self.region) && *region == next)
+            {
+                self.status = "该源图已有相同选区".into();
+                return;
+            }
+            self.status.clear();
             if new && self.regions.len() < MAX_REGIONS {
                 self.region = self.regions.len();
-                self.regions.push(r);
+                self.regions.push(next);
                 self.scroll.scroll_to_bottom();
                 self.show_result = true;
             } else if !new && let Some(region) = self.regions.get_mut(self.region) {
-                *region = r;
+                *region = next;
             }
             return;
         }
@@ -347,7 +348,7 @@ impl Document {
         let visible = self.draft.or_else(|| {
             self.regions
                 .get(self.region)
-                .copied()
+                .map(|region| region.rect)
                 .filter(|r| self.review && *r != self.full())
         });
         if let Some(r) = visible {
@@ -405,31 +406,17 @@ impl Document {
             .overflow_hidden()
             .child(
                 pane_head()
-                    .child(tr("源图"))
-                    .when(!self.review && self.regions.len() > 1, |d| {
-                        d.child(
-                            div()
-                                .id("pick-source")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .bg(rgb(PAPER))
-                                .rounded_sm()
-                                .child(format!("{} {} ▾", tr("选区"), self.region + 1))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    let names = (1..=this.regions.len())
-                                        .map(|n| format!("{} {n}", tr("选区")))
-                                        .collect::<Vec<_>>();
-                                    if let Some(i) = home::toolbar::choose(
-                                        &names.iter().map(String::as_str).collect::<Vec<_>>(),
-                                        this.region,
-                                        w,
-                                    ) {
-                                        this.set_region(i, cx);
-                                    }
-                                })),
-                        )
+                    .when(!self.review || self.sources.len() == 1, |d| {
+                        d.child(tr("源图"))
                     })
+                    .when(
+                        if self.review {
+                            self.sources.len() > 1
+                        } else {
+                            self.regions.len() > 1
+                        },
+                        |d| d.child(self.source_picker(cx)),
+                    )
                     .child(div().flex_1())
                     .child(format!("{width} × {height} px")),
             )
