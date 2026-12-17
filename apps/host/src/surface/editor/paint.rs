@@ -342,6 +342,17 @@ fn watermark(dc: HDC, item: &Shape) -> bool {
     }
 }
 
+impl Shape {
+    pub(super) fn label_height(&self) -> i32 {
+        if self.tool == Tool::Text {
+            ((self.style.text_size() as i64 * self.rect.h as i64) / self.base.h.max(1) as i64)
+                .clamp(6, 512) as i32
+        } else {
+            (self.rect.h / 2).clamp(6, 512)
+        }
+    }
+}
+
 fn label(dc: HDC, item: &Shape) -> bool {
     let r = item.rect;
     unsafe {
@@ -365,13 +376,10 @@ fn label(dc: HDC, item: &Shape) -> bool {
                 },
             );
         }
-        let size = if item.tool == Tool::Text {
-            ((item.style.text_size() as i64 * r.h as i64) / item.base.h.max(1) as i64).clamp(6, 512)
-                as i32
-        } else {
-            r.h / 2
-        };
-        let font = labels::font(size, item.tool == Tool::Serial || item.style.bold);
+        let font = labels::font(
+            item.label_height(),
+            item.tool == Tool::Serial || item.style.bold,
+        );
         if font.is_null() {
             return false;
         }

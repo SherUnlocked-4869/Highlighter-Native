@@ -558,6 +558,22 @@ impl Canvas {
             })
     }
 
+    pub(super) fn invalidate_strip(&self, hwnd: HWND) {
+        let a = self.strip().outer;
+        unsafe {
+            InvalidateRect(
+                hwnd,
+                &RECT {
+                    left: a.x - 1,
+                    top: a.y - 1,
+                    right: a.x + a.w + 1,
+                    bottom: a.y + a.h + 1,
+                },
+                0,
+            );
+        }
+    }
+
     pub(super) fn invalidate_hover(&self, hwnd: HWND, action: Option<Action>) {
         let Some(action) = action else {
             return;

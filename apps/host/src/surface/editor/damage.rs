@@ -64,7 +64,19 @@ impl Editor {
     }
 
     fn item_damage(&self, crop: Area, item: &Shape, drawing: bool) -> Option<Area> {
-        let mut damage = item.paint_bounds(crop, drawing)?;
+        let mut damage = if matches!(item.tool, Tool::Text | Tool::Serial) {
+            // DT_NOCLIP permits a fallback font, or a long serial, to extend
+            // beyond both sides of a resized box. Redraw the full line, but
+            // never use this estimate to skip text when rendering a tile.
+            let row = padded(item.rect, item.label_height() + 6);
+            Area {
+                x: crop.x,
+                w: crop.w,
+                ..row
+            }
+        } else {
+            item.paint_bounds(crop, drawing)?
+        };
         if matches!(item.tool, Tool::Mask | Tool::Mosaic) {
             // A redaction covering even part of a lens source switches the
             // entire remote image to black, independently of drawing order.
@@ -89,10 +101,145 @@ impl Editor {
 }
 
 impl Canvas {
+    fn invalidate_guide(&self, hwnd: HWND) {
+        self.invalidate_handles(hwnd);
+        if !self.editor.whiteboard {
+            let caption = RECT {
+                left: 0,
+                top: 0,
+                right: self.screen.w,
+                bottom: 48,
+            };
+            unsafe {
+                InvalidateRect(hwnd, &caption, 0);
+            }
+        }
+    }
+
+    fn invalidate_caret(&self, hwnd: HWND) {
+        if self.editor.tool == Tool::Text
+            && !self.editor.hide_tools
+            && let Some(mut r) = self.text_caret()
+        {
+            unsafe {
+                InflateRect(&mut r, 2, 2);
+                InvalidateRect(hwnd, &r, 0);
+            }
+        }
+    }
+
+    // One selected object before and after the edit. Text may be inserted,
+    // removed, or moved by the final keystroke. A serial commits on press
+    // without becoming selected. Neither leaves a draft for extend_stroke.
+    fn edit_item(&mut self, hwnd: HWND, change: impl FnOnce(&mut Self)) {
+        let crop = self.selection;
+        let e = &self.editor;
+        let count = e.items.len();
+        let undo = e.cursor == 0;
+        let redo = e.redo.is_empty();
+        let previous = e.selected.map(|i| e.visible(i));
+        let layout = previous.map_or(e.tool, |s| s.tool);
+        let style = previous.map(|s| s.style);
+        let before = previous.and_then(|s| e.item_damage(crop, s, false));
+        let status = e.status;
+        let adjustable = self.adjustable();
+        let placing = e.placing.is_some() || e.drag.is_some();
+        self.invalidate_caret(hwnd);
+        change(self);
+        let e = &self.editor;
+        let current = e.selected.map(|i| e.visible(i));
+        if e.status != status || layout != current.map_or(e.tool, |s| s.tool) {
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            return;
+        }
+        let after = current
+            .or_else(|| e.items.get(count))
+            .and_then(|s| e.item_damage(crop, s, false));
+        if before.is_some() || after.is_some() {
+            self.invalidate_changes(hwnd, before.or(after), after.or(before));
+        }
+        self.invalidate_caret(hwnd);
+        if e.hide_tools {
+            return;
+        }
+        if adjustable != self.adjustable() {
+            self.invalidate_guide(hwnd);
+        }
+        if placing && e.placing.is_none() && e.drag.is_none() {
+            self.invalidate_hover(hwnd, Some(Action::SkipHistory));
+        }
+        if style != current.map(|s| s.style) {
+            self.invalidate_strip(hwnd);
+        } else {
+            if undo != (e.cursor == 0) {
+                self.invalidate_hover(hwnd, Some(Action::Undo));
+            }
+            if redo != e.redo.is_empty() {
+                self.invalidate_hover(hwnd, Some(Action::Redo));
+            }
+        }
+    }
+
+    pub(in crate::surface) fn input_label(&mut self, hwnd: HWND, key: usize) {
+        if self.editor.tool == Tool::Text {
+            self.edit_item(hwnd, |c| c.type_label(key));
+        } else {
+            // Auto-entering text mode changes the strip layout. Watermark
+            // input changes the entire selection.
+            self.type_label(key);
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }
+    }
+
+    pub(in crate::surface) fn press_label(&mut self, hwnd: HWND, p: Pt, another: bool) {
+        self.invalidate_hover(hwnd, Some(Action::SkipHistory));
+        self.edit_item(hwnd, |c| c.editor.begin_text(c.selection, p, another));
+    }
+
+    pub(in crate::surface) fn release_label(&mut self, hwnd: HWND, p: Pt, done: bool) -> bool {
+        if self.editor.placing.is_none() {
+            return false;
+        }
+        if done {
+            self.edit_item(hwnd, |c| {
+                c.editor.place_text(c.selection, p, true, &mut c.caption);
+            });
+        }
+        true
+    }
+
+    pub(in crate::surface) fn finish_drag(&mut self, hwnd: HWND, p: Pt) {
+        self.edit_item(hwnd, |c| {
+            c.editor.track(p, c.selection, true);
+        });
+    }
+
+    pub(in crate::surface) fn nudge_item(&mut self, hwnd: HWND, key: u16, shift: bool) -> bool {
+        if !matches!(key, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN)
+            || self.editor.tool != Tool::Select
+            || self.editor.selected.is_none()
+            || self.editor.busy()
+        {
+            return false;
+        }
+        self.edit_item(hwnd, |c| {
+            c.editor.nudge(key, shift, c.selection);
+        });
+        true
+    }
+
     // Return true when the partial update replaces the full-window redraw.
     pub(in crate::surface) fn begin_stroke(&mut self, hwnd: HWND, point: Pt) -> bool {
+        if self.editor.tool == Tool::Serial && self.editor.selected.is_none() {
+            self.edit_item(hwnd, |c| c.editor.begin(point));
+            return true;
+        }
         let first = self.adjustable();
-        let local = self.editor.reedit.is_none() && self.editor.selected.is_none();
+        let local = self.editor.selected.is_none();
         if local {
             // The history toggle disappears while dragging. Invalidate its
             // old position while the pre-stroke layout is still available.
@@ -103,16 +250,7 @@ impl Canvas {
             return false;
         }
         if first {
-            self.invalidate_handles(hwnd);
-            let caption = RECT {
-                left: 0,
-                top: 0,
-                right: self.screen.w,
-                bottom: 48,
-            };
-            unsafe {
-                InvalidateRect(hwnd, &caption, 0);
-            }
+            self.invalidate_guide(hwnd);
         }
         let bounds = self.editor.annotation_damage(self.selection);
         self.invalidate_changes(hwnd, bounds, bounds);
@@ -128,12 +266,7 @@ impl Canvas {
             p.1.clamp(a.y, a.y + (a.h - 1).max(0)),
         );
         let e = &self.editor;
-        if !done
-            || e.draft.is_none()
-            || e.reedit.is_some()
-            || e.selected.is_some()
-            || e.status.is_some()
-        {
+        if !done || e.draft.is_none() || e.selected.is_some() || e.status.is_some() {
             return self.editor.extend(point, done);
         }
         let before = e.annotation_damage(a);

@@ -1037,7 +1037,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             adjusting = c.editor.adjusting.is_some();
                         } else if inside {
                             if c.editor.tool == Tool::Text {
-                                c.editor.begin_text(a, p, wp & SHIFT_HELD != 0);
+                                c.press_label(hwnd, p, wp & SHIFT_HELD != 0);
+                                return;
                             } else if c.begin_stroke(hwnd, p) {
                                 return;
                             }
@@ -1090,8 +1091,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         if GetCapture() != hwnd || !session::foreground(hwnd) {
                             c.editor.cancel();
                             redraw = true;
+                        } else if done {
+                            c.finish_drag(hwnd, source_point);
                         } else {
-                            redraw = c.editor.track(source_point, c.selection, done);
+                            redraw = c.editor.track(source_point, c.selection, false);
                         }
                     } else if c.editor.adjusting.is_some() {
                         let valid = GetCapture() == hwnd && session::foreground(hwnd);
@@ -1146,13 +1149,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         run = c.editor.pressed.take().filter(|&a| c.button(p) == Some(a));
                         copy_start = c.editor.copy_start.take();
-                    } else if c
-                        .editor
-                        .place_text(c.selection, source_point, done, &mut c.caption)
-                    {
-                        // Text placement only changes the image on release.
-                        redraw = done;
-                    } else {
+                    } else if !c.release_label(hwnd, source_point, done) {
                         redraw = c.extend_stroke(hwnd, source_point, done);
                     }
                     if redraw && !done && c.editor.previewing_annotation() {
@@ -1319,11 +1316,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     session::changed(hwnd);
                     update(hwnd, |c| {
                         let shift = GetKeyState(VK_SHIFT.into()) < 0;
-                        if !c.editor.nudge(wp as u16, shift, c.selection) {
+                        if !c.nudge_item(hwnd, wp as u16, shift) {
                             c.reframe(wp as u16, shift);
+                            InvalidateRect(hwnd, null_mut(), 0);
                         }
                     });
-                    InvalidateRect(hwnd, null_mut(), 0);
                 }
             }
             WM_CHAR
@@ -1345,10 +1342,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 update(hwnd, |c| {
                     if c.editing && !c.pinned {
                         session::changed(hwnd);
-                        c.type_label(wp);
+                        c.input_label(hwnd, wp);
                     }
                 });
-                InvalidateRect(hwnd, null_mut(), 0);
             }
             WM_RBUTTONDOWN => {
                 let mut context = false;
