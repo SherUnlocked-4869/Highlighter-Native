@@ -601,9 +601,14 @@ impl Usage {
             let mut axis = div().flex().justify_between().items_center().pt(px(3.)).text_size(px(10.)).text_color(muted());
             for idx in ticks { axis = axis.child(div().child(rows.get(idx).map(|r| r.day.get(5..).unwrap_or(&r.day).to_owned()).unwrap_or_default())); }
             chart = chart.child(axis);
-            if let Some(i) = self.trend_hover && let Some(text) = tooltips.get(i) {
-                chart = chart.child(div().text_size(px(11.)).text_color(muted()).child(text.clone()));
-            }
+            // Reserve the hint row even when empty: hovering must not change the
+            // card height or shift the sections below it.
+            let hint = self.trend_hover.and_then(|i| tooltips.get(i));
+            chart = chart.child(
+                div().h(px(17.)).w_full().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .text_size(px(11.)).text_color(muted())
+                    .when_some(hint, |row, text| row.child(text.clone())),
+            );
             if self.trend_metric == TrendMetric::Cost {
                 let legend = div().flex().flex_wrap().items_center().gap(px(10.)).text_size(px(10.5)).text_color(muted())
                     .child(format!("? · {}", u("config.usage.dashboard.unpriced")))
