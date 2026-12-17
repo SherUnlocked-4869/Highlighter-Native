@@ -21,6 +21,12 @@ const RETRY: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(120);
 const FAILED: &str = "识字失败，原图已保留";
 static COLD: AtomicBool = AtomicBool::new(true);
+// At most one prewarm thread may wait behind a running request. Another
+// settings change during initialization marks the same thread for a rerun.
+const STOPPED: usize = 0;
+const APPLYING: usize = 1;
+const QUEUED: usize = 2;
+static REFRESH: AtomicUsize = AtomicUsize::new(STOPPED);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 static STATUS: AtomicUsize = AtomicUsize::new(home::OCR_IDLE);
 static CHANGED: Condvar = Condvar::new();
@@ -253,15 +259,33 @@ pub(crate) fn refresh(host: HWND) {
     if COLD.swap(cold, Ordering::AcqRel) == cold && (first || enabled) {
         return;
     }
-    let _ = thread::Builder::new().name("ocr-startup".into()).spawn(|| {
-        let mut cache = lock();
-        cache.retry_at = None;
-        if COLD.load(Ordering::Acquire) {
-            cache.idle = None;
-            publish(home::OCR_IDLE);
-            CHANGED.notify_one();
-        } else {
-            cache.run(None, &COLD);
-        }
-    });
+    if REFRESH.swap(QUEUED, Ordering::AcqRel) != STOPPED {
+        return;
+    }
+    if thread::Builder::new()
+        .name("ocr-startup".into())
+        .spawn(|| {
+            let mut cache = lock();
+            loop {
+                REFRESH.swap(APPLYING, Ordering::AcqRel);
+                cache.retry_at = None;
+                if COLD.load(Ordering::Acquire) {
+                    cache.idle = None;
+                    publish(home::OCR_IDLE);
+                    CHANGED.notify_one();
+                } else {
+                    cache.run(None, &COLD);
+                }
+                if REFRESH
+                    .compare_exchange(APPLYING, STOPPED, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+        })
+        .is_err()
+    {
+        REFRESH.store(STOPPED, Ordering::Release);
+    }
 }
