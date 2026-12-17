@@ -3,6 +3,18 @@
 use super::*;
 use std::{cell::Cell, time::Duration};
 
+/// Keep the original captions searchable when the display language changes.
+/// The result still carries its unmodified key for focus and highlighting.
+pub(super) fn terms(key: &str) -> String {
+    let caption = tr(key);
+    let mut terms = caption.to_lowercase();
+    if caption != key {
+        terms.push(' ');
+        terms.push_str(&key.to_lowercase());
+    }
+    terms
+}
+
 pub(super) struct Highlight {
     label: &'static str,
     pending: Rc<Cell<bool>>,

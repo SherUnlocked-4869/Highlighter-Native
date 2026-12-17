@@ -1,5 +1,6 @@
 use super::*;
 use highlighter_host::settings::{self as prefs, Appearance, Switch};
+use platform_win::locale::{self, Language};
 use std::cell::Cell;
 mod skin;
 mod style;
@@ -147,7 +148,7 @@ pub(super) fn label(name: &'static str, detail: &'static str) -> Div {
         .flex_1()
         .min_w_0()
         .text_size(px(14.))
-        .child(name)
+        .child(tr(name))
         .when(!detail.is_empty(), |d| d.child(note(detail)))
 }
 impl Home {
@@ -235,7 +236,7 @@ impl Home {
         };
         div()
             .id(("style-slider", id as usize))
-            .aria_label(label)
+            .aria_label(tr(label))
             .w(px(148.))
             .h(px(32.))
             .px(px(8.))
@@ -300,7 +301,7 @@ impl Home {
     pub(super) fn general_page(&self, container: Div, cx: &Context<Self>) -> Div {
         let a = self.general.appearance;
         let mut page = container
-            .child(note("外观、界面、启动与托盘、功能模块。"))
+            .child(note("外观、界面语言、启动与托盘、功能模块。"))
             .child(title("外观"))
             .child(
                 self.spot("主题", row())
@@ -311,7 +312,7 @@ impl Home {
                             .justify_between()
                             .child(icon("\u{e70d}").text_size(px(10.)))
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(next) = toolbar::choose(&THEMES, a.theme as usize, w) {
+                                if let Some(next) = toolbar::choose(&THEMES.map(tr), a.theme as usize, w) {
                                     if Appearance::set_theme(next as u32) {
                                         this.general.appearance.theme = next as u32;
                                         this.message = None;
@@ -330,7 +331,7 @@ impl Home {
                         div()
                             .id("main-color")
                             .role(Role::Button)
-                            .aria_label("选择主色")
+                            .aria_label(tr("选择主色"))
                             .tab_index(0)
                             .h(px(28.))
                             .w(px(48.))
@@ -372,9 +373,39 @@ impl Home {
             .child(self.style_row(cx))
             .child(title("界面"))
             .child(
+                self.spot("界面语言", row())
+                    .child(label("界面语言", ""))
+                    .child(
+                        control("interface-language", locale::current().name(), false)
+                            .aria_label(format!("{} · {}", tr("界面语言"), locale::current().name()))
+                            .tab_index(0)
+                            .w(px(124.))
+                            .justify_between()
+                            .child(icon("\u{e70d}").text_size(px(10.)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let names = Language::ALL.map(Language::name);
+                                let Some(index) = toolbar::choose(&names, locale::current() as usize, w) else {
+                                    return;
+                                };
+                                let language = Language::ALL[index];
+                                if language == locale::current() {
+                                    return;
+                                }
+                                if prefs::set_language(language) {
+                                    window_frame::broadcast_language();
+                                    this.message = Some("界面语言已切换");
+                                    cx.refresh_windows();
+                                } else {
+                                    this.message = Some("无法保存界面语言");
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
                 self.spot("界面缩放", row())
                     .child(label("界面缩放", "使用系统 DPI 与窗口缩放"))
-                    .child("自动"),
+                    .child(tr("自动")),
             )
             .child(title("启动与托盘"))
             .child(self.toggle_row(

@@ -3,6 +3,7 @@
 //! Keep only the latest bounds between draws during an edge drag.
 use crate::home;
 use gpui::{Div, InteractiveElement, Pixels, TitlebarOptions, Window, WindowControlArea, div, px};
+use platform_win::locale;
 use std::{cell::RefCell, collections::HashMap, ptr::null};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -14,6 +15,27 @@ use windows_sys::Win32::{
 };
 
 const SUBCLASS: usize = 0x484c5246;
+const LANGUAGE_VIEW: *const u16 = windows_sys::core::w!("Highlighter.Native.LanguageView");
+
+/// Notify only Native windows, including parked ones. No text or pointers
+/// cross processes. Each receiver reloads its own saved preference.
+pub(crate) fn broadcast_language() {
+    unsafe extern "system" fn visit(hwnd: HWND, _: LPARAM) -> i32 {
+        unsafe {
+            if !GetPropW(hwnd, LANGUAGE_VIEW).is_null() {
+                PostMessageW(hwnd, locale::CHANGED, 0, 0);
+            }
+        }
+        1
+    }
+    unsafe {
+        let host = FindWindowW(platform_win::HOST, null());
+        if !host.is_null() {
+            PostMessageW(host, locale::CHANGED, 0, 0);
+        }
+        EnumWindows(Some(visit), 0);
+    }
+}
 
 /// Pair every transparent title bar with a `title_region()` in its view.
 /// Windows has no system caption to drag when we draw the title ourselves.
@@ -36,6 +58,7 @@ struct Frame {
     initial: Option<LPARAM>,
     drag: Option<Drag>,
     saved: Option<fn(HWND)>,
+    language: Option<async_channel::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -49,12 +72,42 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<HWND, Frame>> = RefCell::default();
 }
 
-pub(crate) fn install(w: &Window) {
+pub(crate) fn install<T: 'static>(
+    w: &mut Window,
+    cx: &mut gpui::Context<T>,
+    title: Option<&'static str>,
+) {
     let Some(hwnd) = home::handle(w) else { return };
     if unsafe { SetWindowSubclass(hwnd, Some(frame_proc), SUBCLASS, 0) } != 0 {
+        let (tx, rx) = async_channel::bounded(1);
         WINDOWS.with_borrow_mut(|all| {
-            all.entry(hwnd).or_default();
+            all.entry(hwnd).or_default().language = Some(tx);
         });
+        unsafe { SetPropW(hwnd, LANGUAGE_VIEW, hwnd) };
+        cx.spawn_in(w, async move |view, cx| {
+            while rx.recv().await.is_ok() {
+                if view
+                    .update_in(cx, |_, w, cx| {
+                        if locale::reload() {
+                            if let Some(title) = title {
+                                w.set_window_title(locale::tr(title));
+                            }
+                            cx.refresh_windows();
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    // Close the gap between process launch and message subscription.
+    locale::reload();
+    if let Some(title) = title {
+        w.set_window_title(locale::tr(title));
     }
 }
 
@@ -192,6 +245,14 @@ unsafe extern "system" fn frame_proc(
     _data: usize,
 ) -> LRESULT {
     match msg {
+        locale::CHANGED => {
+            with_frame(hwnd, |frame| {
+                if let Some(tx) = &frame.language {
+                    let _ = tx.try_send(());
+                }
+            });
+            return 0;
+        }
         WM_ENTERSIZEMOVE => {
             let initial = client_size(hwnd);
             with_frame(hwnd, |frame| {
@@ -259,6 +320,7 @@ unsafe extern "system" fn frame_proc(
         WM_NCDESTROY => {
             WINDOWS.with_borrow_mut(|all| all.remove(&hwnd));
             unsafe {
+                RemovePropW(hwnd, LANGUAGE_VIEW);
                 RemoveWindowSubclass(hwnd, Some(frame_proc), SUBCLASS);
             }
         }

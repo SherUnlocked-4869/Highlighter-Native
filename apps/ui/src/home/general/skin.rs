@@ -232,7 +232,7 @@ impl Home {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择皮肤图片".into()),
+            prompt: Some(tr("选择皮肤图片").into()),
         });
         cx.spawn_in(w, async move |view, cx| {
             let choice = prompt.await;
@@ -293,7 +293,7 @@ impl Home {
             .child(
                 control("pick-skin", "选择", false)
                     .flex_none()
-                    .aria_label("选择皮肤图片")
+                    .aria_label(tr("选择皮肤图片"))
                     .when(skin.picking, |b| b.opacity(0.55))
                     .when(!skin.picking, |b| {
                         b.tab_index(0)

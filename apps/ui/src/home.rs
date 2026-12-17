@@ -1,5 +1,6 @@
 use super::*;
 use highlighter_host::home::*;
+use platform_win::locale::tr;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
@@ -278,17 +279,36 @@ pub(crate) fn input_background() -> gpui::Rgba {
 pub(crate) fn apply_input_theme(settings: highlighter_host::settings::Appearance, w: &Window) {
     general::apply(settings, w);
 }
-pub(crate) fn note(text: impl Into<gpui::SharedString>) -> Div {
+// Only source literals are dictionary keys. In particular, a model ID or
+// file name that happens to be "设置" must still be displayed verbatim.
+pub(crate) struct NoteText(gpui::SharedString);
+impl From<&'static str> for NoteText {
+    fn from(key: &'static str) -> Self {
+        Self(tr(key).into())
+    }
+}
+impl From<String> for NoteText {
+    fn from(value: String) -> Self {
+        Self(value.into())
+    }
+}
+impl From<gpui::SharedString> for NoteText {
+    fn from(value: gpui::SharedString) -> Self {
+        Self(value)
+    }
+}
+pub(crate) fn note(text: impl Into<NoteText>) -> Div {
     div()
         .text_size(px(12.))
         .text_color(rgb(0x637486))
-        .child(Into::<gpui::SharedString>::into(text))
+        .child(text.into().0)
 }
 pub(crate) fn control(
     id: impl Into<gpui::ElementId>,
     text: &'static str,
     enabled: bool,
 ) -> Stateful<Div> {
+    let text = tr(text);
     div()
         .id(id)
         .role(Role::Button)
@@ -316,7 +336,7 @@ fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> State
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(name)
+        .aria_label(tr(name))
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .cursor_pointer()
         .flex()
@@ -350,11 +370,11 @@ pub(crate) fn title(text: &'static str) -> Div {
         .mb(px(6.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_size(px(14.))
-        .child(text)
+        .child(tr(text))
 }
 impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        crate::window_frame::install(w);
+        crate::window_frame::install(w, cx, None);
         // Let the backup worker remove only its own partial files before
         // telling the tray that the last window is gone.
         let owner = cx.weak_entity();
@@ -446,12 +466,11 @@ impl Home {
                     }
                 }
                 let mut entries = vec![];
+                let page_names = PAGES.map(|(name, _)| search::terms(name));
                 let mut add = |page: usize, tab: usize, name: &'static str, detail: &str| {
-                    let terms = [
-                        name.to_lowercase(),
-                        detail.to_lowercase(),
-                        PAGES[page].0.to_lowercase(),
-                    ];
+                    let caption = search::terms(name);
+                    let description = search::terms(detail);
+                    let terms = [&caption, &description, &page_names[page]];
                     let score: Option<usize> = tokens
                         .iter()
                         .map(|&token| {
@@ -473,7 +492,7 @@ impl Home {
                     add(page, 0, name, "")
                 }
                 let keys = tokens.iter().any(|&t| {
-                    matches!(t, "快捷键" | "热键" | "hotkey" | "shortcut") || t.contains('+')
+                    matches!(t, "快捷键" | "热键" | "快速鍵" | "熱鍵" | "hotkey" | "hotkeys" | "shortcut" | "shortcuts") || t.contains('+')
                 });
                 for (group, (cmd, name, desc, _)) in quick_commands() {
                     if keys {
@@ -487,7 +506,7 @@ impl Home {
                             0,
                             SHORTCUTS_TAB,
                             name,
-                            &format!("{desc} {chord} 快捷键 热键 hotkey shortcut"),
+                            &format!("{} {chord} 快捷键 热键 快速鍵 熱鍵 hotkeys shortcuts", search::terms(desc)),
                         );
                     } else {
                         add(0, group, name, desc);
@@ -570,6 +589,7 @@ impl Home {
                     (7, 0, "皮肤图片路径"),
                     (7, 0, "皮肤透明度"),
                     (7, 0, "自定义 CSS"),
+                    (7, 0, "界面语言"),
                     (7, 0, "界面缩放"),
                     (7, 0, "开机自动启动"),
                     (7, 0, "启用系统托盘"),
@@ -599,8 +619,9 @@ impl Home {
                 ] {
                     let keywords = match name {
                         "其它" => "其他 桌面工具",
-                        "快捷键" => "热键 hotkey shortcut",
-                        "主题" => "外观 深色 浅色 跟随系统",
+                        "快捷键" => "热键 熱鍵 hotkeys shortcuts",
+                        "界面语言" => "简体中文 繁体中文 簡體中文 繁體中文 英文 英語 中文 English language locale Chinese simplified traditional zh-CN zh-TW en-US 介面語言",
+                        "主题" => "外观 深色 浅色 跟随系统 外觀 淺色 跟隨系統 appearance dark light system",
                         "主色" | "圆角" | "紧凑布局" => "外观",
                         "皮肤图片路径" | "皮肤透明度" => "外观 背景 壁纸 图片 不透明度 skin",
                         "自定义 CSS" => "外观 皮肤 样式 配色 css",
@@ -1009,7 +1030,7 @@ impl Home {
                 div()
                     .flex_1()
                     .text_size(px(14.))
-                    .child(name)
+                    .child(tr(name))
                     .child(note(detail)),
             )
             .child(switch(("option", cmd), name, on).on_click(cx.listener(
@@ -1119,7 +1140,7 @@ impl Render for Home {
                                 .p_2()
                                 .rounded_md()
                                 .bg(rgb(0xe3edf9))
-                                .child(message),
+                                .child(tr(message)),
                         )
                     })
                     .child(page),
@@ -1164,7 +1185,7 @@ impl Render for Home {
                                         .cursor_pointer()
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)))
                                         .hover(|v| v.bg(rgb(0xe8f1fb)))
-                                        .child(div().flex_1().min_w_0().text_ellipsis().child(name))
+                                        .child(div().flex_1().min_w_0().text_ellipsis().child(tr(name)))
                                         .child(note(
                                             if page == 0
                                                 && name != PAGES[0].0
