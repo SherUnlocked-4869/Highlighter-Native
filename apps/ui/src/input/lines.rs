@@ -411,7 +411,7 @@ pub(super) fn paint(
             let run = TextRun {
                 len: placeholder.len(),
                 font: style.font(),
-                color: rgb(0x8a97a7).into(),
+                color: style.color.opacity(0.58),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -422,8 +422,13 @@ pub(super) fn paint(
             let _ = line.paint(bounds.origin, height, gpui::TextAlign::Left, None, w, cx);
         }
         if !locked && !selection.is_empty() {
+            let highlight = if lines.flow.is_some() {
+                style.color.opacity(0.22)
+            } else {
+                rgba(0x3311ff30).into()
+            };
             for rect in lines.geometry(selection.clone()) {
-                w.paint_quad(fill(rect, rgba(0x3311ff30)));
+                w.paint_quad(fill(rect, highlight));
             }
         }
         for line in &lines.visible {
@@ -442,7 +447,7 @@ pub(super) fn paint(
         {
             w.paint_quad(fill(
                 Bounds::new(rect.origin, size(CARET_WIDTH, height)),
-                gpui::blue(),
+                if lines.flow.is_some() { style.color } else { gpui::blue() },
             ));
         }
     });

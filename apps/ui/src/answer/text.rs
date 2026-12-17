@@ -38,7 +38,7 @@ impl Viewport {
 #[derive(Default)]
 pub(super) struct Document {
     pub(super) text: SharedString,
-    spans: Vec<(Range<usize>, HighlightStyle)>,
+    spans: Vec<(Range<usize>, Inline)>,
     links: Vec<(Range<usize>, String)>,
     blocks: Vec<Block>,
     streaming: bool,
@@ -49,7 +49,7 @@ pub(super) struct Document {
 #[derive(Default)]
 struct Markdown {
     text: String,
-    spans: Vec<(Range<usize>, HighlightStyle)>,
+    spans: Vec<(Range<usize>, Inline)>,
     links: Vec<(Range<usize>, String)>,
     blocks: Vec<Block>,
 }
@@ -72,72 +72,47 @@ fn markdown_link(line: &str) -> Option<(&str, &str, &str)> {
     Some((name, url, &rest[close + 1..]))
 }
 
+#[derive(Clone, Copy)]
+enum Inline {
+    Link,
+    Code,
+    Bold,
+    Italic,
+    Strike,
+}
+
 impl Markdown {
-    fn styled(&mut self, text: &str, style: HighlightStyle) {
+    fn styled(&mut self, text: &str, style: Inline) {
         let start = self.text.len();
         self.text.push_str(text);
-        if !text.is_empty() && style != HighlightStyle::default() {
+        if !text.is_empty() {
             self.spans.push((start..self.text.len(), style));
         }
     }
 
-    fn inline(&mut self, mut line: &str, style: HighlightStyle) {
+    fn inline(&mut self, mut line: &str) {
         // Never interpret HTML, images, or URL schemes supplied by the model.
         // A link is opened only on a non-drag click on an http(s) label.
         while let Some(start) = line.find(['*', '`', '[', '~']) {
-            self.styled(&line[..start], style);
+            self.text.push_str(&line[..start]);
             line = &line[start..];
             if let Some((name, url, tail)) = markdown_link(line) {
                 let start = self.text.len();
-                self.styled(
-                    name,
-                    HighlightStyle {
-                        color: Some(rgb(0x1763a4).into()),
-                        ..style
-                    },
-                );
+                self.styled(name, Inline::Link);
                 self.links.push((start..self.text.len(), url.to_owned()));
                 line = tail;
                 continue;
             }
             let (token, accent) = if line.starts_with("**") {
-                (
-                    "**",
-                    HighlightStyle {
-                        font_weight: Some(gpui::FontWeight::BOLD),
-                        ..style
-                    },
-                )
+                ("**", Inline::Bold)
             } else if line.starts_with('*') {
-                (
-                    "*",
-                    HighlightStyle {
-                        font_style: Some(gpui::FontStyle::Italic),
-                        ..style
-                    },
-                )
+                ("*", Inline::Italic)
             } else if line.starts_with('`') {
-                (
-                    "`",
-                    HighlightStyle {
-                        color: Some(rgb(0x8a3865).into()),
-                        background_color: Some(rgb(0xeef2f6).into()),
-                        ..style
-                    },
-                )
+                ("`", Inline::Code)
             } else if line.starts_with("~~") {
-                (
-                    "~~",
-                    HighlightStyle {
-                        strikethrough: Some(gpui::StrikethroughStyle {
-                            thickness: px(1.),
-                            color: None,
-                        }),
-                        ..style
-                    },
-                )
+                ("~~", Inline::Strike)
             } else {
-                self.styled(&line[..1], style);
+                self.text.push_str(&line[..1]);
                 line = &line[1..];
                 continue;
             };
@@ -146,11 +121,11 @@ impl Markdown {
                 self.styled(body, accent);
                 line = tail;
             } else {
-                self.styled(token, style);
+                self.text.push_str(token);
                 line = after;
             }
         }
-        self.styled(line, style);
+        self.text.push_str(line);
     }
 }
 
@@ -383,7 +358,7 @@ impl Answer {
             .selection
             .as_ref()
             .and_then(|s| s.range(part, &doc.text));
-        let (body, layout) = doc.render(selected, &self.flow, cx);
+        let (body, layout) = doc.render(selected, &self.flow, self.palette, cx);
         let mut body = body;
         if let Some(edge) = self.selection.as_ref().and_then(|s| s.edge.as_ref()) {
             // Only painted text is eligible. Using the content mask excludes

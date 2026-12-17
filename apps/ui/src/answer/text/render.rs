@@ -1,5 +1,4 @@
 use super::*;
-use crate::answer::surface::LINE;
 use blocks::Kind;
 use gpui::{Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Size, Style};
 use std::cell::Cell;
@@ -14,6 +13,7 @@ pub(super) struct Region {
 // A document is immutable. Streaming creates a new document, so it cannot
 // inherit measurements from an earlier revision. Keep only the last layout.
 pub(super) struct Frame {
+    palette: Palette,
     width: Pixels,
     scale: f32,
     selection: Option<Range<usize>>,
@@ -155,11 +155,34 @@ pub(super) fn hit(layout: &[Region], text: &str, pos: Point<Pixels>) -> Option<(
 
 struct Layout<'a> {
     doc: &'a Document,
+    palette: Palette,
     selected: Option<Range<usize>>,
     regions: Vec<Region>,
     row: usize,
     retain: bool,
     previous: Option<Rc<[Region]>>,
+}
+
+impl Inline {
+    fn highlight(self, palette: Palette) -> HighlightStyle {
+        let mut style = HighlightStyle::default();
+        match self {
+            Self::Bold => style.font_weight = Some(gpui::FontWeight::BOLD),
+            Self::Italic => style.font_style = Some(gpui::FontStyle::Italic),
+            Self::Strike => {
+                style.strikethrough = Some(gpui::StrikethroughStyle {
+                    thickness: px(1.),
+                    color: None,
+                });
+            }
+            Self::Link => style.color = Some(palette.accent.into()),
+            Self::Code => {
+                style.color = Some(palette.accent.into());
+                style.background_color = Some(palette.surface.into());
+            }
+        }
+        style
+    }
 }
 
 impl Layout<'_> {
@@ -204,13 +227,13 @@ impl Layout<'_> {
         let mut styles: Vec<_> = doc.spans[first..]
             .iter()
             .take_while(|(r, _)| r.start < range.end)
-            .filter_map(|(r, style)| Some((local(r)?, *style)))
+            .filter_map(|(r, style)| Some((local(r)?, style.highlight(self.palette))))
             .collect();
         if cursor {
             styles.push((
                 source.len()..display.len(),
                 HighlightStyle {
-                    color: Some(rgb(0x155fb0).into()),
+                    color: Some(self.palette.primary.into()),
                     ..Default::default()
                 },
             ));
@@ -218,7 +241,7 @@ impl Layout<'_> {
         let mut styled = StyledText::new(display);
         if let Some(selection) = self.selected.as_ref().and_then(local) {
             let mark = HighlightStyle {
-                background_color: Some(rgb(0xb6d9ff).into()),
+                background_color: Some(self.palette.selection.into()),
                 ..Default::default()
             };
             styled = styled.with_highlights(gpui::combine_highlights(
@@ -261,11 +284,11 @@ impl Layout<'_> {
             .min_w(px(84. * widths.len() as f32))
             .border_t_1()
             .border_l_1()
-            .border_color(rgb(LINE));
+            .border_color(self.palette.line);
         for (i, row) in rows.iter().enumerate() {
             self.row += 1;
             let mut band = div().w_full().flex().items_stretch().when(i == 0, |d| {
-                d.bg(rgb(0xf0f4f8)).font_weight(gpui::FontWeight::SEMIBOLD)
+                d.bg(self.palette.surface).font_weight(gpui::FontWeight::SEMIBOLD)
             });
             for (col, &width) in widths.iter().enumerate() {
                 let mut cell = div()
@@ -273,7 +296,7 @@ impl Layout<'_> {
                     .min_w_0()
                     .border_r_1()
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(self.palette.line)
                     .px(px(12.))
                     .py(px(8.));
                 if let Some(range) = row.get(col) {
@@ -292,6 +315,7 @@ impl Document {
         &self,
         selected: Option<Range<usize>>,
         viewport: &Viewport,
+        palette: Palette,
         cx: &Context<Answer>,
     ) -> (Div, Rc<[Region]>) {
         let retain = self.text.len() >= 256 || self.blocks.len() >= 8;
@@ -299,6 +323,7 @@ impl Document {
         if viewport.dragging
             && retain
             && let Some(frame) = self.frame.borrow().as_ref()
+            && frame.palette == palette
             && frame.scale == viewport.scale
             && frame.selection == selected
         {
@@ -320,6 +345,7 @@ impl Document {
         }
         let mut layout = Layout {
             doc: self,
+            palette,
             selected: selected.clone(),
             regions: Vec::with_capacity(previous.as_ref().map_or(self.blocks.len(), |v| v.len())),
             row: 0,
@@ -346,35 +372,36 @@ impl Document {
                                 .line_height(px(size * 1.55))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .when(*level == 1, |d| {
-                                    d.pb(px(6.)).border_b_1().border_color(rgb(LINE))
+                                    d.pb(px(6.)).border_b_1().border_color(palette.line)
                                 })
                         }
                         Kind::Quote => line
                             .my(px(10.))
                             .border_l_3()
-                            .border_color(rgb(0xc0d0df))
+                            .border_color(palette.divider)
                             .pl(px(14.))
-                            .text_color(rgb(0x647486)),
+                            .text_color(palette.muted),
                         Kind::Paragraph => line.my(px(3.)),
                         Kind::Item => line.my(px(2.)).pl(px(10.)),
                     });
                 }
                 Block::Rule => {
-                    body = body.child(div().my(px(16.)).h(px(1.)).w_full().bg(rgb(LINE)));
+                    body = body.child(div().my(px(16.)).h(px(1.)).w_full().bg(palette.line));
                 }
                 Block::Code(range) => {
                     body = body.child(scroll::wide(
                         horizontal.next().unwrap(),
+                        palette.muted,
                         cx,
                         div()
                             .id(("code", i))
                             .w_full()
                             .px(px(16.))
                             .py(px(14.))
-                            .rounded_md()
+                            .rounded(palette.radius)
                             .border_1()
-                            .border_color(rgb(LINE))
-                            .bg(rgb(0xf5f7fa))
+                            .border_color(palette.line)
+                            .bg(palette.surface)
                             .font_family("Consolas")
                             .text_size(px(12.6))
                             .line_height(px(21.4))
@@ -386,6 +413,7 @@ impl Document {
                 Block::Table { widths, rows } => {
                     body = body.child(scroll::wide(
                         horizontal.next().unwrap(),
+                        palette.muted,
                         cx,
                         div()
                             .id(("table", i))
@@ -398,6 +426,7 @@ impl Document {
         let regions: Rc<[Region]> = layout.regions.into();
         if retain {
             let frame = Frame {
+                palette,
                 width: viewport.width,
                 scale: viewport.scale,
                 selection: selected,

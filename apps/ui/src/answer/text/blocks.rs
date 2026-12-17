@@ -60,7 +60,7 @@ impl Markdown {
                 self.text.push('\t');
             }
             let start = self.text.len();
-            self.inline(cell, HighlightStyle::default());
+            self.inline(cell);
             row.push(start..self.text.len());
             // Keep short columns compact without allowing one long value to
             // consume the width of the entire result window.
@@ -180,7 +180,7 @@ impl Markdown {
                 } else {
                     (Kind::Paragraph, line)
                 };
-            md.inline(body, HighlightStyle::default());
+            md.inline(body);
             md.blocks.push(Block::Line(kind, start..md.text.len()));
         }
         md

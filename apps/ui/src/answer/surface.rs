@@ -2,12 +2,6 @@ use super::*;
 use gpui::{Animation, AnimationExt as _, Div, MouseButton, Stateful};
 use text::Part;
 
-pub(super) const LINE: u32 = 0xd9e2eb;
-const MUTED: u32 = 0x647486;
-const PRIMARY: u32 = 0x1663a6;
-const SOFT: u32 = 0xe7f2ff;
-const DANGER: u32 = 0xb42b32;
-
 struct Hint(&'static str);
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -46,6 +40,7 @@ impl Buttons {
 }
 
 fn button(
+    p: Palette,
     id: &'static str,
     hint: &'static str,
     enabled: bool,
@@ -61,16 +56,16 @@ fn button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(10.))
+        .rounded(p.radius)
         .border_1()
-        .border_color(rgb(LINE))
-        .text_color(rgb(MUTED))
+        .border_color(p.line)
+        .text_color(p.muted)
         .text_size(px(11.))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
         .when(enabled, |el| {
             el.cursor_pointer()
                 .track_focus(focus)
-                .focus_visible(|s| s.border_color(rgb(PRIMARY)))
+                .focus_visible(move |s| s.border_color(p.accent))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space")
                         && !event.keystroke.modifiers.modified()
@@ -82,16 +77,16 @@ fn button(
                     }
                 }))
                 .on_click(cx.listener(move |this, _, w, cx| perform(this, w, cx)))
-                .hover(|s| s.bg(rgb(0xf0f4f8)).text_color(rgb(0x223344)))
+                .hover(move |s| s.bg(p.surface).text_color(p.text))
         })
         .when(!enabled, |el| el.opacity(0.5))
 }
 
 impl Answer {
     fn header(&self, cx: &Context<Self>) -> Div {
+        let p = self.palette;
         let translate = self.tool == Tool::Translate;
         let label = self.route.label.clone();
-        let hue = if translate { PRIMARY } else { 0x7042a4 };
         let pin_label = if self.pinned {
             "取消置顶"
         } else {
@@ -105,14 +100,14 @@ impl Answer {
             .px(px(16.))
             .py(px(13.))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(0xfafcfe))
+            .border_color(p.line)
+            .bg(p.panel)
             .child(
                 div()
                     .font_family("Segoe Fluent Icons")
                     .w(px(20.))
                     .text_size(px(18.))
-                    .text_color(rgb(PRIMARY))
+                    .text_color(p.accent)
                     .child(if translate {
                         "\u{e774}"
                     } else if self.tool.slot().is_some() {
@@ -138,28 +133,27 @@ impl Answer {
                     .text_size(px(11.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if translate { 0xbfd9f5 } else { 0xe1d1fa }))
-                    .text_color(rgb(hue))
-                    .bg(rgb(if translate { SOFT } else { 0xf4edff }))
+                    .border_color(p.outline)
+                    .text_color(p.accent)
+                    .bg(p.soft)
                     .child(label),
             )
             .child(div().flex_1())
             .child(
-                button("pin", pin_label, true, &self.buttons.pin, cx, Self::pin)
+                button(p, "pin", pin_label, true, &self.buttons.pin, cx, Self::pin)
                     .size(px(27.))
-                    .border_color(rgb(0xfafcfe))
+                    .border_color(p.panel)
                     .font_family("Segoe Fluent Icons")
                     .text_size(px(15.))
                     .when(self.pinned, |el| {
-                        el.bg(rgb(SOFT))
-                            .border_color(rgb(0xbfd9f5))
-                            .text_color(rgb(PRIMARY))
+                        el.bg(p.soft).border_color(p.outline).text_color(p.accent)
                     })
                     .child(if self.pinned { "\u{e77a}" } else { "\u{e718}" }),
             )
     }
 
     fn content(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
         let mut content = div()
             .id("conversation")
             .flex_1()
@@ -182,11 +176,11 @@ impl Answer {
             )
             .child(
                 div()
-                    .rounded(px(10.))
-                    .bg(rgb(0xf5f7fa))
+                    .rounded(p.radius)
+                    .bg(p.surface)
                     .py(px(12.))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(p.line)
                     .mb(px(18.))
                     .child(
                         div()
@@ -200,10 +194,10 @@ impl Answer {
                                     .track_scroll(&self.source_scroll)
                                     .text_size(px(13.))
                                     .line_height(px(23.4))
-                                    .text_color(rgb(0x4a596c))
+                                    .text_color(p.muted)
                                     .child(self.body(Part::Source, cx)),
                             )
-                            .child(scroll::bar(&self.source_scroll, cx)),
+                            .child(scroll::bar(&self.source_scroll, p.muted, cx)),
                     ),
             );
         for (i, turn) in self.turns.iter().enumerate() {
@@ -212,10 +206,10 @@ impl Answer {
                     div().w_full().flex().justify_end().mb(px(18.)).child(
                         div()
                             .max_w(gpui::relative(0.86))
-                            .rounded(px(10.))
-                            .bg(rgb(SOFT))
+                            .rounded(p.radius)
+                            .bg(p.soft)
                             .border_1()
-                            .border_color(rgb(0xc8dcf2))
+                            .border_color(p.outline)
                             .px(px(12.))
                             .py(px(10.))
                             .text_size(px(13.))
@@ -233,7 +227,7 @@ impl Answer {
                     div()
                         .mb(px(6.))
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(p.muted)
                         .child(format!(
                             "已省略更早的 {} 轮对话以控制上下文长度",
                             turn.omitted
@@ -256,7 +250,7 @@ impl Answer {
                     .px(px(14.))
                     .py(px(10.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xeaf0f6)))
+                    .hover(move |s| s.bg(p.hover))
                     .child(div().font_family("Segoe Fluent Icons").child("\u{ea80}"))
                     .child(div().flex_1().child("思考过程"))
                     .child(
@@ -287,19 +281,19 @@ impl Answer {
                 reply = reply.child(
                     div()
                         .mb(px(16.))
-                        .bg(rgb(0xf5f8fb))
-                        .rounded(px(10.))
+                        .bg(p.surface)
+                        .rounded(p.radius)
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(p.line)
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(p.muted)
                         .child(header)
                         .child(
                             div()
                                 .relative()
                                 .child(body)
-                                .when(!expanded, |v| v.child(scroll::bar(&turn.preview, cx))),
+                                .when(!expanded, |v| v.child(scroll::bar(&turn.preview, p.muted, cx))),
                         ),
                 );
             }
@@ -313,8 +307,8 @@ impl Answer {
                 );
             }
             let note = match &turn.status {
-                Status::Failed(reason) => Some((reason.clone(), DANGER)),
-                Status::Stopped(reason) => Some((reason.to_string(), MUTED)),
+                Status::Failed(reason) => Some((reason.clone(), p.danger)),
+                Status::Stopped(reason) => Some((reason.to_string(), p.muted)),
                 _ => None,
             };
             if let Some((note, hue)) = note {
@@ -322,7 +316,7 @@ impl Answer {
                     div()
                         .mt(px(6.))
                         .text_size(px(12.))
-                        .text_color(rgb(hue))
+                        .text_color(hue)
                         .child(note),
                 );
             }
@@ -343,14 +337,14 @@ impl Answer {
                         .gap(px(10.))
                         .p(px(20.))
                         .text_size(px(13.))
-                        .text_color(rgb(MUTED))
+                        .text_color(p.muted)
                         .when(w.is_window_active(), |el| {
                             el.child(
                                 div()
                                     .size(px(18.))
                                     .rounded_full()
                                     .border_2()
-                                    .border_color(rgb(PRIMARY))
+                                    .border_color(p.primary)
                                     .with_animation(
                                         "requesting",
                                         Animation::new(Duration::from_millis(800))
@@ -369,6 +363,7 @@ impl Answer {
     }
 
     fn composer(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let p = self.palette;
         let busy = self.busy();
         let reason = if busy { None } else { self.unavailable() };
         let can_type = !busy && reason.is_none();
@@ -382,13 +377,13 @@ impl Answer {
             .relative()
             .px(px(10.))
             .border_1()
-            .rounded(px(10.))
-            .border_color(rgb(if self.input.focus_handle(cx).is_focused(w) {
-                0x83aedb
+            .rounded(p.radius)
+            .border_color(if self.input.focus_handle(cx).is_focused(w) {
+                p.outline
             } else {
-                LINE
-            }))
-            .bg(rgb(0xffffff))
+                p.line
+            })
+            .bg(p.surface)
             .overflow_hidden();
         if can_type {
             edit = edit.child(self.input.clone()).on_mouse_down(
@@ -403,6 +398,7 @@ impl Answer {
             edit = edit.opacity(0.6).child(input::draft(self.input.clone()));
         }
         let send = button(
+            p,
             "send",
             if busy { "停止生成" } else { "发送" },
             busy || can_type,
@@ -418,11 +414,11 @@ impl Answer {
         )
         .size(px(34.))
         .rounded_full()
-        .bg(rgb(if busy { 0xf3f5f8 } else { SOFT }))
-        .border_color(rgb(0xc8dcf2))
-        .text_color(rgb(if busy { 0x223344 } else { PRIMARY }))
+        .bg(if busy { p.surface } else { p.soft })
+        .border_color(p.outline)
+        .text_color(if busy { p.text } else { p.accent })
         .when(busy, |el| {
-            el.child(div().size(px(10.)).rounded_sm().bg(rgb(0x223344)))
+            el.child(div().size(px(10.)).rounded_sm().bg(p.text))
         })
         .when(!busy, |el| {
             el.child(div().text_size(px(13.)).ml(px(2.)).child("▶"))
@@ -439,12 +435,13 @@ impl Answer {
                         .min_w_0()
                         .text_size(px(11.))
                         .line_height(px(14.))
-                        .text_color(rgb(if self.notice.is_some() { DANGER } else { MUTED }))
+                        .text_color(if self.notice.is_some() { p.danger } else { p.muted })
                         .child(text),
                 )
             })
             .child(
                 button(
+                    p,
                     "quote",
                     "引用回答里选中的片段",
                     can_quote,
@@ -459,6 +456,7 @@ impl Answer {
             )
             .child(
                 button(
+                    p,
                     "retry",
                     "重新生成最近一轮追问",
                     can_retry,
@@ -472,6 +470,7 @@ impl Answer {
             )
             .child(
                 button(
+                    p,
                     "copy",
                     "复制整段对话",
                     can_copy,
@@ -487,11 +486,11 @@ impl Answer {
             .flex_none()
             .w_full()
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(p.line)
             .px(px(12.))
             .pt(px(10.))
             .pb(px(8.))
-            .bg(rgb(0xfafcfe))
+            .bg(p.panel)
             .child(div().flex().items_end().gap(px(8.)).child(edit).child(send))
             .child(commands)
     }
@@ -506,8 +505,8 @@ impl Render for Answer {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x223344))
+            .bg(self.palette.background)
+            .text_color(self.palette.text)
             .text_size(px(14.))
             .font_family("Microsoft YaHei UI")
             .track_focus(&self.focus)
@@ -541,7 +540,7 @@ impl Render for Answer {
                     .flex()
                     .flex_col()
                     .child(self.content(w, cx))
-                    .child(scroll::bar(&self.scroll, cx)),
+                    .child(scroll::bar(&self.scroll, self.palette.muted, cx)),
             )
             .child(self.composer(w, cx))
     }

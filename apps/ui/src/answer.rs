@@ -14,10 +14,12 @@ use std::{
     },
     time::Duration,
 };
+use palette::Palette;
 use text::{Document, Selection};
 
 mod draft;
 mod native;
+mod palette;
 mod scroll;
 mod surface;
 mod text;
@@ -178,6 +180,7 @@ struct Answer {
     pinned: bool,
     reclaim: Option<Task<()>>,
     window_size: gpui::Size<gpui::Pixels>,
+    palette: Palette,
     flow: text::Viewport,
     resized: bool,
 }
@@ -268,6 +271,7 @@ impl Answer {
             pinned: false,
             reclaim: None,
             window_size: w.bounds().size,
+            palette: Palette::load(w),
             flow: text::Viewport::default(),
             resized: false,
         };

@@ -7,7 +7,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
-    point, prelude::*, px, relative, rgb, rgba, size, white,
+    point, prelude::*, px, relative, rgba, size, white,
 };
 
 use unicode_segmentation::*;
@@ -795,7 +795,10 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(crate::home::input_background())
+            // The selection composer supplies its own theme and padding.
+            .when(!self.lines.as_ref().is_some_and(|lines| lines.flow.is_some()), |d| {
+                d.bg(crate::home::input_background())
+            })
             .line_height(px(if self.compact { 24. } else { 30. }))
             .text_size(px(if self.compact { 13. } else { 16. }))
             .map(|container| {

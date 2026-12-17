@@ -73,6 +73,7 @@ fn track(scroll: &ScrollHandle, axis: Axis) -> Option<Track> {
 
 pub(super) fn wide(
     scroll: &ScrollHandle,
+    color: gpui::Rgba,
     cx: &Context<Answer>,
     body: gpui::Stateful<gpui::Div>,
 ) -> gpui::Div {
@@ -85,7 +86,7 @@ pub(super) fn wide(
                 .restrict_scroll_to_axis()
                 .track_scroll(scroll),
         )
-        .child(rail(scroll, Axis::X, cx))
+        .child(rail(scroll, Axis::X, color, cx))
         .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
             // Keep a vertical wheel over code scrolling the conversation.
             // The scroller itself already handles a native horizontal gesture.
@@ -99,11 +100,11 @@ pub(super) fn wide(
         }))
 }
 
-pub(super) fn bar(scroll: &ScrollHandle, cx: &Context<Answer>) -> gpui::Div {
-    rail(scroll, Axis::Y, cx)
+pub(super) fn bar(scroll: &ScrollHandle, color: gpui::Rgba, cx: &Context<Answer>) -> gpui::Div {
+    rail(scroll, Axis::Y, color, cx)
 }
 
-fn rail(scroll: &ScrollHandle, axis: Axis, cx: &Context<Answer>) -> gpui::Div {
+fn rail(scroll: &ScrollHandle, axis: Axis, color: gpui::Rgba, cx: &Context<Answer>) -> gpui::Div {
     let paint = scroll.clone();
     let press = scroll.clone();
     let wheel = scroll.clone();
@@ -118,8 +119,8 @@ fn rail(scroll: &ScrollHandle, axis: Axis, cx: &Context<Answer>) -> gpui::Div {
                 move |_, _, window, _| {
                     if let Some(track) = track(&paint, axis) {
                         let hover = track.thumb.contains(&window.mouse_position());
-                        let ink = if hover { 0x53677bd9 } else { 0x6474868c };
-                        window.paint_quad(fill(track.thumb, gpui::rgba(ink)).corner_radii(px(2.5)));
+                        let ink = color.alpha(if hover { 0.85 } else { 0.55 });
+                        window.paint_quad(fill(track.thumb, ink).corner_radii(px(2.5)));
                     }
                 },
             )
