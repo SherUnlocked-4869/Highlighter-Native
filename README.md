@@ -2,9 +2,9 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**最近交付为 0.7.0 Windows x64 安装包。** 用户实机反馈了开机与网页划词、文档窗口拖动、托盘菜单、截图遮罩、窗口缩放和截图隐藏主窗六项问题。对应修改已写入[本地源码](docs/handoff.md)，尚未交付，实际效果待确认。
+**最近交付为 0.8.0 Windows x64 安装包。** 在「通用 → 界面语言」选择简体中文、English 或繁體中文。在「系统与数据 → 单文件加密备份」导出或预览 Native 备份，确认后再恢复。
 
-本地源码还新增了主窗皮肤与部分 CSS 样式、翻译代理、未完成备份清理、截图历史版本和剪贴板双向翻页。这些功能尚未包含在 0.7.0 安装包内。
+本版还包含主窗皮肤与部分 CSS 样式、翻译代理、未完成备份清理、截图历史版本、剪贴板双向翻页，以及针对 [0.7.0 六项实机反馈](docs/handoff.md#070-实机反馈与源码处理)的修改。新包尚待用户安装和确认。
 
 [新会话交接](docs/handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
@@ -22,11 +22,14 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- [Highlighter Native 0.7.0 安装包](dist/Highlighter-Native-Setup-0.7.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.7.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。未签名、未测试、未代为安装。
+- [Highlighter Native 0.8.0 安装包](dist/Highlighter-Native-Setup-0.8.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.8.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对包内文件。未启动、安装或做功能测试。
+- 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复或导入原版 ZIP。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
 - 当前 11 个一级入口已接入 9 个，剩余本地搜索和用量。设备电量页、独立 AI 对话页、独立翻译页和录屏已排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
 
 ### 历史版本
+
+- [Highlighter Native 0.7.0 安装包](dist/Highlighter-Native-Setup-0.7.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.7.0-x64.exe.sha256)。旧版看不到 0.8.0 的截图修订和全屏画布记录。
 
 - [Highlighter Native 0.6.0 安装包](dist/Highlighter-Native-Setup-0.6.0-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.6.0-x64.exe.sha256)。先从托盘退出旧 Native，安装时可手动选择目录。未签名、未测试、未代为安装。
 - 接入通用、系统与数据设置，针对 0.5.1 用户反馈调整标注绘制、工具栏图标、贴图边界及截图翻译排版。
