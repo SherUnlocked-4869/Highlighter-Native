@@ -12,6 +12,7 @@ const DISPLAY_LIMIT: Duration = Duration::from_millis(1500);
 #[derive(Default)]
 struct Source {
     last: Batch,
+    partial: bool,
     // A slow driver can outlive the display deadline. Never queue another
     // read for this source until the previous call actually returns.
     pending: Option<Instant>,
@@ -51,8 +52,34 @@ impl Page {
                 continue;
             }
             self.sources[index].pending = Some(started);
-            let task = cx.background_spawn(async move { reader(started + READ_BUDGET) });
+            self.sources[index].partial = false;
+            let (tx, rx) = async_channel::bounded(8);
+            let task = cx.background_spawn(async move {
+                reader(started + READ_BUDGET, &|devices| {
+                    // Never hold up a driver waiting for the UI. The final
+                    // batch also includes any updates skipped here.
+                    let _ = tx.try_send(devices.to_vec());
+                })
+            });
             cx.spawn(async move |this, cx| {
+                while let Ok(mut devices) = rx.recv().await {
+                    while let Ok(more) = rx.try_recv() {
+                        devices.extend(more);
+                    }
+                    let _ = this.update(cx, |page, cx| {
+                        if page.last_request != Some(started) || page.timeout.is_none() {
+                            return;
+                        }
+                        let source = &mut page.sources[index];
+                        if !source.partial {
+                            source.last = Batch::default();
+                            source.partial = true;
+                        }
+                        source.last.devices.extend(devices);
+                        source.last.devices.sort_by(|a, b| a.name.cmp(&b.name));
+                        cx.notify();
+                    });
+                }
                 let batch = task.await;
                 let _ = this.update(cx, |page, cx| {
                     page.sources[index].pending = None;
@@ -78,10 +105,10 @@ impl Page {
                 // Do not show a previous session's level as a current reading.
                 for source in &mut page.sources {
                     if source.pending == Some(started) {
-                        source.last = Batch {
-                            devices: vec![],
-                            issue: Some(Issue::Incomplete),
-                        };
+                        if !source.partial {
+                            source.last.devices.clear();
+                        }
+                        source.last.issue = Some(Issue::Incomplete);
                     }
                 }
                 page.timeout = None;
@@ -100,6 +127,7 @@ fn label(kind: Kind) -> (&'static str, &'static str) {
         Kind::Speaker => ("音箱", "\u{e7f5}"),
         Kind::Gamepad => ("游戏手柄", "\u{e7fc}"),
         Kind::Microphone => ("麦克风", "\u{e720}"),
+        Kind::Peripheral => ("外设", "\u{e772}"),
         Kind::Other => ("蓝牙外设", "\u{e702}"),
     }
 }
@@ -110,14 +138,20 @@ fn paint_ring(bounds: Bounds<Pixels>, level: Level, window: &mut Window) {
     }
     let track = rgb(0xe0e6ee);
     let fill = rgb(match level {
-        Level::Percent(0..=10) | Level::Bars(1) => 0xb42318,
-        Level::Percent(11..=20) | Level::Bars(2) => 0xc17e21,
+        Level::Percent(0..=10)
+        | Level::Estimated(0..=10)
+        | Level::Bars(0, _)
+        | Level::Bars(1, 7..=10) => 0xb42318,
+        Level::Percent(11..=20)
+        | Level::Estimated(11..=20)
+        | Level::Bars(1, _)
+        | Level::Bars(2, 7..=10) => 0xc17e21,
         _ => 0x36865e,
     });
     let outer = bounds.size.width * 0.5;
     let stroke = px(5.);
-    if !matches!(level, Level::Bars(_)) {
-        let color = if matches!(level, Level::Percent(100)) {
+    if !matches!(level, Level::Bars(..)) {
+        let color = if matches!(level, Level::Percent(100) | Level::Estimated(100)) {
             fill
         } else {
             track
@@ -175,10 +209,13 @@ fn paint_ring(bounds: Bounds<Pixels>, level: Level, window: &mut Window) {
         }
     };
     match level {
-        Level::Percent(n @ 1..=99) => arcs(0..1, TAU * f32::from(n) / 100., px(0.), fill),
-        Level::Bars(n) => {
-            arcs(0..n, TAU / 7., px(2.), fill);
-            arcs(n..7, TAU / 7., px(2.), track);
+        Level::Percent(n @ 1..=99) | Level::Estimated(n @ 1..=99) => {
+            arcs(0..1, TAU * f32::from(n) / 100., px(0.), fill)
+        }
+        Level::Bars(n, total) if total > 0 => {
+            let step = TAU / f32::from(total);
+            arcs(0..n, step, px(2.), fill);
+            arcs(n..total, step, px(2.), track);
         }
         _ => {}
     }
@@ -187,16 +224,22 @@ fn paint_ring(bounds: Bounds<Pixels>, level: Level, window: &mut Window) {
 fn meter(level: Level, compact: bool) -> Div {
     let value = match level {
         Level::Percent(n) => format!("{n}%"),
-        Level::Bars(n) => format!("{n}/7"),
+        Level::Estimated(n) => format!("≈{n}%"),
+        Level::Bars(n, total) => format!("{n}/{total}"),
         Level::Unknown => tr("未上报").to_owned(),
     };
     let color = match level {
-        Level::Percent(0..=10) | Level::Bars(1) => 0xb42318,
+        Level::Percent(0..=10)
+        | Level::Estimated(0..=10)
+        | Level::Bars(0, _)
+        | Level::Bars(1, 7..=10) => 0xb42318,
         Level::Unknown => 0x637486,
         _ => 0x152d47,
     };
     let font_size = if matches!(level, Level::Unknown) {
         platform_win::locale::pick(12., 9., 12.)
+    } else if matches!(level, Level::Bars(_, 10..) | Level::Estimated(_)) {
+        if compact { 14. } else { 16. }
     } else if compact {
         17.
     } else {
@@ -297,7 +340,26 @@ impl Render for Page {
         let mut messages = Vec::new();
         let mut devices: Vec<&Device> = Vec::new();
         for source in &self.sources {
-            devices.extend(&source.last.devices);
+            // Compare sources, never sibling slots on the same USB receiver.
+            let previous = devices.len();
+            for device in &source.last.devices {
+                if let Some(id) = device.container
+                    && let Some(existing) = devices[..previous]
+                        .iter_mut()
+                        .find(|other| other.container == Some(id))
+                {
+                    if matches!(existing.level, Level::Unknown)
+                        || matches!(
+                            (existing.level, device.level),
+                            (Level::Bars(..) | Level::Estimated(_), Level::Percent(_))
+                        )
+                    {
+                        *existing = device;
+                    }
+                    continue;
+                }
+                devices.push(device);
+            }
             if source.pending == self.last_request && reading {
                 continue;
             }

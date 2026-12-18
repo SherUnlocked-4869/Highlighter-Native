@@ -1,8 +1,11 @@
 //! Short, independent reads of peripheral batteries. Never enumerate the PC battery.
 mod bluetooth;
 mod dji;
+mod hid;
+mod io;
 mod mchose;
 mod pnp;
+mod xinput;
 
 use std::time::Instant;
 
@@ -14,21 +17,27 @@ pub enum Kind {
     Speaker,
     Gamepad,
     Microphone,
+    Peripheral,
     Other,
 }
 
 #[derive(Clone, Copy)]
 pub enum Level {
     Percent(u8),
-    /// Remaining bars, from one (nearly empty) to seven (full).
-    Bars(u8),
+    /// Derived from a discharge curve or a normalized HID strength.
+    Estimated(u8),
+    /// Native gauge reading and its maximum, not an estimated percentage.
+    Bars(u8, u8),
     Unknown,
 }
 
+#[derive(Clone)]
 pub struct Device {
     pub name: String,
     pub kind: Kind,
     pub level: Level,
+    /// Only for correlating HID and Bluetooth views of the same peripheral.
+    pub container: Option<[u8; 16]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,5 +54,11 @@ pub struct Batch {
     pub issue: Option<Issue>,
 }
 
-pub type Reader = fn(Instant) -> Batch;
-pub const READERS: [Reader; 3] = [mchose::read, dji::read, bluetooth::read];
+/// The callback supplies early results. The returned batch is authoritative.
+pub type Reader = fn(Instant, &(dyn Fn(&[Device]) + Sync)) -> Batch;
+pub const READERS: [Reader; 4] = [
+    hid::read,
+    |end, _| dji::read(end),
+    |end, _| bluetooth::read(end),
+    |end, _| xinput::read(end),
+];

@@ -226,12 +226,13 @@ fn status(frame: &[u8], names: &[&str; 2]) -> Option<Vec<Device>> {
         // The firmware gauge counts depletion, not remaining charge.
         let level = match (slot[7] >> 2) & 7 {
             0 => Level::Unknown,
-            raw => Level::Bars(8 - raw),
+            raw => Level::Bars(8 - raw, 7),
         };
         devices.push(Device {
             name: format!("{} · TX{tx}", names[usize::from(tx - 1)]),
             kind: Kind::Microphone,
             level,
+            container: None,
         });
     }
     // A reconnect can change the mask one update ahead of the slot list.

@@ -9,6 +9,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "音箱" => ("Speaker", "喇叭"),
         "游戏手柄" => ("Controller", "遊戲控制器"),
         "蓝牙外设" => ("Bluetooth device", "藍牙周邊裝置"),
+        "外设" => ("Peripheral", "周邊裝置"),
         "未上报" => ("Unavailable", "未回報"),
         "读取中…" => ("Reading…", "讀取中…"),
         "部分外设未响应，请稍后刷新。" => ("Some devices did not respond. Refresh to try again.", "部分周邊裝置未回應，請稍後重新整理。"),

@@ -62,10 +62,44 @@ pub(super) fn paths(class: &GUID, instance: Option<&str>) -> Option<Vec<String>>
     )
 }
 
+/// Resolve an interface from the single present-device list. The symbolic
+/// link is opaque: use the PnP instance ID for MI and container matching.
+pub(super) fn interface_instance(path: &str) -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut bytes = size_of_val(&buf) as u32;
+    let mut ty = 0;
+    let status = unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            crate::wide(path).as_ptr(),
+            &DEVPKEY_Device_InstanceId,
+            &mut ty,
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+            0,
+        )
+    };
+    if status != CR_SUCCESS || ty != DEVPROP_TYPE_STRING || bytes < 4 || bytes % 2 != 0 {
+        return None;
+    }
+    let units = buf.get(..bytes as usize / 2)?.strip_suffix(&[0])?;
+    if units.contains(&0) {
+        return None;
+    }
+    String::from_utf16(units).ok()
+}
+
 pub(super) fn open(path: &str) -> Option<File> {
-    File::options()
-        .read(true)
-        .write(true)
+    open_hid(path, true, true)
+}
+
+pub(super) fn open_hid(path: &str, read: bool, write: bool) -> Option<File> {
+    let mut options = File::options();
+    if !read && !write {
+        options.access_mode(0);
+    }
+    options
+        .read(read)
+        .write(write)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_OVERLAPPED)
         .open(path)

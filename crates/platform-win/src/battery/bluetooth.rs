@@ -80,7 +80,7 @@ fn rank(connected: Option<bool>) -> u8 {
 }
 
 impl Peripheral {
-    fn device(self) -> Option<Device> {
+    fn device(self, container: Option<[u8; 16]>) -> Option<Device> {
         let connected = self
             .root
             .and_then(|r| r.0)
@@ -99,6 +99,7 @@ impl Peripheral {
             kind: kind(node, &name),
             name,
             level: self.battery.map_or(Level::Unknown, |r| Level::Percent(r.2)),
+            container,
         })
     }
 }
@@ -145,8 +146,8 @@ pub(super) fn read(deadline: Instant) -> Batch {
             }
         }
     }
-    for group in groups.into_values() {
-        if let Some(device) = group.device() {
+    for (key, group) in groups {
+        if let Some(device) = group.device(key.ok()) {
             result.devices.push(device);
         }
     }
