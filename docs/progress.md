@@ -17,7 +17,7 @@
 | [DJI Mic Mini 系列](../crates/platform-win/src/battery/dji.rs) | 参照 [Mic Mini 2 的协议说明](https://github.com/lanaswbj/Dji-mic-mini-2-control/blob/main/PROTOCOL.md)和 [Windows 读取记录](https://github.com/hogancv/dji-mic-mini-monitor/blob/main/docs/PROTOCOL.md)。仅当 `2CA3:4011` 的 `MI_06` 已使用 WinUSB 时读取 `0x86` 输入端点。校验 v2 状态帧长度、CRC、连接掩码和发射器编号。TX1、TX2 分别显示 1–7 格剩余电量。缺少型号广播时显示系列名称。没有读取音频、接收器或充电盒电量，不装驱动。 |
 | [蓝牙外设](../crates/platform-win/src/battery/bluetooth.rs) | 按 [HaloBattery](https://github.com/HeyOkay/HaloBattery/blob/3c325277767f73c5fe8ed639d0428bb901940454/src/HaloBattery.Core/Transport/PnpCfgMgr32.cs) 的总线筛选和 [Wireless Device Battery Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/generic.cpp) 的容器聚合方式，读取 Windows 维护的设备属性，过滤已知断连节点。系统缓存可能滞后。未主动建立蓝牙连接。 |
 
-**交付情况**　仍为 0.9.3 源码，现有安装包不含此页。仅做源码核对、格式整理和差异检查。没有编译、运行测试、读取本机外设、启动应用、打包或推送。具体设备能否识别、读数准确性、响应时间和实际布局均待实机确认。
+**交付情况**　2026-12-18 16:17 按用户要求将 `7bac605` 的圆环卡片和外设读取模块纳入 [0.9.3 Windows x64 安装包](handoff.md#最近交付和安装说明)。离线 Release 构建完成，用量页有 30 条未使用代码等警告。安装包内 14 项文件与成品 SHA-256 均已核对。未运行测试或 CI，未读取本机外设、启动应用、安装或推送。具体设备能否识别、读数准确性、首次加载时间和实际布局均待用户确认。
 
 <a id="recording-editor-alignment"></a>
 ## 2026-12-18 · 录屏工作台、录制中交互与剪辑体验
