@@ -303,17 +303,28 @@ impl<C: Channel> Session<C> {
             // The measured 5253 receiver refreshes command 06 only when it is
             // reissued (HaloBattery). Confirm two independently requested valid
             // states; never replay the configuration write or broaden model gates.
+            // A7 V2 Ultra+ alternates an inverted reply with an invalid echo
+            // on repeated GETs. Request each battery sample independently.
+            let a7_v2 = (self.interface.vendor_id, self.interface.product_id) == (0x3837, 0x100b)
+                && self.interface.product.eq_ignore_ascii_case("MCHOSE A7 V2 Ultra+");
             let reask = command == 6
-                && self.interface.vendor_id == 0x5253
-                && matches!(self.interface.product_id, 0x1020 | 0x1021);
-            for attempt in 0..if reask { 8 } else { 20 } {
+                && (a7_v2 || (self.interface.vendor_id == 0x5253
+                    && matches!(self.interface.product_id, 0x1020 | 0x1021)));
+            let (attempts, pause_ms) = if a7_v2 {
+                (4, 45)
+            } else if reask {
+                (8, 120)
+            } else {
+                (20, 90)
+            };
+            for attempt in 0..attempts {
                 if Instant::now() >= deadline {
                     break;
                 }
                 if reask && attempt > 0 {
                     self.channel.send(&p).ok()?;
                 }
-                self.channel.pause(if reask { 120 } else { 90 });
+                self.channel.pause(pause_ms);
                 if Instant::now() >= deadline {
                     break;
                 }

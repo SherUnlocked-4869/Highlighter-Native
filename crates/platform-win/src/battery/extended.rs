@@ -119,6 +119,7 @@ pub(super) fn read(end: Instant, publish: &(dyn Fn(&[Device]) + Sync)) -> Batch 
     let mut result = Batch::default();
     let mut bluetooth = Vec::new();
     let mut hints = BTreeMap::new();
+    let mut failed = false;
     thread::scope(|scope| {
         let (tx, rx) = mpsc::sync_channel(16);
         scope.spawn(move || {
@@ -159,8 +160,14 @@ pub(super) fn read(end: Instant, publish: &(dyn Fn(&[Device]) + Sync)) -> Batch 
                     while Instant::now() < end {
                         match worker.0.try_wait() {
                             Ok(Some(exit)) if exit.success() => return,
+                            Ok(Some(exit)) => {
+                                // Code 2 is a bounded, incomplete scan. Other
+                                // exits include native exceptions before any HID row.
+                                failed = exit.code() != Some(2);
+                                break;
+                            }
                             Ok(None) => thread::sleep(Duration::from_millis(2)),
-                            _ => break,
+                            Err(_) => break,
                         }
                     }
                     break;
@@ -173,6 +180,12 @@ pub(super) fn read(end: Instant, publish: &(dyn Fn(&[Device]) + Sync)) -> Batch 
         drop(rx);
         let _ = worker.0.kill();
     });
+    // Never overlap two readers on a receiver or repeat a successful query.
+    // Reuse the remaining page budget if the worker crashed before producing HID.
+    if failed && result.devices.is_empty() && Instant::now() < end {
+        result = hid::read(end, publish);
+        result.issue = Some(Issue::ReaderUnavailable);
+    }
     for device in bluetooth {
         if let Some(id) = device.container
             && result.devices.iter().any(|d| d.container == Some(id))

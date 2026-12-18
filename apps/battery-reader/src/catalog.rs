@@ -65,6 +65,12 @@ pub fn get() -> &'static Catalog {
             if d.vid == 0 || d.restriction == 2 || d.path[0] == 0 {
                 continue;
             }
+            let product = string(&d.product).trim().to_owned();
+            // The dock shares its PID with a wireless receiver. It has no
+            // battery status and generic family queries can block until exit.
+            if (d.vid, d.pid) == (0x3837, 0x1012) && product.eq_ignore_ascii_case("MCHOSE MagDock") {
+                continue;
+            }
             entries.push(Entry {
                 index,
                 group: d.group,
@@ -79,7 +85,7 @@ pub fn get() -> &'static Catalog {
                     input_len: d.input,
                     output_len: d.output,
                     feature_len: d.feature,
-                    product: string(&d.product).trim().to_owned(),
+                    product,
                     serial: string(&d.serial).trim().to_owned(),
                 },
             });

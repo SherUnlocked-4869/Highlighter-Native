@@ -5,6 +5,10 @@ fn main() {
         .include("octans/include")
         .std("c11")
         .flag_if_supported("/utf-8")
+        // An undeclared allocator is treated as returning int by MSVC C,
+        // truncating its pointer on x64 even in an otherwise successful build.
+        .flag_if_supported("/we4013")
+        .flag_if_supported("-Werror=implicit-function-declaration")
         .define("_CRT_SECURE_NO_WARNINGS", None)
         .files([
             "octans/core/hid_enum.c",
