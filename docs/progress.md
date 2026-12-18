@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P0-5 FFmpeg 随包分发准备（源码与脚本，未随包）
+
+在 P0-4 之后按开发清单补齐 FFmpeg 能力校验与可选随包脚本入口，版本号仍为 0.9.3。**未复制或提交任何 FFmpeg 二进制，未运行安装脚本或打包，未启动应用、实机录制或推送。**
+
+- `33e3bef`　[录制引擎](../apps/host/src/recording.rs)：`find_ffmpeg` 改为候选探测：依次检查程序目录 `ffmpeg.exe`、`tools/ffmpeg.exe` 与 PATH 中的 `ffmpeg`，对每个候选执行 `ffmpeg -hide_banner -encoders` 并解析编码器列：必须有 `libvpx`（缺则 `ERROR_ENCODER_VPX=12`），并记录是否含 `libvorbis`；有音频请求但候选缺 Vorbis 时返回 `ERROR_ENCODER_VORBIS=13`，关闭声音仍可录无声视频。未找到可用候选沿用 `ERROR_NO_ENCODER=2`，三处提示改为具体说明（安装完整版并加入 PATH 或将 ffmpeg.exe 放入程序目录）。区域准备与中断恢复统一走该探测，补充解析器定向单测。
+- `33e3bef`　[打包脚本](../tools/setup/build.ps1)、[第三方声明](../tools/setup/collect-notices.ps1)与 [NSIS](../tools/setup/HighlighterNative.nsi)：新增可选 FFmpeg 资源清单参数（默认 `tools/setup/ffmpeg-resources.json`、资源目录 `.tmp-ffmpeg-resources`）。仅当清单存在时校验 `version`/`license`/`source_url`（https）、`binary` 与 1–8 个 `notices` 的名称/大小/SHA-256，复制为安装目录 `ffmpeg.exe` 与声明文件，生成 NSIS `ffmpeg_files` 宏并传 `-DHAVE_FFMPEG=1` 与 `-DFFMPEG_INCLUDE`，清单信息追加到第三方声明；NSIS 支持可选文件的事务安装/回滚/卸载与 `FfmpegPayload` 注册表标记；`collect-notices.ps1` 新增可选 `-Ffmpeg` 参数。清单缺失时脚本保持原有载荷与行为（不随包 FFmpeg）。两个 PowerShell 脚本已用 PowerShell 解析器做语法检查。
+- **本地环境核对（仅作参照，未采用）**　本机 PATH 中的 FFmpeg 为 `8.1.1-full_build-www.gyan.dev`（GPL 启用：`--enable-gpl --enable-version3`），`ffmpeg.exe` 227,398,656 字节、SHA-256 `09948d4cdd0650da6ff5a87577469f2a218dc2615ae379f8f734d24c49de0f73`，`-encoders` 含 `libvpx` 与 `libvorbis`。该目录下只有二进制、未附分发许可/源码获取材料，来源与再分发材料尚未确认，未复制到仓库或安装包。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**5 passed / 0 failed**（新增编码器列表解析与错误码断言）。PowerShell 解析器检查 `build.ps1`、`collect-notices.ps1` 语法通过。未运行安装脚本、7-Zip/NSIS、打包、应用或测试采集；未运行 PowerShell 部分逻辑的单测。
+
+**未完成 / 待确认**　FFmpeg 随包资源未获确认：缺少选定的官方/第三方构建来源与版本信息、可核验 SHA-256、GPL/LGPL 对应的许可与源码获取/提供方式、第三方组件声明文本；仓库尚无 `tools/setup/ffmpeg-resources.json` 与 `.tmp-ffmpeg-resources` 输入。因此**当前安装包仍未内置 FFmpeg**，只完成了安装目录优先探测、PATH 兼容、能力提示与脚本可选接入；获取资源后还需按新清单验证打包与安装目录解析、PATH 回退及缺 VP8/Vorbis 提示。**下一项进入 P1（P1-1 本地搜索体验）。**
+
 ## 2026-12-18 · P0-4 异常收尾与素材恢复（源码，未入包）
 
 在 P0-3 之后按开发清单补齐录制异常收尾、临时文件隔离与中断素材恢复，版本号仍为 0.9.3。**仅做离线编译检查与既有录制定向单测，未运行全仓测试/CI/自动化，未启动应用、实机录制或触发磁盘满/崩溃/恢复，未打包或推送。**
