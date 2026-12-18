@@ -1,6 +1,8 @@
 use super::*;
-use gpui::FontWeight;
+use gpui::{FontWeight, LineCap, PathBuilder, PathStyle, Pixels, StrokeOptions, point};
 use platform_win::battery::{Batch, Device, Issue, Kind, Level, READERS};
+use std::f32::consts::{PI, TAU};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 const CACHE_TIME: Duration = Duration::from_secs(15);
@@ -102,33 +104,128 @@ fn label(kind: Kind) -> (&'static str, &'static str) {
     }
 }
 
-fn meter(level: Level) -> Div {
+fn paint_ring(bounds: Bounds<Pixels>, level: Level, window: &mut Window) {
+    if !bounds.intersects(&window.content_mask().bounds) {
+        return;
+    }
     let track = rgb(0xe0e6ee);
     let fill = rgb(match level {
         Level::Percent(0..=10) | Level::Bars(1) => 0xb42318,
         Level::Percent(11..=20) | Level::Bars(2) => 0xc17e21,
         _ => 0x36865e,
     });
-    let bar = div().w_full().h(px(5.)).rounded_full();
-    match level {
-        Level::Bars(remaining) => bar.flex().gap(px(3.)).children((0..7).map(|i| {
-            div()
-                .flex_1()
-                .h_full()
-                .rounded_full()
-                .bg(if i < remaining { fill } else { track })
-        })),
-        Level::Percent(percent) => bar.bg(track).when(percent > 0, |bar| {
-            bar.child(
-                div()
-                    .h_full()
-                    .rounded_full()
-                    .bg(fill)
-                    .w(gpui::relative(f32::from(percent) / 100.)),
-            )
-        }),
-        Level::Unknown => bar,
+    let outer = bounds.size.width * 0.5;
+    let stroke = px(5.);
+    if !matches!(level, Level::Bars(_)) {
+        let color = if matches!(level, Level::Percent(100)) {
+            fill
+        } else {
+            track
+        };
+        window.paint_quad(
+            gpui::outline(bounds, color, Default::default())
+                .corner_radii(outer)
+                .border_widths(stroke),
+        );
     }
+
+    let center = bounds.center();
+    let radius = outer - stroke * 0.5;
+    // Start at twelve o'clock and sweep clockwise.
+    let at = |angle: f32| {
+        point(
+            center.x + radius * angle.sin(),
+            center.y - radius * angle.cos(),
+        )
+    };
+    let mut arcs = |range: Range<u8>, step: f32, gap: Pixels, color: gpui::Rgba| {
+        if range.is_empty() {
+            return;
+        }
+        // Account for both caps so a nearly full ring still has a visible gap.
+        let rounded = step > (stroke + gap) / radius;
+        let inset = if rounded {
+            (stroke + gap) / (radius * 2.)
+        } else {
+            0.
+        };
+        let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: stroke.into(),
+            line_cap: if rounded {
+                LineCap::Round
+            } else {
+                LineCap::Butt
+            },
+            ..Default::default()
+        }));
+        for i in range {
+            let start = f32::from(i) * step + inset;
+            let end = f32::from(i + 1) * step - inset;
+            path.move_to(at(start));
+            path.arc_to(
+                point(radius, radius),
+                px(0.),
+                end - start > PI,
+                true,
+                at(end),
+            );
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    };
+    match level {
+        Level::Percent(n @ 1..=99) => arcs(0..1, TAU * f32::from(n) / 100., px(0.), fill),
+        Level::Bars(n) => {
+            arcs(0..n, TAU / 7., px(2.), fill);
+            arcs(n..7, TAU / 7., px(2.), track);
+        }
+        _ => {}
+    }
+}
+
+fn meter(level: Level, compact: bool) -> Div {
+    let value = match level {
+        Level::Percent(n) => format!("{n}%"),
+        Level::Bars(n) => format!("{n}/7"),
+        Level::Unknown => tr("未上报").to_owned(),
+    };
+    let color = match level {
+        Level::Percent(0..=10) | Level::Bars(1) => 0xb42318,
+        Level::Unknown => 0x637486,
+        _ => 0x152d47,
+    };
+    let font_size = if matches!(level, Level::Unknown) {
+        platform_win::locale::pick(12., 9., 12.)
+    } else if compact {
+        17.
+    } else {
+        19.
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(if compact { 64. } else { 72. }))
+        .mb(px(if compact { 4. } else { 6. }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| paint_ring(bounds, level, window),
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(font_size))
+                .text_color(rgb(color))
+                .child(value),
+        )
 }
 
 struct FullName(String);
@@ -146,93 +243,57 @@ impl Render for FullName {
     }
 }
 
-fn card(index: usize, device: &Device) -> Div {
+fn card(index: usize, device: &Device, compact: bool) -> Div {
     let (kind, glyph) = label(device.kind);
     let name = device.name.clone();
-    let value = match device.level {
-        Level::Percent(n) => format!("{n}%"),
-        Level::Bars(n) => format!("{n}/7"),
-        Level::Unknown => tr("未上报").to_owned(),
-    };
-    let unknown = matches!(device.level, Level::Unknown);
-    let low = matches!(device.level, Level::Percent(0..=10) | Level::Bars(1));
-    let compact = general::compact();
     let caption = div()
         .id(("battery-name", index))
+        .w_full()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis_middle()
+        .text_center()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(14.))
+        .text_size(px(if compact { 12. } else { 13. }))
+        .line_height(px(18.))
         .child(name.clone())
         .tooltip(move |_, cx| cx.new(|_| FullName(name.clone())).into());
     div()
+        .flex_none()
+        .w(px(if compact { 116. } else { 132. }))
+        .max_w_full()
         .min_w_0()
-        .p(px(if compact { 12. } else { 16. }))
+        .px(px(6.))
+        .py(px(if compact { 7. } else { 10. }))
         .border_1()
         .border_color(rgb(0xe0e6ee))
         .rounded(general::radius())
         .bg(rgb(0xffffff))
         .flex()
         .flex_col()
-        .gap(px(if compact { 10. } else { 15. }))
+        .items_center()
+        .child(meter(device.level, compact))
+        .child(caption)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .size(px(if compact { 33. } else { 40. }))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(rgb(0xe3edf9))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(glyph).text_size(px(19.)).text_color(rgb(0x244362))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(caption)
-                        .child(note(kind)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(if unknown {
-                            12.
-                        } else if compact {
-                            19.
-                        } else {
-                            22.
-                        }))
-                        .text_color(rgb(if unknown {
-                            0x637486
-                        } else if low {
-                            0xb42318
-                        } else {
-                            0x152d47
-                        }))
-                        .child(value),
-                ),
+                .gap(px(4.))
+                .line_height(px(16.))
+                .child(icon(glyph).text_size(px(12.)).text_color(rgb(0x637486)))
+                .child(note(kind).whitespace_nowrap().text_size(px(if compact {
+                    11.
+                } else {
+                    12.
+                }))),
         )
-        .child(meter(device.level))
 }
 
 impl Render for Page {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reading = self.timeout.is_some();
-        let width = f32::from(w.viewport_size().width) - 272.;
-        let columns = ((width / 310.) as u16).clamp(1, 3);
+        let compact = general::compact();
         let mut messages = Vec::new();
         let mut devices: Vec<&Device> = Vec::new();
         for source in &self.sources {
@@ -280,15 +341,15 @@ impl Render for Page {
         if !devices.is_empty() {
             page = page.child(
                 div()
-                    .grid()
-                    .grid_cols(columns)
+                    .flex()
+                    .flex_wrap()
                     .w_full()
-                    .gap(px(12.))
+                    .gap(px(if compact { 6. } else { 8. }))
                     .children(
                         devices
                             .into_iter()
                             .enumerate()
-                            .map(|(i, device)| card(i, device)),
+                            .map(|(i, device)| card(i, device, compact)),
                     ),
             );
         } else if !reading && messages.is_empty() {
