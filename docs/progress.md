@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-2 内置 Everything（源码接入；资源未确认，保持外接模式）
+
+按开发清单从 P1-2 继续接通内置 Everything 按需启动与外接模式提示，版本号仍为 0.9.3。**未提供 Everything 二进制与再分发许可材料，未启动应用或真实 Everything，未运行 UI/全仓测试/CI，未打包或推送。**
+
+- `55848e8`　[查询宿主](../apps/host/src/local_search.rs)：新增随包资源发现（程序目录或 `tools` 下的 `Everything.exe`/`everything.exe`，且同目录存在非空 `Everything-LICENSE.txt` 才视为可用）；`Status.bundled_available` 改为按资源真实状态返回。宿主在打开搜索面板时执行 `start_bundled_if_allowed`：仅当没有任何 Everything IPC 窗口、设置 `use_bundled_everything` 开启且资源+许可齐备时，以 `-instance HighlighterNative -minimized` 启动自有实例；启动前记录已尝试，启动失败或之后通信失败不再重复启动；已有实例（含尚未应答/正在加载索引的窗口）始终优先且不会被启动或关闭。新增 `shutdown()`，仅在宿主退出时结束且等待本进程启动的自管事例子进程，用户自行启动的实例不受影响；[宿主退出流程](../apps/host/src/lib.rs)调用该函数。
+- `55848e8`　[本地搜索设置页](../apps/ui/src/home/local_search.rs)与[搜索面板](../apps/ui/src/local_search.rs)：设置页按 `bundled_available` 显示随包可用说明或明确的外接模式说明，缺资源或许可文件时开关禁用；未运行/等待状态文案区分随包组件可用与外接模式；面板在随包可用且开关开启时于打开后短暂轮询等待内置实例出现（最多 8 秒，实例出现后沿用 30 秒就绪等待），补充[三语文案](../crates/platform-win/src/locale/search.rs)。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib local_search:: --offline`：**5 passed / 0 failed**（含随包候选路径断言）；`cargo test -p highlighter-host --lib settings::search:: --offline`：**1 passed / 0 failed**。未运行 UI 单测（既有 `Stop` 枚举阻塞）、实机 Everything 查询或随包实例启动。
+
+**未完成 / 待确认**　**分发材料未确认**：Everything 的再分发许可/许可文本、选定版本与来源、SHA-256/资源清单及打包脚本/安装目录许可文件均未落实；因此当前没有随包组件，`bundled_available=false`，设置页与面板明确为外接模式。未实机验证外接实例优先、内置实例按需启动/加载等待、通信失败不重启、退出只关闭自管实例及设置开关启用后的实际行为。**下一项 P1-3 录制项目历史与回放。**
+
 ## 2026-12-18 · P1-1 本地搜索体验（源码，未入包）
 
 按开发清单从 P1-1 继续补齐独立搜索面板与查询宿主的图标、文件拖出、资源管理器操作、Markdown/代码预览与 AVIF 解码，版本号仍为 0.9.3。**仅做离线编译检查与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或访问真实 Everything/用户文件，未打包或推送。**
