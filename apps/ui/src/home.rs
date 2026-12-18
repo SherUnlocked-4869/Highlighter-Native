@@ -865,6 +865,7 @@ impl Home {
             if matches!(
                 cmd,
                 CAPTURE
+                    | RECORD_REGION
                     | FULL_SCREEN_DRAW
                     | CLIPBOARD
                     | PIN_LOCAL
@@ -977,11 +978,14 @@ impl Home {
         let page = match route {
             OPEN_MODELS => 4,
             OPEN_GALLERY => 6,
-            OPEN_RECORDING => 11,
+            OPEN_RECORDING | OPEN_RECORDED => 11,
             _ if message.is_some() => 8,
             _ => return,
         };
         self.navigate(page, 0, w, cx);
+        if route == OPEN_RECORDED && let Some(page) = &self.video_page {
+            page.update(cx, |page, cx| page.open_last_take(cx));
+        }
         self.message = message;
     }
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {

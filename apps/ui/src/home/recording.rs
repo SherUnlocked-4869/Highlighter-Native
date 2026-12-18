@@ -150,6 +150,7 @@ pub(super) struct Page {
     status: host_recording::Status,
     status_known: bool,
     last_output: Option<String>,
+    open_after_refresh: Option<String>,
     recent: Vec<host_recording::RecordedFile>,
     pending_recovery: usize,
     recovery_message: Option<String>,
@@ -232,6 +233,7 @@ impl Page {
             status: idle_status(),
             status_known: false,
             last_output: recording_settings::last_output(),
+            open_after_refresh: None,
             recent,
             pending_recovery,
             recovery_message: None,
@@ -324,8 +326,19 @@ impl Page {
         self.start_poll(w, cx);
     }
 
+    pub(super) fn open_last_take(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status.phase, host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL)
+            && self.status.error_code != host_recording::ERROR_INDEX
+        {
+            self.open_after_refresh = recording_settings::last_output();
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        }
+    }
+
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.open_after_refresh = None;
         self.poll_task = None;
         self.hit_label = None;
         self.hit_pending.set(false);
@@ -351,7 +364,7 @@ impl Page {
         }
         let task = cx.spawn_in(w, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
-            let alive = this.update_in(cx, |this, _, cx| {
+            let alive = this.update_in(cx, |this, w, cx| {
                 if !this.visible {
                     return;
                 }
@@ -362,6 +375,12 @@ impl Page {
                     this.recent = host_recording::recent_recordings(&this.settings, 6);
                     this.pending_recovery = host_recording::recovery_pending(&this.settings);
                     this.refresh_projects(cx);
+                }
+                if let Some(path) = &this.open_after_refresh
+                    && let Some(i) = this.projects.iter().position(|p| p.path == *path)
+                {
+                    this.open_after_refresh = None;
+                    this.player_open(i, w, cx);
                 }
                 cx.notify();
             });
@@ -412,7 +431,10 @@ impl Page {
         }
         self.status = host_recording::unpack(packed);
         self.status_known = true;
-        if self.status.phase == host_recording::PHASE_IDLE {
+        if self.status.active() {
+            self.open_after_refresh = None;
+        }
+        if matches!(self.status.phase, host_recording::PHASE_IDLE | host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL) {
             if let Some(output) = recording_settings::last_output() {
                 self.last_output = Some(output);
             }
@@ -856,7 +878,13 @@ impl Page {
                 .background_spawn(async move { host_recording::list_projects(&settings) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.projects = projects;
+                match projects {
+                    Ok(items) => this.projects = items,
+                    Err(message) => {
+                        this.open_after_refresh = None;
+                        this.message = Some(message.to_owned());
+                    }
+                }
                 cx.notify();
             });
         });
@@ -925,6 +953,7 @@ impl Page {
     }
 
     fn player_open(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_after_refresh = None;
         let Some(project) = self.projects.get(index).cloned() else { return };
         if project.missing || project.removed {
             self.message = Some("录制文件已缺失".to_owned());
@@ -1021,6 +1050,7 @@ impl Page {
             export_note: None,
             export_task: None,
         });
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.player_seek_to(0, cx);
         self.start_player_tick(w, cx);
         cx.notify();
@@ -1643,7 +1673,9 @@ impl Render for Page {
             host_recording::PHASE_STOPPING => (tr("正在停止"), 0xb56a00),
             host_recording::PHASE_ERROR => (tr("录制失败"), 0xb42318),
             _ if !self.status_known => (tr("录制状态不可用"), 0x637486),
-            _ => (tr("未录制"), 0x637486),
+            host_recording::PHASE_SAVED => (tr("录制已保存"), 0x2e7d51),
+            host_recording::PHASE_PARTIAL => (tr("录制中断，已保存部分视频"), 0xb56a00),
+            phase => (tr(host_recording::result_label(phase)), 0x637486),
         };
         let detail = match self.status.phase {
             host_recording::PHASE_STARTING if self.status.countdown_secs > 0 => {
@@ -1670,7 +1702,9 @@ impl Render for Page {
             ),
             host_recording::PHASE_STOPPING => tr("正在停止录制...").to_owned(),
             host_recording::PHASE_ERROR => tr(host_recording::error_key(self.status.error_code)).to_owned(),
-            _ => tr("未录制").to_owned(),
+            _ if self.status.error_code != 0 => tr(host_recording::error_key(self.status.error_code)).to_owned(),
+            host_recording::PHASE_SAVED => self.last_output.clone().unwrap_or_default(),
+            phase => tr(host_recording::result_label(phase)).to_owned(),
         };
         let timer = duration_text(self.status.elapsed_secs);
         let audio_line = self
@@ -1724,7 +1758,7 @@ impl Render for Page {
                     .w(px(92.))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
             ),
-            host_recording::PHASE_PAUSED => Some(
+            host_recording::PHASE_PAUSED if self.status.error_code == 0 => Some(
                 control("record-resume", "继续录制", true)
                     .tab_index(0)
                     .w(px(92.))

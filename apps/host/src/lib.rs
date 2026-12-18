@@ -210,7 +210,6 @@ struct Host {
     grace_ms: u32,
     retiring: Option<std::thread::JoinHandle<()>>,
     search: Option<UiChild>,
-    record_bar: Option<UiChild>,
     layout: bool,
     warm: bool,
     trim_gpu: bool,
@@ -598,7 +597,6 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 1;
             }
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
-            recording::BAR_MESSAGE => return recording::bar_dispatch(hwnd, wp, lp as HWND),
             recording::REGION_EVENT => {
                 return surface::region_record_event(wp, lp as usize) as isize;
             }
@@ -838,7 +836,6 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             },
             warm_signal: None,
             search: None,
-            record_bar: None,
             layout,
             retiring: None,
             bench,
@@ -872,6 +869,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             proxy::shutdown();
             settings::log("exit");
         }
+        recording::close_controls();
         let mut state = STATE.take();
         if state.tools.is_none() && state.hotkey == Some(true) {
             UnregisterHotKey(hwnd, KEY);
@@ -892,9 +890,6 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             close_child(child);
         }
         if let Some(child) = state.search.take() {
-            child.terminate();
-        }
-        if let Some(child) = state.record_bar.take() {
             child.terminate();
         }
         if let Some(retiring) = state.retiring.take() {

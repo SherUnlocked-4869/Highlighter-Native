@@ -165,7 +165,9 @@ fn capture_endpoint(
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        drain(&capture, &mut data_len, &mut file, block_align, true, name)?;
+        let muted = source == Source::Microphone
+            && super::recorder().mic_muted.load(Ordering::Acquire);
+        drain(&capture, &mut data_len, &mut file, block_align, !muted, name)?;
         let target = clock.elapsed().saturating_sub(Duration::from_millis(8));
         let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
         if target > written + Duration::from_millis(45) {

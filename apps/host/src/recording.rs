@@ -5,11 +5,8 @@ mod wgc;
 mod audio;
 mod projects;
 pub use projects::*;
-use crate::{
-    STATE,
-    home::{RECORD_DISCARD, RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
-    ui_process::UiChild,
-};
+mod controls;
+pub(crate) use controls::close as close_controls;
 use crate::settings::recording::{self, RecordingSettings};
 use std::{
     fs,
@@ -33,11 +30,9 @@ use windows_sys::Win32::{
         SystemInformation::GetLocalTime,
         Threading::{GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
     },
-    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{EnumWindows, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWNORMAL, SendMessageTimeoutW, WM_APP, WS_EX_TOOLWINDOW}},
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SW_SHOWNORMAL, WM_APP, WS_EX_TOOLWINDOW}},
 };
 
-pub const BAR_MESSAGE: u32 = WM_APP + 136;
-pub const BAR_UNSAFE: usize = 64;
 /// Notices posted to the host window by a region recording worker.
 pub(crate) const REGION_EVENT: u32 = WM_APP + 137;
 pub(crate) const REGION_FIRST_FRAME: usize = 1;
@@ -48,6 +43,12 @@ pub const PHASE_RECORDING: u8 = 3;
 pub const PHASE_STOPPING: u8 = 4;
 pub const PHASE_ERROR: u8 = 5;
 pub const PHASE_PAUSED: u8 = 6;
+pub const PHASE_SAVED: u8 = 7;
+pub const PHASE_PARTIAL: u8 = 8;
+pub const PHASE_CANCELLED: u8 = 9;
+pub const PHASE_DISCARDED: u8 = 10;
+pub const ERROR_CONTROLS: u8 = 14;
+pub const ERROR_INDEX: u8 = 15;
 pub const ERROR_NO_MONITOR: u8 = 1;
 pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
@@ -137,8 +138,20 @@ pub fn audio_warning_key(code: u8) -> &'static str {
         _ => "",
     }
 }
+pub fn result_label(phase: u8) -> &'static str {
+    match phase {
+        PHASE_SAVED => "录制已保存",
+        PHASE_PARTIAL => "录制中断，已保存部分视频",
+        PHASE_ERROR => "录制失败",
+        PHASE_DISCARDED => "录制已丢弃",
+        PHASE_CANCELLED => "已取消录制",
+        _ => "未录制",
+    }
+}
 pub fn error_key(code: u8) -> &'static str {
     match code {
+        ERROR_CONTROLS => "无法安全显示录制控制条，已取消录制",
+        ERROR_INDEX => "视频已保存，项目记录写入失败，请打开保存目录",
         ERROR_NO_MONITOR => "找不到所选的录制显示器",
         ERROR_NO_ENCODER => "未找到可用的 FFmpeg 编码组件（请安装完整版并加入 PATH，或将 ffmpeg.exe 放在程序目录）",
         ERROR_OUTPUT => "无法创建录制保存目录",
@@ -158,7 +171,7 @@ pub fn error_key(code: u8) -> &'static str {
 /// Pack phase, elapsed seconds and error code into the usize reply used by
 /// the existing host command channel.
 pub fn pack(status: &Status) -> usize {
-    let phase = usize::from(status.phase.clamp(1, 6));
+    let phase = usize::from(status.phase.clamp(1, PHASE_DISCARDED));
     let elapsed = (status.elapsed_secs as usize) & 0xffff_ffff;
     let error = usize::from(status.error_code);
     let tracks = usize::from(status.audio_tracks & 3);
@@ -224,7 +237,7 @@ pub(crate) struct RegionStart {
 }
 
 enum RunTarget {
-    Display(usize),
+    Display { monitor: usize, id: String, rect: [i32; 4] },
     Region {
         target: RegionTarget,
         plan: RegionPlan,
@@ -238,7 +251,7 @@ enum RunTarget {
 impl RunTarget {
     fn mode(&self) -> &'static str {
         match self {
-            Self::Display(_) => "display",
+            Self::Display { .. } => "display",
             Self::Region { .. } => "region",
             Self::Window { .. } => "window",
         }
@@ -315,7 +328,7 @@ struct Recorder {
     paused: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
-    bar_region: Mutex<Option<[i32; 4]>>,
+    mic_muted: AtomicBool,
 }
 fn recorder() -> &'static Recorder {
     static RECORDER: OnceLock<Recorder> = OnceLock::new();
@@ -325,7 +338,7 @@ fn recorder() -> &'static Recorder {
         paused: Arc::new(AtomicBool::new(false)),
         discard: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
-        bar_region: Mutex::new(None),
+        mic_muted: AtomicBool::new(false),
     })
 }
 /// Input devices for the recording workbench's microphone selector.
@@ -1173,6 +1186,7 @@ fn begin_recording(rec: &'static Recorder) -> Result<(), &'static str> {
             return Err("已有录制正在进行");
         }
     }
+    controls::close();
     if let Ok(mut worker) = rec.worker.lock() && let Some(previous) = worker.take() {
         let _ = previous.join();
     }
@@ -1183,6 +1197,7 @@ fn reset_for_start(rec: &'static Recorder) {
     rec.stop.store(false, Ordering::Release);
     rec.paused.store(false, Ordering::Release);
     rec.discard.store(false, Ordering::Release);
+    rec.mic_muted.store(false, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
         *status = Status { phase: PHASE_STARTING, ..Default::default() };
     }
@@ -1196,45 +1211,50 @@ fn spawn_worker(
     output: PathBuf,
 ) -> Result<(), &'static str> {
     let mode = target.mode();
+    if !controls::open(&target, &settings) {
+        set_error(ERROR_CONTROLS);
+        crate::tools::surface_notice(error_key(ERROR_CONTROLS));
+        return Err(error_key(ERROR_CONTROLS));
+    }
     let handle = thread::Builder::new()
         .name("highlighter-recording".into())
         .spawn(move || {
             let result = run_recording(&target, settings, output.clone(), ffmpeg);
-            if let Ok(mut status) = rec.status.lock() {
-                status.countdown_secs = 0;
-                match result {
-                    Ok(RecordOutcome::Saved(elapsed, audio, width, height)) => {
-                        status.phase = PHASE_IDLE;
-                        status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
-                        status.error_code = 0;
-                        apply_audio(&mut status, audio);
-                        recording::set_last_output(&output);
-                        projects::record_completed_project(
-                            &output, elapsed, audio, false, mode, width, height,
-                        );
-                    }
-                    Ok(RecordOutcome::SavedWithError(elapsed, code, audio, width, height)) => {
-                        status.phase = PHASE_ERROR;
-                        status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
-                        status.error_code = code;
-                        apply_audio(&mut status, audio);
-                        recording::set_last_output(&output);
-                        projects::record_completed_project(
-                            &output, elapsed, audio, true, mode, width, height,
-                        );
-                    }
-                    Ok(RecordOutcome::Cancelled) => {
-                        status.phase = PHASE_IDLE;
-                        status.elapsed_secs = 0;
-                        status.error_code = 0;
-                        apply_audio(&mut status, AudioOutcome::default());
-                    }
-                    Err(code) => {
-                        status.phase = PHASE_ERROR;
-                        status.error_code = code;
-                        apply_audio(&mut status, AudioOutcome::default());
-                    }
+            // Never hold the live controls' status mutex across disk or project-lock waits.
+            let mut final_status = status();
+            final_status.countdown_secs = 0;
+            match result {
+                Ok(RecordOutcome::Saved(elapsed, audio, width, height))
+                | Ok(RecordOutcome::SavedWithError(elapsed, _, audio, width, height)) => {
+                    let error = match result {
+                        Ok(RecordOutcome::SavedWithError(_, code, ..)) => code,
+                        _ => 0,
+                    };
+                    let indexed = projects::record_completed_project(
+                        &output, elapsed, audio, error != 0, mode, width, height,
+                    ).is_ok();
+                    let linked = recording::set_last_output(&output);
+                    final_status.phase = if error == 0 { PHASE_SAVED } else { PHASE_PARTIAL };
+                    final_status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
+                    final_status.error_code = if indexed && linked { error } else { ERROR_INDEX };
+                    apply_audio(&mut final_status, audio);
                 }
+                Ok(RecordOutcome::Cancelled) => {
+                    let phase = if rec.discard.load(Ordering::Acquire) {
+                        PHASE_DISCARDED
+                    } else {
+                        PHASE_CANCELLED
+                    };
+                    final_status = Status { phase, ..Default::default() };
+                }
+                Err(code) => {
+                    final_status.phase = PHASE_ERROR;
+                    final_status.error_code = code;
+                    apply_audio(&mut final_status, AudioOutcome::default());
+                }
+            }
+            if let Ok(mut current) = rec.status.lock() {
+                *current = final_status;
             }
             target.notice(REGION_FINISHED);
         })
@@ -1256,9 +1276,7 @@ pub fn start() -> Result<(), &'static str> {
         cursor_monitor()
     } else {
         monitor_handle(&settings.last_display_id)
-    }
-    .or_else(cursor_monitor)
-    ;
+    };
     let Some(monitor) = monitor else {
         set_error(ERROR_NO_MONITOR);
         return Err("找不到所选的录制显示器");
@@ -1270,10 +1288,13 @@ pub fn start() -> Result<(), &'static str> {
     }
     let output = output_file_path(&dir);
     reset_for_start(rec);
-    set_bar_region(rec, None);
-    spawn_worker(rec, RunTarget::Display(monitor as usize), settings, None, output)?;
-    launch_bar(None);
-    Ok(())
+    let Some(rect) = monitor_area(monitor) else {
+        set_error(ERROR_NO_MONITOR);
+        return Err(error_key(ERROR_NO_MONITOR));
+    };
+    let id = settings.last_display_id.clone();
+    let target = RunTarget::Display { monitor: monitor as usize, id, rect };
+    spawn_worker(rec, target, settings, None, output)
 }
 
 /// Start one selected top-level window. The HWND is only an ephemeral target:
@@ -1297,10 +1318,7 @@ pub fn start_window(handle: isize) -> Result<(), &'static str> {
     }
     let output = output_file_path(&dir);
     reset_for_start(rec);
-    set_bar_region(rec, None);
-    spawn_worker(rec, RunTarget::Window { target }, settings, None, output)?;
-    launch_bar(None);
-    Ok(())
+    spawn_worker(rec, RunTarget::Window { target }, settings, None, output)
 }
 
 /// Check the one-shot selection, settings, output directory and encoder
@@ -1333,22 +1351,18 @@ pub(crate) fn start_region(prepared: RegionStart) -> Result<(), &'static str> {
     let rec = recorder();
     let RegionStart { target, plan, settings, ffmpeg, output, host, token } = prepared;
     begin_recording(rec)?;
-    let bar_region = target.selection;
     match plan_region(&target) {
         Ok(current) if current == plan => {}
         _ => return Err(REGION_EXPIRED),
     }
     reset_for_start(rec);
-    set_bar_region(rec, Some(bar_region));
     spawn_worker(
         rec,
         RunTarget::Region { target, plan, host, token },
         settings,
         Some(ffmpeg),
         output,
-    )?;
-    launch_bar(Some(bar_region));
-    Ok(())
+    )
 }
 pub fn stop() {
     let rec = recorder();
@@ -1364,7 +1378,7 @@ pub fn stop() {
 pub fn discard() {
     let rec = recorder();
     if let Ok(mut status) = rec.status.lock() {
-        if status.active() {
+        if matches!(status.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) {
             rec.discard.store(true, Ordering::Release);
             status.phase = PHASE_STOPPING;
             rec.stop.store(true, Ordering::Release);
@@ -1383,7 +1397,7 @@ pub fn pause() {
 pub fn resume() {
     let rec = recorder();
     if let Ok(mut status) = rec.status.lock() {
-        if status.phase == PHASE_PAUSED {
+        if status.phase == PHASE_PAUSED && status.error_code != ERROR_WINDOW_MINIMIZED {
             rec.paused.store(false, Ordering::Release);
             status.phase = PHASE_RECORDING;
             status.error_code = 0;
@@ -1408,102 +1422,8 @@ pub fn toggle() {
         }
     }
 }
-fn set_bar_region(rec: &Recorder, region: Option<[i32; 4]>) {
-    if let Ok(mut slot) = rec.bar_region.lock() {
-        *slot = region;
-    }
-}
-/// Reopen the floating control bar if it was closed while a session is active.
 pub fn show_bar() -> bool {
-    if !matches!(status().phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) {
-        return false;
-    }
-    let region = recorder().bar_region.lock().ok().and_then(|slot| *slot);
-    launch_bar(region);
-    true
-}
-fn launch_bar(region: Option<[i32; 4]>) {
-    let alive = STATE.with_borrow_mut(|state| {
-        if state.record_bar.as_ref().is_some_and(UiChild::exited) {
-            state.record_bar = None;
-        }
-        state.record_bar.is_some()
-    });
-    if alive {
-        return;
-    }
-    let child = std::env::current_exe()
-        .ok()
-        .map(|exe| exe.with_file_name("highlighter-native.exe"))
-        .and_then(|program| match region {
-            Some([left, top, right, bottom]) => {
-                // UiChild accepts only ASCII alphanumerics and -_: in flags.
-                let encoded = format!(
-                    "{:08x}{:08x}{:08x}{:08x}",
-                    left as u32, top as u32, right as u32, bottom as u32
-                );
-                UiChild::spawn(
-                    &program,
-                    &["--recording-bar", "--region", &encoded],
-                    false,
-                )
-                .ok()
-            }
-            None => UiChild::spawn(&program, &["--recording-bar"], false).ok(),
-        });
-    STATE.with_borrow_mut(|state| state.record_bar = child);
-}
-/// Sent by the recording control bar. It is separate from the home UI command
-/// channel so a bar status poll never steals HOME_WINDOW from the main window.
-pub(crate) fn bar_dispatch(_host: windows_sys::Win32::Foundation::HWND, command: usize, window: windows_sys::Win32::Foundation::HWND) -> isize {
-    let mut pid = 0;
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(window, &mut pid) };
-    let owns = pid != 0 && STATE.with_borrow(|state| {
-        state.record_bar.as_ref().is_some_and(|child| child.id() == pid && !child.exited())
-    });
-    if !owns {
-        return 0;
-    }
-    match command {
-        RECORD_STATUS => packed_status() as isize,
-        RECORD_TOGGLE_PAUSE => {
-            toggle_pause();
-            packed_status() as isize
-        }
-        RECORD_STOP => {
-            stop();
-            1
-        }
-        RECORD_DISCARD => {
-            discard();
-            1
-        }
-        BAR_UNSAFE => {
-            crate::tools::surface_notice("录屏控制条无法安全显示，已保持隐藏；请用托盘菜单停止录制");
-            1
-        }
-        _ => 0,
-    }
-}
-/// UI-side helper used only by the recording control-bar process.
-pub fn request_bar(window: windows_sys::Win32::Foundation::HWND, command: usize) -> usize {
-    let host = unsafe { FindWindowW(platform_win::HOST, std::ptr::null()) };
-    if host.is_null() {
-        return 0;
-    }
-    let mut result = 0;
-    unsafe {
-        SendMessageTimeoutW(
-            host,
-            BAR_MESSAGE,
-            command,
-            window as isize,
-            SMTO_BLOCK | SMTO_ABORTIFHUNG,
-            350,
-            &mut result,
-        );
-    }
-    result
+    status().active() && controls::reveal()
 }
 /// Called on host exit: finish the active file before the process disappears.
 pub fn shutdown() {
@@ -1687,7 +1607,13 @@ fn run_recording(
         None => None,
     };
     let (monitor, region) = match target {
-        RunTarget::Display(monitor) => (*monitor as HMONITOR, None),
+        RunTarget::Display { monitor, id, rect } => {
+            let handle = *monitor as HMONITOR;
+            if (!id.is_empty() && monitor_handle(id) != Some(handle)) || monitor_area(handle) != Some(*rect) {
+                return Err(ERROR_NO_MONITOR);
+            }
+            (handle, None)
+        }
         RunTarget::Region { target, plan, .. } => {
             match plan_region(target) {
                 Ok(current) if &current == plan => {}
