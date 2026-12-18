@@ -197,8 +197,10 @@ impl Home {
         };
         let saved = form.store(auto, lan, cx);
         form.error = saved.err();
+        if saved.is_err() { self.receipt.clear(); }
         if saved == Ok(true) && self.page == PROXY_PAGE {
-            self.message = Some("翻译服务设置已保存");
+            self.message = None;
+            self.receipt.confirm("翻译服务设置已保存", cx);
         }
         cx.notify();
         saved.is_ok()

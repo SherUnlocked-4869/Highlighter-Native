@@ -215,3 +215,95 @@ pub(crate) fn interactive(button: Stateful<Div>, tint: Rgba, radius: Pixels) -> 
         },
     ).absolute().top_0().left_0().size_full())
 }
+
+// One cancellable wakeup, not a polling loop. Keep the placeholder's slot
+// stable for quick loads, including when reduced motion is requested.
+#[derive(Default)]
+pub(crate) struct Waiting(Option<(Instant, gpui::Task<()>)>);
+
+impl Waiting {
+    pub(crate) fn visible<T: 'static>(&mut self, busy: bool, cx: &mut Context<T>) -> bool {
+        if !busy {
+            self.0 = None;
+            return false;
+        }
+        if let Some((at, _)) = &self.0 { return at.elapsed() >= Duration::from_millis(150); }
+        let at = Instant::now();
+        let wait = cx.background_executor().timer(Duration::from_millis(150));
+        self.0 = Some((at, cx.spawn(async move |owner, cx| {
+            wait.await;
+            let _ = owner.update(cx, |_, cx| cx.notify());
+        })));
+        false
+    }
+}
+
+/// Call only after a successful commit. Warnings, partial writes and failures
+/// are rendered by the owner and have no expiration timer.
+#[derive(Default)]
+pub(crate) struct Receipt(Option<(&'static str, Instant, gpui::Task<()>)>);
+
+impl Receipt {
+    pub(crate) fn confirm<T: 'static>(&mut self, label: &'static str, cx: &mut Context<T>) {
+        let at = Instant::now();
+        let wait = cx.background_executor().timer(Duration::from_millis(1900));
+        self.0 = Some((label, at, cx.spawn(async move |owner, cx| {
+            wait.await;
+            let _ = owner.update(cx, |_, cx| cx.notify());
+        })));
+        cx.notify();
+    }
+
+    pub(crate) fn clear(&mut self) { self.0 = None; }
+
+    pub(crate) fn view(&self, w: &Window, cx: &App) -> Option<Stateful<Div>> {
+        let (label, at, _) = self.0.as_ref()?;
+        let ms = at.elapsed().as_secs_f32() * 1000.;
+        let opacity = if cx.reduce_motion() {
+            if ms >= 1900. { return None; }
+            1.
+        } else if ms < 100. {
+            if frame(w) { 1. - (1. - ms / 100.).powi(3) } else { 1. }
+        } else if ms < 1900. {
+            1.
+        } else if ms < 2000. && frame(w) {
+            (2000. - ms) / 100.
+        } else {
+            return None;
+        };
+        let text = platform_win::locale::tr(*label);
+        Some(div().id("save-confirmed").role(gpui::Role::Status).aria_label(text)
+            .opacity(opacity).flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.))
+            .text_size(px(13.)).text_color(crate::home::panel_color(0x36865e))
+            .child("✓").child(text))
+    }
+}
+
+#[derive(gpui::IntoElement)]
+pub(crate) struct Progress(pub f32);
+
+struct Reading { from: f32, value: f32, target: f32, at: Instant }
+
+impl gpui::RenderOnce for Progress {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let target = self.0.clamp(0., 1.);
+        let value = w.with_global_id("scan-percentage".into(), |id, w| {
+            w.with_element_state(id, |previous: Option<Reading>, w| {
+                let now = Instant::now();
+                let mut state = previous.unwrap_or(Reading { from: target, target, value: target, at: now });
+                if state.target != target {
+                    state.from = state.value;
+                    state.target = target;
+                    state.at = now;
+                }
+                let t = now.duration_since(state.at).as_secs_f32() / 0.08;
+                // A reset starts a new job. Completion must be immediate too.
+                state.value = if !cx.reduce_motion() && target > state.value && target < 1. && t < 1. && frame(w) {
+                    state.from + t * (target - state.from)
+                } else { target };
+                (state.value, state)
+            })
+        });
+        div().h_full().rounded_full().bg(crate::home::field_focus_color()).w(gpui::relative(value))
+    }
+}

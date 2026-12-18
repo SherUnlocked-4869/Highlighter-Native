@@ -25,6 +25,7 @@ pub(super) struct Page {
     next_custom: u32,
     language: platform_win::locale::Language,
     message: Option<String>,
+    receipt: motion::Receipt,
     hit: Option<search::Highlight>,
     focus: FocusHandle,
 }
@@ -61,6 +62,7 @@ impl Page {
             next_custom: 1,
             language: platform_win::locale::current(),
             message: None,
+            receipt: Default::default(),
             hit: None,
             focus: cx.focus_handle(),
         };
@@ -124,6 +126,7 @@ impl Page {
         self.task = None;
         self.checking = false;
         self.hit = None;
+        self.receipt.clear();
         cx.notify();
     }
 
@@ -269,7 +272,8 @@ impl Page {
                 self.settings.categories = saved.clone();
                 self.rebuild_drafts(w, cx, &saved);
                 w.focus(&self.focus, cx);
-                self.message = Some("分类已保存".to_owned());
+                self.message = None;
+                self.receipt.confirm("分类已保存", cx);
             }
             None => self.message = Some("无法保存本地搜索设置".to_owned()),
         }
@@ -283,7 +287,8 @@ impl Page {
                 self.settings.categories = saved.clone();
                 self.rebuild_drafts(w, cx, &saved);
                 w.focus(&self.focus, cx);
-                self.message = Some("已恢复默认分类".to_owned());
+                self.message = None;
+                self.receipt.confirm("已恢复默认分类", cx);
             }
             None => self.message = Some("无法保存本地搜索设置".to_owned()),
         }
@@ -558,8 +563,9 @@ impl Render for Page {
             .child(settings_group)
             .child(toolbar::heading("搜索分类"))
             .child(category_group)
+            .when(self.message.is_none(), |v| v.children(self.receipt.view(_w, cx)))
             .when_some(self.message.clone(), |page, message| {
-                page.child(div().px(px(4.)).child(note(tr(&message).to_owned())))
+                page.child(div().px(px(4.)).child(note(tr(&message).to_owned()).text_color(rgb(0xb42318))))
             })
             .when(
                 self.status.as_ref().is_some_and(|status| !status.running) && !self.checking,

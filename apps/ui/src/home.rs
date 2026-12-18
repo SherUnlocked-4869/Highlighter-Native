@@ -191,6 +191,7 @@ struct Home {
     results_trail: motion::Trail,
     delay_trail: motion::Trail,
     moved_tool: Option<(usize, motion::Pulse)>,
+    receipt: motion::Receipt,
     extra_scroll: [gpui::ScrollHandle; 5],
     nav_scroll: [gpui::ScrollHandle; 2],
     nav_focus: [Vec<FocusHandle>; 2],
@@ -574,6 +575,7 @@ impl Home {
             results_trail: Default::default(),
             delay_trail: Default::default(),
             moved_tool: None,
+            receipt: Default::default(),
             extra_scroll: Default::default(),
             nav_scroll: Default::default(),
             nav_focus: navigation::focus_handles(cx),
@@ -787,6 +789,8 @@ impl Home {
             page.update(cx, |page, cx| page.leave(cx));
         }
         self.highlight = None;
+        self.receipt.clear();
+        self.moved_tool = None;
         self.capture_form.ocr.pending_hit = None;
         self.delay = None;
         if self.page == 4
@@ -1057,6 +1061,7 @@ impl Render for Home {
         } else {
             self.message
         };
+        if rail.is_some() { self.receipt.clear(); }
         div()
             .id("home")
             .relative()
@@ -1085,20 +1090,21 @@ impl Render for Home {
                 .when(!editing && rail_width > 0., |d| d.child(self.sidebar(rail_width, cx)))
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col()
                     .when_some(rail, |v, message| {
-                        v.child(enter(
-                            div()
+                        v.child(
+                            div().id("home-status").role(Role::Status)
                                 .mx(px(24.))
                                 .p_2()
                                 .rounded_md()
                                 .bg(rgb(0xe3edf9))
                                 .child(platform_win::locale::tr_error(message)),
-                            message, Effect::Feedback,
-                        ))
+                        )
                     })
                     .child(enter(page, ("page-in", self.page * 8 + self.tab),
                         if self.current_route().settings() { Effect::Section } else { Effect::Page }))
                     .child(self.status_rail(w, cx))),
             )
+            .when_some(self.receipt.view(w, cx), |d, status| d.child(status.absolute().right(px(24.)).bottom(px(20.))
+                .bg(rgb(0xffffff)).border_1().border_color(rgb(0xd8e1eb)).rounded(general::edge(8.))))
             .when(drawer, |d| d
                 .child(div().absolute().left_0().right_0().bottom_0().top(px(52.)).occlude().bg(gpui::rgba(0x14212e40))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {

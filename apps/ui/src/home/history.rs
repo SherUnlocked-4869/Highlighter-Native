@@ -333,7 +333,8 @@ impl Home {
         } else {
             self.states = status;
             self.draft = None;
-            self.message = Some("已保存剪贴板设置");
+            self.message = None;
+            self.receipt.confirm("已保存剪贴板设置", cx);
             self.refresh_counts(w);
         }
         cx.notify();

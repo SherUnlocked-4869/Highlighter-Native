@@ -137,6 +137,10 @@ pub(super) struct Usage {
     heatmap: Option<HeatmapPayload>,
     modal: Option<TrendDetail>,
     trail: motion::Trail,
+    waiting: motion::Waiting,
+    sorted: motion::Pulse,
+    folded_sources: motion::Pulse,
+    folded_prices: motion::Pulse,
     hourly_busy: bool,
     hourly_generation: u64,
     sources: Vec<SourceStatus>,
@@ -217,6 +221,8 @@ impl Usage {
             trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
+            waiting: Default::default(), sorted: Default::default(),
+            folded_sources: Default::default(), folded_prices: Default::default(),
             modal: None, trail: Default::default(), hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             exchange_note: None, scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
@@ -626,8 +632,9 @@ impl Usage {
 impl Render for Usage {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
+        let show_wait = self.waiting.visible(state == ViewState::Loading, cx);
         if state == ViewState::Disabled { return self.consent_page(w, cx); }
-        if state == ViewState::Loading { return self.loading_page(); }
+        if state == ViewState::Loading { return self.loading_page().when(!show_wait, |d| d.opacity(0.)); }
         if state == ViewState::LoadError {
             let error = self.load_error_page(cx);
             return if let Some(hit) = &self.hit {

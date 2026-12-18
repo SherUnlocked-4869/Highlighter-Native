@@ -307,10 +307,8 @@ impl Features {
                         true,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.notice = this
-                            .save_features()
-                            .err()
-                            .unwrap_or_else(|| "功能模型已保存".into());
+                        let result = this.save_features();
+                        this.report_save(result, "功能模型已保存", cx);
                         cx.notify();
                     })),
                 ),

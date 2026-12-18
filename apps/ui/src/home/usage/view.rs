@@ -30,9 +30,9 @@ fn uf(key: &str, args: &[(&str, String)]) -> String {
 }
 fn ink() -> gpui::Rgba { rgb(0x152d47) }
 fn muted() -> gpui::Rgba { rgb(0x637486) }
-fn faint() -> gpui::Rgba { rgb(0x94a3b4) }
+fn faint() -> gpui::Rgba { muted() }
 fn line() -> gpui::Rgba { rgb(0xe0e6ee) }
-fn accent() -> gpui::Rgba { rgb(0x155fb0) }
+fn accent() -> gpui::Rgba { chart_accent() }
 fn card() -> Div {
     div().rounded(general::radius()).border_1().border_color(line()).bg(rgb(0xffffff)).p(px(12.)).min_w_0()
 }
@@ -191,8 +191,11 @@ impl Usage {
         if !disabled { heading_inner = heading_inner.child(self.last_scan_text()); }
         let mut heading = div().id("usage-coverage-toggle").role(Role::Button).flex().items_center().gap(px(6.)).child(heading_inner);
         if !disabled {
-            heading = heading.tab_index(0).cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| { this.sources_open = !this.sources_open; cx.notify(); }));
+            heading = heading.tab_index(0).aria_expanded(self.sources_open).cursor_pointer()
+                .border_1().border_color(gpui::transparent_black()).rounded(general::edge(6.))
+                .hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink()))
+                .child(icon(if self.sources_open { "\u{e70d}" } else { "\u{e76c}" }))
+                .on_click(cx.listener(|this, _, _, cx| { this.sources_open = !this.sources_open; if !this.sources_open { this.folded_sources.start(cx); } cx.notify(); }));
         }
         let mut inner = div().flex().flex_col().gap(px(8.)).w_full();
         let detected = self.sources.iter().filter(|s| s.detected || matches!(s.state, SourceState::Ok | SourceState::Empty)).count();
@@ -258,7 +261,7 @@ impl Usage {
                     _ => (u("config.usage.state.scanning-title"), 0.0),
                 };
                 let track = div().h(px(4.)).w_full().rounded_full().bg(chart_empty())
-                    .child(div().h_full().rounded_full().bg(chart_accent()).w(gpui::relative(percent / 100.0)));
+                    .child(motion::Progress(percent / 100.0));
                 inner = inner.child(div().flex().flex_col().gap(px(3.)).w_full()
                     .child(div().text_size(px(11.5)).text_color(muted()).child(scan_text))
                     .child(track));
@@ -267,7 +270,7 @@ impl Usage {
         let mut wrapper = card();
         if disabled { wrapper = wrapper.child(heading).child(div().mt(px(8.)).child(inner)); }
         else if self.sources_open { wrapper = wrapper.child(heading).child(enter(div().mt(px(8.)).child(inner), "sources-in", Effect::Section)); }
-        else { wrapper = wrapper.child(heading); }
+        else { wrapper = wrapper.child(self.folded_sources.row(heading, chart_accent(), 110.)); }
         wrapper
     }
 
@@ -854,11 +857,13 @@ impl Usage {
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.table.title")))
             .child(div().text_size(px(11.)).text_color(muted()).child(uf("config.usage.kpi.active-days", &[("count", count.to_string())])));
         let arrow = if self.daily_desc { "↓" } else { "↑" };
-        let mut hrow = div().flex().items_center().h(px(30.)).border_b_1().border_color(line()).text_size(px(10.5)).text_color(muted()).min_w_0();
+        let mut hrow = div().flex().items_center().min_h(px(32.)).border_b_1().border_color(line()).text_size(px(12.)).text_color(muted()).min_w_0();
         for (i, (key, _right)) in header_keys.iter().enumerate() {
             let text = u(key);
             if i == 0 {
-                hrow = hrow.child(div().id("usage-daily-sort").role(Role::Button).tab_index(0).w(px(92.)).flex().items_center().gap(px(3.)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.daily_desc = !this.daily_desc; cx.notify(); }))
+                hrow = hrow.child(div().id("usage-daily-sort").role(Role::Button).tab_index(0).aria_label(format!("{text} {arrow}"))
+                    .rounded(general::edge(5.)).border_1().border_color(gpui::transparent_black())
+                    .hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink())).w(px(92.)).flex().items_center().gap(px(3.)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.daily_desc = !this.daily_desc; this.sorted.start(cx); cx.notify(); }))
                     .child(div().text_size(px(12.)).text_color(muted()).child(arrow)).child(text));
             } else {
                 hrow = hrow.child(div().flex_1().text_right().child(text));
@@ -880,13 +885,14 @@ impl Usage {
                     full(row.sessions),
                     if empty { "—".into() } else { cost_text(&row.totals, row.cost_cny, row.unpriced_models) },
                 ];
-                let mut line = div().flex().items_center().h(px(29.)).border_b_1().border_color(rgb(0xeef2f6)).text_size(px(11.)).text_color(if empty { faint() } else { ink() })
+                let mut line = div().flex().items_center().h(px(if general::compact() { 32. } else { 36. })).border_b_1().border_color(line()).text_size(px(12.)).hover(|d| d.bg(rgb(0xe3edf7))).text_color(if empty { faint() } else { ink() })
                     .child(div().w(px(92.)).text_size(px(11.)).text_color(muted()).child(row.day.clone()));
                 for cell in cells { line = line.child(div().flex_1().text_right().text_ellipsis().child(if empty { "—".into() } else { cell })); }
                 body = body.child(line);
             }
         }
-        let table = div().w_full().min_w(px(if narrow { 720. } else { 0. })).flex().flex_col().child(hrow).child(body);
+        let body = self.sorted.row(body, chart_accent(), 100.);
+        let table = div().w_full().min_w(px(if narrow { 760. } else { 720. })).flex().flex_col().child(hrow).child(body);
         card().flex().flex_col().gap(px(6.)).child(head).child(div().id("usage-daily-scroll").w_full().max_h(px(330.)).overflow_scroll().child(table))
     }
 }
@@ -1089,9 +1095,12 @@ impl Usage {
             .flex().items_center().justify_between().gap(px(8.))
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.pricing")))
             .child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-unit")))
-            .on_click(cx.listener(|this, _, _, cx| { this.pricing_open = !this.pricing_open; cx.notify(); }));
+            .on_click(cx.listener(|this, _, _, cx| { this.pricing_open = !this.pricing_open; if !this.pricing_open { this.folded_prices.start(cx); } cx.notify(); }));
+        let header = header.aria_expanded(self.pricing_open).border_1().border_color(gpui::transparent_black())
+            .rounded(general::edge(6.)).hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink()))
+            .child(icon(if self.pricing_open { "\u{e70d}" } else { "\u{e76c}" }));
+        if !self.pricing_open { return wrapper.child(self.folded_prices.row(header, chart_accent(), 110.)); }
         wrapper = wrapper.child(header);
-        if !self.pricing_open { return wrapper; }
         let mut inner = div().flex().flex_col().gap(px(6.)).mt(px(8.)).w_full();
         let help_key = if self.models.is_empty() && self.prices.is_empty() { "config.usage.dashboard.price-no-models" } else { "config.usage.dashboard.price-help" };
         inner = inner.child(div().text_size(px(11.5)).text_color(muted()).child(u(help_key)));
@@ -1139,7 +1148,7 @@ impl Usage {
         if self.price_editing.is_none() {
             inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx))));
         }
-        wrapper.child(inner)
+        wrapper.child(enter(inner, "usage-prices-in", Effect::Section))
     }
 }
 fn dialog_path(w: &mut Window, open: bool, title: &str, ext: &str, suggested: &str) -> Result<Option<std::path::PathBuf>, String> {

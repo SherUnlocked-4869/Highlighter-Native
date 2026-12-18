@@ -267,7 +267,8 @@ impl Home {
             p.custom.push(edit);
             p.scroll.scroll_to_bottom();
         }
-        p.notice = Some(Ok(feedback));
+        p.notice = None;
+        if self.message.is_none() { self.receipt.confirm(feedback, cx); }
         cx.notify();
     }
     pub(super) fn custom_cards(&self, mut page: Div, cx: &mut Context<Self>) -> Div {

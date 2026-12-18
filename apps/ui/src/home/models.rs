@@ -21,6 +21,8 @@ const PROTOCOLS: [(&str, &str); 2] = [
 
 pub(super) struct Models {
     hit: Option<search::Highlight>,
+    receipt: motion::Receipt,
+    folded: Option<(String, motion::Pulse)>,
     hit_provider: Option<String>,
     saved: ModelSettings,
     cards: Vec<Card>,
@@ -147,6 +149,20 @@ impl Models {
             .then(|| super::chrome::assigned_model(&self.saved))
     }
 
+    fn report_save(&mut self, result: Result<(), String>, success: &'static str, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.notice.clear();
+                self.receipt.confirm(success, cx);
+            }
+            Err(error) => {
+                self.receipt.clear();
+                self.notice = error;
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn clear_hit(&mut self) {
         self.hit = None;
         self.hit_provider = None;
@@ -202,6 +218,7 @@ impl Models {
 
     pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_hit();
+        self.receipt.clear();
         if self.load_error.is_some() {
             return;
         }
@@ -232,6 +249,8 @@ impl Models {
         };
         Self {
             hit: None,
+            receipt: Default::default(),
+            folded: None,
             hit_provider: None,
             cards: saved.providers.iter().cloned().map(Card::new).collect(),
             saved,
@@ -405,11 +424,17 @@ impl Models {
                     let card = &mut this.cards[i];
                     if card.expanded {
                         card.expanded = false;
+                        let mut pulse = motion::Pulse::default();
+                        pulse.start(cx);
+                        this.folded = Some((card.base.id.clone(), pulse));
                     } else {
                         card.open(w, cx);
                     }
                     cx.notify();
                 }));
+            let head = if !card.expanded && let Some((_, pulse)) = self.folded.as_ref().filter(|(id, _)| id == &card.base.id) {
+                pulse.row(head, field_focus_color(), 110.)
+            } else { head };
             let mut item = panel().gap(px(0.)).id(("provider", i)).child(head);
             if card.expanded
                 && let Some(editor) = &card.editor
@@ -422,10 +447,8 @@ impl Models {
         view.child(line().justify_end().child(
             search::mark(self.hit.as_ref(), &["保存供应商配置"], control("save-providers", "保存供应商配置", editing)).on_click(cx.listener(
                 |this, _, w, cx| {
-                    this.notice = this
-                        .save_providers(w, cx)
-                        .err()
-                        .unwrap_or_else(|| "供应商配置已保存".into());
+                    let result = this.save_providers(w, cx);
+                    this.report_save(result, "供应商配置已保存", cx);
                     cx.notify();
                 },
             )),
@@ -486,6 +509,7 @@ impl Render for Models {
             ))
             .child(search::mark(self.hit.as_ref(), &["功能模型", "默认参数"], tabs))
             .child(content)
+            .when(self.notice.is_empty(), |d| d.children(self.receipt.view(w, cx)))
             .when(!self.notice.is_empty(), |v| {
                 v.child(
                     search::mark(self.hit.as_ref(), &["模型提示"], note(platform_win::locale::tr_error(&self.notice)))
