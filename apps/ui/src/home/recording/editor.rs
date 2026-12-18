@@ -422,19 +422,64 @@ impl Page {
             .child(
                 row()
                     .child(title("空闲片段").text_size(px(15.)))
-                    .child(if p.idle_busy {
-                        control("idle", "正在分析空闲片段…", false).opacity(0.6)
-                    } else {
-                        control("idle", "分析空闲片段", false)
-                            .tab_index(0)
-                            .on_click(cx.listener(|this, _, _, cx| this.player_analyze_idle(cx)))
-                    }),
+                    .when(p.idle_cancel.is_some(), |r| {
+                        r.child(note("正在分析空闲片段…")).child(
+                            control("idle-cancel", "取消分析", false).on_click(cx.listener(
+                                |this, _, _, _| {
+                                    if let Some(cancel) =
+                                        this.player.as_ref().and_then(|p| p.idle_cancel.as_ref())
+                                    {
+                                        cancel.0.store(true, Ordering::Release);
+                                    }
+                                },
+                            )),
+                        )
+                    })
+                    .when(
+                        p.idle_cancel.is_none() && !p.exporting && !self.status.active(),
+                        |r| {
+                            r.child(
+                                control("idle", "分析画面静止片段", false)
+                                    .tab_index(0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.player_analyze_idle(false, cx)
+                                    })),
+                            )
+                            .when(
+                                p.has_audio && !p.timeline.clips.is_empty(),
+                                |r| {
+                                    r.child(
+                                        control("cut-silence", "一键移除无声停顿", false)
+                                            .tab_index(0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.player_analyze_idle(true, cx)
+                                            })),
+                                    )
+                                },
+                            )
+                        },
+                    ),
             )
-            .child(note("仅分析画面静止的片段。请先试听，再决定是否移除。"))
+            .child(note(if p.has_audio {
+                "静止片段由你逐段移除。一键移除按原片声音判断，可能剪掉无声演示，可撤销。"
+            } else {
+                "原片无音轨，仅分析画面静止的片段。"
+            }))
             .when_some(p.idle_note.as_ref(), |d, msg| {
                 d.child(note(platform_win::locale::tr_error(msg)))
             });
-        for (i, span) in p.idle_suggestions.iter().take(20).enumerate() {
+        for (i, span) in p
+            .idle_suggestions
+            .iter()
+            .enumerate()
+            .filter(|(_, span)| {
+                p.timeline
+                    .clips
+                    .iter()
+                    .any(|c| c.end > span.start_ms && c.start < span.end_ms)
+            })
+            .take(20)
+        {
             let clip = Clip {
                 start: span.start_ms,
                 end: span.end_ms,

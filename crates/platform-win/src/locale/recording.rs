@@ -1,6 +1,17 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "没有可移除的停顿，时间线未更改" => ("No removable pauses. Timeline unchanged.", "沒有可移除的停頓，時間軸未變更"),
+        "已移除无声停顿，可撤销" => ("Silent pauses removed. You can undo this edit.", "已移除無聲停頓，可復原"),
+        "原片没有可分析的音轨" => ("The source has no audio track to analyze.", "原片沒有可分析的音軌"),
+        "已取消分析" => ("Analysis cancelled", "已取消分析"),
+        "取消分析" => ("Cancel analysis", "取消分析"),
+        "分析超时，未更改时间线" => ("Analysis timed out. Timeline unchanged.", "分析逾時，未變更時間軸"),
+        "剪辑状态已变化，仅列出建议" => ("The edit changed. Suggestions only.", "剪輯狀態已變化，僅列出建議"),
+        "分析画面静止片段" => ("Find still scenes", "分析畫面靜止片段"),
+        "一键移除无声停顿" => ("Remove silent pauses", "一鍵移除無聲停頓"),
+        "静止片段由你逐段移除。一键移除按原片声音判断，可能剪掉无声演示，可撤销。" => ("Review still scenes individually. Automatic cuts use source audio and may remove silent demonstrations. You can undo them.", "靜止片段由你逐段移除。一鍵移除按原片聲音判斷，可能剪掉無聲示範，可復原。"),
+        "原片无音轨，仅分析画面静止的片段。" => ("No source audio. Only still scenes can be detected.", "原片無音軌，僅分析畫面靜止的片段。"),
         "上一段" => ("Previous segment", "上一段"),
         "下一段" => ("Next segment", "下一段"),
         "请等待导出完成或先取消导出" => ("Wait for the export to finish or cancel it first", "請等待匯出完成或先取消匯出"),

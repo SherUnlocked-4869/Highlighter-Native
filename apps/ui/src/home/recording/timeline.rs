@@ -10,6 +10,7 @@ pub(super) enum Cut {
     Undo,
     Redo,
     Skip(Clip),
+    SkipAll,
     Range(Clip),
 }
 
@@ -131,7 +132,34 @@ impl Timeline {
         self.redo.clear();
     }
 
-    fn apply(&mut self, cut: Cut, pos: u64) -> Result<(), &'static str> {
+    fn subtract(clips: &mut Vec<Clip>, skip: Clip) {
+        let old = std::mem::take(clips);
+        for c in old {
+            if skip.end <= c.start || skip.start >= c.end {
+                clips.push(c);
+                continue;
+            }
+            if skip.start.saturating_sub(c.start) >= MIN_CLIP_MS {
+                clips.push(Clip {
+                    start: c.start,
+                    end: skip.start,
+                });
+            }
+            if c.end.saturating_sub(skip.end) >= MIN_CLIP_MS {
+                clips.push(Clip {
+                    start: skip.end,
+                    end: c.end,
+                });
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        cut: Cut,
+        pos: u64,
+        suggestions: &[host_recording::IdleSuggestion],
+    ) -> Result<(), &'static str> {
         let mut next = self.clips.clone();
         match cut {
             Cut::Undo => {
@@ -157,25 +185,19 @@ impl Timeline {
                 next[self.active].end = pos;
                 next.insert(self.active + 1, Clip { start: pos, end });
             }
-            Cut::Skip(skip) => {
-                next.clear();
-                for &c in &self.clips {
-                    if skip.end <= c.start || skip.start >= c.end {
-                        next.push(c);
-                        continue;
-                    }
-                    if skip.start.saturating_sub(c.start) >= MIN_CLIP_MS {
-                        next.push(Clip {
-                            start: c.start,
-                            end: skip.start,
-                        });
-                    }
-                    if c.end.saturating_sub(skip.end) >= MIN_CLIP_MS {
-                        next.push(Clip {
-                            start: skip.end,
-                            end: c.end,
-                        });
-                    }
+            Cut::Skip(skip) => Self::subtract(&mut next, skip),
+            Cut::SkipAll => {
+                for span in suggestions {
+                    Self::subtract(
+                        &mut next,
+                        Clip {
+                            start: span.start_ms,
+                            end: span.end_ms,
+                        },
+                    );
+                }
+                if next.is_empty() || next == self.clips {
+                    return Err("没有可移除的停顿，时间线未更改");
                 }
             }
             _ => return Err("裁剪范围无效"),
@@ -242,11 +264,17 @@ impl Page {
             return;
         }
         let pos = player_position(p);
-        if let Err(error) = p.timeline.apply(action, pos) {
+        if let Err(error) = p.timeline.apply(action, pos, &p.idle_suggestions) {
+            if matches!(action, Cut::SkipAll) {
+                p.idle_note = Some(error.into());
+                cx.notify();
+                return;
+            }
             p.error = Some(error.into());
             cx.notify();
             return;
         }
+        p.idle_note = matches!(action, Cut::SkipAll).then(|| "已移除无声停顿，可撤销".into());
         p.playing = false;
         p.time_fields = None;
         p.changed();

@@ -37,6 +37,12 @@ fn volume_key(volume: u32) -> &'static str {
         _ => "音量 100%",
     }
 }
+struct AnalysisCancel(Arc<AtomicBool>);
+impl Drop for AnalysisCancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 struct PlayerState {
     project_id: String,
     name: String,
@@ -72,7 +78,7 @@ struct PlayerState {
     annotation_input: Entity<input::TextInput>,
     idle_suggestions: Vec<host_recording::IdleSuggestion>,
     idle_note: Option<String>,
-    idle_busy: bool,
+    idle_cancel: Option<AnalysisCancel>,
     idle_task: Option<gpui::Task<()>>,
     pin_task: Option<gpui::Task<()>>,
     options: host_recording::ExportOptions,
@@ -475,7 +481,7 @@ impl Page {
             p.exporting = false;
             p.pin_task = None;
             p.idle_task = None;
-            p.idle_busy = false;
+            p.idle_cancel = None;
         } else {
             self.player = None;
         }
@@ -616,6 +622,10 @@ impl Page {
             self.mic_tick = None;
             self.open_after_refresh = None;
             self.probe_task = None;
+            if let Some(p) = self.player.as_mut() {
+                p.idle_cancel = None;
+                p.idle_task = None;
+            }
             if let Some(player) = self.player.as_mut()
                 && player.playing
             {
@@ -1412,7 +1422,7 @@ impl Page {
             annotation_input,
             idle_suggestions: Vec::new(),
             idle_note: None,
-            idle_busy: false,
+            idle_cancel: None,
             idle_task: None,
             pin_task: None,
             options,
@@ -1624,45 +1634,75 @@ impl Page {
         cx.notify();
     }
 
-    fn player_analyze_idle(&mut self, cx: &mut Context<Self>) {
-        let Some(player) = self.player.as_mut() else {
+    fn player_analyze_idle(&mut self, audio: bool, cx: &mut Context<Self>) {
+        let Some(p) = self.player.as_mut() else {
             return;
         };
-        if player.idle_busy {
+        if p.idle_cancel.is_some() || self.status.active() || p.exporting || p.timeline.dragging() {
             return;
         }
-        player.idle_busy = true;
-        player.idle_note = None;
-        player.idle_suggestions.clear();
-        let path = player.path.clone();
-        let project_id = player.project_id.clone();
-        let task = cx.spawn(async move |this, cx| {
+        if audio && !p.has_audio {
+            p.idle_note = Some("原片没有可分析的音轨".into());
+            cx.notify();
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        p.idle_cancel = Some(AnalysisCancel(cancel.clone()));
+        p.idle_note = None;
+        p.idle_suggestions.clear();
+        let path = p.path.clone();
+        let id = p.project_id.clone();
+        let duration = p.duration_ms;
+        let before = p.timeline.clips.clone();
+        p.idle_task = Some(cx.spawn(async move |this, cx| {
+            let stop = cancel.clone();
             let result = cx
-                .background_spawn(async move { host_recording::suggest_idle_segments(&path, 2000) })
+                .background_spawn(async move {
+                    host_recording::suggest_idle_segments(&path, duration, audio, &stop)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(player) = this.player.as_mut()
-                    && player.project_id == project_id
+                let Some(p) = this.player.as_mut().filter(|p| p.project_id == id) else {
+                    return;
+                };
+                if !p
+                    .idle_cancel
+                    .as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(&c.0, &cancel))
                 {
-                    player.idle_busy = false;
-                    player.idle_task = None;
+                    return;
+                }
+                let cancelled = cancel.load(Ordering::Acquire);
+                p.idle_cancel = None;
+                p.idle_task = None;
+                if cancelled {
+                    p.idle_note = Some("已取消分析".into());
+                } else {
                     match result {
-                        Ok(segments) => {
-                            player.idle_note =
-                                segments.is_empty().then(|| "未发现空闲片段".to_owned());
-                            player.idle_suggestions = segments;
+                        Err(err) => p.idle_note = Some(err.into()),
+                        Ok(spans) if spans.is_empty() => {
+                            p.idle_note = Some("未发现空闲片段".into())
                         }
-                        Err(message) => {
-                            player.idle_note = Some(message.to_owned());
+                        Ok(spans) => {
+                            p.idle_suggestions = spans;
+                            if audio {
+                                // Never apply a late result over edits made during analysis.
+                                if p.timeline.dragging()
+                                    || p.timeline.clips != before
+                                    || p.time_fields.is_some()
+                                    || p.exporting
+                                {
+                                    p.idle_note = Some("剪辑状态已变化，仅列出建议".into());
+                                } else {
+                                    this.edit_cut(Cut::SkipAll, cx);
+                                }
+                            }
                         }
                     }
                 }
                 cx.notify();
             });
-        });
-        if let Some(player) = self.player.as_mut() {
-            player.idle_task = Some(task);
-        }
+        }));
         cx.notify();
     }
 

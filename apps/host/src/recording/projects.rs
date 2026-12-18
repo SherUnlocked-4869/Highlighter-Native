@@ -1337,10 +1337,19 @@ fn parse_seconds_ms(text: &str) -> Option<u64> {
 }
 
 fn parse_freezedetect(stderr: &str, duration_ms: u64) -> Vec<IdleSuggestion> {
+    parse_intervals(
+        stderr,
+        duration_ms,
+        "lavfi.freezedetect.freeze_start:",
+        "lavfi.freezedetect.freeze_end:",
+    )
+}
+
+fn parse_intervals(stderr: &str, duration_ms: u64, from: &str, to: &str) -> Vec<IdleSuggestion> {
     let mut idle = Vec::new();
     let mut open_start: Option<u64> = None;
     for line in stderr.lines() {
-        if let Some((_, value)) = line.split_once("lavfi.freezedetect.freeze_start:") {
+        if let Some((_, value)) = line.split_once(from) {
             if let Some(start) = parse_seconds_ms(value) {
                 open_start = Some(if duration_ms > 0 {
                     start.min(duration_ms)
@@ -1348,8 +1357,8 @@ fn parse_freezedetect(stderr: &str, duration_ms: u64) -> Vec<IdleSuggestion> {
                     start
                 });
             }
-        } else if let Some((_, value)) = line.split_once("lavfi.freezedetect.freeze_end:") {
-            if let Some(end) = parse_seconds_ms(value)
+        } else if let Some((_, value)) = line.split_once(to) {
+            if let Some(end) = parse_seconds_ms(value.split('|').next().unwrap_or_default())
                 && let Some(start) = open_start.take()
             {
                 let end = if duration_ms > 0 {
@@ -1377,42 +1386,141 @@ fn parse_freezedetect(stderr: &str, duration_ms: u64) -> Vec<IdleSuggestion> {
     idle
 }
 
-/// Detect frozen/near-static stretches of the recording using FFmpeg's
-/// freezedetect filter. Returned ranges are absolute media timestamps.
+// Match the no-event-track path of the original editor. Only the source
+// soundtrack is examined; muting a track in the editor is not evidence of silence.
+fn silent_pauses(log: &str, duration: u64) -> Vec<IdleSuggestion> {
+    let mut merged: Vec<IdleSuggestion> = Vec::new();
+    for span in parse_intervals(log, duration, "silence_start:", "silence_end:") {
+        if span.end_ms.saturating_sub(span.start_ms) < 700 {
+            continue;
+        }
+        if let Some(prev) = merged.last_mut()
+            && span.start_ms.saturating_sub(prev.end_ms) <= 250
+        {
+            prev.end_ms = prev.end_ms.max(span.end_ms);
+        } else {
+            merged.push(span);
+        }
+    }
+    merged
+        .into_iter()
+        .filter_map(|span| {
+            let start_ms = span.start_ms.saturating_add(180);
+            let end_ms = span.end_ms.saturating_sub(180);
+            (end_ms.saturating_sub(start_ms) >= 300).then_some(IdleSuggestion { start_ms, end_ms })
+        })
+        .take(60)
+        .collect()
+}
+
+/// Only run on explicit request. Keep the decoder cancellable even while
+/// FFmpeg has no events to write to stderr.
 pub fn suggest_idle_segments(
     target: &str,
-    min_ms: u64,
+    duration: u64,
+    audio: bool,
+    cancel: &AtomicBool,
 ) -> Result<Vec<IdleSuggestion>, &'static str> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
-    let filters = ffmpeg_filter_names(&ffmpeg);
-    if !filters.iter().any(|name| name == "freezedetect") {
+    let filter = if audio {
+        "silencedetect"
+    } else {
+        "freezedetect"
+    };
+    if !ffmpeg_filter_names(&ffmpeg)
+        .iter()
+        .any(|name| name == filter)
+    {
         return Err("FFmpeg 缺少空闲检测滤镜");
     }
-    let min_ms = min_ms.clamp(100, 3_600_000);
-    let output = Command::new(&ffmpeg)
-        .args(["-hide_banner", "-nostats", "-loglevel", "info", "-i"])
-        .arg(&path)
-        .args(["-map", "0:v:0", "-an", "-vf"])
-        .arg(format!(
-            "freezedetect=n=0.005:d={:.3}",
-            min_ms as f64 / 1000.0
-        ))
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消分析");
+    }
+    let mut command = Command::new(ffmpeg);
+    command
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-nostats",
+            "-loglevel",
+            "info",
+            "-threads",
+            "2",
+            "-i",
+        ])
+        .arg(&path);
+    if audio {
+        command.args([
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-af",
+            "silencedetect=noise=-35dB:d=0.7",
+        ]);
+    } else {
+        command.args(["-map", "0:v:0", "-an", "-vf", "freezedetect=n=0.005:d=2"]);
+    }
+    let mut child = command
         .args(["-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|_| "无法分析空闲片段")?;
-    if !output.status.success() {
+    let reader = child.stderr.take().and_then(|pipe| {
+        thread::Builder::new()
+            .name("recording-analysis-log".into())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                pipe.take(LIMIT + 1).read_to_end(&mut bytes)?;
+                Ok::<_, std::io::Error>(bytes)
+            })
+            .ok()
+    });
+    let Some(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("无法分析空闲片段");
+    };
+    let started = Instant::now();
+    let timeout = Duration::from_secs(if audio { 20 } else { 120 });
+    let outcome = loop {
+        if cancel.load(Ordering::Acquire) {
+            break Err("已取消分析");
+        }
+        if started.elapsed() >= timeout {
+            break Err("分析超时，未更改时间线");
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.success()),
+            Ok(None) => thread::sleep(Duration::from_millis(60)),
+            Err(_) => break Err("无法分析空闲片段"),
+        }
+    };
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let bytes = reader
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("无法分析空闲片段")?;
+    if !outcome? || bytes.len() as u64 > LIMIT {
         return Err("无法分析空闲片段");
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let (duration_ms, _) = parse_ffmpeg_info(&stderr);
-    let mut idle = parse_freezedetect(&stderr, duration_ms);
-    idle.retain(|segment| segment.end_ms.saturating_sub(segment.start_ms) >= min_ms);
-    Ok(idle)
+    let log = String::from_utf8_lossy(&bytes);
+    if audio {
+        return Ok(silent_pauses(&log, duration));
+    }
+    Ok(parse_freezedetect(&log, duration)
+        .into_iter()
+        .filter(|s| s.end_ms.saturating_sub(s.start_ms) >= 2000)
+        .take(60)
+        .collect())
 }
 
 /// Legacy files have no stored duration or track metadata.
