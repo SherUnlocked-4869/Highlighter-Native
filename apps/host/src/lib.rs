@@ -354,7 +354,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             && (!matches!(recording.phase, crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED)
                 || AppendMenuW(
                     m,
-                    MF_STRING,
+                    if recording.error_code == crate::recording::ERROR_WINDOW_MINIMIZED { MF_GRAYED } else { MF_STRING },
                     RECORDING_PAUSE_MENU,
                     caption(if recording.phase == crate::recording::PHASE_PAUSED { "继续录制" } else { "暂停录制" }).as_ptr(),
                 ) != 0)

@@ -204,20 +204,8 @@ fn size_text(bytes: u64) -> String {
 
 impl Page {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, owner: HWND) -> Self {
-        let mut settings = RecordingSettings::load();
-        let monitors = host_recording::monitors();
-        let selected = if !settings.last_display_id.is_empty() {
-            settings.last_display_id.clone()
-        } else if let Some(primary) = monitors.iter().find(|monitor| monitor.primary).or_else(|| monitors.first()) {
-            let id = primary.id.clone();
-            settings.last_display_id = id.clone();
-            let _ = settings.save();
-            id
-        } else {
-            String::new()
-        };
-        let pending_recovery = host_recording::recovery_pending(&settings);
-        let microphones = host_recording::microphones();
+        let settings = RecordingSettings::load();
+        let selected = settings.last_display_id.clone();
         let mode = if recording_settings::MODES.contains(&settings.last_mode.as_str()) {
             settings.last_mode.clone()
         } else {
@@ -228,12 +216,12 @@ impl Page {
             owner: owner as usize,
             scroll: gpui::ScrollHandle::new(),
             settings,
-            monitors,
+            monitors: Vec::new(),
             selected,
             windows: Vec::new(),
             selected_window: 0,
             mode,
-            microphones,
+            microphones: Vec::new(),
             picking_directory: false,
             status: idle_status(),
             status_known: false,
@@ -246,7 +234,7 @@ impl Page {
             history_page: 0,
             rename: None,
             recovering: false,
-            pending_recovery,
+            pending_recovery: 0,
             recovery_message: None,
             projects: Vec::new(),
             project_thumbnails: HashMap::new(),
@@ -321,6 +309,7 @@ impl Page {
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         self.refresh_status(cx);
+        cx.notify();
         if !self.recovering {
             self.recovering = Home::request_from(self.owner as HWND, RECORD_RECOVERY_STATUS)
                 == host_recording::RECOVERY_BUSY;
@@ -341,7 +330,12 @@ impl Page {
         if matches!(self.status.phase, host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL)
             && self.status.error_code != host_recording::ERROR_INDEX
         {
-            self.open_after_refresh = recording_settings::last_output();
+            self.last_output = recording_settings::last_output();
+            // A global shortcut can start a new take while a different project
+            // is being edited. Never replace unsaved edits or cancel its export.
+            if self.player.is_none() {
+                self.open_after_refresh = self.last_output.clone();
+            }
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
@@ -388,7 +382,11 @@ impl Page {
                 let was_active = this.status.active();
                 this.refresh_status(cx);
                 if was_active && !this.status.active() && this.status_known {
-                    this.last_output = recording_settings::last_output();
+                    if this.monitors.is_empty() {
+                        this.refresh_monitors(cx);
+                        this.microphones = host_recording::microphones();
+                        if this.mode == "window" { this.refresh_windows(cx); }
+                    }
                     this.pending_recovery = host_recording::recovery_pending(&this.settings);
                     this.refresh_projects(cx);
                 }
@@ -398,7 +396,6 @@ impl Page {
                     this.open_after_refresh = None;
                     this.player_open(i, w, cx);
                 }
-                cx.notify();
             });
             if alive.is_err() {
                 break;
@@ -436,21 +433,33 @@ impl Page {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        if self.owner == 0 {
-            self.status_known = false;
-            return;
-        }
-        let packed = Home::request_from(self.owner as HWND, RECORD_STATUS);
+        let packed = if self.owner == 0 {
+            0
+        } else {
+            Home::request_from(self.owner as HWND, RECORD_STATUS)
+        };
         if packed == 0 {
-            self.status_known = false;
+            if self.status_known {
+                self.status_known = false;
+                cx.notify();
+            }
             return;
         }
-        self.status = host_recording::unpack(packed);
+        let next = host_recording::unpack(packed);
+        if self.status_known && next == self.status {
+            return;
+        }
+        self.status = next;
         self.status_known = true;
         if self.status.active() {
             self.open_after_refresh = None;
         }
-        if matches!(self.status.phase, host_recording::PHASE_IDLE | host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL) {
+        if matches!(
+            self.status.phase,
+            host_recording::PHASE_IDLE
+                | host_recording::PHASE_SAVED
+                | host_recording::PHASE_PARTIAL
+        ) {
             if let Some(output) = recording_settings::last_output() {
                 self.last_output = Some(output);
             }
@@ -507,17 +516,28 @@ impl Page {
             cx.notify();
             return;
         }
-        if self.window_task.is_some() { return; }
+        if self.window_task.is_some() {
+            return;
+        }
         self.window_error = None;
         self.window_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async { host_recording::windows() }).await;
+            let result = cx
+                .background_spawn(async { host_recording::windows() })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.window_task = None;
+                let previous = this
+                    .windows
+                    .iter()
+                    .find(|item| item.handle == this.selected_window)
+                    .cloned();
                 this.windows = result.unwrap_or_else(|error| {
                     this.window_error = Some(error);
                     Vec::new()
                 });
-                if !this.windows.iter().any(|window| window.handle == this.selected_window) {
+                if !previous
+                    .is_some_and(|old| this.windows.iter().any(|window| old.same_target(window)))
+                {
                     this.selected_window = 0;
                 }
                 cx.notify();
@@ -739,8 +759,9 @@ impl Page {
         let region = self.mode == "region";
         let command = if self.mode == "window" {
             if self.window_task.is_some() || self.selected_window == 0
-                || !self.windows.iter().any(|window| window.handle == self.selected_window)
+                || !self.windows.iter().any(|window| window.handle == self.selected_window && window.available())
             {
+                self.selected_window = 0;
                 self.message = Some("请先选择要录制的窗口".to_owned());
                 cx.notify();
                 return;
@@ -2494,7 +2515,11 @@ impl Render for Page {
         } else {
             None
         };
-        let page = div().id("recording-workbench").flex().flex_col().gap(px(10.))
+        let page = div()
+            .id("recording-workbench")
+            .flex()
+            .flex_col()
+            .gap(px(10.))
             .track_focus(&self.focus)
             .child(header)
             .when_some(status_group, |page, section| page.child(section))
