@@ -54,6 +54,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
             ("RecordingSettingsV1", crate::settings::recording::MAX_BYTES),
             ("AIToolbarV1", 2 * 1024 * 1024),
             ("AIDefaultsV1", 2 * 1024 * 1024),
+            ("UpdateSource", crate::update::SOURCE_LIMIT),
             ("SelectionMask", 96),
             ("ScreenshotWatermark", 2048),
             ("ScreenshotNameTemplate", 1024),

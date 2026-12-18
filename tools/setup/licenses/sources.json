@@ -11,6 +11,15 @@
       "LICENSE.chromium": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
     }
   },
+  "geo-types": {
+    "packages": {
+      "geo-types v0.7.19": "https://raw.githubusercontent.com/georust/geo/981be9feea12cdede572fb252064536cb8b287b1"
+    },
+    "sha256": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "2f8267b247fd81e9555a2e196e119a5b341bcae21011cd93985c312f1312f727"
+    }
+  },
   "lyon": {
     "packages": {
       "lyon_geom v1.0.20": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8",
@@ -28,6 +37,14 @@
     "sha256": {
       "LICENSE-APACHE": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
       "LICENSE-MIT": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+    }
+  },
+  "seahash": {
+    "packages": {
+      "seahash v4.1.0": "https://gitlab.redox-os.org/redox-os/seahash/94b632aeac099031c373599313d5b5f0acbbaec0"
+    },
+    "sha256": {
+      "LICENSE": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
     }
   },
   "svg_fmt": {

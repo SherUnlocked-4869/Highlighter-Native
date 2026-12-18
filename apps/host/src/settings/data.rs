@@ -129,6 +129,17 @@ pub(crate) fn receive(pid: u32, size: usize, reader: &mut impl Read) -> io::Resu
     }
     Ok(())
 }
+pub(crate) fn pending() -> bool {
+    REQUEST
+        .lock()
+        .ok()
+        .is_some_and(|request| {
+            request
+                .as_ref()
+                .is_some_and(|(_, time, _)| time.elapsed() < Duration::from_secs(15))
+        })
+}
+
 pub(crate) fn take() -> Option<Change> {
     let (pid, time, change) = REQUEST.lock().ok()?.take()?;
     (time.elapsed() < Duration::from_secs(15) && crate::home::owns(pid)).then_some(change)

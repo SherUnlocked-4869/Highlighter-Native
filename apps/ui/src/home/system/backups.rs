@@ -43,6 +43,10 @@ impl Default for Backups {
 }
 
 impl Backups {
+    pub(super) fn busy(&self) -> bool {
+        self.cancel.is_some() || self.closing
+    }
+
     fn cancel(&mut self) {
         if let Some(token) = &self.cancel {
             token.store(true, Ordering::Relaxed);

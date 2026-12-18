@@ -22,6 +22,10 @@ impl System {
         self.backups.allow_close()
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.pending || self.backups.busy()
+    }
+
     fn show(&mut self) {
         self.root = settings::data_root()
             .ok()

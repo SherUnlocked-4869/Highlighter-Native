@@ -13,6 +13,7 @@ pub mod settings;
 mod sha256;
 mod surface;
 pub mod table;
+pub mod update;
 pub use surface::{gallery, qr::decode_qr, split::write_block};
 
 mod tools;
@@ -49,6 +50,7 @@ const SHOW_TOOLS: u32 = WM_APP + 2;
 const UI_IDLE: u32 = WM_APP + 20;
 const UI_EXPLAIN: u32 = WM_APP + 55;
 const UI_MAINTENANCE: u32 = WM_APP + 56;
+const UI_UPDATE: u32 = WM_APP + 138;
 // Only an event on a live home child's inherited pipe can authorize this
 // read. The posted message has no payload and consumes the event only once.
 static EXPLANATION: std::sync::Mutex<Option<(u32, u32, Instant)>> = std::sync::Mutex::new(None);
@@ -109,6 +111,11 @@ impl Warm {
                         break;
                     }
                     UI_MAINTENANCE
+                } else if event & home::EXPLAIN_SIGNAL == crate::update::SIGNAL {
+                    if crate::update::receive(pid, event as u32 as usize, &mut events).is_err() {
+                        break;
+                    }
+                    UI_UPDATE
                 } else if event & home::EXPLAIN_SIGNAL == home::EXPLAIN_SIGNAL {
                     let Ok(mut request) = EXPLANATION.lock() else {
                         break;
@@ -189,6 +196,7 @@ struct Host {
     game_mode: bool,
     show_tray: bool,
     change: Option<settings::data::Change>,
+    installer: Option<std::path::PathBuf>,
     include_home: bool,
     home_route: usize,
     hide_picker: bool,
@@ -530,6 +538,26 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     PostQuitMessage(0);
                 }
             }
+            UI_UPDATE => {
+                if let Some(release) = crate::update::take() {
+                    let recording = crate::recording::status().active();
+                    let blocked = settings::data::pending()
+                        || STATE.with_borrow(|s| s.change.is_some() || s.installer.is_some());
+                    if recording {
+                        tools::surface_notice("正在录制，已暂缓安装更新");
+                    } else if blocked {
+                        tools::surface_notice("正在处理数据或迁移，已暂缓安装更新");
+                    } else {
+                        match crate::update::verify_release(&release) {
+                            Ok(path) => {
+                                STATE.with_borrow_mut(|s| s.installer = Some(path));
+                                PostQuitMessage(0);
+                            }
+                            Err(message) => tools::surface_notice(message),
+                        }
+                    }
+                }
+            }
             UI_EXPLAIN => {
                 let request = EXPLANATION.lock().ok().and_then(|mut event| event.take());
                 if let Some((pid, sequence, time)) = request
@@ -787,6 +815,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             click: tray::Click::default(),
             game_mode: false,
             change: None,
+            installer: None,
             show_tray: !real_tray || settings::enabled(settings::TRAY),
             include_home: false,
             home_route: if show_home { settings::data::startup_route() } else { 0 },
@@ -875,8 +904,25 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         local_search::shutdown();
         surface::finish_export();
         gallery::finish();
+        let installer = state.installer.take();
         let restart = state.change.take().map(settings::data::finish);
         CloseHandle(lock);
+        if let Some(path) = installer
+            && !update::launch_installer(&path)
+        {
+            let message = wide(&platform_win::tr_format!(
+                "无法启动更新安装程序，请手动运行：\n{path}",
+                "Could not start the update installer. Run it manually:\n{path}",
+                "無法啟動更新安裝程式，請手動執行：\n{path}",
+                path = path.display()
+            ));
+            MessageBoxW(
+                null_mut(),
+                message.as_ptr(),
+                caption("Highlighter Native").as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
         if let Some(result) = restart {
             use std::os::windows::process::CommandExt;
             if std::env::current_exe()

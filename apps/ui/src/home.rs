@@ -75,6 +75,7 @@ mod chrome;
 mod shots;
 use highlighter_host::gallery;
 mod custom;
+mod about;
 mod filter_popup;
 mod general;
 mod output;
@@ -277,6 +278,7 @@ struct Home {
     delay_toast: Option<(u16, gpui::Task<()>)>,
     toolbar: ToolbarSettings,
     models: Option<Entity<models::Models>>,
+    about: Option<Entity<about::Page>>,
     usage: Option<Entity<usage::Usage>>,
     usage_scroll: gpui::ScrollHandle,
     local_search: Option<Entity<local_search::Page>>,
@@ -800,6 +802,7 @@ impl Home {
             delay_toast: None,
             toolbar: ToolbarSettings::default(),
             models: None,
+            about: None,
             usage: None,
             usage_scroll: gpui::ScrollHandle::new(),
             local_search: None,
@@ -825,7 +828,7 @@ impl Home {
         home.open_requested_page(w, cx);
         home
     }
-    fn request(w: &Window, cmd: usize) -> usize {
+    pub(crate) fn request(w: &Window, cmd: usize) -> usize {
         let Some(window) = handle(w) else { return 0 };
         Self::request_from(window, cmd)
     }
@@ -1023,6 +1026,10 @@ impl Home {
                 self.usage_scroll = usage.read(cx).scroll_handle();
                 usage.update(cx, |usage, cx| usage.show(w, cx));
             }
+        }
+        if page == 5 && self.about.is_none() {
+            let home = cx.entity().downgrade();
+            self.about = Some(cx.new(|cx| about::Page::new(w, cx, home)));
         }
         if page == 10 {
             if self.local_search.is_none() {
@@ -1242,6 +1249,13 @@ impl Home {
             4 => box_.children(self.models.iter().cloned()),
             7 => self.general_page(box_, cx),
             8 => self.system_page(box_, cx),
+            5 => box_
+                .children(self.about.iter().cloned())
+                .when(self.about.is_none(), |box_| {
+                    box_
+                        .child(title("Highlighter"))
+                        .child(note(format!("Highlighter Native  {VERSION}")))
+                }),
             10 => box_.children(self.local_search.iter().cloned()),
             11 => box_.children(self.video_page.iter().cloned()),
             _ => box_

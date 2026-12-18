@@ -11,6 +11,7 @@ mod recording;
 mod search;
 mod shell;
 mod tray;
+mod update;
 mod usage;
 
 pub const KEY: &str = "InterfaceLanguage";
@@ -165,6 +166,7 @@ fn common(key: &str) -> Option<(&'static str, &'static str)> {
         .or_else(|| usage::lookup(key))
         .or_else(|| search::lookup(key))
         .or_else(|| recording::lookup(key))
+        .or_else(|| update::lookup(key))
 }
 
 // Short labels take precedence in space-constrained tools. For instance,

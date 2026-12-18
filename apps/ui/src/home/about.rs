@@ -1,0 +1,347 @@
+//! About and opt-in update channel. Release source and signing certificate
+//! are user-supplied at runtime; nothing checks the network on startup.
+use super::*;
+use gpui::WeakEntity;
+use highlighter_host::{recording as host_recording, update as host_update};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    Check,
+    Download,
+    Install,
+}
+
+pub(super) struct Page {
+    home: WeakEntity<Home>,
+    source: Entity<input::TextInput>,
+    busy: Option<Busy>,
+    release: Option<host_update::Release>,
+    available: bool,
+    downloaded: Option<PathBuf>,
+    message: Option<String>,
+}
+
+impl Page {
+    pub(super) fn new(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        home: WeakEntity<Home>,
+    ) -> Self {
+        let loaded = host_update::load_source();
+        let (value, message) = match loaded {
+            Ok(value) => (value, None),
+            Err(error) => (String::new(), Some(error.to_owned())),
+        };
+        let source = input::field(
+            cx,
+            w,
+            "更新源地址",
+            "https://example.com/update.json",
+            0,
+            value,
+        );
+        source.update(cx, |field, _| field.compact = true);
+        Self {
+            home,
+            source,
+            busy: None,
+            release: None,
+            available: false,
+            downloaded: None,
+            message,
+        }
+    }
+
+    fn check(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let source = self.source.read(cx).query().trim().to_owned();
+        if let Err(error) = host_update::save_source(&source) {
+            self.message = Some(error.to_owned());
+            cx.notify();
+            return;
+        }
+        if source.is_empty() {
+            self.release = None;
+            self.available = false;
+            self.downloaded = None;
+            self.message = Some("未配置更新源；发布源与签名证书尚未落实。".to_owned());
+            cx.notify();
+            return;
+        }
+        self.busy = Some(Busy::Check);
+        self.release = None;
+        self.available = false;
+        self.downloaded = None;
+        self.message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { host_update::check(&source) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(release) => {
+                        this.available = host_update::is_newer(
+                            &release.version,
+                            host_update::current_version(),
+                        )
+                        .unwrap_or(false);
+                        this.release = Some(release);
+                    }
+                    Err(error) => this.message = Some(error.to_owned()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn download(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(release) = self.release.clone() else {
+            return;
+        };
+        self.busy = Some(Busy::Download);
+        self.message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { host_update::download(&release) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(path) => {
+                        this.downloaded = Some(path);
+                        this.message = Some("更新已下载并通过校验，可安装。".to_owned());
+                    }
+                    Err(error) => this.message = Some(error.to_owned()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let (Some(release), Some(path)) = (self.release.clone(), self.downloaded.clone()) else {
+            return;
+        };
+        let packed = Home::request(w, RECORD_STATUS);
+        if packed == 0 {
+            self.message = Some("无法通知主进程，请稍后重试".to_owned());
+            cx.notify();
+            return;
+        }
+        if host_recording::unpack(packed).active() {
+            self.message = Some("正在录制，已暂缓安装更新".to_owned());
+            cx.notify();
+            return;
+        }
+        let busy = self
+            .home
+            .upgrade()
+            .is_some_and(|home| home.read(cx).system.busy());
+        if busy {
+            self.message = Some("数据迁移或备份尚未完成，已暂缓安装更新".to_owned());
+            cx.notify();
+            return;
+        }
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            tr("安装更新并退出 Highlighter？"),
+            Some(tr("安装更新将关闭 Highlighter、贴图和编辑窗口，并打开已校验的安装程序；安装程序保留手动选择安装目录的步骤。请先保存工作。")),
+            &[tr("退出并安装"), tr("取消")],
+            cx,
+        );
+        self.busy = Some(Busy::Install);
+        self.message = None;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let confirmed = matches!(answer.await, Ok(0));
+            if !confirmed {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.busy = None;
+                    this.message = None;
+                    cx.notify();
+                });
+                return;
+            }
+            let verified = cx
+                .background_spawn(async move {
+                    host_update::verify_installer(&release, &path).map(|()| release)
+                })
+                .await;
+            let release = match verified {
+                Ok(release) => release,
+                Err(error) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.busy = None;
+                        this.message = Some(error.to_owned());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            if let Err(error) = host_update::request_install(&release) {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.busy = None;
+                    this.message = Some(error.to_owned());
+                    cx.notify();
+                });
+                return;
+            }
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.message = Some("正在退出并启动安装程序…".to_owned());
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if matches!(this.busy, Some(Busy::Install)) {
+                    this.busy = None;
+                    this.message = Some(
+                        "未能启动安装程序，请确认已停止录制且没有正在进行的迁移或备份后重试。"
+                            .to_owned(),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy.is_some();
+        let check = control("update-check", "保存并检查更新", !busy).tab_index(0);
+        let check = if busy {
+            check.opacity(0.55).cursor_default()
+        } else {
+            check.on_click(cx.listener(|this, _, _, cx| this.check(cx)))
+        };
+        let mut actions = div().flex().items_center().flex_wrap().gap(px(8.)).child(check);
+        if self.available && self.downloaded.is_none() {
+            let download = control("update-download", "下载并校验", !busy).tab_index(0);
+            actions = actions.child(if busy {
+                download.opacity(0.55).cursor_default()
+            } else {
+                download.on_click(cx.listener(|this, _, _, cx| this.download(cx)))
+            });
+        }
+        if self.downloaded.is_some() {
+            let install = control("update-install", "安装更新", !busy).tab_index(0);
+            actions = actions.child(if busy {
+                install.opacity(0.55).cursor_default()
+            } else {
+                install.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))
+            });
+        }
+        let state = match self.busy {
+            Some(Busy::Check) => Some("正在检查更新…"),
+            Some(Busy::Download) => Some("正在下载并校验更新…"),
+            Some(Busy::Install) => Some("正在退出并启动安装程序…"),
+            None => None,
+        };
+        let mut group = toolbar::group()
+            .child(
+                toolbar::entry(false)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(14.))
+                            .child(tr("更新源地址"))
+                            .child(note("HTTPS 更新清单地址；留空保存可清除")),
+                    )
+                    .child(
+                        div()
+                            .w(px(360.))
+                            .h(px(32.))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0xd7e1ec))
+                            .bg(rgb(0xffffff))
+                            .child(self.source.clone()),
+                    ),
+            )
+            .child(div().flex().items_center().gap(px(8.)).py(px(8.)).child(actions));
+        if let Some(release) = &self.release {
+            let caption = if self.available {
+                platform_win::tr_format!(
+                    "发现新版本：{version}",
+                    "New version available: {version}",
+                    "發現新版本：{version}",
+                    version = release.version
+                )
+            } else {
+                platform_win::tr_format!(
+                    "已是最新版本（{version}）",
+                    "Up to date ({version})",
+                    "已是最新版本（{version}）",
+                    version = release.version
+                )
+            };
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(rgb(0xe0e6ee))
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(caption);
+            if !release.notes.is_empty() {
+                card = card
+                    .child(div().font_weight(gpui::FontWeight::NORMAL).child(note(tr("更新说明"))))
+                    .child(note(release.notes.clone()));
+            }
+            group = group.child(card);
+        }
+        if let Some(path) = &self.downloaded {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            group = group.child(div().pb(px(8.)).child(note(platform_win::tr_format!(
+                "已下载并通过校验：{name}",
+                "Downloaded and verified: {name}",
+                "已下載並通過校驗：{name}",
+                name = name
+            ))));
+        }
+        if let Some(message) = &self.message {
+            group = group.child(
+                div()
+                    .pb(px(8.))
+                    .child(note(platform_win::locale::tr_error(message))),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(title("Highlighter"))
+            .child(note(format!("Highlighter Native  {}", crate::VERSION)))
+            .child(toolbar::heading("软件更新"))
+            .child(note(
+                "发布源与签名证书尚未落实：未配置 HTTPS 更新清单地址时不会联网；安装包必须同时通过 SHA-256 与代码签名校验。",
+            ))
+            .child(group)
+            .when(state.is_some(), |page| {
+                page.child(note(state.unwrap_or_default()))
+            })
+    }
+}
