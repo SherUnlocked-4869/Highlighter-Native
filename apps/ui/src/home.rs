@@ -76,6 +76,7 @@ mod shots;
 use highlighter_host::gallery;
 mod custom;
 mod about;
+mod battery;
 mod filter_popup;
 mod general;
 mod output;
@@ -95,7 +96,8 @@ mod usage;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
-const PAGES: [(&str, &str); 12] = [
+const BATTERY_PAGE: usize = 12;
+const PAGES: [(&str, &str); 13] = [
     ("快捷功能", "\u{e945}"),
     ("划词工具", "\u{e8d2}"),
     ("剪贴板历史", "\u{e77f}"),
@@ -108,6 +110,7 @@ const PAGES: [(&str, &str); 12] = [
     ("用量", "\u{e9d9}"),
     ("本地搜索", "\u{e721}"),
     ("录屏", "\u{e714}"),
+    ("设备电量", "\u{e858}"),
 ];
 const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
 const SHORTCUTS_TAB: usize = 2;
@@ -285,6 +288,7 @@ struct Home {
     local_search_scroll: gpui::ScrollHandle,
     video_page: Option<Entity<recording::Page>>,
     video_scroll: gpui::ScrollHandle,
+    battery: Option<Entity<battery::Page>>,
     prompts: Option<prompts::Prompts>,
     clips: history::Controls,
     draft: Option<u32>,
@@ -485,6 +489,9 @@ impl Home {
                 {
                     page.update(cx, |page, cx| page.show(w, cx));
                 }
+                if this.page == BATTERY_PAGE && let Some(page) = &this.battery {
+                    page.update(cx, |page, cx| page.show(cx));
+                }
             } else {
                 this.cancel_recording(w);
             }
@@ -534,7 +541,12 @@ impl Home {
                     }
                 };
                 for (page, (name, _)) in PAGES.iter().enumerate() {
-                    add(page, 0, name, "")
+                    let detail = if page == BATTERY_PAGE {
+                        "外设电量 外設電量 电池 電池 蓝牙 藍牙 鼠标 滑鼠 键盘 鍵盤 耳机 耳機 麦克风 麥克風 迈从 邁從 MCHOSE 大疆 DJI Mic Mini 2.4G battery batteries bluetooth peripheral"
+                    } else {
+                        ""
+                    };
+                    add(page, 0, name, detail)
                 }
                 let keys = tokens.iter().any(|&t| {
                     matches!(t, "快捷键" | "热键" | "快速鍵" | "熱鍵" | "hotkey" | "hotkeys" | "shortcut" | "shortcuts") || t.contains('+')
@@ -835,6 +847,7 @@ impl Home {
             local_search_scroll: gpui::ScrollHandle::new(),
             video_page: None,
             video_scroll: gpui::ScrollHandle::new(),
+            battery: None,
             prompts: None,
             clips: history::Controls::new(w, cx),
             draft: None,
@@ -1098,6 +1111,10 @@ impl Home {
                 page.update(cx, |page, cx| page.show(w, cx));
             }
         }
+        if page == BATTERY_PAGE {
+            let battery = self.battery.get_or_insert_with(|| cx.new(battery::Page::new));
+            battery.update(cx, |page, cx| page.show(cx));
+        }
         if page == 2 {
             self.refresh_counts(w);
         }
@@ -1133,7 +1150,7 @@ impl Home {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.));
-        for page in [0, 6, 11, 1, 10, 2, 9, 7, 3, 4, 8, 5] {
+        for page in [0, 6, 11, BATTERY_PAGE, 1, 10, 2, 9, 7, 3, 4, 8, 5] {
             let (label, mark) = PAGES[page];
             let label = tr(label);
             if matches!(page, 1 | 7 | 6) {
@@ -1301,6 +1318,7 @@ impl Home {
                 }),
             10 => box_.children(self.local_search.iter().cloned()),
             11 => box_.children(self.video_page.iter().cloned()),
+            BATTERY_PAGE => box_.children(self.battery.iter().cloned()),
             _ => box_
                 .child(title("Highlighter"))
                 .child(note(format!("Highlighter Native  {VERSION}"))),
@@ -1327,7 +1345,7 @@ impl Render for Home {
                 page.track_scroll(scroll)
             })
             .p(px(if editing { 14. } else if self.page == 9 { 18. } else { 24. }));
-        if !usage_overview && self.page != 11 {
+        if !usage_overview && !matches!(self.page, 11 | BATTERY_PAGE) {
             page = page.child(
                 div()
                     .text_size(px(24.))
@@ -1371,7 +1389,7 @@ impl Render for Home {
             .capture_key_down(cx.listener(Self::key))
             // A picker or the trend dialog handles Tab first. Otherwise allow
             // traversal of the page's controls, including the chart itself.
-            .when(matches!(self.page, 6 | 9 | 11), |v| v.on_key_down(|event, w, cx| {
+            .when(matches!(self.page, 6 | 9 | 11 | BATTERY_PAGE), |v| v.on_key_down(|event, w, cx| {
                 let mods = event.keystroke.modifiers;
                 if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
                     if mods.shift { w.focus_prev(cx); } else { w.focus_next(cx); }

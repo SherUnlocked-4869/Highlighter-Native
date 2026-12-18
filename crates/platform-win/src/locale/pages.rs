@@ -1,6 +1,22 @@
 //! Original Highlighter settings captions with Native-specific options.
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        // Peripheral battery readings
+        "设备电量" => ("Device batteries", "裝置電量"),
+        "鼠标" => ("Mouse", "滑鼠"),
+        "键盘" => ("Keyboard", "鍵盤"),
+        "耳机" => ("Headphones", "耳機"),
+        "音箱" => ("Speaker", "喇叭"),
+        "游戏手柄" => ("Controller", "遊戲控制器"),
+        "蓝牙外设" => ("Bluetooth device", "藍牙周邊裝置"),
+        "未上报" => ("Unavailable", "未回報"),
+        "读取中…" => ("Reading…", "讀取中…"),
+        "部分外设未响应，请稍后刷新。" => ("Some devices did not respond. Refresh to try again.", "部分周邊裝置未回應，請稍後重新整理。"),
+        "DJI 麦克风接收器的电量接口未启用 WinUSB，暂时无法读取。" => ("The DJI microphone receiver needs WinUSB on its status interface to report battery levels.", "DJI 麥克風接收器的電量介面未啟用 WinUSB，暫時無法讀取。"),
+        "暂时读不到 DJI 麦克风电量，请检查接收器连接后刷新。" => ("DJI microphone battery unavailable. Check the receiver connection and refresh.", "暫時無法讀取 DJI 麥克風電量，請檢查接收器連線後重新整理。"),
+        "DJI 接收器未连接发射器。" => ("No transmitters are connected to the DJI receiver.", "DJI 接收器未連接發射器。"),
+        "未发现可读取电量的外设" => ("No supported devices found", "找不到可讀取電量的周邊裝置"),
+        "请唤醒外设，确认蓝牙或接收器已连接后刷新。" => ("Wake your device, check Bluetooth or the receiver, then refresh.", "請喚醒周邊裝置，確認藍牙或接收器已連接後重新整理。"),
         // Capture and output
         "截图与输出" => ("Capture and output", "截圖與輸出"),
         "文本识别" => ("Text recognition", "文字辨識"),
