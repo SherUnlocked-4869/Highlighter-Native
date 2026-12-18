@@ -66,9 +66,70 @@ struct Stroke {
     points: Vec<POINT>,
 }
 
+// WGC can observe the canvas between GDI calls. Compose the damaged area
+// off screen, then publish the transparent background and ink in one blit.
+struct BackBuffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+}
+
+impl BackBuffer {
+    fn new([x, y, right, bottom]: [i32; 4]) -> Option<Self> {
+        unsafe {
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let dc = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, right - x, bottom - y);
+            ReleaseDC(null_mut(), screen);
+            let previous = if dc.is_null() || bitmap.is_null() {
+                null_mut()
+            } else {
+                SelectObject(dc, bitmap)
+            };
+            if previous.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self { dc, bitmap, previous })
+        }
+    }
+
+    fn paint(&self, target: HDC, r: RECT, marks: &[Stroke]) {
+        let (x, y) = (r.left, r.top);
+        if r.right <= x || r.bottom <= y {
+            return;
+        }
+        unsafe {
+            IntersectClipRect(self.dc, x, y, r.right, r.bottom);
+            SetDCBrushColor(self.dc, KEY);
+            FillRect(self.dc, &r, GetStockObject(DC_BRUSH));
+            for stroke in marks {
+                draw(self.dc, stroke);
+            }
+            SelectClipRgn(self.dc, null_mut());
+            BitBlt(target, x, y, r.right - x, r.bottom - y, self.dc, x, y, SRCCOPY);
+        }
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
 struct Layer {
     canvas: HWND,
     input: HWND,
+    buffer: BackBuffer,
     style: Style,
     drawing: bool,
     marks: Vec<Stroke>,
@@ -127,6 +188,9 @@ fn create(bounds: [i32; 4], input: bool) -> Option<HWND> {
 
 pub(super) fn enable(bounds: [i32; 4], bar: HWND, style: Style) -> bool {
     if LAYER.with_borrow(|l| l.is_none()) {
+        let Some(buffer) = BackBuffer::new(bounds) else {
+            return false;
+        };
         let Some(canvas) = create(bounds, false) else {
             return false;
         };
@@ -139,6 +203,7 @@ pub(super) fn enable(bounds: [i32; 4], bar: HWND, style: Style) -> bool {
         LAYER.replace(Some(Layer {
             canvas,
             input,
+            buffer,
             style,
             drawing: false,
             marks: Vec::new(),
@@ -154,6 +219,10 @@ pub(super) fn enable(bounds: [i32; 4], bar: HWND, style: Style) -> bool {
     };
     // No RefCell borrow across window calls: show and capture dispatch messages.
     unsafe {
+        // Changing tools, color or weight only affects the next stroke.
+        if IsWindowVisible(input) != 0 {
+            return true;
+        }
         let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         if SetWindowPos(canvas, HWND_TOPMOST, 0, 0, 0, 0, flags) == 0
             || SetWindowPos(input, HWND_TOPMOST, 0, 0, 0, 0, flags) == 0
@@ -271,8 +340,10 @@ fn draw(dc: HDC, stroke: &Stroke) {
 }
 
 fn mark(hwnd: HWND, msg: u32, p: POINT) {
-    let canvas = LAYER.with_borrow_mut(|slot| {
+    let damage = LAYER.with_borrow_mut(|slot| {
         let l = slot.as_mut().filter(|l| l.input == hwnd)?;
+        let mut first = p;
+        let mut previous = p;
         if msg == WM_LBUTTONDOWN {
             if l.marks.len() >= 500
                 || l.marks.iter().map(|s| s.points.len()).sum::<usize>() >= 100_000
@@ -289,31 +360,40 @@ fn mark(hwnd: HWND, msg: u32, p: POINT) {
                 l.drawing = false;
             }
             let stroke = l.marks.last_mut()?;
+            previous = *stroke.points.last()?;
+            if stroke.points.len() >= 10_000 || (previous.x == p.x && previous.y == p.y) {
+                return None;
+            }
+            // For shapes, cover both the old and new outlines. A pen only
+            // extends its last segment, including the join at its previous tip.
             if stroke.style.tool != Tool::Pen {
+                first = stroke.points[0];
                 stroke.points.truncate(1);
             }
-            if stroke.points.len() < 10_000
-                && stroke
-                    .points
-                    .last()
-                    .is_some_and(|a| a.x != p.x || a.y != p.y)
-            {
-                stroke.points.push(p);
-            }
+            stroke.points.push(p);
         } else {
             return None;
         }
-        Some(l.canvas)
+        let style = l.marks.last()?.style;
+        let weight = WEIGHTS[style.weight];
+        let pad = weight + 2 + if style.tool == Tool::Arrow { 12 + weight * 2 } else { 0 };
+        let r = RECT {
+            left: p.x.min(previous.x).min(first.x) - pad,
+            top: p.y.min(previous.y).min(first.y) - pad,
+            right: p.x.max(previous.x).max(first.x) + pad + 1,
+            bottom: p.y.max(previous.y).max(first.y) + pad + 1,
+        };
+        Some((l.canvas, r))
     });
     unsafe {
-        if msg == WM_LBUTTONDOWN && canvas.is_some() {
+        if msg == WM_LBUTTONDOWN && damage.is_some() {
             SetCapture(hwnd);
         }
         if msg == WM_LBUTTONUP && GetCapture() == hwnd {
             ReleaseCapture();
         }
-        if let Some(canvas) = canvas {
-            InvalidateRect(canvas, null_mut(), 0);
+        if let Some((canvas, r)) = damage {
+            InvalidateRect(canvas, &r, 0);
         }
     }
 }
@@ -351,12 +431,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let dc = BeginPaint(hwnd, &mut ps);
                 LAYER.with_borrow(|s| {
                     let Some(l) = s else { return };
-                    SetDCBrushColor(dc, if hwnd == l.canvas { KEY } else { 0 });
-                    FillRect(dc, &ps.rcPaint, GetStockObject(DC_BRUSH));
                     if hwnd == l.canvas {
-                        for stroke in &l.marks {
-                            draw(dc, stroke);
-                        }
+                        l.buffer.paint(dc, ps.rcPaint, &l.marks);
+                    } else {
+                        FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
                     }
                 });
                 EndPaint(hwnd, &ps);
