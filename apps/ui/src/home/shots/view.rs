@@ -137,9 +137,6 @@ impl Gallery {
             ("address", "地址", Action::Address),
             ("delete", "删除", Action::Delete),
         ] {
-            if act == Action::Edit && item.source == Source::Long {
-                continue;
-            }
             actions = actions.child(
                 button((key, i), label)
                     .border_0()

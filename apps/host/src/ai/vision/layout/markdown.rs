@@ -130,8 +130,10 @@ fn looks_like_math(body: &str, after: &str) -> bool {
     ]) {
         return true;
     }
-    body.chars().all(|c| c.is_alphanumeric() || c == '.')
-        && body.chars().filter(|c| c.is_alphabetic()).count() <= 2
+    // A single dollar pair around a bare amount is a price, not a formula.
+    // Require a short variable-like run so `$12$` and `$3.14$` stay literal.
+    let letters = body.chars().filter(|c| c.is_alphabetic()).count();
+    (1..=2).contains(&letters) && body.chars().all(|c| c.is_alphanumeric() || c == '.')
 }
 
 fn paragraph(text: &str, out: &mut Vec<Block>) -> Result<(), String> {
@@ -281,4 +283,58 @@ pub(super) fn parse(raw: &str, out: &mut Vec<Block>) -> Result<(), String> {
         }
     }
     flush(&mut body, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::vision::Kind;
+
+    fn blocks(raw: &str) -> Vec<(Kind, String)> {
+        let mut out = Vec::new();
+        parse(raw, &mut out).unwrap();
+        out.into_iter().map(|block| (block.kind, block.text)).collect()
+    }
+
+    #[test]
+    fn dollar_amounts_stay_text() {
+        for raw in [
+            "$12$",
+            "$3.14$",
+            "价格 $12$",
+            "原价 $1,234.56$",
+            "$50%$",
+            "$12$ 和 $34$",
+            "`$x^2$`",
+            "```\n$x^2$\n```",
+        ] {
+            assert!(
+                blocks(raw).iter().all(|(kind, _)| *kind != Kind::Formula),
+                "{raw} parsed as formula"
+            );
+        }
+        assert_eq!(
+            blocks("$12$ 和 $34$"),
+            vec![(Kind::Paragraph, "$12$ 和 $34$".into())]
+        );
+        assert_eq!(blocks("`$x^2$`"), vec![(Kind::Paragraph, "`$x^2$`".into())]);
+    }
+
+    #[test]
+    fn formulas_stay_formulas_in_mixed_paragraphs() {
+        assert_eq!(
+            blocks("质能方程 $E=mc^2$ 很重要"),
+            vec![
+                (Kind::Paragraph, "质能方程".into()),
+                (Kind::Formula, "E=mc^2".into()),
+                (Kind::Paragraph, "很重要".into()),
+            ]
+        );
+        for raw in ["$x$", "$x_1 + \\frac{1}{2}$", "$x$ and $y$"] {
+            assert!(
+                blocks(raw).iter().any(|(kind, _)| *kind == Kind::Formula),
+                "{raw} was not recognized"
+            );
+        }
+    }
 }

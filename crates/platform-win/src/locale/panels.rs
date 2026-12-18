@@ -252,6 +252,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "插入插图" => ("Insert figure", "插入插圖"),
         "复制 LaTeX" => ("Copy LaTeX", "複製 LaTeX"),
         "复制线性文本" => ("Copy linear text", "複製線性文字"),
+        "复制源码" => ("Copy source", "複製原始碼"),
         "预览" => ("Preview", "預覽"),
         "语法错误，已保留输入" => ("Syntax error. Input kept.", "語法錯誤，已保留輸入"),
         "无法预览" => ("Preview unavailable", "無法預覽"),

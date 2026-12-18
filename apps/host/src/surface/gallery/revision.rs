@@ -287,7 +287,7 @@ impl Item {
         }
         let mut item = Item::parse(folder, &format!("{id}.png"), (bytes, modified))?;
         let path = item.original()?;
-        (item.source != Source::Long && item.dimensions(&path)).then_some(item)
+        item.dimensions(&path).then_some(item)
     }
 }
 

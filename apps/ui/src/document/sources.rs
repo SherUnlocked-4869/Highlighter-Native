@@ -132,14 +132,17 @@ impl Document {
     // Restore-preview needs every original until confirmation. Thereafter
     // even a retry or export may only reference an explicitly retained page.
     pub(super) fn keep_confirmed_sources(&mut self) {
+        let regions = &self.regions;
         let mut remap = [0usize; transfer::MAX_SOURCES];
         let mut kept = 0;
-        self.sources.retain(|image| {
-            let old = image.number - 1;
-            if !self.regions.iter().any(|region| region.source == old) {
+        let mut old = 0;
+        self.sources.retain(|_| {
+            let index = old;
+            old += 1;
+            if !regions.iter().any(|region| region.source == index) {
                 return false;
             }
-            remap[old] = kept;
+            remap[index] = kept;
             kept += 1;
             true
         });

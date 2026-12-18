@@ -18,6 +18,18 @@ fn union(a: Rect, b: Rect) -> Rect {
     ]
 }
 
+// Keep every line inside the confirmed region, matching the block bounds
+// clipped by Document::insert_block even if a backend rounds outwards.
+fn clip(bounds: [u32; 4], region: Rect) -> Option<[u32; 4]> {
+    let out = [
+        bounds[0].max(region[0]),
+        bounds[1].max(region[1]),
+        bounds[2].min(region[2]),
+        bounds[3].min(region[3]),
+    ];
+    (out[0] < out[2] && out[1] < out[3]).then_some(out)
+}
+
 impl Mapping {
     pub(super) fn paragraph(self) -> (Vec<Block>, Option<Self>) {
         let rect = self.lines.iter().map(|line| line.0).reduce(union);
@@ -54,7 +66,7 @@ pub(super) fn read(
         }
         let start = mapping.original.len();
         mapping.original.push_str(&line.text);
-        if let Some(bounds) = line.bounds {
+        if let Some(bounds) = line.bounds.and_then(|bounds| clip(bounds, rect)) {
             mapping.lines.push((bounds, start..mapping.original.len()));
         }
     }

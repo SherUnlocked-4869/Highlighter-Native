@@ -381,9 +381,10 @@ impl Document {
             vision::formula_source(source).0.trim()
         };
         let mut buttons = horizontal().flex_wrap();
-        for (key, label, plain) in [
-            ("latex", "复制 LaTeX", false),
-            ("linear", "复制线性文本", true),
+        for (key, label, mode) in [
+            ("latex", "复制 LaTeX", 0u8),
+            ("linear", "复制线性文本", 1),
+            ("source", "复制源码", 2),
         ] {
             let field = field.clone();
             buttons = buttons.child(button((key, id), label, true).on_click(cx.listener(
@@ -391,10 +392,13 @@ impl Document {
                     let source = field.read(cx).query();
                     let (latex, wrapper) = vision::formula_source(source);
                     let original = if wrapper.is_some() { latex } else { source };
-                    let (copy, fallback) = match plain.then(|| parse(latex.trim())) {
-                        None => (original.to_owned(), false),
-                        Some(Ok(parts)) => (linear(&parts).trim().to_owned(), false),
-                        Some(Err(_)) => (source.to_owned(), true),
+                    let (copy, fallback) = match mode {
+                        2 => (source.to_owned(), false),
+                        1 => match parse(latex.trim()) {
+                            Ok(parts) => (linear(&parts).trim().to_owned(), false),
+                            Err(_) => (source.to_owned(), true),
+                        },
+                        _ => (original.to_owned(), false),
                     };
                     let Some(owner) = home::handle(w) else { return };
                     this.status = match export::copy_text(owner, &copy) {
@@ -402,6 +406,12 @@ impl Document {
                             "无法转换为线性文本，已复制公式源码",
                             "Linear conversion unavailable. Formula source copied.",
                             "無法轉換為線性文字，已複製公式原始碼",
+                        )
+                        .into(),
+                        Ok(_) if mode == 2 => platform_win::locale::pick(
+                            "已复制公式源码",
+                            "Formula source copied.",
+                            "已複製公式原始碼",
                         )
                         .into(),
                         Ok(status) | Err(status) => status,
