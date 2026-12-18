@@ -1,5 +1,23 @@
 # 开发进度 · Windows 11 x64
 
+<a id="peripheral-battery"></a>
+## 2026-12-18 · 工具箱里的设备电量
+
+用户反馈原版加载需十几秒，要求重新接入只读外设电量页，优先迈从和 DJI Mic Mini 2。具体型号、固件和连接方式未确认。本轮仅使用公开项目的协议资料和 Windows 接口，未查看原版电量实现，未引入外部程序或驱动。
+
+- `13ed954` 在 [platform-win](../crates/platform-win/src/battery.rs) 分别读取迈从、大疆、蓝牙。仅在匹配的迈从管理接口上发送固定的型号、状态或电量查询，不修改外设配置。无可用读数时显示「未上报」或跳过无法确认的设备。
+- `54870ec` 在[主窗](../apps/ui/src/home.rs)工具箱新增第 13 个一级入口，页号 12。支持 Ctrl+K 搜索、三语、长名称悬停、紧凑布局和随宽度变化的 1–3 列卡片。卡片只显示名称、类型和电量。
+- [页面](../apps/ui/src/home/battery.rs)按需在后台分三路读取，各路独立更新。主窗内保留一批结果，进入页面或窗口重新激活时，距上次请求不足 15 秒直接复用。手动刷新可跳过缓存。没有轮询、额外进程、设备历史或落盘。离页后本次请求可以收尾，不安排下一轮。
+- 单个迈从接收器的查询预算为 320 毫秒。每路读取预算 1.2 秒，页面用 1.5 秒的一次性定时器结束等待，超时的来源清除旧读数并提示，迟到结果丢弃。系统调用本身可能更慢，同一路未返回前不再派发。以上是代码限值，实际耗时未测。
+
+| 读取路径 | 本次接入范围和限制 |
+|---|---|
+| [迈从 HID](../crates/platform-win/src/battery/mchose.rs) | 按 [Octans 的接口表](https://github.com/s0ng1v/Octans/blob/b10bd62942f56a7d76ed52123fd832ada8dccb61/engine/prototable.h)和 [X-Battery 协议笔记](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/docs/PROTOCOLS.md)核对 VID/PID、用途、报告 ID、长度与[回包字段](../crates/platform-win/src/battery/mchose/reports.rs)。覆盖部分 A5/A7、G3、K7、V7 鼠标，QHW、GLW、BY 键盘及 V9、X9、R9 耳机。共享接收器有额外的产品名或型号限制，未匹配时不发送通用探测命令。并非全系列适配。 |
+| [DJI Mic Mini 系列](../crates/platform-win/src/battery/dji.rs) | 参照 [Mic Mini 2 的协议说明](https://github.com/lanaswbj/Dji-mic-mini-2-control/blob/main/PROTOCOL.md)和 [Windows 读取记录](https://github.com/hogancv/dji-mic-mini-monitor/blob/main/docs/PROTOCOL.md)。仅当 `2CA3:4011` 的 `MI_06` 已使用 WinUSB 时读取 `0x86` 输入端点。校验 v2 状态帧长度、CRC、连接掩码和发射器编号。TX1、TX2 分别显示 1–7 格剩余电量。缺少型号广播时显示系列名称。没有读取音频、接收器或充电盒电量，不装驱动。 |
+| [蓝牙外设](../crates/platform-win/src/battery/bluetooth.rs) | 按 [HaloBattery](https://github.com/HeyOkay/HaloBattery/blob/3c325277767f73c5fe8ed639d0428bb901940454/src/HaloBattery.Core/Transport/PnpCfgMgr32.cs) 的总线筛选和 [Wireless Device Battery Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/generic.cpp) 的容器聚合方式，读取 Windows 维护的设备属性，过滤已知断连节点。系统缓存可能滞后。未主动建立蓝牙连接。 |
+
+**交付情况**　仍为 0.9.3 源码，现有安装包不含此页。仅做源码核对、格式整理和差异检查。没有编译、运行测试、读取本机外设、启动应用、打包或推送。具体设备能否识别、读数准确性、响应时间和实际布局均待实机确认。
+
 <a id="recording-editor-alignment"></a>
 ## 2026-12-18 · 录屏工作台、录制中交互与剪辑体验
 

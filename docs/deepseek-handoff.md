@@ -11,7 +11,7 @@
 - 只在 [Highlighter-Native](https://github.com/SherUnlocked-4869/Highlighter-Native) 工作。先看 [AGENTS.md](../AGENTS.md)、[总交接](handoff.md#新会话从这里接手)，再看 `git status --short --branch`、`git log -8 --oneline`。本次交接前已推送的 `main` 为 [2da8730](https://github.com/SherUnlocked-4869/Highlighter-Native/commit/2da87300fd89dda06a1af46d4cd989a1a1e7875a)。若分支更新，先读后续改动，保留工作区、用户附件和历史安装包，别重置到这个提交。
 - **交付基线**　0.9.3 Setup 于 20:01 按 `51dd551` 构建，程序变更至 `c3c8c21`，`2da8730` 只更新交付记录。[包与摘要](handoff.md#最近交付和安装说明)留在制包设备，31,846,807 字节，SHA-256 前缀 `a5f64d6a3ecb`。同版本有多次制包，先按摘要区分。仅核对过 14 项载荷哈希，未跑本轮功能测试、CI 或安装，尚无新版实机结论。
 - 原版 [Highlighter 固定提交 620455b](https://github.com/SherUnlocked-4869/Highlighter/tree/620455b6a15295fac8db0a810694a8bf45e6ffc6) 只读。有相邻仓库时可用 `git -C ../Highlighter show 620455b:search/search-utils.js` 阅读。换机无原版时用下文链接或行为说明推进，记录还没核对的部分。不要运行、修改或依赖原版安装、文件、索引目录或自启动项。
-- 设备电量、独立 AI 对话页和独立翻译页继续排除；**视频录制已由用户 2026-12-17 晚新授权开始首批接入**（见[首批录屏记录](handoff.md#视频录制首批接入源码未打包)）。保留手动选择安装目录，生产入口支持单屏、多屏，不强加 `--secondary`。版本保持 0.9.3，按功能小粒度本地提交。上次打包、推送授权已用完。
+- 当时排除的[设备电量页](progress.md#peripheral-battery)已按用户后续要求接入，只读外设。独立 AI 对话页和独立翻译页继续排除。**视频录制已由用户 2026-12-17 晚新授权开始首批接入**（见[首批录屏记录](handoff.md#视频录制首批接入源码未打包)）。保留手动选择安装目录，生产入口支持单屏、多屏，不强加 `--secondary`。版本保持 0.9.3，按功能小粒度本地提交。上次打包、推送授权已用完。
 
 ## 本地搜索怎么接
 
