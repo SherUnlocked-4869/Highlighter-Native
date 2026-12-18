@@ -1,5 +1,19 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-4 剩余缺口：标注、鼠标高亮、空闲建议与分轨音频（源码，未入包）
+
+按开发清单回补 P1-4 未完成缺口，版本号仍为 0.9.3。**未启动应用、未实机录制/播放/标注/空闲分析/导出，未打包或推送；未运行 UI/全仓测试、CI、自动化，只做离线编译、宿主定向单测与合成素材的本机 FFmpeg 滤镜语法校验。**
+
+- `82a8ca9`　[录制设置](../apps/host/src/settings/recording.rs)与[录制引擎](../apps/host/src/recording.rs)：新增 `cursor_highlight`（默认关闭）；「鼠标高亮」开关在录制参数中可选，录制中修改只影响下一次；`CursorSpace` 按显示器、窗口 DWM 扩展边框（回退 `GetWindowRect`）或区域选区偏移计算光标帧坐标，每帧送入 FFmpeg 前在 BGRA 帧上绘制黄色圆环/中心点/淡光晕；新增像素与边缘裁剪单测。
+- `82a8ca9`　**分轨保留**：[recording.rs](../apps/host/src/recording.rs)与[projects.rs](../apps/host/src/recording/projects.rs)：正常完成或恢复时把实际使用的系统/麦克风分轨 WAV 复制到数据目录 `RecordingTracks/<项目键>/{system,mic}.wav`，项目写入 `system_track`/`microphone_track`（旧项目为空）；删除素材时清理对应分轨与空目录；无分轨时保持整体静音/音量回退。
+- `82a8ca9`　**编辑记录与播放器**：[projects.rs](../apps/host/src/recording/projects.rs) 的 `EditData` 扩展分轨静音/音量（默认 100）与 `annotations`（默认空），`save_project_edit_plan` 接收 `ExportAudio` 与 `TextAnnotation` 并校验音量 25–200%、标注 20 条/200 字符/起止/控制字符；[录屏工作台](../apps/ui/src/home/recording.rs)有分轨时显示系统音轨/麦克风音轨各自静音与 50–200% 音量循环，新增标注输入、添加（当前位置起 3 秒）、删除与当前播放位置标注预览；参数区新增鼠标高亮开关；说明、Ctrl+K 搜索与定位同步。
+- `82a8ca9`　**空闲建议与导出**：[projects.rs](../apps/host/src/recording/projects.rs) 新增 `suggest_idle_segments`（检查 `freezedetect` 滤镜，`freezedetect=n=0.005:d=<secs>` 分析 ≥min_ms 静止片段，解析 start/end 日志并以探测时长闭合未结束片段）与播放器「分析空闲片段」后台任务、结果列表、设为裁剪起止（跳过空闲并校验区间）；`export_project` 支持分轨 `filter_complex` 混音（48 kHz 立体声、增益、单轨 `alimiter` / 双轨 `amix`+限幅）、全部静音 `-an`、旧项目整体音轨回退；标注 `drawtext` 转义、时间裁剪、字体回退（`msyh.ttc`/`msyhbd.ttc`/`simhei.ttf`/`arial.ttf`）、`-vf` 或与混音合并的 `filter_complex`、GIF 滤镜前置及 `drawtext`/字体缺失提示。
+- `82a8ca9`　**三语与单测**：补充 24 条三语新文案（含录制说明更新）；新增标注转义与裁剪时间、音频混音滤镜/音量、`freezedetect` 解析与滤镜名解析、鼠标高亮像素测试。
+
+**有限检查**　`cargo check -p platform-win --offline`、`cargo check -p highlighter-host --lib --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有 30 条未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**11 passed / 0 failed**；本机 FFmpeg 8.1.1 对合成素材验证 drawtext 转义、双音轨混音+标注 MP4、单轨混音 WebM、GIF 标注链与 `freezedetect` 命令均成功输出。未运行 UI 单测、实机录制/播放/导出或应用启动。
+
+**未完成 / 待确认**　鼠标高亮在 WGC 画面与窗口 DWM 扩展边框、多屏/混合 DPI、区域选区下的对位与渲染效果，分轨体积与长录复制耗时、真实分轨播放/混音导出，标注在成片中的位置/字号/长文本（导出按单行，换行符替换为空格）与预览一致性，空闲检测阈值/性能与跳过裁剪边界，旧项目兼容及分轨清理均待实机确认。**P0–P2 清单项源码均已接入；等待用户实机反馈与外部资源确认（FFmpeg/Everything 分发资源、更新发布源与签名证书）。**
+
 ## 2026-12-18 · P2-3 更新渠道、签名与许可（源码，未入包）
 
 按开发清单完成 P2-3，版本号仍为 0.9.3。**未启动应用、未联网检查更新或运行安装包，未打包或推送；未运行 UI/全仓测试、CI、自动化，只做离线编译、定向宿主单测与许可收集校验。发布源和签名证书/私钥未落实，仓库不包含更新地址或密钥。**
