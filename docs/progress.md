@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+<a id="dropdown-consistency"></a>
+## 2026-12-18 · 搜索排序与录屏工作台下拉框统一（源码，未制包）
+
+**用户反馈**　搜索窗口底部的排序下拉框没有和其他地方的下拉框保持一致；录屏工作台也有同样问题。按用户提示，以截图历史页面的「全部来源」下拉框为参考。版本仍为 0.9.3。
+
+- `0375a9d`　[共用选择器](../apps/ui/src/home/filter_popup.rs)与[home 导出](../apps/ui/src/home.rs)：参考控件是 `filter_popup::Picker`（`button` + 锚定浮层）。本次将 `Picker` 及 `Key`/`Choice` 提为 `pub(crate)` 并从 `home` 导出，开放 `new`/`close`；保留原 `button` 默认单下箭头行为，把内部实现抽为 `button_with_indicator`，新增 `sort_button` 与 `Indicator::Sort`，新增 `is_open` 供窗口判断菜单是否打开。搜索窗口排序因此复用与「全部来源」相同的触发器尺寸/圆角/底色/展开悬停焦点态、浮层宽度/翻转/勾选/键盘与点外关闭；仅尾部指示改为两个 Segoe Fluent Icons 尖角箭头，当前方向用 `Tones.link`（即面板 `accent`），另一方向用 `Tones.secondary` 35% 淡化，深浅主题与高对比沿用现有色调。
+- 同提交　[本地搜索窗口](../apps/ui/src/local_search.rs)：`Search` 持有 `Picker`；底部排序从裸文本与 `toolbar::choose` 原生菜单改为 `sort_button`，触发器只显示当前排序字段（默认「修改时间」）+ 上下双箭头高亮，点击展开原有八种排序的锚定浮层并勾选当前项。`set_sort_mode` 仍保存排序并重查、按路径恢复已加载范围选中项；菜单打开时窗口根键处理让位给 Picker，选择后焦点回到搜索框；`dismiss`/失焦与 `on_deactivate` 关闭菜单。上一轮的关闭叉移除、Esc 层叠关闭与输入框内清空保留。
+- 同提交　[录屏工作台](../apps/ui/src/home/recording.rs)：`recording::Page` 持有 `Picker`；录制参数与声音区的六个下拉框（帧率、画质、倒计时、系统音量、麦克风设备、麦克风音量）由 `option_control` + 原生 `toolbar::choose` 改为 `self.picker.button`，复用「全部来源」同款触发器与浮层；选项用数字/设备 ID/质量键等稳定键提交并按原校验回写设置，保留录制中禁止改麦克风设备的提示与麦克风缺失项的当前显示。删除原 `choose_frame_rate`/`choose_quality`/`choose_countdown`/`choose_gain`/`choose_microphone` 五个原生 choose 方法，离开页面时关闭菜单。录制剪辑（编辑）子页不在「录屏工作台」标题范围，未改其控件。
+- **检查范围**　`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（29 条既有未使用警告，`local_search.rs`、`recording.rs`、`filter_popup.rs` 无新警告），`git diff --check` 通过。未运行单测、UI 自动化或其他测试，未启动应用、未实机截图、未制包或推送；23:00 的 0.9.3 Setup 与已有安装不含本改动。
+- **待确认**　用户自行安装重新构建的版本后实机确认：搜索窗口排序触发器与「全部来源」同款外观、点击弹出应用内锚定浮层（非系统菜单）、升序/降序箭头高亮和字段名正确、选择后结果重排且搜索框可继续输入、Esc/点外关闭与方向键/Enter 可用；录屏工作台六个下拉框外观与浮层一致、选择正确保存并生效、录制中麦克风设备提示保留、菜单可键盘/点外/Esc 关闭，离开页面不残留。深色与高对比主题效果待确认。
+
 <a id="local-search-appearance-setup"></a>
 ## 2026-12-18 23:00 · 本地搜索外观反馈并入 0.9.3 x64 Setup
 
