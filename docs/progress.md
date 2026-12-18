@@ -1,5 +1,19 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P2-3 更新渠道、签名与许可（源码，未入包）
+
+按开发清单完成 P2-3，版本号仍为 0.9.3。**未启动应用、未联网检查更新或运行安装包，未打包或推送；未运行 UI/全仓测试、CI、自动化，只做离线编译、定向宿主单测与许可收集校验。发布源和签名证书/私钥未落实，仓库不包含更新地址或密钥。**
+
+- `b276cc9`　[更新模块](../apps/host/src/update.rs)：更新源偏好 `UpdateSource`（HTTPS、无凭据/参数/片段、≤2048 字节，随备份/重置）；清单 schema 1 校验版本、HTTPS 下载地址、SHA-256、大小（≤512 MiB）、必填签名证书 SHA-256 指纹与说明，拒绝未知字段；WinHTTP 检查无重定向/Cookie/认证，清单上限 64 KiB；数字版本比较，仅更高版本提示更新。
+- `b276cc9`　**续传与校验**：安装包下载到数据目录 `updates/Highlighter-Native-Setup-<version>-x64.exe`，先写 `.part`，已有部分文件用 `Range` 续传，服务器返回 200 时重写、416 时重来，网络中断保留 `.part`；完成后校验大小、SHA-256、`WinVerifyTrustEx` 代码签名与叶证书 SHA-256 指纹；失败删除 `.part` 且不安装；已校验最终文件可复用。
+- `b276cc9`　**界面与安装交接**：[关于页](../apps/ui/src/home/about.rs)与[三语表](../crates/platform-win/src/locale/update.rs)新增软件更新区（更新源、保存并检查、版本状态/说明、下载校验、安装）；未配置更新源明确提示不联网及发布源/签名证书未落实。宿主经私有管道收到安装请求后再次校验；录制中或迁移/备份/数据请求未完成时暂缓并提示；安全时确认后优雅退出、释放单实例锁并以普通 `ShellExecuteW("open")` 启动安装程序（保留手动选目录，不强制重启），失败提示手动运行。
+- `b276cc9`　**许可核对**：新增 `geo-types 0.7.19` Apache-2.0/MIT（锁定提交 `981be9f`）与 `seahash 4.1.0` MIT（锁定提交 `94b632a` 的后继补许可提交 `3088c5c9`）独立许可文件并写入 `tools/setup/licenses/sources.json` 校验值；`collect-notices.ps1` 输出 **284 个 crate、211 份文本、0 项缺失**（此前 210 份文本且两包缺失）。
+- `b276cc9`　**离线单测**：清单字段/HTTPS/哈希/指纹/大小与未知字段拒绝、版本比较、更新源 URL 规则、安装包路径与 `.part` 命名、未签名文件签名拒绝（4 项）。
+
+**有限检查**　`cargo check -p platform-win --offline`、`cargo check -p highlighter-host --lib --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有 30 条未使用代码警告）；`cargo test -p highlighter-host --lib update:: --offline`：**4 passed / 0 failed**；`cargo test -p highlighter-host --lib settings::data --offline`：**4 passed / 0 failed**；`collect-notices.ps1 -OutputDirectory .tmp-p23/notices` 输出 284 crates / 211 texts 且无缺失告警。未运行 UI 单测、真实网络检查/下载/续传、签名安装包或安装程序。
+
+**未完成 / 待确认**　发布源与签名证书/私钥未落实，当前未签名构建无法通过证书指纹校验；真实签名包的 Authenticode 校验与指纹提取、HTTPS 检查/重定向拒绝、200/206/416 续传与中断重试、校验失败不安装、录制或迁移/备份期间暂缓安装、退出宿主后启动安装程序与手动选目录、关于页三语布局均待实机确认。`seahash` 许可文本取自锁定提交下一提交，`sources.json` 按锁定提交匹配；未重新打包验证声明文件。**P0–P2 清单项已完成；下一项回补 P1-4 未完成缺口（标注、鼠标效果、空闲片段建议、分轨音频编辑）。**
+
 ## 2026-12-18 · P2-2 多语言收尾（源码，未入包）
 
 按开发清单从 P2-2 收敛三语界面与底层提示，版本号仍为 0.9.3。**未启动应用、未实机切换语言或操作页面，未打包或推送；未运行 UI/全仓测试、CI、自动化，只做离线编译。**
