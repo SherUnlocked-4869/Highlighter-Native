@@ -1636,20 +1636,26 @@ pub fn video_thumbnail(
     Ok(bytes)
 }
 
-/// A frame-streaming FFmpeg session for the built-in player. Frames arrive as
-/// complete PNG documents; seeking replaces the session so stale frames can
-/// never be delivered to the new position.
+/// Complete, top-down BGRA pixels ready for GPUI's RenderImage.
+pub struct PreviewFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// The reader decodes before publishing. Keep only the newest frame and
+/// replace the whole session on seek, including its pending frame.
 pub struct PlayerSession {
     child: Child,
     audio_thread: Option<thread::JoinHandle<()>>,
     stop_audio: Arc<AtomicBool>,
     audio_failed: Arc<AtomicBool>,
-    latest: Arc<Mutex<Option<Vec<u8>>>>,
+    latest: Arc<Mutex<Option<PreviewFrame>>>,
     finished: Arc<AtomicBool>,
     reader: Option<thread::JoinHandle<()>>,
 }
 impl PlayerSession {
-    pub fn take_latest(&self) -> Option<Vec<u8>> {
+    pub fn take_latest(&self) -> Option<PreviewFrame> {
         self.latest.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
     pub fn finished(&self) -> bool {
@@ -1678,44 +1684,47 @@ impl Drop for PlayerSession {
         self.stop();
     }
 }
-fn read_exact_or_end(reader: &mut impl Read, buffer: &mut [u8]) -> bool {
-    let mut offset = 0usize;
-    while offset < buffer.len() {
-        match reader.read(&mut buffer[offset..]) {
-            Ok(0) => return false,
-            Ok(count) => offset += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
-        }
-    }
-    true
-}
-fn read_png_frame(reader: &mut impl Read) -> Option<Vec<u8>> {
+fn read_preview_frame(reader: &mut impl Read) -> Option<PreviewFrame> {
+    // Preview is at most 1920 × 720 before up to 20% padding on each side.
+    const LIMIT: usize = 16 * 1024 * 1024;
     let mut signature = [0u8; 8];
-    if !read_exact_or_end(reader, &mut signature) || signature != PNG_SIGNATURE {
+    reader.read_exact(&mut signature).ok()?;
+    if signature != PNG_SIGNATURE {
         return None;
     }
     let mut frame = Vec::with_capacity(64 * 1024);
     frame.extend_from_slice(&signature);
     loop {
         let mut header = [0u8; 8];
-        if !read_exact_or_end(reader, &mut header) {
-            return None;
-        }
+        reader.read_exact(&mut header).ok()?;
         let length = u32::from_be_bytes(header[0..4].try_into().ok()?) as usize;
-        if length > 32 * 1024 * 1024 {
-            return None;
-        }
-        let mut body = vec![0u8; length + 4];
-        if !read_exact_or_end(reader, &mut body) {
+        if frame.len() + length + 12 > LIMIT {
             return None;
         }
         frame.extend_from_slice(&header);
-        frame.extend_from_slice(&body);
+        let offset = frame.len();
+        frame.resize(offset + length + 4, 0);
+        reader.read_exact(&mut frame[offset..]).ok()?;
         if &header[4..8] == b"IEND" {
-            return Some(frame);
+            break;
         }
     }
+    let mut png = png::Decoder::new_with_limits(io::Cursor::new(frame), png::Limits { bytes: LIMIT })
+        .read_info()
+        .ok()?;
+    if png.output_color_type() != (png::ColorType::Rgba, png::BitDepth::Eight) {
+        return None;
+    }
+    let size = png.output_buffer_size()?;
+    if size > LIMIT {
+        return None;
+    }
+    let mut bgra = vec![0; size];
+    let info = png.next_frame(&mut bgra).ok()?;
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some(PreviewFrame { width: info.width, height: info.height, bgra })
 }
 pub struct PreviewEffects<'a> {
     pub canvas: Presentation,
@@ -1792,7 +1801,9 @@ pub fn start_player(
     } else {
         command.args(["-frames:v", "1", "-vf", &scale]);
     }
-    command.args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"]);
+    command.args([
+        "-f", "image2pipe", "-vcodec", "png", "-pix_fmt", "rgba", "-compression_level", "1", "pipe:1",
+    ]);
     if sound {
         command.args([
             "-map",
@@ -1842,14 +1853,14 @@ pub fn start_player(
         let _ = child.wait();
         return Err("无法启动播放器");
     };
-    let latest: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let latest = Arc::new(Mutex::new(None));
     let finished = Arc::new(AtomicBool::new(false));
     let thread_latest = latest.clone();
     let thread_finished = finished.clone();
     let reader = match thread::Builder::new()
         .name("highlighter-player".into())
         .spawn(move || {
-            while let Some(frame) = read_png_frame(&mut stdout) {
+            while let Some(frame) = read_preview_frame(&mut stdout) {
                 *thread_latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
             }
             thread_finished.store(true, Ordering::Release);

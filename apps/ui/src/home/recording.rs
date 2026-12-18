@@ -54,7 +54,7 @@ struct PlayerState {
     start_ms: u64,
     play_started: Option<Instant>,
     session: Option<host_recording::PlayerSession>,
-    image: Option<Arc<gpui::Image>>,
+    image: Option<Arc<gpui::RenderImage>>,
     loading: bool,
     error: Option<String>,
     bar_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -94,6 +94,12 @@ struct PlayerState {
 }
 
 impl PlayerState {
+    fn clear_image(&mut self, cx: &mut gpui::App) {
+        if let Some(old) = self.image.take() {
+            cx.drop_image(old, None);
+        }
+    }
+
     fn changed(&mut self) {
         self.dirty = Some(Instant::now());
         self.save_error = None;
@@ -478,6 +484,9 @@ impl Page {
         self.hit_label = None;
         self.hit_pending.set(false);
         self.cancel_player_export();
+        if let Some(p) = self.player.as_mut() {
+            p.clear_image(cx);
+        }
         if let Some(p) = self.player.as_mut()
             && p.save_error.is_some()
         {
@@ -486,7 +495,6 @@ impl Page {
             p.play_started = None;
             p.session = None;
             p.loading = false;
-            p.image = None;
             p.export_task = None;
             p.export_cancel = None;
             p.export_progress = None;
@@ -1255,7 +1263,8 @@ impl Page {
         player.position_ms = position;
         player.start_ms = position;
         player.play_started = None;
-        player.image = None;
+        // Keep this project's last complete frame until the new decoder
+        // publishes one. A seek or a clip boundary can take several ticks.
         player.loading = true;
         player.error = None;
         let path = player.path.clone();
@@ -1294,6 +1303,7 @@ impl Page {
         ) {
             Ok(session) => player.session = Some(session),
             Err(message) => {
+                player.clear_image(cx);
                 player.loading = false;
                 player.playing = false;
                 player.error = Some(message.to_owned());
@@ -1477,7 +1487,7 @@ impl Page {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay))
                     .await;
-                let alive = this.update_in(cx, |this, _w, cx| {
+                let alive = this.update_in(cx, |this, w, cx| {
                     if this
                         .player
                         .as_ref()
@@ -1499,20 +1509,28 @@ impl Page {
                         if session.audio_failed() {
                             player.error = Some("音频输出不可用，继续静音预览".into());
                         }
-                        if let Some(bytes) = session.take_latest() {
-                            player.image = Some(Arc::new(gpui::Image::from_bytes(
-                                gpui::ImageFormat::Png,
-                                bytes,
-                            )));
+                        // Read completion first so the final frame can't arrive
+                        // between an empty poll and deciding to end the session.
+                        let finished = session.finished();
+                        if let Some(frame) = session.take_latest()
+                            && let Some(pixels) = image::RgbaImage::from_raw(
+                                frame.width, frame.height, frame.bgra,
+                            )
+                        {
+                            let next = Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]));
+                            if let Some(old) = player.image.replace(next) {
+                                cx.drop_image(old, Some(w));
+                            }
                             player.loading = false;
                             if player.playing {
                                 player.play_started.get_or_insert_with(Instant::now);
                             } else {
                                 ended = true;
                             }
-                        } else if session.finished() {
-                            player.loading = false;
-                            if player.image.is_none() {
+                        } else if finished {
+                            if player.loading {
+                                player.clear_image(cx);
+                                player.loading = false;
                                 player.error = Some("无法读取预览画面，请尝试播放原片".to_owned());
                                 player.playing = false;
                             }
@@ -1848,12 +1866,16 @@ impl Page {
         };
         if player.playing {
             let position = player_position(player);
+            let pending = player.loading;
             if let Some(player) = self.player.as_mut() {
                 player.position_ms = position;
                 player.playing = false;
                 player.play_started = None;
                 player.session = None;
                 player.loading = false;
+            }
+            if pending {
+                self.player_seek_to(position, cx);
             }
             cx.notify();
             return;
@@ -1887,6 +1909,9 @@ impl Page {
             return;
         }
         self.cancel_player_export();
+        if let Some(p) = self.player.as_mut() {
+            p.clear_image(cx);
+        }
         self.player = None;
         self.player_tick = None;
         self.message = None;
@@ -1990,6 +2015,9 @@ impl Page {
                     .is_some_and(|player| player.project_id == id)
                 {
                     self.cancel_player_export();
+                    if let Some(p) = self.player.as_mut() {
+                        p.clear_image(cx);
+                    }
                     self.player = None;
                     self.player_tick = None;
                     cx.emit(EditorChanged);
