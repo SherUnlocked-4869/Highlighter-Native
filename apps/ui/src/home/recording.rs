@@ -6,8 +6,8 @@ use highlighter_host::{
     home::RECORD_TOGGLE_PAUSE,
     recording as host_recording,
     settings::recording::{
-        self as recording_settings, RecordingSettings, COUNTDOWNS, FRAME_RATES, QUALITY_LEVELS,
-        countdown_key, frame_rate_key, quality_key,
+        self as recording_settings, RecordingSettings, COUNTDOWNS, FRAME_RATES, GAIN_LEVELS,
+        QUALITY_LEVELS, countdown_key, frame_rate_key, gain_key, quality_key,
     },
 };
 use std::rc::Rc;
@@ -35,11 +35,7 @@ pub(super) struct Page {
 }
 
 fn idle_status() -> host_recording::Status {
-    host_recording::Status {
-        phase: host_recording::PHASE_IDLE,
-        elapsed_secs: 0,
-        error_code: 0,
-    }
+    host_recording::Status { phase: host_recording::PHASE_IDLE, ..Default::default() }
 }
 fn duration_text(seconds: u32) -> String {
     let h = seconds / 3600;
@@ -166,7 +162,9 @@ impl Page {
             "开始录制" | "停止录制" | "当前状态" => "当前状态",
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
             "最近录制" => "最近录制",
-            "帧率" | "画质" | "倒计时" | "录制参数" => "录制参数",
+            "帧率" | "画质" | "倒计时" | "录制参数" | "系统声音" | "系统音量" | "麦克风"
+            | "麦克风音量" => "录制参数",
+            "实际保留音轨" => "当前状态",
             "录制目标" | "录制目标（显示器）" | "录制窗口" => "录制目标",
             _ => name,
         };
@@ -186,8 +184,7 @@ impl Page {
             self.status_known = false;
             return;
         }
-        let (phase, elapsed_secs, error_code) = host_recording::unpack(packed);
-        self.status = host_recording::Status { phase, elapsed_secs, error_code };
+        self.status = host_recording::unpack(packed);
         self.status_known = true;
         if self.status.phase == host_recording::PHASE_IDLE {
             if let Some(output) = recording_settings::last_output() {
@@ -334,6 +331,30 @@ impl Page {
         self.save_settings(next, cx);
     }
 
+    fn toggle_audio_microphone(&mut self, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        next.audio_microphone = !self.settings.audio_microphone;
+        self.save_settings(next, cx);
+    }
+
+    fn choose_gain(&mut self, microphone: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let current_gain = if microphone {
+            self.settings.audio_microphone_gain
+        } else {
+            self.settings.audio_system_gain
+        };
+        let labels: Vec<&str> = GAIN_LEVELS.iter().map(|gain| gain_key(*gain)).collect();
+        let current = GAIN_LEVELS.iter().position(|gain| *gain == current_gain).unwrap_or(0);
+        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else { return };
+        let mut next = self.settings.clone();
+        if microphone {
+            next.audio_microphone_gain = GAIN_LEVELS[index];
+        } else {
+            next.audio_system_gain = GAIN_LEVELS[index];
+        }
+        self.save_settings(next, cx);
+    }
+
     fn start_recording(&mut self, cx: &mut Context<Self>) {
         if self.status.active() {
             self.message = Some(tr("已有录制正在进行").to_owned());
@@ -381,8 +402,7 @@ impl Page {
             self.message = None;
             self.status = host_recording::Status {
                 phase: host_recording::PHASE_STARTING,
-                elapsed_secs: 0,
-                error_code: 0,
+                ..Default::default()
             };
             self.status_known = true;
         }
@@ -417,8 +437,7 @@ impl Page {
         if answer == 0 {
             self.message = Some(tr("录制状态不可用").to_owned());
         } else {
-            let (phase, elapsed_secs, error_code) = host_recording::unpack(answer);
-            self.status = host_recording::Status { phase, elapsed_secs, error_code };
+            self.status = host_recording::unpack(answer);
             self.status_known = true;
             self.message = None;
         }
@@ -520,6 +539,12 @@ impl Render for Page {
             _ => tr("未录制").to_owned(),
         };
         let timer = duration_text(self.status.elapsed_secs);
+        let audio_line = self
+            .status
+            .audio_known
+            .then(|| tr(host_recording::audio_tracks_key(self.status.audio_tracks)).to_owned());
+        let audio_warning = (self.status.audio_known && self.status.audio_warning != 0)
+            .then(|| tr(host_recording::audio_warning_key(self.status.audio_warning)).to_owned());
         let target_ready = if self.target_window {
             self.selected_window != 0
                 && self.windows.iter().any(|window| window.handle == self.selected_window)
@@ -577,7 +602,11 @@ impl Render for Page {
                                     || (self.status.phase == host_recording::PHASE_PAUSED
                                         && self.status.error_code != 0),
                                 |d| d.text_color(rgb(0xb42318)),
-                            )),
+                            ))
+                            .when_some(audio_line, |column, line| column.child(note(line)))
+                            .when_some(audio_warning, |column, warning| {
+                                column.child(note(warning).text_color(rgb(0xb42318)))
+                            }),
                     )
                     .child(
                         div()
@@ -851,11 +880,45 @@ impl Render for Page {
             .child(
                 toolbar::entry(false)
                     .child(icon("\u{e8d6}"))
-                    .child(general::label("系统声音", "通过 WASAPI 回环录制默认播放设备；不含麦克风/混音，失败时回退无声"))
+                    .child(general::label("系统声音", "通过 WASAPI 回环录制默认播放设备；可单独使用或与麦克风混合，失败时保留可用音轨"))
                     .child(
                         switch("record-system-audio", "系统声音", self.settings.audio_system)
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_audio_system(cx))),
+                    ),
+            )
+            .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e8d6}"))
+                    .child(general::label("系统音量", "系统声音增益；100% 为原始音量"))
+                    .child(
+                        Self::option_control(
+                            "record-system-gain",
+                            tr(gain_key(self.settings.audio_system_gain)),
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.choose_gain(false, w, cx))),
+                    ),
+            )
+            .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e720}"))
+                    .child(general::label("麦克风", "默认关闭；启用后仅在开始录制时采集默认输入设备，可与系统声音混合"))
+                    .child(
+                        switch("record-microphone", "麦克风", self.settings.audio_microphone)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_audio_microphone(cx))),
+                    ),
+            )
+            .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e720}"))
+                    .child(general::label("麦克风音量", "麦克风增益；100% 为原始音量"))
+                    .child(
+                        Self::option_control(
+                            "record-mic-gain",
+                            tr(gain_key(self.settings.audio_microphone_gain)),
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.choose_gain(true, w, cx))),
                     ),
             )
             .child(
@@ -870,7 +933,7 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
-            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与系统声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启，可在本页关闭）；不含麦克风或混音，采集失败时会回退为无声视频。录制项目、剪辑导出与音频轨道编辑暂未接入。"))
+            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目、剪辑导出与音频轨道编辑暂未接入。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
         let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
@@ -928,7 +991,7 @@ impl Render for Page {
             .flex_col()
             .gap(px(10.))
             .track_focus(&self.focus)
-            .child(note("先选择显示器或窗口、帧率、画质、系统声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音可选。"))
+            .child(note("先选择显示器或窗口、帧率、画质、声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音与麦克风可选，支持混音。"))
             .when_some(self.message.clone(), |page, message| {
                 page.child(div().px(px(4.)).child(note(message).text_color(rgb(0xb42318))))
             })

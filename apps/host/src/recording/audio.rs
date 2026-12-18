@@ -1,82 +1,134 @@
-//! Optional WASAPI loopback capture for the recording engine. Any failure is
-//! returned to the caller so the video can still be finalized without audio.
+//! Optional WASAPI capture and FFmpeg mixing for the recording engine. Any
+//! per-track failure is returned to the caller so the video and the remaining
+//! audio tracks can still be finalized.
 use std::{
     fs::File,
     io::{Seek, SeekFrom, Write},
-    path::Path,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     ptr::null_mut,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows::Win32::{
     Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
         IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-        eConsole, eRender,
+        eCapture, eConsole, eRender,
     },
     System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     },
 };
+use super::ActiveClock;
 
 const SILENCE_STEP: usize = 16 * 1024;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MIX_RATE: u32 = 48_000;
 
-/// Capture the default render endpoint in loopback mode into a WAV file. Run
-/// on a dedicated thread; failures leave the caller to publish video only.
-pub(super) fn loopback(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    System,
+    Microphone,
+}
+
+impl Source {
+    pub(super) fn bit(self) -> u8 {
+        match self {
+            Self::System => 1,
+            Self::Microphone => 2,
+        }
+    }
+    fn debug_name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Microphone => "microphone",
+        }
+    }
+}
+
+pub(super) struct MixTrack {
+    pub path: PathBuf,
+    pub gain: u32,
+    pub source: Source,
+}
+
+/// Capture one default endpoint (render loopback or microphone) into a WAV
+/// file. Run on a dedicated thread; failures leave the caller to publish the
+/// video and any remaining tracks.
+pub(super) fn capture(
     wav_path: &Path,
+    source: Source,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    clock: Arc<ActiveClock>,
 ) -> Result<(), String> {
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     if !initialized {
         return Err("CoInitializeEx failed".to_owned());
     }
-    let result = capture(wav_path, stop, paused);
+    let result = capture_endpoint(wav_path, source, stop, paused, clock);
     unsafe { CoUninitialize() };
     result
 }
 
-fn capture(wav_path: &Path, stop: Arc<AtomicBool>, paused: Arc<AtomicBool>) -> Result<(), String> {
+fn capture_endpoint(
+    wav_path: &Path,
+    source: Source,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    clock: Arc<ActiveClock>,
+) -> Result<(), String> {
+    let name = source.debug_name();
+    let endpoint = match source {
+        Source::System => eRender,
+        Source::Microphone => eCapture,
+    };
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|e| format!("enumerator: {e}"))?;
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-        .map_err(|e| format!("render endpoint: {e}"))?;
+            .map_err(|e| format!("{name} enumerator: {e}"))?;
+    let device = unsafe { enumerator.GetDefaultAudioEndpoint(endpoint, eConsole) }
+        .map_err(|e| format!("{name} endpoint: {e}"))?;
     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|e| format!("audio client: {e}"))?;
-    let format_ptr = unsafe { client.GetMixFormat() }.map_err(|e| format!("mix format: {e}"))?;
+        .map_err(|e| format!("{name} audio client: {e}"))?;
+    let format_ptr = unsafe { client.GetMixFormat() }
+        .map_err(|e| format!("{name} mix format: {e}"))?;
     if format_ptr.is_null() {
-        return Err("empty mix format".to_owned());
+        return Err(format!("{name} empty mix format"));
     }
     let format = unsafe { *format_ptr };
     let block_align = format.nBlockAlign.max(1) as usize;
-    let rate = format.nSamplesPerSec.max(1);
     let average_rate = format.nAvgBytesPerSec.max(1);
     let format_len = size_of::<WAVEFORMATEX>() + format.cbSize as usize;
     if format_len > 4096 {
-        return Err("unreasonable audio format".to_owned());
+        return Err(format!("{name} unreasonable audio format"));
     }
-    let format_bytes = unsafe { std::slice::from_raw_parts(format_ptr.cast::<u8>(), format_len) }.to_vec();
+    let format_bytes =
+        unsafe { std::slice::from_raw_parts(format_ptr.cast::<u8>(), format_len) }.to_vec();
+    let stream_flags = match source {
+        Source::System => AUDCLNT_STREAMFLAGS_LOOPBACK,
+        Source::Microphone => 0,
+    };
     if let Err(error) = unsafe {
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            stream_flags,
             10_000_000,
             0,
             format_ptr,
             None,
         )
     } {
-        return Err(format!("loopback init: {error}"));
+        return Err(format!("{name} init: {error}"));
     }
     let capture: IAudioCaptureClient = unsafe { client.GetService() }
-        .map_err(|e| format!("capture service: {e}"))?;
-    let mut file = File::create(wav_path).map_err(|e| format!("create wav: {e}"))?;
+        .map_err(|e| format!("{name} capture service: {e}"))?;
+    let mut file = File::create(wav_path).map_err(|e| format!("{name} create wav: {e}"))?;
     let mut header = Vec::with_capacity(28 + format_bytes.len());
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&0u32.to_le_bytes());
@@ -85,56 +137,42 @@ fn capture(wav_path: &Path, stop: Arc<AtomicBool>, paused: Arc<AtomicBool>) -> R
     header.extend_from_slice(&format_bytes);
     header.extend_from_slice(b"data");
     header.extend_from_slice(&0u32.to_le_bytes());
-    file.write_all(&header).map_err(|e| format!("wav header: {e}"))?;
+    file.write_all(&header).map_err(|e| format!("{name} wav header: {e}"))?;
     let data_size_pos = 24u64 + format_bytes.len() as u64;
     let mut data_len = 0u64;
-    unsafe { client.Start() }.map_err(|e| format!("audio start: {e}"))?;
-    let mut active_since = Instant::now();
-    let mut accumulated = Duration::ZERO;
-    let mut paused_at: Option<Instant> = None;
+    unsafe { client.Start() }.map_err(|e| format!("{name} start: {e}"))?;
     loop {
         if stop.load(Ordering::Acquire) {
             break;
         }
         if paused.load(Ordering::Acquire) {
-            if paused_at.is_none() {
-                accumulated = accumulated.saturating_add(active_since.elapsed());
-                paused_at = Some(Instant::now());
-            }
-            drain(&capture, &mut data_len, &mut file, block_align, false)?;
+            drain(&capture, &mut data_len, &mut file, block_align, false, name)?;
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        if paused_at.take().is_some() {
-            active_since = Instant::now();
-        }
-        drain(&capture, &mut data_len, &mut file, block_align, true)?;
-        let active_elapsed = accumulated + active_since.elapsed();
+        drain(&capture, &mut data_len, &mut file, block_align, true, name)?;
+        let target = clock.elapsed().saturating_sub(Duration::from_millis(8));
         let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
-        let target = active_elapsed.saturating_sub(Duration::from_millis(8));
         if target > written + Duration::from_millis(45) {
-            let gap = target - written;
-            pad_silence(&mut file, &mut data_len, block_align, average_rate, gap)?;
+            pad_silence(&mut file, &mut data_len, block_align, average_rate, target - written)?;
         }
         thread::sleep(Duration::from_millis(5));
     }
     let _ = unsafe { client.Stop() };
-    let total_active = accumulated
-        + if paused_at.is_some() { Duration::ZERO } else { active_since.elapsed() };
+    let total_active = clock.elapsed();
     let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
     if total_active > written + Duration::from_millis(45) {
-        let gap = total_active - written;
-        pad_silence(&mut file, &mut data_len, block_align, average_rate, gap)?;
+        pad_silence(&mut file, &mut data_len, block_align, average_rate, total_active - written)?;
     }
-    let file_len = file.seek(SeekFrom::End(0)).map_err(|e| format!("wav end: {e}"))?;
-    file.seek(SeekFrom::Start(4)).map_err(|e| format!("wav riff seek: {e}"))?;
+    let file_len = file.seek(SeekFrom::End(0)).map_err(|e| format!("{name} wav end: {e}"))?;
+    file.seek(SeekFrom::Start(4)).map_err(|e| format!("{name} wav riff seek: {e}"))?;
     file.write_all(&((file_len.saturating_sub(8)) as u32).to_le_bytes())
-        .map_err(|e| format!("wav riff size: {e}"))?;
-    file.seek(SeekFrom::Start(data_size_pos)).map_err(|e| format!("wav data seek: {e}"))?;
+        .map_err(|e| format!("{name} wav riff size: {e}"))?;
+    file.seek(SeekFrom::Start(data_size_pos))
+        .map_err(|e| format!("{name} wav data seek: {e}"))?;
     file.write_all(&(data_len.min(u64::from(u32::MAX)) as u32).to_le_bytes())
-        .map_err(|e| format!("wav data size: {e}"))?;
-    file.flush().map_err(|e| format!("wav flush: {e}"))?;
-    let _ = rate;
+        .map_err(|e| format!("{name} wav data size: {e}"))?;
+    file.flush().map_err(|e| format!("{name} wav flush: {e}"))?;
     Ok(())
 }
 
@@ -144,9 +182,11 @@ fn drain(
     file: &mut File,
     block_align: usize,
     write_audio: bool,
+    name: &str,
 ) -> Result<(), String> {
     loop {
-        let next = unsafe { capture.GetNextPacketSize() }.map_err(|e| format!("packet size: {e}"))?;
+        let next = unsafe { capture.GetNextPacketSize() }
+            .map_err(|e| format!("{name} packet size: {e}"))?;
         if next == 0 {
             return Ok(());
         }
@@ -154,7 +194,7 @@ fn drain(
         let mut frames = 0u32;
         let mut flags = 0u32;
         unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }
-            .map_err(|e| format!("get buffer: {e}"))?;
+            .map_err(|e| format!("{name} get buffer: {e}"))?;
         if write_audio
             && frames > 0
             && !data.is_null()
@@ -162,10 +202,11 @@ fn drain(
         {
             let bytes = (frames as usize).saturating_mul(block_align).min(16 * 1024 * 1024);
             let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
-            file.write_all(slice).map_err(|e| format!("write audio: {e}"))?;
+            file.write_all(slice).map_err(|e| format!("{name} write audio: {e}"))?;
             *data_len += bytes as u64;
         }
-        unsafe { capture.ReleaseBuffer(frames) }.map_err(|e| format!("release buffer: {e}"))?;
+        unsafe { capture.ReleaseBuffer(frames) }
+            .map_err(|e| format!("{name} release buffer: {e}"))?;
     }
 }
 
@@ -187,4 +228,101 @@ fn pad_silence(
         left -= step;
     }
     Ok(())
+}
+
+/// Mix the retained tracks to 48 kHz stereo with per-track gain, a shared
+/// limiter and libvorbis, copying the already encoded video stream.
+pub(super) fn mux(ffmpeg: &Path, video: &Path, tracks: &[MixTrack], output: &Path) -> bool {
+    if tracks.is_empty() {
+        return false;
+    }
+    let filter = mix_filter(tracks);
+    let mut command = Command::new(ffmpeg);
+    command
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
+        .arg("-i")
+        .arg(video);
+    for track in tracks {
+        command.arg("-i").arg(&track.path);
+    }
+    command
+        .args([
+            "-filter_complex",
+            &filter,
+            "-map",
+            "0:v:0",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "libvorbis",
+            "-q:a",
+            "5",
+        ])
+        .arg(output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command.status().map(|status| status.success()).unwrap_or(false)
+        && output.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
+}
+
+fn mix_filter(tracks: &[MixTrack]) -> String {
+    let mut filter = String::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let input = index + 1;
+        let gain = f64::from(track.gain) / 100.0;
+        filter.push_str(&format!(
+            "[{input}:a]aresample={MIX_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain:.3}[t{index}];"
+        ));
+    }
+    if tracks.len() == 1 {
+        filter.push_str("[t0]alimiter=limit=0.95:level=0[aout]");
+    } else {
+        for index in 0..tracks.len() {
+            filter.push_str(&format!("[t{index}]"));
+        }
+        filter.push_str(&format!(
+            "amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0[aout]",
+            tracks.len()
+        ));
+    }
+    filter
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(name: &str, gain: u32, source: Source) -> MixTrack {
+        MixTrack { path: PathBuf::from(name), gain, source }
+    }
+
+    #[test]
+    fn mix_filter_resamples_gains_and_limits_single_and_mixed_tracks() {
+        let single = [track("system.wav", 100, Source::System)];
+        let filter = mix_filter(&single);
+        assert!(filter.contains(
+            "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.000[t0]"
+        ));
+        assert!(filter.ends_with("[t0]alimiter=limit=0.95:level=0[aout]"));
+        assert!(!filter.contains("amix"));
+
+        let mixed = [
+            track("system.wav", 100, Source::System),
+            track("mic.wav", 150, Source::Microphone),
+        ];
+        let filter = mix_filter(&mixed);
+        assert!(filter.contains(
+            "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.000[t0];"
+        ));
+        assert!(filter.contains(
+            "[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.500[t1];"
+        ));
+        assert!(filter.ends_with(
+            "[t0][t1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0[aout]"
+        ));
+    }
 }

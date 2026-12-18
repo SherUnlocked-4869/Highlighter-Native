@@ -56,6 +56,13 @@ pub const ERROR_WINDOW_CLOSED: u8 = 7;
 pub const ERROR_WINDOW_MINIMIZED: u8 = 8;
 pub const ERROR_WINDOW_RESIZED: u8 = 9;
 pub const ERROR_WINDOW_BLOCKED: u8 = 10;
+pub const AUDIO_TRACK_SYSTEM: u8 = 1;
+pub const AUDIO_TRACK_MIC: u8 = 2;
+pub const AUDIO_WARNING_SYSTEM_FAILED: u8 = 1;
+pub const AUDIO_WARNING_MIC_FAILED: u8 = 2;
+pub const AUDIO_WARNING_ALL_FAILED: u8 = 3;
+pub const AUDIO_WARNING_MIX_FAILED: u8 = 4;
+pub const AUDIO_WARNING_MUX_FAILED: u8 = 5;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) const REGION_EXPIRED: &str = "区域录制选区已失效，请重新框选";
 pub(crate) const REGION_TOO_SMALL: &str = "区域录制选区至少需要 2 × 2 像素，请重新框选";
@@ -86,10 +93,31 @@ pub struct Status {
     pub phase: u8,
     pub elapsed_secs: u32,
     pub error_code: u8,
+    pub audio_tracks: u8,
+    pub audio_warning: u8,
+    pub audio_known: bool,
 }
 impl Status {
     pub fn active(&self) -> bool {
         matches!(self.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED | PHASE_STOPPING)
+    }
+}
+pub fn audio_tracks_key(tracks: u8) -> &'static str {
+    match tracks & (AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC) {
+        t if t == AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC => "实际保留音轨：系统声音 + 麦克风",
+        AUDIO_TRACK_SYSTEM => "实际保留音轨：系统声音",
+        AUDIO_TRACK_MIC => "实际保留音轨：麦克风",
+        _ => "实际保留音轨：无声",
+    }
+}
+pub fn audio_warning_key(code: u8) -> &'static str {
+    match code {
+        AUDIO_WARNING_SYSTEM_FAILED => "系统声音采集失败（权限或设备不可用），已保留其余可用音轨",
+        AUDIO_WARNING_MIC_FAILED => "麦克风采集失败（权限拒绝或设备断开），已保留其余可用音轨",
+        AUDIO_WARNING_ALL_FAILED => "系统声音与麦克风均未能采集，已保留无声视频",
+        AUDIO_WARNING_MIX_FAILED => "混音失败，已回退为单一音轨",
+        AUDIO_WARNING_MUX_FAILED => "音频合并失败，已保留无声视频",
+        _ => "",
     }
 }
 pub fn error_key(code: u8) -> &'static str {
@@ -109,17 +137,24 @@ pub fn error_key(code: u8) -> &'static str {
 }
 /// Pack phase, elapsed seconds and error code into the usize reply used by
 /// the existing host command channel.
-pub fn pack(phase: u8, elapsed_secs: u32, error_code: u8) -> usize {
-    let phase = usize::from(phase.clamp(1, 6));
-    let error = usize::from(error_code);
-    phase | ((elapsed_secs as usize) << 8) | (error << 40)
+pub fn pack(status: &Status) -> usize {
+    let phase = usize::from(status.phase.clamp(1, 6));
+    let elapsed = (status.elapsed_secs as usize) & 0xffff_ffff;
+    let error = usize::from(status.error_code);
+    let tracks = usize::from(status.audio_tracks & 3);
+    let warning = usize::from(status.audio_warning & 15);
+    let known = usize::from(status.audio_known);
+    phase | (elapsed << 8) | (error << 40) | (tracks << 48) | (warning << 50) | (known << 54)
 }
-pub fn unpack(value: usize) -> (u8, u32, u8) {
-    (
-        (value & 0xff) as u8,
-        ((value >> 8) & 0xffff_ffff) as u32,
-        ((value >> 40) & 0xff) as u8,
-    )
+pub fn unpack(value: usize) -> Status {
+    Status {
+        phase: (value & 0xff) as u8,
+        elapsed_secs: ((value >> 8) & 0xffff_ffff) as u32,
+        error_code: ((value >> 40) & 0xff) as u8,
+        audio_tracks: ((value >> 48) & 3) as u8,
+        audio_warning: ((value >> 50) & 15) as u8,
+        audio_known: ((value >> 54) & 1) != 0,
+    }
 }
 
 /// One-shot region selected in the screenshot window. Coordinates are
@@ -195,6 +230,46 @@ impl Default for Slot {
 }
 type SlotSync = (Mutex<Slot>, Condvar);
 
+/// Shared active-time clock for the video loop and every audio track, so all
+/// streams pause and resume on the same timeline.
+pub(super) struct ActiveClock {
+    state: Mutex<ClockState>,
+}
+struct ClockState {
+    accumulated: Duration,
+    active_since: Option<Instant>,
+}
+impl ActiveClock {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ClockState {
+                accumulated: Duration::ZERO,
+                active_since: Some(Instant::now()),
+            }),
+        }
+    }
+    pub(super) fn elapsed(&self) -> Duration {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.accumulated + state.active_since.map(|since| since.elapsed()).unwrap_or_default()
+    }
+    pub(super) fn pause(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(since) = state.active_since.take() {
+            state.accumulated = state.accumulated.saturating_add(since.elapsed());
+        }
+    }
+    pub(super) fn resume(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.active_since.is_none() {
+            state.active_since = Some(Instant::now());
+        }
+    }
+    fn finish(&self) -> Duration {
+        self.pause();
+        self.elapsed()
+    }
+}
+
 struct Recorder {
     status: Mutex<Status>,
     stop: Arc<AtomicBool>,
@@ -204,7 +279,7 @@ struct Recorder {
 fn recorder() -> &'static Recorder {
     static RECORDER: OnceLock<Recorder> = OnceLock::new();
     RECORDER.get_or_init(|| Recorder {
-        status: Mutex::new(Status { phase: PHASE_IDLE, elapsed_secs: 0, error_code: 0 }),
+        status: Mutex::new(Status { phase: PHASE_IDLE, ..Default::default() }),
         stop: Arc::new(AtomicBool::new(false)),
         paused: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
@@ -648,14 +723,16 @@ fn set_error(code: u8) {
     if let Ok(mut status) = recorder().status.lock() {
         status.phase = PHASE_ERROR;
         status.error_code = code;
+        status.audio_tracks = 0;
+        status.audio_warning = 0;
+        status.audio_known = false;
     }
 }
 pub fn status() -> Status {
-    recorder().status.lock().map(|s| s.clone()).unwrap_or(Status { phase: PHASE_ERROR, elapsed_secs: 0, error_code: 0 })
+    recorder().status.lock().map(|s| s.clone()).unwrap_or(Status { phase: PHASE_ERROR, ..Default::default() })
 }
 pub fn packed_status() -> usize {
-    let status = status();
-    pack(status.phase, status.elapsed_secs, status.error_code)
+    pack(&status())
 }
 fn begin_recording(rec: &'static Recorder) -> Result<(), &'static str> {
     {
@@ -674,7 +751,7 @@ fn reset_for_start(rec: &'static Recorder) {
     rec.stop.store(false, Ordering::Release);
     rec.paused.store(false, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
-        *status = Status { phase: PHASE_STARTING, elapsed_secs: 0, error_code: 0 };
+        *status = Status { phase: PHASE_STARTING, ..Default::default() };
     }
 }
 
@@ -691,26 +768,30 @@ fn spawn_worker(
             let result = run_recording(&target, settings, output.clone(), ffmpeg);
             if let Ok(mut status) = rec.status.lock() {
                 match result {
-                    Ok(RecordOutcome::Saved(elapsed)) => {
+                    Ok(RecordOutcome::Saved(elapsed, audio)) => {
                         status.phase = PHASE_IDLE;
                         status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
                         status.error_code = 0;
+                        apply_audio(&mut status, audio);
                         recording::set_last_output(&output);
                     }
-                    Ok(RecordOutcome::SavedWithError(elapsed, code)) => {
+                    Ok(RecordOutcome::SavedWithError(elapsed, code, audio)) => {
                         status.phase = PHASE_ERROR;
                         status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
                         status.error_code = code;
+                        apply_audio(&mut status, audio);
                         recording::set_last_output(&output);
                     }
                     Ok(RecordOutcome::Cancelled) => {
                         status.phase = PHASE_IDLE;
                         status.elapsed_secs = 0;
                         status.error_code = 0;
+                        apply_audio(&mut status, AudioOutcome::default());
                     }
                     Err(code) => {
                         status.phase = PHASE_ERROR;
                         status.error_code = code;
+                        apply_audio(&mut status, AudioOutcome::default());
                     }
                 }
             }
@@ -946,9 +1027,45 @@ pub fn shutdown() {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AudioOutcome {
+    tracks: u8,
+    warning: u8,
+    known: bool,
+}
+impl AudioOutcome {
+    fn reported(tracks: u8, warning: u8) -> Self {
+        Self { tracks, warning, known: true }
+    }
+}
+fn apply_audio(status: &mut Status, audio: AudioOutcome) {
+    status.audio_tracks = audio.tracks;
+    status.audio_warning = audio.warning;
+    status.audio_known = audio.known;
+}
+fn capture_warning(failed: u8, available: u8) -> u8 {
+    if failed == 0 {
+        return 0;
+    }
+    if available == 0 {
+        let both = AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC;
+        if failed & both == both {
+            AUDIO_WARNING_ALL_FAILED
+        } else if failed & AUDIO_TRACK_MIC != 0 {
+            AUDIO_WARNING_MIC_FAILED
+        } else {
+            AUDIO_WARNING_SYSTEM_FAILED
+        }
+    } else if failed & AUDIO_TRACK_MIC != 0 {
+        AUDIO_WARNING_MIC_FAILED
+    } else {
+        AUDIO_WARNING_SYSTEM_FAILED
+    }
+}
+
 enum RecordOutcome {
-    Saved(Duration),
-    SavedWithError(Duration, u8),
+    Saved(Duration, AudioOutcome),
+    SavedWithError(Duration, u8, AudioOutcome),
     Cancelled,
 }
 fn run_recording(
@@ -1144,8 +1261,19 @@ fn run_recording(
         "high" => "28",
         _ => "34",
     };
-    let audio_enabled = settings.audio_system;
-    let audio_wav = output.with_extension("audio.wav");
+    let audio_requests: Vec<(audio::Source, u32)> = {
+        let mut requests = Vec::new();
+        if settings.audio_system {
+            requests.push((audio::Source::System, settings.audio_system_gain));
+        }
+        if settings.audio_microphone {
+            requests.push((audio::Source::Microphone, settings.audio_microphone_gain));
+        }
+        requests
+    };
+    let audio_enabled = !audio_requests.is_empty();
+    let system_wav = output.with_extension("system.audio.wav");
+    let mic_wav = output.with_extension("mic.audio.wav");
     let video_path = if audio_enabled {
         output.with_extension("video.webm")
     } else {
@@ -1153,7 +1281,8 @@ fn run_recording(
     };
     let _ = fs::remove_file(&video_path);
     if audio_enabled {
-        let _ = fs::remove_file(&audio_wav);
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
     }
     let args = vec![
         "-y".to_owned(),
@@ -1211,7 +1340,8 @@ fn run_recording(
         let _ = capture.join();
         let _ = fs::remove_file(&output);
         let _ = fs::remove_file(&video_path);
-        let _ = fs::remove_file(&audio_wav);
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
         return Err(ERROR_ENCODER);
     };
     {
@@ -1222,23 +1352,42 @@ fn run_recording(
         }
     }
     let frame_time = Duration::from_secs_f64(1.0 / f64::from(fps));
+    let clock = Arc::new(ActiveClock::new());
     let paused = rec.paused.clone();
-    let audio_thread = if audio_enabled {
-        let wav = audio_wav.clone();
+    let mut audio_handles: Vec<(
+        audio::Source,
+        u32,
+        PathBuf,
+        thread::JoinHandle<Result<(), String>>,
+    )> = Vec::new();
+    let mut failed_capture: u8 = 0;
+    for (source, gain) in audio_requests {
+        let wav = match source {
+            audio::Source::System => system_wav.clone(),
+            audio::Source::Microphone => mic_wav.clone(),
+        };
         let stop_audio = stop.clone();
         let paused_audio = paused.clone();
-        thread::Builder::new()
-            .name("highlighter-wasapi".into())
-            .spawn(move || audio::loopback(&wav, stop_audio, paused_audio))
-            .ok()
-    } else {
-        None
-    };
-    let mut active_since = Instant::now();
-    let mut accumulated = Duration::ZERO;
-    let mut paused_at: Option<Instant> = None;
+        let clock_audio = clock.clone();
+        let path_for_thread = wav.clone();
+        let thread_name = match source {
+            audio::Source::System => "highlighter-wasapi-system",
+            audio::Source::Microphone => "highlighter-wasapi-mic",
+        };
+        match thread::Builder::new()
+            .name(thread_name.into())
+            .spawn(move || audio::capture(&path_for_thread, source, stop_audio, paused_audio, clock_audio))
+        {
+            Ok(handle) => audio_handles.push((source, gain, wav, handle)),
+            Err(_) => {
+                failed_capture |= source.bit();
+                let _ = fs::remove_file(&wav);
+            }
+        }
+    }
     let mut next = Instant::now();
     let mut last_report = Instant::now();
+    let mut clock_paused = false;
     let mut failure = None;
     let mut interrupt = None;
     let mut frames_written = 0u64;
@@ -1262,13 +1411,13 @@ fn run_recording(
             }
         }
         if paused.load(Ordering::Acquire) {
-            if paused_at.is_none() {
-                accumulated = accumulated.saturating_add(active_since.elapsed());
-                paused_at = Some(Instant::now());
+            if !clock_paused {
+                clock.pause();
+                clock_paused = true;
             }
             if last_report.elapsed() >= Duration::from_millis(200) {
                 last_report = Instant::now();
-                let secs = accumulated.as_secs().min(u64::from(u32::MAX)) as u32;
+                let secs = clock.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
                 if let Ok(mut status) = rec.status.lock() {
                     if matches!(status.phase, PHASE_RECORDING | PHASE_PAUSED) {
                         status.phase = PHASE_PAUSED;
@@ -1300,8 +1449,9 @@ fn run_recording(
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        if paused_at.take().is_some() {
-            active_since = Instant::now();
+        if clock_paused {
+            clock.resume();
+            clock_paused = false;
             next = Instant::now();
             if let Ok(mut status) = rec.status.lock() {
                 if status.phase == PHASE_PAUSED {
@@ -1351,7 +1501,7 @@ fn run_recording(
             stop.store(true, Ordering::Release);
             break;
         }
-        let elapsed = accumulated + active_since.elapsed();
+        let elapsed = clock.elapsed();
         if last_report.elapsed() >= Duration::from_millis(200) {
             last_report = Instant::now();
             if let Ok(mut status) = rec.status.lock() {
@@ -1363,8 +1513,7 @@ fn run_recording(
             next = Instant::now();
         }
     }
-    let elapsed = accumulated
-        + if paused_at.is_some() { Duration::ZERO } else { active_since.elapsed() };
+    let elapsed = clock.finish();
     if let Ok(mut status) = rec.status.lock() {
         status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
         if status.phase != PHASE_ERROR {
@@ -1376,80 +1525,92 @@ fn run_recording(
     drop(stdin);
     let encoded = child.wait().map(|status| status.success()).unwrap_or(false);
     let _ = capture.join();
-    let audio_ok = audio_thread
-        .and_then(|handle| handle.join().ok())
-        .and_then(Result::ok)
-        .is_some();
+    let mut ready_tracks: Vec<audio::MixTrack> = Vec::new();
+    for (source, gain, path, handle) in audio_handles {
+        let ok = matches!(handle.join(), Ok(Ok(())))
+            && fs::metadata(&path).map(|meta| meta.len() > 44).unwrap_or(false);
+        if ok {
+            ready_tracks.push(audio::MixTrack { path, gain, source });
+        } else {
+            failed_capture |= source.bit();
+            let _ = fs::remove_file(&path);
+        }
+    }
     if let Some(code) = failure {
         let _ = fs::remove_file(&video_path);
-        let _ = fs::remove_file(&audio_wav);
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
         let _ = fs::remove_file(&output);
         return Err(code);
     }
     if !encoded && frames_written == 0 {
         let _ = fs::remove_file(&video_path);
-        let _ = fs::remove_file(&audio_wav);
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
         return Ok(RecordOutcome::Cancelled);
     }
     if !encoded {
         let _ = fs::remove_file(&video_path);
-        let _ = fs::remove_file(&audio_wav);
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
         return Err(ERROR_ENCODER);
     }
     if !video_path.is_file() || fs::metadata(&video_path).map_or(true, |m| m.len() == 0) {
         let _ = fs::remove_file(&video_path);
-        let _ = fs::remove_file(&audio_wav);
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
         return Err(ERROR_ENCODER);
     }
-    if audio_enabled
-        && audio_ok
-        && fs::metadata(&audio_wav).map(|meta| meta.len() > 44).unwrap_or(false)
-    {
-        let _ = fs::remove_file(&output);
-        if mux_audio(&ffmpeg, &video_path, &audio_wav, &output) {
-            let _ = fs::remove_file(&video_path);
-            let _ = fs::remove_file(&audio_wav);
-            return Ok(match interrupt {
-                Some(code) => RecordOutcome::SavedWithError(elapsed, code),
-                None => RecordOutcome::Saved(elapsed),
-            });
+    let mut audio_report = AudioOutcome::reported(0, 0);
+    let mut finalized_with_audio = false;
+    if audio_enabled {
+        let available: u8 = ready_tracks
+            .iter()
+            .fold(0, |mask, track| mask | track.source.bit());
+        audio_report = AudioOutcome::reported(0, capture_warning(failed_capture, available));
+        if !ready_tracks.is_empty() {
+            let _ = fs::remove_file(&output);
+            if audio::mux(&ffmpeg, &video_path, &ready_tracks, &output) {
+                audio_report.tracks = available;
+                finalized_with_audio = true;
+            } else if ready_tracks.len() > 1 {
+                for track in &ready_tracks {
+                    let _ = fs::remove_file(&output);
+                    if audio::mux(&ffmpeg, &video_path, std::slice::from_ref(track), &output) {
+                        audio_report.tracks = track.source.bit();
+                        audio_report.warning = AUDIO_WARNING_MIX_FAILED;
+                        finalized_with_audio = true;
+                        break;
+                    }
+                }
+                if !finalized_with_audio {
+                    audio_report.tracks = 0;
+                    audio_report.warning = AUDIO_WARNING_MUX_FAILED;
+                }
+            } else {
+                audio_report.tracks = 0;
+                audio_report.warning = AUDIO_WARNING_MUX_FAILED;
+            }
         }
-        let _ = fs::remove_file(&output);
+        for track in &ready_tracks {
+            let _ = fs::remove_file(&track.path);
+        }
+        let _ = fs::remove_file(&system_wav);
+        let _ = fs::remove_file(&mic_wav);
     }
-    if video_path != output {
+    if finalized_with_audio {
+        let _ = fs::remove_file(&video_path);
+    } else if video_path != output {
         let _ = fs::remove_file(&output);
         if fs::rename(&video_path, &output).is_err() {
             let _ = fs::remove_file(&video_path);
-            let _ = fs::remove_file(&audio_wav);
             return Err(ERROR_ENCODER);
         }
     }
-    let _ = fs::remove_file(&audio_wav);
     Ok(match interrupt {
-        Some(code) => RecordOutcome::SavedWithError(elapsed, code),
-        None => RecordOutcome::Saved(elapsed),
+        Some(code) => RecordOutcome::SavedWithError(elapsed, code, audio_report),
+        None => RecordOutcome::Saved(elapsed, audio_report),
     })
-}
-
-fn mux_audio(ffmpeg: &Path, video: &Path, audio: &Path, output: &Path) -> bool {
-    let status = Command::new(ffmpeg)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
-        .arg("-i")
-        .arg(video)
-        .arg("-i")
-        .arg(audio)
-        .args([
-            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "libvorbis",
-            "-q:a", "5",
-        ])
-        .arg(output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
-    status.map(|status| status.success()).unwrap_or(false)
-        && output.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1459,13 +1620,45 @@ mod tests {
     #[test]
     fn packed_status_round_trips_and_preserves_nonzero_reply() {
         for (phase, secs, err) in [(PHASE_IDLE, 0, 0), (PHASE_STARTING, 59, 0), (PHASE_RECORDING, 3600, 0), (PHASE_PAUSED, 42, 0), (PHASE_STOPPING, 12, 0), (PHASE_ERROR, 77, ERROR_ENCODER)] {
-            let packed = pack(phase, secs, err);
+            let status = Status {
+                phase,
+                elapsed_secs: secs,
+                error_code: err,
+                audio_tracks: AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC,
+                audio_warning: AUDIO_WARNING_MIX_FAILED,
+                audio_known: true,
+            };
+            let packed = pack(&status);
             assert_ne!(packed, 0);
-            assert_eq!(unpack(packed), (phase, secs, err));
+            assert_eq!(unpack(packed), status);
         }
         assert!(Status { phase: PHASE_STOPPING, ..Default::default() }.active());
         assert!(Status { phase: PHASE_PAUSED, ..Default::default() }.active());
         assert!(!Status { phase: PHASE_IDLE, ..Default::default() }.active());
-        assert_eq!(unpack(0), (0, 0, 0));
+        assert_eq!(unpack(0), Status::default());
+    }
+
+    #[test]
+    fn audio_track_keys_and_capture_warnings_reflect_retained_tracks() {
+        assert_eq!(
+            audio_tracks_key(AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC),
+            "实际保留音轨：系统声音 + 麦克风"
+        );
+        assert_eq!(audio_tracks_key(AUDIO_TRACK_SYSTEM), "实际保留音轨：系统声音");
+        assert_eq!(audio_tracks_key(AUDIO_TRACK_MIC), "实际保留音轨：麦克风");
+        assert_eq!(audio_tracks_key(0), "实际保留音轨：无声");
+        assert_eq!(capture_warning(0, 0), 0);
+        assert_eq!(
+            capture_warning(AUDIO_TRACK_MIC, AUDIO_TRACK_SYSTEM),
+            AUDIO_WARNING_MIC_FAILED
+        );
+        assert_eq!(
+            capture_warning(AUDIO_TRACK_SYSTEM, AUDIO_TRACK_MIC),
+            AUDIO_WARNING_SYSTEM_FAILED
+        );
+        assert_eq!(
+            capture_warning(AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC, 0),
+            AUDIO_WARNING_ALL_FAILED
+        );
     }
 }

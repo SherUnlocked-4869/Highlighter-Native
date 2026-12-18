@@ -267,12 +267,12 @@ impl Bar {
             return self.missing >= 12;
         }
         self.missing = 0;
-        let (phase, elapsed_secs, error_code) = host_recording::unpack(packed);
-        self.phase = phase;
-        self.elapsed_secs = elapsed_secs;
-        self.error_code = error_code;
+        let status = host_recording::unpack(packed);
+        self.phase = status.phase;
+        self.elapsed_secs = status.elapsed_secs;
+        self.error_code = status.error_code;
         self.known = true;
-        if matches!(phase, host_recording::PHASE_IDLE | host_recording::PHASE_ERROR) {
+        if matches!(self.phase, host_recording::PHASE_IDLE | host_recording::PHASE_ERROR) {
             self.idle_ticks += 1;
         } else {
             self.idle_ticks = 0;
@@ -309,10 +309,10 @@ impl Bar {
         }
         let answer = host_recording::request_bar(self.owner as HWND, RECORD_TOGGLE_PAUSE);
         if answer != 0 {
-            let (phase, elapsed_secs, error_code) = host_recording::unpack(answer);
-            self.phase = phase;
-            self.elapsed_secs = elapsed_secs;
-            self.error_code = error_code;
+            let status = host_recording::unpack(answer);
+            self.phase = status.phase;
+            self.elapsed_secs = status.elapsed_secs;
+            self.error_code = status.error_code;
             self.known = true;
             self.idle_ticks = 0;
         }

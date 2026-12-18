@@ -9,6 +9,7 @@ pub const MAX_BYTES: usize = 16 * 1024;
 pub const FRAME_RATES: [u32; 5] = [5, 16, 24, 30, 60];
 pub const QUALITY_LEVELS: [&str; 3] = ["standard", "high", "ultra"];
 pub const COUNTDOWNS: [u32; 3] = [0, 3, 5];
+pub const GAIN_LEVELS: [u32; 6] = [50, 75, 100, 125, 150, 200];
 pub const DEFAULT_FRAME_RATE: u32 = 24;
 pub const DEFAULT_QUALITY: &str = "standard";
 pub const DEFAULT_COUNTDOWN: u32 = 3;
@@ -20,11 +21,23 @@ pub struct RecordingSettings {
     pub countdown: u32,
     #[serde(default = "default_audio_system")]
     pub audio_system: bool,
+    #[serde(default = "default_audio_microphone")]
+    pub audio_microphone: bool,
+    #[serde(default = "default_gain")]
+    pub audio_system_gain: u32,
+    #[serde(default = "default_gain")]
+    pub audio_microphone_gain: u32,
     pub save_directory: String,
     pub last_display_id: String,
 }
 fn default_audio_system() -> bool {
     true
+}
+fn default_audio_microphone() -> bool {
+    false
+}
+fn default_gain() -> u32 {
+    100
 }
 impl Default for RecordingSettings {
     fn default() -> Self {
@@ -33,6 +46,9 @@ impl Default for RecordingSettings {
             quality: DEFAULT_QUALITY.to_owned(),
             countdown: DEFAULT_COUNTDOWN,
             audio_system: true,
+            audio_microphone: false,
+            audio_system_gain: 100,
+            audio_microphone_gain: 100,
             save_directory: String::new(),
             last_display_id: String::new(),
         }
@@ -42,6 +58,8 @@ fn validate(value: RecordingSettings) -> Option<RecordingSettings> {
     if !FRAME_RATES.contains(&value.frame_rate)
         || !QUALITY_LEVELS.contains(&value.quality.as_str())
         || !COUNTDOWNS.contains(&value.countdown)
+        || !GAIN_LEVELS.contains(&value.audio_system_gain)
+        || !GAIN_LEVELS.contains(&value.audio_microphone_gain)
         || value.save_directory.len() > 1024
         || value.save_directory.contains('\0')
         || value.last_display_id.len() > 128
@@ -110,6 +128,16 @@ pub fn countdown_key(seconds: u32) -> &'static str {
         _ => "3 秒倒计时",
     }
 }
+pub fn gain_key(gain: u32) -> &'static str {
+    match gain {
+        50 => "50%",
+        75 => "75%",
+        125 => "125%",
+        150 => "150%",
+        200 => "200%",
+        _ => "100%",
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -122,6 +150,9 @@ mod tests {
         assert_eq!(value.quality, "standard");
         assert_eq!(value.countdown, 3);
         assert!(value.audio_system);
+        assert!(!value.audio_microphone);
+        assert_eq!(value.audio_system_gain, 100);
+        assert_eq!(value.audio_microphone_gain, 100);
         assert!(validate(value.clone()).is_some());
         let mut bad = value.clone();
         bad.frame_rate = 99;
@@ -132,16 +163,23 @@ mod tests {
         let mut bad = value.clone();
         bad.countdown = 4;
         assert!(validate(bad).is_none());
+        let mut bad = value.clone();
+        bad.audio_microphone_gain = 999;
+        assert!(validate(bad).is_none());
         assert_eq!(quality_key("standard"), "标准画质");
         assert_eq!(quality_key("high"), "高质量");
         assert_eq!(quality_key("ultra"), "极高画质");
         assert_eq!(frame_rate_key(60), "60 帧/秒");
         assert_eq!(countdown_key(0), "无倒计时");
+        assert_eq!(gain_key(150), "150%");
         let legacy: RecordingSettings = serde_json::from_str(
             r#"{"frame_rate":30,"quality":"high","countdown":0,"save_directory":"","last_display_id":""}"#,
         )
         .unwrap();
         assert!(legacy.audio_system);
+        assert!(!legacy.audio_microphone);
+        assert_eq!(legacy.audio_system_gain, 100);
+        assert_eq!(legacy.audio_microphone_gain, 100);
         assert_eq!(legacy.frame_rate, 30);
     }
 }
