@@ -1128,7 +1128,7 @@ impl Render for Home {
                             .id("search-results")
                             .role(Role::List)
                             .occlude()
-                            .on_mouse_down_out(cx.listener(|this, event, w, cx| {
+                            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
                                 // Keep the search input and window controls usable.
                                 if event.position.y < px(52.) { return; }
                                 w.prevent_default();
