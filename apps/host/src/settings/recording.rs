@@ -27,6 +27,8 @@ pub struct RecordingSettings {
     pub audio_system_gain: u32,
     #[serde(default = "default_gain")]
     pub audio_microphone_gain: u32,
+    #[serde(default)]
+    pub cursor_highlight: bool,
     pub save_directory: String,
     pub last_display_id: String,
 }
@@ -49,6 +51,7 @@ impl Default for RecordingSettings {
             audio_microphone: false,
             audio_system_gain: 100,
             audio_microphone_gain: 100,
+            cursor_highlight: false,
             save_directory: String::new(),
             last_display_id: String::new(),
         }

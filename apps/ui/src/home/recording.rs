@@ -33,6 +33,10 @@ fn volume_key(volume: u32) -> &'static str {
         _ => "音量 100%",
     }
 }
+fn next_volume(volume: u32) -> u32 {
+    let index = VOLUME_LEVELS.iter().position(|level| *level == volume).unwrap_or(1);
+    VOLUME_LEVELS[(index + 1) % VOLUME_LEVELS.len()]
+}
 fn export_format_label(format: &str) -> &'static str {
     match format {
         "webm" => "WebM",
@@ -61,6 +65,18 @@ struct PlayerState {
     trim_end_ms: u64,
     mute: bool,
     volume: u32,
+    system_track: String,
+    microphone_track: String,
+    system_mute: bool,
+    system_volume: u32,
+    microphone_mute: bool,
+    microphone_volume: u32,
+    annotations: Vec<host_recording::TextAnnotation>,
+    annotation_input: Entity<input::TextInput>,
+    idle_suggestions: Vec<host_recording::IdleSuggestion>,
+    idle_note: Option<String>,
+    idle_busy: bool,
+    idle_task: Option<gpui::Task<()>>,
     format: String,
     exporting: bool,
     export_cancel: Option<Arc<AtomicBool>>,
@@ -321,9 +337,11 @@ impl Page {
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
             "最近录制" => "最近录制",
             "帧率" | "画质" | "倒计时" | "录制参数" | "系统声音" | "系统音量" | "麦克风"
-            | "麦克风音量" => "录制参数",
+            | "麦克风音量" | "鼠标高亮" => "录制参数",
             "实际保留音轨" => "当前状态",
             "中断录制恢复" | "恢复中断录制" => "中断录制恢复",
+            "标注文字" | "添加标注" | "删除标注" | "分析空闲片段" | "空闲片段" | "系统音轨"
+            | "麦克风音轨" => "内置播放器",
             "录制项目" | "内置播放器" | "播放" => "录制项目",
             "录制目标" | "录制目标（显示器）" | "录制窗口" => "录制目标",
             _ => name,
@@ -494,6 +512,12 @@ impl Page {
     fn toggle_audio_microphone(&mut self, cx: &mut Context<Self>) {
         let mut next = self.settings.clone();
         next.audio_microphone = !self.settings.audio_microphone;
+        self.save_settings(next, cx);
+    }
+
+    fn toggle_cursor_highlight(&mut self, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        next.cursor_highlight = !self.settings.cursor_highlight;
         self.save_settings(next, cx);
     }
 
@@ -769,6 +793,28 @@ impl Page {
             .map(|plan| plan.volume_percent)
             .filter(|volume| VOLUME_LEVELS.contains(volume))
             .unwrap_or(100);
+        let system_mute = plan.as_ref().is_some_and(|plan| plan.system_mute);
+        let system_volume = plan
+            .as_ref()
+            .map(|plan| plan.system_volume_percent)
+            .filter(|volume| VOLUME_LEVELS.contains(volume))
+            .unwrap_or(100);
+        let microphone_mute = plan.as_ref().is_some_and(|plan| plan.microphone_mute);
+        let microphone_volume = plan
+            .as_ref()
+            .map(|plan| plan.microphone_volume_percent)
+            .filter(|volume| VOLUME_LEVELS.contains(volume))
+            .unwrap_or(100);
+        let annotations = plan.as_ref().map(|plan| plan.annotations.clone()).unwrap_or_default();
+        let annotation_input = input::field(
+            cx,
+            w,
+            "标注文字",
+            "输入文字标注（最多 200 个字符）",
+            0,
+            String::new(),
+        );
+        annotation_input.update(cx, |field, _| field.compact = true);
         self.player = Some(PlayerState {
             project_id: project.id,
             name: project.name,
@@ -789,6 +835,18 @@ impl Page {
             trim_end_ms,
             mute,
             volume,
+            system_track: project.system_track.clone(),
+            microphone_track: project.microphone_track.clone(),
+            system_mute,
+            system_volume,
+            microphone_mute,
+            microphone_volume,
+            annotations,
+            annotation_input,
+            idle_suggestions: Vec::new(),
+            idle_note: None,
+            idle_busy: false,
+            idle_task: None,
             format: "mp4".to_owned(),
             exporting: false,
             export_cancel: None,
@@ -906,11 +964,151 @@ impl Page {
 
     fn player_cycle_volume(&mut self, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_mut() else { return };
-        let index = VOLUME_LEVELS
-            .iter()
-            .position(|level| *level == player.volume)
-            .unwrap_or(1);
-        player.volume = VOLUME_LEVELS[(index + 1) % VOLUME_LEVELS.len()];
+        player.volume = next_volume(player.volume);
+        cx.notify();
+    }
+
+    fn player_toggle_system_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.system_mute = !player.system_mute;
+        }
+        cx.notify();
+    }
+
+    fn player_cycle_system_volume(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.system_volume = next_volume(player.system_volume);
+        }
+        cx.notify();
+    }
+
+    fn player_toggle_microphone_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.microphone_mute = !player.microphone_mute;
+        }
+        cx.notify();
+    }
+
+    fn player_cycle_microphone_volume(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.microphone_volume = next_volume(player.microphone_volume);
+        }
+        cx.notify();
+    }
+
+    fn player_add_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        let text = player.annotation_input.read(cx).query().trim().to_owned();
+        if text.is_empty() {
+            player.export_note = Some("请输入标注文字".to_owned());
+            cx.notify();
+            return;
+        }
+        if text.chars().count() > 200
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            player.export_note = Some("标注无效".to_owned());
+            cx.notify();
+            return;
+        }
+        if player.annotations.len() >= 20 {
+            player.export_note = Some("最多添加 20 条标注".to_owned());
+            cx.notify();
+            return;
+        }
+        let duration = player.duration_ms;
+        let start = player_position(player).min(duration);
+        let end = start.saturating_add(3000).min(duration);
+        if duration == 0 || end <= start {
+            player.export_note = Some("裁剪范围无效".to_owned());
+            cx.notify();
+            return;
+        }
+        player.annotations.push(host_recording::TextAnnotation {
+            start_ms: start,
+            end_ms: end,
+            text,
+        });
+        let len = player.annotation_input.read(cx).query().encode_utf16().count();
+        player.annotation_input.update(cx, |field, cx| {
+            field.replace_text_in_range(Some(0..len), "", w, cx);
+        });
+        player.export_note = None;
+        cx.notify();
+    }
+
+    fn player_remove_annotation(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut()
+            && index < player.annotations.len()
+        {
+            player.annotations.remove(index);
+        }
+        cx.notify();
+    }
+
+    fn player_analyze_idle(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        if player.idle_busy {
+            return;
+        }
+        player.idle_busy = true;
+        player.idle_note = None;
+        player.idle_suggestions.clear();
+        let path = player.path.clone();
+        let project_id = player.project_id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { host_recording::suggest_idle_segments(&path, 2000) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(player) = this.player.as_mut()
+                    && player.project_id == project_id
+                {
+                    player.idle_busy = false;
+                    player.idle_task = None;
+                    match result {
+                        Ok(segments) => {
+                            player.idle_note =
+                                segments.is_empty().then(|| "未发现空闲片段".to_owned());
+                            player.idle_suggestions = segments;
+                        }
+                        Err(message) => {
+                            player.idle_note = Some(message.to_owned());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        if let Some(player) = self.player.as_mut() {
+            player.idle_task = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn player_use_idle_edge(&mut self, index: usize, as_start: bool, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        let Some(segment) = player.idle_suggestions.get(index).cloned() else { return };
+        let duration = player.duration_ms;
+        if as_start {
+            let candidate = segment.end_ms.min(duration);
+            if candidate < player.trim_end_ms {
+                player.trim_start_ms = candidate;
+                player.export_note = None;
+            } else {
+                player.export_note = Some("裁剪范围无效".to_owned());
+            }
+        } else {
+            let candidate = segment.start_ms.max(1).min(duration);
+            if candidate > player.trim_start_ms {
+                player.trim_end_ms = candidate;
+                player.export_note = None;
+            } else {
+                player.export_note = Some("裁剪范围无效".to_owned());
+            }
+        }
         cx.notify();
     }
 
@@ -926,12 +1124,22 @@ impl Page {
 
     fn player_save_edit(&mut self, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_ref() else { return };
+        let audio = host_recording::ExportAudio {
+            mute: player.mute,
+            volume_percent: player.volume,
+            system_mute: player.system_mute,
+            system_volume_percent: player.system_volume,
+            microphone_mute: player.microphone_mute,
+            microphone_volume_percent: player.microphone_volume,
+            system_track: player.system_track.clone(),
+            microphone_track: player.microphone_track.clone(),
+        };
         let result = host_recording::save_project_edit_plan(
             &player.project_id,
             player.trim_start_ms,
             player.trim_end_ms,
-            player.mute,
-            player.volume,
+            &audio,
+            &player.annotations,
         );
         let success = result.is_ok();
         let saved = match result {
@@ -973,13 +1181,29 @@ impl Page {
         let format = player.format.clone();
         let start = player.trim_start_ms;
         let end = player.trim_end_ms;
-        let mute = player.mute;
-        let volume = player.volume;
+        let audio = host_recording::ExportAudio {
+            mute: player.mute,
+            volume_percent: player.volume,
+            system_mute: player.system_mute,
+            system_volume_percent: player.system_volume,
+            microphone_mute: player.microphone_mute,
+            microphone_volume_percent: player.microphone_volume,
+            system_track: player.system_track.clone(),
+            microphone_track: player.microphone_track.clone(),
+        };
+        let annotations = player.annotations.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     host_recording::export_project(
-                        &path, &format, start, end, mute, volume, cancel, progress,
+                        &path,
+                        &format,
+                        start,
+                        end,
+                        &audio,
+                        &annotations,
+                        cancel,
+                        progress,
                     )
                 })
                 .await;
@@ -1638,6 +1862,16 @@ impl Render for Page {
                     ),
             )
             .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e714}"))
+                    .child(general::label("鼠标高亮", "录制时在鼠标指针周围绘制高亮光圈；仅影响下一次录制"))
+                    .child(
+                        switch("record-cursor-highlight", "鼠标高亮", self.settings.cursor_highlight)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_cursor_highlight(cx))),
+                    ),
+            )
+            .child(
                 toolbar::entry(true)
                     .child(icon("\u{e823}"))
                     .child(general::label("倒计时", "点击开始到实际录制前的准备时间；期间可以停止"))
@@ -1649,7 +1883,7 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
-            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入，可在播放器中设置裁剪范围、静音/音量并导出为新的 MP4、WebM 或 GIF 文件（不覆盖原片）；标注、鼠标效果、快捷键提示、空闲片段建议与分轨音频编辑暂未接入。"))
+            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入，可在播放器中设置裁剪范围、静音/音量并导出为新的 MP4、WebM 或 GIF 文件（不覆盖原片）；已支持系统/麦克风分轨音量与静音、文字标注叠加导出、空闲片段分析与跳过裁剪，以及仅在录制时叠加的鼠标高亮光圈（仅影响下一次录制）。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
         let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
@@ -1731,6 +1965,100 @@ impl Render for Page {
             let trim_fraction = (trim_end_fraction - trim_start_fraction).max(0.0);
             let canvas_bounds = player.bar_bounds.clone();
             let play_label = if player.playing { "暂停" } else { "播放" };
+            let active_annotation = player
+                .annotations
+                .iter()
+                .find(|annotation| position >= annotation.start_ms && position < annotation.end_ms)
+                .map(|annotation| annotation.text.clone());
+            let has_tracks = !player.system_track.is_empty() || !player.microphone_track.is_empty();
+            let has_system_track = !player.system_track.is_empty();
+            let has_microphone_track = !player.microphone_track.is_empty();
+            let mute_label = if player.mute { "取消静音" } else { "静音音轨" };
+            let volume_label = tr(volume_key(player.volume));
+            let format_label = export_format_label(&player.format);
+            let system_mute_label = if player.system_mute { "取消静音" } else { "静音音轨" };
+            let microphone_mute_label = if player.microphone_mute { "取消静音" } else { "静音音轨" };
+            let system_volume_label = tr(volume_key(player.system_volume));
+            let microphone_volume_label = tr(volume_key(player.microphone_volume));
+            let idle_busy = player.idle_busy;
+            let idle_note = player.idle_note.clone();
+            let annotation_list = if player.annotations.is_empty() {
+                None
+            } else {
+                let mut list = div().flex().flex_col().gap(px(4.));
+                for (index, annotation) in player.annotations.iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .truncate()
+                                    .child(format!(
+                                        "{} – {} · {}",
+                                        duration_ms_text(annotation.start_ms),
+                                        duration_ms_text(annotation.end_ms),
+                                        annotation.text
+                                    )),
+                            )
+                            .child(
+                                control(("record-annotation-remove", index), "删除标注", false)
+                                    .tab_index(0)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.player_remove_annotation(index, cx)
+                                    })),
+                            ),
+                    );
+                }
+                Some(list)
+            };
+            let idle_list = if player.idle_suggestions.is_empty() {
+                None
+            } else {
+                let mut list = div().flex().flex_col().gap(px(4.));
+                for (index, segment) in player.idle_suggestions.iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .child(format!(
+                                        "{} {} – {} ({})",
+                                        tr("空闲"),
+                                        duration_ms_text(segment.start_ms),
+                                        duration_ms_text(segment.end_ms),
+                                        duration_ms_text(
+                                            segment.end_ms.saturating_sub(segment.start_ms)
+                                        )
+                                    )),
+                            )
+                            .child(
+                                control(("record-idle-start", index), "设为裁剪起点（跳过空闲）", false)
+                                    .tab_index(0)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.player_use_idle_edge(index, true, cx)
+                                    })),
+                            )
+                            .child(
+                                control(("record-idle-end", index), "设为裁剪终点（跳过空闲）", false)
+                                    .tab_index(0)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.player_use_idle_edge(index, false, cx)
+                                    })),
+                            ),
+                    );
+                }
+                Some(list)
+            };
             let frame = if let Some(image) = player.image.as_ref() {
                 div()
                     .w_full()
@@ -1885,6 +2213,20 @@ impl Render for Page {
                                         ))),
                                 )
                                 .child(frame)
+                                .when_some(active_annotation, |panel, text| {
+                                    panel.child(
+                                        div()
+                                            .px(px(10.))
+                                            .py(px(6.))
+                                            .rounded_md()
+                                            .bg(rgb(0xeaf4ff))
+                                            .border_1()
+                                            .border_color(rgb(0x78aee0))
+                                            .text_size(px(13.))
+                                            .text_color(rgb(0x155fb0))
+                                            .child(text),
+                                    )
+                                })
                                 .child(progress)
                                 .child(
                                     div()
@@ -1926,39 +2268,83 @@ impl Render for Page {
                                                 })),
                                         ),
                                 )
+                                .when(has_system_track, |panel| {
+                                    panel.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(note("系统音轨"))
+                                            .child(
+                                                control("record-edit-system-mute", system_mute_label, false)
+                                                    .tab_index(0)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.player_toggle_system_mute(cx)
+                                                    })),
+                                            )
+                                            .child(
+                                                control("record-edit-system-volume", system_volume_label, false)
+                                                    .tab_index(0)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.player_cycle_system_volume(cx)
+                                                    })),
+                                            ),
+                                    )
+                                })
+                                .when(has_microphone_track, |panel| {
+                                    panel.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(note("麦克风音轨"))
+                                            .child(
+                                                control(
+                                                    "record-edit-microphone-mute",
+                                                    microphone_mute_label,
+                                                    false,
+                                                )
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_toggle_microphone_mute(cx)
+                                                })),
+                                            )
+                                            .child(
+                                                control(
+                                                    "record-edit-microphone-volume",
+                                                    microphone_volume_label,
+                                                    false,
+                                                )
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_cycle_microphone_volume(cx)
+                                                })),
+                                            ),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .child(
-                                            control(
-                                                "record-edit-mute",
-                                                if player.mute { "取消静音" } else { "静音音轨" },
-                                                false,
+                                        .when(!has_tracks, |row| {
+                                            row.child(
+                                                control("record-edit-mute", mute_label, false)
+                                                    .tab_index(0)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.player_toggle_mute(cx)
+                                                    })),
                                             )
-                                            .tab_index(0)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.player_toggle_mute(cx)
-                                            })),
-                                        )
-                                        .child(
-                                            control(
-                                                "record-edit-volume",
-                                                tr(volume_key(player.volume)),
-                                                false,
+                                            .child(
+                                                control("record-edit-volume", volume_label, false)
+                                                    .tab_index(0)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.player_cycle_volume(cx)
+                                                    })),
                                             )
-                                            .tab_index(0)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.player_cycle_volume(cx)
-                                            })),
-                                        )
+                                        })
                                         .child(
-                                            control(
-                                                "record-edit-format",
-                                                export_format_label(&player.format),
-                                                false,
-                                            )
+                                            control("record-edit-format", format_label, false)
                                             .tab_index(0)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.player_cycle_format(cx)
@@ -1986,6 +2372,56 @@ impl Render for Page {
                                                 }))
                                         }),
                                 )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .rounded_md()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgb(0xd7e1ec))
+                                                .overflow_hidden()
+                                                .child(player.annotation_input.clone()),
+                                        )
+                                        .child(
+                                            control("record-annotation-add", "添加标注", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, w, cx| {
+                                                    this.player_add_annotation(w, cx)
+                                                })),
+                                        ),
+                                )
+                                .when_some(annotation_list, |panel, list| panel.child(list))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(note("空闲片段建议：分析画面中静止的片段，可用来跳过停顿并缩小裁剪范围。"))
+                                        .child(div().flex_1())
+                                        .child(if idle_busy {
+                                            control("record-idle-analyze", "分析空闲片段", false)
+                                                .opacity(0.6)
+                                        } else {
+                                            control("record-idle-analyze", "分析空闲片段", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_analyze_idle(cx)
+                                                }))
+                                        }),
+                                )
+                                .when(idle_busy, |panel| {
+                                    panel.child(note("正在分析空闲片段…"))
+                                })
+                                .when_some(idle_note, |panel, message| {
+                                    panel.child(note(platform_win::locale::tr_error(&message)))
+                                })
+                                .when_some(idle_list, |panel, list| panel.child(list))
                                 .when(player.exporting, |panel| {
                                     let permille = player
                                         .export_progress

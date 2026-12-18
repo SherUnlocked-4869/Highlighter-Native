@@ -31,11 +31,50 @@ pub struct ProjectEdit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextAnnotation {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleSuggestion {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportAudio {
+    pub mute: bool,
+    pub volume_percent: u32,
+    pub system_mute: bool,
+    pub system_volume_percent: u32,
+    pub microphone_mute: bool,
+    pub microphone_volume_percent: u32,
+    pub system_track: String,
+    pub microphone_track: String,
+}
+
+fn default_volume() -> u32 {
+    100
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditData {
     pub trim_start_ms: u64,
     pub trim_end_ms: u64,
     pub mute: bool,
     pub volume_percent: u32,
+    #[serde(default)]
+    pub system_mute: bool,
+    #[serde(default = "default_volume")]
+    pub system_volume_percent: u32,
+    #[serde(default)]
+    pub microphone_mute: bool,
+    #[serde(default = "default_volume")]
+    pub microphone_volume_percent: u32,
+    #[serde(default)]
+    pub annotations: Vec<TextAnnotation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,6 +92,10 @@ pub struct Project {
     pub duration_ms: u64,
     #[serde(default)]
     pub tracks: Vec<String>,
+    #[serde(default)]
+    pub system_track: String,
+    #[serde(default)]
+    pub microphone_track: String,
     #[serde(default = "default_project_status")]
     pub status: String,
     #[serde(default)]
@@ -315,6 +358,8 @@ pub fn list_projects(settings: &RecordingSettings) -> Vec<Project> {
             modified_at: modified_ms,
             duration_ms,
             tracks,
+            system_track: String::new(),
+            microphone_track: String::new(),
             status: "legacy".to_owned(),
             edits: Vec::new(),
             removed: false,
@@ -378,6 +423,20 @@ pub fn delete_project_media(project_id: &str) -> Result<(), &'static str> {
     let path = PathBuf::from(&project.path);
     if path.is_absolute() && path.is_file() {
         fs::remove_file(&path).map_err(|_| "无法删除录制文件")?;
+    }
+    if let Some(root) = crate::settings::data_root().ok().map(|root| root.join("RecordingTracks")) {
+        for track in [&project.system_track, &project.microphone_track] {
+            let track = PathBuf::from(track);
+            if !track.as_os_str().is_empty()
+                && track.starts_with(&root)
+                && track.is_file()
+            {
+                let _ = fs::remove_file(&track);
+                if let Some(parent) = track.parent() {
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+        }
     }
     project.removed = true;
     project.modified_at = now_ms();
@@ -443,6 +502,7 @@ pub(super) fn record_completed_project(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| full.clone());
         let tracks = tracks_from_mask(audio.tracks);
+        let (system_track, microphone_track) = stored_tracks(output);
         let duration_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
         let status = if interrupted { "interrupted" } else { "saved" }.to_owned();
         if let Some(project) = store
@@ -454,6 +514,8 @@ pub(super) fn record_completed_project(
             project.modified_at = now;
             project.duration_ms = duration_ms;
             project.tracks = tracks;
+            project.system_track = system_track;
+            project.microphone_track = microphone_track;
             project.status = status;
             project.removed = false;
         } else {
@@ -467,6 +529,8 @@ pub(super) fn record_completed_project(
                 modified_at: now,
                 duration_ms,
                 tracks,
+                system_track,
+                microphone_track,
                 status,
                 edits: Vec::new(),
                 removed: false,
@@ -505,6 +569,8 @@ pub(super) fn record_interrupted_project(session_dir: &Path, elapsed: Duration, 
             modified_at: now,
             duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
             tracks,
+            system_track: String::new(),
+            microphone_track: String::new(),
             status: "interrupted".to_owned(),
             edits: Vec::new(),
             removed: false,
@@ -520,6 +586,7 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
         let mut store = load_store();
         let source = session_dir.to_string_lossy().into_owned();
         let full = output.to_string_lossy().into_owned();
+        let (system_track, microphone_track) = stored_tracks(output);
         let name = output
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -535,6 +602,8 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
             project.status = "recovered".to_owned();
             project.modified_at = now;
             project.removed = false;
+            project.system_track = system_track;
+            project.microphone_track = microphone_track;
             if !tracks.is_empty() {
                 project.tracks = tracks;
             }
@@ -562,6 +631,8 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
                 modified_at: now,
                 duration_ms,
                 tracks: if tracks.is_empty() { probed } else { tracks },
+                system_track,
+                microphone_track,
                 status: "recovered".to_owned(),
                 edits: vec![ProjectEdit {
                     id: unique_id(&[]),
@@ -578,6 +649,47 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
     })();
 }
 
+fn project_track_dir(output: &Path) -> Option<PathBuf> {
+    let root = crate::settings::data_root().ok()?.join("RecordingTracks");
+    let key = legacy_id(&output.to_string_lossy());
+    Some(root.join(key.strip_prefix("legacy-").unwrap_or(&key)))
+}
+
+pub(super) fn retain_tracks(output: &Path, tracks: &[audio::MixTrack], mask: u8) {
+    let Some(dir) = project_track_dir(output) else {
+        return;
+    };
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    for track in tracks {
+        if mask & track.source.bit() == 0 {
+            continue;
+        }
+        let name = match track.source {
+            audio::Source::System => "system.wav",
+            audio::Source::Microphone => "mic.wav",
+        };
+        let destination = dir.join(name);
+        let _ = fs::remove_file(&destination);
+        if fs::copy(&track.path, &destination).is_err() {
+            let _ = fs::remove_file(&destination);
+        }
+    }
+}
+
+fn stored_tracks(output: &Path) -> (String, String) {
+    let Some(dir) = project_track_dir(output) else {
+        return (String::new(), String::new());
+    };
+    let system = dir.join("system.wav");
+    let microphone = dir.join("mic.wav");
+    (
+        if system.is_file() { system.to_string_lossy().into_owned() } else { String::new() },
+        if microphone.is_file() { microphone.to_string_lossy().into_owned() } else { String::new() },
+    )
+}
+
 /// Latest saved trim/audio edit plan for a project, if any. Edits are stored
 /// separately from the original media and never modify it.
 pub fn latest_edit_plan(project: &Project) -> Option<EditData> {
@@ -592,25 +704,38 @@ pub fn save_project_edit_plan(
     project_id: &str,
     start_ms: u64,
     end_ms: u64,
-    mute: bool,
-    volume_percent: u32,
+    audio: &ExportAudio,
+    annotations: &[TextAnnotation],
 ) -> Result<ProjectEdit, &'static str> {
-    if end_ms <= start_ms || !(25..=200).contains(&volume_percent) {
+    if end_ms <= start_ms
+        || !(25..=200).contains(&audio.volume_percent)
+        || !(25..=200).contains(&audio.system_volume_percent)
+        || !(25..=200).contains(&audio.microphone_volume_percent)
+    {
         return Err("裁剪范围无效");
+    }
+    if !valid_annotations(annotations) {
+        return Err("标注无效");
     }
     let data = EditData {
         trim_start_ms: start_ms,
         trim_end_ms: end_ms,
-        mute,
-        volume_percent,
+        mute: audio.mute,
+        volume_percent: audio.volume_percent,
+        system_mute: audio.system_mute,
+        system_volume_percent: audio.system_volume_percent,
+        microphone_mute: audio.microphone_mute,
+        microphone_volume_percent: audio.microphone_volume_percent,
+        annotations: annotations.to_vec(),
     };
     let serialized = serde_json::to_string(&data).map_err(|_| "无法保存编辑记录")?;
     let note = format!(
-        "裁剪 {}–{} ms · {} · 音量 {}%",
+        "裁剪 {}–{} ms · {} · 音量 {}% · 标注 {} 条",
         start_ms,
         end_ms,
-        if mute { "静音" } else { "有声" },
-        volume_percent
+        if audio.mute { "静音" } else { "有声" },
+        audio.volume_percent,
+        annotations.len()
     );
     let _lock = lock_projects()?;
     let mut store = load_store();
@@ -686,6 +811,148 @@ fn unique_export_path(source: &Path, extension: &str) -> Result<PathBuf, &'stati
         suffix += 1;
     }
 }
+fn valid_annotations(annotations: &[TextAnnotation]) -> bool {
+    annotations.len() <= 20
+        && annotations.iter().all(|annotation| {
+            annotation.end_ms > annotation.start_ms
+                && !annotation.text.trim().is_empty()
+                && annotation.text.chars().count() <= 200
+                && !annotation
+                    .text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        })
+}
+
+fn track_path(raw: &str) -> Result<Option<PathBuf>, &'static str> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(value);
+    if value.contains('\0') || !path.is_absolute() || !path.is_file() {
+        return Err("音频分轨文件已缺失");
+    }
+    Ok(Some(path))
+}
+
+fn escape_drawtext(text: &str) -> String {
+    let mut escaped = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\\\\\"),
+            '\'' => escaped.push_str("\\\\\\'"),
+            ':' => escaped.push_str("\\\\:"),
+            ',' | ';' | '[' | ']' | '=' => {
+                escaped.push('\\');
+                escaped.push(c);
+            }
+            '\n' | '\r' | '\t' => escaped.push(' '),
+            _ => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+fn annotation_font() -> Option<String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    ["msyh.ttc", "msyhbd.ttc", "simhei.ttf", "arial.ttf"]
+        .into_iter()
+        .map(|name| PathBuf::from(&root).join("Fonts").join(name))
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().replace('\\', "/").replace(':', "\\:"))
+}
+
+fn annotation_filter_with_font(
+    annotations: &[TextAnnotation],
+    start_ms: u64,
+    end_ms: u64,
+    font: &str,
+) -> String {
+    let mut filters = Vec::new();
+    for annotation in annotations {
+        let from = annotation.start_ms.max(start_ms);
+        let to = annotation.end_ms.min(end_ms);
+        if to <= from {
+            continue;
+        }
+        let start = (from - start_ms) as f64 / 1000.0;
+        let end = (to - start_ms) as f64 / 1000.0;
+        filters.push(format!(
+            "drawtext=fontfile='{font}':text={}:fontsize=h/18:fontcolor=white:borderw=2:bordercolor=black@0.8:x=(w-text_w)/2:y=h-text_h-h/12:expansion=none:enable='between(t,{start:.3},{end:.3})'",
+            escape_drawtext(annotation.text.trim())
+        ));
+    }
+    filters.join(",")
+}
+
+fn annotation_filter(
+    annotations: &[TextAnnotation],
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<String, &'static str> {
+    if annotations
+        .iter()
+        .all(|annotation| annotation.start_ms.max(start_ms) >= annotation.end_ms.min(end_ms))
+    {
+        return Ok(String::new());
+    }
+    let font = annotation_font().ok_or("缺少可用字体，无法导出文字标注")?;
+    Ok(annotation_filter_with_font(annotations, start_ms, end_ms, &font))
+}
+
+fn parse_filter_names(output: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if let Some(position) = parts.iter().position(|part| part.contains("->"))
+            && position > 0
+        {
+            names.push(parts[position - 1].to_owned());
+        }
+    }
+    names
+}
+
+fn ffmpeg_filter_names(ffmpeg: &Path) -> Vec<String> {
+    let Ok(output) = Command::new(ffmpeg)
+        .args(["-hide_banner", "-filters"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_filter_names(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn audio_mix_filter(tracks: &[(usize, u32)]) -> String {
+    let mut filter = String::new();
+    for (slot, (input, volume)) in tracks.iter().enumerate() {
+        filter.push_str(&format!(
+            "[{input}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={:.3}[t{slot}];",
+            f64::from(*volume) / 100.0
+        ));
+    }
+    if tracks.len() == 1 {
+        filter.push_str("[t0]alimiter=limit=0.95:level=0[aout]");
+    } else if tracks.len() > 1 {
+        for slot in 0..tracks.len() {
+            filter.push_str(&format!("[t{slot}]"));
+        }
+        filter.push_str(&format!(
+            "amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0[aout]",
+            tracks.len()
+        ));
+    }
+    filter
+}
+
 /// Export a trimmed/audio-adjusted copy as a new file without touching the
 /// source. `cancel` aborts and removes the partial file; `progress` receives
 /// permille (0..=1000) from FFmpeg's progress stream.
@@ -694,22 +961,28 @@ pub fn export_project(
     format: &str,
     start_ms: u64,
     end_ms: u64,
-    mute: bool,
-    volume_percent: u32,
+    audio: &ExportAudio,
+    annotations: &[TextAnnotation],
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU32>,
 ) -> Result<PathBuf, &'static str> {
     let source = valid_media_path(target)?;
-    if end_ms <= start_ms {
+    if end_ms <= start_ms
+        || !(0..=200).contains(&audio.volume_percent)
+        || !(0..=200).contains(&audio.system_volume_percent)
+        || !(0..=200).contains(&audio.microphone_volume_percent)
+    {
         return Err("裁剪范围无效");
     }
-    if !(0..=200).contains(&volume_percent) {
-        return Err("裁剪范围无效");
+    if !valid_annotations(annotations) {
+        return Err("标注无效");
     }
     let format = format.to_lowercase();
     if !matches!(format.as_str(), "mp4" | "webm" | "gif") {
         return Err("不支持的导出格式");
     }
+    let system_track = track_path(&audio.system_track)?;
+    let microphone_track = track_path(&audio.microphone_track)?;
     let ffmpeg = media_ffmpeg()?;
     let encoders = export_encoders(&ffmpeg);
     let has = |name: &str| encoders.iter().any(|encoder| encoder == name);
@@ -725,6 +998,13 @@ pub fn export_project(
         }
         _ => {}
     }
+    let video_annotations = annotation_filter(annotations, start_ms, end_ms)?;
+    if !video_annotations.is_empty() {
+        let filters = ffmpeg_filter_names(&ffmpeg);
+        if !filters.iter().any(|name| name == "drawtext") {
+            return Err("FFmpeg 缺少文字标注滤镜（drawtext）");
+        }
+    }
     let output = unique_export_path(&source, &format)?;
     let duration = end_ms.saturating_sub(start_ms);
     let mut command = Command::new(&ffmpeg);
@@ -732,49 +1012,100 @@ pub fn export_project(
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
         .arg(format!("{:.3}", start_ms as f64 / 1000.0))
         .arg("-i")
-        .arg(&source)
-        .arg("-t")
-        .arg(format!("{:.3}", duration as f64 / 1000.0));
-    match format.as_str() {
-        "mp4" => {
-            if mute {
-                command.arg("-an");
-            } else {
-                if volume_percent != 100 {
-                    command
-                        .arg("-af")
-                        .arg(format!("volume={:.2}", f64::from(volume_percent) / 100.0));
-                }
+        .arg(&source);
+    let mut track_inputs: Vec<(PathBuf, u32)> = Vec::new();
+    if format != "gif" && !audio.mute {
+        if let Some(path) = &system_track
+            && !audio.system_mute
+        {
+            track_inputs.push((path.clone(), audio.system_volume_percent));
+        }
+        if let Some(path) = &microphone_track
+            && !audio.microphone_mute
+        {
+            track_inputs.push((path.clone(), audio.microphone_volume_percent));
+        }
+    }
+    for (path, _) in &track_inputs {
+        command
+            .arg("-ss")
+            .arg(format!("{:.3}", start_ms as f64 / 1000.0))
+            .arg("-i")
+            .arg(path);
+    }
+    command.arg("-t").arg(format!("{:.3}", duration as f64 / 1000.0));
+    let use_tracks = system_track.is_some() || microphone_track.is_some();
+    let active_tracks: Vec<(usize, u32)> = track_inputs
+        .iter()
+        .enumerate()
+        .map(|(index, (_, volume))| (index + 1, *volume))
+        .collect();
+    if format == "gif" {
+        let chain =
+            "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse";
+        let vf = if video_annotations.is_empty() {
+            chain.to_owned()
+        } else {
+            format!("{video_annotations},{chain}")
+        };
+        command.args(["-an", "-vf", &vf, "-loop", "0"]);
+    } else if !active_tracks.is_empty() {
+        let audio_chain = audio_mix_filter(&active_tracks);
+        if video_annotations.is_empty() {
+            command.args(["-filter_complex", &audio_chain, "-map", "0:v:0", "-map", "[aout]"]);
+        } else {
+            let complex = format!("[0:v:0]{video_annotations}[vout];{audio_chain}");
+            command.args(["-filter_complex", &complex, "-map", "[vout]", "-map", "[aout]"]);
+        }
+        match format.as_str() {
+            "mp4" => {
                 command.args(["-c:a", "aac", "-b:a", "160k"]);
             }
+            _ => {
+                command.args(["-c:a", "libvorbis", "-q:a", "5"]);
+            }
+        }
+        if format == "mp4" {
             command.args([
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
                 "-movflags", "+faststart",
             ]);
-        }
-        "webm" => {
-            if mute {
-                command.arg("-an");
-            } else {
-                if volume_percent != 100 {
-                    command
-                        .arg("-af")
-                        .arg(format!("volume={:.2}", f64::from(volume_percent) / 100.0));
-                }
-                command.args(["-c:a", "libvorbis", "-q:a", "5"]);
-            }
+        } else {
             command.args([
                 "-c:v", "libvpx", "-b:v", "0", "-crf", "32", "-deadline", "realtime",
                 "-cpu-used", "8", "-pix_fmt", "yuv420p",
             ]);
         }
-        _ => {
+    } else {
+        if !video_annotations.is_empty() {
+            command.args(["-vf", &video_annotations]);
+        }
+        if audio.mute || use_tracks {
+            command.arg("-an");
+        } else {
+            if audio.volume_percent != 100 {
+                command
+                    .arg("-af")
+                    .arg(format!("volume={:.2}", f64::from(audio.volume_percent) / 100.0));
+            }
+            match format.as_str() {
+                "mp4" => {
+                    command.args(["-c:a", "aac", "-b:a", "160k"]);
+                }
+                _ => {
+                    command.args(["-c:a", "libvorbis", "-q:a", "5"]);
+                }
+            }
+        }
+        if format == "mp4" {
             command.args([
-                "-an",
-                "-vf",
-                "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
-                "-loop",
-                "0",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+            ]);
+        } else {
+            command.args([
+                "-c:v", "libvpx", "-b:v", "0", "-crf", "32", "-deadline", "realtime",
+                "-cpu-used", "8", "-pix_fmt", "yuv420p",
             ]);
         }
     }
@@ -823,6 +1154,73 @@ pub fn export_project(
     }
     progress.store(1000, Ordering::Release);
     Ok(output)
+}
+
+fn parse_seconds_ms(text: &str) -> Option<u64> {
+    let seconds = text.trim().parse::<f64>().ok()?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    Some((seconds * 1000.0).round().min(u64::MAX as f64) as u64)
+}
+
+fn parse_freezedetect(stderr: &str, duration_ms: u64) -> Vec<IdleSuggestion> {
+    let mut idle = Vec::new();
+    let mut open_start: Option<u64> = None;
+    for line in stderr.lines() {
+        if let Some((_, value)) = line.split_once("lavfi.freezedetect.freeze_start:") {
+            if let Some(start) = parse_seconds_ms(value) {
+                open_start = Some(if duration_ms > 0 { start.min(duration_ms) } else { start });
+            }
+        } else if let Some((_, value)) = line.split_once("lavfi.freezedetect.freeze_end:") {
+            if let Some(end) = parse_seconds_ms(value)
+                && let Some(start) = open_start.take()
+            {
+                let end = if duration_ms > 0 { end.min(duration_ms) } else { end };
+                if end > start {
+                    idle.push(IdleSuggestion { start_ms: start, end_ms: end });
+                }
+            }
+        }
+    }
+    if let Some(start) = open_start
+        && duration_ms > start
+    {
+        idle.push(IdleSuggestion { start_ms: start, end_ms: duration_ms });
+    }
+    idle
+}
+
+/// Detect frozen/near-static stretches of the recording using FFmpeg's
+/// freezedetect filter. Returned ranges are absolute media timestamps.
+pub fn suggest_idle_segments(target: &str, min_ms: u64) -> Result<Vec<IdleSuggestion>, &'static str> {
+    let path = valid_media_path(target)?;
+    let ffmpeg = media_ffmpeg()?;
+    let filters = ffmpeg_filter_names(&ffmpeg);
+    if !filters.iter().any(|name| name == "freezedetect") {
+        return Err("FFmpeg 缺少空闲检测滤镜");
+    }
+    let min_ms = min_ms.clamp(100, 3_600_000);
+    let output = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-nostats", "-loglevel", "info", "-i"])
+        .arg(&path)
+        .args(["-map", "0:v:0", "-an", "-vf"])
+        .arg(format!("freezedetect=n=0.005:d={:.3}", min_ms as f64 / 1000.0))
+        .args(["-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|_| "无法分析空闲片段")?;
+    if !output.status.success() {
+        return Err("无法分析空闲片段");
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (duration_ms, _) = parse_ffmpeg_info(&stderr);
+    let mut idle = parse_freezedetect(&stderr, duration_ms);
+    idle.retain(|segment| segment.end_ms.saturating_sub(segment.start_ms) >= min_ms);
+    Ok(idle)
 }
 
 /// Probe only the duration for a project whose stored metadata is incomplete.
@@ -1013,5 +1411,69 @@ mod tests {
             parse_encoder_names("Encoders:\n V....D libx264 H.264\n A....D aac AAC\n V..... gif GIF\n"),
             vec!["libx264", "aac", "gif"]
         );
+    }
+    #[test]
+    fn annotations_escape_text_and_clip_to_trim() {
+        assert_eq!(escape_drawtext("a:b"), "a\\\\:b");
+        assert_eq!(escape_drawtext("it's"), "it\\\\\\'s");
+        assert_eq!(escape_drawtext("a,b;c[d]e=f"), "a\\,b\\;c\\[d\\]e\\=f");
+        assert_eq!(escape_drawtext("a\\b"), "a\\\\\\\\b");
+        assert_eq!(escape_drawtext("line\nbreak"), "line break");
+        let annotations = vec![
+            TextAnnotation { start_ms: 0, end_ms: 4500, text: "hello".to_owned() },
+            TextAnnotation { start_ms: 1000, end_ms: 2000, text: "clip".to_owned() },
+            TextAnnotation { start_ms: 5000, end_ms: 6000, text: "outside".to_owned() },
+        ];
+        let filter = annotation_filter_with_font(&annotations, 500, 5000, "C\\:/f.ttf");
+        assert!(filter.contains("text=hello"));
+        assert!(filter.contains("enable='between(t,0.000,4.000)'"));
+        assert!(filter.contains("text=clip"));
+        assert!(filter.contains("enable='between(t,0.500,1.500)'"));
+        assert!(!filter.contains("outside"));
+        assert!(annotation_filter_with_font(&annotations[2..], 0, 1000, "f").is_empty());
+        assert!(valid_annotations(&annotations));
+        assert!(!valid_annotations(&[TextAnnotation { start_ms: 10, end_ms: 10, text: "x".to_owned() }]));
+        assert!(!valid_annotations(&[TextAnnotation { start_ms: 0, end_ms: 10, text: "  ".to_owned() }]));
+        assert!(!valid_annotations(&vec![
+            TextAnnotation { start_ms: 0, end_ms: 10, text: "x".to_owned() };
+            21
+        ]));
+    }
+
+    #[test]
+    fn audio_mix_filter_keeps_track_volumes() {
+        let single = audio_mix_filter(&[(1, 100)]);
+        assert!(single.contains(
+            "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.000[t0];"
+        ));
+        assert!(single.ends_with("[t0]alimiter=limit=0.95:level=0[aout]"));
+        assert!(!single.contains("amix"));
+        let mixed = audio_mix_filter(&[(1, 80), (2, 125)]);
+        assert!(mixed.contains("volume=0.800[t0]"));
+        assert!(mixed.contains("volume=1.250[t1]"));
+        assert!(mixed.contains(
+            "amix=inputs=2:duration=longest:dropout_transition=0:normalize=0"
+        ));
+        assert!(audio_mix_filter(&[]).is_empty());
+        assert!(track_path("  ").unwrap().is_none());
+        assert!(track_path("relative.wav").is_err());
+    }
+
+    #[test]
+    fn freezedetect_parser_handles_closed_open_and_filter() {
+        let sample = "[Parsed_freezedetect_0 @ 0x1] lavfi.freezedetect.freeze_start: 1.25\n[Parsed_freezedetect_0 @ 0x1] lavfi.freezedetect.freeze_end: 2.75\n[Parsed_freezedetect_0 @ 0x1] lavfi.freezedetect.freeze_start: 4.0\n";
+        let segments = parse_freezedetect(sample, 6000);
+        assert_eq!(
+            segments,
+            vec![
+                IdleSuggestion { start_ms: 1250, end_ms: 2750 },
+                IdleSuggestion { start_ms: 4000, end_ms: 6000 },
+            ]
+        );
+        assert!(parse_freezedetect("", 6000).is_empty());
+        let names = parse_filter_names(
+            "Filters:\n T. drawtext          V->V       Draw text.\n .. freezedetect      V->V       Detects frozen video input.\n",
+        );
+        assert_eq!(names, vec!["drawtext", "freezedetect"]);
     }
 }

@@ -931,6 +931,9 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
             }
         }
     }
+    if used_mask != 0 {
+        projects::retain_tracks(&output, &tracks, used_mask);
+    }
     for copy in &temporary {
         let _ = fs::remove_file(copy);
     }
@@ -1466,6 +1469,88 @@ fn capture_warning(failed: u8, available: u8) -> u8 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CursorSpace {
+    Fixed { origin_x: i32, origin_y: i32, width: i32, height: i32 },
+    Window(HWND),
+}
+impl CursorSpace {
+    fn position(self, frame_width: usize, frame_height: usize) -> Option<(f32, f32)> {
+        if frame_width == 0 || frame_height == 0 {
+            return None;
+        }
+        let mut point = windows_sys::Win32::Foundation::POINT::default();
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) } == 0 {
+            return None;
+        }
+        let (left, top, width, height) = match self {
+            Self::Fixed { origin_x, origin_y, width, height } => (origin_x, origin_y, width, height),
+            Self::Window(hwnd) => {
+                let [left, top, right, bottom] = window_frame(hwnd)?;
+                (left, top, (right - left).max(1), (bottom - top).max(1))
+            }
+        };
+        if width <= 0 || height <= 0 || point.x < left || point.y < top
+            || point.x >= left.saturating_add(width) || point.y >= top.saturating_add(height)
+        {
+            return None;
+        }
+        Some((
+            (point.x - left) as f32 * frame_width as f32 / width as f32,
+            (point.y - top) as f32 * frame_height as f32 / height as f32,
+        ))
+    }
+}
+
+fn monitor_area(monitor: HMONITOR) -> Option<[i32; 4]> {
+    let mut info = MONITORINFO::default();
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    Some([info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom])
+}
+
+fn draw_cursor_highlight(frame: &mut [u8], width: usize, height: usize, cx: f32, cy: f32) {
+    if width == 0 || height == 0 || frame.len() < width.saturating_mul(height).saturating_mul(4) {
+        return;
+    }
+    let outer = 22.0_f32;
+    let ring_outer = 19.0_f32;
+    let ring_inner = 15.0_f32;
+    let dot = 3.0_f32;
+    let x0 = (cx - outer).floor().max(0.0) as usize;
+    let y0 = (cy - outer).floor().max(0.0) as usize;
+    let x1 = ((cx + outer).ceil() + 1.0).min(width as f32).max(0.0) as usize;
+    let y1 = ((cy + outer).ceil() + 1.0).min(height as f32).max(0.0) as usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let alpha: f32 = if distance <= dot {
+                0.85
+            } else if distance >= ring_inner && distance <= ring_outer {
+                0.80
+            } else if distance > ring_outer && distance <= outer {
+                0.22
+            } else {
+                continue;
+            };
+            let index = (y * width + x) * 4;
+            let [b, g, r] = [frame[index], frame[index + 1], frame[index + 2]];
+            let weight = (alpha.clamp(0.0, 1.0) * 1000.0).round() as u32;
+            let blend = |dst: u8, src: u8| -> u8 {
+                ((u32::from(dst) * (1000 - weight) + u32::from(src) * weight) / 1000) as u8
+            };
+            frame[index] = blend(b, 0);
+            frame[index + 1] = blend(g, 210);
+            frame[index + 2] = blend(r, 255);
+            frame[index + 3] = 255;
+        }
+    }
+}
+
 enum RecordOutcome {
     Saved(Duration, AudioOutcome),
     SavedWithError(Duration, u8, AudioOutcome),
@@ -1525,6 +1610,29 @@ fn run_recording(
         }
         RunTarget::Window { .. } => (null_mut(), None),
     };
+    let cursor_space = if let Some(target) = &window_target {
+        CursorSpace::Window(target.hwnd as HWND)
+    } else if let Some(plan) = &region {
+        match target {
+            RunTarget::Region { target, .. } => CursorSpace::Fixed {
+                origin_x: target.monitor_rect[0] + plan.left as i32,
+                origin_y: target.monitor_rect[1] + plan.top as i32,
+                width: plan.width as i32,
+                height: plan.height as i32,
+            },
+            _ => CursorSpace::Fixed { origin_x: 0, origin_y: 0, width: 0, height: 0 },
+        }
+    } else if let Some(rect) = monitor_area(monitor as HMONITOR) {
+        CursorSpace::Fixed {
+            origin_x: rect[0],
+            origin_y: rect[1],
+            width: rect[2] - rect[0],
+            height: rect[3] - rect[1],
+        }
+    } else {
+        CursorSpace::Fixed { origin_x: 0, origin_y: 0, width: 0, height: 0 }
+    };
+    let cursor_highlight = settings.cursor_highlight;
     let monitor = monitor as usize;
     let slot: Arc<SlotSync> = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
     let capture_slot = slot.clone();
@@ -1902,7 +2010,7 @@ fn run_recording(
             continue;
         }
         let (lock, _) = &*slot;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(code) = guard.error {
             match window_target.as_ref().and_then(|target| {
                 window_problem(target, window_baseline)
@@ -1920,6 +2028,17 @@ fn run_recording(
             && guard.height == height
             && guard.frame.len() == frame_bytes
         {
+            if cursor_highlight
+                && let Some((cx, cy)) = cursor_space.position(width, height)
+            {
+                draw_cursor_highlight(
+                    &mut guard.frame,
+                    width as usize,
+                    height as usize,
+                    cx,
+                    cy,
+                );
+            }
             if stdin.write_all(&guard.frame).is_err() {
                 failure = Some(ERROR_ENCODER);
             } else {
@@ -2057,6 +2176,7 @@ fn run_recording(
         }
     }
     if finalized_with_audio {
+        projects::retain_tracks(&output, &ready_tracks, audio_report.tracks);
         discard_session(&session_dir);
     } else {
         let _ = fs::remove_file(&output);
@@ -2077,6 +2197,21 @@ fn run_recording(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_highlight_marks_ring_and_clips_edges() {
+        let mut frame = vec![10u8; 64 * 64 * 4];
+        draw_cursor_highlight(&mut frame, 64, 64, 32.0, 32.0);
+        let center = (32 * 64 + 32) * 4;
+        assert!(frame[center + 2] > 10);
+        let ring = (32 * 64 + 48) * 4;
+        assert!(frame[ring + 1] > 10);
+        let corner = (0 * 64 + 0) * 4;
+        assert_eq!(&frame[corner..corner + 4], &[10, 10, 10, 10]);
+        draw_cursor_highlight(&mut frame, 64, 64, -100.0, 140.0);
+        let mut tiny = vec![0u8; 8];
+        draw_cursor_highlight(&mut tiny, 1, 1, 0.0, 0.0);
+    }
 
     #[test]
     fn packed_status_round_trips_and_preserves_nonzero_reply() {
