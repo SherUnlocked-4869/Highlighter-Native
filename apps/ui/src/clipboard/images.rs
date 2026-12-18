@@ -85,28 +85,33 @@ impl Panel {
             .occlude()
             .absolute()
             .w(px(168.))
+            .max_h((size.height - px(16.)).max(px(32.)))
+            .overflow_y_scroll()
             .p(px(4.))
             .flex()
             .flex_col()
             .top(
                 menu.position
                     .y
-                    .min(size.height - px(height + 4.))
-                    .max(px(4.)),
+                    .min(size.height - px(height + 8.))
+                    .max(px(8.)),
             )
-            .left(menu.position.x.min(size.width - px(172.)).max(px(4.)))
+            .left(menu.position.x.min(size.width - px(176.)).max(px(8.)))
             .bg(p.panel)
             .border_1()
             .border_color(p.divider)
             .shadow_lg()
             .rounded(p.radius)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
                 this.menu = None;
                 cx.notify();
             }))
             .children(ACTIONS.into_iter().enumerate().map(|(i, (action, label))| {
                 button(p, ("menu", i), label, false)
-                    .h(px(32.))
+                    .aria_selected(i == menu.active)
+                    .flex_none().h(px(32.))
                     .justify_start()
                     .bg(if i == menu.active { p.soft } else { p.panel })
                     .text_color(if i == menu.active { p.on_soft } else { p.text })

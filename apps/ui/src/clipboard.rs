@@ -205,6 +205,7 @@ struct Panel {
     sheet: sheet::Sheet,
     detail_scroll: Option<(usize, gpui::Pixels)>,
     menu: Option<images::Menu>,
+    menu_trail: crate::motion::Trail,
     image_busy: bool,
     table_ocr: Option<images::TableOcr>,
     tile_jobs: grid::TileJobs,
@@ -512,6 +513,7 @@ impl Panel {
             sheet: sheet::Sheet::default(),
             detail_scroll: None,
             menu: None,
+            menu_trail: Default::default(),
             image_busy: false,
             table_ocr: None,
             tile_jobs: grid::TileJobs::default(),
@@ -1384,6 +1386,7 @@ impl Render for Panel {
         self.nav.palette = Palette::current(window);
         let p = self.nav.palette;
         if self.parked {
+            self.menu_trail.clear();
             // A hidden listener can receive notifications and render frames.
             // Never recreate image tiles or the list until activation.
             return div().id("clipboard").size_full().bg(p.background);
@@ -1409,6 +1412,7 @@ impl Render for Panel {
             .filter(|_| self.preview)
             .and_then(|id| self.history.get(id));
         if let Some(item) = preview.filter(|item| item.content.image()) {
+            self.menu_trail.clear();
             return self.image_sheet(item, cx);
         }
         div()
@@ -1489,8 +1493,9 @@ impl Render for Panel {
                     .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
             ))
             .child(self.footer(pinned, revision, window, cx))
+            .children(self.menu_trail.exit(self.menu.is_some(), 70., p.panel))
             .when_some(self.menu, |root, menu| {
-                root.child(crate::motion::enter(self.image_menu(menu, window, cx),
+                root.child(crate::motion::enter(self.menu_trail.track(self.image_menu(menu, window, cx)),
                     "clip-image-menu", crate::motion::Effect::Menu))
             })
     }
