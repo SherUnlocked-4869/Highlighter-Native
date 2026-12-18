@@ -1,10 +1,18 @@
 # DeepSeek 修复交接 · 本地搜索显示「正在搜索」后退出
 
-**2026-12-18 · 0.9.3 Windows x64 · 已定位，待修复。** 用户实测输入搜索词后，页面显示「搜索中」，稍后自动退出。三份已有崩溃转储均指向同一处 GPUI panic。**只要有可显示的结果，面板就会在构建第一行时重复读取正在渲染的 `Search` 实体，导致搜索子进程崩溃。** 修复位置是 [`render_row`](../apps/ui/src/local_search.rs#L1191-L1198) 和[它的调用处](../apps/ui/src/local_search.rs#L2013-L2023)。
+**2026-12-18 · 0.9.3 Windows x64 · 已定位，源码已修复（`d1efd20`），未入包、未编译、未实机确认。** 用户实测输入搜索词后，页面显示「搜索中」，稍后自动退出。三份已有崩溃转储均指向同一处 GPUI panic。**只要有可显示的结果，面板就会在构建第一行时重复读取正在渲染的 `Search` 实体，导致搜索子进程崩溃。** 修复位置是 [`render_row`](../apps/ui/src/local_search.rs#L1191-L1194) 和[它的调用处](../apps/ui/src/local_search.rs#L2013-L2019)。
 
 ## 可直接发给 DeepSeek
 
 > 请修复 Highlighter-Native 独立本地搜索面板有结果时闪退的问题。先读 `AGENTS.md`、`docs/handoff.md` 开头和 `docs/local-search-crash-handoff.md`。保留已有改动。让同步的 `render_row` 直接借用当前 `&Search`，弱引用仅供后续事件回调使用。保留分页、图标、高亮、选择、拖放和预览。按本次授权范围工作，不启动应用、不打包、不推送。完成后小粒度本地提交，回填改动、检查范围和实机待确认项。
+
+## 修复记录（2026-12-18，源码，未入包）
+
+按用户本轮授权在 `d1efd20` 修复 [local_search.rs](../apps/ui/src/local_search.rs)：`render_row(search: &Search, weak: &gpui::WeakEntity<Search>, index: usize)` 直接读取传入的当前 `Search`，不再在同步构行时 `weak.upgrade()` / `view.read(cx)`；`Search::render` 在 `ensure_icons(loaded, cx)` 后以 `render_row(self, &weak, index)` 构建可见行（[定义](../apps/ui/src/local_search.rs#L1191-L1194)、[调用处](../apps/ui/src/local_search.rs#L2013-L2019)）。`weak` 仅保留给单击/双击、按下、移动拖出、松开与「打开所在目录」「复制文件」「复制路径」的后续事件回调；每页 30 条分页与滚动追加、Shell 图标缓存与异步回填、高亮、选择、拖放、预览、空态/错误/等待分支均保持原样，未改其他文件。
+
+**检查范围**　只做源码静态核对与 `git diff` 检查：`render_row` 仅此一处调用，同步构建路径中不再有 `weak.upgrade()` 或 `view.read(cx)`，回调闭包不捕获借入的 `search`/`item`，只捕获各自的 `WeakEntity` 克隆与复制出的显示数据。按本轮授权未编译、未运行任何测试/CI/自动化、未启动应用、未安装、未打包或推送；22:15 的 0.9.3 Setup 及已有安装仍不含此提交。
+
+**实机待确认**　待用户自行安装含 `d1efd20` 的版本后，按下方「修复完成的判断标准」逐项确认；当前状态为源码已修复，未编译、未入包、未实机确认。
 
 ## 实机证据与版本
 
@@ -38,7 +46,7 @@ cannot read highlighter_native::local_search::Search while it is already being u
 
 ## 建议的最小修改
 
-只改 `apps/ui/src/local_search.rs`。让 `render_row` 接收 `&Search`，保留行内的 `search.*` 访问。移除 `cx` 参数和函数开头通过弱引用重新读取视图的代码。下面是建议差异，尚未应用。
+只改 `apps/ui/src/local_search.rs`。让 `render_row` 接收 `&Search`，保留行内的 `search.*` 访问。移除 `cx` 参数和函数开头通过弱引用重新读取视图的代码。下面是当时的建议差异，已由修复提交 `d1efd20` 应用。
 
 ```diff
 -fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> AnyElement {
@@ -65,7 +73,7 @@ cannot read highlighter_native::local_search::Search while it is already being u
 
 **源码核对**　同步构建结果行时只使用借入的当前状态，所有读取和事件绑定均无需重新获取正在渲染的 `Search`。零条与非零条的显示分支都保留。查询层单测或编译结果无法证明面板渲染已恢复。
 
-**待用户安装修复版后确认**　下表是验收标准，本轮未执行。
+**待用户安装修复版后确认**　下表是验收标准，定位轮与修复轮均未执行实机验证。
 
 | 场景 | 应看到的行为 |
 |---|---|
@@ -74,4 +82,4 @@ cannot read highlighter_native::local_search::Search while it is already being u
 | 快速改词、清空、无命中或查询失败 | 只显示最新查询。清空回到输入提示，零命中显示「没有找到结果」，失败显示错误，仍可再次输入。 |
 | 选中结果后操作 | 单击、上下键、空格预览、Esc 先关预览再隐藏仍可用。打开、定位、复制和文件拖出仍作用于对应行。 |
 
-按 [AGENTS.md](../AGENTS.md) 和当前用户授权执行。旧交接中的有限测试例外不自动沿用。本轮仅查阅源码和已有记录、写交接，未改产品代码、编译、测试、启动、安装、打包或推送。修复后在[总交接](handoff.md)中分别记录源码提交、是否入包及实机确认状态。
+按 [AGENTS.md](../AGENTS.md) 和当前用户授权执行。旧交接中的有限测试例外不自动沿用。定位轮仅查阅源码和已有记录、写交接，未改产品代码、编译、测试、启动、安装、打包或推送；修复轮的范围与提交见上方「修复记录」。修复后在[总交接](handoff.md)中分别记录源码提交、是否入包及实机确认状态。
