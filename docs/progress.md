@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-4 时间线、剪辑与导出（源码，未入包；部分完成）
+
+按开发清单从 P1-4 继续，先接通基于 P1-3 播放器的片段裁剪、静音/音量调整、编辑记录持久化与 MP4/WebM/GIF 导出，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机录制/导出，未打包或推送。**
+
+- `273e791`　[编辑记录与导出](../apps/host/src/recording/projects.rs)：`ProjectEdit` 增加 `data`（旧记录兼容）；新增 `EditData { trim_start_ms, trim_end_ms, mute, volume_percent }`、`latest_edit_plan` 与 `save_project_edit_plan`，编辑计划以 `trim-audio` 记录独立保存在项目索引中，不修改原片。新增 `export_project`：校验路径/裁剪范围/格式，按格式用 FFmpeg `-encoders` 核对 `libx264+aac`（MP4）、`libvpx+libvorbis`（WebM）、`gif`（GIF），缺失时返回具体错误；使用 `-ss/-t` 与 `volume` 滤镜/`-an` 输出到原片旁不重名的 `原名-export.mp4/.webm/.gif`（绝不覆盖原片）；读取 `-progress pipe:1` 更新进度（千分比），取消时终止 FFmpeg 并删除半成品，失败/空文件清理并返回错误；新增编码器列表解析测试。
+- `273e791`　[录屏工作台](../apps/ui/src/home/recording.rs)与[主窗键盘](../apps/ui/src/home/recorder.rs)：播放器新增裁剪范围显示与进度条高亮、设起点/终点为当前位置、预览裁剪（从裁剪起点播放并在终点停止）、静音切换、音量 50/100/150/200% 循环、MP4/WebM/GIF 格式循环、保存编辑记录（重开项目自动恢复最近计划）、导出/取消导出、导出进度与结果提示；播放器快捷键仅响应空格播放/暂停、左右方向键 ±5 秒、Esc 关闭播放器并显示对应提示，不采集输入内容；补充[三语文案](../crates/platform-win/src/locale/recording.rs)与 Ctrl+K「剪辑与导出」搜索定位。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**7 passed / 0 failed**（新增导出编码器解析断言）。未运行 UI 单测、实机 FFmpeg 导出、真实项目保存/重开或应用启动。
+
+**未完成 / 待确认**　编辑记录保存与重开、预览裁剪与导出时间一致性、MP4/WebM/GIF 实际编码与编码器缺失提示、进度/取消/失败清理、不覆盖原片及快捷键行为均待实机确认。**本项部分完成**：片段裁剪、静音、混合音轨整体音量调整与导出已接入；标注、鼠标效果、空闲片段建议及分轨音频编辑（当前文件为已混合单音轨）尚未接入。**下一项 P1-5 OCR、长图和表格。**
+
 ## 2026-12-18 · P1-3 录制项目历史与回放（源码，未入包）
 
 按开发清单从 P1-3 继续补齐录制项目索引、素材管理、缩略图与内置播放器，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机录制/播放，未打包或推送。**
