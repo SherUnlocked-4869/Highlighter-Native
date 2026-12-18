@@ -1,6 +1,7 @@
 //! Short, independent reads of peripheral batteries. Never enumerate the PC battery.
 mod bluetooth;
 mod dji;
+mod extended;
 mod hid;
 mod io;
 mod mchose;
@@ -17,6 +18,7 @@ pub enum Kind {
     Speaker,
     Gamepad,
     Microphone,
+    Pen,
     Peripheral,
     Other,
 }
@@ -43,6 +45,7 @@ pub struct Device {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Issue {
     Incomplete,
+    ReaderUnavailable,
     MicDriver,
     MicUnavailable,
     NoTransmitters,
@@ -57,7 +60,7 @@ pub struct Batch {
 /// The callback supplies early results. The returned batch is authoritative.
 pub type Reader = fn(Instant, &(dyn Fn(&[Device]) + Sync)) -> Batch;
 pub const READERS: [Reader; 4] = [
-    hid::read,
+    extended::read,
     |end, _| dji::read(end),
     |end, _| bluetooth::read(end),
     |end, _| xinput::read(end),

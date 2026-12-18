@@ -127,6 +127,7 @@ fn label(kind: Kind) -> (&'static str, &'static str) {
         Kind::Speaker => ("音箱", "\u{e7f5}"),
         Kind::Gamepad => ("游戏手柄", "\u{e7fc}"),
         Kind::Microphone => ("麦克风", "\u{e720}"),
+        Kind::Pen => ("手写笔", "\u{ed63}"),
         Kind::Peripheral => ("外设", "\u{e772}"),
         Kind::Other => ("蓝牙外设", "\u{e702}"),
     }
@@ -366,6 +367,7 @@ impl Render for Page {
             if let Some(issue) = source.last.issue {
                 let message = match issue {
                     Issue::Incomplete => "部分外设未响应，请稍后刷新。",
+                    Issue::ReaderUnavailable => "扩展读取器不可用，部分外设可能无法显示。",
                     Issue::MicDriver => "DJI 麦克风接收器的电量接口未启用 WinUSB，暂时无法读取。",
                     Issue::MicUnavailable => "暂时读不到 DJI 麦克风电量，请检查接收器连接后刷新。",
                     Issue::NoTransmitters => "DJI 接收器未连接发射器。",
