@@ -287,8 +287,8 @@ impl Usage {
             .flex().items_center().justify_center()
             .capture_key_down(cx.listener(Self::detail_key))
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .child(panel);
-        gpui::deferred(gpui::anchored().position(gpui::point(px(0.), px(0.))).child(shade)).priority(3)
+            .child(self.trail.track(panel));
+        gpui::deferred(gpui::anchored().position(gpui::point(px(0.), px(0.))).child(enter(shade, "trend-in", Effect::Overlay))).priority(3)
     }
 }
 

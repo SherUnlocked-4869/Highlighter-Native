@@ -139,7 +139,7 @@ impl Models {
 }
 
 impl Dialog {
-    pub(super) fn view(&self, w: &Window, cx: &mut Context<Models>) -> impl IntoElement + use<> {
+    pub(super) fn view(&self, trail: &motion::Trail, w: &Window, cx: &mut Context<Models>) -> impl IntoElement + use<> {
         let (label, mut body) = match self {
             Self::Add(focus) => {
                 let choices = stack()
@@ -207,7 +207,7 @@ impl Dialog {
             .items_center()
             .justify_center()
             .bg(gpui::rgba(0x13263666))
-            .child(body)
+            .child(trail.track(body))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if let Some(Dialog::Plan(wizard)) = &this.dialog
                     && wizard.key(event, w, cx)
@@ -230,7 +230,7 @@ impl Dialog {
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
-                .child(shade),
+                .child(enter(shade, "models-dialog-in", Effect::Overlay)),
         )
         .priority(2)
     }

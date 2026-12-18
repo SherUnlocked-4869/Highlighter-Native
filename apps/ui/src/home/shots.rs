@@ -68,6 +68,7 @@ pub(super) struct Gallery {
     focus: FocusHandle,
     target: Option<search::Highlight>,
     preview: Option<Preview>,
+    trail: motion::Trail,
     message: String,
 }
 fn tile(data: image::RgbaImage) -> Tile {
@@ -183,6 +184,7 @@ impl Gallery {
             focus: cx.focus_handle(),
             target: None,
             preview: None,
+            trail: Default::default(),
             message: String::new(),
         };
         result.refresh(false, cx);

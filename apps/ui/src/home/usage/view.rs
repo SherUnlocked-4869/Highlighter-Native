@@ -333,7 +333,7 @@ impl Usage {
         dashboard = dashboard.child(self.hit_wrap(&["聚合快照"], snapshots));
         let sources = self.sources_card(w, cx);
         dashboard = dashboard.child(self.hit_wrap(&["数据来源与统计设置", "覆盖状态"], sources));
-        root = root.child(dashboard);
+        root = root.child(dashboard).children(self.trail.exit(self.modal.is_some(), 90., rgb(0xffffff)));
         if let Some(detail) = &self.modal {
             // Give the full-window overlay no footprint in the page's scroll bounds.
             root = root.child(div().absolute().top_0().left_0().size(px(0.))

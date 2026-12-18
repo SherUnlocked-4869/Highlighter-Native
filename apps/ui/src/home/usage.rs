@@ -136,6 +136,7 @@ pub(super) struct Usage {
     breakdown_scope: Option<BreakdownPayload>,
     heatmap: Option<HeatmapPayload>,
     modal: Option<TrendDetail>,
+    trail: motion::Trail,
     hourly_busy: bool,
     hourly_generation: u64,
     sources: Vec<SourceStatus>,
@@ -216,7 +217,7 @@ impl Usage {
             trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
-            modal: None, hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
+            modal: None, trail: Default::default(), hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             exchange_note: None, scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
@@ -416,6 +417,7 @@ impl Usage {
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.trail.clear();
         self.stop_auto();
         self.filters.close();
         self.dismiss_detail();

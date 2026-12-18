@@ -41,6 +41,8 @@ struct Menu {
 
 pub(super) struct Picker {
     menu: Session,
+    trail: crate::motion::Trail,
+    last: Cell<Option<&'static str>>,
     focus: FocusHandle,
     triggers: RefCell<HashMap<&'static str, FocusHandle>>,
     search: Entity<input::TextInput>,
@@ -86,6 +88,8 @@ impl Picker {
         });
         Self {
             menu,
+            trail: Default::default(),
+            last: Cell::new(None),
             focus,
             triggers: RefCell::default(),
             search,
@@ -95,6 +99,7 @@ impl Picker {
 
     pub(super) fn close(&self) {
         self.menu.borrow_mut().take();
+        self.trail.clear();
     }
 
     /// Fixed setting choices preserve the existing numeric preference values.
@@ -254,8 +259,12 @@ impl Picker {
             if estimate(&caption) > width - 38. {
                 button = button.tooltip(move |_, cx| cx.new(|_| Hint(caption.clone())).into());
             }
+            if self.last.get() == Some(id) && self.menu.borrow().is_none() {
+                button = button.children(self.trail.exit(false, 70., rgb(0xffffff)));
+            }
             return button;
         }
+        self.last.set(Some(id));
         let session = self.menu.clone();
         let restore = trigger.clone();
         let old = selected.clone();
@@ -342,7 +351,7 @@ impl Picker {
             .flex()
             .flex_col()
             .p(px(5.))
-            .rounded(px(12.))
+            .rounded(super::general::edge(8.))
             .border_1()
             .border_color(rgb(0xe0e6ee))
             .bg(rgb(0xffffff))
@@ -355,6 +364,8 @@ impl Picker {
                 if event.button == MouseButton::Left && rect.contains(&event.position) {
                     w.prevent_default();
                 } else if dismiss.borrow_mut().take().is_some() {
+                    w.prevent_default();
+                    cx.stop_propagation();
                     cx.notify(owner);
                 }
             })
@@ -473,7 +484,7 @@ impl Picker {
             }).track_scroll(&scroll).w_full().h(body_h.min(px(ROW * n as f32)));
             panel = panel.child(list);
         }
-        let panel = super::enter(panel, "picker-in", super::Effect::Menu);
+        let panel = super::enter(self.trail.track(panel), "picker-in", super::Effect::Menu);
         deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(1)
     }
 }

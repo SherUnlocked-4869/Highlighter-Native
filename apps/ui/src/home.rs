@@ -187,6 +187,10 @@ struct Home {
     last_workspace: Route,
     return_to_settings: bool,
     drawer: bool,
+    drawer_trail: motion::Trail,
+    results_trail: motion::Trail,
+    delay_trail: motion::Trail,
+    moved_tool: Option<(usize, motion::Pulse)>,
     extra_scroll: [gpui::ScrollHandle; 5],
     nav_scroll: [gpui::ScrollHandle; 2],
     nav_focus: [Vec<FocusHandle>; 2],
@@ -323,13 +327,12 @@ pub(crate) fn action_button(
         return button.cursor_default().bg(gpui::rgb(t.raised)).text_color(rgb(0x637486))
             .border_color(rgb(0xe0e6ee));
     }
-    button
+    motion::interactive(button, gpui::rgb(if primary { t.on_primary } else { t.ink }), general::edge(6.))
         .tab_index(0)
         .cursor_pointer()
         .text_color(if primary { general::on_accent() } else { rgb(0x20344a) })
         .bg(rgb(if primary { 0x155fb0 } else { 0xfafcfe }))
         .border_color(gpui::rgb(if primary { t.primary } else { t.outline }))
-        .hover(move |v| v.bg(if primary { t.emphasis(false) } else { gpui::rgb(t.hover) }))
         .active(move |v| v.bg(if primary { t.emphasis(true) } else { gpui::rgb(t.pressed) }))
         .focus_visible(move |v| v.border_color(gpui::rgb(if primary { t.on_primary } else { t.ink })))
 }
@@ -365,7 +368,7 @@ impl gpui::RenderOnce for SwitchTrack {
                     if t < 1. {
                         let eased = t * t * (3. - 2. * t);
                         state.value = state.from + (target - state.from) * eased;
-                        w.request_animation_frame();
+                        if !motion::frame(w) { state.value = target; }
                     } else {
                         state.value = target;
                     }
@@ -567,6 +570,10 @@ impl Home {
             last_workspace: Route(0, 0),
             return_to_settings: false,
             drawer: false,
+            drawer_trail: Default::default(),
+            results_trail: Default::default(),
+            delay_trail: Default::default(),
+            moved_tool: None,
             extra_scroll: Default::default(),
             nav_scroll: Default::default(),
             nav_focus: navigation::focus_handles(cx),
@@ -998,6 +1005,9 @@ impl Render for Home {
             self.drawer = false;
         }
         let drawer = self.drawer;
+        let results = !drawer && !self.search.read(cx).query().trim().is_empty()
+            && !self.search.read(cx).composing() && self.search.focus_handle(cx).is_focused(w);
+        let surface = rgb(0xffffff);
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
             .flex_1()
@@ -1097,17 +1107,16 @@ impl Render for Home {
                         cx.stop_propagation();
                         cx.notify();
                     })))
-                .child(enter(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
-                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx)),
+                .child(enter(self.drawer_trail.track(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
+                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx))),
                     "nav-drawer", Effect::Overlay))
             )
-            .when(
-                !self.search.read(cx).query().trim().is_empty()
-                    && !self.search.read(cx).composing()
-                    && self.search.focus_handle(cx).is_focused(w),
-                |v| {
+            .children(self.drawer_trail.exit(drawer, 90., rgb(0xeef3f9)))
+            .children(self.results_trail.exit(results, 70., surface))
+            .children(self.delay_trail.exit(self.delay.is_some(), 90., surface))
+            .when(results, |v| {
                     v.child(enter(
-                        div()
+                        self.results_trail.track(div()
                             .absolute()
                             .id("search-results")
                             .occlude()
@@ -1159,7 +1168,7 @@ impl Render for Home {
                                         this.result_limit = this.hits.len();
                                         cx.notify();
                                     }))
-                            )),
+                            ))),
                         "search-in", Effect::Menu,
                     ))
                 },

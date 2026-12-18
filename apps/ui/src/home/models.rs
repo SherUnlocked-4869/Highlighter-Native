@@ -28,6 +28,7 @@ pub(super) struct Models {
     parameters: Option<defaults::Parameters>,
     assignments: Option<Vec<Assignment>>,
     dialog: Option<dialog::Dialog>,
+    trail: motion::Trail,
     notice: String,
     load_error: Option<String>,
 }
@@ -239,6 +240,7 @@ impl Models {
             parameters: None,
             assignments: None,
             dialog: None,
+            trail: Default::default(),
             notice: String::new(),
         }
     }
@@ -492,6 +494,7 @@ impl Render for Models {
                         .rounded_md(),
                 )
             })
-            .when_some(self.dialog.as_ref(), |v, d| v.child(d.view(w, cx)))
+            .children(self.trail.exit(self.dialog.is_some(), 90., rgb(0xffffff)))
+            .when_some(self.dialog.as_ref(), |v, d| v.child(d.view(&self.trail, w, cx)))
     }
 }

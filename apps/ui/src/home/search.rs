@@ -474,11 +474,11 @@ pub(super) fn mark<D: gpui::Styled + gpui::ParentElement>(
             let alpha = if cx.reduce_motion() {
                 1.
             } else if ms < 90. {
-                w.request_animation_frame();
+                crate::motion::frame(w);
                 let t = ms / 90.;
                 t * t * (3. - 2. * t)
             } else if ms >= 1890. {
-                if ms < 2010. { w.request_animation_frame(); }
+                if ms < 2010. { crate::motion::frame(w); }
                 ((2010. - ms) / 120.).max(0.)
             } else {
                 1.

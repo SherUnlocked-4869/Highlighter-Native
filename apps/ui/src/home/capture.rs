@@ -371,7 +371,7 @@ impl Home {
             .items_center()
             .justify_center()
             .child(
-                div()
+                self.delay_trail.track(div())
                     .w(px(352.))
                     .p_4()
                     .flex()

@@ -200,6 +200,11 @@ impl Home {
         buttons.remove(from);
         buttons.insert(to, tool);
         self.apply_order(buttons, self.toolbar, w, cx);
+        if self.ordered_tools().get(to) == Some(&tool) {
+            let mut pulse = motion::Pulse::default();
+            pulse.start(cx);
+            self.moved_tool = Some((tool as usize, pulse));
+        }
     }
     fn toggle_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {
         if tool.slot().is_some() {
@@ -290,6 +295,9 @@ impl Home {
             let item = self
                 .spot(tool.label(), entry(i + 1 == total).gap(px(8.)))
                 .id(("tool-order", tool as usize))
+                .when_some(self.moved_tool.filter(|(id, _)| *id == tool as usize), |v, (_, pulse)| {
+                    pulse.row(v, super::field_focus_color(), 100.)
+                })
                 .when(movable, |v| {
                     v.on_drag(DragTool(tool, label.clone()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())

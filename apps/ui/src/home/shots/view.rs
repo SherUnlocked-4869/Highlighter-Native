@@ -310,7 +310,7 @@ impl Gallery {
                 .justify_center()
                 .on_click(cx.listener(|this, _, w, cx| this.close(w, cx)))
                 .child(
-                    div()
+                    self.trail.track(div())
                         .id("preview-dialog")
                         .occlude()
                         .size_full()
@@ -412,7 +412,7 @@ impl Gallery {
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
-                .child(root),
+                .child(enter(root, "viewer-in", Effect::Overlay)),
         )
         .priority(2)
     }
@@ -703,6 +703,7 @@ impl Render for Gallery {
                     })),
                 )
             })
+            .children(self.trail.exit(self.preview.is_some(), 90., rgb(0xffffff)))
             .when_some(self.preview.as_ref(), |v, p| v.child(self.viewer(p, w, cx)))
     }
 }

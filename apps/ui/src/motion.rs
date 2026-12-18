@@ -1,6 +1,8 @@
 //! Non-essential GPUI transitions only. Leave timing of capture, playback,
 //! hotkeys, transient messages and native menus to their existing owners.
-use gpui::{Animation, AnimationElement, AnimationExt, App, ElementId, IntoElement, Styled};
+use gpui::{App, Bounds, Div, ElementId, EntityId, Pixels, Rgba, Stateful, Window, WindowId,
+    div, px, prelude::*};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use highlighter_host::settings::{REDUCE_MOTION, enabled};
 use std::{mem::size_of, ptr::addr_of_mut, time::Duration};
 use windows_sys::Win32::UI::{
@@ -29,6 +31,7 @@ fn windows_allows_motion() -> bool {
 pub(crate) fn refresh(cx: &mut App) {
     cx.set_reduce_motion(!windows_allows_motion() || enabled(REDUCE_MOTION));
     crate::palette::invalidate();
+    if cx.reduce_motion() { FRAMES.with_borrow_mut(Vec::clear); }
 }
 
 #[derive(Clone, Copy)]
@@ -40,21 +43,175 @@ pub(crate) enum Effect {
     Feedback,
 }
 
-pub(crate) fn enter<E: Styled + IntoElement + 'static>(
+// Multiple visible rows often belong to the same view. Enqueue at most one
+// frame callback per window, with bounded work even during fast pointer input.
+thread_local! {
+    static FRAMES: RefCell<Vec<(WindowId, Vec<EntityId>)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn frame(w: &Window) -> bool {
+    if !w.is_window_active() { return false; }
+    let id = w.window_handle().window_id();
+    let owner = w.current_view();
+    FRAMES.with_borrow_mut(|frames| {
+        if let Some((_, views)) = frames.iter_mut().find(|(key, _)| *key == id) {
+            if views.contains(&owner) { return true; }
+            if views.len() >= 8 { return false; }
+            views.push(owner);
+            return true;
+        }
+        // A window may have closed between frames.
+        if frames.len() >= 8 { frames.remove(0); }
+        frames.push((id, vec![owner]));
+        w.on_next_frame(move |_, cx| {
+            let batch = FRAMES.with_borrow_mut(|frames| {
+                frames.iter().position(|(key, _)| *key == id).map(|i| frames.swap_remove(i).1)
+            });
+            if let Some(views) = batch {
+                for view in views { cx.notify(view); }
+            }
+        });
+        true
+    })
+}
+
+#[derive(gpui::IntoElement)]
+pub(crate) struct Reveal<E: Styled + IntoElement + 'static> {
     element: E,
-    id: impl Into<ElementId>,
+    id: ElementId,
     effect: Effect,
-) -> AnimationElement<E> {
-    let (millis, start) = match effect {
-        Effect::Page => (120, 0.85),
-        Effect::Section => (100, 0.85),
-        Effect::Overlay => (140, 0.65),
-        Effect::Menu => (100, 0.70),
-        Effect::Feedback => (100, 0.85),
-    };
-    // GPUI resolves one-shot animations straight to their final state when
-    // reduce_motion is active. Fixed geometry keeps focus and hit targets stable.
-    let animation = Animation::new(Duration::from_millis(millis))
-        .with_easing(|t| 1. - (1. - t).powi(3));
-    element.with_animation(id, animation, move |el, t| el.opacity(start + (1. - start) * t))
+}
+
+pub(crate) fn enter<E: Styled + IntoElement + 'static>(
+    element: E, id: impl Into<ElementId>, effect: Effect,
+) -> Reveal<E> {
+    Reveal { element, id: id.into(), effect }
+}
+
+struct Entered(Option<Instant>);
+
+impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (ms, start) = match self.effect {
+            Effect::Page => (120., 0.85),
+            Effect::Section => (100., 0.85),
+            Effect::Overlay => (140., 0.65),
+            Effect::Menu => (100., 0.70),
+            Effect::Feedback => (100., 0.85),
+        };
+        let alpha = w.with_global_id(self.id, |id, w| {
+            w.with_element_state(id, |prev: Option<Entered>, w| {
+                let state = prev.unwrap_or_else(|| Entered(Some(Instant::now())));
+                if !cx.reduce_motion() && let Some(at) = state.0 {
+                    let t = at.elapsed().as_secs_f32() * 1000. / ms;
+                    if t < 1. && frame(w) {
+                        let ease = match self.effect {
+                            Effect::Section => t * t * (3. - 2. * t),
+                            _ => 1. - (1. - t).powi(3),
+                        };
+                        return (start + (1. - start) * ease, state);
+                    }
+                }
+                (1., Entered(None))
+            })
+        });
+        self.element.opacity(alpha)
+    }
+}
+
+// Only retain geometry on dismissal. No old content, focus handles, passwords,
+// hitboxes or callbacks survive in the decorative exit layer.
+#[derive(Default)]
+pub(crate) struct Trail(Rc<Cell<Option<(Bounds<Pixels>, Option<Instant>)>>>);
+
+impl Trail {
+    pub(crate) fn track<D: Styled + ParentElement>(&self, panel: D) -> D {
+        let slot = self.0.clone();
+        panel.child(gpui::canvas(move |bounds, _, _| slot.set(Some((bounds, None))),
+            |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+    }
+
+    pub(crate) fn clear(&self) { self.0.set(None); }
+
+    pub(crate) fn exit(&self, open: bool, ms: f32, color: Rgba) -> Option<gpui::Deferred> {
+        if open { return None; }
+        let (bounds, start) = self.0.get()?;
+        let at = start.unwrap_or_else(Instant::now);
+        self.0.set(Some((bounds, Some(at))));
+        let slot = self.0.clone();
+        let paint = gpui::canvas(|_, _, _| (), move |area, _, w, cx| {
+            let t = at.elapsed().as_secs_f32() * 1000. / ms;
+            if t >= 1. || cx.reduce_motion() || !frame(w) {
+                slot.set(None);
+                return;
+            }
+            let alpha = (1. - t * t) * 0.20;
+            w.paint_quad(gpui::quad(area, px(8.), color.alpha(alpha),
+                px(1.), color.alpha(alpha), Default::default()));
+        }).w(bounds.size.width).h(bounds.size.height);
+        Some(gpui::deferred(gpui::anchored().position(bounds.origin).child(paint)).priority(1))
+    }
+}
+
+// A timestamp belongs to the accepted data change, never to a recycled row.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Pulse(Option<Instant>);
+
+impl Pulse {
+    pub(crate) fn start(&mut self, cx: &App) {
+        self.0 = (!cx.reduce_motion()).then(Instant::now);
+    }
+
+    pub(crate) fn row<D: Styled + ParentElement>(&self, row: D, color: Rgba, ms: f32) -> D {
+        let Some(at) = self.0.filter(|t| t.elapsed().as_secs_f32() * 1000. < ms) else { return row };
+        row.relative().child(gpui::canvas(|_, _, _| (), move |bounds, _, w, cx| {
+            let t = at.elapsed().as_secs_f32() * 1000. / ms;
+            if t < 1. && !cx.reduce_motion() && frame(w) {
+                w.paint_quad(gpui::quad(bounds, px(6.), color.alpha(0.15 * (1. - t)),
+                    px(1.), color.alpha(0.6 * (1. - t)), Default::default()));
+            }
+        }).absolute().top_0().left_0().size_full())
+    }
+}
+
+struct Hover {
+    value: f32,
+    from: f32,
+    target: f32,
+    changed: Instant,
+}
+
+/// Small buttons share the hover tint. Native press and focus styles still
+/// apply on the input frame. The non-blocking hitbox respects occluding menus.
+pub(crate) fn interactive(button: Stateful<Div>, tint: Rgba, radius: Pixels) -> Stateful<Div> {
+    button.relative().hover(|s| s).child(gpui::canvas(
+        |bounds, w, _| w.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |bounds, hit, w, cx| {
+            let target = if hit.is_hovered(w) { 1. } else { 0. };
+            let amount = w.with_global_id("hover-fill".into(), |id, w| {
+                w.with_element_state(id, |state: Option<Hover>, w| {
+                    let now = Instant::now();
+                    let mut state = state.unwrap_or(Hover { value: 0., from: 0., target: 0., changed: now });
+                    if target != state.target {
+                        state.from = state.value;
+                        state.target = target;
+                        state.changed = now;
+                    }
+                    let t = now.duration_since(state.changed).as_secs_f32() * 1000.
+                        / if target > 0. { 80. } else { 60. };
+                    state.value = if !cx.reduce_motion() && state.value != target && t < 1. && frame(w) {
+                        let f = if target > 0. { t * t * (3. - 2. * t) } else { t };
+                        state.from + (target - state.from) * f
+                    } else { target };
+                    (state.value, state)
+                })
+            });
+            if amount > 0. {
+                let contrast = crate::tones::high_contrast();
+                w.paint_quad(gpui::quad(bounds.inset(px(1.)), radius,
+                    tint.alpha(if contrast { 0. } else { amount * 0.09 }),
+                    px(if contrast { 1. } else { 0. }), tint, Default::default()));
+            }
+        },
+    ).absolute().top_0().left_0().size_full())
 }
