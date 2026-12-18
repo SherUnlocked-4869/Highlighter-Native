@@ -59,7 +59,7 @@ function Copy-OcrInput([string] $SourceName, [string] $InstalledName, [long] $Ex
 # license, SHA-256 and notice texts) packaging keeps the PATH-only behavior.
 $ffmpegManifestPath = [IO.Path]::GetFullPath($FfmpegManifest, $repo)
 $ffmpegResourceRoot = [IO.Path]::GetFullPath($FfmpegResources, $repo)
-$ffmpegManifest = $null
+$ffmpegBundleManifest = $null
 $ffmpegEntries = @()
 if (Test-Path -LiteralPath $ffmpegManifestPath -PathType Leaf) {
     $rawFfmpeg = Get-Content -LiteralPath $ffmpegManifestPath -Raw -Encoding utf8 |
@@ -104,7 +104,7 @@ if (Test-Path -LiteralPath $ffmpegManifestPath -PathType Leaf) {
         $seenFfmpeg[$entry.name] = $true
     }
     $ffmpegEntries = $entries.ToArray()
-    $ffmpegManifest = $rawFfmpeg
+    $ffmpegBundleManifest = $rawFfmpeg
 }
 function Copy-FfmpegInput([object] $Entry) {
     $inputFile = Get-Item -LiteralPath (Join-Path $ffmpegResourceRoot $Entry.source) -Force
@@ -189,7 +189,7 @@ try {
         }
     }
     $ffmpegInclude = $null
-    if ($null -ne $ffmpegManifest) {
+    if ($null -ne $ffmpegBundleManifest) {
         foreach ($entry in $ffmpegEntries) { Copy-FfmpegInput $entry }
         $ffmpegInclude = Join-Path $work 'ffmpeg-files.nsh'
         $macro = [Collections.Generic.List[string]]::new()
@@ -200,19 +200,19 @@ try {
         $macro.Add('!macroend')
         [IO.File]::WriteAllLines($ffmpegInclude, $macro, [Text.UTF8Encoding]::new($false))
     }
-    if ($null -ne $ffmpegManifest) {
-        & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources -Ffmpeg $ffmpegManifest
+    if ($null -ne $ffmpegBundleManifest) {
+        & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources -Ffmpeg $ffmpegBundleManifest
     } else {
         & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources
     }
     $inputs = @(Get-ChildItem -LiteralPath $payload -File)
-    $ffmpegCount = if ($null -ne $ffmpegManifest) { $ffmpegEntries.Count } else { 0 }
+    $ffmpegCount = if ($null -ne $ffmpegBundleManifest) { $ffmpegEntries.Count } else { 0 }
     if ($inputs.Count -ne $files.Count + $resources.Count + $licenses.Count + 1 + $ffmpegCount -or
         ($inputs | Where-Object Length -EQ 0)) { throw 'Unexpected or empty payload contents.' }
     $size = [math]::Ceiling(($inputs | Measure-Object Length -Sum).Sum / 1KB)
     $nsisArgs = @('/V2', '/INPUTCHARSET', 'UTF8', "/DVERSION=$version", "/DREVISION=$revision",
         "/DSIZE_KB=$size", "/DPAYLOAD=$payload", "/DDESTINATION=$stage")
-    if ($null -ne $ffmpegManifest) {
+    if ($null -ne $ffmpegBundleManifest) {
         $nsisArgs += '/DHAVE_FFMPEG=1', "/DFFMPEG_INCLUDE=$ffmpegInclude"
     }
     $nsisArgs += (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
