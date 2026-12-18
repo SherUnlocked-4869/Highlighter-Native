@@ -280,6 +280,8 @@ pub const RECORD_START_WINDOW: usize = 64;
 pub const RECORD_TOGGLE: usize = 65;
 /// Reopen the floating recording bar for the active session.
 pub const RECORD_SHOW_BAR: usize = 66;
+/// Recover interrupted session material into new WebM files.
+pub const RECORD_RECOVER: usize = 67;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -588,6 +590,15 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         RECORD_SHOW_BAR => {
             return crate::recording::show_bar() as isize;
+        }
+        RECORD_RECOVER => {
+            return match crate::recording::recover() {
+                Ok((recovered, failed)) => {
+                    1 | ((recovered.min(255) as isize) << 8)
+                        | ((failed.min(255) as isize) << 16)
+                }
+                Err(_) => 0,
+            };
         }
         RECORD_STOP => {
             crate::recording::stop();

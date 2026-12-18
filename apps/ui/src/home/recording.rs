@@ -2,7 +2,10 @@
 //! display, frame-rate/quality/countdown preferences, start/stop and status.
 use super::*;
 use highlighter_host::{
-    home::{RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW, RECORD_STATUS, RECORD_STOP},
+    home::{
+        RECORD_RECOVER, RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW, RECORD_STATUS,
+        RECORD_STOP,
+    },
     home::RECORD_TOGGLE_PAUSE,
     recording as host_recording,
     settings::recording::{
@@ -26,6 +29,8 @@ pub(super) struct Page {
     status_known: bool,
     last_output: Option<String>,
     recent: Vec<host_recording::RecordedFile>,
+    pending_recovery: usize,
+    recovery_message: Option<String>,
     message: Option<String>,
     visible: bool,
     poll_task: Option<gpui::Task<()>>,
@@ -76,6 +81,7 @@ impl Page {
             String::new()
         };
         let recent = host_recording::recent_recordings(&settings, 6);
+        let pending_recovery = host_recording::recovery_pending(&settings);
         let _ = w;
         Self {
             owner: owner as usize,
@@ -90,6 +96,8 @@ impl Page {
             status_known: false,
             last_output: recording_settings::last_output(),
             recent,
+            pending_recovery,
+            recovery_message: None,
             message: None,
             visible: false,
             poll_task: None,
@@ -115,6 +123,7 @@ impl Page {
                 }
             }
             self.recent = host_recording::recent_recordings(&self.settings, 6);
+            self.pending_recovery = host_recording::recovery_pending(&self.settings);
         }
         self.start_poll(w, cx);
     }
@@ -142,6 +151,7 @@ impl Page {
                 if was_active && !this.status.active() && this.status_known {
                     this.last_output = recording_settings::last_output();
                     this.recent = host_recording::recent_recordings(&this.settings, 6);
+                    this.pending_recovery = host_recording::recovery_pending(&this.settings);
                 }
                 cx.notify();
             });
@@ -165,6 +175,7 @@ impl Page {
             "帧率" | "画质" | "倒计时" | "录制参数" | "系统声音" | "系统音量" | "麦克风"
             | "麦克风音量" => "录制参数",
             "实际保留音轨" => "当前状态",
+            "中断录制恢复" | "恢复中断录制" => "中断录制恢复",
             "录制目标" | "录制目标（显示器）" | "录制窗口" => "录制目标",
             _ => name,
         };
@@ -361,6 +372,7 @@ impl Page {
             cx.notify();
             return;
         }
+        self.recovery_message = None;
         let command = if self.target_window {
             if self.selected_window == 0
                 || !self.windows.iter().any(|window| window.handle == self.selected_window)
@@ -440,6 +452,57 @@ impl Page {
             self.status = host_recording::unpack(answer);
             self.status_known = true;
             self.message = None;
+        }
+        cx.notify();
+    }
+
+    fn recover_recordings(&mut self, cx: &mut Context<Self>) {
+        if self.status.active() {
+            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            cx.notify();
+            return;
+        }
+        let answer = Home::request_from(self.owner as HWND, RECORD_RECOVER);
+        if answer == 0 {
+            self.recovery_message = None;
+            self.message = Some(tr("无法恢复中断录制（请确认未在录制且已安装 FFmpeg）").to_owned());
+        } else {
+            let recovered = (answer >> 8) & 0xff;
+            let failed = (answer >> 16) & 0xff;
+            self.message = None;
+            self.recovery_message = Some(if recovered == 0 && failed == 0 {
+                tr("没有待恢复的中断录制").to_owned()
+            } else if failed == 0 {
+                platform_win::tr_format!(
+                    "已恢复 {n} 个中断录制",
+                    "Recovered {n} interrupted recording(s)",
+                    "已恢復 {n} 個中斷錄製",
+                    n = recovered
+                )
+            } else if recovered == 0 {
+                platform_win::tr_format!(
+                    "{n} 个中断录制未能恢复，素材已保留",
+                    "{n} interrupted recording(s) could not be recovered; material was kept",
+                    "{n} 個中斷錄製無法恢復，素材已保留",
+                    n = failed
+                )
+            } else {
+                let base = platform_win::tr_format!(
+                    "已恢复 {n} 个中断录制",
+                    "Recovered {n} interrupted recording(s)",
+                    "已恢復 {n} 個中斷錄製",
+                    n = recovered
+                );
+                let rest = platform_win::tr_format!(
+                    "{n} 个仍待恢复",
+                    "{n} still pending",
+                    "{n} 個仍待恢復",
+                    n = failed
+                );
+                format!("{base} · {rest}")
+            });
+            self.recent = host_recording::recent_recordings(&self.settings, 6);
+            self.pending_recovery = host_recording::recovery_pending(&self.settings);
         }
         cx.notify();
     }
@@ -989,6 +1052,41 @@ impl Render for Page {
                     ),
             );
         }
+        let recovery_section = if !self.status.active() && self.pending_recovery > 0 {
+            let text = platform_win::tr_format!(
+                "发现 {n} 个中断录制素材，可恢复为新的 WebM 文件；恢复过程不会覆盖原素材。",
+                "Found {n} interrupted recording material(s) that can be recovered into new WebM files without overwriting the source.",
+                "發現 {n} 個中斷錄製素材，可恢復為新的 WebM 檔案；恢復過程不會覆蓋原素材。",
+                n = self.pending_recovery
+            );
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(toolbar::heading("中断录制恢复"))
+                    .child(
+                        self.spot(
+                            "中断录制恢复",
+                            toolbar::group()
+                                .px(px(18.))
+                                .py(px(12.))
+                                .child(note(text))
+                                .child(
+                                    div().mt(px(6.)).child(
+                                        control("record-recover", "恢复中断录制", true)
+                                            .tab_index(0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.recover_recordings(cx)
+                                            })),
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
+        } else {
+            None
+        };
         let recent_group = self
             .spot("最近录制", toolbar::group().px(px(18.)).py(px(10.)))
             .child(
@@ -1016,8 +1114,12 @@ impl Render for Page {
             .when_some(self.message.clone(), |page, message| {
                 page.child(div().px(px(4.)).child(note(message).text_color(rgb(0xb42318))))
             })
+            .when_some(self.recovery_message.clone(), |page, message| {
+                page.child(div().px(px(4.)).child(note(message).text_color(rgb(0x2e7d51))))
+            })
             .child(toolbar::heading("当前状态"))
             .child(status_group)
+            .when_some(recovery_section, |page, section| page.child(section))
             .child(toolbar::heading("录制目标"))
             .child(target_group)
             .child(toolbar::heading("录制参数"))

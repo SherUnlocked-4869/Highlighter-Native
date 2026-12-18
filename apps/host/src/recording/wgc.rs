@@ -421,9 +421,12 @@ impl Source {
     /// rectangle into `output`. Static desktops may legitimately emit no new
     /// frame for a while (TimedOut); a closed item is a hard error so the
     /// capture loop stops instead of waiting forever.
-    pub(super) fn next_frame(&mut self) -> io::Result<(&[u8], usize, usize)> {
+    pub(super) fn next_frame(&mut self, stop: &AtomicBool) -> io::Result<(&[u8], usize, usize)> {
         let until = Instant::now() + Duration::from_secs(2);
         loop {
+            if stop.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "capture stopped"));
+            }
             if self.closed.load(Ordering::Acquire) {
                 return Err(io::Error::other("capture item closed"));
             }
@@ -431,10 +434,13 @@ impl Source {
             if wait.is_zero() {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "WGC frame timeout"));
             }
-            match self.rx.recv_timeout(wait) {
+            match self.rx.recv_timeout(wait.min(Duration::from_millis(50))) {
                 Ok(()) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "WGC frame timeout"));
+                    if stop.load(Ordering::Acquire) {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "capture stopped"));
+                    }
+                    continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(io::Error::other("WGC channel disconnected"));

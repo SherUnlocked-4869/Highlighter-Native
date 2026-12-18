@@ -113,6 +113,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "暂停/继续录制" => ("Pause/resume recording", "暫停/繼續錄製"),
         "切换全屏录制：空闲时开始，录制中停止" => ("Toggle full-screen recording: starts when idle and stops while recording", "切換全螢幕錄製：閒置時開始，錄製中停止"),
         "暂停或继续当前录制；未录制时无效" => ("Pause or resume the current recording; does nothing when not recording", "暫停或繼續目前錄製；未錄製時無效"),
+        "中断录制恢复" => ("Recover interrupted recording", "中斷錄製恢復"),
+        "恢复中断录制" => ("Recover interrupted recordings", "恢復中斷錄製"),
+        "无法恢复中断录制（请确认未在录制且已安装 FFmpeg）" => ("Could not recover interrupted recordings (make sure no recording is active and FFmpeg is installed)", "無法恢復中斷錄製（請確認未在錄製且已安裝 FFmpeg）"),
+        "没有待恢复的中断录制" => ("No interrupted recordings to recover", "沒有待恢復的中斷錄製"),
+        "无法写入录制文件（磁盘空间不足或路径不可写）" => ("Could not write the recording file (disk full or path not writable)", "無法寫入錄製檔案（磁碟空間不足或路徑無法寫入）"),
         _ => return None,
     })
 }
