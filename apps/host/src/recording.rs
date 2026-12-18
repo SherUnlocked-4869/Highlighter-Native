@@ -333,6 +333,9 @@ struct Recorder {
     discard: Arc<AtomicBool>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     mic_muted: AtomicBool,
+    system_muted: AtomicBool,
+    system_after: AtomicI64,
+    highlight: AtomicBool,
     clock: Arc<ActiveClock>,
     resume_after: AtomicI64,
     mic_after: AtomicI64,
@@ -347,6 +350,9 @@ fn recorder() -> &'static Recorder {
         discard: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
         mic_muted: AtomicBool::new(false),
+        system_muted: AtomicBool::new(false),
+        system_after: AtomicI64::new(0),
+        highlight: AtomicBool::new(false),
         clock: Arc::new(ActiveClock::new()),
         resume_after: AtomicI64::new(0),
         mic_after: AtomicI64::new(0),
@@ -1341,6 +1347,8 @@ fn reset_for_start(rec: &'static Recorder) {
     rec.paused.store(false, Ordering::Release);
     rec.discard.store(false, Ordering::Release);
     rec.mic_muted.store(false, Ordering::Release);
+    rec.system_muted.store(false, Ordering::Release);
+    rec.system_after.store(0, Ordering::Release);
     rec.resume_after.store(0, Ordering::Release);
     rec.mic_after.store(0, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
@@ -1356,6 +1364,7 @@ fn spawn_worker(
     output: PathBuf,
 ) -> Result<(), &'static str> {
     let mode = target.mode();
+    rec.highlight.store(settings.cursor_highlight, Ordering::Release);
     if !controls::open(&target, &settings) {
         set_error(ERROR_CONTROLS);
         crate::tools::surface_notice(error_key(ERROR_CONTROLS));
@@ -1802,7 +1811,6 @@ fn run_recording(
     } else {
         CursorSpace::Fixed { origin_x: 0, origin_y: 0, width: 0, height: 0 }
     };
-    let cursor_highlight = settings.cursor_highlight;
     let monitor = monitor as usize;
     let slot: Arc<SlotSync> = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
     let capture_slot = slot.clone();
@@ -2241,7 +2249,7 @@ fn run_recording(
             && guard.frame.len() == frame_bytes
         {
             if paused.load(Ordering::Acquire) || stop.load(Ordering::Acquire) { continue; }
-            let frame = if cursor_highlight
+            let frame = if recorder().highlight.load(Ordering::Acquire)
                 && let Some((x, y)) = cursor_space.position(width, height)
             {
                 highlighted.clone_from(&guard.frame);

@@ -370,9 +370,11 @@ fn drain(
             .map_err(|e| format!("{name} get buffer: {e}"))?;
         let rec = super::recorder();
         let after = rec.resume_after.load(Ordering::Acquire) as u64;
-        let muted = source == Source::Microphone
-            && (rec.mic_muted.load(Ordering::Acquire)
-                || stamp < rec.mic_after.load(Ordering::Acquire) as u64);
+        let (mute, resume) = match source {
+            Source::Microphone => (&rec.mic_muted, &rec.mic_after),
+            Source::System => (&rec.system_muted, &rec.system_after),
+        };
+        let muted = mute.load(Ordering::Acquire) || stamp < resume.load(Ordering::Acquire) as u64;
         if !rec.paused.load(Ordering::Acquire) && !rec.stop.load(Ordering::Acquire)
             && stamp >= after && frames > 0
         {

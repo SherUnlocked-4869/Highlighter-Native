@@ -1,6 +1,12 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "系统声静音" => ("Mute PC", "系統聲靜音"),
+        "恢复系统声" => ("Unmute PC", "恢復系統聲"),
+        "关闭高亮" => ("Highlight off", "關閉高亮"),
+        "系统声已静音" => ("PC muted", "系統聲已靜音"),
+        "麦克风已静音" => ("Mic muted", "麥克風已靜音"),
+        "丢弃后无法恢复" => ("Discarding cannot be undone", "丟棄後無法恢復"),
         "检查麦克风" => ("Check mic", "檢查麥克風"),
         "无法检查麦克风" => ("Cannot check microphone", "無法檢查麥克風"),
         "重新检查" => ("Retry", "重新檢查"),

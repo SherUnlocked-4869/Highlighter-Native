@@ -27,6 +27,9 @@ enum Action {
     Pause,
     Stop,
     Mic,
+    System,
+    Highlight,
+    More,
     Ask,
     Keep,
     Discard,
@@ -44,6 +47,8 @@ struct Hud {
     thickness: i32,
     target: String,
     mic: bool,
+    system: bool,
+    more: bool,
     status: Status,
     confirm: bool,
     pressed: Option<Action>,
@@ -63,19 +68,27 @@ impl Hud {
             PHASE_RECORDING | PHASE_PAUSED if self.confirm => {
                 vec![(Keep, "保留录制"), (Discard, "确认丢弃")]
             }
-            PHASE_RECORDING | PHASE_PAUSED => {
-                let mut buttons = Vec::with_capacity(4);
-                if self.mic {
-                    let muted = recorder().mic_muted.load(Ordering::Acquire);
-                    buttons.push((
-                        Mic,
-                        if muted {
-                            "解除静音"
-                        } else {
-                            "麦克风静音"
-                        },
-                    ));
+            PHASE_RECORDING | PHASE_PAUSED if self.more => {
+                let rec = recorder();
+                let mut buttons = vec![(More, "←")];
+                if self.system {
+                    buttons.push((System, if rec.system_muted.load(Ordering::Acquire) {
+                        "恢复系统声"
+                    } else { "系统声静音" }));
                 }
+                if self.mic {
+                    buttons.push((Mic, if rec.mic_muted.load(Ordering::Acquire) {
+                        "解除静音"
+                    } else { "麦克风静音" }));
+                }
+                buttons.push((Highlight, if rec.highlight.load(Ordering::Acquire) {
+                    "关闭高亮"
+                } else { "鼠标高亮" }));
+                buttons.push((Ask, "丢弃"));
+                buttons
+            }
+            PHASE_RECORDING | PHASE_PAUSED => {
+                let mut buttons = Vec::with_capacity(3);
                 if self.status.error_code != ERROR_WINDOW_MINIMIZED {
                     buttons.push((
                         Pause,
@@ -86,7 +99,7 @@ impl Hud {
                         },
                     ));
                 }
-                buttons.extend([(Stop, "完成"), (Ask, "丢弃")]);
+                buttons.extend([(Stop, "完成"), (More, "⋯")]);
                 buttons
             }
             PHASE_SAVED | PHASE_PARTIAL => {
@@ -105,8 +118,9 @@ impl Hud {
             .rev()
             .map(|(action, label)| {
                 let size = match action {
-                    Action::Mic
-                    | Action::Discard
+                    Action::More => 38,
+                    Action::Highlight | Action::System | Action::Mic => 88,
+                    Action::Discard
                     | Action::Keep
                     | Action::Open
                     | Action::Folder => 95,
@@ -148,21 +162,16 @@ impl Hud {
             PHASE_RECORDING | PHASE_PAUSED if self.confirm => tr("丢弃本次录制？").to_owned(),
             PHASE_RECORDING | PHASE_PAUSED => {
                 let t = s.elapsed_secs;
-                let state = if s.phase == PHASE_PAUSED {
-                    "已暂停"
-                } else {
-                    "录制中"
-                };
-                format!(
-                    "{}  {:02}:{:02}:{:02}",
-                    tr(state),
-                    t / 3600,
-                    t / 60 % 60,
-                    t % 60
-                )
+                if t < 3600 { format!("{:02}:{:02}", t / 60, t % 60) }
+                else { format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) }
             }
             _ => tr(super::result_label(s.phase)).to_owned(),
         };
+        let mut info = vec![tr(if s.phase == PHASE_PAUSED { "已暂停" } else { "录制中" })];
+        if self.system && recorder().system_muted.load(Ordering::Acquire) { info.push(tr("系统声已静音")); }
+        if self.mic && recorder().mic_muted.load(Ordering::Acquire) { info.push(tr("麦克风已静音")); }
+        if !self.more { info.push(&self.target); }
+        let info = info.join("  ·  ");
         let detail = if s.error_code == ERROR_WINDOW_MINIMIZED {
             tr("请先还原录制窗口")
         } else if s.error_code != 0 {
@@ -170,7 +179,9 @@ impl Hud {
         } else if s.audio_warning != 0 {
             tr(audio_warning_key(s.audio_warning))
         } else {
-            self.target.as_str()
+            if self.confirm { tr("丢弃后无法恢复") }
+            else if matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) { info.as_str() }
+            else { self.target.as_str() }
         };
         unsafe {
             let brush = GetStockObject(DC_BRUSH);
@@ -219,7 +230,7 @@ impl Hud {
                     bottom: px(33),
                 },
                 0xf5f7fb,
-                15,
+                if !self.confirm && matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) { 18 } else { 15 },
                 DT_LEFT,
             );
             text(
@@ -237,7 +248,8 @@ impl Hud {
             for (action, name, r) in buttons {
                 let background = match action {
                     _ if self.pressed == Some(action) => 0x515666,
-                    Action::Discard => 0xb4313d,
+                    Action::Ask | Action::Discard => 0xb4313d,
+                    Action::System if recorder().system_muted.load(Ordering::Acquire) => 0x90313e,
                     Action::Stop if s.phase != PHASE_STARTING => 0x385884,
                     Action::Mic if recorder().mic_muted.load(Ordering::Acquire) => 0x90313e,
                     _ => 0x2f333c,
@@ -324,14 +336,21 @@ fn click(action: Action) {
     match action {
         Action::Pause => toggle_pause(),
         Action::Stop => stop(),
-        Action::Mic => {
+        Action::More => HUD.with_borrow_mut(|slot| {
+            if let Some(h) = slot { h.more = !h.more; }
+        }),
+        Action::Highlight => {
+            recorder().highlight.fetch_xor(true, Ordering::AcqRel);
+        }
+        Action::Mic | Action::System => {
             let rec = recorder();
-            if rec.mic_muted.load(Ordering::Acquire) {
-                rec.mic_after.store(timestamp(), Ordering::Release);
-                rec.mic_muted.store(false, Ordering::Release);
-            } else {
-                rec.mic_muted.store(true, Ordering::Release);
-            }
+            let (mute, after) = if action == Action::Mic {
+                (&rec.mic_muted, &rec.mic_after)
+            } else { (&rec.system_muted, &rec.system_after) };
+            if mute.load(Ordering::Acquire) {
+                after.store(timestamp(), Ordering::Release);
+                mute.store(false, Ordering::Release);
+            } else { mute.store(true, Ordering::Release); }
         }
         Action::Ask | Action::Keep => HUD.with_borrow_mut(|slot| {
             if let Some(h) = slot {
@@ -467,6 +486,7 @@ fn refresh(hwnd: HWND) {
         expired = hud.expires.is_some_and(|until| now >= until);
         if hud.status.phase != current.phase {
             hud.confirm = false;
+            hud.more = false;
             hud.pressed = None;
             if !finish {
                 edges.clone_from(&hud.edges);
@@ -765,6 +785,8 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
             bottom - top
         ),
         mic: settings.audio_microphone,
+        system: settings.audio_system,
+        more: false,
         status: status(),
         confirm: false,
         pressed: None,
