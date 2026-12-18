@@ -41,7 +41,7 @@ function Read-Utf8Text([string] $Path) {
 }
 $target = 'x86_64-pc-windows-msvc'
 $workspaces = @(
-    @{ Directory = $repo; Roots = @('highlighter-host', 'highlighter-native', 'paste-lab') }
+    @{ Directory = $repo; Roots = @('highlighter-host', 'highlighter-native', 'highlighter-battery', 'paste-lab') }
     @{ Directory = (Join-Path $repo 'apps/ocr'); Roots = @('highlighter-ocr') }
 )
 $roots = @()
@@ -119,6 +119,11 @@ function Add-NoticeText([string] $Name, [string] $Content) {
 [void]$index.AppendLine('Adapted from gpui 0.3.0 examples/input.rs, Zed Industries (Apache-2.0).')
 [void]$index.AppendLine('Local changes include the Win32 keymap, focus, styling, search, scrolling and IME.')
 Add-NoticeText 'LICENSE-GPUI' ([IO.File]::ReadAllText((Join-Path $repo 'apps/ui/LICENSE-GPUI'), $utf8))
+[void]$index.AppendLine()
+[void]$index.AppendLine('highlighter-battery.exe (GPL-3.0-only). Modified reader source in battery-source.zip.')
+[void]$index.AppendLine('Octans, copyright s0ng1v and contributors. https://github.com/s0ng1v/Octans/tree/b10bd62942f56a7d76ed52123fd832ada8dccb61')
+[void]$index.AppendLine('X-Battery, copyright youmikk and contributors. https://github.com/youmikk/X-Battery/tree/f625d449e2becc048fb59c9f2f40f23a80ae8b72')
+Add-NoticeText 'Octans and X-Battery (GPL-3.0-only)' ([IO.File]::ReadAllText((Join-Path $repo 'apps/battery-reader/Octans.LICENSE'), $utf8))
 [void]$index.AppendLine()
 [void]$index.AppendLine('Index-Translate local relay protocol, bilibili/Index-Translate (Apache-2.0).')
 [void]$index.AppendLine('https://github.com/bilibili/Index-Translate/blob/9aff74ca50c60873916f99269b10cd0d79237b4a/inference/llm/call_api.py')

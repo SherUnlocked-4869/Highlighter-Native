@@ -64,6 +64,7 @@ Var ApprovedFrom
 Var ApprovedTo
 Var HasDesktop
 Var HadOcr
+Var HadBattery
 Var HadFfmpeg
 Var OldVersion
 Var OldSize
@@ -99,6 +100,7 @@ Var OldSize
   ReadRegStr $Previous HKCU "${UNKEY}" "InstallLocation"
   ReadRegDWORD $HasDesktop HKCU "${UNKEY}" "DesktopShortcut"
   ReadRegDWORD $HadOcr HKCU "${UNKEY}" "OcrPayload"
+  ReadRegDWORD $HadBattery HKCU "${UNKEY}" "BatteryPayload"
   ReadRegDWORD $HadFfmpeg HKCU "${UNKEY}" "FfmpegPayload"
   ${If} $Previous != ""
     ReadRegStr $0 HKCU "${UNKEY}" "DisplayName"
@@ -156,6 +158,11 @@ FunctionEnd
   !insertmacro ${ACTION} "hl-ort-ThirdPartyNotices.txt"
 !macroend
 
+!macro battery_files ACTION
+  !insertmacro ${ACTION} "highlighter-battery.exe"
+  !insertmacro ${ACTION} "battery-source.zip"
+!macroend
+
 !macro files OP
   !insertmacro ${OP} "highlighter-host.exe"
   !insertmacro ${OP} "highlighter-native.exe"
@@ -165,6 +172,9 @@ FunctionEnd
   !insertmacro ${OP} "THIRD-PARTY-NOTICES.txt"
   !insertmacro ${OP} "LICENSE-GPUI"
   !if "${OP}" == "retire"
+    ${If} $HadBattery == 1
+      !insertmacro battery_files ${OP}
+    ${EndIf}
     ; A pre-OCR installation never owned these names at the old location.
     ${If} $HadOcr == 1
       !insertmacro ocr_files ${OP}
@@ -175,6 +185,7 @@ FunctionEnd
       ${EndIf}
     !endif
   !else
+    !insertmacro battery_files ${OP}
     !insertmacro ocr_files ${OP}
     !ifdef HAVE_FFMPEG
       !insertmacro ffmpeg_files ${OP}
@@ -237,6 +248,9 @@ Function CheckDestination
     Call ValidateDirectory
     StrCmp $Problem "" 0 checked
     ${If} $Previous == $INSTDIR
+      ${If} $HadBattery != 1
+        !insertmacro battery_files guard
+      ${EndIf}
       ${If} $HadOcr != 1
         !insertmacro ocr_files guard
       ${EndIf}
@@ -347,6 +361,7 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
   IfErrors registration_failed
   ; Record ownership only after all files and shortcuts have been published.
   WriteRegDWORD HKCU "${UNKEY}" "OcrPayload" 1
+  WriteRegDWORD HKCU "${UNKEY}" "BatteryPayload" 1
   IfErrors registration_failed
   !ifdef HAVE_FFMPEG
     WriteRegDWORD HKCU "${UNKEY}" "FfmpegPayload" 1

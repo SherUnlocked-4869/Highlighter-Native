@@ -159,6 +159,7 @@ try {
     $files = [ordered]@{
         'highlighter-host.exe' = 'target/release/highlighter-host.exe'
         'highlighter-native.exe' = 'target/release/highlighter-native.exe'
+        'highlighter-battery.exe' = 'target/release/highlighter-battery.exe'
         'selection-toolbar.exe' = 'target/release/selection-toolbar.exe'
         'highlighter-ocr.exe' = 'target/release/highlighter-ocr.exe'
         'Highlighter-Native.ico' = 'apps/host/assets/Highlighter-Native.ico'
@@ -169,6 +170,29 @@ try {
         $source = Join-Path $repo $file.Value
         [IO.File]::Copy($source, (Join-Path $payload $file.Key))
     }
+    # Keep the modified GPL reader's corresponding source with its executable.
+    # Only source files are selected, never build outputs or local configuration.
+    $readerRoot = Join-Path $repo 'apps/battery-reader'
+    $readerSource = Join-Path $work 'reader-source'
+    $null = New-Item -ItemType Directory -Path $readerSource
+    foreach ($item in @('build.rs', 'bridge.c', 'Octans.LICENSE', 'X-Battery.LICENSE', 'README.md')) {
+        [IO.File]::Copy((Join-Path $readerRoot $item), (Join-Path $readerSource $item))
+    }
+    foreach ($tree in @('src', 'octans')) {
+        foreach ($item in Get-ChildItem -LiteralPath (Join-Path $readerRoot $tree) -File -Recurse) {
+            if ($item.Extension -notin '.rs', '.c', '.h') { continue }
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected reader source.' }
+            $copy = Join-Path $readerSource $item.FullName.Substring($readerRoot.Length + 1)
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
+            [IO.File]::Copy($item.FullName, $copy)
+        }
+    }
+    $manifest = [IO.File]::ReadAllText((Join-Path $readerRoot 'Cargo.toml'))
+    $manifest = $manifest.Replace('version.workspace = true', ('version = "' + $version + '"'))
+    [IO.File]::WriteAllText((Join-Path $readerSource 'Cargo.toml'), $manifest, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Copy((Join-Path $repo 'Cargo.lock'), (Join-Path $readerSource 'Cargo.lock'))
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($readerSource, (Join-Path $payload 'battery-source.zip'))
     foreach ($entry in $resources) {
         Copy-OcrInput $entry.source $entry.name $entry.size
         $staged = Get-Item -LiteralPath (Join-Path $payload $entry.name)
@@ -207,7 +231,7 @@ try {
     }
     $inputs = @(Get-ChildItem -LiteralPath $payload -File)
     $ffmpegCount = if ($null -ne $ffmpegBundleManifest) { $ffmpegEntries.Count } else { 0 }
-    if ($inputs.Count -ne $files.Count + $resources.Count + $licenses.Count + 1 + $ffmpegCount -or
+    if ($inputs.Count -ne $files.Count + $resources.Count + $licenses.Count + 2 + $ffmpegCount -or
         ($inputs | Where-Object Length -EQ 0)) { throw 'Unexpected or empty payload contents.' }
     $size = [math]::Ceiling(($inputs | Measure-Object Length -Sum).Sum / 1KB)
     $nsisArgs = @('/V2', '/INPUTCHARSET', 'UTF8', "/DVERSION=$version", "/DREVISION=$revision",
