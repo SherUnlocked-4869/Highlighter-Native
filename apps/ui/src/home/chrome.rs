@@ -109,7 +109,7 @@ impl Home {
         let settings = self.current_route().settings();
         let back = if settings {
             Some(("返回主窗", self.last_workspace))
-        } else if self.return_to_settings {
+        } else if self.return_to_settings && !self.editing_video(cx) {
             Some(("返回设置", self.last_settings))
         } else {
             None

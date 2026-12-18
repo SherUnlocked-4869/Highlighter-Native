@@ -17,6 +17,11 @@ mod view;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
 type Field = Entity<input::TextInput>;
+enum Removal {
+    Items(Vec<Item>),
+    History,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Preview,
@@ -457,7 +462,7 @@ impl Gallery {
                     self.selected.insert(item.document_id().to_owned());
                 }
             }
-            Action::Delete => self.remove(vec![item], w, cx),
+            Action::Delete => self.remove(Removal::Items(vec![item]), w, cx),
             Action::Tag => {
                 let field = input::field(cx, w, "添加标签", "添加标签，回车确认", 3, String::new());
                 field.update(cx, |f, cx| {
@@ -645,18 +650,35 @@ impl Gallery {
             .cloned()
             .collect()
     }
-    fn remove(&mut self, items: Vec<Item>, w: &mut Window, cx: &mut Context<Self>) {
-        if items.is_empty() || self.busy || self.loading {
+    fn remove(&mut self, scope: Removal, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.loading {
             return;
         }
-        let answer = w.prompt(
-            gpui::PromptLevel::Warning,
-            &platform_win::tr_format!(
+        // Freeze the exact documents counted in the prompt. Do not re-list
+        // after confirmation or apply a filter to the full-history action.
+        let (items, clear_history) = match scope {
+            Removal::History => (self.items.clone(), true),
+            Removal::Items(items) => (items, false),
+        };
+        if items.is_empty() { return; }
+        let question = if clear_history {
+            platform_win::tr_format!(
+                "确定清空全部 {} 条截图历史？包括筛选和分页未显示的记录。",
+                "Clear all {} captures, including those hidden by filters or pagination?",
+                "確定清空全部 {} 筆截圖歷史？包括篩選和分頁未顯示的記錄。",
+                items.len()
+            )
+        } else {
+            platform_win::tr_format!(
                 "确定删除 {} 条截图历史？",
                 "Delete {} captures?",
                 "確定刪除 {} 筆截圖歷史？",
                 items.len()
-            ),
+            )
+        };
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            &question,
             Some(tr(
                 "原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。",
             )),
