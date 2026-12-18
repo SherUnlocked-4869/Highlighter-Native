@@ -282,6 +282,10 @@ pub const RECORD_TOGGLE: usize = 65;
 pub const RECORD_SHOW_BAR: usize = 66;
 /// Recover interrupted session material into new WebM files.
 pub const RECORD_RECOVER: usize = 67;
+/// Discard the active recording without saving a file.
+pub const RECORD_DISCARD: usize = 68;
+/// Open the screenshot selection overlay to start a region recording.
+pub const RECORD_REGION: usize = 69;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -602,6 +606,17 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         RECORD_STOP => {
             crate::recording::stop();
+            return 1;
+        }
+        RECORD_DISCARD => {
+            crate::recording::discard();
+            return 1;
+        }
+        RECORD_REGION if !STATE.with_borrow(|s| s.game_mode) => {
+            if crate::recording::status().active() {
+                return 0;
+            }
+            crate::surface::region(host, CAPTURE);
             return 1;
         }
         RECORD_TOGGLE_PAUSE => {

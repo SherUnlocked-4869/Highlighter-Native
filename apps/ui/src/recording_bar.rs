@@ -7,7 +7,7 @@ use gpui::{
     div, point, prelude::*, px, size,
 };
 use highlighter_host::{
-    home::{RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
+    home::{RECORD_DISCARD, RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
     recording as host_recording,
 };
 use platform_win::locale::tr;
@@ -80,7 +80,7 @@ fn region_placement(cx: &App, rect: [i32; 4]) -> Option<Placement> {
             px((rect[3] - rect[1]) as f32 / scale),
         ),
     );
-    let width = px(460.).min(area.size.width);
+    let width = px(500.).min(area.size.width);
     let height = px(56.).min(area.size.height);
     let gap = px(10.);
     let clamp_x = |x: Pixels| {
@@ -124,7 +124,7 @@ fn region_placement(cx: &App, rect: [i32; 4]) -> Option<Placement> {
 fn default_placement(cx: &App) -> Option<Placement> {
     let display = home::display(cx)?;
     let area = display.visible_bounds();
-    let width = px(460.).min(area.size.width);
+    let width = px(500.).min(area.size.width);
     let height = px(56.).min(area.size.height);
     let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
     let y = area.origin.y + px(14.);
@@ -173,9 +173,11 @@ struct Bar {
     phase: u8,
     elapsed_secs: u32,
     error_code: u8,
+    countdown_secs: u8,
     known: bool,
     missing: u32,
     idle_ticks: u32,
+    confirm_discard: bool,
     focus: FocusHandle,
     poll_task: Option<gpui::Task<()>>,
 }
@@ -247,9 +249,11 @@ impl Bar {
             phase: host_recording::PHASE_STARTING,
             elapsed_secs: 0,
             error_code: 0,
+            countdown_secs: 0,
             known: false,
             missing: 0,
             idle_ticks: 0,
+            confirm_discard: false,
             focus: cx.focus_handle(),
             poll_task: None,
         };
@@ -271,7 +275,11 @@ impl Bar {
         self.phase = status.phase;
         self.elapsed_secs = status.elapsed_secs;
         self.error_code = status.error_code;
+        self.countdown_secs = status.countdown_secs;
         self.known = true;
+        if !self.active() {
+            self.confirm_discard = false;
+        }
         if matches!(self.phase, host_recording::PHASE_IDLE | host_recording::PHASE_ERROR) {
             self.idle_ticks += 1;
         } else {
@@ -313,8 +321,10 @@ impl Bar {
             self.phase = status.phase;
             self.elapsed_secs = status.elapsed_secs;
             self.error_code = status.error_code;
+            self.countdown_secs = status.countdown_secs;
             self.known = true;
             self.idle_ticks = 0;
+            self.confirm_discard = false;
         }
         cx.notify();
     }
@@ -327,6 +337,24 @@ impl Bar {
         if answer != 0 {
             self.phase = host_recording::PHASE_STOPPING;
             self.known = true;
+        }
+        cx.notify();
+    }
+
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        if !self.active() || self.phase == host_recording::PHASE_STOPPING {
+            return;
+        }
+        if !self.confirm_discard {
+            self.confirm_discard = true;
+            cx.notify();
+            return;
+        }
+        let answer = host_recording::request_bar(self.owner as HWND, RECORD_DISCARD);
+        if answer != 0 {
+            self.phase = host_recording::PHASE_STOPPING;
+            self.known = true;
+            self.confirm_discard = false;
         }
         cx.notify();
     }
@@ -429,6 +457,20 @@ impl Bar {
                     .text_color(p.text)
                     .child(format_time(self.elapsed_secs)),
             )
+            .when(
+                self.phase == host_recording::PHASE_STARTING && self.countdown_secs > 0,
+                |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(20.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(p.accent)
+                            .child(self.countdown_secs.to_string()),
+                    )
+                },
+            )
             .child(div().flex_1());
         if self.phase == host_recording::PHASE_ERROR {
             row = row.child(
@@ -461,6 +503,13 @@ impl Bar {
             self.button("record-bar-stop", stop_label, false, active && !stopping)
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
         );
+        if active && !stopping {
+            let discard_label = if self.confirm_discard { "确认丢弃" } else { "丢弃录制" };
+            row = row.child(
+                self.button("record-bar-discard", discard_label, false, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+            );
+        }
         row
     }
 }

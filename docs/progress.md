@@ -1,5 +1,18 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · 录屏、区域录制与录屏设置页对照原版修复（源码，未入包）
+
+按用户反馈对照原版修复录屏、区域录制与录屏设置页问题，版本号仍为 0.9.3。**未启动应用、未实机录制/播放/丢弃/导出，未打包或推送；未运行测试/CI，仅做离线编译检查。**
+
+- **播放器与导出**：[录屏工作台](../apps/ui/src/home/recording.rs)快捷键仅在标注输入框未聚焦时生效，主页搜索聚焦时跳过录屏页按键处理；标注输入框回车添加标注（IME 组合中不提交）；关闭播放器、切换项目、离开页面、开始录制或删除当前项目素材时取消进行中的导出，旧导出结果按项目 ID 丢弃；导出 `*-export.webm` 不再被最近录制或录制项目自动登记（[recording.rs](../apps/host/src/recording.rs)）。
+- **录屏设置与工作台**：[录制设置](../apps/host/src/settings/recording.rs)新增 `last_mode`（display/window/region，旧设置默认 display 并修复非法值）与 `audio_microphone_device_id`；[工作台](../apps/ui/src/home/recording.rs)新增「区域录制」模式（宿主 `RECORD_REGION` 打开截图选区，选区内点击工具栏「区域录制」启动）、保存目录选择/恢复默认目录（`prompt_for_paths`）、麦克风设备下拉（[audio.rs](../apps/host/src/recording/audio.rs) 枚举活动输入设备友好名并按设备 ID 打开 WASAPI 端点，设备缺失提示并保留其余音轨）、搜索目录项与保存位置定位；[录制项目](../apps/host/src/recording/projects.rs)记录并显示模式与分辨率，`recording-projects.json` 用 `MoveFileExW` 原子替换，未取得互斥锁时跳过写回。
+- **控制条与倒计时**：[recording.rs](../apps/host/src/recording.rs)状态包新增倒计时秒数，控制条显示倒计时并加宽至 500；新增 `discard()` 与 `RECORD_DISCARD`，控制条「丢弃录制」二次确认后结束编码、删除临时素材且不更新上次成功路径；`meta.txt` 记录模式/分辨率供中断恢复沿用。
+- **三语**：[recording.rs 语言表](../crates/platform-win/src/locale/recording.rs)补充新按钮、提示、设备与丢弃文案（简中/英文/繁体）。
+
+**有限检查**　`cargo check -p highlighter-host --lib --bins --offline`、`cargo check -p highlighter-host --lib --tests --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有 30 条未使用代码警告）。未运行单测、实机区域录制/麦克风设备选择/倒计时/丢弃/导出或应用启动。
+
+**未完成 / 待确认**　区域录制从工作台进入后选区/标注提示/隐藏恢复、保存目录切换后最近录制与项目刷新、麦克风设备枚举与按 ID 采集/设备缺失回退、倒计时显示、丢弃录制清理与不更新上次路径、导出取消与项目过滤、项目模式/分辨率记录与旧项目兼容均待实机确认；内置播放器仍为无声帧预览，导出与预览的标注/音频一致性及原版时间线/快捷键提示等完整编辑能力未在本次改动范围内。
+
 ## 2026-12-18 · 0.9.3 Setup 重建（源码 `82a8ca9`，未签名，未推送）
 
 按用户「构建setup安装包」指令，在 `82a8ca9` 上重建 0.9.3 Windows x64 Setup。**未启动应用、未安装或运行安装包，未推送；未运行测试/CI。**

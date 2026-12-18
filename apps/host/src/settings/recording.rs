@@ -10,9 +10,11 @@ pub const FRAME_RATES: [u32; 5] = [5, 16, 24, 30, 60];
 pub const QUALITY_LEVELS: [&str; 3] = ["standard", "high", "ultra"];
 pub const COUNTDOWNS: [u32; 3] = [0, 3, 5];
 pub const GAIN_LEVELS: [u32; 6] = [50, 75, 100, 125, 150, 200];
+pub const MODES: [&str; 3] = ["display", "window", "region"];
 pub const DEFAULT_FRAME_RATE: u32 = 24;
 pub const DEFAULT_QUALITY: &str = "standard";
 pub const DEFAULT_COUNTDOWN: u32 = 3;
+pub const DEFAULT_MODE: &str = "display";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordingSettings {
@@ -28,7 +30,11 @@ pub struct RecordingSettings {
     #[serde(default = "default_gain")]
     pub audio_microphone_gain: u32,
     #[serde(default)]
+    pub audio_microphone_device_id: String,
+    #[serde(default)]
     pub cursor_highlight: bool,
+    #[serde(default = "default_mode")]
+    pub last_mode: String,
     pub save_directory: String,
     pub last_display_id: String,
 }
@@ -41,6 +47,9 @@ fn default_audio_microphone() -> bool {
 fn default_gain() -> u32 {
     100
 }
+fn default_mode() -> String {
+    DEFAULT_MODE.to_owned()
+}
 impl Default for RecordingSettings {
     fn default() -> Self {
         Self {
@@ -51,7 +60,9 @@ impl Default for RecordingSettings {
             audio_microphone: false,
             audio_system_gain: 100,
             audio_microphone_gain: 100,
+            audio_microphone_device_id: String::new(),
             cursor_highlight: false,
+            last_mode: DEFAULT_MODE.to_owned(),
             save_directory: String::new(),
             last_display_id: String::new(),
         }
@@ -63,6 +74,9 @@ fn validate(value: RecordingSettings) -> Option<RecordingSettings> {
         || !COUNTDOWNS.contains(&value.countdown)
         || !GAIN_LEVELS.contains(&value.audio_system_gain)
         || !GAIN_LEVELS.contains(&value.audio_microphone_gain)
+        || value.audio_microphone_device_id.len() > 512
+        || value.audio_microphone_device_id.contains('\0')
+        || !MODES.contains(&value.last_mode.as_str())
         || value.save_directory.len() > 1024
         || value.save_directory.contains('\0')
         || value.last_display_id.len() > 128
@@ -79,6 +93,12 @@ impl RecordingSettings {
         };
         serde_json::from_slice::<RecordingSettings>(&bytes)
             .ok()
+            .map(|mut value| {
+                if !MODES.contains(&value.last_mode.as_str()) {
+                    value.last_mode = DEFAULT_MODE.to_owned();
+                }
+                value
+            })
             .and_then(validate)
             .unwrap_or_default()
     }

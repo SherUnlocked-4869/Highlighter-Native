@@ -15,15 +15,21 @@ use std::{
     thread,
     time::Duration,
 };
-use windows::Win32::{
-    Media::Audio::{
-        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-        IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-        eCapture, eConsole, eRender,
+use windows::{
+    Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+        Media::Audio::{
+            AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+            MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole, eRender,
+        },
+        System::Com::{
+            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+            CoUninitialize, STGM_READ,
+            StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
+        },
     },
-    System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    },
+    core::PCWSTR,
 };
 use super::ActiveClock;
 
@@ -64,6 +70,7 @@ pub(super) struct MixTrack {
 pub(super) fn capture(
     wav_path: &Path,
     source: Source,
+    device_id: &str,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock: Arc<ActiveClock>,
@@ -72,7 +79,7 @@ pub(super) fn capture(
     if !initialized {
         return Err("CoInitializeEx failed".to_owned());
     }
-    let result = capture_endpoint(wav_path, source, stop, paused, clock);
+    let result = capture_endpoint(wav_path, source, device_id, stop, paused, clock);
     unsafe { CoUninitialize() };
     result
 }
@@ -80,6 +87,7 @@ pub(super) fn capture(
 fn capture_endpoint(
     wav_path: &Path,
     source: Source,
+    device_id: &str,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock: Arc<ActiveClock>,
@@ -92,8 +100,15 @@ fn capture_endpoint(
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(|e| format!("{name} enumerator: {e}"))?;
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(endpoint, eConsole) }
-        .map_err(|e| format!("{name} endpoint: {e}"))?;
+    let selected = device_id.trim();
+    let device = if source == Source::Microphone && !selected.is_empty() {
+        let wide: Vec<u16> = selected.encode_utf16().chain([0]).collect();
+        unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) }
+            .map_err(|e| format!("{name} selected endpoint: {e}"))?
+    } else {
+        unsafe { enumerator.GetDefaultAudioEndpoint(endpoint, eConsole) }
+            .map_err(|e| format!("{name} endpoint: {e}"))?
+    };
     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
         .map_err(|e| format!("{name} audio client: {e}"))?;
     let format_ptr = unsafe { client.GetMixFormat() }
@@ -174,6 +189,61 @@ fn capture_endpoint(
         .map_err(|e| format!("{name} wav data size: {e}"))?;
     file.flush().map_err(|e| format!("{name} wav flush: {e}"))?;
     Ok(())
+}
+
+fn device_name(device: &IMMDevice) -> Option<String> {
+    let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok()?;
+    let mut value = unsafe { store.GetValue(&PKEY_Device_FriendlyName) }.ok()?;
+    let raw = unsafe { PropVariantToStringAlloc(&value) }.ok();
+    let text = raw.and_then(|raw| {
+        if raw.is_null() {
+            return None;
+        }
+        let text = unsafe { raw.to_string() }.ok();
+        unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
+        text
+    });
+    let _ = unsafe { PropVariantClear(&mut value) };
+    text.filter(|text| !text.trim().is_empty())
+}
+
+/// Enumerate active capture (microphone) endpoints with stable device IDs and
+/// friendly names. COM failures return an empty list instead of failing the UI.
+pub(super) fn list_microphones() -> Vec<(String, String)> {
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+    let result = (|| -> Option<Vec<(String, String)>> {
+        let enumerator: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+        let collection =
+            unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }.ok()?;
+        let count = unsafe { collection.GetCount() }.ok()?;
+        let mut devices = Vec::new();
+        for index in 0..count {
+            let Ok(device) = (unsafe { collection.Item(index) }) else {
+                continue;
+            };
+            let Ok(raw) = (unsafe { device.GetId() }) else {
+                continue;
+            };
+            if raw.is_null() {
+                continue;
+            }
+            let id = String::from_utf16_lossy(unsafe { raw.as_wide() });
+            unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
+            if id.is_empty() {
+                continue;
+            }
+            let name = device_name(&device)
+                .unwrap_or_else(|| format!("麦克风 {}", index + 1));
+            devices.push((id, name));
+        }
+        Some(devices)
+    })()
+    .unwrap_or_default();
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 fn drain(

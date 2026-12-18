@@ -3,8 +3,8 @@
 use super::*;
 use highlighter_host::{
     home::{
-        RECORD_RECOVER, RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW, RECORD_STATUS,
-        RECORD_STOP,
+        RECORD_RECOVER, RECORD_REGION, RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW,
+        RECORD_STATUS, RECORD_STOP,
     },
     home::RECORD_TOGGLE_PAUSE,
     recording as host_recording,
@@ -112,6 +112,14 @@ fn project_status_label(status: &str) -> &'static str {
         _ => "已保存",
     }
 }
+fn project_mode_label(mode: &str) -> &'static str {
+    match mode {
+        "region" => "区域录制",
+        "window" => "录制窗口",
+        "display" => "录制显示器",
+        _ => "",
+    }
+}
 fn project_tracks_text(tracks: &[String]) -> String {
     if tracks.is_empty() {
         return tr("无声").to_owned();
@@ -136,7 +144,9 @@ pub(super) struct Page {
     selected: String,
     windows: Vec<host_recording::WindowInfo>,
     selected_window: isize,
-    target_window: bool,
+    mode: String,
+    microphones: Vec<host_recording::MicrophoneInfo>,
+    picking_directory: bool,
     status: host_recording::Status,
     status_known: bool,
     last_output: Option<String>,
@@ -201,6 +211,12 @@ impl Page {
         };
         let recent = host_recording::recent_recordings(&settings, 6);
         let pending_recovery = host_recording::recovery_pending(&settings);
+        let microphones = host_recording::microphones();
+        let mode = if recording_settings::MODES.contains(&settings.last_mode.as_str()) {
+            settings.last_mode.clone()
+        } else {
+            recording_settings::DEFAULT_MODE.to_owned()
+        };
         let _ = w;
         Self {
             owner: owner as usize,
@@ -210,7 +226,9 @@ impl Page {
             selected,
             windows: Vec::new(),
             selected_window: 0,
-            target_window: false,
+            mode,
+            microphones,
+            picking_directory: false,
             status: idle_status(),
             status_known: false,
             last_output: recording_settings::last_output(),
@@ -250,6 +268,22 @@ impl Page {
         if modifiers.control || modifiers.alt || modifiers.platform {
             return false;
         }
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.annotation_input.read(cx).focus_handle(cx).is_focused(w))
+        {
+            if event.keystroke.key == "enter"
+                && !self
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.annotation_input.read(cx).composing())
+            {
+                self.player_add_annotation(w, cx);
+                return true;
+            }
+            return false;
+        }
         match event.keystroke.key.as_str() {
             "space" => {
                 self.player_toggle(w, cx);
@@ -276,7 +310,8 @@ impl Page {
         self.refresh_status(cx);
         if !self.status.active() {
             self.refresh_monitors(cx);
-            if self.target_window {
+            self.microphones = host_recording::microphones();
+            if self.mode == "window" {
                 self.windows = host_recording::windows();
                 if !self.windows.iter().any(|window| window.handle == self.selected_window) {
                     self.selected_window = 0;
@@ -294,9 +329,20 @@ impl Page {
         self.poll_task = None;
         self.hit_label = None;
         self.hit_pending.set(false);
+        self.cancel_player_export();
         self.player = None;
         self.player_tick = None;
         cx.notify();
+    }
+
+    fn cancel_player_export(&mut self) {
+        if let Some(cancel) = self
+            .player
+            .as_ref()
+            .and_then(|player| player.export_cancel.as_ref())
+        {
+            cancel.store(true, Ordering::Release);
+        }
     }
 
     fn start_poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -333,17 +379,19 @@ impl Page {
             return;
         }
         let target = match name {
-            "开始录制" | "停止录制" | "当前状态" => "当前状态",
+            "开始录制" | "停止录制" | "开始区域录制" | "当前状态" => "当前状态",
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
             "最近录制" => "最近录制",
             "帧率" | "画质" | "倒计时" | "录制参数" | "系统声音" | "系统音量" | "麦克风"
-            | "麦克风音量" | "鼠标高亮" => "录制参数",
+            | "麦克风音量" | "麦克风设备" | "鼠标高亮" => "录制参数",
+            "选择录制保存目录" | "恢复默认目录" | "录制保存目录" => "保存位置",
             "实际保留音轨" => "当前状态",
             "中断录制恢复" | "恢复中断录制" => "中断录制恢复",
             "标注文字" | "添加标注" | "删除标注" | "分析空闲片段" | "空闲片段" | "系统音轨"
             | "麦克风音轨" => "内置播放器",
             "录制项目" | "内置播放器" | "播放" => "录制项目",
-            "录制目标" | "录制目标（显示器）" | "录制窗口" => "录制目标",
+            "录制目标" | "录制目标（显示器）" | "录制显示器" | "录制窗口" | "窗口录制"
+            | "全屏录制" | "区域录制" | "录制模式" => "录制目标",
             _ => name,
         };
         self.hit_label = Some(target);
@@ -448,17 +496,25 @@ impl Page {
         cx.notify();
     }
 
-    fn select_target(&mut self, window: bool, cx: &mut Context<Self>) {
+    fn select_mode(&mut self, mode: &'static str, cx: &mut Context<Self>) {
         if self.status.active() {
             self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
-        self.target_window = window;
-        if window {
+        let mut next = self.settings.clone();
+        next.last_mode = mode.to_owned();
+        match self.settings.save_changes(next) {
+            Some(saved) => {
+                self.settings = saved;
+                self.mode = mode.to_owned();
+                self.message = None;
+            }
+            None => self.message = Some("无法保存录屏设置".to_owned()),
+        }
+        if mode == "window" {
             self.refresh_windows(cx);
         } else {
-            self.message = None;
             cx.notify();
         }
     }
@@ -471,9 +527,111 @@ impl Page {
         }
         let Some(window) = self.windows.get(index) else { return };
         self.selected_window = window.handle;
-        self.target_window = true;
+        if self.mode != "window" {
+            let mut next = self.settings.clone();
+            next.last_mode = "window".to_owned();
+            if let Some(saved) = self.settings.save_changes(next) {
+                self.settings = saved;
+                self.mode = "window".to_owned();
+            }
+        }
         self.message = None;
         cx.notify();
+    }
+
+    fn choose_microphone(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.status.active() {
+            self.message = Some("正在录制，请先点击停止".to_owned());
+            cx.notify();
+            return;
+        }
+        let mut labels: Vec<String> = vec![tr("默认输入设备").to_owned()];
+        labels.extend(self.microphones.iter().map(|device| device.name.clone()));
+        let selected = self.settings.audio_microphone_device_id.as_str();
+        let current = if selected.is_empty() {
+            0
+        } else {
+            self.microphones
+                .iter()
+                .position(|device| device.id == selected)
+                .map_or(0, |index| index + 1)
+        };
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let Some(index) = crate::home::toolbar::choose(&refs, current, w) else { return };
+        let id = if index == 0 {
+            String::new()
+        } else {
+            self.microphones
+                .get(index - 1)
+                .map(|device| device.id.clone())
+                .unwrap_or_default()
+        };
+        let mut next = self.settings.clone();
+        next.audio_microphone_device_id = id;
+        self.save_settings(next, cx);
+    }
+
+    fn choose_save_directory(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_directory {
+            return;
+        }
+        self.picking_directory = true;
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr("选择录制保存目录").into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let choice = match picker.await {
+                Ok(Ok(Some(paths))) => paths
+                    .into_iter()
+                    .next()
+                    .map(|path| {
+                        path.into_os_string()
+                            .into_string()
+                            .map_err(|_| "无法读取所选目录路径".to_owned())
+                    })
+                    .transpose(),
+                Ok(Ok(None)) => Ok(None),
+                _ => Err("无法打开目录选择窗口".to_owned()),
+            };
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.picking_directory = false;
+                match choice {
+                    Ok(Some(path)) => {
+                        let mut next = this.settings.clone();
+                        next.save_directory = path;
+                        let previous = this.settings.save_directory.clone();
+                        this.save_settings(next, cx);
+                        if this.settings.save_directory != previous {
+                            this.refresh_outputs(cx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(message) => this.message = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reset_save_directory(&mut self, cx: &mut Context<Self>) {
+        if self.settings.save_directory.is_empty() {
+            return;
+        }
+        let mut next = self.settings.clone();
+        next.save_directory.clear();
+        self.save_settings(next, cx);
+        self.refresh_outputs(cx);
+    }
+
+    fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
+        self.recent = host_recording::recent_recordings(&self.settings, 6);
+        self.pending_recovery = host_recording::recovery_pending(&self.settings);
+        self.refresh_projects(cx);
     }
 
     fn choose_frame_rate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -546,9 +704,11 @@ impl Page {
             return;
         }
         self.recovery_message = None;
+        self.cancel_player_export();
         self.player = None;
         self.player_tick = None;
-        let command = if self.target_window {
+        let region = self.mode == "region";
+        let command = if self.mode == "window" {
             if self.selected_window == 0
                 || !self.windows.iter().any(|window| window.handle == self.selected_window)
             {
@@ -557,6 +717,8 @@ impl Page {
                 return;
             }
             RECORD_START_WINDOW | ((self.selected_window as usize) << 8)
+        } else if region {
+            RECORD_REGION
         } else {
             if self.monitors.is_empty() || self.selected.is_empty() {
                 self.message = Some("显示器列表暂不可用".to_owned());
@@ -582,9 +744,13 @@ impl Page {
                 && self.status.error_code != 0
             {
                 host_recording::error_key(self.status.error_code).to_owned()
+            } else if region {
+                "无法开始区域录制".to_owned()
             } else {
                 "录制状态不可用".to_owned()
             });
+        } else if region {
+            self.message = None;
         } else {
             self.message = None;
             self.status = host_recording::Status {
@@ -765,6 +931,7 @@ impl Page {
             cx.notify();
             return;
         }
+        self.cancel_player_export();
         self.player = None;
         self.player_tick = None;
         self.message = None;
@@ -1192,6 +1359,7 @@ impl Page {
             microphone_track: player.microphone_track.clone(),
         };
         let annotations = player.annotations.clone();
+        let project_id = player.project_id.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1208,7 +1376,9 @@ impl Page {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(player) = this.player.as_mut() {
+                if let Some(player) = this.player.as_mut()
+                    && player.project_id == project_id
+                {
                     player.exporting = false;
                     player.export_cancel = None;
                     player.export_progress = None;
@@ -1298,6 +1468,7 @@ impl Page {
     }
 
     fn player_close(&mut self, cx: &mut Context<Self>) {
+        self.cancel_player_export();
         self.player = None;
         self.player_tick = None;
         cx.notify();
@@ -1351,6 +1522,7 @@ impl Page {
                 self.message = None;
                 self.recovery_message = Some("已删除录制素材".to_owned());
                 if self.player.as_ref().is_some_and(|player| player.project_id == id) {
+                    self.cancel_player_export();
                     self.player = None;
                     self.player_tick = None;
                 }
@@ -1419,12 +1591,38 @@ impl Page {
     }
 
     fn option_control(id: &'static str, text: &'static str) -> Stateful<Div> {
-        control(id, text, false)
+        Self::option_control_owned(id, tr(text).to_owned())
+    }
+
+    fn option_control_owned(
+        id: &'static str,
+        text: impl Into<gpui::SharedString>,
+    ) -> Stateful<Div> {
+        let text = text.into();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(text.clone())
             .tab_index(0)
-            .w(px(184.))
+            .cursor_pointer()
+            .flex()
+            .items_center()
             .justify_between()
+            .gap(px(8.))
+            .h(px(30.))
+            .px(px(12.))
+            .rounded_md()
+            .text_size(px(12.5))
+            .border_1()
+            .text_color(rgb(0x244362))
+            .bg(rgb(0xfafcfe))
+            .border_color(rgb(0xd7e1ec))
+            .hover(|v| v.bg(rgb(0xe3edf7)))
+            .w(px(184.))
+            .child(div().flex_1().min_w_0().truncate().child(text))
             .child(
                 div()
+                    .flex_none()
                     .font_family("Segoe Fluent Icons")
                     .text_size(px(11.))
                     .child("\u{e70d}"),
@@ -1448,6 +1646,14 @@ impl Render for Page {
             _ => (tr("未录制"), 0x637486),
         };
         let detail = match self.status.phase {
+            host_recording::PHASE_STARTING if self.status.countdown_secs > 0 => {
+                platform_win::tr_format!(
+                    "倒计时 {n} 秒",
+                    "{n}-second countdown",
+                    "倒數 {n} 秒",
+                    n = self.status.countdown_secs
+                )
+            }
             host_recording::PHASE_STARTING => tr("正在准备录制...").to_owned(),
             host_recording::PHASE_RECORDING => format!(
                 "{} · {}",
@@ -1473,16 +1679,23 @@ impl Render for Page {
             .then(|| tr(host_recording::audio_tracks_key(self.status.audio_tracks)).to_owned());
         let audio_warning = (self.status.audio_known && self.status.audio_warning != 0)
             .then(|| tr(host_recording::audio_warning_key(self.status.audio_warning)).to_owned());
-        let target_ready = if self.target_window {
-            self.selected_window != 0
-                && self.windows.iter().any(|window| window.handle == self.selected_window)
-        } else {
-            !self.monitors.is_empty() && !self.selected.is_empty()
+        let target_ready = match self.mode.as_str() {
+            "region" => true,
+            "window" => {
+                self.selected_window != 0
+                    && self.windows.iter().any(|window| window.handle == self.selected_window)
+            }
+            _ => !self.monitors.is_empty() && !self.selected.is_empty(),
         };
         let stop_label = if self.status.phase == host_recording::PHASE_STARTING {
             "取消录制"
         } else {
             "停止录制"
+        };
+        let start_label = if self.mode == "region" {
+            "开始区域录制"
+        } else {
+            "开始录制"
         };
         let action = if stoppable {
             control("record-stop", stop_label, true)
@@ -1494,14 +1707,14 @@ impl Render for Page {
                 .w(px(118.))
                 .opacity(0.6)
         } else if !target_ready {
-            control("record-start", "开始录制", false)
-                .w(px(92.))
+            control("record-start", start_label, false)
+                .w(px(112.))
                 .opacity(0.55)
                 .cursor_default()
         } else {
-            control("record-start", "开始录制", true)
+            control("record-start", start_label, true)
                 .tab_index(0)
-                .w(px(92.))
+                .w(px(112.))
                 .on_click(cx.listener(|this, _, _, cx| this.start_recording(cx)))
         };
         let pause_action = match self.status.phase {
@@ -1574,7 +1787,8 @@ impl Render for Page {
                             .child(action),
                     ),
             )
-            .child(
+            .child(self.spot(
+                "保存位置",
                 toolbar::entry(false)
                     .child(icon("\u{e8da}"))
                     .child(
@@ -1593,14 +1807,32 @@ impl Render for Page {
                                             .into_owned(),
                                     ),
                             )
+                            .child(note(if self.settings.save_directory.trim().is_empty() {
+                                "未选择保存目录时使用默认目录；点击「选择录制保存目录」可更改。"
+                            } else {
+                                "录制文件保存在所选目录；点击「恢复默认目录」可改回默认位置。"
+                            }))
                             .child(note("录制依赖 FFmpeg（优先程序目录或 tools 下的 ffmpeg.exe，其次 PATH）并校验 libvpx/libvorbis 能力；缺失或能力不足时在页面显示具体错误，不会开始捕获。当前安装包未内置编码器。")),
                     )
+                    .child(
+                        control("record-choose-dir", "选择录制保存目录", false)
+                            .tab_index(0)
+                            .when(self.picking_directory, |button| button.opacity(0.55))
+                            .on_click(cx.listener(|this, _, w, cx| this.choose_save_directory(w, cx))),
+                    )
+                    .when(!self.settings.save_directory.trim().is_empty(), |entry| {
+                        entry.child(
+                            control("record-reset-dir", "恢复默认目录", false)
+                                .tab_index(0)
+                                .on_click(cx.listener(|this, _, _, cx| this.reset_save_directory(cx))),
+                        )
+                    })
                     .child(
                         control("record-open-dir", "打开保存目录", false)
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| this.open_directory(cx))),
                     ),
-            )
+            ))
             .child(
                 toolbar::entry(true)
                     .child(icon("\u{e8b7}"))
@@ -1737,6 +1969,8 @@ impl Render for Page {
             window_list = window_list.child(row);
         }
 
+        let region_mode = self.mode == "region";
+        let window_mode = self.mode == "window";
         let target_modes = div()
             .flex()
             .items_center()
@@ -1745,24 +1979,38 @@ impl Render for Page {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(tr(if self.target_window { "录制窗口" } else { "录制显示器" }))
-                    .child(note(if self.target_window {
+                    .child(tr(if region_mode {
+                        "区域录制"
+                    } else if window_mode {
+                        "录制窗口"
+                    } else {
+                        "录制显示器"
+                    }))
+                    .child(note(if region_mode {
+                        "区域录制会先打开选区，框选后在截图工具栏点击「区域录制」开始；跨屏选区不在本轮支持范围。"
+                    } else if window_mode {
                         "选择要录制的窗口。窗口移动时继续跟随；最小化会自动暂停；关闭或尺寸变化会结束并保存已录内容。"
                     } else {
                         "选择要录制的显示器。录制期间切换选项不会改变当前文件。"
                     })),
             )
             .child(
-                control("recording-target-display", "录制显示器", !self.target_window)
+                control("recording-target-region", "区域录制", region_mode)
                     .tab_index(0)
-                    .aria_selected(!self.target_window)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_target(false, cx))),
+                    .aria_selected(region_mode)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_mode("region", cx))),
             )
             .child(
-                control("recording-target-window", "录制窗口", self.target_window)
+                control("recording-target-display", "录制显示器", !region_mode && !window_mode)
                     .tab_index(0)
-                    .aria_selected(self.target_window)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_target(true, cx))),
+                    .aria_selected(!region_mode && !window_mode)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_mode("display", cx))),
+            )
+            .child(
+                control("recording-target-window", "录制窗口", window_mode)
+                    .tab_index(0)
+                    .aria_selected(window_mode)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_mode("window", cx))),
             );
 
         let refresh_row = div()
@@ -1770,32 +2018,46 @@ impl Render for Page {
             .items_center()
             .gap(px(10.))
             .child(
-                div().flex_1().min_w_0().child(note(if self.target_window {
+                div().flex_1().min_w_0().child(note(if region_mode {
+                    "选区仅在本次录制有效，不写入截图历史、剪贴板或自动保存。"
+                } else if window_mode {
                     "只列出可见且有标题的窗口（最多 48 个）；本应用的窗口不列入。"
                 } else {
                     "显示当前连接的活动显示器。"
                 })),
             )
-            .child(if self.target_window {
-                control("recording-refresh-windows", "重新读取窗口", false)
-                    .tab_index(0)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_windows(cx)))
-            } else {
-                control("recording-refresh-monitors", "重新读取显示器", false)
-                    .tab_index(0)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_monitors(cx)))
+            .when(!region_mode, |row| {
+                row.child(if window_mode {
+                    control("recording-refresh-windows", "重新读取窗口", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_windows(cx)))
+                } else {
+                    control("recording-refresh-monitors", "重新读取显示器", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_monitors(cx)))
+                })
             });
 
         let mut target_group = self
             .spot("录制目标", toolbar::group().px(px(18.)).py(px(10.)))
             .child(target_modes)
             .child(refresh_row);
-        if self.target_window {
+        if window_mode {
             target_group = target_group.child(window_list);
-        } else {
+        } else if !region_mode {
             target_group = target_group.child(monitor_list);
         }
 
+        let microphone_id = self.settings.audio_microphone_device_id.trim();
+        let microphone_missing = !microphone_id.is_empty()
+            && !self.microphones.iter().any(|device| device.id == microphone_id);
+        let microphone_label = if microphone_id.is_empty() {
+            tr("默认输入设备").to_owned()
+        } else if let Some(device) = self.microphones.iter().find(|device| device.id == microphone_id) {
+            device.name.clone()
+        } else {
+            tr("已选设备不可用").to_owned()
+        };
         let params_group = toolbar::group().px(px(18.)).py(px(8.));
         let params_group = self
             .spot("录制参数", params_group)
@@ -1842,11 +2104,27 @@ impl Render for Page {
             .child(
                 toolbar::entry(false)
                     .child(icon("\u{e720}"))
-                    .child(general::label("麦克风", "默认关闭；启用后仅在开始录制时采集默认输入设备，可与系统声音混合"))
+                    .child(general::label("麦克风", "默认关闭；启用后仅在开始录制时采集所选输入设备，可与系统声音混合"))
                     .child(
                         switch("record-microphone", "麦克风", self.settings.audio_microphone)
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_audio_microphone(cx))),
+                    ),
+            )
+            .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e720}"))
+                    .child(general::label(
+                        "麦克风设备",
+                        if microphone_missing {
+                            "已选设备不可用；请重新选择麦克风设备，录制时若设备仍不可用将保留其余音轨"
+                        } else {
+                            "选择开始录制时采集的输入设备；默认使用系统默认输入设备"
+                        },
+                    ))
+                    .child(
+                        Self::option_control_owned("record-mic-device", microphone_label)
+                            .on_click(cx.listener(|this, _, w, cx| this.choose_microphone(w, cx))),
                     ),
             )
             .child(
@@ -1883,6 +2161,8 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
+            .child(note("区域录制也可从本页「录制目标」选择「区域录制」后点击「开始区域录制」，在打开的截图中框选并在工具栏点击「区域录制」；沿用当前帧率、画质、倒计时与声音设置，选区仅本次有效。"))
+            .child(note("录制过程中可在控制条暂停/继续、停止，或点击「丢弃录制」两次确认后丢弃本次素材（不保存文件）。倒计时会在控制条显示剩余秒数。"))
             .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入，可在播放器中设置裁剪范围、静音/音量并导出为新的 MP4、WebM 或 GIF 文件（不覆盖原片）；已支持系统/麦克风分轨音量与静音、文字标注叠加导出、空闲片段分析与跳过裁剪，以及仅在录制时叠加的鼠标高亮光圈（仅影响下一次录制）。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
@@ -2540,10 +2820,15 @@ impl Render for Page {
                     .to_owned(),
                 );
             }
-            let mut meta_parts = vec![
-                duration_ms_text(project.duration_ms),
-                project_tracks_text(&project.tracks),
-            ];
+            let mut meta_parts = Vec::new();
+            if !project.mode.is_empty() {
+                meta_parts.push(tr(project_mode_label(&project.mode)).to_owned());
+            }
+            if project.width > 0 && project.height > 0 {
+                meta_parts.push(format!("{} × {}", project.width, project.height));
+            }
+            meta_parts.push(duration_ms_text(project.duration_ms));
+            meta_parts.push(project_tracks_text(&project.tracks));
             if !project.edits.is_empty() {
                 meta_parts.push(platform_win::tr_format!(
                     "{n} 条编辑记录",

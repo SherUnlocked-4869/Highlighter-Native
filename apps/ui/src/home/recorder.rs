@@ -148,6 +148,7 @@ impl Home {
             return;
         }
         if self.page == 11
+            && !self.search.focus_handle(cx).is_focused(w)
             && let Some(video) = &self.video_page
             && video.update(cx, |page, cx| page.handle_key(e, w, cx))
         {

@@ -7,7 +7,7 @@ mod projects;
 pub use projects::*;
 use crate::{
     STATE,
-    home::{RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
+    home::{RECORD_DISCARD, RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
     ui_process::UiChild,
 };
 use crate::settings::recording::{self, RecordingSettings};
@@ -94,6 +94,11 @@ pub struct WindowInfo {
     pub height: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MicrophoneInfo {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedFile {
     pub path: PathBuf,
     pub name: String,
@@ -107,6 +112,7 @@ pub struct Status {
     pub audio_tracks: u8,
     pub audio_warning: u8,
     pub audio_known: bool,
+    pub countdown_secs: u8,
 }
 impl Status {
     pub fn active(&self) -> bool {
@@ -158,7 +164,14 @@ pub fn pack(status: &Status) -> usize {
     let tracks = usize::from(status.audio_tracks & 3);
     let warning = usize::from(status.audio_warning & 15);
     let known = usize::from(status.audio_known);
-    phase | (elapsed << 8) | (error << 40) | (tracks << 48) | (warning << 50) | (known << 54)
+    let countdown = usize::from(status.countdown_secs.min(99));
+    phase
+        | (elapsed << 8)
+        | (error << 40)
+        | (tracks << 48)
+        | (warning << 50)
+        | (known << 54)
+        | (countdown << 55)
 }
 pub fn unpack(value: usize) -> Status {
     Status {
@@ -168,6 +181,7 @@ pub fn unpack(value: usize) -> Status {
         audio_tracks: ((value >> 48) & 3) as u8,
         audio_warning: ((value >> 50) & 15) as u8,
         audio_known: ((value >> 54) & 1) != 0,
+        countdown_secs: ((value >> 55) & 0xff) as u8,
     }
 }
 
@@ -222,6 +236,13 @@ enum RunTarget {
     },
 }
 impl RunTarget {
+    fn mode(&self) -> &'static str {
+        match self {
+            Self::Display(_) => "display",
+            Self::Region { .. } => "region",
+            Self::Window { .. } => "window",
+        }
+    }
     fn notice(&self, kind: usize) {
         if let Self::Region { host, token, .. } = self
             && *host != 0
@@ -292,6 +313,7 @@ struct Recorder {
     status: Mutex<Status>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    discard: Arc<AtomicBool>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     bar_region: Mutex<Option<[i32; 4]>>,
 }
@@ -301,9 +323,17 @@ fn recorder() -> &'static Recorder {
         status: Mutex::new(Status { phase: PHASE_IDLE, ..Default::default() }),
         stop: Arc::new(AtomicBool::new(false)),
         paused: Arc::new(AtomicBool::new(false)),
+        discard: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
         bar_region: Mutex::new(None),
     })
+}
+/// Input devices for the recording workbench's microphone selector.
+pub fn microphones() -> Vec<MicrophoneInfo> {
+    audio::list_microphones()
+        .into_iter()
+        .map(|(id, name)| MicrophoneInfo { id, name })
+        .collect()
 }
 
 unsafe extern "system" fn enum_monitor(
@@ -697,12 +727,23 @@ pub fn recent_recordings(settings: &RecordingSettings, limit: usize) -> Vec<Reco
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.name.cmp(&a.1.name)));
     files.into_iter().take(limit.min(20)).map(|(_, file)| file).collect()
 }
+fn exported_recording_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let Some((_, suffix)) = stem.rsplit_once("-export") else {
+        return false;
+    };
+    suffix.is_empty()
+        || suffix
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
 fn visible_recording_name(name: &str) -> bool {
     !(name.starts_with('.')
         || name.contains(".part")
         || name.contains(".video.")
         || name.contains(".system.")
-        || name.contains(".mic."))
+        || name.contains(".mic.")
+        || exported_recording_name(name))
 }
 fn recovered_file_name(stem: &str, suffix: u32) -> String {
     if suffix <= 1 {
@@ -746,9 +787,12 @@ fn preserve_session(session_dir: &Path) -> Option<PathBuf> {
     }
     fs::rename(session_dir, &target).ok().map(|_| target)
 }
-fn read_session_gains(session_dir: &Path) -> (u32, u32) {
+fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u32) {
     let mut system = 100u32;
     let mut microphone = 100u32;
+    let mut mode = String::new();
+    let mut width = 0u32;
+    let mut height = 0u32;
     if let Ok(text) = fs::read_to_string(session_dir.join(META_NAME)) {
         for line in text.lines() {
             if let Some(value) = line
@@ -761,10 +805,25 @@ fn read_session_gains(session_dir: &Path) -> (u32, u32) {
                 .and_then(|value| value.trim().parse::<u32>().ok())
             {
                 microphone = value.clamp(1, 200);
+            } else if let Some(value) = line.strip_prefix("mode=") {
+                let value = value.trim();
+                if crate::settings::recording::MODES.contains(&value) {
+                    mode = value.to_owned();
+                }
+            } else if let Some(value) = line
+                .strip_prefix("width=")
+                .and_then(|value| value.trim().parse::<u32>().ok())
+            {
+                width = value;
+            } else if let Some(value) = line
+                .strip_prefix("height=")
+                .and_then(|value| value.trim().parse::<u32>().ok())
+            {
+                height = value;
             }
         }
     }
-    (system, microphone)
+    (system, microphone, mode, width, height)
 }
 fn pending_sessions_in(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(root) else {
@@ -893,7 +952,7 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
         return false;
     };
     let output = unique_recovered_path(output_dir, &stem);
-    let (system_gain, microphone_gain) = read_session_gains(session_dir);
+    let (system_gain, microphone_gain, mode, width, height) = read_session_info(session_dir);
     let mut tracks: Vec<audio::MixTrack> = Vec::new();
     let mut temporary = Vec::new();
     for (name, gain, source) in [
@@ -947,7 +1006,7 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
         return false;
     }
     let _ = fs::write(session_dir.join(RECOVERED_MARKER), output.to_string_lossy().as_bytes());
-    record_recovered_project(session_dir, &output, tracks_from_mask(used_mask));
+    record_recovered_project(session_dir, &output, tracks_from_mask(used_mask), &mode, width, height);
     true
 }
 /// Recover interrupted session material into new WebM files without
@@ -1123,6 +1182,7 @@ fn begin_recording(rec: &'static Recorder) -> Result<(), &'static str> {
 fn reset_for_start(rec: &'static Recorder) {
     rec.stop.store(false, Ordering::Release);
     rec.paused.store(false, Ordering::Release);
+    rec.discard.store(false, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
         *status = Status { phase: PHASE_STARTING, ..Default::default() };
     }
@@ -1135,27 +1195,33 @@ fn spawn_worker(
     ffmpeg: Option<Encoder>,
     output: PathBuf,
 ) -> Result<(), &'static str> {
+    let mode = target.mode();
     let handle = thread::Builder::new()
         .name("highlighter-recording".into())
         .spawn(move || {
             let result = run_recording(&target, settings, output.clone(), ffmpeg);
             if let Ok(mut status) = rec.status.lock() {
+                status.countdown_secs = 0;
                 match result {
-                    Ok(RecordOutcome::Saved(elapsed, audio)) => {
+                    Ok(RecordOutcome::Saved(elapsed, audio, width, height)) => {
                         status.phase = PHASE_IDLE;
                         status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
                         status.error_code = 0;
                         apply_audio(&mut status, audio);
                         recording::set_last_output(&output);
-                        projects::record_completed_project(&output, elapsed, audio, false);
+                        projects::record_completed_project(
+                            &output, elapsed, audio, false, mode, width, height,
+                        );
                     }
-                    Ok(RecordOutcome::SavedWithError(elapsed, code, audio)) => {
+                    Ok(RecordOutcome::SavedWithError(elapsed, code, audio, width, height)) => {
                         status.phase = PHASE_ERROR;
                         status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
                         status.error_code = code;
                         apply_audio(&mut status, audio);
                         recording::set_last_output(&output);
-                        projects::record_completed_project(&output, elapsed, audio, true);
+                        projects::record_completed_project(
+                            &output, elapsed, audio, true, mode, width, height,
+                        );
                     }
                     Ok(RecordOutcome::Cancelled) => {
                         status.phase = PHASE_IDLE;
@@ -1293,6 +1359,18 @@ pub fn stop() {
         }
     }
 }
+/// Abort the active session and delete its partial material without saving a
+/// recording file or touching the last successful output path.
+pub fn discard() {
+    let rec = recorder();
+    if let Ok(mut status) = rec.status.lock() {
+        if status.active() {
+            rec.discard.store(true, Ordering::Release);
+            status.phase = PHASE_STOPPING;
+            rec.stop.store(true, Ordering::Release);
+        }
+    }
+}
 pub fn pause() {
     let rec = recorder();
     if let Ok(mut status) = rec.status.lock() {
@@ -1394,6 +1472,10 @@ pub(crate) fn bar_dispatch(_host: windows_sys::Win32::Foundation::HWND, command:
         }
         RECORD_STOP => {
             stop();
+            1
+        }
+        RECORD_DISCARD => {
+            discard();
             1
         }
         BAR_UNSAFE => {
@@ -1552,8 +1634,8 @@ fn draw_cursor_highlight(frame: &mut [u8], width: usize, height: usize, cx: f32,
 }
 
 enum RecordOutcome {
-    Saved(Duration, AudioOutcome),
-    SavedWithError(Duration, u8, AudioOutcome),
+    Saved(Duration, AudioOutcome, u32, u32),
+    SavedWithError(Duration, u8, AudioOutcome, u32, u32),
     Cancelled,
 }
 fn run_recording(
@@ -1573,7 +1655,10 @@ fn run_recording(
     }
     let ffmpeg = encoder.path;
     // Countdown is interruptible by the Stop button and never creates a file.
-    for _ in 0..settings.countdown {
+    for remaining in (1..=settings.countdown).rev() {
+        if let Ok(mut status) = rec.status.lock() {
+            status.countdown_secs = remaining.min(99) as u8;
+        }
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
             if stop.load(Ordering::Acquire) {
@@ -1581,6 +1666,9 @@ fn run_recording(
             }
             thread::sleep(Duration::from_millis(25));
         }
+    }
+    if let Ok(mut status) = rec.status.lock() {
+        status.countdown_secs = 0;
     }
     if stop.load(Ordering::Acquire) {
         return Ok(RecordOutcome::Cancelled);
@@ -1762,6 +1850,10 @@ fn run_recording(
             return Err(code);
         }
     };
+    let (width_u32, height_u32) = (
+        u32::try_from(width).unwrap_or(0),
+        u32::try_from(height).unwrap_or(0),
+    );
     if stop.load(Ordering::Acquire) {
         let _ = capture.join();
         return Ok(RecordOutcome::Cancelled);
@@ -1788,17 +1880,25 @@ fn run_recording(
     let _ = fs::write(
         session_dir.join(META_NAME),
         format!(
-            "system_gain={}\nmicrophone_gain={}\n",
-            settings.audio_system_gain, settings.audio_microphone_gain
+            "system_gain={}\nmicrophone_gain={}\nmode={}\nwidth={}\nheight={}\n",
+            settings.audio_system_gain,
+            settings.audio_microphone_gain,
+            target.mode(),
+            width_u32,
+            height_u32
         ),
     );
-    let audio_requests: Vec<(audio::Source, u32)> = {
+    let audio_requests: Vec<(audio::Source, u32, String)> = {
         let mut requests = Vec::new();
         if settings.audio_system {
-            requests.push((audio::Source::System, settings.audio_system_gain));
+            requests.push((audio::Source::System, settings.audio_system_gain, String::new()));
         }
         if settings.audio_microphone {
-            requests.push((audio::Source::Microphone, settings.audio_microphone_gain));
+            requests.push((
+                audio::Source::Microphone,
+                settings.audio_microphone_gain,
+                settings.audio_microphone_device_id.clone(),
+            ));
         }
         requests
     };
@@ -1904,7 +2004,7 @@ fn run_recording(
         thread::JoinHandle<Result<(), String>>,
     )> = Vec::new();
     let mut failed_capture: u8 = 0;
-    for (source, gain) in audio_requests {
+    for (source, gain, device_id) in audio_requests {
         let wav = match source {
             audio::Source::System => system_wav.clone(),
             audio::Source::Microphone => mic_wav.clone(),
@@ -1919,7 +2019,16 @@ fn run_recording(
         };
         match thread::Builder::new()
             .name(thread_name.into())
-            .spawn(move || audio::capture(&path_for_thread, source, stop_audio, paused_audio, clock_audio))
+            .spawn(move || {
+                audio::capture(
+                    &path_for_thread,
+                    source,
+                    &device_id,
+                    stop_audio,
+                    paused_audio,
+                    clock_audio,
+                )
+            })
         {
             Ok(handle) => audio_handles.push((source, gain, wav, handle)),
             Err(_) => {
@@ -2099,6 +2208,11 @@ fn run_recording(
             let _ = fs::remove_file(&path);
         }
     }
+    if rec.discard.load(Ordering::Acquire) {
+        let _ = fs::remove_file(&output);
+        discard_session(&session_dir);
+        return Ok(RecordOutcome::Cancelled);
+    }
     if let Some(code) = failure {
         let code = if code == ERROR_ENCODER && disk_failure { ERROR_DISK } else { code };
         if frames_written > 0 {
@@ -2106,7 +2220,7 @@ fn run_recording(
                 let mask = ready_tracks
                     .iter()
                     .fold(0u8, |mask, track| mask | track.source.bit());
-                record_interrupted_project(&session, elapsed, tracks_from_mask(mask));
+                record_interrupted_project(&session, elapsed, tracks_from_mask(mask), target.mode(), width_u32, height_u32);
             }
         } else {
             discard_session(&session_dir);
@@ -2133,7 +2247,7 @@ fn run_recording(
             let mask = ready_tracks
                 .iter()
                 .fold(0u8, |mask, track| mask | track.source.bit());
-            record_interrupted_project(&session, elapsed, tracks_from_mask(mask));
+            record_interrupted_project(&session, elapsed, tracks_from_mask(mask), target.mode(), width_u32, height_u32);
         }
         let _ = fs::remove_file(&output);
         return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
@@ -2182,15 +2296,21 @@ fn run_recording(
         let _ = fs::remove_file(&output);
         if fs::rename(&video_path, &output).is_err() {
             if let Some(session) = preserve_session(&session_dir) {
-                record_interrupted_project(&session, elapsed, tracks_from_mask(audio_report.tracks));
+                record_interrupted_project(&session, elapsed, tracks_from_mask(audio_report.tracks), target.mode(), width_u32, height_u32);
             }
             return Err(ERROR_DISK);
         }
         discard_session(&session_dir);
     }
     Ok(match interrupt {
-        Some(code) => RecordOutcome::SavedWithError(elapsed, code, audio_report),
-        None => RecordOutcome::Saved(elapsed, audio_report),
+        Some(code) => RecordOutcome::SavedWithError(
+            elapsed,
+            code,
+            audio_report,
+            width_u32,
+            height_u32,
+        ),
+        None => RecordOutcome::Saved(elapsed, audio_report, width_u32, height_u32),
     })
 }
 
@@ -2223,6 +2343,7 @@ mod tests {
                 audio_tracks: AUDIO_TRACK_SYSTEM | AUDIO_TRACK_MIC,
                 audio_warning: AUDIO_WARNING_MIX_FAILED,
                 audio_known: true,
+                countdown_secs: 0,
             };
             let packed = pack(&status);
             assert_ne!(packed, 0);

@@ -91,6 +91,12 @@ pub struct Project {
     #[serde(default)]
     pub duration_ms: u64,
     #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
     pub tracks: Vec<String>,
     #[serde(default)]
     pub system_track: String,
@@ -183,8 +189,20 @@ fn save_store(store: &ProjectStore) -> Result<(), &'static str> {
     }
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &bytes).map_err(|_| "无法写入录制项目记录")?;
-    let _ = fs::remove_file(&path);
-    fs::rename(&tmp, &path).map_err(|_| "无法保存录制项目记录")?;
+    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let moved = unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
+                | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
+        )
+    } != 0;
+    if !moved {
+        let _ = fs::remove_file(&tmp);
+        return Err("无法保存录制项目记录");
+    }
     Ok(())
 }
 fn unique_id(existing: &[Project]) -> String {
@@ -357,6 +375,9 @@ pub fn list_projects(settings: &RecordingSettings) -> Vec<Project> {
             created_at: modified_ms,
             modified_at: modified_ms,
             duration_ms,
+            mode: String::new(),
+            width: 0,
+            height: 0,
             tracks,
             system_track: String::new(),
             microphone_track: String::new(),
@@ -372,7 +393,7 @@ pub fn list_projects(settings: &RecordingSettings) -> Vec<Project> {
         store.projects.truncate(MAX_PROJECTS);
         changed = true;
     }
-    if changed {
+    if changed && _lock.is_some() {
         let _ = save_store(&store);
     }
     for project in &mut store.projects {
@@ -491,6 +512,9 @@ pub(super) fn record_completed_project(
     elapsed: Duration,
     audio: AudioOutcome,
     interrupted: bool,
+    mode: &str,
+    width: u32,
+    height: u32,
 ) {
     let _ = (|| -> Result<(), &'static str> {
         let _lock = lock_projects()?;
@@ -513,6 +537,9 @@ pub(super) fn record_completed_project(
             project.name = name;
             project.modified_at = now;
             project.duration_ms = duration_ms;
+            project.mode = mode.to_owned();
+            project.width = width;
+            project.height = height;
             project.tracks = tracks;
             project.system_track = system_track;
             project.microphone_track = microphone_track;
@@ -528,6 +555,9 @@ pub(super) fn record_completed_project(
                 created_at: now,
                 modified_at: now,
                 duration_ms,
+                mode: mode.to_owned(),
+                width,
+                height,
                 tracks,
                 system_track,
                 microphone_track,
@@ -541,7 +571,14 @@ pub(super) fn record_completed_project(
     })();
 }
 
-pub(super) fn record_interrupted_project(session_dir: &Path, elapsed: Duration, tracks: Vec<String>) {
+pub(super) fn record_interrupted_project(
+    session_dir: &Path,
+    elapsed: Duration,
+    tracks: Vec<String>,
+    mode: &str,
+    width: u32,
+    height: u32,
+) {
     let _ = (|| -> Result<(), &'static str> {
         let _lock = lock_projects()?;
         let mut store = load_store();
@@ -568,6 +605,9 @@ pub(super) fn record_interrupted_project(session_dir: &Path, elapsed: Duration, 
             created_at: now,
             modified_at: now,
             duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
+            mode: mode.to_owned(),
+            width,
+            height,
             tracks,
             system_track: String::new(),
             microphone_track: String::new(),
@@ -580,7 +620,14 @@ pub(super) fn record_interrupted_project(session_dir: &Path, elapsed: Duration, 
     })();
 }
 
-pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks: Vec<String>) {
+pub(super) fn record_recovered_project(
+    session_dir: &Path,
+    output: &Path,
+    tracks: Vec<String>,
+    mode: &str,
+    width: u32,
+    height: u32,
+) {
     let _ = (|| -> Result<(), &'static str> {
         let _lock = lock_projects()?;
         let mut store = load_store();
@@ -602,6 +649,13 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
             project.status = "recovered".to_owned();
             project.modified_at = now;
             project.removed = false;
+            if !mode.is_empty() {
+                project.mode = mode.to_owned();
+            }
+            if width > 0 && height > 0 {
+                project.width = width;
+                project.height = height;
+            }
             project.system_track = system_track;
             project.microphone_track = microphone_track;
             if !tracks.is_empty() {
@@ -630,6 +684,9 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
                 created_at: now,
                 modified_at: now,
                 duration_ms,
+                mode: mode.to_owned(),
+                width,
+                height,
                 tracks: if tracks.is_empty() { probed } else { tracks },
                 system_track,
                 microphone_track,
