@@ -825,6 +825,7 @@ pub fn save_project_edit_plan(
     let clips = data.clips.as_deref().ok_or("裁剪范围无效")?;
     if !valid_clips(clips, duration)
         || !data.options.valid()
+        || data.options.zooms.iter().any(|z| z.end > duration)
         || !(25..=200).contains(&data.volume_percent)
         || !(25..=200).contains(&data.system_volume_percent)
         || !(25..=200).contains(&data.microphone_volume_percent)
@@ -1108,6 +1109,31 @@ fn audio_mix_filter(tracks: &[(usize, u32)]) -> String {
     filter
 }
 
+// Native recordings use integer frame rates. Only a zoompan export with
+// source FPS needs this metadata. Do not guess a frame rate and retime audio.
+fn source_fps(ffmpeg: &Path, source: &Path) -> Option<u32> {
+    let bytes = media_output(
+        Command::new(ffmpeg)
+            .args(["-hide_banner", "-i"])
+            .arg(source),
+        true,
+        5,
+        512 * 1024,
+    )?;
+    let log = String::from_utf8_lossy(&bytes);
+    let video = log
+        .lines()
+        .find(|line| line.contains("Stream #") && line.contains("Video:"))?;
+    let rate = video
+        .split_once(" fps")?
+        .0
+        .split_whitespace()
+        .last()?
+        .parse::<f64>()
+        .ok()?;
+    (rate.fract() == 0. && (1.0..=120.0).contains(&rate)).then_some(rate as u32)
+}
+
 /// Export a trimmed/audio-adjusted copy as a new file without touching the
 /// source. `cancel` aborts and removes the partial file; `progress` receives
 /// permille (0..=1000) from FFmpeg's progress stream.
@@ -1115,6 +1141,7 @@ pub fn export_project(
     target: &str,
     duration_ms: u64,
     edit: &EditData,
+    dimensions: (u32, u32),
     audio: &ExportAudio,
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU32>,
@@ -1135,6 +1162,19 @@ pub fn export_project(
         return Err("标注无效");
     }
     let ffmpeg = media_ffmpeg()?;
+    let mut fps = 0;
+    if !options.zooms.is_empty() {
+        if !(2..=16384).contains(&dimensions.0)
+            || !(2..=16384).contains(&dimensions.1)
+            || u64::from(dimensions.0) * u64::from(dimensions.1) > 36_000_000
+            || options.zooms.iter().any(|z| z.end > duration_ms)
+        {
+            return Err("局部放大参数无效");
+        }
+        if format != "gif" && options.fps == 0 {
+            fps = source_fps(&ffmpeg, &source).ok_or("无法获取源帧率，请选择 30 或 60 FPS")?;
+        }
+    }
     let encoders = export_encoders(&ffmpeg);
     let has = |name: &str| encoders.iter().any(|encoder| encoder == name);
     match format.as_str() {
@@ -1185,7 +1225,10 @@ pub fn export_project(
         format!("{video_annotations},")
     };
     // Text uses source timestamps before the cut. Audio uses the very same intervals.
-    let mut graph = format!("[0:v:0]{annotation}{cuts}{}[video]", options.video_filter());
+    let mut graph = format!(
+        "[0:v:0]{annotation}{cuts}{}[video]",
+        options.video_filter(clips, dimensions, fps)
+    );
     if !tracks.is_empty() {
         graph.push(';');
         graph.push_str(&audio_mix_filter(&tracks));
@@ -1674,6 +1717,13 @@ fn read_png_frame(reader: &mut impl Read) -> Option<Vec<u8>> {
         }
     }
 }
+pub struct PreviewEffects<'a> {
+    pub canvas: Presentation,
+    pub zooms: &'a [Zoom],
+    pub clips: &'a [Clip],
+    pub dimensions: (u32, u32),
+}
+
 pub fn start_player(
     target: &str,
     start_ms: u64,
@@ -1682,7 +1732,7 @@ pub fn start_player(
     playing: bool,
     end_ms: u64,
     audio: Option<&ExportAudio>,
-    canvas: Presentation,
+    effects: PreviewEffects<'_>,
 ) -> Result<PlayerSession, &'static str> {
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
@@ -1722,7 +1772,19 @@ pub fn start_player(
     command.args(["-map", "0:v:0", "-an"]);
     let scale =
         format!("scale=min(iw\\,{width}):min(ih\\,720):force_original_aspect_ratio=decrease");
-    let scale = format!("{scale}{}", canvas.filter());
+    let (w, h) = effects.dimensions;
+    let factor = (width as f64 / w.max(1) as f64)
+        .min(720. / h.max(1) as f64)
+        .min(1.);
+    let dim = |v| ((f64::from(v) * factor) as u32 / 2 * 2).max(2);
+    let zoom = media::zoom_filter(
+        effects.zooms,
+        effects.clips,
+        start_ms,
+        fps,
+        (dim(w), dim(h)),
+    );
+    let scale = format!("{zoom}{scale}{}", effects.canvas.filter());
     if playing {
         command
             .args(["-t", &duration, "-vf"])

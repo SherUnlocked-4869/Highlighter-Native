@@ -3,6 +3,7 @@ mod editor;
 mod preflight;
 mod timeline;
 mod workbench;
+mod zoom;
 use super::*;
 use highlighter_host::{
     home::RECORD_TOGGLE_PAUSE,
@@ -59,6 +60,8 @@ struct PlayerState {
     bar_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     timeline: Timeline,
     time_fields: Option<[Entity<input::TextInput>; 2]>,
+    pick_zoom: Option<usize>,
+    preview_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     last_scrub: Option<Instant>,
     baseline: Option<String>,
     draft: bool,
@@ -382,6 +385,11 @@ impl Page {
             }
             return false;
         }
+        if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some())
+            && event.keystroke.key.as_str() != "escape"
+        {
+            return false;
+        }
         if modifiers.control {
             let cut = match event.keystroke.key.as_str() {
                 "z" if !modifiers.shift => Cut::Undo,
@@ -405,6 +413,10 @@ impl Page {
                 true
             }
             "escape" => {
+                if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some()) {
+                    self.finish_zoom_pick(None, cx);
+                    return true;
+                }
                 self.player_close(cx);
                 true
             }
@@ -1265,7 +1277,20 @@ impl Page {
             player.playing,
             end,
             Some(&audio),
-            player.options.canvas,
+            host_recording::PreviewEffects {
+                canvas: if player.pick_zoom.is_some() {
+                    Default::default()
+                } else {
+                    player.options.canvas
+                },
+                zooms: if player.pick_zoom.is_some() {
+                    &[]
+                } else {
+                    &player.options.zooms
+                },
+                clips: &player.timeline.clips,
+                dimensions: player.dimensions,
+            },
         ) {
             Ok(session) => player.session = Some(session),
             Err(message) => {
@@ -1343,7 +1368,7 @@ impl Page {
         let options = plan
             .as_ref()
             .map(|p| p.options.clone())
-            .filter(|o| o.valid())
+            .filter(|o| o.valid() && o.zooms.iter().all(|z| z.end <= duration_ms))
             .unwrap_or_default();
         let mute = project.system_track.is_empty()
             && project.microphone_track.is_empty()
@@ -1396,6 +1421,8 @@ impl Page {
             bar_bounds: Rc::new(RefCell::new(None)),
             timeline,
             time_fields: None,
+            pick_zoom: None,
+            preview_bounds: Rc::new(RefCell::new(None)),
             last_scrub: None,
             baseline: project
                 .edits
@@ -1763,6 +1790,7 @@ impl Page {
         let path = player.path.clone();
         let plan = player.plan();
         let duration = player.duration_ms;
+        let dimensions = player.dimensions;
         let audio = player.audio();
         let project_id = player.project_id.clone();
         let export_id = project_id.clone();
@@ -1770,7 +1798,7 @@ impl Page {
             let result = cx
                 .background_spawn(async move {
                     let result = host_recording::export_project(
-                        &path, duration, &plan, &audio, cancel, progress,
+                        &path, duration, &plan, dimensions, &audio, cancel, progress,
                     );
                     if let Ok(file) = &result {
                         let _ = host_recording::remember_export(&export_id, file);

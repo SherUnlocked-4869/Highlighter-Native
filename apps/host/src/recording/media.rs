@@ -28,9 +28,90 @@ pub fn valid_clips(clips: &[Clip], duration: u64) -> bool {
         && clips.windows(2).all(|w| w[0].end <= w[1].start)
 }
 
+/// End points are measured on the original file, focus in thousandths of
+/// the unpadded image. Do not serialize FFmpeg expressions into project data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Zoom {
+    pub start: u64,
+    pub end: u64,
+    pub percent: u32,
+    pub x: u32,
+    pub y: u32,
+    pub smooth: bool,
+}
+
+impl Zoom {
+    pub const LIMIT: usize = 8;
+    pub const MIN_MS: u64 = 600;
+
+    pub fn valid(&self) -> bool {
+        self.end.saturating_sub(self.start) >= Self::MIN_MS
+            && (125..=300).contains(&self.percent)
+            && self.x <= 1000
+            && self.y <= 1000
+    }
+}
+
+fn kept_before(clips: &[Clip], time: u64) -> u64 {
+    clips
+        .iter()
+        .map(|c| time.min(c.end).saturating_sub(c.start))
+        .sum()
+}
+
+// Zoom and focus are evaluated on the retained timeline. The preview starts
+// at a source seek position, while export starts at the first retained frame.
+pub(super) fn zoom_filter(
+    zooms: &[Zoom],
+    clips: &[Clip],
+    start: u64,
+    fps: u32,
+    (width, height): (u32, u32),
+) -> String {
+    if zooms.is_empty() || width < 2 || height < 2 || fps == 0 {
+        return String::new();
+    }
+    let mut scale = "1".to_owned();
+    let mut x = "0.5".to_owned();
+    let mut y = x.clone();
+    let at = kept_before(clips, start);
+    let clock = format!("(on/{fps}+{:.3})", at as f64 / 1000.0);
+    let mut used = false;
+    for zoom in zooms {
+        let begin = kept_before(clips, zoom.start);
+        let end = kept_before(clips, zoom.end);
+        if end <= at || end.saturating_sub(begin) < Zoom::MIN_MS {
+            continue;
+        }
+        let from = begin as f64 / 1000.;
+        let to = end as f64 / 1000.;
+        let active = format!("gte({clock},{from:.3})*lt({clock},{to:.3})");
+        let progress = format!("clip(min({clock}-{from:.3},{to:.3}-{clock})/0.3,0,1)");
+        let ramp = if zoom.smooth {
+            format!("(1-cos(PI*{progress}))/2")
+        } else {
+            progress
+        };
+        scale = format!(
+            "if({active},1+{:.3}*{ramp},{scale})",
+            (zoom.percent - 100) as f64 / 100.
+        );
+        x = format!("if({active},{:.3},{x})", zoom.x as f64 / 1000.);
+        y = format!("if({active},{:.3},{y})", zoom.y as f64 / 1000.);
+        used = true;
+    }
+    if !used {
+        return String::new();
+    }
+    format!(
+        "zoompan=z='{scale}':x='clip(({x})*iw-iw/zoom/2,0,iw-iw/zoom)':y='clip(({y})*ih-ih/zoom/2,0,ih-ih/zoom)':d=1:s={width}x{height}:fps={fps},"
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportOptions {
+    pub zooms: Vec<Zoom>,
     pub canvas: Presentation,
     pub format: String,
     pub edge: u32,
@@ -43,6 +124,7 @@ pub struct ExportOptions {
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
+            zooms: Vec::new(),
             canvas: Presentation::default(),
             format: "mp4".into(),
             edge: 0,
@@ -133,6 +215,9 @@ impl ExportOptions {
         matches!(self.format.as_str(), "mp4" | "webm" | "gif")
             && matches!(self.edge, 0 | 1920 | 1280 | 854)
             && self.canvas.valid()
+            && self.zooms.len() <= Zoom::LIMIT
+            && self.zooms.iter().all(Zoom::valid)
+            && self.zooms.windows(2).all(|w| w[0].end <= w[1].start)
             && self.quality <= 2
             && matches!(self.fps, 0 | 30 | 60)
             && matches!(self.gif_fps, 10 | 15 | 20)
@@ -153,6 +238,11 @@ impl ExportOptions {
     }
 
     pub fn dimensions(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.content_size(width, height)
+            .map(|(w, h)| (self.canvas.expand(w), self.canvas.expand(h)))
+    }
+
+    fn content_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -170,10 +260,7 @@ impl ExportOptions {
             };
             ((u64::from(v) * u64::from(cap) / u64::from(longest)) as u32 / 2 * 2).max(2)
         };
-        Some((
-            self.canvas.expand(size(width)),
-            self.canvas.expand(size(height)),
-        ))
+        Some((size(width), size(height)))
     }
 
     pub(super) fn crf(&self) -> &'static str {
@@ -184,17 +271,31 @@ impl ExportOptions {
         }
     }
 
-    pub(super) fn video_filter(&self) -> String {
+    pub(super) fn video_filter(
+        &self,
+        clips: &[Clip],
+        dimensions: (u32, u32),
+        source_fps: u32,
+    ) -> String {
         let gif = self.format == "gif";
         let edge = if gif {
             self.gif_edge * self.canvas.content_percent() / 100
         } else {
             self.edge
         };
-        let fps = if gif { self.gif_fps } else { self.fps };
+        let fps = if gif {
+            self.gif_fps
+        } else if self.fps == 0 && !self.zooms.is_empty() {
+            source_fps
+        } else {
+            self.fps
+        };
         let mut chain = String::new();
         if fps > 0 {
             chain.push_str(&format!("fps={fps},"));
+        }
+        if let Some(size) = self.content_size(dimensions.0, dimensions.1) {
+            chain.push_str(&zoom_filter(&self.zooms, clips, 0, fps, size));
         }
         let factor = if edge == 0 {
             "1".to_owned()

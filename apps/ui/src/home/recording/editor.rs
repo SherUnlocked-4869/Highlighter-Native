@@ -690,6 +690,20 @@ impl Page {
                 .text_color(rgb(0xe3ebf6)),
             );
         }
+        if p.pick_zoom.is_some() {
+            return body
+                .child(self.pick_on_stage(stage, p, cx))
+                .child(
+                    row()
+                        .child(note("点击原片画面选择放大焦点，按 Esc 取消。"))
+                        .child(control("cancel-zoom-pick", "取消", false).on_click(
+                            cx.listener(|this, _, _, cx| this.finish_zoom_pick(None, cx)),
+                        )),
+                )
+                .when_some(p.error.as_ref(), |d, e| {
+                    d.child(note(platform_win::locale::tr_error(e)).text_color(rgb(0xb42318)))
+                });
+        }
         if let Some(a) = p
             .annotations
             .iter()
@@ -751,6 +765,7 @@ impl Page {
             })
             .child(self.timeline_panel(p, cx))
             .child(cards)
+            .child(self.zoom_panel(p, cx))
             .child(self.track_panel(p, cx))
             .child(self.spot("内置播放器", self.annotations_panel(p, cx)))
             .child(self.idle_panel(p, cx))

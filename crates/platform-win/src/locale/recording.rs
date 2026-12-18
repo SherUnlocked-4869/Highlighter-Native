@@ -1,6 +1,20 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "局部放大" => ("Zooms", "局部放大"),
+        "局部放大参数无效" => ("Invalid zoom settings", "局部放大參數無效"),
+        "无法获取源帧率，请选择 30 或 60 FPS" => ("Source frame rate unavailable. Choose 30 or 60 FPS.", "無法取得來源影格率，請選擇 30 或 60 FPS"),
+        "原片尺寸未知，无法添加局部放大" => ("Zooms require the source dimensions.", "原片尺寸未知，無法新增局部放大"),
+        "在播放头添加放大" => ("Add zoom at playhead", "在播放頭新增放大"),
+        "最多 8 段，每段至少 0.6 秒。裁剪后不足 0.6 秒的放大效果会跳过。" => ("Up to 8 zooms. Zooms shorter than 0.6 s after trimming are skipped.", "最多 8 段，每段至少 0.6 秒。裁剪後不足 0.6 秒的放大效果會跳過。"),
+        "选择焦点" => ("Pick focus", "選擇焦點"),
+        "倍率" => ("Scale", "倍率"),
+        "时长" => ("Duration", "時長"),
+        "缓入缓出" => ("Ease in and out", "緩入緩出"),
+        "线性" => ("Linear", "線性"),
+        "删除放大" => ("Remove zoom", "刪除放大"),
+        "请在保留片段内选择至少 0.6 秒且不重叠的时段" => ("Choose at least 0.6 s of kept footage outside existing zooms.", "請在保留片段內選擇至少 0.6 秒且不重疊的時段"),
+        "点击原片画面选择放大焦点，按 Esc 取消。" => ("Click the source image to set the focus. Press Esc to cancel.", "點擊原片畫面選擇放大焦點，按 Esc 取消。"),
         "没有可移除的停顿，时间线未更改" => ("No removable pauses. Timeline unchanged.", "沒有可移除的停頓，時間軸未變更"),
         "已移除无声停顿，可撤销" => ("Silent pauses removed. You can undo this edit.", "已移除無聲停頓，可復原"),
         "原片没有可分析的音轨" => ("The source has no audio track to analyze.", "原片沒有可分析的音軌"),
