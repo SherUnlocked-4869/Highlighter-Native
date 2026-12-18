@@ -1,18 +1,20 @@
 # DeepSeek 修复交接 · 本地搜索显示「正在搜索」后退出
 
-**2026-12-18 · 0.9.3 Windows x64 · 已定位，源码已修复（`d1efd20`），未入包、未编译、未实机确认。** 用户实测输入搜索词后，页面显示「搜索中」，稍后自动退出。三份已有崩溃转储均指向同一处 GPUI panic。**只要有可显示的结果，面板就会在构建第一行时重复读取正在渲染的 `Search` 实体，导致搜索子进程崩溃。** 修复位置是 [`render_row`](../apps/ui/src/local_search.rs#L1191-L1194) 和[它的调用处](../apps/ui/src/local_search.rs#L2013-L2019)。
+**2026-12-18 · 0.9.3 Windows x64 · 已定位，源码已修复（`d1efd20`）并随 22:36 的 Setup 入包，未签名，实机待确认。** 用户实测输入搜索词后，页面显示「搜索中」，稍后自动退出。三份已有崩溃转储均指向同一处 GPUI panic。**只要有可显示的结果，面板就会在构建第一行时重复读取正在渲染的 `Search` 实体，导致搜索子进程崩溃。** 修复位置是 [`render_row`](../apps/ui/src/local_search.rs#L1191-L1194) 和[它的调用处](../apps/ui/src/local_search.rs#L2013-L2019)。
 
 ## 可直接发给 DeepSeek
 
 > 请修复 Highlighter-Native 独立本地搜索面板有结果时闪退的问题。先读 `AGENTS.md`、`docs/handoff.md` 开头和 `docs/local-search-crash-handoff.md`。保留已有改动。让同步的 `render_row` 直接借用当前 `&Search`，弱引用仅供后续事件回调使用。保留分页、图标、高亮、选择、拖放和预览。按本次授权范围工作，不启动应用、不打包、不推送。完成后小粒度本地提交，回填改动、检查范围和实机待确认项。
 
-## 修复记录（2026-12-18，源码，未入包）
+## 修复记录（2026-12-18，源码修复并已随 22:36 Setup 入包）
 
 按用户本轮授权在 `d1efd20` 修复 [local_search.rs](../apps/ui/src/local_search.rs)：`render_row(search: &Search, weak: &gpui::WeakEntity<Search>, index: usize)` 直接读取传入的当前 `Search`，不再在同步构行时 `weak.upgrade()` / `view.read(cx)`；`Search::render` 在 `ensure_icons(loaded, cx)` 后以 `render_row(self, &weak, index)` 构建可见行（[定义](../apps/ui/src/local_search.rs#L1191-L1194)、[调用处](../apps/ui/src/local_search.rs#L2013-L2019)）。`weak` 仅保留给单击/双击、按下、移动拖出、松开与「打开所在目录」「复制文件」「复制路径」的后续事件回调；每页 30 条分页与滚动追加、Shell 图标缓存与异步回填、高亮、选择、拖放、预览、空态/错误/等待分支均保持原样，未改其他文件。
 
-**检查范围**　只做源码静态核对与 `git diff` 检查：`render_row` 仅此一处调用，同步构建路径中不再有 `weak.upgrade()` 或 `view.read(cx)`，回调闭包不捕获借入的 `search`/`item`，只捕获各自的 `WeakEntity` 克隆与复制出的显示数据。按本轮授权未编译、未运行任何测试/CI/自动化、未启动应用、未安装、未打包或推送；22:15 的 0.9.3 Setup 及已有安装仍不含此提交。
+**检查范围**　修复轮只做源码静态核对与 `git diff` 检查：`render_row` 仅此一处调用，同步构建路径中不再有 `weak.upgrade()` 或 `view.read(cx)`，回调闭包不捕获借入的 `search`/`item`，只捕获各自的 `WeakEntity` 克隆与复制出的显示数据；修复轮按当时授权未编译、未运行任何测试/CI/自动化、未启动应用、未安装、未打包或推送。后续打包轮已按用户「构建setup安装包」要求完成离线编译与制包，见下段；22:15 的 0.9.3 Setup 不含此提交，22:36 的新包已包含。
 
-**实机待确认**　待用户自行安装含 `d1efd20` 的版本后，按下方「修复完成的判断标准」逐项确认；当前状态为源码已修复，未编译、未入包、未实机确认。
+**打包与构建检查**　在 `d1efd20`（文档 `8966948`）上以锁定依赖离线 Release 构建主窗、宿主、划词工具栏、电量读取器与独立 OCR；`pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 成功，7-Zip 解包核对 16 项载荷哈希，第三方声明 294 个 crate、213 份去重文本。新包 **34,605,885 字节**，SHA-256 `982679025bb70d6be29110d60d04c737cb021d702b934fb6806de2d7a88a7e59`，未签名，ProductVersion 0.9.3 / FileVersion 0.9.3.0；成品摘要与校验文件一致。构建与制包期间未运行测试/CI、未安装、未启动应用、未推送；制包前已将 22:15 的 `1c3310a` 包原样移存 `dist/history/0.9.3-1c3310a/`。
+
+**实机待确认**　待用户自行安装含 `d1efd20` 的 22:36 Setup 后，按下方「修复完成的判断标准」逐项确认；当前状态为已离线编译并入包，仍未实机确认。
 
 ## 实机证据与版本
 

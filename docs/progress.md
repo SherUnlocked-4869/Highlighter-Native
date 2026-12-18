@@ -1,6 +1,16 @@
 # 开发进度 · Windows 11 x64
 
-## 2026-12-18 · 本地搜索面板有结果时闪退（源码，未编译、未入包）
+## 2026-12-18 22:36 · 含本地搜索闪退修复的 0.9.3 x64 Setup
+
+按用户「构建setup安装包」集中制包，版本仍为 0.9.3。未运行测试/CI、未安装或启动应用、未推送。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-18 22:36` · **34,605,885 字节** · 未签名；SHA-256 `982679025bb70d6be29110d60d04c737cb021d702b934fb6806de2d7a88a7e59`，与同名校验文件一致；ProductVersion 0.9.3 / FileVersion 0.9.3.0。
+- 源码 `d1efd20`（文档 `8966948`），包含上文本地搜索面板渲染闪退修复。锁定依赖离线 Release 构建 `highlighter-native`、`highlighter-host`、`highlighter-battery`、`selection-toolbar`（`paste-lab`）以及独立工作区 `highlighter-ocr`（`--manifest-path apps/ocr/Cargo.toml --target-dir target`）；native 有既有 29 条未使用代码警告。
+- `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 成功：7-Zip 解包核对 **16 项载荷哈希** 通过，第三方声明 **294 个 crate、213 份去重文本**，成品摘要与校验文件一致。未签名；FFmpeg/Everything 未内置，发布源与签名证书未落实。
+- 制包前已核对旧 22:15 包（SHA-256 `42da59c2dc00b85a5821efd8086f9ccc44ffb76f0e0cff975afacf2752036d18`，34,617,743 字节）并原样移存 `dist/history/0.9.3-1c3310a/`。
+- **待确认**　新包未安装、未实机验证；需用户自行安装后按[本地搜索闪退验收表](local-search-crash-handoff.md#修复完成的判断标准)确认首行/新结果与图标重绘、超过 30 条分页、切换排序/分类/匹配路径、快速改词/清空/零命中/失败及选择/预览/拖放，并继续确认此前导航、样式、录屏等实机项。下节修复轮的“未编译、未入包”为当时状态。
+
+## 2026-12-18 · 本地搜索面板有结果时闪退（源码修复；后已随 22:36 Setup 入包）
 
 **用户实机反馈**　独立本地搜索面板输入搜索词后显示「搜索中」，稍后窗口退出。19:55 与 22:15 两版 0.9.3 的三份崩溃转储指向同一处：`Search::render` 持有 `&mut self` 时，`render_row` 又通过 `weak.upgrade()` 与 `view.read(cx)` 重读正在更新的 `Search` 实体，触发 GPUI 0.3.0 double lease panic。版本仍为 0.9.3。
 
