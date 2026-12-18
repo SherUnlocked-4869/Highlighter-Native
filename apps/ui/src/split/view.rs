@@ -1,4 +1,5 @@
 use super::*;
+use crate::home::panel_color as rgb;
 use gpui::{Stateful, rgba};
 
 const SIDE: f32 = 258.;
@@ -170,7 +171,7 @@ impl Editor {
             )
             .child(
                 box_at(left, top, width, height)
-                    .bg(rgb(0xffffff))
+                    .bg(gpui::rgb(0xffffff))
                     .shadow_md()
                     .child(gpui::img(self.source.thumbnail.clone()).size_full()),
             );
@@ -232,7 +233,7 @@ impl Editor {
                                 .px(px(5.))
                                 .py(px(2.))
                                 .text_size(px(11.5))
-                                .text_color(rgb(0x144779))
+                                .text_color(gpui::rgb(0x144779))
                                 .child(label),
                         )
                     }),
@@ -254,7 +255,7 @@ impl Editor {
                 } else {
                     box_at(left, x - 1., width, 2.)
                 };
-                viewport = viewport.child(line.bg(rgb(color)));
+                viewport = viewport.child(line.bg(gpui::rgb(color)));
                 if active {
                     viewport = viewport.child(
                         box_at(
@@ -264,8 +265,8 @@ impl Editor {
                             21.,
                         )
                         .rounded_md()
-                        .bg(rgb(color))
-                        .text_color(rgb(0xffffff))
+                        .bg(gpui::rgb(color))
+                        .text_color(gpui::rgb(0xffffff))
                         .text_size(px(11.))
                         .flex()
                         .items_center()
@@ -571,6 +572,7 @@ impl Editor {
 }
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::palette::Palette::current(w);
         let n = self.plan.chosen.iter().filter(|v| **v).count();
         let total = self.plan.chosen.len();
         let blocked = self.export.is_none()
@@ -588,6 +590,7 @@ impl Render for Editor {
             .flex()
             .flex_col()
             .text_size(px(13.))
+            .font_family("Segoe UI Variable Text")
             .text_color(rgb(0x1e3651))
             .bg(rgb(0xf8fafc))
             .capture_key_down(cx.listener(Self::key))
@@ -629,9 +632,8 @@ impl Render for Editor {
                     .child(note(self.status.caption()).flex_1().min_w_0().truncate())
                     .child(note("格式  PNG"))
                     .child(
-                        button("export", export, true)
-                            .when(blocked, |v| v.opacity(0.45))
-                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                        home::action_button("export", tr(export).into(), true, !blocked)
+                            .when(!blocked, |b| b.on_click(cx.listener(|this, _, _, cx| this.export(cx)))),
                     ),
             )
     }

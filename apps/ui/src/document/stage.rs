@@ -360,7 +360,7 @@ impl Document {
                 }
                 source = source.child(
                     overlay(x, y, r, b)
-                        .border_color(rgb(color))
+                        .border_color(gpui::rgb(color))
                         .border_1()
                         .when(self.draw.is_none(), |d| d.cursor_pointer())
                         .when(
@@ -374,9 +374,9 @@ impl Document {
                                 .left_0()
                                 .px(px(4.))
                                 .h(px(15.))
-                                .bg(rgb(color))
+                                .bg(gpui::rgb(color))
                                 .text_size(px(10.))
-                                .text_color(rgb(0xffffff))
+                                .text_color(gpui::rgb(0xffffff))
                                 .child((n + 1).to_string()),
                         ),
                 );
@@ -392,7 +392,7 @@ impl Document {
             let [x, y, width, height] = geometry(r);
             let mut frame = overlay(x, y, width, height)
                 .border_2()
-                .border_color(rgb(if self.review { PRIMARY } else { 0x248056 }))
+                .border_color(gpui::rgb(if self.review { PRIMARY } else { 0x248056 }))
                 .bg(gpui::rgba(0x55ae8018));
             if self.draw.is_none() {
                 frame = frame.cursor(gpui::CursorStyle::OpenHand);
@@ -401,8 +401,8 @@ impl Document {
                         frame = frame.child(
                             overlay(dx - 5., dy - 5., 10., 10.)
                                 .border_1()
-                                .border_color(rgb(PRIMARY))
-                                .bg(rgb(0xffffff)),
+                                .border_color(gpui::rgb(PRIMARY))
+                                .bg(gpui::rgb(0xffffff)),
                         );
                     }
                 }

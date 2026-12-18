@@ -7,8 +7,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
-    point, prelude::*, px, relative, rgba, size, white,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
+    point, prelude::*, px, relative, size, white,
 };
 
 use unicode_segmentation::*;
@@ -622,14 +622,9 @@ impl Element for TextElement {
         let selected_range = input.value.selected_range.clone();
         let cursor_offset = input.cursor_offset();
         let style = window.text_style();
-        let dark_surface = style.color.l > 0.5;
 
         let (display_text, text_color) = if content.is_empty() {
-            let hint = if dark_surface {
-                style.color.alpha(0.62)
-            } else {
-                hsla(0., 0., 0., 0.52)
-            };
+            let hint = style.color.alpha(if crate::tones::high_contrast() { 1. } else { 0.72 });
             (SharedString::from(tr(input.placeholder)), hint)
         } else {
             (content, style.color)
@@ -697,7 +692,7 @@ impl Element for TextElement {
                         visible_range(bounds, scroll, cursor_pos, cursor_pos).origin,
                         size(CARET_WIDTH, bounds.size.height),
                     ),
-                    if dark_surface { style.color } else { gpui::blue() },
+                    crate::home::field_focus_color(),
                 )),
             )
         } else {
@@ -709,7 +704,7 @@ impl Element for TextElement {
                         line.x_for_index(selected_range.start),
                         line.x_for_index(selected_range.end),
                     ),
-                    rgba(if dark_surface { 0x7bb7ff55 } else { 0x3311ff30 }),
+                    crate::home::text_selection(),
                 )),
                 None,
             )

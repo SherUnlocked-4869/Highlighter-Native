@@ -86,7 +86,7 @@ impl Hit {
     pub(super) fn style(p: Palette) -> HighlightStyle {
         HighlightStyle {
             background_color: Some(p.soft.into()),
-            color: Some(p.accent.into()),
+            color: Some(p.on_soft.into()),
             ..Default::default()
         }
     }
@@ -739,7 +739,7 @@ impl Panel {
                     cx.new(move |_| Hint(hint)).into()
                 })
                 .border_2()
-                .border_color(if current { p.primary } else { p.line })
+                .border_color(if current { p.accent } else { p.line })
                 .justify_center()
                 .when(thumb.is_none(), |d| d.bg(p.hover))
                 .when(failed, |d| {
@@ -784,7 +784,7 @@ impl Panel {
                         .top_0()
                         .bottom_0()
                         .w(px(2.))
-                        .bg(p.primary),
+                        .bg(p.accent),
                 )
             })
             .child(

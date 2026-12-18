@@ -57,7 +57,7 @@ impl Answer {
                     }))
                     .on_click(cx.listener(move |this, _, w, cx| perform(this, w, cx)))
             })
-            .when(!enabled, |el| el.opacity(0.5).cursor_default())
+            .when(!enabled, |el| el.tab_stop(false).opacity(0.55).cursor_default())
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
@@ -94,7 +94,7 @@ impl Answer {
                         Toggled::False
                     })
                     .when(self.pinned, |el| {
-                        el.bg(p.soft).border_color(p.outline).text_color(p.accent)
+                        el.bg(p.soft).border_color(p.outline).text_color(p.on_soft)
                     }),
             )
             .child(panel_chrome::close(p, close));
@@ -439,10 +439,12 @@ impl Answer {
 
 impl Render for Answer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette = Palette::current(w);
         self.flow.update(w);
         self.prepare_drag(w, cx);
         div()
             .id("selection-result")
+            .font_family("Segoe UI Variable Text")
             .role(Role::Application)
             .aria_label(tr("划词结果"))
             .size_full()

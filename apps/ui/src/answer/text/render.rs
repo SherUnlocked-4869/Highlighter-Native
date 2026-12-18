@@ -244,7 +244,7 @@ impl Layout<'_> {
             styles.push((
                 source.len()..display.len(),
                 HighlightStyle {
-                    color: Some(self.palette.primary.into()),
+                    color: Some(self.palette.accent.into()),
                     ..Default::default()
                 },
             ));
@@ -253,6 +253,7 @@ impl Layout<'_> {
         if let Some(selection) = self.selected.as_ref().and_then(local) {
             let mark = HighlightStyle {
                 background_color: Some(self.palette.selection.into()),
+                color: Some(self.palette.on_soft.into()),
                 ..Default::default()
             };
             styled = styled.with_highlights(gpui::combine_highlights(

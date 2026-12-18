@@ -1,6 +1,7 @@
 //! A short-lived, virtualized paragraph editor owned by a single pin.
 //! Pipe readers sleep until an action or a new paragraph arrives.
 use super::*;
+use crate::home::panel_color as rgb;
 use platform_win::{locale::tr, tr_format};
 use gpui::{AnyElement, KeyDownEvent, ListOffset, WeakEntity};
 use highlighter_host::comparison::{Request, Row, Update};
@@ -402,7 +403,7 @@ impl Review {
             .px(px(5.))
             .rounded_sm()
             .bg(rgb(if self.active == i { 0xe5f1ff } else { 0xf4f6f9 }))
-            .text_color(rgb(0x154e87))
+            .text_color(if self.active == i { home::selected_text() } else { rgb(0x154e87) })
             .border_1()
             .border_color(rgb(0xc5d8ee))
             .text_size(px(13.))
@@ -479,7 +480,8 @@ impl Review {
 }
 
 impl Render for Review {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::palette::Palette::current(w);
         let weak = cx.entity().downgrade();
         let mut toolbar = div().flex().flex_wrap().gap(px(5.));
         for (i, label) in ["全部原文", "全部译文", "复制双语", "关闭"]
@@ -508,6 +510,7 @@ impl Render for Review {
             .capture_key_down(cx.listener(Self::key))
             .font_family("Microsoft YaHei UI")
             .bg(rgb(0xffffff))
+            .font_family("Segoe UI Variable Text")
             .text_color(rgb(0x192330))
             .child(
                 div()

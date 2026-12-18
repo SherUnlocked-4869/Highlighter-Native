@@ -235,6 +235,32 @@ fn icon(text: &'static str) -> Div {
 pub(crate) fn field_focus_color() -> gpui::Rgba {
     gpui::rgb(general::colors().link)
 }
+pub(crate) fn selected_text() -> gpui::Rgba {
+    gpui::rgb(general::colors().selected_ink)
+}
+
+pub(crate) fn panel_color(color: u32) -> gpui::Rgba {
+    let t = general::colors();
+    gpui::rgb(match color {
+        0xf3f5f8 | 0xf6f8fb | 0xf8fafc | 0xe8edf4 => t.canvas,
+        0xffffff => t.surface,
+        0xdbe2ea | 0xdfe6ee | 0xd6e0ec | 0xd5dce5 | 0xc5d8ee | 0xd3dae4 |
+        0xc5d1e0 | 0xdce5ee | 0xd1deeb => t.divider,
+        0x165fa9 | 0x165ea6 | 0x1686e5 | 0x154e87 => t.link,
+        0xe9f4ff | 0xe9f2fb | 0xdcecff | 0xe5f1ff => t.selected,
+        0x9c580c | 0xb7451d => t.warning,
+        0xfff6ee | 0xf4f6f9 => t.raised,
+        0xdceafa => t.hover,
+        0x647487 | 0x64748b | 0x465d79 | 0x53657d => t.secondary,
+        0x192b40 | 0x243445 | 0x192330 | 0x1e3651 => t.ink,
+        _ => return rgb(color),
+    })
+}
+
+pub(crate) fn text_selection() -> gpui::Rgba {
+    gpui::rgb(general::colors().link).alpha(if crate::tones::high_contrast() { 0.28 } else { 0.18 })
+}
+
 pub(crate) fn input_background() -> gpui::Rgba {
     rgb(0xffffff)
 }
@@ -273,7 +299,7 @@ pub(crate) fn control(
     action_button(id, tr(text).into(), primary, true)
 }
 
-fn action_button(
+pub(crate) fn action_button(
     id: impl Into<gpui::ElementId>,
     text: gpui::SharedString,
     primary: bool,

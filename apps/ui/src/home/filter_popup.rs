@@ -450,9 +450,12 @@ impl Picker {
                         .w_full().h(px(ROW)).px(px(8.))
                         .flex().items_center().gap(px(7.)).rounded(px(7.))
                         .border_1().border_color(gpui::transparent_black())
-                        .when(highlighted && keyboard, |v| v.border_color(rgb(0x155fb0)))
+                        .when(current, |d| d.bg(rgb(0xe0ecfa)).text_color(super::selected_text()))
+                        .when(highlighted && keyboard, |v| v.border_color(if current {
+                            super::selected_text()
+                        } else { super::field_focus_color() }))
                         .cursor_pointer()
-                        .hover(|v| v.bg(rgb(0xeff3f8)))
+                        .when(!current, |d| d.hover(|v| v.bg(rgb(0xeff3f8))))
                         .when(estimate(title) > f32::from(width) - 54., |v| {
                             let hint = title.clone();
                             v.tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
@@ -464,7 +467,7 @@ impl Picker {
                         })
                         .child(div().flex_1().min_w_0().text_ellipsis().child(title.clone()))
                         .child(div().flex_none().w(px(14.)).when(current, |v| {
-                            v.child(icon("\u{e73e}", 12.))
+                            v.child(icon("\u{e73e}", 12.).text_color(super::selected_text()))
                         }))
                 }).collect()
             }).track_scroll(&scroll).w_full().h(body_h.min(px(ROW * n as f32)));

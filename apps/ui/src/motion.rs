@@ -28,6 +28,7 @@ fn windows_allows_motion() -> bool {
 
 pub(crate) fn refresh(cx: &mut App) {
     cx.set_reduce_motion(!windows_allows_motion() || enabled(REDUCE_MOTION));
+    crate::palette::invalidate();
 }
 
 #[derive(Clone, Copy)]

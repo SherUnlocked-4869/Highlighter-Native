@@ -418,7 +418,7 @@ pub(super) fn paint(
             let run = TextRun {
                 len: placeholder.len(),
                 font: style.font(),
-                color: style.color.opacity(0.58),
+                color: style.color.opacity(if crate::tones::high_contrast() { 1. } else { 0.72 }),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -432,7 +432,7 @@ pub(super) fn paint(
             let highlight = if lines.flow.is_some() {
                 style.color.opacity(0.22)
             } else {
-                rgba(0x3311ff30).into()
+                crate::home::text_selection().into()
             };
             for rect in lines.geometry(selection.clone()) {
                 w.paint_quad(fill(rect, highlight));
@@ -454,7 +454,7 @@ pub(super) fn paint(
         {
             w.paint_quad(fill(
                 Bounds::new(rect.origin, size(CARET_WIDTH, height)),
-                if lines.flow.is_some() { style.color } else { gpui::blue() },
+                if lines.flow.is_some() { style.color } else { crate::home::field_focus_color().into() },
             ));
         }
     });

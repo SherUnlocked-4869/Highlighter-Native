@@ -119,6 +119,7 @@ impl Page {
                     .items_center()
                     .gap(px(10.))
                     .bg(rgb(if active { 0xe5f1ff } else { 0xffffff }))
+                    .when(active, |v| v.border_color(super::super::field_focus_color()))
                     .child(icon(glyph).text_size(px(21.)).text_color(rgb(if active {
                         0x155fb0
                     } else {

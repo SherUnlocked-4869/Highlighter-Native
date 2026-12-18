@@ -224,6 +224,7 @@ impl Panel {
                 range,
                 HighlightStyle {
                     background_color: Some(p.selection.into()),
+                    color: Some(p.on_soft.into()),
                     ..Default::default()
                 },
             )]);

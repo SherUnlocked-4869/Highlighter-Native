@@ -109,6 +109,8 @@ impl Panel {
                     .h(px(32.))
                     .justify_start()
                     .bg(if i == menu.active { p.soft } else { p.panel })
+                    .text_color(if i == menu.active { p.on_soft } else { p.text })
+                    .hover(move |d| d.bg(p.hover).text_color(p.text))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.menu.is_some_and(|v| v.id == menu.id) {

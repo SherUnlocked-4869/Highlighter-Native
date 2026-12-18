@@ -20,17 +20,33 @@ pub(super) struct Palette {
     pub on_primary: Rgba,
     pub accent: Rgba,
     pub soft: Rgba,
+    pub on_soft: Rgba,
+    pub pressed: Rgba,
     pub outline: Rgba,
     pub selection: Rgba,
     pub radius: Pixels,
     pub compact: bool,
 }
 
+// Every utility process owns one theme snapshot. Refresh at activation and
+// Windows preference changes rather than reading the registry during paint.
+thread_local! {
+    static CURRENT: std::cell::Cell<Option<Palette>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn invalidate() { CURRENT.set(None); }
+
 impl Palette {
+    pub(super) fn current(w: &Window) -> Self {
+        CURRENT.get().unwrap_or_else(|| Self::load(w))
+    }
+
     pub(super) fn load(w: &Window) -> Self {
         let settings = Appearance::load();
         home::apply_input_theme(settings, w);
-        Self::from_appearance(settings, w)
+        let palette = Self::from_appearance(settings, w);
+        CURRENT.set(Some(palette));
+        palette
     }
 
     pub(super) fn from_appearance(prefs: Appearance, w: &Window) -> Self {
@@ -58,6 +74,8 @@ impl Palette {
             on_primary: rgb(t.on_primary),
             accent: rgb(t.link),
             soft: rgb(t.selected),
+            on_soft: rgb(t.selected_ink),
+            pressed: rgb(t.pressed),
             outline: rgb(t.outline),
             selection: rgb(t.selected),
             radius: px(prefs.radius.saturating_sub(3) as f32),

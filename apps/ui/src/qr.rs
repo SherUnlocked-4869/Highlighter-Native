@@ -1,5 +1,6 @@
 //! Read-only result view. Only a user click can open a decoded HTTP(S) URL.
 use super::*;
+use crate::home::panel_color as rgb;
 use gpui::{Div, HighlightStyle, KeyDownEvent, MouseButton, SharedString, StyledText};
 use home::{control, note};
 use platform_win::locale::tr;
@@ -139,7 +140,7 @@ impl ResultView {
             styled = styled.with_highlights([(
                 self.anchor.min(self.caret)..self.anchor.max(self.caret),
                 HighlightStyle {
-                    background_color: Some(rgb(0xc8e2ff).into()),
+                    background_color: Some(home::text_selection().into()),
                     ..Default::default()
                 },
             )]);
@@ -183,7 +184,8 @@ impl ResultView {
 }
 
 impl Render for ResultView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::palette::Palette::current(w);
         let summary = if self.loading {
             "正在扫描二维码…"
         } else if self.text.is_empty() {
@@ -214,7 +216,7 @@ impl Render for ResultView {
                             .text_size(px(17.))
                             .child(tr("二维码识别")),
                     )
-                    .child(note(summary)),
+                    .child(note(summary).when(!self.loading && self.text.is_empty(), |d| d.text_color(theme.danger))),
             )
             .child(
                 note("本地识别")
@@ -223,7 +225,7 @@ impl Render for ResultView {
                     .py(px(4.))
                     .rounded_full()
                     .bg(rgb(0xe9f4ff))
-                    .text_color(rgb(0x165ea6)),
+                    .text_color(theme.on_soft),
             )
             .child(
                 control("qr-close", "×", false)
@@ -284,6 +286,7 @@ impl Render for ResultView {
             .flex()
             .flex_col()
             .font_family("Microsoft YaHei UI")
+            .font_family("Segoe UI Variable Text")
             .text_color(rgb(0x192b40))
             .bg(rgb(0xf6f8fb))
             .track_focus(&self.focus)

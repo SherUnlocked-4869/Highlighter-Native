@@ -1377,6 +1377,7 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.nav.palette = Palette::current(window);
         let p = self.nav.palette;
         if self.parked {
             // A hidden listener can receive notifications and render frames.

@@ -7,6 +7,7 @@ mod results;
 mod sources;
 mod stage;
 use super::*;
+use crate::home::panel_color as rgb;
 use gpui::{
     Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     RenderImage, ScrollHandle, Stateful,
@@ -141,13 +142,12 @@ impl Drop for Document {
 }
 
 fn button(id: impl Into<gpui::ElementId>, label: &'static str, enabled: bool) -> Stateful<Div> {
-    control(id, label, false)
+    home::action_button(id, tr(label).into(), false, enabled)
         .flex_none()
-        .h(px(24.))
+        .h(px(28.))
         .px(px(8.))
         .rounded_sm()
-        .text_size(px(11.))
-        .when(!enabled, |b| b.opacity(0.4).cursor_default())
+        .text_size(px(12.))
 }
 fn horizontal() -> Div {
     div().flex().items_center().gap(px(6.))
@@ -471,6 +471,7 @@ impl Document {
                         } else {
                             PAPER
                         }))
+                        .when(index == self.region, |d| d.text_color(home::selected_text()))
                         .child(self.region_label(index))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.review {
@@ -628,15 +629,15 @@ impl Document {
                     )
                     .when(self.destination.is_none(), |row| {
                         row.child(
-                            button(("manual-ocr", index), "手动输入", !self.busy()).on_click(
+                            button(("manual-ocr", index), "手动输入", !self.busy()).when(!self.busy(), |b| b.on_click(
                                 cx.listener(move |this, _, w, cx| this.manual_text(index, w, cx)),
-                            ),
+                            )),
                         )
                     })
                     .child(
-                        button(("retry", index), "重试该选区", !self.busy()).on_click(
+                        button(("retry", index), "重试该选区", !self.busy()).when(!self.busy(), |b| b.on_click(
                             cx.listener(move |this, _, w, cx| this.start(Some(index), w, cx)),
-                        ),
+                        )),
                     ),
             );
         }
@@ -670,6 +671,7 @@ impl Document {
 
 impl Render for Document {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::palette::Palette::current(w);
         let area = w.viewport_size();
         let width = f32::from(area.width);
         let narrow = narrow_layout(w);
@@ -744,7 +746,7 @@ impl Render for Document {
                     .py_1()
                     .text_size(px(11.))
                     .bg(rgb(0xe9f2fb))
-                    .text_color(rgb(PRIMARY))
+                    .text_color(theme.on_soft)
                     .child(tr(badge)),
             )
             .child(
@@ -786,7 +788,7 @@ impl Render for Document {
         if self.active.is_some() {
             actions = actions.child(
                 button("doc-cancel", "取消", !self.cancel.load(Ordering::Acquire))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
+                    .when(!self.cancel.load(Ordering::Acquire), |d| d.on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))),
             );
         }
         actions = actions.child(div().flex_1());
@@ -805,9 +807,8 @@ impl Render for Document {
             ),
         ] {
             actions = actions.child(
-                control(key, label, primary)
+                home::action_button(key, tr(label).into(), primary, enabled)
                     .h(px(36.))
-                    .when(!enabled, |v| v.opacity(0.4).cursor_default())
                     .when(enabled, |v| {
                         v.on_click(cx.listener(move |this, _, w, cx| this.export(action, w, cx)))
                     }),
@@ -815,6 +816,7 @@ impl Render for Document {
         }
         div()
             .id("document")
+            .font_family("Segoe UI Variable Text")
             .track_focus(&self.focus)
             .size_full()
             .flex()

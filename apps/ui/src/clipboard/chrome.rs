@@ -13,9 +13,9 @@ fn chip(
         .role(if pinned { Role::Button } else { Role::Tab })
         .aria_label(tr(label))
         .rounded_full()
-        .h(px(24.))
+        .h(px(28.))
         .px(px(10.))
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .whitespace_nowrap()
         .cursor_pointer()
         .flex()
@@ -24,7 +24,7 @@ fn chip(
         .border_1()
         .border_color(if active { p.outline } else { p.line.alpha(0.) })
         .bg(if active { p.soft } else { p.background })
-        .text_color(if active { p.accent } else { p.muted })
+        .text_color(if active { p.on_soft } else { p.muted })
         .when(active, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
         .when(!active, |d| {
             d.hover(move |d| d.bg(p.surface).text_color(p.text))
@@ -36,7 +36,7 @@ fn chip(
                     .rounded(px(2.))
                     .border_1()
                     .border_color(if active { p.outline } else { p.divider })
-                    .when(active, |d| d.bg(p.accent)),
+                    .when(active, |d| d.bg(p.on_soft)),
             )
         })
         .child(tr(label))

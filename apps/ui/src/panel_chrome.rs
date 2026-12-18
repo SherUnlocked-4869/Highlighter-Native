@@ -9,15 +9,16 @@ pub(super) const FIELD_HEIGHT: gpui::Pixels = px(34.);
 
 pub(super) struct Hint(pub(super) &'static str);
 impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::current(w);
         div()
             .px(px(9.))
             .py(px(5.))
             .rounded_md()
             .shadow_sm()
-            .bg(rgb(0x263440))
+            .bg(p.text)
             .text_size(px(12.))
-            .text_color(rgb(0xffffff))
+            .text_color(p.surface)
             .child(tr(self.0))
     }
 }
@@ -53,7 +54,7 @@ pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedStri
                         .min_w_0()
                         .text_ellipsis()
                         .rounded_full()
-                        .text_size(px(10.))
+                        .text_size(px(12.))
                         .px(px(8.))
                         .py(px(4.))
                         .bg(p.positive.alpha(0.14))
@@ -82,7 +83,7 @@ pub(super) fn status(p: Palette, id: &'static str, color: Rgba, status: String) 
                 .flex_1()
                 .min_w_0()
                 .text_ellipsis()
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .text_color(p.muted)
                 .child(status),
         )
@@ -93,7 +94,7 @@ pub(super) fn field(p: Palette, focused: bool) -> Div {
         .pl(px(11.))
         .bg(home::input_background())
         .border_1()
-        .border_color(if focused { p.accent } else { p.divider })
+        .border_color(if focused { p.accent } else { p.outline })
         .rounded(p.radius)
         .overflow_hidden()
 }
@@ -138,7 +139,7 @@ pub(super) fn button(
         .role(Role::Button)
         .aria_label(label)
         .cursor_pointer()
-        .h(px(28.))
+        .h(px(if p.compact { 28. } else { 32. }))
         .px(px(9.))
         .min_w_0()
         .overflow_hidden()
@@ -147,9 +148,10 @@ pub(super) fn button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(p.radius.min(px(8.)))
-        .text_size(px(11.5))
-        .border_color(if primary { p.primary } else { p.divider })
+        .rounded(p.radius.min(px(6.)))
+        .text_size(px(12.5))
+        .border_1()
+        .border_color(if primary { p.primary } else { p.outline })
         .bg(if primary { p.primary } else { p.surface })
         .text_color(if primary { p.on_primary } else { p.text })
         .hover(move |v| {
@@ -159,13 +161,15 @@ pub(super) fn button(
                 p.hover
             })
         })
+        .active(move |v| v.bg(if primary { p.primary.blend(p.on_primary.alpha(0.15)) } else { p.pressed }))
+        .focus_visible(move |v| v.border_color(if primary { p.on_primary } else { p.text }))
         .child(label)
 }
 
 pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
     button
-        .h(px(26.))
-        .text_size(px(11.))
+        .h(px(28.))
+        .text_size(px(12.))
         .bg(p.background.alpha(0.))
         .border_color(p.line.alpha(0.))
         .text_color(p.muted)

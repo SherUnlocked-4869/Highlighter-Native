@@ -1093,7 +1093,7 @@ impl Search {
             .px(px(11.))
             .rounded(px(10.))
             .border_1()
-            .border_color(if focused { p.primary } else { p.divider })
+            .border_color(if focused { p.accent } else { p.outline })
             .bg(p.surface)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
                 w.focus(&this.input.focus_handle(cx), cx);
@@ -1235,7 +1235,7 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
                     .justify_center()
                     .rounded(px(7.))
                     .bg(p.soft)
-                    .text_color(p.accent)
+                    .text_color(p.on_soft)
                     .font_family("Cascadia Mono")
                     .text_size(px(8.5))
                     .font_weight(gpui::FontWeight::BOLD)
@@ -1271,7 +1271,7 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
         .rounded(px(8.))
         .border_l_2()
         .border_color(if selected {
-            p.primary
+            p.accent
         } else {
             p.hover.alpha(0.)
         })
@@ -1281,6 +1281,7 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
             p.hover.alpha(0.)
         })
         .hover(|d| d.bg(p.hover))
+        .active(|d| d.bg(p.pressed))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |event, w, cx| {
             w.prevent_default();
@@ -1472,7 +1473,7 @@ impl Search {
                     .text_size(px(12.5))
                     .when(active, |d| {
                         d.font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.accent)
+                            .text_color(p.on_soft)
                     })
                     .when(!active, |d| d.text_color(p.muted))
                     .hover(|d| d.bg(p.hover).text_color(p.text))
@@ -1563,7 +1564,7 @@ impl Search {
                         .rounded(px(6.))
                         .border_1()
                         .border_color(p.line)
-                        .bg(p.soft)
+                        .bg(p.panel)
                         .px(px(10.))
                         .py(px(8.))
                         .font_family("Consolas")
@@ -1690,7 +1691,7 @@ impl Search {
                     .justify_center()
                     .rounded(px(7.))
                     .bg(p.soft)
-                    .text_color(p.accent)
+                    .text_color(p.on_soft)
                     .font_family("Segoe Fluent Icons")
                     .text_size(px(16.))
                     .child("\u{e721}"),
@@ -1985,6 +1986,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette = Palette::current(w);
         let p = self.palette;
         let weak = cx.entity().downgrade();
         let n = self.results.len();
