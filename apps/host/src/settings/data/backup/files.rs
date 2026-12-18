@@ -322,15 +322,6 @@ impl Stage {
         Ok(())
     }
 
-    /// Create a preserved folder that is not a user-selectable backup module
-    /// (the usage ledger is carried across a data-root move).
-    pub fn folder_named(&mut self, name: &str) -> Result<(), &'static str> {
-        let path = self.root.join(name);
-        fs::create_dir(&path).map_err(|_| COPY)?;
-        let guard = lock(&path).map_err(|_| COPY)?;
-        self.dirs.push((path, guard));
-        Ok(())
-    }
     pub fn file(&mut self, folder: &str, name: &str) -> Result<File, &'static str> {
         let path = self.root.join(folder).join(name);
         let (file, identity) = pending::temporary(&path)?;

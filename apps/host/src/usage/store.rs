@@ -289,6 +289,16 @@ fn write_atomic(path: &Path, bytes: &[u8], backup: Option<&Path>) -> Result<(), 
 impl Store {
     pub fn at(dir: PathBuf) -> Self { Self { dir } }
 
+    /// Size of the Native-managed usage files (ledger, fallback copy and
+    /// imported snapshots). Source CLI logs are never included.
+    pub fn data_size_bytes(&self) -> u64 {
+        ["usage.json", "usage.json.bak", "snapshots.json"]
+            .iter()
+            .filter_map(|name| fs::metadata(self.dir.join(name)).ok())
+            .map(|meta| meta.len())
+            .sum()
+    }
+
     pub fn default_store() -> Result<Self, StoreError> {
         let root = crate::settings::data_root().map_err(|_| StoreError::Io)?;
         Ok(Self { dir: root.join("usage") })

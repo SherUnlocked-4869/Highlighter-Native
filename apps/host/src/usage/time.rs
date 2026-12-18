@@ -272,3 +272,38 @@ pub fn local_day_bounds(day: &str, tz: TimeZone) -> Option<(i64, i64)> {
     let end = day_start_epoch(&add_days(day, 1), tz)?;
     (end > start).then_some((start, end))
 }
+
+#[cfg(windows)]
+fn wide_zone_name(units: &[u16]) -> String {
+    let len = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..len]).trim().to_owned()
+}
+
+/// Current Windows time-zone key (or standard name) plus the present UTC
+/// offset, for example "China Standard Time (UTC+08:00)".
+pub fn local_time_zone_label() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation;
+        let mut info = windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let state = unsafe { GetDynamicTimeZoneInformation(&mut info) };
+        if state != u32::MAX {
+            let key = wide_zone_name(&info.TimeZoneKeyName);
+            let standard = wide_zone_name(&info.StandardName);
+            let name = if key.is_empty() { standard } else { key };
+            let now = now_epoch();
+            let (year, month, day, hour, minute, second) = local_parts(now);
+            let local = days_from_civil(year, month, day).unwrap_or(0) * DAY_SECS
+                + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+            let minutes = ((local - now) / 60) as i32;
+            let sign = if minutes < 0 { '-' } else { '+' };
+            let minutes = minutes.abs();
+            let offset = format!("UTC{sign}{:02}:{:02}", minutes / 60, minutes % 60);
+            if !name.is_empty() {
+                return format!("{name} ({offset})");
+            }
+            return offset;
+        }
+    }
+    "UTC".to_owned()
+}

@@ -35,13 +35,15 @@ pub enum Module {
     Clipboard,
     Conversations,
     Settings,
+    Usage,
 }
 impl Module {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Captures,
         Self::Clipboard,
         Self::Conversations,
         Self::Settings,
+        Self::Usage,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -49,6 +51,7 @@ impl Module {
             Self::Clipboard => "剪贴板历史",
             Self::Conversations => "划词对话",
             Self::Settings => "设置",
+            Self::Usage => "用量统计",
         }
     }
     fn folder(self) -> &'static str {
@@ -57,6 +60,7 @@ impl Module {
             Self::Clipboard => "History-v1",
             Self::Conversations => "Conversations-v1",
             Self::Settings => "",
+            Self::Usage => "usage",
         }
     }
 }
@@ -494,21 +498,6 @@ fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'sta
     if log.try_exists().map_err(|_| BROKEN)? {
         stage.preserve(&log, "", "run.log")?;
     }
-    // Usage data is Native-owned JSON, never an open database handle. It is
-    // not a backup module yet, but a data-root move must not strand it.
-    let usage = root.join("usage");
-    if usage.try_exists().map_err(|_| BROKEN)? {
-        let _guard = files::lock(&usage).map_err(|_| BROKEN)?;
-        stage.folder_named("usage")?;
-        for item in fs::read_dir(&usage).map_err(|_| BROKEN)? {
-            let item = item.map_err(|_| BROKEN)?;
-            let raw = item.file_name();
-            let Some(name) = raw.to_str().filter(|name| matches!(*name, "usage.json" | "usage.json.bak" | "snapshots.json")) else {
-                continue;
-            };
-            stage.preserve(&item.path(), "usage", name)?;
-        }
-    }
     Ok(())
 }
 
@@ -565,4 +554,26 @@ pub(super) fn restore(request: Restore) -> Result<(), &'static str> {
     )?;
     stage.commit();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_backup_module_keeps_only_ledger_and_snapshots() {
+        assert!(Module::ALL.contains(&Module::Usage));
+        for name in ["usage.json", "usage.json.bak", "snapshots.json"] {
+            assert!(keep("usage", name), "{name} should be allowed");
+        }
+        for name in [
+            "rollout-2026-03-14T01-15-00.jsonl",
+            "session.v2.jsonl",
+            "session.v2.jsonl.zstd",
+            "opencode.db",
+            "usage.json.tmp",
+        ] {
+            assert!(!keep("usage", name), "{name} must not be included");
+        }
+    }
 }

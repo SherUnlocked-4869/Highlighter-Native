@@ -58,6 +58,26 @@ enum ViewState { Loading, Disabled, LoadError, Ok, Empty, Absent, Unreadable, Er
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModalGranularity { Hour, Day, Month }
 
+#[derive(Clone, Copy, Default)]
+struct PriceErrors {
+    model: bool,
+    effective: bool,
+    input: bool,
+    cached: bool,
+    write: bool,
+    output: bool,
+    duplicate: bool,
+    limit: bool,
+}
+
+impl PriceErrors {
+    fn any(self) -> bool {
+        self.model || self.effective || self.input || self.cached || self.write
+            || self.output || self.duplicate || self.limit
+    }
+    fn clear(&mut self) { *self = Self::default(); }
+}
+
 struct TrendDetail {
     granularity: ModalGranularity,
     day: String,
@@ -101,6 +121,8 @@ pub(super) struct Usage {
     trend_hover: Option<usize>,
     trend_cursor: Option<usize>,
     trend_focus: FocusHandle,
+    heat_focus: FocusHandle,
+    heat_cursor: Option<usize>,
     expand_focus: FocusHandle,
     dialog_focus: FocusHandle,
     close_focus: FocusHandle,
@@ -120,6 +142,7 @@ pub(super) struct Usage {
     hourly_generation: u64,
     sources: Vec<SourceStatus>,
     last_scan_at: Option<i64>,
+    db_size_bytes: u64,
     models: Vec<String>,
     projects: Vec<DetailProject>,
     sources_open: bool,
@@ -134,6 +157,8 @@ pub(super) struct Usage {
     import_preview: Option<husage::exchange::ImportPreview>,
     import_error: Option<String>,
     price_editing: Option<usize>,
+    price_origin: Option<(String, String)>,
+    price_errors: PriceErrors,
     price_model: Entity<input::TextInput>,
     price_effective: Entity<input::TextInput>,
     price_input: Entity<input::TextInput>,
@@ -159,6 +184,12 @@ impl Usage {
         let price_output = input::field(cx, w, "输出", "0", 16, String::new());
         for field in [&price_model, &price_effective, &price_input, &price_cached, &price_write, &price_output] {
             field.update(cx, |field, _| field.compact = true);
+            cx.observe(field, |this: &mut Self, _, cx| {
+                if this.price_errors.any() {
+                    this.price_errors.clear();
+                    cx.notify();
+                }
+            }).detach();
         }
         let store = husage::Store::default_store().ok();
         let load_error = store.is_none().then(|| husage::StoreError::Io.message().to_owned());
@@ -180,17 +211,20 @@ impl Usage {
             filters: filter_popup::Picker::new(w, cx), include_cache: true, trend_metric: TrendMetric::Token,
             trend_cursor: None,
             trend_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            heat_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            heat_cursor: None,
             expand_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             dialog_focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
-            modal: None, hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None,
+            modal: None, hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             exchange_note: None, scroll: gpui::ScrollHandle::new(), hit_label: None,
             hit_pending: Rc::new(Cell::new(false)), prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
+            price_origin: None, price_errors: PriceErrors::default(),
             price_model, price_effective, price_input, price_cached, price_write, price_output,
         };
         usage.reload_queries(cx);
@@ -281,7 +315,7 @@ impl Usage {
             Ok(data) => data,
             Err(error) => {
                 self.dismiss_detail();
-                self.load_error = Some(error.message().to_owned());
+                self.load_error = Some(tr(error.message()).to_owned());
                 self.loaded = true;
                 return;
             }
@@ -289,7 +323,18 @@ impl Usage {
         self.loaded = true;
         self.load_error = None;
         self.last_scan_at = data.last_scan_at;
+        self.db_size_bytes = store.data_size_bytes();
         self.prices = data.prices.clone();
+        if let Some(index) = self.price_editing
+            && index != usize::MAX
+            && let Some((model, effective)) = &self.price_origin
+        {
+            let origin_model = model.clone();
+            let origin_effective = effective.clone();
+            self.price_editing = Some(self.prices.iter()
+                .position(|row| row.model == origin_model && row.effective_from == origin_effective)
+                .unwrap_or(usize::MAX));
+        }
         self.snapshots = husage::exchange::list_snapshots(&store).unwrap_or_default();
         self.sources = UsageSource::ALL.iter().map(|&source| {
             data.sources.get(&source).cloned().unwrap_or_else(|| SourceStatus::new(SourceState::Absent))
@@ -451,7 +496,7 @@ impl Usage {
                         let error = reports.iter().find_map(|r| r.error.clone());
                         if let Some(error) = error { this.message = Some(error); }
                     }
-                    Err(error) => { this.message = Some(error.message().to_owned()); }
+                    Err(error) => { this.message = Some(tr(error.message()).to_owned()); }
                 }
                 this.reload_queries(cx);
                 if this.visible { this.schedule_auto(w, cx); }

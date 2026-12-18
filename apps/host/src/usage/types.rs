@@ -182,6 +182,8 @@ pub struct SourceStatus {
     pub detected: bool,
     pub readable: bool,
     pub files: u64,
+    /// Total bytes of the currently discovered source files, when readable.
+    pub size_bytes: Option<u64>,
     pub last_scan_at: Option<i64>,
     pub last_error: Option<String>,
     pub detail: Option<String>,

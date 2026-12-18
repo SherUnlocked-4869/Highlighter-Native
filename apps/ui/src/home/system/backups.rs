@@ -9,7 +9,7 @@ use std::sync::{
 use zeroize::Zeroizing;
 
 pub(super) struct Backups {
-    modules: [bool; 4],
+    modules: [bool; 5],
     target: Option<PathBuf>,
     source: Option<PathBuf>,
     external: Option<PathBuf>,
@@ -24,7 +24,7 @@ pub(super) struct Backups {
 impl Default for Backups {
     fn default() -> Self {
         Self {
-            modules: [true, true, false, true],
+            modules: [true, true, false, true, true],
             target: None,
             source: None,
             external: None,
@@ -178,6 +178,11 @@ fn preview_card(info: &Preview) -> Div {
         card = card.child(note(
             "包含外部截图历史。恢复后从新数据目录读取，原外部目录保留。",
         ));
+    }
+    if info.has(Module::Usage) {
+        card = card.child(note(tr(
+            "用量统计仅包含账本与导入快照，不包含原始 CLI 会话日志。",
+        )));
     }
     if !info.is_archive() && info.has(Module::Captures) {
         card =
@@ -543,6 +548,11 @@ impl Home {
                 "会覆盖快捷键、界面语言、自动划词等偏好。保留供应商、API 密钥及自启动设置。",
             ));
         }
+        if info.has(Module::Usage) {
+            detail.push_str(tr(
+                "用量统计将恢复账本与导入快照，不包含原始会话日志，也不会与当前账本合并。",
+            ));
+        }
         detail.push_str(tr("重启会关闭贴图和编辑窗口，请先保存工作。"));
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
@@ -649,7 +659,7 @@ impl Home {
             .rounded(general::radius()).bg(rgb(0xffffff)).border_1().border_color(rgb(0xe0e6ee))
             .child(self.spot("备份模块", line()).flex_col().items_start()
                 .child(tr("备份模块")).child(options)
-                .child(note("勾选项用于创建目录备份和导出单文件。目录备份中的截图和识别文字未加密。设置不含供应商、API 密钥和自启动。")));
+                .child(note("勾选项用于创建目录备份和导出单文件。目录备份中的截图和识别文字未加密。设置不含供应商、API 密钥和自启动。用量统计仅含账本与导入快照，不含原始 CLI 会话日志。")));
         for (which, path, hint) in [
             (
                 Location::Target,

@@ -185,3 +185,60 @@ impl CostState {
         match self { CostState::None => "none", CostState::Unpriced => "unpriced", CostState::Partial => "partial", CostState::Zero => "zero", CostState::Priced => "priced" }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(model: &str, effective: &str, input: f64, cached: f64, write: Option<f64>, output: f64) -> PriceVersion {
+        PriceVersion {
+            model: model.to_owned(),
+            effective_from: effective.to_owned(),
+            input,
+            cached,
+            cached_write: write,
+            output,
+        }
+    }
+
+    #[test]
+    fn price_changes_reestimate_only_days_on_or_after_effective_date() {
+        let rows = validate_prices(&[
+            row("m", "2026-03-01", 1.0, 0.5, None, 2.0),
+            row("m", "2026-03-02", 2.0, 1.0, Some(3.0), 4.0),
+        ]).unwrap();
+        let table = PriceTable::new(&rows);
+        let totals = Totals {
+            input_tokens: 1_000_000,
+            cached_input_tokens: 1_000_000,
+            cache_creation_input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            total_tokens: 4_000_000,
+            billable_total_tokens: 4_000_000,
+            ..Default::default()
+        };
+        assert_eq!(table.model_cost("m", &totals, Some("2026-02-28")), None);
+        assert_eq!(table.model_cost("m", &totals, Some("2026-03-01")), Some(4.5));
+        assert_eq!(table.model_cost("m", &totals, Some("2026-03-02")), Some(10.0));
+        assert_eq!(table.model_cost("m", &totals, Some("2026-03-05")), Some(10.0));
+        assert_eq!(table.model_cost("other", &totals, Some("2026-03-05")), None);
+    }
+
+    #[test]
+    fn price_validation_rejects_partial_invalid_and_duplicate_rows() {
+        assert_eq!(normalize_price(&row("m", "", 1.0, 0.0, None, 2.0)), Ok(row("m", "", 1.0, 0.0, None, 2.0)));
+        assert_eq!(normalize_price(&row(" ", "", 1.0, 0.0, None, 2.0)), Err(PriceError::Invalid));
+        assert_eq!(normalize_price(&row("m", "2026-02-30", 1.0, 0.0, None, 2.0)), Err(PriceError::Invalid));
+        assert_eq!(normalize_price(&row("m", "", -1.0, 0.0, None, 2.0)), Err(PriceError::Invalid));
+        assert_eq!(normalize_price(&row("m", "", 1.0, 0.0, Some(1_000_001.0), 2.0)), Err(PriceError::Invalid));
+        let duplicate = [
+            row("m", "", 1.0, 0.0, None, 2.0),
+            row(" m ", "", 2.0, 0.0, None, 3.0),
+        ];
+        assert_eq!(validate_prices(&duplicate), Err(PriceError::Duplicate));
+        let many: Vec<PriceVersion> = (0..=MAX_PRICES)
+            .map(|index| row(&format!("m{index}"), "", 1.0, 0.0, None, 2.0))
+            .collect();
+        assert_eq!(validate_prices(&many), Err(PriceError::TooMany));
+    }
+}

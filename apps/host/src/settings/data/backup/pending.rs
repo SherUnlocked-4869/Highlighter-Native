@@ -387,7 +387,7 @@ fn visit(
         || header.marker != id
         || header.root != root_id
         || header.path != key(&path)?
-        || header.folders.len() > 3
+        || header.folders.len() > 4
     {
         return Err(UNSAFE);
     }

@@ -5,7 +5,7 @@ use super::super::general;
 use super::query::{DailyRow, DetailSession, WeekdayHour};
 use gpui::prelude::*;
 use highlighter_host::usage::pricing::{CostState, cost_state};
-use platform_win::locale::usage_text;
+use platform_win::locale::{Language, usage_text};
 use std::collections::BTreeMap;
 
 #[path = "detail.rs"]
@@ -54,6 +54,21 @@ fn chart_heat_color(level: u8) -> gpui::Rgba {
 
 fn compact(value: u64) -> String { format::compact_tokens(value) }
 fn full(value: u64) -> String { format::full_tokens(value) }
+fn size_label(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KB", n as f64 / 1024.),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", n as f64 / 1_048_576.),
+        _ => format!("{:.2} GB", n as f64 / 1_073_741_824.),
+    }
+}
+fn usage_lang() -> format::UsageLang {
+    match platform_win::locale::current() {
+        Language::Simplified => format::UsageLang::ZhCn,
+        Language::English => format::UsageLang::EnUs,
+        Language::Traditional => format::UsageLang::ZhTw,
+    }
+}
 fn share_pct(pct: f64) -> String { format::share_pct(pct) }
 fn cache_rate(totals: &Totals) -> Option<f64> {
     let prompt = totals.input_tokens.saturating_add(totals.cached_input_tokens).saturating_add(totals.cache_creation_input_tokens);
@@ -217,7 +232,13 @@ impl Usage {
                 .child(div().size(px(6.)).rounded_full().bg(if status.state == SourceState::Ok { rgb(0x36865e) } else { chart_accent() }))
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink()).child(source.label()))
                 .child(state_text);
-            if !disabled && status.files > 0 { chip = chip.child(div().text_color(muted()).child(format!("· {}", uf("config.usage.coverage.files", &[("count", status.files.to_string())])))); }
+            if !disabled && status.files > 0 {
+                let mut detail = format!("· {}", uf("config.usage.coverage.files", &[("count", status.files.to_string())]));
+                if let Some(bytes) = status.size_bytes {
+                    detail.push_str(&format!(" · {}", uf("config.usage.coverage.source-size", &[("size", size_label(bytes))])));
+                }
+                chip = chip.child(div().text_color(muted()).child(detail));
+            }
             chips = chips.child(chip);
         }
         inner = inner.child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.)).text_color(muted())
@@ -234,11 +255,17 @@ impl Usage {
         if !disabled {
             let mut meta = div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(11.5)).text_color(muted());
             if let Some(time) = self.last_scan_at && time > 0 {
-                meta = meta.child(uf("config.usage.coverage.last-scan", &[("time", husage::time::format_local_datetime(time, TimeZone::Local))]));
+                let relative = format::relative_time_lang(husage::time::now_epoch(), time, usage_lang());
+                meta = meta.child(uf("config.usage.coverage.last-scan-relative", &[
+                    ("time", husage::time::format_local_datetime(time, TimeZone::Local)),
+                    ("relative", relative),
+                ]));
             } else {
                 meta = meta.child(u("config.usage.coverage.never-scanned"));
             }
             meta = meta.child(uf("config.usage.coverage.retention", &[("months", "24".to_owned())]));
+            meta = meta.child(uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]));
+            meta = meta.child(uf("config.usage.coverage.timezone", &[("zone", husage::time::local_time_zone_label())]));
             if let Some(message) = &self.message && self.scanning { meta = meta.child(tr(message).to_owned()); }
             meta = meta.child(div().flex_1()).child(button("usage-clear", u("config.usage.clear"), false, !self.scanning).on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
             inner = inner.child(meta);
@@ -289,7 +316,7 @@ impl Usage {
         let Some(store) = self.store.clone() else { return; };
         match store.clear_usage() {
             Ok(()) => { self.message = Some(u("config.usage.clear-done")); self.summary = None; self.daily = None; self.breakdown_scope = None; self.heatmap = None; self.dismiss_detail(); self.reload_queries(cx); }
-            Err(error) => { self.message = Some(format!("{}：{}", u("config.usage.clear-failed"), error.message())); }
+            Err(error) => { self.message = Some(format!("{}：{}", u("config.usage.clear-failed"), tr(error.message()))); }
         }
         cx.notify();
     }
@@ -375,6 +402,7 @@ impl Usage {
         let mut controls = div().flex().flex_col().gap(px(7.)).w_full().child(toolbar);
         if self.period == Period::Custom { controls = controls.child(self.custom_range_row(w, cx)); }
         controls.child(self.filter_row(cx))
+            .child(div().text_size(px(10.5)).line_height(px(15.)).text_color(muted()).child(u("config.usage.dashboard.keyboard-hint")))
     }
 
     fn custom_range_row(&self, _w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -624,7 +652,7 @@ impl Usage {
             .text_size(px(11.)).text_color(if active { ink() } else { muted() }).cursor_pointer().hover(|d| d.bg(rgb(0xe4edf6))).child(text)
     }
 
-    fn heatmap_card(&mut self, _w: &Window, cx: &mut Context<Self>) -> Div {
+    fn heatmap_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut head = div().flex().items_center().flex_wrap().gap(px(6.)).justify_between().w_full()
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.heatmap")));
         let mut views = div().flex().items_center().gap(px(3.)).p(px(2.)).rounded(px(8.)).bg(rgb(0xeef3f8));
@@ -635,19 +663,44 @@ impl Usage {
         if self.heat_view == HeatView::Hourly {
             let cells = self.daily.as_ref().map(|d| d.weekday_hours.clone()).unwrap_or_else(|| vec![WeekdayHour::default(); 168]);
             let max = cells.iter().map(|c| if self.include_cache { c.total } else { c.without_cache }).max().unwrap_or(0);
-            let mut grid = div().flex().flex_col().gap(px(2.)).w_full();
+            let focused = self.heat_focus.is_focused(w);
+            let selected_cell = self.heat_cursor.filter(|_| focused);
+            let mut grid = div().id("usage-heat-hourly").role(Role::Group)
+                .aria_label(u("config.usage.dashboard.hour-grid"))
+                .track_focus(&self.heat_focus).tab_index(0)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    let pos = this.heat_cursor.unwrap_or(0).min(167);
+                    let (weekday, hour) = (pos / 24, pos % 24);
+                    let (next_weekday, next_hour) = match event.keystroke.key.as_str() {
+                        "left" => (weekday, hour.saturating_sub(1)),
+                        "right" => (weekday, (hour + 1).min(23)),
+                        "up" => (weekday.saturating_sub(1), hour),
+                        "down" => ((weekday + 1).min(6), hour),
+                        "home" => (weekday, 0),
+                        "end" => (weekday, 23),
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    this.heat_cursor = Some(next_weekday * 24 + next_hour);
+                    cx.notify();
+                }))
+                .flex().flex_col().gap(px(2.)).w_full();
             for weekday in 0..7 {
                 let mut row = div().flex().items_center().gap(px(2.)).w_full()
                     .child(div().w(px(22.)).flex_none().text_size(px(10.5)).text_color(muted()).child(weekday_label(weekday)));
                 for hour in 0..24 {
-                    let value = cells.get(weekday * 24 + hour).map(|c| if self.include_cache { c.total } else { c.without_cache }).unwrap_or(0);
+                    let index = weekday * 24 + hour;
+                    let value = cells.get(index).map(|c| if self.include_cache { c.total } else { c.without_cache }).unwrap_or(0);
                     let level = if value == 0 || max == 0 { 0 } else { ((4.0 * (value as f64 / max as f64).sqrt()).ceil() as u8).clamp(1, 4) };
                     let label = format!("{} {:02}:00 · {} · {}", weekday_label(weekday), hour, full(value), u("config.usage.heatmap.token-unit"));
-                    row = row.child(div().id(("usage-heat-hour", weekday * 24 + hour)).aria_label(label).flex_1().min_w(px(5.)).h(px(12.)).rounded(px(2.)).bg(chart_heat_color(level)));
+                    row = row.child(div().id(("usage-heat-hour", index)).aria_label(label).flex_1().min_w(px(5.)).h(px(12.)).rounded(px(2.))
+                        .bg(chart_heat_color(level))
+                        .when(selected_cell == Some(index), |d| d.border_1().border_color(ink())));
                 }
                 grid = grid.child(row);
             }
-            body = body.child(grid);
+            body = body.child(grid)
+                .child(div().text_size(px(10.5)).text_color(muted()).child(u("config.usage.dashboard.hour-grid")));
             let hottest = cells.iter().enumerate().max_by_key(|(_, c)| if self.include_cache { c.total } else { c.without_cache }).filter(|(_, c)| (if self.include_cache { c.total } else { c.without_cache }) > 0).map(|(i, _)| i);
             let peak_text = hottest.map(|i| uf("config.usage.dashboard.busiest", &[("slot", format!("{} {:02}:00", weekday_label(i / 24), i % 24))])).unwrap_or_else(|| u("config.usage.trend.empty"));
             let mut legend = div().flex().items_center().gap(px(3.));
@@ -855,22 +908,81 @@ impl Usage {
     }
 }
 impl Usage {
-    fn price_field(label_key: &'static str, field: Entity<input::TextInput>, width: f32) -> Div {
-        div().flex().flex_col().gap(px(2.)).min_w_0()
-            .child(div().text_size(px(10.5)).text_color(muted()).child(u(label_key)))
-            .child(div().w(px(width)).h(px(28.)).rounded(px(6.)).border_1().border_color(line()).bg(rgb(0xffffff)).child(field))
+    fn price_error_message(errors: PriceErrors) -> Option<String> {
+        if errors.limit {
+            Some(u("config.usage.dashboard.price-limit"))
+        } else if errors.duplicate {
+            Some(u("config.usage.dashboard.price-duplicate"))
+        } else if errors.model {
+            Some(u("config.usage.dashboard.price-model-invalid"))
+        } else if errors.effective {
+            Some(u("config.usage.dashboard.price-effective-invalid"))
+        } else if errors.input || errors.cached || errors.write || errors.output {
+            Some(u("config.usage.dashboard.price-rate-invalid"))
+        } else {
+            None
+        }
+    }
+
+    fn price_error_table(error: husage::PriceError) -> String {
+        match error {
+            husage::PriceError::TooMany => u("config.usage.dashboard.price-limit"),
+            husage::PriceError::Duplicate => u("config.usage.dashboard.price-duplicate"),
+            husage::PriceError::Invalid => u("config.usage.dashboard.price-invalid"),
+        }
+    }
+
+    fn price_input_cell(field: Entity<input::TextInput>, width: f32, invalid: bool) -> Div {
+        div().w(px(width)).h(px(28.)).rounded(px(6.)).border_1()
+            .border_color(if invalid { rgb(0xb42318) } else { line() })
+            .bg(rgb(0xffffff)).child(field)
+    }
+
+    fn price_cell(content: Div, width: f32, right: bool, index: usize, column: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let cell = div().id(("usage-price-cell", index * 8 + column)).w(px(width)).cursor_pointer()
+            .on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(index), None, w, cx)));
+        let cell = if right { cell.text_right() } else { cell };
+        cell.child(content)
+    }
+
+    fn price_edit_row(&self, cx: &mut Context<Self>) -> Div {
+        let errors = self.price_errors;
+        div().flex().items_center().gap(px(6.)).pt(px(4.)).min_h(px(32.)).w_full()
+            .child(Self::price_input_cell(self.price_model.clone(), 174., errors.model || errors.duplicate))
+            .child(Self::price_input_cell(self.price_effective.clone(), 92., errors.effective || errors.duplicate))
+            .child(Self::price_input_cell(self.price_input.clone(), 76., errors.input))
+            .child(Self::price_input_cell(self.price_cached.clone(), 76., errors.cached))
+            .child(Self::price_input_cell(self.price_write.clone(), 76., errors.write))
+            .child(Self::price_input_cell(self.price_output.clone(), 70., errors.output))
+            .child(div().w(px(230.)).flex().gap(px(4.)).items_center()
+                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, true)
+                    .on_click(cx.listener(|this, _, w, cx| this.save_price_form(w, cx))))
+                .child(button("usage-price-cancel", tr("取消").to_owned(), false, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_price_form(cx)))))
     }
 
     fn open_price_form(&mut self, index: Option<usize>, model: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         self.pricing_open = true;
         self.price_editing = Some(index.unwrap_or(usize::MAX));
         let row = index.and_then(|i| self.prices.get(i).cloned());
+        self.price_origin = row.as_ref().map(|r| (r.model.clone(), r.effective_from.clone()));
+        self.price_errors.clear();
         self.set_text(&self.price_model, model.as_deref().or(row.as_ref().map(|r| r.model.as_str())).unwrap_or(""), w, cx);
         self.set_text(&self.price_effective, row.as_ref().map(|r| r.effective_from.as_str()).unwrap_or(""), w, cx);
         self.set_text(&self.price_input, &row.as_ref().map(|r| r.input.to_string()).unwrap_or_default(), w, cx);
         self.set_text(&self.price_cached, &row.as_ref().map(|r| r.cached.to_string()).unwrap_or_default(), w, cx);
         self.set_text(&self.price_write, &row.as_ref().and_then(|r| r.cached_write).map(|v| v.to_string()).unwrap_or_default(), w, cx);
         self.set_text(&self.price_output, &row.as_ref().map(|r| r.output.to_string()).unwrap_or_default(), w, cx);
+        let focus_effective = !self.price_model.read(cx).query().trim().is_empty();
+        let focus = if focus_effective { &self.price_effective } else { &self.price_model };
+        w.focus(&focus.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn cancel_price_form(&mut self, cx: &mut Context<Self>) {
+        self.price_editing = None;
+        self.price_origin = None;
+        self.price_errors.clear();
         cx.notify();
     }
 
@@ -882,7 +994,7 @@ impl Usage {
         Ok(Some(value))
     }
 
-    fn save_price_form(&mut self, cx: &mut Context<Self>) {
+    fn save_price_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = self.price_editing else { return; };
         let model = self.price_model.read(cx).query().trim().to_owned();
         let effective = self.price_effective.read(cx).query().trim().to_owned();
@@ -893,16 +1005,57 @@ impl Usage {
                 if editing < next.len() { next.remove(editing); }
                 self.commit_prices(next, cx);
             } else {
-                self.price_editing = None;
-                cx.notify();
+                self.cancel_price_form(cx);
             }
             return;
         }
-        let input = match Self::parse_rate(&self.price_input, cx, true) { Ok(Some(v)) => v, _ => { self.message = Some(u("config.usage.dashboard.price-invalid")); cx.notify(); return; } };
-        let cached = match Self::parse_rate(&self.price_cached, cx, true) { Ok(Some(v)) => v, _ => { self.message = Some(u("config.usage.dashboard.price-invalid")); cx.notify(); return; } };
-        let output = match Self::parse_rate(&self.price_output, cx, true) { Ok(Some(v)) => v, _ => { self.message = Some(u("config.usage.dashboard.price-invalid")); cx.notify(); return; } };
-        let write = match Self::parse_rate(&self.price_write, cx, false) { Ok(v) => v, Err(_) => { self.message = Some(u("config.usage.dashboard.price-invalid")); cx.notify(); return; } };
-        let row = husage::PriceVersion { model, effective_from: effective, input, cached, cached_write: write, output };
+        let mut errors = PriceErrors::default();
+        if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
+            errors.model = true;
+        }
+        if !effective.is_empty() && husage::time::parse_day(&effective).is_none() {
+            errors.effective = true;
+        }
+        let input = match Self::parse_rate(&self.price_input, cx, true) {
+            Ok(Some(value)) => Some(value),
+            _ => { errors.input = true; None }
+        };
+        let cached = match Self::parse_rate(&self.price_cached, cx, true) {
+            Ok(Some(value)) => Some(value),
+            _ => { errors.cached = true; None }
+        };
+        let output = match Self::parse_rate(&self.price_output, cx, true) {
+            Ok(Some(value)) => Some(value),
+            _ => { errors.output = true; None }
+        };
+        let write = match Self::parse_rate(&self.price_write, cx, false) {
+            Ok(value) => value,
+            Err(_) => { errors.write = true; None }
+        };
+        if errors.any() {
+            self.price_errors = errors;
+            self.message = Self::price_error_message(errors);
+            let focus = if errors.model { Some(&self.price_model) }
+                else if errors.effective { Some(&self.price_effective) }
+                else if errors.input { Some(&self.price_input) }
+                else if errors.cached { Some(&self.price_cached) }
+                else if errors.write { Some(&self.price_write) }
+                else if errors.output { Some(&self.price_output) }
+                else { None };
+            if let Some(field) = focus {
+                w.focus(&field.read(cx).focus_handle(cx), cx);
+            }
+            cx.notify();
+            return;
+        }
+        let row = husage::PriceVersion {
+            model,
+            effective_from: effective,
+            input: input.unwrap_or(0.0),
+            cached: cached.unwrap_or(0.0),
+            cached_write: write,
+            output: output.unwrap_or(0.0),
+        };
         let mut next = self.prices.clone();
         if editing == usize::MAX { next.push(row); } else if editing < next.len() { next[editing] = row; } else { next.push(row); }
         self.commit_prices(next, cx);
@@ -911,15 +1064,32 @@ impl Usage {
     fn commit_prices(&mut self, next: Vec<husage::PriceVersion>, cx: &mut Context<Self>) {
         let validated = match husage::validate_prices(&next) {
             Ok(validated) => validated,
-            Err(error) => { self.message = Some(error.message().to_owned()); cx.notify(); return; }
+            Err(error) => {
+                let mut errors = PriceErrors::default();
+                match error {
+                    husage::PriceError::TooMany => errors.limit = true,
+                    husage::PriceError::Duplicate => {
+                        errors.duplicate = true;
+                        errors.model = true;
+                        errors.effective = true;
+                    }
+                    husage::PriceError::Invalid => {}
+                }
+                self.price_errors = errors;
+                self.message = Some(Self::price_error_table(error));
+                cx.notify();
+                return;
+            }
         };
         let Some(store) = self.store.clone() else { return; };
         if let Err(error) = store.update(|data| { data.prices = validated.clone(); Ok(()) }) {
-            self.message = Some(error.message().to_owned());
+            self.message = Some(tr(error.message()).to_owned());
             cx.notify();
             return;
         }
         self.price_editing = None;
+        self.price_origin = None;
+        self.price_errors.clear();
         self.reload_queries(cx);
         self.message = Some(u("config.usage.dashboard.price-saved"));
         cx.notify();
@@ -942,48 +1112,48 @@ impl Usage {
         let mut inner = div().flex().flex_col().gap(px(6.)).mt(px(8.)).w_full();
         let help_key = if self.models.is_empty() && self.prices.is_empty() { "config.usage.dashboard.price-no-models" } else { "config.usage.dashboard.price-help" };
         inner = inner.child(div().text_size(px(11.5)).text_color(muted()).child(u(help_key)));
-        if !self.prices.is_empty() {
+        if !self.prices.is_empty() || self.price_editing.is_some() {
             let mut table = div().id("usage-price-table").flex().flex_col().gap(px(2.)).w_full().overflow_x_scroll();
             let hdr = div().flex().items_center().gap(px(6.)).h(px(24.)).text_size(px(10.5)).text_color(muted())
-                .child(div().w(px(180.)).child(u("config.usage.dashboard.model")))
+                .child(div().w(px(174.)).child(u("config.usage.dashboard.model")))
                 .child(div().w(px(92.)).child(u("config.usage.dashboard.price-effective")))
                 .child(div().w(px(76.)).text_right().child(u("config.usage.dashboard.input-no-cache")))
                 .child(div().w(px(76.)).text_right().child(u("config.usage.dashboard.cache-read")))
                 .child(div().w(px(76.)).text_right().child(u("config.usage.dashboard.price-cached-write")))
                 .child(div().w(px(70.)).text_right().child(u("config.usage.table.output")))
-                .child(div().w(px(160.)));
+                .child(div().w(px(230.)));
             table = table.child(hdr);
             for (i, row) in self.prices.clone().iter().enumerate() {
+                if self.price_editing == Some(i) {
+                    table = table.child(self.price_edit_row(cx));
+                    continue;
+                }
                 let effective = if row.effective_from.is_empty() { u("config.usage.dashboard.price-always") } else { row.effective_from.clone() };
                 let write = row.cached_write.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
                 let line = div().flex().items_center().gap(px(6.)).min_h(px(28.)).border_t_1().border_color(rgb(0xeef2f6)).text_size(px(11.)).w_full()
-                    .child(div().w(px(180.)).text_ellipsis().font_weight(gpui::FontWeight::SEMIBOLD).child(row.model.clone()))
-                    .child(div().w(px(92.)).text_size(px(10.5)).text_color(muted()).child(effective))
-                    .child(div().w(px(76.)).text_right().child(row.input.to_string()))
-                    .child(div().w(px(76.)).text_right().child(row.cached.to_string()))
-                    .child(div().w(px(76.)).text_right().child(write))
-                    .child(div().w(px(70.)).text_right().child(row.output.to_string()))
-                    .child(div().w(px(160.)).flex().gap(px(4.)).items_center()
+                    .child(Self::price_cell(div().text_ellipsis().font_weight(gpui::FontWeight::SEMIBOLD).child(row.model.clone()), 174., false, i, 0, cx))
+                    .child(Self::price_cell(div().text_size(px(10.5)).text_color(muted()).child(effective), 92., false, i, 1, cx))
+                    .child(Self::price_cell(div().child(row.input.to_string()), 76., true, i, 2, cx))
+                    .child(Self::price_cell(div().child(row.cached.to_string()), 76., true, i, 3, cx))
+                    .child(Self::price_cell(div().child(write), 76., true, i, 4, cx))
+                    .child(Self::price_cell(div().child(row.output.to_string()), 70., true, i, 5, cx))
+                    .child(div().w(px(230.)).flex().gap(px(4.)).items_center()
                         .child(button(("usage-price-edit", i), tr("编辑").to_owned(), false, true).on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(i), None, w, cx))))
-                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, true).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx)))))
-                    .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(move |this, _, w, cx| { let model = this.prices.get(i).map(|r| r.model.clone()); this.open_price_form(None, model, w, cx); })));
+                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, true).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx))))
+                        .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(move |this, _, w, cx| { let model = this.prices.get(i).map(|r| r.model.clone()); this.open_price_form(None, model, w, cx); }))));
                 table = table.child(line);
+            }
+            if self.price_editing == Some(usize::MAX) {
+                table = table.child(self.price_edit_row(cx));
             }
             inner = inner.child(table);
         }
-        inner = inner.child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-cached-write-help")).child(" ").child(u("config.usage.dashboard.price-version-help")));
-        if self.price_editing.is_some() {
-            let mut form = div().flex().flex_wrap().items_end().gap(px(6.)).pt(px(4.));
-            form = form.child(Self::price_field("config.usage.dashboard.model", self.price_model.clone(), 150.))
-                .child(Self::price_field("config.usage.dashboard.price-effective", self.price_effective.clone(), 96.))
-                .child(Self::price_field("config.usage.dashboard.input-no-cache", self.price_input.clone(), 64.))
-                .child(Self::price_field("config.usage.dashboard.cache-read", self.price_cached.clone(), 64.))
-                .child(Self::price_field("config.usage.dashboard.price-cached-write", self.price_write.clone(), 64.))
-                .child(Self::price_field("config.usage.table.output", self.price_output.clone(), 64.))
-                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, true).on_click(cx.listener(|this, _, _, cx| this.save_price_form(cx))))
-                .child(button("usage-price-cancel", tr("取消").to_owned(), false, true).on_click(cx.listener(|this, _, _, cx| { this.price_editing = None; cx.notify(); })));
-            inner = inner.child(form);
-        } else {
+        if let Some(message) = Self::price_error_message(self.price_errors) {
+            inner = inner.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(message));
+        }
+        inner = inner.child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-inline-hint"))
+            .child(" ").child(u("config.usage.dashboard.price-cached-write-help")).child(" ").child(u("config.usage.dashboard.price-version-help")));
+        if self.price_editing.is_none() {
             inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx))));
         }
         wrapper.child(inner)
@@ -1024,10 +1194,15 @@ impl Usage {
     fn export_report(&mut self, w: &mut Window, cx: &mut Context<Self>, json: bool) {
         let Some(store) = self.store.clone() else { return; };
         let spec = match self.make_spec() { Ok(spec) => spec, Err(_) => { self.message = Some(u(RANGE_INVALID)); cx.notify(); return; } };
-        let data = match store.load() { Ok(data) => data, Err(error) => { self.message = Some(error.message().to_owned()); cx.notify(); return; } };
+        let data = match store.load() { Ok(data) => data, Err(error) => { self.message = Some(tr(error.message()).to_owned()); cx.notify(); return; } };
         let report = match husage::exchange::build_report(&data, &spec, env!("CARGO_PKG_VERSION"), Self::now()) {
             Ok(report) => report,
-            Err(error) => { self.message = Some(error.message()); cx.notify(); return; },
+            Err(error) => {
+                let message = error.message();
+                self.message = Some(tr(&message).to_owned());
+                cx.notify();
+                return;
+            },
         };
         let ext = if json { "json" } else { "csv" };
         let default_name = report.file_name(ext);
@@ -1047,19 +1222,20 @@ impl Usage {
     fn pick_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let title = u("config.usage.dashboard.import-title");
         let path = match dialog_path(w, true, &title, "json", "") { Ok(Some(path)) => path, Ok(None) => return, Err(error) => { self.message = Some(error); cx.notify(); return; } };
-        let meta = match std::fs::metadata(&path) { Ok(meta) => meta, Err(error) => { self.message = Some(error.to_string()); cx.notify(); return; } };
-        if meta.len() > 16 * 1024 * 1024 {
+        let meta = match std::fs::metadata(&path) { Ok(meta) => meta, Err(_) => { self.message = Some(u("config.usage.dashboard.import-read-failed")); cx.notify(); return; } };
+        if meta.len() > (husage::exchange::MAX_REPORT_BYTES * 3) as u64 {
+            let message = tr("导入的报告超过 8 MiB 上限。").to_owned();
             self.import_preview = None; self.import_text = None;
-            self.import_error = Some(u("config.usage.dashboard.import-invalid"));
-            self.message = Some(u("config.usage.dashboard.import-invalid"));
+            self.import_error = Some(message.clone());
+            self.message = Some(message);
             cx.notify(); return;
         }
-        let bytes = match std::fs::read(&path) { Ok(bytes) => bytes, Err(error) => { self.message = Some(error.to_string()); cx.notify(); return; } };
+        let bytes = match std::fs::read(&path) { Ok(bytes) => bytes, Err(_) => { self.message = Some(u("config.usage.dashboard.import-read-failed")); cx.notify(); return; } };
         let text = match String::from_utf8(bytes) { Ok(text) => text, Err(_) => { self.import_preview = None; self.import_text = None; self.import_error = Some(u("config.usage.dashboard.import-invalid")); self.message = Some(u("config.usage.dashboard.import-invalid")); cx.notify(); return; } };
         let Some(store) = self.store.clone() else { return; };
         match husage::exchange::preview_import(&store, &text) {
             Ok(preview) => { self.import_text = Some(text); self.import_preview = Some(preview); self.import_error = None; }
-            Err(error) => { self.import_preview = None; self.import_text = Some(text); self.import_error = Some(error.message()); }
+            Err(error) => { let message = error.message(); self.import_preview = None; self.import_text = Some(text); self.import_error = Some(tr(&message).to_owned()); }
         }
         cx.notify();
     }
@@ -1079,7 +1255,7 @@ impl Usage {
                 self.import_text = None; self.import_preview = None; self.import_error = None;
                 self.reload_queries(cx);
             }
-            Err(error) => { self.import_error = Some(error.message()); self.message = Some(error.message()); }
+            Err(error) => { let message = error.message(); let message = tr(&message).to_owned(); self.import_error = Some(message.clone()); self.message = Some(message); }
         }
         cx.notify();
     }

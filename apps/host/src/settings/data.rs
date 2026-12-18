@@ -147,6 +147,7 @@ fn keep(folder: &str, name: &str) -> bool {
         }
         "Conversations-v1" => hex(32) && ext == "hln",
         "Captures-v1" => crate::gallery::managed_capture(name),
+        "usage" => matches!(name, "usage.json" | "usage.json.bak" | "snapshots.json"),
         _ => false,
     }
 }

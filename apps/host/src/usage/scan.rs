@@ -387,9 +387,14 @@ pub fn scan_source(
     let snapshot = store.load()?;
     let discovery = discover(source, env);
     let total = discovery.files.len();
+    let source_bytes: u64 = discovery.files.iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .sum();
+    let status_size = (discovery.state == SourceState::Ok).then_some(source_bytes);
     let discovery_status = |last_error: Option<String>| SourceStatus {
         state: discovery.state, detected: discovery.detected, readable: discovery.readable,
-        files: total as u64, last_scan_at: Some(now),
+        files: total as u64, size_bytes: status_size, last_scan_at: Some(now),
         last_error: last_error.or_else(|| discovery.error.clone()),
         detail: discovery.detail.clone(),
         coverage_start_at: discovery.coverage_start_at,
@@ -535,7 +540,8 @@ pub fn scan_source(
     store.update(|data| {
         data.cache.insert(source, next_cache);
         data.sources.insert(source, SourceStatus {
-            state, detected: true, readable: true, files: total as u64, last_scan_at: Some(now),
+            state, detected: true, readable: true, files: total as u64, size_bytes: status_size,
+            last_scan_at: Some(now),
             last_error: error_summary, detail: if partial { Some("partial".to_owned()) } else { None },
             coverage_start_at: coverage,
         });
