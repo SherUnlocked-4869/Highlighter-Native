@@ -13,7 +13,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "未上报" => ("Unavailable", "未回報"),
         "读取中…" => ("Reading…", "讀取中…"),
         "部分外设未响应，请稍后刷新。" => ("Some devices did not respond. Refresh to try again.", "部分周邊裝置未回應，請稍後重新整理。"),
-        "DJI 麦克风接收器的电量接口未启用 WinUSB，暂时无法读取。" => ("The DJI microphone receiver needs WinUSB on its status interface to report battery levels.", "DJI 麥克風接收器的電量介面未啟用 WinUSB，暫時無法讀取。"),
+        "已识别 DJI 麦克风接收器。读取电量需要为状态接口（MI_06）启用 WinUSB 驱动。" => ("DJI microphone receiver detected. Battery readings require the WinUSB driver on the status interface (MI_06).", "已識別 DJI 麥克風接收器。讀取電量需要為狀態介面（MI_06）啟用 WinUSB 驅動。"),
         "暂时读不到 DJI 麦克风电量，请检查接收器连接后刷新。" => ("DJI microphone battery unavailable. Check the receiver connection and refresh.", "暫時無法讀取 DJI 麥克風電量，請檢查接收器連線後重新整理。"),
         "DJI 接收器未连接发射器。" => ("No transmitters are connected to the DJI receiver.", "DJI 接收器未連接發射器。"),
         "未发现可读取电量的外设" => ("No supported devices found", "找不到可讀取電量的周邊裝置"),

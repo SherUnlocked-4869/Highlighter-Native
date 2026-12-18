@@ -12,7 +12,7 @@ const DISPLAY_LIMIT: Duration = Duration::from_millis(1500);
 #[derive(Default)]
 struct Source {
     last: Batch,
-    partial: bool,
+    partial: Vec<Device>,
     // A slow driver can outlive the display deadline. Never queue another
     // read for this source until the previous call actually returns.
     pending: Option<Instant>,
@@ -52,7 +52,7 @@ impl Page {
                 continue;
             }
             self.sources[index].pending = Some(started);
-            self.sources[index].partial = false;
+            self.sources[index].partial.clear();
             let (tx, rx) = async_channel::bounded(8);
             let task = cx.background_spawn(async move {
                 reader(started + READ_BUDGET, &|devices| {
@@ -71,13 +71,13 @@ impl Page {
                             return;
                         }
                         let source = &mut page.sources[index];
-                        if !source.partial {
-                            source.last = Batch::default();
-                            source.partial = true;
+                        source.partial.extend(devices);
+                        // First visit streams immediately. On refresh, keep the
+                        // previous cards together until the new batch is ready.
+                        if source.last.devices.is_empty() {
+                            source.partial.sort_by(|a, b| a.name.cmp(&b.name));
+                            cx.notify();
                         }
-                        source.last.devices.extend(devices);
-                        source.last.devices.sort_by(|a, b| a.name.cmp(&b.name));
-                        cx.notify();
                     });
                 }
                 let batch = task.await;
@@ -86,6 +86,7 @@ impl Page {
                     if page.last_request != Some(started) || page.timeout.is_none() {
                         return;
                     }
+                    page.sources[index].partial.clear();
                     page.sources[index].last = batch;
                     if !page.sources.iter().any(|s| s.pending == Some(started)) {
                         page.timeout = None;
@@ -105,9 +106,7 @@ impl Page {
                 // Do not show a previous session's level as a current reading.
                 for source in &mut page.sources {
                     if source.pending == Some(started) {
-                        if !source.partial {
-                            source.last.devices.clear();
-                        }
+                        source.last.devices = std::mem::take(&mut source.partial);
                         source.last.issue = Some(Issue::Incomplete);
                     }
                 }
@@ -294,9 +293,9 @@ fn card(index: usize, device: &Device, compact: bool) -> Div {
         .id(("battery-name", index))
         .w_full()
         .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis_middle()
+        .whitespace_normal()
+        .line_clamp(2)
+        .text_ellipsis()
         .text_center()
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(if compact { 12. } else { 13. }))
@@ -321,6 +320,7 @@ fn card(index: usize, device: &Device, compact: bool) -> Div {
         .child(caption)
         .child(
             div()
+                .mt_auto()
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -343,7 +343,12 @@ impl Render for Page {
         for source in &self.sources {
             // Compare sources, never sibling slots on the same USB receiver.
             let previous = devices.len();
-            for device in &source.last.devices {
+            let rows = if source.last.devices.is_empty() {
+                &source.partial
+            } else {
+                &source.last.devices
+            };
+            for device in rows {
                 if let Some(id) = device.container
                     && let Some(existing) = devices[..previous]
                         .iter_mut()
@@ -368,7 +373,7 @@ impl Render for Page {
                 let message = match issue {
                     Issue::Incomplete => "部分外设未响应，请稍后刷新。",
                     Issue::ReaderUnavailable => "扩展读取器不可用，部分外设可能无法显示。",
-                    Issue::MicDriver => "DJI 麦克风接收器的电量接口未启用 WinUSB，暂时无法读取。",
+                    Issue::MicDriver => "已识别 DJI 麦克风接收器。读取电量需要为状态接口（MI_06）启用 WinUSB 驱动。",
                     Issue::MicUnavailable => "暂时读不到 DJI 麦克风电量，请检查接收器连接后刷新。",
                     Issue::NoTransmitters => "DJI 接收器未连接发射器。",
                 };
