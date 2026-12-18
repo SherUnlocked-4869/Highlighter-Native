@@ -981,6 +981,26 @@ fn ffmpeg_filter_names(ffmpeg: &Path) -> Vec<String> {
     parse_filter_names(&String::from_utf8_lossy(&bytes))
 }
 
+impl ExportAudio {
+    fn inputs(&self, command: &mut Command, start_ms: u64) -> Result<Vec<(usize, u32)>, &'static str> {
+        if self.mute { return Ok(Vec::new()); }
+        if self.system_track.is_empty() && self.microphone_track.is_empty() {
+            return Ok(vec![(0, self.volume_percent.min(200))]);
+        }
+        let mut tracks = Vec::new();
+        for (name, muted, volume) in [
+            (&self.system_track, self.system_mute, self.system_volume_percent),
+            (&self.microphone_track, self.microphone_mute, self.microphone_volume_percent),
+        ] {
+            if !muted && let Some(path) = track_path(name)? {
+                command.arg("-ss").arg(format!("{:.3}", start_ms as f64 / 1000.)).arg("-i").arg(path);
+                tracks.push((tracks.len() + 1, volume.min(200)));
+            }
+        }
+        Ok(tracks)
+    }
+}
+
 fn audio_mix_filter(tracks: &[(usize, u32)]) -> String {
     let mut filter = String::new();
     for (slot, (input, volume)) in tracks.iter().enumerate() {
@@ -1281,15 +1301,13 @@ pub fn suggest_idle_segments(target: &str, min_ms: u64) -> Result<Vec<IdleSugges
     Ok(idle)
 }
 
-/// Probe only the duration for a project whose stored metadata is incomplete.
-pub fn media_duration_ms(target: &str) -> u64 {
-    let Ok(path) = valid_media_path(target) else {
-        return 0;
-    };
-    let Ok(ffmpeg) = media_ffmpeg() else {
-        return 0;
-    };
-    probe_media(Some(&ffmpeg), &path).0
+/// Legacy files have no stored duration or track metadata.
+pub fn media_info(target: &str) -> Result<(u64, Vec<String>), &'static str> {
+    let path = valid_media_path(target)?;
+    let ffmpeg = media_ffmpeg()?;
+    let info = probe_media(Some(&ffmpeg), &path);
+    if info.0 == 0 { return Err("无法读取预览画面，请尝试播放原片"); }
+    Ok(info)
 }
 
 /// Generate a PNG thumbnail for a recording using FFmpeg's single-frame seek.
@@ -1316,6 +1334,9 @@ pub fn video_thumbnail(target: &str, time_ms: u64, max_width: u32) -> Result<Vec
 /// never be delivered to the new position.
 pub struct PlayerSession {
     child: Child,
+    audio_thread: Option<thread::JoinHandle<()>>,
+    stop_audio: Arc<AtomicBool>,
+    audio_failed: Arc<AtomicBool>,
     latest: Arc<Mutex<Option<Vec<u8>>>>,
     finished: Arc<AtomicBool>,
     reader: Option<thread::JoinHandle<()>>,
@@ -1327,9 +1348,17 @@ impl PlayerSession {
     pub fn finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
     }
+    pub fn audio_failed(&self) -> bool {
+        self.audio_failed.load(Ordering::Acquire)
+    }
     pub fn stop(&mut self) {
+        self.stop_audio.store(true, Ordering::Release);
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(audio) = self.audio_thread.take() {
+            // The decoder's write handles are closed. Never block GPUI on device setup.
+            if audio.is_finished() { let _ = audio.join(); }
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -1385,29 +1414,61 @@ pub fn start_player(
     fps: u32,
     max_width: u32,
     playing: bool,
+    end_ms: u64,
+    audio: Option<&ExportAudio>,
 ) -> Result<PlayerSession, &'static str> {
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
     let fps = fps.clamp(1, 30);
     let width = max_width.clamp(160, 1920);
     let mut command = Command::new(ffmpeg);
-    command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
-        .arg(format!("{:.3}", start_ms.min(u64::from(u32::MAX)) as f64 / 1000.0));
+    // One decoder, two binary pipes. Disable all diagnostic and progress output
+    // before assigning descriptor 2 to PCM. Paused seeks have only one PNG.
+    command.args(["-hide_banner", "-loglevel", "quiet", "-nostats", "-nostdin", "-ss"])
+        .arg(format!("{:.3}", start_ms as f64 / 1000.0));
     if playing { command.arg("-re"); }
-    command.arg("-i").arg(&path).arg("-an");
+    command.arg("-i").arg(&path);
+    let duration = format!("{:.3}", end_ms.saturating_sub(start_ms).max(1) as f64 / 1000.);
+    let tracks = match audio {
+        Some(mix) if playing => mix.inputs(&mut command, start_ms)?,
+        _ => Vec::new(),
+    };
+    let sound = !tracks.is_empty();
+    if sound { command.arg("-filter_complex").arg(audio_mix_filter(&tracks)); }
+    command.args(["-map", "0:v:0", "-an"]);
+    let scale = format!("scale=min(iw\\,{width}):min(ih\\,720):force_original_aspect_ratio=decrease");
     if playing {
-        command.arg("-vf").arg(format!("fps={fps},scale={width}:-2"));
+        command.args(["-t", &duration, "-vf"]).arg(format!("fps={fps},{scale}"));
     } else {
-        command.args(["-frames:v", "1", "-vf"]).arg(format!("scale={width}:-2"));
+        command.args(["-frames:v", "1", "-vf", &scale]);
+    }
+    command.args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"]);
+    if sound {
+        command.args(["-map", "[aout]", "-t", &duration, "-vn", "-ac", "2", "-ar", "48000",
+            "-c:a", "pcm_s16le", "-f", "s16le", "pipe:2"]);
     }
     let mut child = command
-        .args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if sound { Stdio::piped() } else { Stdio::null() })
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "无法启动播放器")?;
+    let stop_audio = Arc::new(AtomicBool::new(false));
+    let audio_failed = Arc::new(AtomicBool::new(false));
+    let audio_thread = if let Some(pipe) = child.stderr.take() {
+        let stop = stop_audio.clone();
+        let failed = audio_failed.clone();
+        match thread::Builder::new().name("recording-preview-audio".into())
+            .spawn(move || audio::preview_pcm(pipe, stop, failed)) {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("无法启动播放器");
+            }
+        }
+    } else { None };
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -1434,6 +1495,9 @@ pub fn start_player(
     };
     Ok(PlayerSession {
         child,
+        audio_thread,
+        stop_audio,
+        audio_failed,
         latest,
         finished,
         reader: Some(reader),

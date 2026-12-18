@@ -1,6 +1,9 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "正在读取录制信息…" => ("Reading recording details…", "正在讀取錄製資訊…"),
+        "音频输出不可用，继续静音预览" => ("Audio device unavailable. Previewing without sound.", "音訊輸出無法使用，繼續靜音預覽"),
+        "预览和导出使用当前音轨设置。" => ("Preview and export use the current audio mix.", "預覽與匯出使用目前的音軌設定。"),
         "系统声静音" => ("Mute PC", "系統聲靜音"),
         "恢复系统声" => ("Unmute PC", "恢復系統聲"),
         "关闭高亮" => ("Highlight off", "關閉高亮"),

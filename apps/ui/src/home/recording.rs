@@ -64,6 +64,7 @@ struct PlayerState {
     last_scrub: Option<Instant>,
     trim_start_ms: u64,
     trim_end_ms: u64,
+    has_audio: bool,
     mute: bool,
     volume: u32,
     system_track: String,
@@ -84,6 +85,21 @@ struct PlayerState {
     export_progress: Option<Arc<AtomicU32>>,
     export_note: Option<String>,
     export_task: Option<gpui::Task<()>>,
+}
+
+impl PlayerState {
+    fn audio(&self) -> host_recording::ExportAudio {
+        host_recording::ExportAudio {
+            mute: self.mute || !self.has_audio,
+            volume_percent: self.volume,
+            system_mute: self.system_mute,
+            system_volume_percent: self.system_volume,
+            microphone_mute: self.microphone_mute,
+            microphone_volume_percent: self.microphone_volume,
+            system_track: self.system_track.clone(),
+            microphone_track: self.microphone_track.clone(),
+        }
+    }
 }
 
 fn player_position(player: &PlayerState) -> u64 {
@@ -170,6 +186,7 @@ pub(super) struct Page {
     confirm_delete: Option<String>,
     player: Option<PlayerState>,
     player_tick: Option<gpui::Task<()>>,
+    probe_task: Option<gpui::Task<()>>,
     message: Option<String>,
     visible: bool,
     poll_task: Option<gpui::Task<()>>,
@@ -248,6 +265,7 @@ impl Page {
             confirm_delete: None,
             player: None,
             player_tick: None,
+            probe_task: None,
             message: None,
             visible: false,
             poll_task: None,
@@ -349,6 +367,7 @@ impl Page {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.mic_check = None;
         self.mic_tick = None;
+        self.probe_task = None;
         self.visible = false;
         self.open_after_refresh = None;
         self.poll_task = None;
@@ -401,7 +420,7 @@ impl Page {
                     && let Some(i) = this.projects.iter().position(|p| p.path == *path)
                 {
                     this.open_after_refresh = None;
-                    this.player_open(i, w, cx);
+                    this.player_open(i, false, w, cx);
                 }
             });
             if alive.is_err() {
@@ -462,6 +481,14 @@ impl Page {
             self.mic_check = None;
             self.mic_tick = None;
             self.open_after_refresh = None;
+            self.probe_task = None;
+            if let Some(player) = self.player.as_mut() && player.playing {
+                player.position_ms = player_position(player);
+                player.playing = false;
+                player.play_started = None;
+                player.session = None;
+                player.loading = false;
+            }
         }
         if matches!(
             self.status.phase,
@@ -770,6 +797,7 @@ impl Page {
         }
         self.mic_check = None;
         self.mic_tick = None;
+        self.probe_task = None;
         self.recovery_message = None;
         self.cancel_player_export();
         self.player = None;
@@ -1002,7 +1030,9 @@ impl Page {
         player.error = None;
         let path = player.path.clone();
         let seek = if position == player.duration_ms { position.saturating_sub(100) } else { position };
-        match host_recording::start_player(&path, seek, 12, 800, player.playing) {
+        let audio = player.audio();
+        let end = player.trim_end_ms;
+        match host_recording::start_player(&path, seek, 12, 960, player.playing, end, Some(&audio)) {
             Ok(session) => player.session = Some(session),
             Err(message) => {
                 player.loading = false;
@@ -1013,7 +1043,7 @@ impl Page {
         cx.notify();
     }
 
-    fn player_open(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn player_open(&mut self, index: usize, play: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.open_after_refresh = None;
         let Some(project) = self.projects.get(index).cloned() else { return };
         if project.missing || project.removed {
@@ -1028,10 +1058,36 @@ impl Page {
         self.player_tick = None;
         self.message = None;
         self.confirm_delete = None;
-        let mut duration_ms = project.duration_ms;
-        if duration_ms == 0 {
-            duration_ms = host_recording::media_duration_ms(&project.path);
+        self.probe_task = None;
+        if project.duration_ms != 0 {
+            self.load_project(project, play, w, cx);
+            return;
         }
+        self.probe_task = Some(cx.spawn_in(w, async move |this, cx| {
+            let path = project.path.clone();
+            let result = cx.background_spawn(async move { host_recording::media_info(&path) }).await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                this.probe_task = None;
+                let Some(item) = this.projects.iter_mut().find(|p|
+                    p.id == project.id && p.path == project.path && !p.removed && !p.missing
+                ) else { return };
+                match result {
+                    Ok((duration, tracks)) => {
+                        item.duration_ms = duration;
+                        item.tracks = tracks;
+                        let item = item.clone();
+                        this.load_project(item, play, w, cx);
+                    }
+                    Err(message) => this.message = Some(message.into()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn load_project(&mut self, project: host_recording::Project, play: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let duration_ms = project.duration_ms;
         let plan = host_recording::latest_edit_plan(&project);
         let mut trim_start_ms = plan.as_ref().map(|plan| plan.trim_start_ms).unwrap_or(0);
         let mut trim_end_ms = plan.as_ref().map(|plan| plan.trim_end_ms).unwrap_or(duration_ms);
@@ -1081,7 +1137,7 @@ impl Page {
             path: project.path,
             duration_ms,
             position_ms: 0,
-            playing: false,
+            playing: play && !self.status.active(),
             start_ms: 0,
             play_started: None,
             session: None,
@@ -1093,6 +1149,7 @@ impl Page {
             last_scrub: None,
             trim_start_ms,
             trim_end_ms,
+            has_audio: !project.tracks.is_empty() || !project.system_track.is_empty() || !project.microphone_track.is_empty(),
             mute,
             volume,
             system_track: project.system_track.clone(),
@@ -1114,7 +1171,7 @@ impl Page {
             export_note: None,
             export_task: None,
         });
-        self.player_seek_to(0, cx);
+        self.player_seek_to(trim_start_ms, cx);
         self.start_player_tick(w, cx);
         cx.notify();
     }
@@ -1132,6 +1189,9 @@ impl Page {
                 if player.session.is_none() && !player.exporting { return true; }
                 let mut stop_session = false;
                 if let Some(session) = player.session.as_ref() {
+                    if session.audio_failed() {
+                        player.error = Some("音频输出不可用，继续静音预览".into());
+                    }
                     if let Some(bytes) = session.take_latest() {
                         player.image = Some(Arc::new(gpui::Image::from_bytes(
                             gpui::ImageFormat::Png,
@@ -1221,45 +1281,52 @@ impl Page {
         self.start_player_tick(w, cx);
     }
 
+    fn apply_mix(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_ref() && player.playing {
+            self.player_seek_to(player_position(player), cx);
+        }
+        cx.notify();
+    }
+
     fn player_toggle_mute(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
             player.mute = !player.mute;
         }
-        cx.notify();
+        self.apply_mix(cx);
     }
 
     fn player_cycle_volume(&mut self, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_mut() else { return };
         player.volume = next_volume(player.volume);
-        cx.notify();
+        self.apply_mix(cx);
     }
 
     fn player_toggle_system_mute(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
             player.system_mute = !player.system_mute;
         }
-        cx.notify();
+        self.apply_mix(cx);
     }
 
     fn player_cycle_system_volume(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
             player.system_volume = next_volume(player.system_volume);
         }
-        cx.notify();
+        self.apply_mix(cx);
     }
 
     fn player_toggle_microphone_mute(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
             player.microphone_mute = !player.microphone_mute;
         }
-        cx.notify();
+        self.apply_mix(cx);
     }
 
     fn player_cycle_microphone_volume(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
             player.microphone_volume = next_volume(player.microphone_volume);
         }
-        cx.notify();
+        self.apply_mix(cx);
     }
 
     fn player_add_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1390,16 +1457,7 @@ impl Page {
 
     fn player_save_edit(&mut self, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_ref() else { return };
-        let audio = host_recording::ExportAudio {
-            mute: player.mute,
-            volume_percent: player.volume,
-            system_mute: player.system_mute,
-            system_volume_percent: player.system_volume,
-            microphone_mute: player.microphone_mute,
-            microphone_volume_percent: player.microphone_volume,
-            system_track: player.system_track.clone(),
-            microphone_track: player.microphone_track.clone(),
-        };
+        let audio = player.audio();
         let result = host_recording::save_project_edit_plan(
             &player.project_id,
             player.trim_start_ms,
@@ -1447,16 +1505,7 @@ impl Page {
         let format = player.format.clone();
         let start = player.trim_start_ms;
         let end = player.trim_end_ms;
-        let audio = host_recording::ExportAudio {
-            mute: player.mute,
-            volume_percent: player.volume,
-            system_mute: player.system_mute,
-            system_volume_percent: player.system_volume,
-            microphone_mute: player.microphone_mute,
-            microphone_volume_percent: player.microphone_volume,
-            system_track: player.system_track.clone(),
-            microphone_track: player.microphone_track.clone(),
-        };
+        let audio = player.audio();
         let annotations = player.annotations.clone();
         let project_id = player.project_id.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -1574,7 +1623,7 @@ impl Page {
     }
 
     fn play_project(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.player_open(index, w, cx);
+        self.player_open(index, false, w, cx);
     }
     fn reveal_project(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(project) = self.projects.get(index) else { return };
@@ -2229,7 +2278,7 @@ impl Render for Page {
                     .gap(px(10.))
                     .child(div().flex().items_center().flex_wrap().gap(px(10.))
                         .child(toolbar::heading("画面预览"))
-                        .child(note("预览不播放声音，音量设置用于导出。").flex_1())
+                        .child(note(if player.has_audio { "预览和导出使用当前音轨设置。" } else { "无声" }).flex_1())
                         .child(control("play-source", "播放原片", false).tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(player) = this.player.as_mut() {
@@ -2545,6 +2594,7 @@ impl Render for Page {
             .gap(px(10.))
             .track_focus(&self.focus)
             .child(header)
+            .when(self.probe_task.is_some(), |page| page.child(note("正在读取录制信息…")))
             .when_some(status_group, |page, section| page.child(section))
             .when_some(self.message.clone(), |page, message| {
                 page.child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0xb42318)))

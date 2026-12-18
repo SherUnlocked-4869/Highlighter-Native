@@ -494,13 +494,8 @@ impl Page {
                 .child(
                     control(("project-play", index), "播放", false)
                         .tab_index(0)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(p) = this.projects.get(index) {
-                                this.message = highlighter_host::local_search::open_path(&p.path)
-                                    .err()
-                                    .map(str::to_owned);
-                                cx.notify();
-                            }
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.player_open(index, true, w, cx);
                         })),
                 )
                 .child(

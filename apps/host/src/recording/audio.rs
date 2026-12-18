@@ -260,6 +260,64 @@ impl Drop for MicCheck {
     fn drop(&mut self) { self.0.stop.store(true, Ordering::Release); }
 }
 
+/// The decoder owns the clock. Keep at most a few milliseconds queued ahead of
+/// the frame and keep draining the pipe if the default endpoint disappears.
+pub(super) fn preview_pcm(
+    mut pipe: std::process::ChildStderr,
+    stop: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+) {
+    use std::io::Read;
+    use windows::Win32::Media::Audio::IAudioRenderClient;
+    let result = with_com(|| {
+        let client = pcm_client(None)?;
+        let render: IAudioRenderClient = unsafe { client.GetService()? };
+        let capacity = unsafe { client.GetBufferSize()? }.min(2400);
+        if capacity == 0 { return Err(windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32))); }
+        let mut buf = [0u8; 3840];
+        let mut tail = 0;
+        let mut started = false;
+        while !stop.load(Ordering::Acquire) {
+            let Ok(n) = pipe.read(&mut buf[tail..]) else { break };
+            if n == 0 { break; }
+            let bytes = tail + n;
+            let mut offset = 0;
+            let mut last_write = std::time::Instant::now();
+            while offset + 4 <= bytes && !stop.load(Ordering::Acquire) {
+                let free = capacity.saturating_sub(unsafe { client.GetCurrentPadding()? });
+                let count = free.min(((bytes - offset) / 4) as u32);
+                if count == 0 {
+                    if last_write.elapsed() > Duration::from_millis(500) {
+                        return Err(windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32)));
+                    }
+                    thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+                unsafe {
+                    let dest = render.GetBuffer(count)?;
+                    std::ptr::copy_nonoverlapping(buf.as_ptr().add(offset), dest, count as usize * 4);
+                    render.ReleaseBuffer(count, 0)?;
+                    if !started {
+                        client.Start()?;
+                        started = true;
+                    }
+                }
+                offset += count as usize * 4;
+                last_write = std::time::Instant::now();
+            }
+            if stop.load(Ordering::Acquire) { break; }
+            tail = bytes - offset;
+            buf.copy_within(offset..bytes, 0);
+        }
+        if started { unsafe { client.Stop()? }; }
+        Ok(())
+    });
+    if result.is_err() && !stop.load(Ordering::Acquire) {
+        failed.store(true, Ordering::Release);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+    }
+}
+
 fn measure_input(device: &str, levels: &Levels) -> windows::core::Result<()> {
     let client = pcm_client(Some(device))?;
     let capture: IAudioCaptureClient = unsafe { client.GetService()? };
