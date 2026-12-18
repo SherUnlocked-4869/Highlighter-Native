@@ -577,6 +577,13 @@ fn follow_target() {
 
 fn refresh(hwnd: HWND) {
     let current = status();
+    // Piggyback on the bar's existing refresh. Elapsed time and level
+    // changes must never cause IPC or a redraw in the home window.
+    if HUD.with_borrow(|slot| slot.as_ref().is_some_and(|h| {
+        h.bar == hwnd && (h.status.phase, h.status.error_code) != (current.phase, current.error_code)
+    })) {
+        crate::home::notify_recording();
+    }
     if matches!(current.phase, PHASE_SAVED | PHASE_PARTIAL) {
         // Opening the editor can pump window messages. Retire the entire HUD
         // (including capture, timer and outlines) before handing off the take.
@@ -930,5 +937,6 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
     unsafe {
         UpdateWindow(bar);
     }
+    crate::home::notify_recording();
     true
 }

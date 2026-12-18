@@ -1,4 +1,4 @@
-//! The original bridge controls live between backups and diagnostics.
+//! The proxy configuration and desktop shortcut share the host status.
 //! Opening the card asks the host for state only, even for an opted-in user.
 use platform_win::locale::tr;
 use super::*;
@@ -106,10 +106,21 @@ impl Home {
         if self.system.bridge.is_none() {
             self.system.bridge = Some(Form::new(w, cx));
             updates::listen(w, proxy::CHANGED, cx, |home, cx| {
-                if home.page == PROXY_PAGE {
+                if home.page == PROXY_PAGE || home.current_route() == Route(0, 1) {
                     home.bridge_command(Action::Status, cx);
                 }
             });
+        }
+    }
+
+    pub(in crate::home) fn bridge_action(&self) -> (&'static str, bool) {
+        let Some(form) = self.system.bridge.as_ref() else { return ("正在读取…", false) };
+        if form.busy { return ("正在切换…", false); }
+        match form.status {
+            Some(Status::Running { .. }) => ("停止翻译代理", true),
+            Some(Status::Idle) => ("启动翻译代理", true),
+            Some(Status::Error(_)) => ("翻译代理开关", true),
+            None => ("正在读取…", false),
         }
     }
 
@@ -121,7 +132,12 @@ impl Home {
             return;
         }
         self.ensure_bridge(w, cx);
-        self.bridge_command(Action::Toggle, cx);
+        let action = match self.system.bridge.as_ref().and_then(|form| form.status) {
+            Some(Status::Running { .. }) => Action::Stop,
+            Some(Status::Idle) => Action::Start,
+            _ => Action::Toggle,
+        };
+        self.bridge_command(action, cx);
     }
 
     pub(in crate::home) fn show_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -154,14 +170,14 @@ impl Home {
                 };
                 form.busy = false;
                 form.status = Some(status);
-                if home.page == 0 && matches!(action, Action::Toggle) {
+                if home.page == 0 && home.tab == 1 && !matches!(action, Action::Status) {
                     home.message = Some(match status {
                         Status::Running { .. } => "翻译代理已启动",
                         Status::Idle => "翻译代理已停止",
                         Status::Error(message) => message,
                     });
                 }
-                if std::mem::take(&mut form.refresh) && home.page == PROXY_PAGE {
+                if std::mem::take(&mut form.refresh) && (home.page == PROXY_PAGE || (home.page == 0 && home.tab == 1)) {
                     home.bridge_command(Action::Status, cx);
                 }
                 cx.notify();

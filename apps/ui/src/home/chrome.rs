@@ -1,6 +1,7 @@
 //! Main-window controls and the quick actions page.
 use super::*;
 use crate::ai;
+use highlighter_host::recording as video;
 use gpui::{FontWeight, SharedString};
 
 const LINE: u32 = 0xdfe5ec;
@@ -258,6 +259,37 @@ impl Home {
         tabs
     }
 
+    pub(super) fn refresh_quick_recording(&mut self, owner: HWND) {
+        self.quick_recording = video::unpack(Self::request_from(owner, RECORD_STATUS));
+    }
+
+    pub(super) fn desktop_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(owner) = handle(w) {
+            self.refresh_quick_recording(owner);
+        }
+        self.show_bridge(w, cx);
+    }
+
+    fn quick_action(&self, cmd: usize, name: &'static str) -> (&'static str, bool) {
+        let status = &self.quick_recording;
+        match cmd {
+            RECORD_TOGGLE => match status.phase {
+                0 => ("无法读取录制状态", false),
+                video::PHASE_STARTING => ("取消录制", true),
+                video::PHASE_RECORDING | video::PHASE_PAUSED => ("停止录制", true),
+                video::PHASE_STOPPING => ("正在停止录制...", false),
+                _ => ("开始全屏录制", true),
+            },
+            RECORD_TOGGLE_PAUSE => match status.phase {
+                video::PHASE_RECORDING => ("暂停录制", true),
+                video::PHASE_PAUSED => ("继续录制", status.error_code != video::ERROR_WINDOW_MINIMIZED),
+                _ => ("暂停录制", false),
+            },
+            TOGGLE_PROXY => self.bridge_action(),
+            _ => (name, true),
+        }
+    }
+
     fn quick_row(&self, command: QuickCommand, cx: &mut Context<Self>) -> Div {
         let (cmd, name, detail, mark) = command;
         let shortcuts = self.tab == SHORTCUTS_TAB;
@@ -266,7 +298,8 @@ impl Home {
             .px(px(6.)).py(px(4.)).rounded(px(7.)).border_1()
             .border_color(gpui::transparent_black()).text_size(px(14.));
         let row = self.spot(name, row);
-        let label = tr(name);
+        let (caption, enabled) = self.quick_action(cmd, name);
+        let label = tr(if shortcuts { name } else { caption });
         let mark = icon(mark).flex_none().w(px(20.)).text_size(px(18.));
         let row = if shortcuts {
             row.child(mark).child(div().flex_1().min_w_0().child(label))
@@ -275,22 +308,43 @@ impl Home {
                 .id(("home-action", cmd))
                 .role(Role::Button)
                 .aria_label(format!("{label} · {}", tr(detail)))
-                .tab_index(0)
                 .flex_1().min_w_0().min_h(px(34.)).flex().items_center().gap(px(8.))
-                .py(px(4.)).px(px(6.)).rounded(general::edge(6.)).cursor_pointer()
-                .hover(|v| v.bg(rgb(0xe0ecfa)))
-                .focus_visible(|d| d.border_2().border_color(rgb(INK)))
+                .py(px(4.)).px(px(6.)).rounded(general::edge(6.))
+                .border_1().border_color(gpui::transparent_black())
                 .child(mark)
                 .child(div().flex_1().min_w_0().child(label)
-                    .when(cmd == EXPLAIN_CLIPBOARD, |d| d.child(note(detail))))
-                .on_click(cx.listener(move |this, _, w, cx| match cmd {
-                    REGION_DELAY => this.ask_delay(w, cx),
-                    OPEN_GALLERY => this.navigate(6, 0, w, cx),
-                    EXPLAIN_CLIPBOARD => this.explain_clipboard(w, cx),
-                    TOGGLE_PROXY => this.toggle_bridge(w, cx),
-                    _ => this.send(cmd, w, cx),
-                }));
-            row.hover(|v| v.bg(rgb(0xf2f6fb))).child(launch)
+                    .when(cmd == EXPLAIN_CLIPBOARD, |d| d.child(note(detail)))
+                    .when(cmd == RECORD_TOGGLE_PAUSE && !enabled, |d| {
+                        d.child(note(if self.quick_recording.phase == video::PHASE_PAUSED {
+                            "请先还原录制窗口"
+                        } else { "录制中可用" }))
+                    }));
+            if enabled {
+                row.hover(|v| v.bg(rgb(0xf2f6fb))).child(launch
+                    .tab_index(0).cursor_pointer()
+                    .hover(|v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
+                    .active(|v| v.bg(gpui::rgb(general::colors().pressed)))
+                    .focus_visible(|d| d.border_color(rgb(INK)))
+                    .on_click(cx.listener(move |this, _, w, cx| match cmd {
+                        REGION_DELAY => this.ask_delay(w, cx),
+                        OPEN_GALLERY => this.navigate(6, 0, w, cx),
+                        EXPLAIN_CLIPBOARD => this.explain_clipboard(w, cx),
+                        TOGGLE_PROXY => this.toggle_bridge(w, cx),
+                        RECORD_TOGGLE | RECORD_TOGGLE_PAUSE => {
+                            // A hotkey may have changed the action since the last paint.
+                            let Some(owner) = handle(w) else { return };
+                            this.refresh_quick_recording(owner);
+                            if this.quick_action(cmd, name) == (caption, true) {
+                                this.send(cmd, w, cx);
+                                this.refresh_quick_recording(owner);
+                            }
+                            cx.notify();
+                        }
+                        _ => this.send(cmd, w, cx),
+                    })))
+            } else {
+                row.child(launch.cursor_default().text_color(rgb(MUTED)).bg(rgb(0xf3f6fa)))
+            }
         };
         row.child(self.shortcut(cmd, cx).tab_index(0).rounded(px(6.))
             .font_family("Cascadia Mono").focus_visible(|d| d.border_color(rgb(INK))))

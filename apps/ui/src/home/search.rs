@@ -85,7 +85,14 @@ impl Home {
             add(route, Anchor::Page, "");
         }
         for (group, (cmd, _, desc, _)) in quick_commands() {
-            let detail = format!("{} {} {}", terms(desc), terms(old_action_name(cmd)),
+            let state_labels = match cmd {
+                RECORD_TOGGLE => ["开始全屏录制", "取消录制", "停止录制"],
+                RECORD_TOGGLE_PAUSE => ["暂停录制", "继续录制", ""],
+                TOGGLE_PROXY => ["启动翻译代理", "停止翻译代理", ""],
+                _ => ["", "", ""],
+            };
+            let detail = format!("{} {} {} {}", terms(desc), terms(old_action_name(cmd)),
+                state_labels.map(terms).join(" "),
                 if matches!(cmd, REGION_FAST | REGION_SAVE_AS) { "其它 其他 other" } else { "" });
             if group != SHORTCUTS_TAB {
                 add(Route(0, group), Anchor::Command(cmd), &detail);

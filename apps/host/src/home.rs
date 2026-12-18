@@ -292,6 +292,7 @@ pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
 pub const OCR_STATUS: usize = 57;
 pub const OCR_STATE_CHANGED: u32 = WM_APP + 135;
+pub const RECORD_STATE_CHANGED: u32 = WM_APP + 140;
 pub const OCR_IDLE: usize = 1;
 pub const OCR_LOADING: usize = 2;
 pub const OCR_WARM: usize = 3;
@@ -519,7 +520,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             return crate::recording::start_window((c >> 8) as isize).is_ok() as isize;
         }
         PIN_LOCAL | OPEN_PICTURES | EXIT_THROUGH | TOGGLE_PINS
-            if !STATE.with_borrow(|s| s.game_mode) =>
+            if command == EXIT_THROUGH || !STATE.with_borrow(|s| s.game_mode) =>
         {
             picture_action(host, command);
         }
@@ -676,6 +677,15 @@ fn home_window() -> Option<HWND> {
 pub(super) fn notify_ocr() {
     if let Some(hwnd) = home_window() {
         unsafe { PostMessageW(hwnd, OCR_STATE_CHANGED, 0, 0); }
+    }
+}
+
+pub(super) fn notify_recording() {
+    // A hint to an existing home window only. Do not launch a UI or find
+    // other windows while the host is presenting its recording controls.
+    let hwnd = HOME_WINDOW.get();
+    if !hwnd.is_null() && owns_window(hwnd) {
+        unsafe { PostMessageW(hwnd, RECORD_STATE_CHANGED, 0, 0); }
     }
 }
 

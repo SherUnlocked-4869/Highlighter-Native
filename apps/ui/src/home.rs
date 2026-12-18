@@ -182,6 +182,7 @@ struct Home {
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
     quick_tab: usize,
+    quick_recording: highlighter_host::recording::Status,
     last_settings: Route,
     last_workspace: Route,
     return_to_settings: bool,
@@ -404,6 +405,13 @@ impl Home {
         crate::window_frame::install(w, cx, None);
         if let Some(hwnd) = handle(w) {
             install_capture(hwnd as isize);
+            let owner = hwnd as usize;
+            updates::listen(w, RECORD_STATE_CHANGED, cx, move |home, cx| {
+                if home.current_route() == Route(0, 1) {
+                    home.refresh_quick_recording(owner as HWND);
+                    cx.notify();
+                }
+            });
         }
         // Let the backup worker remove only its own partial files before
         // telling the tray that the last window is gone.
@@ -474,6 +482,9 @@ impl Home {
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.refresh(w);
+                if this.current_route() == Route(0, 1) {
+                    this.desktop_status(w, cx);
+                }
                 if this.page == 3 && this.tab == 0 {
                     this.folders[Folder::Export as usize].refresh_destination(w, cx);
                 }
@@ -521,6 +532,7 @@ impl Home {
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
             quick_tab: 0,
+            quick_recording: Default::default(),
             last_settings: Route(7, 0),
             last_workspace: Route(0, 0),
             return_to_settings: false,
@@ -647,8 +659,9 @@ impl Home {
         if self.states & 128 != 0
             && !matches!(
                 cmd,
-                CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | HIDE_HOME_ON | HIDE_HOME_OFF | LONG_DIRECTION
+                CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | HIDE_HOME_ON | HIDE_HOME_OFF | LONG_DIRECTION | EXIT_THROUGH
             )
+            && !(matches!(cmd, RECORD_TOGGLE | RECORD_TOGGLE_PAUSE) && self.quick_recording.active())
         {
             self.message = Some("请先在「启动与托盘」或托盘关闭游戏模式");
         } else {
@@ -842,6 +855,9 @@ impl Home {
             self.show_bridge(w, cx);
         }
         self.tab = tab;
+        if next == Route(0, 1) {
+            self.desktop_status(w, cx);
+        }
         self.message = None;
         self.hits.clear();
         self.search.update(cx, |field, cx| {
