@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-5 OCR、长图和表格（源码，未入包）
+
+按开发清单从 P1-5 继续补齐本机识别的多栏/竖排阅读顺序、长图接缝去重与表格合并单元格导出，版本号仍为 0.9.3。**仅做离线编译与定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机识别/导出，未打包或推送。**
+
+- `299e9cb`　[阅读顺序与去重](../apps/host/src/local_ocr/order.rs)：识别完成后仅对行输出执行归一化：按矩形重叠/包含关系去除长图重叠区重复行（保留较长文本）；统计高窄行占比识别竖排，按列从右到左、列内自上而下排序；横排按整页宽 60% 识别通栏行作为分隔带，区段内按水平重叠聚类为多栏（仅当栏间垂直范围确实重叠时按栏目从左到右、栏内自上而下排序），单栏退回自上而下；无坐标行保持在末尾。所有行保留原图 `bounds`，[Image::read](../apps/host/src/local_ocr.rs) 在 Paddle/Windows OCR 回退选择后统一后处理，不改变引擎与取消/限额逻辑。
+- `299e9cb`　[表格还原与 XLSX](../apps/host/src/table.rs)：行聚类先按常规高度文字定位基准行，高单元格按最大纵向重叠并入对应行并计算 `row_span`；列切分仍按重复空白间隙计算，单元格按水平边界跨过列切分时记录 `col_span`；被合并范围覆盖的重复单元格剔除，合并列表排序后写入 [xlsx](../apps/host/src/table/xlsx.rs) 的 `<mergeCells><mergeCell ref="A1:B1"/></mergeCells>`，普通表格行为保持不变。
+- `299e9cb`　**定向单测**：新增双栏+通栏标题顺序、竖排右起顺序、重复行去重、普通 2×2 表格、跨两列表头与跨两行单元格合并及 XLSX `mergeCells` 断言。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib local_ocr:: --offline`：**2 passed / 0 failed**；`cargo test -p highlighter-host --lib table:: --offline`：**1 passed / 0 failed**。未运行 UI 单测、实机 PaddleOCR/Windows OCR 或 Excel 打开验证。
+
+**未完成 / 待确认**　多栏/竖排排序规则为基于几何框的启发式，真实双栏排版、竖排中日文、通栏图注与复杂混排效果待实机确认；长图接缝去重依赖框重叠与文本包含，可能对极近重复行误合并；表格跨行/跨列合并依赖 OCR 框尺寸与列切分，复杂合并表头/斜线表/XLSX 打开效果待确认；Windows OCR 回退保留。**下一项 P1-6 文档公式与长截图编辑。**
+
 ## 2026-12-18 · P1-4 时间线、剪辑与导出（源码，未入包；部分完成）
 
 按开发清单从 P1-4 继续，先接通基于 P1-3 播放器的片段裁剪、静音/音量调整、编辑记录持久化与 MP4/WebM/GIF 导出，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机录制/导出，未打包或推送。**
