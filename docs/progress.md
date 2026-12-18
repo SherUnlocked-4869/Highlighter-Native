@@ -1,5 +1,18 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P2-1 原版数据迁移与备份兼容（源码，未入包）
+
+按开发清单从 P2-1 继续补齐数据设置来源区分与原版 ZIP 只读导入，版本号仍为 0.9.3。**仅用合成 ZIP 做离线编译与宿主定向单测，未读取真实原版备份/目录，未运行 UI/全仓测试、CI、自动化，未启动应用，未打包或推送。**
+
+- `0bd13b4`　[原版备份模块](../apps/host/src/settings/data/backup/legacy.rs)：`classify` 区分 Native 目录、账户绑定 `.hnbackup` 与普通原版 `.zip`；`.hnbackup` 继续由现有账户 DPAPI/密码恢复流程处理，不绕过账户绑定。只读 ZIP32 解析支持 EOCD/中央目录/本地头、存储与 Deflate、CRC、路径安全校验，限制大小/条目数并跳过加密/ZIP64/不支持压缩条目。
+- `0bd13b4`　**预览与导入**：`preview` 列出支持 PNG、冲突（当前截图历史目录确定性目标名或附属文件已存在）、跳过项及原因（目录/加密/非 PNG/无效或超限 PNG/不安全路径/ZIP64/过大/读取失败）与示例名称，不写目标目录；`.hlbackup.zip` 非普通 ZIP 时给出未支持解密提示并声明原数据未改动。`import` 重新校验，解码 PNG 生成 Native 命名与缩略图，通过临时文件 + 不覆盖移动写入截图历史目录；重复导入冲突跳过，失败/取消删除本次新建文件；仅导入普通 ZIP 中 PNG 截图，其他原版数据类型列为跳过项。
+- `0bd13b4`　[数据设置界面](../apps/ui/src/home/system/backups.rs)与[三语文案](../crates/platform-win/src/locale/backups.rs)：文件选择器与提示区分 `.hnbackup` 与原版 ZIP；原版预览卡片展示计数、字节、示例、跳过原因，确认导入说明只读/回滚，取消与关闭保护沿用；补充原版 ZIP 预览/导入/错误与跳过原因翻译。
+- `0bd13b4`　**定向单测**：来源分类；合成 ZIP（存储/Deflate PNG、非 PNG、目录、越界路径、加密条目、损坏 PNG）预览计数与原因；导入生成合法 Native 文件名与缩略图、重复冲突、取消回滚；非 ZIP 与 `.hlbackup.zip` 拒绝。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有 30 条未使用代码警告）；`cargo test -p highlighter-host --lib settings::data::backup --offline`：**4 passed / 0 failed**。未运行 UI 单测、真实原版备份导入或应用启动。
+
+**未完成 / 待确认**　原版真实 ZIP/加密 `.hlbackup.zip` 格式与解密、原版设置/剪贴板/用量/录屏工程迁移、原版数据目录直接迁移、ZIP 编码边界、导入截图在历史页显示与缩略图、回滚清理及三语文案均待实机或原版样本核对；当前仅支持普通 ZIP PNG 截图导入。**下一项 P2-2 多语言收尾。**
+
 ## 2026-12-18 · P1-8 用量页面与备份（源码，未入包）
 
 按开发清单从 P1-8 继续补齐价格行内编辑与校验、来源大小/时区、键盘提示、导入边界与可选用量备份模块，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机操作用量页/备份，未打包或推送。**
