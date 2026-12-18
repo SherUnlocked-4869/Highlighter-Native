@@ -183,10 +183,10 @@ impl Picker {
             .flex_none()
             .w(px(width))
             .max_w_full()
-            .h(px(28.))
+            .h(px(if super::general::compact() { 28. } else { 32. }))
             .border_1()
             .border_color(gpui::transparent_black())
-            .rounded(px(8.))
+            .rounded(super::general::edge(6.))
             .bg(rgb(if enabled && expanded { 0xe2e9f2 } else { 0xeaf0f7 }))
             .text_color(rgb(if enabled { 0x152d47 } else { 0x7b8797 }))
             .text_size(px(13.))
@@ -234,7 +234,8 @@ impl Picker {
             .track_focus(&trigger)
             .cursor_pointer()
             .hover(|d| d.bg(rgb(0xe2e9f2)))
-            .focus_visible(|d| d.border_color(rgb(0x155fb0)))
+            .active(|d| d.bg(gpui::rgb(super::general::colors().pressed)))
+            .focus_visible(|d| d.border_color(rgb(0x20344a)))
             .on_click(move |e, w, cx| {
                 // The deferred list is a child in the dispatch tree, but isn't
                 // part of the button's pointer target.

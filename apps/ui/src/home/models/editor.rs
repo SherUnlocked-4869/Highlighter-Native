@@ -320,7 +320,7 @@ impl Editor {
                 ("API 协议", PROTOCOLS[self.protocol].0),
                 ("API 地址", value(&self.url, cx)),
             ];
-            view = view.child(
+            view = view.child(enter(
                 stack()
                     .p_3()
                     .rounded_md()
@@ -332,7 +332,8 @@ impl Editor {
                                 .text_ellipsis(),
                         )
                     })),
-            );
+                "model-details-in", Effect::Section,
+            ));
         }
         view.child(
             line()

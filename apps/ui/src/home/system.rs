@@ -157,9 +157,7 @@ impl Home {
     pub(super) fn system_page(&self, container: Div, cx: &Context<Self>) -> Div {
         let idle = !self.system.pending;
         let button = |id: &'static str, text: &'static str, primary| {
-            control(id, text, primary)
-                .tab_index(0)
-                .when(!idle, |b| b.opacity(0.55).cursor_default())
+            action_button(id, tr(text).into(), primary, idle)
         };
         if self.page == PROXY_PAGE {
             return container

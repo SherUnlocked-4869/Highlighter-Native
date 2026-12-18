@@ -14,17 +14,20 @@ fn windows_allows_motion() -> bool {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
     };
-    // Both calls must succeed. Never override system accessibility settings.
-    unsafe {
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, addr_of_mut!(animated).cast(), 0) != 0
-            && animated != 0
-            && SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, addr_of_mut!(contrast).cast(), 0) != 0
-            && contrast.dwFlags & HCF_HIGHCONTRASTON == 0
-    }
+    // Always read contrast, even when client animations are already off.
+    let known = unsafe {
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, addr_of_mut!(contrast).cast(), 0)
+    } != 0;
+    let high_contrast = known && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
+    crate::tones::use_system_colors(high_contrast);
+    let allowed = unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, addr_of_mut!(animated).cast(), 0)
+    } != 0;
+    known && !high_contrast && allowed && animated != 0
 }
 
 pub(crate) fn refresh(cx: &mut App) {
-    cx.set_reduce_motion(enabled(REDUCE_MOTION) || !windows_allows_motion());
+    cx.set_reduce_motion(!windows_allows_motion() || enabled(REDUCE_MOTION));
 }
 
 #[derive(Clone, Copy)]

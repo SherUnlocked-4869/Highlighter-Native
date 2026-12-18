@@ -232,7 +232,6 @@ impl Usage {
     }
 
     pub(super) fn enabled(&self) -> bool { self.enabled }
-    pub(super) fn hide_heading(&self) -> bool { self.enabled && self.loaded && self.load_error.is_none() }
     pub(super) fn scroll_handle(&self) -> gpui::ScrollHandle { self.scroll.clone() }
 
     /// Ctrl+K only navigates and reveals an existing control. It never enables

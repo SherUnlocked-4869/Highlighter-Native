@@ -227,7 +227,7 @@ impl Render for Page {
         let busy = self.busy.is_some();
         let check = control("update-check", "保存并检查更新", !busy).tab_index(0);
         let check = if busy {
-            check.opacity(0.55).cursor_default()
+            check.tab_stop(false).opacity(0.55).cursor_default()
         } else {
             check.on_click(cx.listener(|this, _, _, cx| this.check(cx)))
         };
@@ -235,7 +235,7 @@ impl Render for Page {
         if self.available && self.downloaded.is_none() {
             let download = control("update-download", "下载并校验", !busy).tab_index(0);
             actions = actions.child(if busy {
-                download.opacity(0.55).cursor_default()
+                download.tab_stop(false).opacity(0.55).cursor_default()
             } else {
                 download.on_click(cx.listener(|this, _, _, cx| this.download(cx)))
             });
@@ -243,7 +243,7 @@ impl Render for Page {
         if self.downloaded.is_some() {
             let install = control("update-install", "安装更新", !busy).tab_index(0);
             actions = actions.child(if busy {
-                install.opacity(0.55).cursor_default()
+                install.tab_stop(false).opacity(0.55).cursor_default()
             } else {
                 install.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))
             });

@@ -805,6 +805,8 @@ impl Home {
                     .tab_index(0)
                     .role(Role::Button)
                     .aria_label(tr(module.label()))
+                    .border_1().border_color(gpui::transparent_black()).rounded_md()
+                    .focus_visible(|v| v.border_color(rgb(0x20344a)))
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .flex()
                     .items_center()
@@ -825,7 +827,7 @@ impl Home {
                             .child(if on { "✓" } else { "" }),
                     )
                     .child(tr(module.label()))
-                    .when(!idle, |d| d.opacity(0.55).cursor_default())
+                    .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.system.pending {
                             return;
@@ -887,7 +889,7 @@ impl Home {
                     .child(
                         control(("backup-folder", which as usize), "选择", false)
                             .tab_index(0)
-                            .when(!idle, |d| d.opacity(0.55).cursor_default())
+                            .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.backup_picker(which, w, cx)),
                             ),
@@ -898,7 +900,7 @@ impl Home {
                             line.child(
                                 control("open-backup-folder", "打开", false)
                                     .tab_index(0)
-                                    .when(!idle, |d| d.opacity(0.55).cursor_default())
+                                    .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if !this.system.pending
                                             && let Some(preview) = &this.system.backups.preview
@@ -915,7 +917,7 @@ impl Home {
                             control("clear-backup-folder", "清空", false)
                                 .tab_index(0)
                                 .when(!idle || path.is_none(), |d| {
-                                    d.opacity(0.55).cursor_default()
+                                    d.tab_stop(false).opacity(0.55).cursor_default()
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if !this.system.pending {
@@ -938,7 +940,7 @@ impl Home {
                         job == Job::Create,
                     )
                     .tab_index(0)
-                    .when(disabled, |d| d.opacity(0.55).cursor_default())
+                    .when(disabled, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                     .when(!disabled, |d| {
                         d.on_click(
                             cx.listener(move |this, _, w, cx| this.backup_action(job, w, cx)),
@@ -960,7 +962,7 @@ impl Home {
                         control("cancel-backup", "取消", false)
                             .tab_index(0)
                             .when(token.load(Ordering::Relaxed), |b| {
-                                b.opacity(0.55).cursor_default()
+                                b.tab_stop(false).opacity(0.55).cursor_default()
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.system.backups.cancel();
@@ -991,7 +993,7 @@ impl Home {
                     self.spot(job.label(), div()).rounded_md().child(
                         control(("archive-job", job as usize), job.label(), job == Job::Export)
                             .tab_index(0)
-                            .when(!idle, |d| d.opacity(0.55).cursor_default())
+                            .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                             .when(idle, |d| d.on_click(cx.listener(move |home, _, w, cx| {
                                 home.backup_picker(which, w, cx);
                             }))),
@@ -1022,13 +1024,13 @@ impl Home {
                         .child(
                             control("legacy-import", "导入截图", true)
                                 .tab_index(0)
-                                .when(!enabled, |d| d.opacity(0.55).cursor_default())
+                                .when(!enabled, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                                 .when(enabled, |d| d.on_click(cx.listener(|this, _, w, cx| this.confirm_legacy_import(w, cx)))),
                         )
                         .child(
                             control("legacy-cancel", "取消", false)
                                 .tab_index(0)
-                                .when(!idle, |d| d.opacity(0.55).cursor_default())
+                                .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                                 .when(idle, |d| d.on_click(cx.listener(|this, _, _, cx| {
                                     this.system.backups.legacy = None;
                                     this.system.backups.source = None;
@@ -1060,7 +1062,7 @@ impl Home {
                         control("remove-incomplete-backup", Job::Remove.label(), false)
                             .tab_index(0)
                             .text_color(rgb(0xb42318))
-                            .when(!idle, |d| d.opacity(0.55).cursor_default())
+                            .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                             .when(idle, |d| {
                                 d.on_click(
                                     cx.listener(|home, _, w, cx| home.confirm_delete_backup(w, cx)),

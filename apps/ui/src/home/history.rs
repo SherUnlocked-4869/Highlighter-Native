@@ -491,7 +491,7 @@ impl Home {
             .spot("打开剪贴板历史", div().flex().flex_wrap().gap(px(8.)))
             .child(
                 control("open-clips", "打开剪贴板历史", false)
-                    .when(!enabled, |d| d.opacity(0.5).cursor_default())
+                    .when(!enabled, |d| d.tab_stop(false).opacity(0.5).cursor_default())
                     .when(enabled, |d| {
                         d.tab_index(0)
                             .on_click(cx.listener(|this, _, w, cx| this.send(CLIPBOARD, w, cx)))
@@ -517,7 +517,7 @@ impl Home {
                     .text_color(rgb(0xb42318))
                     .border_color(rgb(0xffffff))
                     .hover(|s| s.bg(rgb(0xffedea)))
-                    .when(!clearable, |d| d.opacity(0.5).cursor_default())
+                    .when(!clearable, |d| d.tab_stop(false).opacity(0.5).cursor_default())
                     .when(clearable, |d| {
                         d.tab_index(0).on_click(
                             cx.listener(|this, _, w, cx| this.clear_records(false, w, cx)),
@@ -529,7 +529,7 @@ impl Home {
                     .text_color(rgb(0xb42318))
                     .border_color(rgb(0xf2c6c0))
                     .hover(|s| s.bg(rgb(0xffedea)))
-                    .when(!clearable, |d| d.opacity(0.5).cursor_default())
+                    .when(!clearable, |d| d.tab_stop(false).opacity(0.5).cursor_default())
                     .when(clearable, |d| {
                         d.tab_index(0)
                             .on_click(cx.listener(|this, _, w, cx| this.clear_records(true, w, cx)))

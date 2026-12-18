@@ -34,13 +34,13 @@ fn faint() -> gpui::Rgba { rgb(0x94a3b4) }
 fn line() -> gpui::Rgba { rgb(0xe0e6ee) }
 fn accent() -> gpui::Rgba { rgb(0x155fb0) }
 fn card() -> Div {
-    div().rounded(px(12.)).border_1().border_color(line()).bg(rgb(0xffffff)).p(px(12.)).min_w_0()
+    div().rounded(general::radius()).border_1().border_color(line()).bg(rgb(0xffffff)).p(px(12.)).min_w_0()
 }
 fn chart_accent() -> gpui::Rgba {
-    gpui::rgb(if general::is_dark() { 0xa7b4ff } else { 0x6978b3 })
+    gpui::rgb(general::colors().link)
 }
 fn chart_empty() -> gpui::Rgba {
-    gpui::rgb(if general::is_dark() { 0x2d2e33 } else { 0xe6e6ed })
+    gpui::rgb(general::colors().divider)
 }
 fn chart_mix(value: u32) -> gpui::Rgba {
     let base = chart_accent();
@@ -100,18 +100,14 @@ fn weekday_label(index: usize) -> String {
 }
 fn tab_button(id: impl Into<gpui::ElementId>, text: String, active: bool) -> Stateful<Div> {
     div().id(id).role(Role::Button).aria_label(text.clone()).aria_toggled(if active { Toggled::True } else { Toggled::False }).tab_index(0)
-        .flex().items_center().justify_center().h(px(28.)).px(px(10.)).rounded(px(8.)).border_1()
+        .flex().items_center().justify_center().h(px(28.)).px(px(10.)).rounded(general::edge(6.)).border_1()
+        .focus_visible(|v| v.border_color(ink()))
         .border_color(rgb(if active { 0xcdd8e5 } else { 0xffffff })).bg(rgb(if active { 0xffffff } else { 0xedf2f8 }))
         .text_size(px(12.)).text_color(if active { ink() } else { rgb(0x445972) }).font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
         .cursor_pointer().hover(move |d| d.bg(rgb(if active { 0xffffff } else { 0xe1eaf4 }))).child(text)
 }
 fn button(id: impl Into<gpui::ElementId>, text: String, primary: bool, enabled: bool) -> Stateful<Div> {
-    let bg = if !enabled { rgb(0xf4f7fa) } else if primary { accent() } else { rgb(0xffffff) };
-    let fg = if !enabled { faint() } else if primary { general::on_accent() } else { rgb(0x244362) };
-    div().id(id).role(Role::Button).aria_label(text.clone()).tab_index(if enabled { 0 } else { -1 })
-        .flex().items_center().justify_center().h(px(30.)).px(px(12.)).rounded(px(8.)).border_1()
-        .border_color(if primary && enabled { accent() } else { rgb(0xd7e1ec) }).bg(bg).text_size(px(12.5)).text_color(fg)
-        .when(enabled, |d| d.cursor_pointer().hover(move |v| v.bg(if primary { rgb(0x104f95) } else { rgb(0xe3edf7) }))).child(text)
+    action_button(id, text.into(), primary, enabled)
 }
 
 impl Usage {
@@ -287,7 +283,7 @@ impl Usage {
         }
         let mut wrapper = card();
         if disabled { wrapper = wrapper.child(heading).child(div().mt(px(8.)).child(inner)); }
-        else if self.sources_open { wrapper = wrapper.child(heading).child(div().mt(px(8.)).child(inner)); }
+        else if self.sources_open { wrapper = wrapper.child(heading).child(enter(div().mt(px(8.)).child(inner), "sources-in", Effect::Section)); }
         else { wrapper = wrapper.child(heading); }
         wrapper
     }
@@ -327,7 +323,7 @@ impl Usage {
         let state = self.state();
         let mut root = div().id("usage-dashboard-root").aria_label(u("config.route.usage")).flex().flex_col().gap(px(10.)).w_full().min_w_0().relative();
         let toolbar = self.toolbar(w, cx);
-        root = root.child(self.hit_wrap(&["用量", "刷新", "自动刷新", "自定义区间", "导出 CSV", "导出 JSON", "导入 JSON"], toolbar));
+        root = root.child(self.hit_wrap(&["用量统计", "刷新", "自动刷新", "自定义区间", "导出 CSV", "导出 JSON", "导入 JSON"], toolbar));
         if let Some(banner) = self.state_banner(state, cx) { root = root.child(banner); }
         let details_status = self.summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.status);
         if let Some(status) = details_status && status != husage::DetailStatus::Ready {

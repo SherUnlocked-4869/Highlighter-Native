@@ -818,6 +818,9 @@ impl Render for TextInput {
             // or on the text row would cover the parent field's rounded ends.
             .when(!is_composer && embedded.is_none(), |d| {
                 d.bg(crate::home::input_background())
+                    .border_b_1()
+                    .border_color(gpui::transparent_black())
+                    .focus(|v| v.border_color(crate::home::field_focus_color()))
             })
             .line_height(px(if self.compact { 24. } else { 30. }))
             .text_size(px(if self.compact { 13. } else { 16. }))

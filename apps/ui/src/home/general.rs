@@ -2,6 +2,7 @@ use super::*;
 use highlighter_host::settings::{self as prefs, Appearance, Switch};
 use platform_win::locale::{self, Language};
 use std::cell::Cell;
+use crate::tones::{Tones, high_contrast};
 mod skin;
 mod style;
 
@@ -23,7 +24,7 @@ const MODULES: [(Switch, &str, &str); 3] = [
 // The home UI runs in its own GPUI process. All of its subviews use this
 // snapshot, including menus drawn after the parent has returned from render.
 thread_local! {
-    static PALETTE: Cell<Option<(Appearance,bool,style::Overrides)>> = const { Cell::new(None) };
+    static PALETTE: Cell<Option<(Appearance, bool, style::Overrides, Tones)>> = const { Cell::new(None) };
 }
 pub(super) fn apply(theme: Appearance, w: &Window) {
     // Other processes share the native theme, not the home style sheet.
@@ -38,10 +39,10 @@ fn apply_with_style(mut theme: Appearance, w: &Window, sheet: style::Sheet) {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         ),
     };
-    let overrides = sheet.theme(dark);
+    let overrides = if high_contrast() { style::Overrides::default() } else { sheet.theme(dark) };
     theme.accent = overrides.accent.unwrap_or(theme.accent);
     theme.radius = overrides.radius.unwrap_or(theme.radius);
-    PALETTE.set(Some((theme, dark, overrides)));
+    PALETTE.set(Some((theme, dark, overrides, Tones::resolve(dark, theme.accent))));
 }
 pub(super) fn compact() -> bool {
     PALETTE.get().is_some_and(|(a, ..)| a.compact)
@@ -55,43 +56,54 @@ pub(super) fn radius() -> gpui::Pixels {
 fn luma(c: u32) -> u32 {
     ((c >> 16) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000
 }
+pub(super) fn colors() -> Tones {
+    PALETTE.get().map(|(_, _, _, tones)| tones)
+        .unwrap_or_else(|| Tones::resolve(false, 0x155fb0))
+}
+
+pub(super) fn edge(radius_px: f32) -> gpui::Pixels {
+    radius().min(px(radius_px))
+}
+
 pub(super) fn rgb(c: u32) -> gpui::Rgba {
-    let Some((a, dark, overrides)) = PALETTE.get() else {
+    let Some((_, dark, overrides, t)) = PALETTE.get() else {
         return gpui::rgb(c);
     };
-    let color = if let Some(value) = overrides.color(c) {
-        value
-    } else if matches!(c, 0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0) {
-        a.accent
-    } else if !dark {
-        c
-    } else {
-        match c {
-            0xffffff | 0xfcfdff | 0xfafcfe => 0x222c39,
-            0xf7f9fc | 0xeef3f9 => 0x151d27,
-            0xe0ecfa | 0xe5f1ff | 0xe3edf7 | 0xe3edf9 => 0x294768,
-            0xb42318 | 0xb72d28 => 0xff968c,
-            0x36865e => 0x69c99a,
-            0xc17e21 => 0xf2b75c,
-            _ => match luma(c) {
-                238.. => 0x283443,
-                190.. => 0x425267,
-                144.. => 0x71869d,
-                84.. => 0xb1c1d3,
-                _ => 0xe2eaf4,
-            },
-        }
+    if let Some(value) = overrides.color(c) { return gpui::rgb(value); }
+    // Compatibility for existing screens and skin selectors. Use named tones
+    // in new code, especially where foreground and fill used to share a key.
+    let color = match c {
+        0xf7f9fc => t.canvas,
+        0xeef3f9 => t.rail,
+        0xffffff | 0xfcfdff | 0xfafcfe => t.surface,
+        0xf2f6fb | 0xeff3f8 | 0xeaf0f7 | 0xf3f6fa | 0xf4f7fa => t.raised,
+        0x152d47 | 0x20344a | 0x244362 | 0x244363 => t.ink,
+        0x637486 | 0x647487 | 0x486783 | 0x445972 | 0x455d76 | 0x7c899a => t.secondary,
+        0xdfe5ec | 0xe0e6ee | 0xd8e1eb | 0xd7e1ec | 0xd3dfec | 0xd9e2ee => t.divider,
+        0x899aaa | 0xb7c3d2 => t.outline,
+        0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0 => t.primary,
+        0x104f95 => return t.emphasis(false),
+        0xe0ecfa | 0xe5f1ff => t.selected,
+        0xe3edf7 | 0xe3edf9 | 0xe8f1fb | 0xe2e9f2 | 0xf2f7ff => t.hover,
+        0xb42318 | 0xb72d28 | 0xac4240 | 0xad3635 | 0xad342f => t.danger,
+        0xffedea | 0xffedeb => t.danger_soft,
+        0x36865e => t.success,
+        0xc17e21 => t.warning,
+        _ if high_contrast() => if luma(c) > 190 { t.surface } else { t.ink },
+        _ if !dark => c,
+        _ => match luma(c) {
+            238.. => t.raised,
+            190.. => t.divider,
+            144.. => t.outline,
+            84.. => t.secondary,
+            _ => t.ink,
+        },
     };
     gpui::rgb(color)
 }
+
 pub(super) fn on_accent() -> gpui::Rgba {
-    gpui::rgb(
-        if PALETTE.get().is_some_and(|(a, ..)| luma(a.accent) > 150) {
-            0x132338
-        } else {
-            0xffffff
-        },
-    )
+    gpui::rgb(colors().on_primary)
 }
 
 pub(super) struct General {

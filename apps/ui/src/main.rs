@@ -19,6 +19,7 @@ mod qr;
 mod review;
 mod selection;
 mod split;
+mod tones;
 mod window_frame;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,

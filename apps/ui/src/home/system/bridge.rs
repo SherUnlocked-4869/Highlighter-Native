@@ -273,9 +273,8 @@ impl Home {
         let changed = matches!(form.status, Some(Status::Running { port, lan })
             if port != form.saved.port || lan != form.saved.lan);
         let host_button = |id: &'static str, name: &'static str, all: bool| {
-            control(id, name, lan == all)
-                .tab_index(0)
-                .when(busy, |b| b.opacity(0.55).cursor_default())
+            action_button(id, tr(name).into(), lan == all, !busy)
+                .aria_toggled(if lan == all { Toggled::True } else { Toggled::False })
                 .on_click(cx.listener(move |home, _, w, cx| home.bridge_address(all, w, cx)))
         };
         group()
@@ -283,8 +282,8 @@ impl Home {
                 .child(div().flex_1().min_w_0().child(tr(STATUS)).child(note(detail)))
                 .child(note(if form.busy && form.status.is_some() { "正在切换…" } else { state })
                     .text_color(rgb(if running { 0x15803d } else { 0x637486 })))
-                .child(control("proxy-toggle", if running { "停止代理" } else { "启动代理" }, !running)
-                    .tab_index(0).when(busy, |b| b.opacity(0.55).cursor_default())
+                .child(action_button("proxy-toggle",
+                    tr(if running { "停止翻译代理" } else { "启动翻译代理" }).into(), !running, !busy)
                     .on_click(cx.listener(move |home, _, _, cx| {
                         if busy { return; }
                         if running {

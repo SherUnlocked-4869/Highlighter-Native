@@ -119,7 +119,7 @@ impl Home {
                 div().id("open-nav").role(Role::Button).tab_index(0)
                     .aria_label(tr("菜单"))
                     .cursor_pointer().rounded_md().p(px(7.)).child(icon("\u{e700}"))
-                    .hover(|v| v.bg(rgb(0xe0ecfa)))
+                    .hover(|v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                     .focus_visible(|v| v.border_1().border_color(rgb(INK)))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.drawer = !this.drawer;
@@ -166,7 +166,7 @@ impl Home {
     }
 
     pub(super) fn status_rail(&self, w: &Window, cx: &mut Context<Self>) -> Div {
-        if !matches!(self.page, 0 | 3 | 4) {
+        if !matches!(self.page, 0 | 3 | 4) || (self.page == 3 && self.tab == 2) {
             return div();
         }
         let narrow = crate::window_frame::breakpoint_width(w) < px(960.);
@@ -262,7 +262,7 @@ impl Home {
         let (cmd, name, detail, mark) = command;
         let shortcuts = self.tab == SHORTCUTS_TAB;
         let row = div().flex_none().flex().items_center().gap(px(6.))
-            .min_h(px(if general::compact() { 40. } else { 52. }))
+            .min_h(px(if general::compact() { 44. } else { 54. }))
             .px(px(6.)).py(px(4.)).rounded(px(7.)).border_1()
             .border_color(gpui::transparent_black()).text_size(px(14.));
         let row = self.spot(name, row);
@@ -277,7 +277,7 @@ impl Home {
                 .aria_label(format!("{label} · {}", tr(detail)))
                 .tab_index(0)
                 .flex_1().min_w_0().min_h(px(34.)).flex().items_center().gap(px(8.))
-                .py(px(4.)).px(px(6.)).rounded(px(6.)).cursor_pointer()
+                .py(px(4.)).px(px(6.)).rounded(general::edge(6.)).cursor_pointer()
                 .hover(|v| v.bg(rgb(0xe0ecfa)))
                 .focus_visible(|d| d.border_2().border_color(rgb(INK)))
                 .child(mark)
@@ -314,7 +314,7 @@ impl Home {
 
     pub(super) fn quick_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let width = f32::from(crate::window_frame::breakpoint_width(w));
-        let wide = width - navigation::sidebar_width(width) - 48. >= platform_win::locale::pick(680., 820., 680.);
+        let wide = width - navigation::sidebar_width(width) - 48. >= platform_win::locale::pick(740., 880., 740.);
         let shortcuts = self.tab == SHORTCUTS_TAB;
         let description = if shortcuts {
             "点击右侧按键框后录入组合键（输入法组合键等无效按键会被忽略），右键可清除。红色警告表示快捷键冲突或不可用。"

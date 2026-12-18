@@ -114,7 +114,7 @@ impl General {
         let skin = &self.skin;
         skin.image
             .as_ref()
-            .filter(|_| skin.opacity > 0)
+            .filter(|_| skin.opacity > 0 && !super::high_contrast())
             .map(|image| {
                 div()
                     .absolute()
@@ -133,7 +133,7 @@ impl General {
 
     pub(in crate::home) fn surface(&self, color: u32) -> gpui::Rgba {
         let mut fill = rgb(color);
-        if self.skin.image.is_some() && self.skin.opacity > 0 {
+        if self.skin.image.is_some() && self.skin.opacity > 0 && !super::high_contrast() {
             fill.a = 0.9;
         }
         fill

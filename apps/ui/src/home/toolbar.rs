@@ -29,7 +29,7 @@ pub(super) fn entry(last: bool) -> Div {
 }
 
 pub(super) fn heading(label: &'static str) -> Div {
-    title(label).text_size(px(17.)).mt(px(14.)).mb(px(4.))
+    title(label).mt(px(12.)).mb(px(4.))
 }
 
 #[derive(Clone)]

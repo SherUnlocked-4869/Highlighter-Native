@@ -230,6 +230,9 @@ fn icon(text: &'static str) -> Div {
         .text_color(rgb(0x486783))
         .child(text)
 }
+pub(crate) fn field_focus_color() -> gpui::Rgba {
+    gpui::rgb(general::colors().link)
+}
 pub(crate) fn input_background() -> gpui::Rgba {
     rgb(0xffffff)
 }
@@ -256,64 +259,131 @@ impl From<gpui::SharedString> for NoteText {
 }
 pub(crate) fn note(text: impl Into<NoteText>) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(px(13.))
         .text_color(rgb(0x637486))
         .child(text.into().0)
 }
 pub(crate) fn control(
     id: impl Into<gpui::ElementId>,
     text: &'static str,
+    primary: bool,
+) -> Stateful<Div> {
+    action_button(id, tr(text).into(), primary, true)
+}
+
+fn action_button(
+    id: impl Into<gpui::ElementId>,
+    text: gpui::SharedString,
+    primary: bool,
     enabled: bool,
 ) -> Stateful<Div> {
-    let text = tr(text);
-    div()
+    let t = general::colors();
+    let button = div()
         .id(id)
         .role(Role::Button)
-        .aria_label(text)
-        .cursor_pointer()
+        .aria_label(text.clone())
         .flex()
         .items_center()
         .justify_center()
-        .h(px(30.))
+        .h(px(if general::compact() { 28. } else { 32. }))
         .px(px(12.))
-        .rounded_md()
-        .text_size(px(12.5))
+        .rounded(general::edge(6.))
+        .text_size(px(13.))
         .border_1()
-        .text_color(if enabled {
-            general::on_accent()
-        } else {
-            rgb(0x244362)
-        })
-        .bg(rgb(if enabled { 0x155fb0 } else { 0xfafcfe }))
-        .border_color(rgb(if enabled { 0x155fb0 } else { 0xd7e1ec }))
-        .hover(move |v| v.bg(rgb(if enabled { 0x104f95 } else { 0xe3edf7 })))
-        .child(text)
+        .child(text);
+    if !enabled {
+        return button.cursor_default().bg(gpui::rgb(t.raised)).text_color(rgb(0x637486))
+            .border_color(rgb(0xe0e6ee));
+    }
+    button
+        .tab_index(0)
+        .cursor_pointer()
+        .text_color(if primary { general::on_accent() } else { rgb(0x20344a) })
+        .bg(rgb(if primary { 0x155fb0 } else { 0xfafcfe }))
+        .border_color(gpui::rgb(if primary { t.primary } else { t.outline }))
+        .hover(move |v| v.bg(if primary { t.emphasis(false) } else { gpui::rgb(t.hover) }))
+        .active(move |v| v.bg(if primary { t.emphasis(true) } else { gpui::rgb(t.pressed) }))
+        .focus_visible(move |v| v.border_color(gpui::rgb(if primary { t.on_primary } else { t.ink })))
 }
+
+#[derive(gpui::IntoElement)]
+struct SwitchTrack(bool);
+
+struct Slide {
+    from: f32,
+    value: f32,
+    target: f32,
+    start: std::time::Instant,
+}
+
+impl gpui::RenderOnce for SwitchTrack {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let target = if self.0 { 1. } else { 0. };
+        let now = std::time::Instant::now();
+        // The parent switch already has its own stable ID. A newly visible
+        // switch starts at rest and a reversal starts at the current position.
+        let position = w.with_global_id("switch-thumb".into(), |id, w| {
+            w.with_element_state(id, |state: Option<Slide>, w| {
+                let mut state = state.unwrap_or(Slide { from: target, value: target, target, start: now });
+                if state.target != target {
+                    state.from = state.value;
+                    state.target = target;
+                    state.start = now;
+                }
+                if cx.reduce_motion() {
+                    state.value = target;
+                } else if state.value != target {
+                    let t = (now.duration_since(state.start).as_secs_f32() / 0.110).min(1.);
+                    if t < 1. {
+                        let eased = t * t * (3. - 2. * t);
+                        state.value = state.from + (target - state.from) * eased;
+                        w.request_animation_frame();
+                    } else {
+                        state.value = target;
+                    }
+                }
+                (state.value, state)
+            })
+        });
+        let t = general::colors();
+        let track = gpui::rgb(t.outline).blend(gpui::rgb(t.primary).alpha(position));
+        div().relative().w(px(36.)).h(px(20.)).rounded_full().bg(track)
+            .child(div().absolute().top(px(2.)).left(px(2. + 16. * position))
+                .size(px(16.)).rounded_full()
+                .bg(if self.0 { general::on_accent() } else { gpui::rgb(t.surface) }))
+    }
+}
+
 fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(tr(name))
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .tab_index(0)
         .cursor_pointer()
+        .flex_none()
         .flex()
         .items_center()
+        .justify_center()
         .rounded_full()
-        .w(px(36.))
-        .h(px(21.))
-        .px(px(3.))
-        .when(on, |v| v.justify_end())
-        .bg(rgb(if on { 0x155fb0 } else { 0xb7c3d2 }))
-        .child(div().size(px(15.)).rounded_full().bg(gpui::rgb(0xffffff)))
-        .flex_none()
+        .w(px(44.))
+        .h(px(28.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .hover(|d| d.bg(rgb(0xe3edf7)))
+        .active(|d| d.bg(gpui::rgb(general::colors().pressed)))
+        .focus_visible(|d| d.border_color(rgb(0x20344a)))
+        .child(SwitchTrack(on))
 }
+
 fn row() -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
-        .min_h(px(if general::compact() { 38. } else { 48. }))
-        .px(px(10.))
+        .min_h(px(if general::compact() { 44. } else { 56. }))
+        .px(px(16.))
         .py(px(5.))
         .flex_none()
         .rounded(general::radius())
@@ -326,7 +396,7 @@ pub(crate) fn title(text: &'static str) -> Div {
         .mt(px(12.))
         .mb(px(6.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_size(px(14.))
+        .text_size(px(15.))
         .child(tr(text))
 }
 impl Home {
@@ -877,7 +947,6 @@ impl Render for Home {
         let rail_width = navigation::sidebar_width(width);
         self.drawer &= rail_width == 0. && !editing;
         let drawer = self.drawer;
-        let usage_overview = self.page == 9 && self.usage.as_ref().is_some_and(|usage| usage.read(cx).hide_heading());
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
             .flex_1()
@@ -890,13 +959,13 @@ impl Render for Home {
             .when_some(self.settings_scroll(), |page, scroll| {
                 page.track_scroll(scroll)
             })
-            .p(px(if editing { 14. } else if self.page == 9 { 18. } else { 24. }));
-        if !usage_overview && !matches!(self.page, 11 | BATTERY_PAGE) {
+            .p(px(if editing { 14. } else if self.page == 9 || width < 800. { 18. } else { 24. }));
+        if !matches!(self.page, 11 | BATTERY_PAGE) {
             page = page.child(
                 div()
                     .flex().items_center().justify_between()
                     .mb(px(8.))
-                    .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
+                    .child(div().text_size(px(if width < 800. { 22. } else { 24. })).font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
                     .when(self.page == 0 && self.tab != SHORTCUTS_TAB, |d| d.child(
                         control("manage-shortcuts", "管理快捷键", false)
                             .tab_index(0)
@@ -934,6 +1003,7 @@ impl Render for Home {
             .size_full()
             .flex()
             .flex_col()
+            .font_family("Segoe UI Variable Text")
             .text_size(px(13.))
             .bg(rgb(0xf7f9fc))
             .text_color(rgb(0x152d47))
@@ -1018,10 +1088,11 @@ impl Render for Home {
                                         .px(px(10.))
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)))
+                                        .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                                         .hover(|v| v.bg(rgb(0xe8f1fb)))
                                         .child(div().flex_1().min_w_0().text_ellipsis().child(tr(hit.caption)))
-                                        .child(note(hit.path()).max_w(px(208.)).text_ellipsis())
+                                        .child(note(hit.path()).max_w(px(208.)).text_ellipsis()
+                                            .when(i == self.active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             this.open_hit(hit.route.0, hit.route.1, hit.caption, w, cx)
                                         }))

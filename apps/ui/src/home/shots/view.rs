@@ -488,7 +488,8 @@ impl Render for Gallery {
                 })),
             )
             .child(
-                button("clear-gallery", "清空截图历史")
+                action_button("clear-gallery", tr("清空截图历史").into(), false,
+                    !self.busy && !self.loading && !self.items.is_empty())
                     .when(target == Some("清空截图历史"), |d| d.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd)))
                     .text_color(rgb(0xac4240))
                     .on_click(cx.listener(|this, _, w, cx| this.remove(this.items.clone(), w, cx))),
@@ -621,7 +622,7 @@ impl Render for Gallery {
                 )
             })
             .when(!self.message.is_empty(), |v| {
-                v.child(note(platform_win::locale::tr_error(&self.message)))
+                v.child(enter(note(platform_win::locale::tr_error(&self.message)), "gallery-feedback", Effect::Feedback))
             });
         div()
             .relative()
