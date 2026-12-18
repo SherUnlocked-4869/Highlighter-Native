@@ -2,7 +2,7 @@
 
 **下一项任务**　用户在普通截图里框好区域，点击工具栏「区域录制」，直接录下该位置后续发生的桌面变化。停止后，能从现有「录屏 → 最近录制」打开 WebM。**全程只框选一次，任何失败都不能扩大录制范围或改录其他屏幕。**
 
-> **接手结果（2026-12-17）**：已按本文在 Highlighter-Native 完成区域录制的源码闭环。本地提交 `b1a7f03`、`1c5aa3e`、`13a8b4b`、`b396a7d`、`186f027`；未推送、未实机验证；已纳入 2026-12-17 23:38 重制的 0.9.3 Setup（32,126,303 字节、SHA-256 `1cd39c52…`）。实现、检查与待确认项见 [docs/handoff.md#region-recording-delivery](handoff.md#region-recording-delivery) 和 [docs/progress.md](progress.md)。以下保留原始交接与验收建议。
+> **接手结果（2026-12-17）**：已按本文在 Highlighter-Native 完成区域录制的源码闭环。本地提交 `b1a7f03`、`1c5aa3e`、`13a8b4b`、`b396a7d`、`186f027`；已推送并纳入 0.9.3 Setup（2026-12-17 23:38 与 2026-12-18 08:55 重制）；23:43–23:58 首轮实机验证核心流程通过，其余待确认。实现、检查与待确认项见 [docs/handoff.md#region-recording-delivery](handoff.md#region-recording-delivery) 和 [docs/progress.md](progress.md)。以下保留原始交接与验收建议。
 
 **完成后继续**　按[后续开发清单](development-roadmap.md)接手 P0-1 窗口录制。
 ## 可直接发给 DeepSeek

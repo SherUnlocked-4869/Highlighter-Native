@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · 在 183a2c6 上重新构建 0.9.3 Setup
+
+按用户「构建setup安装包」在已同步的 `183a2c6` 上集中离线 Release 编译四个入口并制包，版本号仍为 0.9.3；未运行测试/CI，未启动应用或安装程序，未推送。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-18 08:55` · **32,134,143 字节** · 未签名。SHA-256 `bdc03fedce894feda612c7640bd1c321e0fcb5993b850cc315039810847d5208`，与同名校验文件一致；ProductVersion 0.9.3 / FileVersion 0.9.3.0。
+- 离线 Release 编译 `highlighter-native`、`highlighter-host`、`selection-toolbar`（`paste-lab`）与独立工作区 `highlighter-ocr`。`tools/setup/build.ps1 -VerifyPayload` 用 7-Zip 解包并核对 **14 项载荷哈希** 通过；第三方声明 **284 个 crate、210 份文本**，geo-types v0.7.19 与 seahash v4.1.0 仍缺独立许可文件。
+- 程序源码未变（`186f027` 之后只有文档提交），新包含当前 `183a2c6` 的交接与开发清单。**制包前本机 `dist/` 中实际存在的 0.9.3 包是 19:00 的 `218b0c1` 版本**（31,772,243 字节、摘要 `d7a1ab5d…`），已原样移存 `dist/history/0.9.3-218b0c1/`；交接文档记载的 20:01 `51dd551` 与 23:38 包在本机未找到，未补造记录。
+- **待确认**：新包未安装、未实机验证；区域录制、本地搜索、录屏与其他页面的实机行为仍待用户确认。
+
 ## 2026-12-17 23:43–23:58 · 区域录制首轮实机验证
 
 用户安装 23:38 重制的 0.9.3 Setup 并授权用主屏/副屏实际验证。实际使用安装后的 highlighter-host（pid 33212）与 highlighter-native 主窗，未改代码、未重装。
