@@ -229,11 +229,11 @@ impl Page {
 
     pub(super) fn storage_card(&self, cx: &mut Context<Self>) -> Div {
         self.spot("保存位置", toolbar::group().py(px(14.)).gap(px(10.)))
-            .child(note(
+            .child(row().child(badge("MP4")).child(note(
                 host_recording::output_dir(&self.settings)
                     .to_string_lossy()
                     .into_owned(),
-            ))
+            )))
             .child(
                 row()
                     .child(

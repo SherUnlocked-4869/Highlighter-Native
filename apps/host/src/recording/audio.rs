@@ -547,7 +547,7 @@ fn write_silence(file: &mut File, data_len: &mut u64, bytes: usize) -> Result<()
 }
 
 /// Mix the retained tracks to 48 kHz stereo with per-track gain, a shared
-/// limiter and libvorbis, copying the already encoded video stream.
+/// limiter and AAC, copying the H.264 stream. Only legacy recovery uses Vorbis.
 pub(super) fn mux(ffmpeg: &Path, video: &Path, tracks: &[MixTrack], output: &Path) -> bool {
     if tracks.is_empty() {
         return false;
@@ -556,26 +556,21 @@ pub(super) fn mux(ffmpeg: &Path, video: &Path, tracks: &[MixTrack], output: &Pat
     let mut command = Command::new(ffmpeg);
     command
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-abort_on", "empty_output_stream"])
         .arg("-i")
         .arg(video);
     for track in tracks {
         command.arg("-i").arg(&track.path);
     }
+    command.args([
+        "-filter_complex", &filter, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy",
+    ]);
+    if output.extension().is_some_and(|ext| ext == "webm") {
+        command.args(["-c:a", "libvorbis", "-q:a", "5"]);
+    } else {
+        command.args(["-c:a", "aac", "-b:a", "160k"]);
+    }
     command
-        .args([
-            "-filter_complex",
-            &filter,
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "libvorbis",
-            "-q:a",
-            "5",
-        ])
         .arg(output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

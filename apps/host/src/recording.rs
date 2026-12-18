@@ -63,8 +63,8 @@ pub const ERROR_WINDOW_MINIMIZED: u8 = 8;
 pub const ERROR_WINDOW_RESIZED: u8 = 9;
 pub const ERROR_WINDOW_BLOCKED: u8 = 10;
 pub const ERROR_DISK: u8 = 11;
-pub const ERROR_ENCODER_VPX: u8 = 12;
-pub const ERROR_ENCODER_VORBIS: u8 = 13;
+pub const ERROR_ENCODER_H264: u8 = 12;
+pub const ERROR_ENCODER_AAC: u8 = 13;
 pub const AUDIO_TRACK_SYSTEM: u8 = 1;
 pub const AUDIO_TRACK_MIC: u8 = 2;
 pub const AUDIO_WARNING_SYSTEM_FAILED: u8 = 1;
@@ -73,7 +73,8 @@ pub const AUDIO_WARNING_ALL_FAILED: u8 = 3;
 pub const AUDIO_WARNING_MIX_FAILED: u8 = 4;
 pub const AUDIO_WARNING_MUX_FAILED: u8 = 5;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const VIDEO_PART_NAME: &str = "video.part";
+const VIDEO_PART_NAME: &str = "video.mp4.part";
+const LEGACY_VIDEO_PART_NAME: &str = "video.part";
 const META_NAME: &str = "meta.txt";
 const RECOVERED_MARKER: &str = "recovered.txt";
 const RECORDING_TMP_DIR: &str = ".recording";
@@ -165,8 +166,8 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_WINDOW_RESIZED => "录制窗口尺寸已变化，录制已结束",
         ERROR_WINDOW_BLOCKED => "所选窗口无法捕获（可能已禁止捕获或受保护）",
         ERROR_DISK => "无法写入录制文件（磁盘空间不足或路径不可写）",
-        ERROR_ENCODER_VPX => "FFmpeg 缺少 VP8（libvpx）视频编码支持，请更换完整版 FFmpeg",
-        ERROR_ENCODER_VORBIS => "FFmpeg 缺少 Vorbis（libvorbis）音频编码支持，请关闭声音录制或更换完整版 FFmpeg",
+        ERROR_ENCODER_H264 => "FFmpeg 缺少 H.264（libx264）视频编码支持，请更换完整版 FFmpeg",
+        ERROR_ENCODER_AAC => "FFmpeg 缺少 AAC 音频编码支持，请关闭声音录制或更换完整版 FFmpeg",
         _ => "录制失败",
     }
 }
@@ -224,15 +225,11 @@ struct RegionPlan {
 
 /// Prepared value passed from the screenshot thread to `start_region`
 /// without re-reading the selection or settings after the window is hidden.
-struct Encoder {
-    path: PathBuf,
-    vorbis: bool,
-}
 pub(crate) struct RegionStart {
     target: RegionTarget,
     plan: RegionPlan,
     settings: RecordingSettings,
-    ffmpeg: Encoder,
+    ffmpeg: PathBuf,
     output: PathBuf,
     host: usize,
     token: usize,
@@ -811,10 +808,10 @@ pub fn output_dir(settings: &RecordingSettings) -> PathBuf {
     }
 }
 // A custom destination may contain unrelated videos. Only import names
-// produced by output_file_path / recovered_file_name, never arbitrary WebM.
+// produced by output_file_path / recovered_file_name, never arbitrary videos.
 fn visible_recording_name(name: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    if !ext.eq_ignore_ascii_case("webm") { return false; }
+    if !ext.eq_ignore_ascii_case("mp4") && !ext.eq_ignore_ascii_case("webm") { return false; }
     let mut fields = stem.split('-');
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     if fields.next() != Some("录屏")
@@ -831,11 +828,11 @@ fn visible_recording_name(name: &str) -> bool {
         _ => false,
     }
 }
-fn recovered_file_name(stem: &str, suffix: u32) -> String {
+fn recovered_file_name(stem: &str, suffix: u32, extension: &str) -> String {
     if suffix <= 1 {
-        format!("{stem}-recovered.webm")
+        format!("{stem}-recovered.{extension}")
     } else {
-        format!("{stem}-recovered-{suffix}.webm")
+        format!("{stem}-recovered-{suffix}.{extension}")
     }
 }
 fn session_directory(output: &Path) -> Option<PathBuf> {
@@ -911,6 +908,17 @@ fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u32) {
     }
     (system, microphone, mode, width, height)
 }
+// Recovery copies the original video stream. Keep old VP8 sessions in WebM
+// even if their metadata was never written or is incomplete.
+fn session_video(dir: &Path) -> Option<(PathBuf, &'static str)> {
+    for (name, extension) in [(VIDEO_PART_NAME, "mp4"), (LEGACY_VIDEO_PART_NAME, "webm")] {
+        let path = dir.join(name);
+        if path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return Some((path, extension));
+        }
+    }
+    None
+}
 fn pending_sessions_in(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -921,11 +929,7 @@ fn pending_sessions_in(root: &Path) -> Vec<PathBuf> {
         if !path.is_dir() || path.join(RECOVERED_MARKER).is_file() {
             continue;
         }
-        let video = path.join(VIDEO_PART_NAME);
-        if fs::metadata(&video)
-            .map(|meta| meta.is_file() && meta.len() > 0)
-            .unwrap_or(false)
-        {
+        if session_video(&path).is_some() {
             sessions.push(path);
         }
     }
@@ -940,14 +944,23 @@ pub fn recovery_pending(settings: &RecordingSettings) -> usize {
     pending_sessions_in(&dir.join(RECOVERY_DIR)).len()
         + pending_sessions_in(&dir.join(RECORDING_TMP_DIR)).len()
 }
-fn unique_recovered_path(dir: &Path, stem: &str) -> PathBuf {
+fn unique_recovered_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
     let mut suffix = 1u32;
-    let mut path = dir.join(recovered_file_name(stem, suffix));
+    let mut path = dir.join(recovered_file_name(stem, suffix, extension));
     while path.exists() {
         suffix += 1;
-        path = dir.join(recovered_file_name(stem, suffix));
+        path = dir.join(recovered_file_name(stem, suffix, extension));
     }
     path
+}
+// Keep in-progress muxes out of history. A different process can create
+// the chosen filename while we're recording, so never replace it on publish.
+fn publish_media(source: &Path, output: &Path) -> bool {
+    let from: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = output.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0
+    }
 }
 fn remux_video(ffmpeg: &Path, video: &Path, output: &Path) -> bool {
     let status = Command::new(ffmpeg)
@@ -957,12 +970,14 @@ fn remux_video(ffmpeg: &Path, video: &Path, output: &Path) -> bool {
             "-loglevel",
             "error",
             "-nostdin",
+            "-abort_on",
+            "empty_output_stream",
             "-fflags",
             "+genpts",
             "-i",
         ])
         .arg(video)
-        .args(["-map", "0:v:0", "-c:v", "copy", "-f", "webm"])
+        .args(["-map", "0:v:0", "-c:v", "copy"])
         .arg(output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1030,14 +1045,14 @@ fn prepare_recoverable_wav(session_dir: &Path, source: &Path) -> Option<(PathBuf
     Some((copy_path, true))
 }
 fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool {
-    let video = session_dir.join(VIDEO_PART_NAME);
-    if !video.is_file() || fs::metadata(&video).map(|meta| meta.len() == 0).unwrap_or(true) {
+    let Some((video, extension)) = session_video(session_dir) else {
         return false;
-    }
+    };
     let Some(stem) = session_dir.file_name().map(|name| name.to_string_lossy().into_owned()) else {
         return false;
     };
-    let output = unique_recovered_path(output_dir, &stem);
+    let destination = unique_recovered_path(output_dir, &stem, extension);
+    let output = unique_recovered_path(session_dir, &stem, extension);
     let (system_gain, microphone_gain, mode, width, height) = read_session_info(session_dir);
     let mut tracks: Vec<audio::MixTrack> = Vec::new();
     let mut temporary = Vec::new();
@@ -1061,13 +1076,11 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
     let mut used_mask = 0u8;
     if !tracks.is_empty() {
         let all_mask = tracks.iter().fold(0u8, |mask, track| mask | track.source.bit());
-        let _ = fs::remove_file(&output);
         if audio::mux(ffmpeg, &video, &tracks, &output) {
             ok = true;
             used_mask = all_mask;
         } else if tracks.len() > 1 {
             for track in &tracks {
-                let _ = fs::remove_file(&output);
                 if audio::mux(ffmpeg, &video, std::slice::from_ref(track), &output) {
                     ok = true;
                     used_mask = track.source.bit();
@@ -1076,23 +1089,23 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
             }
         }
     }
-    if used_mask != 0 {
-        projects::retain_tracks(&output, &tracks, used_mask);
+    if !ok {
+        ok = remux_video(ffmpeg, &video, &output);
+        used_mask = 0;
+    }
+    let published = ok && publish_media(&output, &destination);
+    if published && used_mask != 0 {
+        projects::retain_tracks(&destination, &tracks, used_mask);
     }
     for copy in &temporary {
         let _ = fs::remove_file(copy);
     }
-    if !ok {
-        let _ = fs::remove_file(&output);
-        ok = remux_video(ffmpeg, &video, &output);
-        used_mask = 0;
-    }
-    if !ok {
+    if !published {
         let _ = fs::remove_file(&output);
         return false;
     }
-    let _ = fs::write(session_dir.join(RECOVERED_MARKER), output.to_string_lossy().as_bytes());
-    record_recovered_project(session_dir, &output, tracks_from_mask(used_mask), &mode, width, height);
+    let _ = fs::write(session_dir.join(RECOVERED_MARKER), destination.to_string_lossy().as_bytes());
+    record_recovered_project(session_dir, &destination, tracks_from_mask(used_mask), &mode, width, height);
     true
 }
 // Requests are serialized on the host window thread. Return immediately and
@@ -1125,7 +1138,7 @@ pub(crate) fn begin_recovery() -> bool {
     true
 }
 
-/// Recover interrupted session material into new WebM files without
+/// Recover interrupted session material into new MP4 or legacy WebM files without
 /// overwriting the source material. Only the host calls this while idle.
 fn recover() -> Result<(usize, usize), &'static str> {
     if status().active() {
@@ -1138,7 +1151,7 @@ fn recover() -> Result<(usize, usize), &'static str> {
     if sessions.is_empty() {
         return Ok((0, 0));
     }
-    let ffmpeg = find_ffmpeg().map_err(error_key)?.path;
+    let ffmpeg = find_ffmpeg(None).map_err(error_key)?;
     let mut recovered = 0usize;
     let mut failed = 0usize;
     for session in sessions {
@@ -1190,10 +1203,10 @@ fn output_file_path(dir: &Path) -> PathBuf {
         "录屏-{:04}{:02}{:02}-{:02}{:02}{:02}",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
     );
-    let mut path = dir.join(format!("{stem}.webm"));
+    let mut path = dir.join(format!("{stem}.mp4"));
     let mut suffix = 1u32;
     while path.exists() {
-        path = dir.join(format!("{stem}-{suffix}.webm"));
+        path = dir.join(format!("{stem}-{suffix}.mp4"));
         suffix += 1;
     }
     path
@@ -1209,8 +1222,8 @@ pub fn open_output_dir(settings: &RecordingSettings) -> Result<(), &'static str>
     if result as isize > 32 { Ok(()) } else { Err("无法打开录制保存目录") }
 }
 fn parse_ffmpeg_encoders(output: &str) -> (bool, bool) {
-    let mut vpx = false;
-    let mut vorbis = false;
+    let mut h264 = false;
+    let mut aac = false;
     for line in output.lines() {
         let mut parts = line.split_whitespace();
         let Some(flags) = parts.next() else { continue };
@@ -1218,13 +1231,13 @@ fn parse_ffmpeg_encoders(output: &str) -> (bool, bool) {
         if flags.len() != 6 || !flags.chars().all(|c| "VASFXBD.".contains(c)) {
             continue;
         }
-        if name == "libvpx" {
-            vpx = true;
-        } else if name == "libvorbis" {
-            vorbis = true;
+        if flags.starts_with('V') && name == "libx264" {
+            h264 = true;
+        } else if flags.starts_with('A') && name == "aac" {
+            aac = true;
         }
     }
-    (vpx, vorbis)
+    (h264, aac)
 }
 /// Read only one bounded stream while the worker enforces a process deadline.
 /// FFmpeg's metadata-only invocation exits nonzero but still returns useful stderr.
@@ -1289,9 +1302,9 @@ fn probe_ffmpeg(path: &Path) -> Option<(bool, bool)> {
     Some(parse_ffmpeg_encoders(&String::from_utf8_lossy(&bytes)))
 }
 /// Prefer an encoder beside the executable (or in its tools folder), then
-/// fall back to PATH. Every candidate must provide the libvpx encoder; the
-/// libvorbis capability is reported so audio requests get a specific error.
-fn find_ffmpeg() -> Result<Encoder, u8> {
+/// fall back to PATH. Only new recordings require the MP4 encoders. Playback,
+/// stream-copy recovery and independently checked exports can use other builds.
+fn find_ffmpeg(settings: Option<&RecordingSettings>) -> Result<PathBuf, u8> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -1303,17 +1316,26 @@ fn find_ffmpeg() -> Result<Encoder, u8> {
         }
     }
     candidates.push(PathBuf::from("ffmpeg"));
-    let mut vpx_missing = false;
+    let mut error = ERROR_NO_ENCODER;
     for candidate in candidates {
-        let Some((vpx, vorbis)) = probe_ffmpeg(&candidate) else {
+        let Some((h264, aac)) = probe_ffmpeg(&candidate) else {
             continue;
         };
-        if vpx {
-            return Ok(Encoder { path: candidate, vorbis });
+        if let Some(settings) = settings {
+            if !h264 {
+                if error == ERROR_NO_ENCODER {
+                    error = ERROR_ENCODER_H264;
+                }
+                continue;
+            }
+            if (settings.audio_system || settings.audio_microphone) && !aac {
+                error = ERROR_ENCODER_AAC;
+                continue;
+            }
         }
-        vpx_missing = true;
+        return Ok(candidate);
     }
-    Err(if vpx_missing { ERROR_ENCODER_VPX } else { ERROR_NO_ENCODER })
+    Err(error)
 }
 fn set_error(code: u8) {
     if let Ok(mut status) = recorder().status.lock() {
@@ -1363,7 +1385,7 @@ fn spawn_worker(
     rec: &'static Recorder,
     target: RunTarget,
     settings: RecordingSettings,
-    ffmpeg: Option<Encoder>,
+    ffmpeg: Option<PathBuf>,
     output: PathBuf,
 ) -> Result<(), &'static str> {
     let mode = target.mode();
@@ -1495,10 +1517,7 @@ pub(crate) fn prepare_region(
     if fs::create_dir_all(&dir).is_err() {
         return Err("无法创建录制保存目录");
     }
-    let ffmpeg = find_ffmpeg().map_err(error_key)?;
-    if (settings.audio_system || settings.audio_microphone) && !ffmpeg.vorbis {
-        return Err(error_key(ERROR_ENCODER_VORBIS));
-    }
+    let ffmpeg = find_ffmpeg(Some(&settings)).map_err(error_key)?;
     let output = output_file_path(&dir);
     Ok(RegionStart { target, plan, settings, ffmpeg, output, host, token })
 }
@@ -1730,18 +1749,14 @@ fn run_recording(
     target: &RunTarget,
     settings: RecordingSettings,
     output: PathBuf,
-    ffmpeg: Option<Encoder>,
+    ffmpeg: Option<PathBuf>,
 ) -> Result<RecordOutcome, u8> {
     let rec = recorder();
     let stop = rec.stop.clone();
-    let encoder = match ffmpeg {
-        Some(encoder) => encoder,
-        None => find_ffmpeg()?,
+    let ffmpeg = match ffmpeg {
+        Some(path) => path,
+        None => find_ffmpeg(Some(&settings))?,
     };
-    if (settings.audio_system || settings.audio_microphone) && !encoder.vorbis {
-        return Err(ERROR_ENCODER_VORBIS);
-    }
-    let ffmpeg = encoder.path;
     // Countdown is interruptible by the Stop button and never creates a file.
     for remaining in (1..=settings.countdown).rev() {
         if let Ok(mut status) = rec.status.lock() {
@@ -1963,9 +1978,9 @@ fn run_recording(
     };
     let fps = settings.frame_rate.max(1);
     let crf = match settings.quality.as_str() {
-        "ultra" => "20",
-        "high" => "28",
-        _ => "34",
+        "ultra" => "18",
+        "high" => "23",
+        _ => "28",
     };
     let session_dir = match session_directory(&output) {
         Some(dir) => dir,
@@ -2004,6 +2019,8 @@ fn run_recording(
     let system_wav = session_dir.join("system.audio.wav");
     let mic_wav = session_dir.join("mic.audio.wav");
     let video_path = session_dir.join(VIDEO_PART_NAME);
+    // Keep completed fragments recoverable even if the encoder never gets
+    // EOF. Finalization copies H.264 packets into a regular MP4 without loss.
     let args = vec![
         "-y".to_owned(),
         "-hide_banner".to_owned(),
@@ -2021,26 +2038,28 @@ fn run_recording(
         "pipe:0".to_owned(),
         "-an".to_owned(),
         "-c:v".to_owned(),
-        "libvpx".to_owned(),
-        "-b:v".to_owned(),
-        "0".to_owned(),
+        "libx264".to_owned(),
+        "-preset".to_owned(),
+        "ultrafast".to_owned(),
+        "-tune".to_owned(),
+        "zerolatency".to_owned(),
         "-crf".to_owned(),
         crf.to_owned(),
-        "-deadline".to_owned(),
-        "realtime".to_owned(),
-        "-cpu-used".to_owned(),
-        "8".to_owned(),
         "-g".to_owned(),
         fps.saturating_mul(2).to_string(),
         "-pix_fmt".to_owned(),
         "yuv420p".to_owned(),
+        "-movflags".to_owned(),
+        "+frag_keyframe+empty_moov+default_base_moof".to_owned(),
+        "-flush_packets".to_owned(),
+        "1".to_owned(),
         "-f".to_owned(),
-        "webm".to_owned(),
-        video_path.to_string_lossy().into_owned(),
+        "mp4".to_owned(),
     ];
     let mut command = Command::new(&ffmpeg);
     command
         .args(&args)
+        .arg(&video_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -2059,7 +2078,6 @@ fn run_recording(
         let _ = child.kill();
         let _ = child.wait();
         let _ = capture.join();
-        let _ = fs::remove_file(&output);
         discard_session(&session_dir);
         return Err(ERROR_ENCODER);
     };
@@ -2320,7 +2338,6 @@ fn run_recording(
         }
     }
     if rec.discard.load(Ordering::Acquire) {
-        let _ = fs::remove_file(&output);
         discard_session(&session_dir);
         return Ok(RecordOutcome::Cancelled);
     }
@@ -2336,12 +2353,10 @@ fn run_recording(
         } else {
             discard_session(&session_dir);
         }
-        let _ = fs::remove_file(&output);
         return Err(code);
     }
     if frames_written == 0 {
         discard_session(&session_dir);
-        let _ = fs::remove_file(&output);
         if let Some(code) = interrupt {
             return Err(code);
         }
@@ -2360,14 +2375,13 @@ fn run_recording(
                 .fold(0u8, |mask, track| mask | track.source.bit());
             record_interrupted_project(&session, elapsed, tracks_from_mask(mask), target.mode(), width_u32, height_u32);
         }
-        let _ = fs::remove_file(&output);
         return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
     }
     if !video_path.is_file() || fs::metadata(&video_path).map_or(true, |m| m.len() == 0) {
         discard_session(&session_dir);
-        let _ = fs::remove_file(&output);
         return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
     }
+    let muxed = session_dir.join("completed.mp4");
     let mut audio_report = AudioOutcome::reported(0, 0);
     let mut finalized_with_audio = false;
     if audio_enabled {
@@ -2376,14 +2390,12 @@ fn run_recording(
             .fold(0, |mask, track| mask | track.source.bit());
         audio_report = AudioOutcome::reported(0, capture_warning(failed_capture, available));
         if !ready_tracks.is_empty() {
-            let _ = fs::remove_file(&output);
-            if audio::mux(&ffmpeg, &video_path, &ready_tracks, &output) {
+            if audio::mux(&ffmpeg, &video_path, &ready_tracks, &muxed) {
                 audio_report.tracks = available;
                 finalized_with_audio = true;
             } else if ready_tracks.len() > 1 {
                 for track in &ready_tracks {
-                    let _ = fs::remove_file(&output);
-                    if audio::mux(&ffmpeg, &video_path, std::slice::from_ref(track), &output) {
+                    if audio::mux(&ffmpeg, &video_path, std::slice::from_ref(track), &muxed) {
                         audio_report.tracks = track.source.bit();
                         audio_report.warning = AUDIO_WARNING_MIX_FAILED;
                         finalized_with_audio = true;
@@ -2400,19 +2412,23 @@ fn run_recording(
             }
         }
     }
+    let ready = if finalized_with_audio || remux_video(&ffmpeg, &video_path, &muxed) {
+        &muxed
+    } else {
+        // Even with no space for a second copy, the finished fragmented
+        // video is already a valid silent MP4.
+        &video_path
+    };
+    if !publish_media(ready, &output) {
+        if let Some(session) = preserve_session(&session_dir) {
+            record_interrupted_project(&session, elapsed, tracks_from_mask(audio_report.tracks), target.mode(), width_u32, height_u32);
+        }
+        return Err(ERROR_DISK);
+    }
     if finalized_with_audio {
         projects::retain_tracks(&output, &ready_tracks, audio_report.tracks);
-        discard_session(&session_dir);
-    } else {
-        let _ = fs::remove_file(&output);
-        if fs::rename(&video_path, &output).is_err() {
-            if let Some(session) = preserve_session(&session_dir) {
-                record_interrupted_project(&session, elapsed, tracks_from_mask(audio_report.tracks), target.mode(), width_u32, height_u32);
-            }
-            return Err(ERROR_DISK);
-        }
-        discard_session(&session_dir);
     }
+    discard_session(&session_dir);
     Ok(match interrupt {
         Some(code) => RecordOutcome::SavedWithError(
             elapsed,
@@ -2496,12 +2512,15 @@ mod tests {
         assert!(!visible_recording_name(".hidden.webm"));
         assert!(!visible_recording_name("录屏-20261218-120000.video.webm"));
         assert!(!visible_recording_name("录屏-20261218-120000.part.webm"));
+        assert!(visible_recording_name("录屏-20261218-120000.mp4"));
+        assert!(!visible_recording_name("录屏-20261218-120000-export.mp4"));
+        assert!(!visible_recording_name("录屏-20261218-120000.part.mp4"));
         assert_eq!(
-            recovered_file_name("录屏-20261218-120000", 1),
-            "录屏-20261218-120000-recovered.webm"
+            recovered_file_name("录屏-20261218-120000", 1, "mp4"),
+            "录屏-20261218-120000-recovered.mp4"
         );
         assert_eq!(
-            recovered_file_name("录屏-20261218-120000", 2),
+            recovered_file_name("录屏-20261218-120000", 2, "webm"),
             "录屏-20261218-120000-recovered-2.webm"
         );
         assert_eq!(
@@ -2511,11 +2530,11 @@ mod tests {
         assert!(ffmpeg_disk_failure("av_interleaved_write_frame(): No space left on device"));
         assert!(ffmpeg_disk_failure("Error writing trailer: Disk full"));
         assert!(!ffmpeg_disk_failure("Conversion failed!"));
-        assert_eq!(parse_ffmpeg_encoders("Encoders:\n V....D libvpx libvpx VP8 (codec vp8)\n A....D libvorbis libvorbis (codec vorbis)\n"), (true, true));
-        assert_eq!(parse_ffmpeg_encoders(" V....D libvpx-vp9 libvpx VP9 (codec vp9)"), (false, false));
-        assert_eq!(parse_ffmpeg_encoders(" A....D libvorbis libvorbis (codec vorbis)"), (false, true));
+        assert_eq!(parse_ffmpeg_encoders("Encoders:\n V....D libx264 H.264\n A....D aac AAC\n"), (true, true));
+        assert_eq!(parse_ffmpeg_encoders(" V....D libx264rgb H.264"), (false, false));
+        assert_eq!(parse_ffmpeg_encoders(" A....D aac AAC"), (false, true));
         assert_eq!(parse_ffmpeg_encoders(""), (false, false));
-        assert_eq!(error_key(ERROR_ENCODER_VPX), "FFmpeg 缺少 VP8（libvpx）视频编码支持，请更换完整版 FFmpeg");
-        assert_eq!(error_key(ERROR_ENCODER_VORBIS), "FFmpeg 缺少 Vorbis（libvorbis）音频编码支持，请关闭声音录制或更换完整版 FFmpeg");
+        assert_eq!(error_key(ERROR_ENCODER_H264), "FFmpeg 缺少 H.264（libx264）视频编码支持，请更换完整版 FFmpeg");
+        assert_eq!(error_key(ERROR_ENCODER_AAC), "FFmpeg 缺少 AAC 音频编码支持，请关闭声音录制或更换完整版 FFmpeg");
     }
 }

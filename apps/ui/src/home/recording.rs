@@ -2454,9 +2454,9 @@ impl Render for Page {
 
         let recovery_section = if !self.status.active() && self.pending_recovery > 0 {
             let text = platform_win::tr_format!(
-                "发现 {n} 个中断录制素材，可恢复为新的 WebM 文件；恢复过程不会覆盖原素材。",
-                "Found {n} interrupted recording material(s) that can be recovered into new WebM files without overwriting the source.",
-                "發現 {n} 個中斷錄製素材，可恢復為新的 WebM 檔案；恢復過程不會覆蓋原素材。",
+                "发现 {n} 个中断录制，恢复时将按原格式另存为 MP4 或 WebM，保留原素材。",
+                "Found {n} interrupted recordings. Recovery saves a new MP4 or WebM in the original format and keeps the source.",
+                "發現 {n} 個中斷錄製，復原時將按原格式另存為 MP4 或 WebM，保留原素材。",
                 n = self.pending_recovery
             );
             Some(

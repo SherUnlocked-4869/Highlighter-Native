@@ -283,9 +283,9 @@ fn media_ffmpeg() -> Result<PathBuf, &'static str> {
     if let Some(path) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(path);
     }
-    let encoder = find_ffmpeg().map_err(error_key)?;
-    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(encoder.path.clone());
-    Ok(encoder.path)
+    let path = find_ffmpeg(None).map_err(error_key)?;
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+    Ok(path)
 }
 fn probe_media(ffmpeg: Option<&Path>, path: &Path) -> (u64, Vec<String>) {
     let Some(ffmpeg) = ffmpeg else {
@@ -314,7 +314,7 @@ fn valid_media_path(target: &str) -> Result<PathBuf, &'static str> {
     }
     Ok(path)
 }
-fn visible_webm_files(settings: &RecordingSettings) -> Vec<(PathBuf, SystemTime)> {
+fn visible_recording_files(settings: &RecordingSettings) -> Vec<(PathBuf, SystemTime)> {
     let dir = output_dir(settings);
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -323,20 +323,11 @@ fn visible_webm_files(settings: &RecordingSettings) -> Vec<(PathBuf, SystemTime)
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
-            if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| !ext.eq_ignore_ascii_case("webm"))
-                .unwrap_or(true)
-            {
+            if !visible_recording_name(path.file_name()?.to_str()?) {
                 return None;
             }
             let meta = entry.metadata().ok()?;
             if !meta.is_file() || meta.len() == 0 {
-                return None;
-            }
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            if !visible_recording_name(&name) {
                 return None;
             }
             Some((path, meta.modified().ok()?))
@@ -347,11 +338,11 @@ fn visible_webm_files(settings: &RecordingSettings) -> Vec<(PathBuf, SystemTime)
     files
 }
 
-/// List project history, adding untracked legacy WebM files in the current
+/// List project history, adding untracked MP4 and WebM recordings in the current
 /// output folder as stable legacy projects. Missing media is flagged at read
 /// time so a deleted or moved file is visible without losing the project id.
 pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'static str> {
-    let candidates = visible_webm_files(settings);
+    let candidates = visible_recording_files(settings);
     let lock = lock_projects()?;
     let mut store = load_store()?;
     let mut changed = false;
@@ -1358,12 +1349,7 @@ pub fn export_project(
         return Err("导出失败");
     }
     // Publish without replacing a file created by another export in the meantime.
-    let from: Vec<u16> = output.as_os_str().encode_wide().chain([0]).collect();
-    let to: Vec<u16> = final_path.as_os_str().encode_wide().chain([0]).collect();
-    if unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0)
-    } == 0
-    {
+    if !publish_media(&output, &final_path) {
         let _ = fs::remove_file(&output);
         return Err("导出失败");
     }

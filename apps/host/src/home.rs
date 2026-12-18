@@ -280,7 +280,7 @@ pub const RECORD_START_WINDOW: usize = 64;
 pub const RECORD_TOGGLE: usize = 65;
 /// Reopen the floating recording bar for the active session.
 pub const RECORD_SHOW_BAR: usize = 66;
-/// Recover interrupted session material into new WebM files.
+/// Recover interrupted session material in its original container.
 pub const RECORD_RECOVER: usize = 67;
 pub const RECORD_RECOVERY_STATUS: usize = 70;
 /// A finished take opens the workbench at that exact output.

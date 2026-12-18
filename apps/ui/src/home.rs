@@ -774,7 +774,7 @@ impl Home {
                         | "恢复中断录制" | "录制项目" | "内置播放器" | "剪辑与导出" | "系统音轨"
                         | "麦克风音轨" | "标注文字" | "添加标注" | "删除标注" | "分析空闲片段"
                         | "最近录制" => {
-                            "录屏 录制 录影 视频 screen recording WebM WGC FFmpeg 显示器 窗口 窗口录制 帧率 画质 倒计时 保存位置 开始 停止 系统声音 麦克风 音量 增益 混音 microphone mix audio 中断 恢复 素材 recovery 项目 播放 历史 project player 鼠标高亮 cursor highlight 标注 annotation 空闲 idle 分轨 track"
+                            "录屏 录制 录影 视频 screen recording MP4 WebM WGC FFmpeg 显示器 窗口 窗口录制 帧率 画质 倒计时 保存位置 开始 停止 系统声音 麦克风 音量 增益 混音 microphone mix audio 中断 恢复 素材 recovery 项目 播放 历史 project player 鼠标高亮 cursor highlight 标注 annotation 空闲 idle 分轨 track"
                         }
                         _ => "",
                     };
