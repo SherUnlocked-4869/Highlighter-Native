@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · 0.9.3 Setup 重建（源码 `82a8ca9`，未签名，未推送）
+
+按用户「构建setup安装包」指令，在 `82a8ca9` 上重建 0.9.3 Windows x64 Setup。**未启动应用、未安装或运行安装包，未推送；未运行测试/CI。**
+
+- 离线 Release 编译四个入口：`highlighter-host`、`highlighter-native`、`paste-lab --bin selection-toolbar` 与独立工作区 `highlighter-ocr`（`--locked --release --offline`）；OCR 进程源码未变，沿用既有产物。
+- 修复 [打包脚本](../tools/setup/build.ps1) 中参数 `$FfmpegManifest` 与内部 `$ffmpegManifest` 的大小写不敏感同名冲突（`[string]` 参数被赋 `$null` 后变为空串并误入 FFmpeg 分支，导致 `collect-notices.ps1` 报 `Invalid FFmpeg attribution data`）；内部变量改名为 `$ffmpegBundleManifest`，默认不随包分支与显式清单分支恢复（提交 `8b37eb2`）。
+- 更新 [使用说明](../docs/tools-guide.txt) 中「未入包」等过期描述为已纳入 2026-12-18 重制的 0.9.3 Setup，并重新制包使随包说明与安装包一致。
+- 旧 08:55 版 0.9.3 包原样归档到 `dist/history/0.9.3-183a2c6/`；运行 `tools/setup/build.ps1 -VerifyPayload` 生成新包：**32,646,110 字节**，SHA-256 `a4cddb3c2ee1ceb98e6ad7efd5fb296dad30ecc4aaec6887b367b54715a3901c`，ProductVersion 0.9.3；7-Zip 解包核对 **14 项载荷哈希** 通过；第三方声明 **284 个 crate、211 份文本**。未签名；FFmpeg/Everything 未内置，更新源与签名证书未落实。
+
+**未完成 / 待确认**　新安装包未签名，FFmpeg 与 Everything 未内置，更新源与签名证书未落实；未启动应用、安装或运行安装包，全部 P0–P2 行为仍待实机确认。
+
 ## 2026-12-18 · P1-4 剩余缺口：标注、鼠标高亮、空闲建议与分轨音频（源码，未入包）
 
 按开发清单回补 P1-4 未完成缺口，版本号仍为 0.9.3。**未启动应用、未实机录制/播放/标注/空闲分析/导出，未打包或推送；未运行 UI/全仓测试、CI、自动化，只做离线编译、宿主定向单测与合成素材的本机 FFmpeg 滤镜语法校验。**
