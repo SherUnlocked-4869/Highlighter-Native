@@ -1,5 +1,18 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P0-4 异常收尾与素材恢复（源码，未入包）
+
+在 P0-3 之后按开发清单补齐录制异常收尾、临时文件隔离与中断素材恢复，版本号仍为 0.9.3。**仅做离线编译检查与既有录制定向单测，未运行全仓测试/CI/自动化，未启动应用、实机录制或触发磁盘满/崩溃/恢复，未打包或推送。**
+
+- `030b8bd`　[WGC 采帧](../apps/host/src/recording/wgc.rs)：`next_frame` 接受停止标志，帧等待改为 50 ms 分片检查并返回 `Interrupted`，停止时采集线程可及时退出，不再等满 2 秒帧超时。
+- `030b8bd`　[录制引擎](../apps/host/src/recording.rs)：每次录制在输出目录的隐藏子目录 `.recording/<时间戳>` 中写 `video.part`、音频 WAV 与增益 `meta.txt`，成功后清理；临时文件不进 `recent_recordings`（并过滤旧 `.video.` 等名称）。编码器等待改为 5 秒超时后强制结束并回收，读取 FFmpeg stderr 尾部识别磁盘满（`ERROR_DISK=11`）。循环结束后按阶段区分主动停止/取消、窗口中断与失败；停止阶段捕获线程与编码进程均完成回收。
+- `030b8bd`　**失败与中断恢复**：主动取消或 0 帧失败清理会话目录；已有帧但采集/编码失败、编码器超时退出或异常时，把会话素材保留到 `.recovery/`（原素材不覆盖），失败不更新 `RecordingLastOutput`。新增 `recovery_pending` 与 `recover()`：仅在空闲时扫描 `.recovery`/`.recording`，对每个会话用 FFmpeg 重试音频混音或重新封装为新且不重名的 `<原名>-recovered.webm`；崩溃时头长度为 0 的 WAV 在会话目录内复制修复副本再使用，不修改原文件；成功后写 `recovered.txt` 标记，原素材保留。新增宿主命令 `RECORD_RECOVER=67`。
+- `030b8bd`　[录屏工作台](../apps/ui/src/home/recording.rs)与三语[文案](../crates/platform-win/src/locale/recording.rs)：空闲且存在待恢复素材时显示「中断录制恢复」区域与「恢复中断录制」按钮，恢复后刷新最近录制与待恢复数量并显示结果；新增磁盘满与恢复相关文案和 Ctrl+K 搜索定位。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**5 passed / 0 failed**（新增临时/恢复命名与磁盘错误识别断言）。未运行实机录制、FFmpeg/WGC、崩溃或恢复演练、UI/全仓测试、CI、自动化或应用启动。
+
+**未完成 / 待确认**　首帧超时、目标丢失、磁盘满、编码器退出与宿主关闭的实机行为，停止后线程/进程回收，`.recording`/`.recovery` 素材保留、恢复新文件与原素材不覆盖、临时文件不出现在最近录制、失败不改上次成功路径均待实机确认；录制素材恢复只生成新文件，不自动删除原素材或已恢复标记。**下一项 P0-5 FFmpeg 随包分发准备。**
+
 ## 2026-12-18 · P0-3 全局快捷键与控制条（源码，未入包）
 
 在 P0-2 之后按开发清单补齐录制全局快捷键、控制条重开与停止阶段处理，版本号仍为 0.9.3。**仅做离线编译检查与既有录制定向单测，未运行全仓测试/CI/自动化，未启动应用、实机注册热键或录屏，未打包或推送。**
