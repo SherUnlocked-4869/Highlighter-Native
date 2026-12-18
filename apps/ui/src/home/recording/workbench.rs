@@ -269,6 +269,9 @@ impl Page {
         page: usize,
         cx: &mut Context<Self>,
     ) {
+        if (self.history_all, self.history_filter, self.history_page) != (all, mode, page) {
+            self.history_changed.start(cx);
+        }
         self.history_all = all;
         self.history_filter = mode;
         self.history_page = page;
@@ -324,12 +327,14 @@ impl Page {
             .filter(|(_, p)| (all || !p.removed) && (filter.is_empty() || p.mode == filter))
             .map(|(i, _)| i)
             .collect();
+        let pending = self.project_refresh_task.is_some() && indices.is_empty();
+        let waiting = self.history_wait.visible(pending, cx);
         if indices.is_empty() {
-            return panel.child(note(if self.project_refresh_task.is_some() {
+            return panel.child(note(if pending {
                 "正在读取录制历史…"
             } else {
                 "尚无录制项目"
-            }));
+            }).when(pending && !waiting, |v| v.opacity(0.)));
         }
         let limit = if all { 12 } else { 6 };
         let last = if all { (indices.len() - 1) / limit } else { 0 };
@@ -337,8 +342,11 @@ impl Page {
         let current = &indices[page * limit..((page + 1) * limit).min(indices.len())];
         self.ensure_project_thumbnails(current, cx);
         let mut cards = grid(width - 36., 276., 3);
-        for &i in current {
-            cards = cards.child(self.project_card(i, cx));
+        for (position, &i) in current.iter().enumerate() {
+            let card = self.project_card(i, cx);
+            cards = cards.child(if position < 8 {
+                self.history_changed.row(card, field_focus_color(), 100.)
+            } else { card });
         }
         panel.child(cards).when(last > 0, |panel| {
             panel.child(

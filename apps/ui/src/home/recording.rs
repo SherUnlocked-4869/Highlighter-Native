@@ -209,6 +209,10 @@ pub(super) struct Page {
     history_all: bool,
     history_filter: &'static str,
     history_page: usize,
+    history_changed: motion::Pulse,
+    history_wait: motion::Waiting,
+    probe_wait: motion::Waiting,
+    settings_receipt: motion::Receipt,
     rename: Option<(String, Entity<input::TextInput>)>,
     recovering: bool,
     pending_recovery: usize,
@@ -290,6 +294,10 @@ impl Page {
             history_all: false,
             history_filter: "",
             history_page: 0,
+            history_changed: Default::default(),
+            history_wait: Default::default(),
+            probe_wait: Default::default(),
+            settings_receipt: Default::default(),
             rename: None,
             recovering: false,
             pending_recovery: 0,
@@ -476,6 +484,9 @@ impl Page {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.history_wait = Default::default();
+        self.probe_wait = Default::default();
+        self.settings_receipt.clear();
         self.mic_check = None;
         self.mic_tick = None;
         self.probe_task = None;
@@ -706,8 +717,12 @@ impl Page {
                 }
                 self.settings = saved;
                 self.message = None;
+                self.settings_receipt.confirm("录屏设置已保存", cx);
             }
-            None => self.message = Some("无法保存录屏设置".to_owned()),
+            None => {
+                self.settings_receipt.clear();
+                self.message = Some("无法保存录屏设置".to_owned());
+            }
         }
         cx.notify();
     }
@@ -2229,6 +2244,8 @@ impl Render for Page {
         };
         let viewport = f32::from(crate::window_frame::breakpoint_width(_w));
         let width = (viewport - navigation::sidebar_width(viewport) - 48.).clamp(300., 980.);
+        let show_probe = self.probe_wait.visible(self.probe_task.is_some(), cx);
+        if self.status.active() || self.message.is_some() { self.settings_receipt.clear(); }
         let header = self.spot(
             "当前状态",
             div()
@@ -2252,6 +2269,7 @@ impl Render for Page {
                         )
                         .child(note(self.source_summary()).truncate()),
                 )
+                .children(self.settings_receipt.view(_w, cx))
                 .when(
                     self.player.is_none()
                         && !self.status.active()
@@ -2494,7 +2512,7 @@ impl Render for Page {
             .when(self.player.is_none() || self.status.active(), |page| {
                 page.child(header)
             })
-            .when(self.probe_task.is_some(), |page| {
+            .when(show_probe, |page| {
                 page.child(note("正在读取录制信息…"))
             })
             .when(self.player.is_none() || self.status.active(), |page| {

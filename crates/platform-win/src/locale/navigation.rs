@@ -1,6 +1,8 @@
 //! Navigation, search paths and the corresponding host entry points.
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "模型单价已删除" => ("Model price deleted", "模型單價已刪除"),
+        "录屏设置已保存" => ("Recording settings saved", "錄影設定已儲存"),
         "请先在此供应商下添加模型。" => ("Add a model for this provider first.", "請先為此供應商新增模型。"),
         "请先关闭当前对话框。" => ("Close the current dialog first.", "請先關閉目前的對話方塊。"),
         "统计未开启，开启后可使用此功能。" => ("Enable usage statistics to use this feature.", "尚未啟用統計，啟用後可使用此功能。"),

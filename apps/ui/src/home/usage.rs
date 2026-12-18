@@ -139,6 +139,9 @@ pub(super) struct Usage {
     trail: motion::Trail,
     waiting: motion::Waiting,
     sorted: motion::Pulse,
+    sessions_changed: motion::Pulse,
+    price_receipt: motion::Receipt,
+    price_save_error: Option<String>,
     folded_sources: motion::Pulse,
     folded_prices: motion::Pulse,
     hourly_busy: bool,
@@ -189,6 +192,7 @@ impl Usage {
             cx.observe(field, |this: &mut Self, _, cx| {
                 if this.price_errors.any() {
                     this.price_errors.clear();
+                    this.price_save_error = None;
                     cx.notify();
                 }
             }).detach();
@@ -222,6 +226,8 @@ impl Usage {
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
             waiting: Default::default(), sorted: Default::default(),
+            sessions_changed: Default::default(), price_receipt: Default::default(),
+            price_save_error: None,
             folded_sources: Default::default(), folded_prices: Default::default(),
             modal: None, trail: Default::default(), hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
@@ -424,6 +430,8 @@ impl Usage {
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.price_receipt.clear();
+        self.waiting = Default::default();
         self.trail.clear();
         self.stop_auto();
         self.filters.close();
@@ -625,7 +633,9 @@ impl Usage {
     }
 
     fn set_session_sort(&mut self, sort: SessionSort, cx: &mut Context<Self>) {
+        if self.session_sort == sort { return; }
         self.session_sort = sort;
+        self.sessions_changed.start(cx);
         cx.notify();
     }
 }
