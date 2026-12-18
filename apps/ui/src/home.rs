@@ -393,12 +393,15 @@ fn row() -> Div {
         .border_color(rgb(0xe0e6ee))
 }
 pub(crate) fn title(text: &'static str) -> Div {
+    let heading = if text == "显示" {
+        platform_win::locale::pick("显示", "Display", "顯示")
+    } else { tr(text) };
     div()
         .mt(px(12.))
         .mb(px(6.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_size(px(15.))
-        .child(tr(text))
+        .child(heading)
 }
 impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {

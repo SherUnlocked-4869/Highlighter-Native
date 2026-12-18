@@ -185,7 +185,11 @@ impl Home {
             .px(px(10.))
             .pb(px(10.));
         for &(group, entries) in if settings { SETTINGS } else { MAIN } {
-            nav = nav.child(note(group).pt(px(12.)).pb(px(4.)).pl(px(12.))
+            // "应用" elsewhere is the Apply verb.
+            let heading = if group == "应用" {
+                platform_win::locale::pick("应用", "Application", "應用程式")
+            } else { tr(group) };
+            nav = nav.child(note(heading.to_owned()).pt(px(12.)).pb(px(4.)).pl(px(12.))
                 .font_weight(gpui::FontWeight::SEMIBOLD));
             for &entry in entries {
                 nav = nav.child(self.nav_item(entry, cx));

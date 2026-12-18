@@ -5,6 +5,7 @@ use windows_sys::Win32::{Foundation::*, System::Registry::*, UI::WindowsAndMessa
 mod backups;
 mod general;
 mod native;
+mod navigation;
 mod pages;
 mod panels;
 mod recording;
@@ -161,7 +162,8 @@ pub fn usage_text(key: &str) -> &str {
 }
 
 fn common(key: &str) -> Option<(&'static str, &'static str)> {
-    general::lookup(key)
+    navigation::lookup(key)
+        .or_else(|| general::lookup(key))
         .or_else(|| shell::lookup(key))
         .or_else(|| tray::lookup(key))
         .or_else(|| backups::lookup(key))
