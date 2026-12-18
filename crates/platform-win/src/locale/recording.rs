@@ -1,6 +1,8 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "上一段" => ("Previous segment", "上一段"),
+        "下一段" => ("Next segment", "下一段"),
         "请等待导出完成或先取消导出" => ("Wait for the export to finish or cancel it first", "請等待匯出完成或先取消匯出"),
         "录屏编辑器" => ("Recording editor", "錄製編輯器"),
         "演示增强" => ("Presentation", "簡報增強"),

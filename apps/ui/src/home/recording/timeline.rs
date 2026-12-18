@@ -24,6 +24,7 @@ pub(super) struct Timeline {
 
 struct Drag {
     edge: Option<bool>,
+    origin: u64,
     before: Vec<Clip>,
     playing: bool,
 }
@@ -86,6 +87,17 @@ impl Timeline {
     pub fn selected(&self) -> Option<Clip> {
         self.clips.get(self.active).copied()
     }
+    // A split does not remove media. Only reopen the decoder across a gap.
+    pub fn continuous_run(&self) -> Option<(usize, u64)> {
+        let mut i = self.active;
+        let mut end = self.selected()?.end;
+        while let Some(next) = self.clips.get(i + 1).filter(|c| c.start == end) {
+            i += 1;
+            end = next.end;
+        }
+        Some((i, end))
+    }
+
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -186,15 +198,37 @@ impl Timeline {
     }
 
     fn edge_to(&mut self, start: bool, time: u64) {
+        let Some(drag) = &self.drag else { return };
         let i = self.active;
-        let Some(c) = self.selected() else { return };
+        let Some(c) = drag.before.get(i).copied() else {
+            return;
+        };
+        // Preserve the initial pointer offset. Clicking a wide grip must not
+        // accidentally trim several seconds on a long recording.
+        let anchor = if start { c.start } else { c.end };
+        let point = anchor.saturating_add(time).saturating_sub(drag.origin);
         let min = self.duration.min(MIN_CLIP_MS);
         if start {
-            let lower = if i == 0 { 0 } else { self.clips[i - 1].end };
-            self.clips[i].start = time.clamp(lower, c.end - min);
+            let prev = i.checked_sub(1).map(|n| drag.before[n]);
+            let joined = prev.is_some_and(|p| p.end == c.start);
+            let lower = prev.map_or(0, |p| if joined { p.start + min } else { p.end });
+            let x = point.clamp(lower, c.end - min);
+            self.clips[i].start = x;
+            if joined {
+                self.clips[i - 1].end = x;
+            }
         } else {
-            let upper = self.clips.get(i + 1).map_or(self.duration, |c| c.start);
-            self.clips[i].end = time.clamp(c.start + min, upper);
+            let next = drag.before.get(i + 1);
+            let joined = next.is_some_and(|n| n.start == c.end);
+            let upper = next.map_or(
+                self.duration,
+                |n| if joined { n.end - min } else { n.start },
+            );
+            let x = point.clamp(c.start + min, upper);
+            self.clips[i].end = x;
+            if joined {
+                self.clips[i + 1].start = x;
+            }
         }
     }
 }
@@ -204,6 +238,9 @@ impl Page {
         let Some(p) = self.player.as_mut() else {
             return;
         };
+        if p.timeline.dragging() {
+            return;
+        }
         let pos = player_position(p);
         if let Err(error) = p.timeline.apply(action, pos) {
             p.error = Some(error.into());
@@ -276,6 +313,7 @@ impl Page {
             });
             timeline.drag = Some(Drag {
                 edge,
+                origin: time,
                 before: timeline.clips.clone(),
                 playing: p.playing,
             });
@@ -310,6 +348,10 @@ impl Page {
             && p.last_scrub
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(120))
         {
+            cx.notify();
+            return;
+        }
+        if !down && !p.playing && p.position_ms == target && p.error.is_none() {
             cx.notify();
             return;
         }
@@ -441,6 +483,23 @@ impl Page {
                     },
                 )));
         } else if let Some(c) = tl.selected() {
+            for (index, (label, dest)) in [
+                ("上一段", tl.active.checked_sub(1)),
+                ("下一段", Some(tl.active + 1)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(clip) = dest.and_then(|i| tl.clips.get(i)).copied() {
+                    times = times.child(
+                        control(("jump-clip", index), label, false)
+                            .tab_index(0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.player_seek_to(clip.start, cx)
+                            })),
+                    );
+                }
+            }
             times = times
                 .child(note(format!(
                     "{} / {}   {} – {}",

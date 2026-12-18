@@ -1237,16 +1237,16 @@ impl Page {
         player.loading = true;
         player.error = None;
         let path = player.path.clone();
-        let seek = if position == player.duration_ms {
-            position.saturating_sub(100)
-        } else {
+        let seek = if player.playing {
             position
+        } else {
+            position.min(player.duration_ms.saturating_sub(80))
         };
         let audio = player.audio();
         let end = player
             .timeline
-            .selected()
-            .map_or(player.duration_ms, |c| c.end);
+            .continuous_run()
+            .map_or(player.duration_ms, |(_, end)| end);
         match host_recording::start_player(
             &path,
             seek,
@@ -1435,9 +1435,10 @@ impl Page {
             return;
         }
         let task = cx.spawn_in(w, async move |this, cx| {
+            let mut delay = 50;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(50))
+                    .timer(Duration::from_millis(delay))
                     .await;
                 let alive = this.update_in(cx, |this, _w, cx| {
                     if this
@@ -1452,6 +1453,7 @@ impl Page {
                     let Some(player) = this.player.as_mut() else {
                         return false;
                     };
+                    delay = if player.session.is_some() { 50 } else { 180 };
                     if player.session.is_none() && !player.exporting {
                         return true;
                     }
@@ -1481,24 +1483,21 @@ impl Page {
                         }
                     }
                     if player.playing
-                        && let Some(clip) = player.timeline.selected()
+                        && let Some((last, end)) = player.timeline.continuous_run()
                     {
                         let pos = player_position(player);
-                        if ended || pos >= clip.end {
-                            if let Some(next) = player
-                                .timeline
-                                .clips
-                                .get(player.timeline.active + 1)
-                                .copied()
-                            {
+                        if ended || pos >= end {
+                            if let Some(next) = player.timeline.clips.get(last + 1).copied() {
                                 this.player_seek_to(next.start, cx);
                                 return true;
                             }
-                            player.position_ms = clip.end;
+                            player.timeline.active = last;
+                            player.position_ms = end;
                             player.playing = false;
                             player.play_started = None;
                             ended = true;
                         } else {
+                            player.timeline.locate(pos, false);
                             player.position_ms = pos;
                         }
                     }
