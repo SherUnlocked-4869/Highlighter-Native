@@ -38,6 +38,17 @@ fn sort_label(mode: &str) -> &'static str {
         _ => "按修改时间降序",
     }
 }
+fn sort_field_label(mode: &str) -> &'static str {
+    match mode {
+        "name-asc" | "name-desc" => "名称",
+        "path-asc" | "path-desc" => "路径",
+        "size-asc" | "size-desc" => "大小",
+        _ => "修改时间",
+    }
+}
+fn sort_ascending(mode: &str) -> bool {
+    mode.ends_with("-asc")
+}
 
 fn format_size(bytes: u64) -> String {
     if bytes == 0 {
@@ -1155,7 +1166,6 @@ impl Search {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
             .px(px(12.))
             .pt(px(10.))
             .pb(px(8.))
@@ -1166,25 +1176,6 @@ impl Search {
                     .flex()
                     .items_center()
                     .child(boxed),
-            )
-            .child(
-                div()
-                    .id("local-search-close")
-                    .role(Role::Button)
-                    .aria_label(tr("关闭 (Esc)"))
-                    .occlude()
-                    .cursor_pointer()
-                    .flex_none()
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .text_size(px(13.))
-                    .text_color(p.muted)
-                    .hover(|d| d.bg(p.hover).text_color(p.text))
-                    .child("✕")
-                    .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
             )
     }
 }
@@ -1980,19 +1971,50 @@ impl Search {
                 div()
                     .id("local-search-sort")
                     .role(Role::Button)
-                    .aria_label(tr("排序方式"))
+                    .aria_label(format!(
+                        "{} · {}",
+                        tr("排序方式"),
+                        tr(sort_label(&self.settings.sort_mode))
+                    ))
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
                     .cursor_pointer()
-                    .px(px(7.))
-                    .py(px(4.))
                     .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.divider)
-                    .bg(p.background)
-                    .text_color(p.text)
-                    .hover(|d| d.bg(p.hover))
-                    .child(tr(sort_label(&self.settings.sort_mode)))
-                    .child(" ▾")
+                    .px(px(6.))
+                    .py(px(4.))
+                    .text_color(p.muted)
+                    .hover(|d| d.bg(p.hover).text_color(p.text))
+                    .child(tr(sort_field_label(&self.settings.sort_mode)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .font_family("Segoe Fluent Icons")
+                            .text_size(px(7.))
+                            .line_height(px(6.))
+                            .child(
+                                div()
+                                    .text_color(if sort_ascending(&self.settings.sort_mode) {
+                                        p.accent
+                                    } else {
+                                        p.muted.alpha(0.35)
+                                    })
+                                    .child("\u{e70e}"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(if sort_ascending(&self.settings.sort_mode) {
+                                        p.muted.alpha(0.35)
+                                    } else {
+                                        p.accent
+                                    })
+                                    .child("\u{e70d}"),
+                            ),
+                    )
                     .on_click(cx.listener(|this, _, w, cx| this.select_sort(w, cx))),
             )
             .when(!count_text.is_empty(), |bar| {
