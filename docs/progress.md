@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P0-1 窗口录制（源码，未入包）
+
+按用户要求先同步 `origin/main`（`183a2c6`，本地保留 `f00bb85` 的交付记录提交）并确认区域录制完成后，按开发清单从 P0-1 继续。**只做离线编译检查，未运行单测/测试/CI/自动化，未启动应用、未实机录制、未打包或推送。**
+
+- `591fdc5`　[宿主录制引擎](../apps/host/src/recording.rs)、[WGC 采集](../apps/host/src/recording/wgc.rs)与[宿主命令](../apps/host/src/home.rs)：新增 `WindowInfo`/`WindowTarget` 与 `windows()`，按 Z 序枚举可见、有标题、未最小化的顶层窗口（最多 48 个，跳过本进程、工具窗、 cloaked 与已设显示亲和性的窗口）；`start_window` 在宿主校验进程、窗口类、可见性、最小化、捕获排除与窗口矩形，`RECORD_START_WINDOW` 将 HWND 编入命令高位（低 8 位 64，位于其他高位命令匹配之前）。WGC 经 `CreateForWindow` 采集同一 HWND；窗口移动由 WGC 跟随，不重选桌面或其他窗口。倒计时后及首帧前复核目标；录制循环检测关闭/隐藏、最小化（自动暂停并显示原因，还原后点击继续）、尺寸变化（含 WGC `ContentSize` 变化）与捕获受限：关闭或尺寸变化时收尾并保存已录视频，再以 `PHASE_ERROR` 显示具体错误码。未知捕获失败仍按原逻辑处理。新增 `ERROR_WINDOW_CLOSED`/`MINIMIZED`/`RESIZED`/`BLOCKED`；`SavedWithError` 结果会更新最近输出但保留错误提示。
+- `93d77d4`　[录屏工作台](../apps/ui/src/home/recording.rs)：新增「录制显示器 / 录制窗口」切换、窗口列表与重新读取按钮、选中态与刷新时的失效选择清理；开始按钮按当前目标模式分派。窗口最小化暂停显示专用提示，结束但仍保存时刷新最近录制。新增简中/繁中/英文文案，[Ctrl+K 搜索项](../apps/ui/src/home.rs)改为「录制目标」「录制窗口」并可定位到新分区。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）。未运行 `cargo test`、全仓测试、CI、探针、自动化或实机采集。
+
+**未完成 / 待确认**　窗口录制的实际 WGC 窗口采集、移动跟随、最小化自动暂停与还原继续、关闭/隐藏/尺寸变化时保存并提示、捕获受限提示、控制条排除、暂停/继续/停止、窗口枚举与 DPI/多屏、最终 WebM 可播放性和全屏/区域入口回归均待实机确认。窗口列表不持久化选择，只列可见且有标题的顶层窗口（最多 48 个）。麦克风/混音、录制项目、历史回放与剪辑导出仍未接入，**下一项 P0-2 麦克风与混音**。
+
 ## 2026-12-18 · 在 183a2c6 上重新构建 0.9.3 Setup
 
 按用户「构建setup安装包」在已同步的 `183a2c6` 上集中离线 Release 编译四个入口并制包，版本号仍为 0.9.3；未运行测试/CI，未启动应用或安装程序，未推送。
