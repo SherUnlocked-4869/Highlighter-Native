@@ -1,5 +1,6 @@
 //! 录屏工作台、录制历史和剪辑预览。
 mod workbench;
+mod preflight;
 use super::*;
 use highlighter_host::{
     home::{
@@ -146,6 +147,8 @@ pub(super) struct Page {
     selected_window: isize,
     mode: String,
     microphones: Vec<host_recording::MicrophoneInfo>,
+    mic_check: Option<host_recording::MicCheck>,
+    mic_tick: Option<gpui::Task<()>>,
     picking_directory: bool,
     status: host_recording::Status,
     status_known: bool,
@@ -222,6 +225,8 @@ impl Page {
             selected_window: 0,
             mode,
             microphones: Vec::new(),
+            mic_check: None,
+            mic_tick: None,
             picking_directory: false,
             status: idle_status(),
             status_known: false,
@@ -342,6 +347,8 @@ impl Page {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.mic_check = None;
+        self.mic_tick = None;
         self.visible = false;
         self.open_after_refresh = None;
         self.poll_task = None;
@@ -452,6 +459,8 @@ impl Page {
         self.status = next;
         self.status_known = true;
         if self.status.active() {
+            self.mic_check = None;
+            self.mic_tick = None;
             self.open_after_refresh = None;
         }
         if matches!(
@@ -474,7 +483,7 @@ impl Page {
             return;
         }
         self.monitors = host_recording::monitors();
-        if self.selected.is_empty() && let Some(first) = self.monitors.first() {
+        if self.selected.is_empty() && let [first] = self.monitors.as_slice() {
             self.selected = first.id.clone();
         }
         cx.notify();
@@ -483,6 +492,11 @@ impl Page {
     fn save_settings(&mut self, next: RecordingSettings, cx: &mut Context<Self>) {
         match self.settings.save_changes(next) {
             Some(saved) => {
+                if saved.audio_microphone_device_id != self.settings.audio_microphone_device_id
+                    || saved.audio_microphone != self.settings.audio_microphone {
+                    self.mic_check = None;
+                    self.mic_tick = None;
+                }
                 self.settings = saved;
                 self.message = None;
             }
@@ -595,6 +609,8 @@ impl Page {
             cx.notify();
             return;
         }
+        self.microphones = host_recording::microphones();
+        cx.notify();
         let mut labels: Vec<String> = vec![tr("默认输入设备").to_owned()];
         labels.extend(self.microphones.iter().map(|device| device.name.clone()));
         let selected = self.settings.audio_microphone_device_id.as_str();
@@ -752,6 +768,8 @@ impl Page {
             cx.notify();
             return;
         }
+        self.mic_check = None;
+        self.mic_tick = None;
         self.recovery_message = None;
         self.cancel_player_export();
         self.player = None;
@@ -1003,6 +1021,8 @@ impl Page {
             cx.notify();
             return;
         }
+        self.mic_check = None;
+        self.mic_tick = None;
         self.cancel_player_export();
         self.player = None;
         self.player_tick = None;
@@ -1755,7 +1775,7 @@ impl Render for Page {
             "region" => true,
             "window" => {
                 self.window_task.is_none() && self.selected_window != 0
-                    && self.windows.iter().any(|window| window.handle == self.selected_window)
+                    && self.windows.iter().any(|window| window.handle == self.selected_window && window.available())
             }
             _ => self.monitors.iter().any(|m| m.id == self.selected),
         };
@@ -1810,6 +1830,9 @@ impl Render for Page {
                 .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(tr(if self.player.is_some() { "录制剪辑" } else { "录屏工作台" })))
                 .child(note(self.source_summary()).truncate()))
+            .when(self.player.is_none() && !self.status.active() && self.settings.audio_microphone
+                && self.mic_check.is_none(), |row| row.child(control("record-mic-check", "检查麦克风", false)
+                    .tab_index(0).on_click(cx.listener(|this, _, _, cx| this.check_microphone(cx)))))
             .when(stoppable, |row| row.child(control("record-show-bar", "显示控制条", false)
                 .tab_index(0).on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
             .when_some(pause_action, |row, button| row.child(button))
@@ -1901,7 +1924,7 @@ impl Render for Page {
             .child(
                 toolbar::entry(false)
                     .child(icon("\u{e720}"))
-                    .child(general::label("麦克风", "默认关闭；启用后仅在开始录制时采集所选输入设备，可与系统声音混合"))
+                    .child(general::label("麦克风", "默认关闭。仅在开始录制或点击「检查麦克风」时采集声音。"))
                     .child(
                         switch("record-microphone", "麦克风", self.settings.audio_microphone)
                             .tab_index(0)
@@ -2532,7 +2555,13 @@ impl Render for Page {
         if let Some(player) = player_section {
             return page.child(player);
         }
-        page.child(toolbar::heading("录制模式"))
+        page.when(!self.status.active() && self.settings.audio_system, |page| {
+                page.child(note(if self.mode == "window" {
+                    "系统声音还会录入其他应用的声音。"
+                } else { "系统声音录制 Windows 混音，可能包含选区外的声音。" }))
+            })
+            .when_some(self.sound_check_panel(cx), |page, panel| page.child(panel))
+            .child(toolbar::heading("录制模式"))
             .child(self.mode_cards(width, cx))
             .child(toolbar::heading("录制目标"))
             .child(self.target_cards(width, cx))

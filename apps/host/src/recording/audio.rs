@@ -10,7 +10,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::Duration,
@@ -188,6 +188,109 @@ fn capture_endpoint(
         .map_err(|e| format!("{name} wav data size: {e}"))?;
     file.flush().map_err(|e| format!("{name} wav flush: {e}"))?;
     Ok(())
+}
+
+/// Audio used by the meter and by preview never goes through the recording writer.
+pub(super) fn pcm_client(input: Option<&str>) -> windows::core::Result<IAudioClient> {
+    use windows::Win32::Media::Audio::{AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, WAVE_FORMAT_PCM};
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 2,
+        nSamplesPerSec: MIX_RATE,
+        nAvgBytesPerSec: MIX_RATE * 4,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = match input {
+            Some("") => devices.GetDefaultAudioEndpoint(eCapture, eConsole)?,
+            Some(id) => {
+                let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+                devices.GetDevice(PCWSTR(wide.as_ptr()))?
+            }
+            None => devices.GetDefaultAudioEndpoint(eRender, eConsole)?,
+        };
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+            1_000_000, 0, &format, None)?;
+        Ok(client)
+    }
+}
+
+pub(super) fn with_com(run: impl FnOnce() -> windows::core::Result<()>) -> windows::core::Result<()> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let result = run();
+    unsafe { CoUninitialize() };
+    result
+}
+
+#[derive(Default)]
+struct Levels {
+    stop: AtomicBool,
+    current: AtomicU32,
+    peak: AtomicU32,
+    done: AtomicBool,
+    failed: AtomicBool,
+}
+
+/// One explicitly requested, five-second check. Keep only the level, never PCM.
+pub struct MicCheck(Arc<Levels>);
+
+impl MicCheck {
+    pub fn start(device: String) -> Result<Self, &'static str> {
+        let levels = Arc::new(Levels::default());
+        let worker = levels.clone();
+        thread::Builder::new().name("recording-mic-check".into()).spawn(move || {
+            let result = with_com(|| measure_input(&device, &worker));
+            worker.failed.store(result.is_err(), Ordering::Release);
+            worker.done.store(true, Ordering::Release);
+        }).map_err(|_| "无法检查麦克风")?;
+        Ok(Self(levels))
+    }
+    pub fn done(&self) -> bool { self.0.done.load(Ordering::Acquire) }
+    pub fn failed(&self) -> bool { self.0.failed.load(Ordering::Acquire) }
+    pub fn level(&self) -> u32 {
+        if self.done() { self.0.peak.load(Ordering::Relaxed) }
+        else { self.0.current.load(Ordering::Relaxed) }
+    }
+}
+impl Drop for MicCheck {
+    fn drop(&mut self) { self.0.stop.store(true, Ordering::Release); }
+}
+
+fn measure_input(device: &str, levels: &Levels) -> windows::core::Result<()> {
+    let client = pcm_client(Some(device))?;
+    let capture: IAudioCaptureClient = unsafe { client.GetService()? };
+    if levels.stop.load(Ordering::Acquire) { return Ok(()); }
+    unsafe { client.Start()? };
+    let started = std::time::Instant::now();
+    let mut last = started;
+    let mut peak = 0;
+    while !levels.stop.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(5) {
+        if unsafe { capture.GetNextPacketSize()? } > 0 {
+            let (mut data, mut frames, mut flags) = (null_mut(), 0, 0);
+            unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)? };
+            if !data.is_null() && flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 {
+                // Shared-mode PCM16, two interleaved channels, borrowed until ReleaseBuffer.
+                let samples = unsafe { std::slice::from_raw_parts(data, frames as usize * 4) };
+                for pair in samples.chunks_exact(2) {
+                    peak = peak.max(u32::from(i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs()));
+                }
+            }
+            unsafe { capture.ReleaseBuffer(frames)? };
+            levels.peak.fetch_max(peak * 1000 / 32768, Ordering::Relaxed);
+        } else {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if last.elapsed() >= Duration::from_millis(120) {
+            levels.current.store(peak * 1000 / 32768, Ordering::Relaxed);
+            peak = 0;
+            last = std::time::Instant::now();
+        }
+    }
+    unsafe { client.Stop() }
 }
 
 fn device_name(device: &IMMDevice) -> Option<String> {

@@ -1,6 +1,7 @@
 //! Host-owned screen, region and window recording with WGC, WASAPI and FFmpeg.
 mod wgc;
 mod audio;
+pub use audio::MicCheck;
 mod projects;
 pub use projects::*;
 mod controls;

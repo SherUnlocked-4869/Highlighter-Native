@@ -1,6 +1,20 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "检查麦克风" => ("Check mic", "檢查麥克風"),
+        "无法检查麦克风" => ("Cannot check microphone", "無法檢查麥克風"),
+        "重新检查" => ("Retry", "重新檢查"),
+        "停止检查" => ("Stop check", "停止檢查"),
+        "麦克风权限" => ("Mic permissions", "麥克風權限"),
+        "关闭麦克风" => ("Turn off mic", "關閉麥克風"),
+        "请说几句话，最多检查 5 秒。声音不会保存。" => ("Speak for up to five seconds. No audio is saved.", "請說幾句話，最多檢查 5 秒。聲音不會儲存。"),
+        "无法读取麦克风，请检查设备连接和 Windows 权限。" => ("Check the microphone connection and Windows permissions.", "無法讀取麥克風，請檢查裝置連線和 Windows 權限。"),
+        "没有检测到声音，请检查静音开关或更换设备。" => ("No signal. Check mute or change devices.", "沒有偵測到聲音，請檢查靜音開關或更換裝置。"),
+        "音量偏低，请靠近麦克风或提高输入音量。" => ("Low signal. Move closer or raise the input volume.", "音量偏低，請靠近麥克風或提高輸入音量。"),
+        "已检测到麦克风声音" => ("Microphone signal detected", "已偵測到麥克風聲音"),
+        "系统声音还会录入其他应用的声音。" => ("System audio also includes other apps.", "系統聲音還會錄入其他應用程式的聲音。"),
+        "系统声音录制 Windows 混音，可能包含选区外的声音。" => ("Windows system audio can include sounds from outside the selection.", "系統聲音錄製 Windows 混音，可能包含選區外的聲音。"),
+        "默认关闭。仅在开始录制或点击「检查麦克风」时采集声音。" => ("Off by default. Audio is captured only during recording or a microphone check.", "預設關閉。僅在開始錄製或點選「檢查麥克風」時擷取聲音。"),
         "正在恢复录制，请稍候" => ("Recovering recordings…", "正在恢復錄製，請稍候"),
         "画面预览" => ("Video preview", "畫面預覽"),
         "预览不播放声音，音量设置用于导出。" => ("Preview is silent. Volume settings apply to exports.", "預覽不播放聲音，音量設定用於匯出。"),

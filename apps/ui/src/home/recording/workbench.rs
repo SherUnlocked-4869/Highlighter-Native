@@ -81,7 +81,11 @@ impl Page {
             sources.push(tr("系统声音").to_owned());
         }
         if self.settings.audio_microphone {
-            sources.push(tr("麦克风").to_owned());
+            let id = &self.settings.audio_microphone_device_id;
+            let name = self.microphones.iter().find(|item| &item.id == id)
+                .map(|item| item.name.as_str())
+                .unwrap_or_else(|| tr(if id.is_empty() { "默认输入设备" } else { "已选设备不可用" }));
+            sources.push(format!("{} · {name}", tr("麦克风")));
         }
         if sources.len() == 1 {
             sources.push(tr("无声").to_owned());
@@ -90,7 +94,7 @@ impl Page {
     }
 
     pub(super) fn mode_cards(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut cards = grid(width, 196., 3);
+        let mut cards = grid(width, 254., 2);
         for (index, (mode, glyph, label, hint)) in [
             ("region", "\u{e8c8}", "区域录制", "框选屏幕的一部分"),
             ("display", "\u{e7f4}", "全屏录制", "录制一台显示器"),
