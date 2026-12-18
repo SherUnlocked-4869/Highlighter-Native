@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-3 录制项目历史与回放（源码，未入包）
+
+按开发清单从 P1-3 继续补齐录制项目索引、素材管理、缩略图与内置播放器，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机录制/播放，未打包或推送。**
+
+- `401958f`　[项目索引](../apps/host/src/recording/projects.rs)：在软件数据目录保存 `recording-projects.json`（命名互斥锁跨进程保护、原子替换写入、4 MiB 上限、最多 1000 项）。项目含稳定 `id`、名称、当前媒体路径、`source_path` 原素材关联、创建/修改时间、时长、音轨（`system`/`microphone`/`audio`）、状态（`saved`/`interrupted`/`recovered`/`legacy`）、`edits` 编辑记录与 `removed` 标记；`append_project_edit` 供后续剪辑记录。录制成功/中断时登记项目（含音轨掩码），失败保留会话时登记 `interrupted` 项目并在恢复后更新为 `recovered`（记录恢复编辑项）；旧输出目录 WebM 自动以稳定路径散列 ID 登记为 `legacy`，并用 FFmpeg 探测时长/音轨。提供 `list_projects`（实时标记文件缺失）、`remove_project`（仅移除记录保留文件）、`restore_project`、`delete_project_media`（删除当前媒体并标记移除）、`locate_project`（资源管理器定位，缺失报错）。
+- `401958f`　**缩略图与播放器**：`video_thumbnail` 用 FFmpeg 单帧定位输出 PNG；`start_player` 启动 `fps=12, scale<=800` 的 FFmpeg PNG 图像流会话，后台线程按 PNG 块读取最新帧，`PlayerSession::take_latest/finished/stop` 管理生命周期。UI 每次定位都会销毁旧会话并只读取新会话，快速拖动时旧帧无法回传；`media_duration_ms` 为缺少元数据的旧项目补测时长。
+- `401958f`　[录屏工作台](../apps/ui/src/home/recording.rs)：新增「录制项目」列表（异步加载与按需缩略图、状态/时长/音轨/编辑记录数/缺失与移除标记、原素材路径、播放/定位/移除记录/恢复记录/删除素材（二次确认）），保留最近录制与默认播放器入口；新增内置播放器区域（画面、播放/暂停、前进/后退 5 秒、可点击并拖动定位的进度条、时间显示、关闭），离开页面或开始录制时停止播放。补充[三语文案](../crates/platform-win/src/locale/recording.rs)、Ctrl+K「录制项目/内置播放器」定位与搜索关键词。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**7 passed / 0 failed**（新增 FFmpeg 信息解析、项目 ID/音轨断言）。未运行 UI 单测、实机录制/回放、真实 WebM 探测/缩略图/定位或应用启动。
+
+**未完成 / 待确认**　项目记录保存与跨进程锁、旧 WebM 自动登记与时长/音轨探测、失败/恢复项目关联、移除记录/删除素材/文件缺失提示、缩略图生成、内置播放器播放/暂停/拖动定位与快速定位不显示旧帧、离开页面停止播放均待实机确认；时间线剪辑与导出仍属 P1-4，当前编辑记录仅数据模型与显示。**下一项 P1-4 时间线、剪辑与导出。**
+
 ## 2026-12-18 · P1-2 内置 Everything（源码接入；资源未确认，保持外接模式）
 
 按开发清单从 P1-2 继续接通内置 Everything 按需启动与外接模式提示，版本号仍为 0.9.3。**未提供 Everything 二进制与再分发许可材料，未启动应用或真实 Everything，未运行 UI/全仓测试/CI，未打包或推送。**
