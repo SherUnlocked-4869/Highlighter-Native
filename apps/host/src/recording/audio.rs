@@ -1,6 +1,7 @@
 //! Optional WASAPI capture and FFmpeg mixing for the recording engine. Any
 //! per-track failure is returned to the caller so the video and the remaining
 //! audio tracks can still be finalized.
+use super::ActiveClock;
 use std::{
     fs::File,
     io::{Seek, SeekFrom, Write},
@@ -31,7 +32,6 @@ use windows::{
     },
     core::PCWSTR,
 };
-use super::ActiveClock;
 
 const SILENCE_STEP: usize = 16 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -111,8 +111,8 @@ fn capture_endpoint(
     };
     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
         .map_err(|e| format!("{name} audio client: {e}"))?;
-    let format_ptr = unsafe { client.GetMixFormat() }
-        .map_err(|e| format!("{name} mix format: {e}"))?;
+    let format_ptr =
+        unsafe { client.GetMixFormat() }.map_err(|e| format!("{name} mix format: {e}"))?;
     if format_ptr.is_null() {
         return Err(format!("{name} empty mix format"));
     }
@@ -141,8 +141,8 @@ fn capture_endpoint(
     } {
         return Err(format!("{name} init: {error}"));
     }
-    let capture: IAudioCaptureClient = unsafe { client.GetService() }
-        .map_err(|e| format!("{name} capture service: {e}"))?;
+    let capture: IAudioCaptureClient =
+        unsafe { client.GetService() }.map_err(|e| format!("{name} capture service: {e}"))?;
     let mut file = File::create(wav_path).map_err(|e| format!("{name} create wav: {e}"))?;
     let mut header = Vec::with_capacity(28 + format_bytes.len());
     header.extend_from_slice(b"RIFF");
@@ -152,7 +152,8 @@ fn capture_endpoint(
     header.extend_from_slice(&format_bytes);
     header.extend_from_slice(b"data");
     header.extend_from_slice(&0u32.to_le_bytes());
-    file.write_all(&header).map_err(|e| format!("{name} wav header: {e}"))?;
+    file.write_all(&header)
+        .map_err(|e| format!("{name} wav header: {e}"))?;
     let data_size_pos = 24u64 + format_bytes.len() as u64;
     let mut data_len = 0u64;
     unsafe { client.Start() }.map_err(|e| format!("{name} start: {e}"))?;
@@ -160,7 +161,14 @@ fn capture_endpoint(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        drain(&capture, &mut data_len, &mut file, block_align, source, name)?;
+        drain(
+            &capture,
+            &mut data_len,
+            &mut file,
+            block_align,
+            source,
+            name,
+        )?;
         if paused.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(10));
             continue;
@@ -168,7 +176,13 @@ fn capture_endpoint(
         let target = clock.elapsed().saturating_sub(Duration::from_millis(8));
         let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
         if target > written + Duration::from_millis(45) {
-            pad_silence(&mut file, &mut data_len, block_align, average_rate, target - written)?;
+            pad_silence(
+                &mut file,
+                &mut data_len,
+                block_align,
+                average_rate,
+                target - written,
+            )?;
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -176,10 +190,19 @@ fn capture_endpoint(
     let total_active = clock.elapsed();
     let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
     if total_active > written + Duration::from_millis(45) {
-        pad_silence(&mut file, &mut data_len, block_align, average_rate, total_active - written)?;
+        pad_silence(
+            &mut file,
+            &mut data_len,
+            block_align,
+            average_rate,
+            total_active - written,
+        )?;
     }
-    let file_len = file.seek(SeekFrom::End(0)).map_err(|e| format!("{name} wav end: {e}"))?;
-    file.seek(SeekFrom::Start(4)).map_err(|e| format!("{name} wav riff seek: {e}"))?;
+    let file_len = file
+        .seek(SeekFrom::End(0))
+        .map_err(|e| format!("{name} wav end: {e}"))?;
+    file.seek(SeekFrom::Start(4))
+        .map_err(|e| format!("{name} wav riff seek: {e}"))?;
     file.write_all(&((file_len.saturating_sub(8)) as u32).to_le_bytes())
         .map_err(|e| format!("{name} wav riff size: {e}"))?;
     file.seek(SeekFrom::Start(data_size_pos))
@@ -213,13 +236,21 @@ pub(super) fn pcm_client(input: Option<&str>) -> windows::core::Result<IAudioCli
             None => devices.GetDefaultAudioEndpoint(eRender, eConsole)?,
         };
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-            1_000_000, 0, &format, None)?;
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+            1_000_000,
+            0,
+            &format,
+            None,
+        )?;
         Ok(client)
     }
 }
 
-pub(super) fn with_com(run: impl FnOnce() -> windows::core::Result<()>) -> windows::core::Result<()> {
+pub(super) fn with_com(
+    run: impl FnOnce() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
     let result = run();
     unsafe { CoUninitialize() };
@@ -242,22 +273,34 @@ impl MicCheck {
     pub fn start(device: String) -> Result<Self, &'static str> {
         let levels = Arc::new(Levels::default());
         let worker = levels.clone();
-        thread::Builder::new().name("recording-mic-check".into()).spawn(move || {
-            let result = with_com(|| measure_input(&device, &worker));
-            worker.failed.store(result.is_err(), Ordering::Release);
-            worker.done.store(true, Ordering::Release);
-        }).map_err(|_| "无法检查麦克风")?;
+        thread::Builder::new()
+            .name("recording-mic-check".into())
+            .spawn(move || {
+                let result = with_com(|| measure_input(&device, &worker));
+                worker.failed.store(result.is_err(), Ordering::Release);
+                worker.done.store(true, Ordering::Release);
+            })
+            .map_err(|_| "无法检查麦克风")?;
         Ok(Self(levels))
     }
-    pub fn done(&self) -> bool { self.0.done.load(Ordering::Acquire) }
-    pub fn failed(&self) -> bool { self.0.failed.load(Ordering::Acquire) }
+    pub fn done(&self) -> bool {
+        self.0.done.load(Ordering::Acquire)
+    }
+    pub fn failed(&self) -> bool {
+        self.0.failed.load(Ordering::Acquire)
+    }
     pub fn level(&self) -> u32 {
-        if self.done() { self.0.peak.load(Ordering::Relaxed) }
-        else { self.0.current.load(Ordering::Relaxed) }
+        if self.done() {
+            self.0.peak.load(Ordering::Relaxed)
+        } else {
+            self.0.current.load(Ordering::Relaxed)
+        }
     }
 }
 impl Drop for MicCheck {
-    fn drop(&mut self) { self.0.stop.store(true, Ordering::Release); }
+    fn drop(&mut self) {
+        self.0.stop.store(true, Ordering::Release);
+    }
 }
 
 /// The decoder owns the clock. Keep at most a few milliseconds queued ahead of
@@ -273,13 +316,21 @@ pub(super) fn preview_pcm(
         let client = pcm_client(None)?;
         let render: IAudioRenderClient = unsafe { client.GetService()? };
         let capacity = unsafe { client.GetBufferSize()? }.min(2400);
-        if capacity == 0 { return Err(windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32))); }
+        if capacity == 0 {
+            return Err(windows::core::Error::from(windows::core::HRESULT(
+                0x80004005u32 as i32,
+            )));
+        }
         let mut buf = [0u8; 3840];
         let mut tail = 0;
         let mut started = false;
         while !stop.load(Ordering::Acquire) {
-            let Ok(n) = pipe.read(&mut buf[tail..]) else { break };
-            if n == 0 { break; }
+            let Ok(n) = pipe.read(&mut buf[tail..]) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
             let bytes = tail + n;
             let mut offset = 0;
             let mut last_write = std::time::Instant::now();
@@ -288,14 +339,20 @@ pub(super) fn preview_pcm(
                 let count = free.min(((bytes - offset) / 4) as u32);
                 if count == 0 {
                     if last_write.elapsed() > Duration::from_millis(500) {
-                        return Err(windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32)));
+                        return Err(windows::core::Error::from(windows::core::HRESULT(
+                            0x80004005u32 as i32,
+                        )));
                     }
                     thread::sleep(Duration::from_millis(4));
                     continue;
                 }
                 unsafe {
                     let dest = render.GetBuffer(count)?;
-                    std::ptr::copy_nonoverlapping(buf.as_ptr().add(offset), dest, count as usize * 4);
+                    std::ptr::copy_nonoverlapping(
+                        buf.as_ptr().add(offset),
+                        dest,
+                        count as usize * 4,
+                    );
                     render.ReleaseBuffer(count, 0)?;
                     if !started {
                         client.Start()?;
@@ -305,11 +362,15 @@ pub(super) fn preview_pcm(
                 offset += count as usize * 4;
                 last_write = std::time::Instant::now();
             }
-            if stop.load(Ordering::Acquire) { break; }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             tail = bytes - offset;
             buf.copy_within(offset..bytes, 0);
         }
-        if started { unsafe { client.Stop()? }; }
+        if started {
+            unsafe { client.Stop()? };
+        }
         Ok(())
     });
     if result.is_err() && !stop.load(Ordering::Acquire) {
@@ -321,7 +382,9 @@ pub(super) fn preview_pcm(
 fn measure_input(device: &str, levels: &Levels) -> windows::core::Result<()> {
     let client = pcm_client(Some(device))?;
     let capture: IAudioCaptureClient = unsafe { client.GetService()? };
-    if levels.stop.load(Ordering::Acquire) { return Ok(()); }
+    if levels.stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
     unsafe { client.Start()? };
     let started = std::time::Instant::now();
     let mut last = started;
@@ -334,11 +397,15 @@ fn measure_input(device: &str, levels: &Levels) -> windows::core::Result<()> {
                 // Shared-mode PCM16, two interleaved channels, borrowed until ReleaseBuffer.
                 let samples = unsafe { std::slice::from_raw_parts(data, frames as usize * 4) };
                 for pair in samples.chunks_exact(2) {
-                    peak = peak.max(u32::from(i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs()));
+                    peak = peak.max(u32::from(
+                        i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs(),
+                    ));
                 }
             }
             unsafe { capture.ReleaseBuffer(frames)? };
-            levels.peak.fetch_max(peak * 1000 / 32768, Ordering::Relaxed);
+            levels
+                .peak
+                .fetch_max(peak * 1000 / 32768, Ordering::Relaxed);
         } else {
             thread::sleep(Duration::from_millis(10));
         }
@@ -393,8 +460,7 @@ pub(super) fn list_microphones() -> Vec<(String, String)> {
             if id.is_empty() {
                 continue;
             }
-            let name = device_name(&device)
-                .unwrap_or_else(|| format!("麦克风 {}", index + 1));
+            let name = device_name(&device).unwrap_or_else(|| format!("麦克风 {}", index + 1));
             devices.push((id, name));
         }
         Some(devices)
@@ -433,15 +499,20 @@ fn drain(
             Source::System => (&rec.system_muted, &rec.system_after),
         };
         let muted = mute.load(Ordering::Acquire) || stamp < resume.load(Ordering::Acquire) as u64;
-        if !rec.paused.load(Ordering::Acquire) && !rec.stop.load(Ordering::Acquire)
-            && stamp >= after && frames > 0
+        if !rec.paused.load(Ordering::Acquire)
+            && !rec.stop.load(Ordering::Acquire)
+            && stamp >= after
+            && frames > 0
         {
-            let bytes = (frames as usize).saturating_mul(block_align).min(16 * 1024 * 1024);
+            let bytes = (frames as usize)
+                .saturating_mul(block_align)
+                .min(16 * 1024 * 1024);
             if muted || data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
                 write_silence(file, data_len, bytes)?;
             } else {
                 let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
-                file.write_all(slice).map_err(|e| format!("{name} write audio: {e}"))?;
+                file.write_all(slice)
+                    .map_err(|e| format!("{name} write audio: {e}"))?;
                 *data_len += bytes as u64;
             }
         }
@@ -467,7 +538,8 @@ fn write_silence(file: &mut File, data_len: &mut u64, bytes: usize) -> Result<()
     let mut left = bytes;
     while left > 0 {
         let step = left.min(SILENCE_STEP);
-        file.write_all(&zeroes[..step]).map_err(|e| format!("silence: {e}"))?;
+        file.write_all(&zeroes[..step])
+            .map_err(|e| format!("silence: {e}"))?;
         *data_len += step as u64;
         left -= step;
     }
@@ -510,10 +582,19 @@ pub(super) fn mux(ffmpeg: &Path, video: &Path, tracks: &[MixTrack], output: &Pat
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
     // Allow longer finalization for large tracks, with an upper bound on a stuck muxer.
-    let bytes = tracks.iter().filter_map(|track| track.path.metadata().ok()).map(|m| m.len()).sum::<u64>();
+    let bytes = tracks
+        .iter()
+        .filter_map(|track| track.path.metadata().ok())
+        .map(|m| m.len())
+        .sum::<u64>();
     let timeout = Duration::from_secs((30 + bytes / (4 * 1024 * 1024)).min(900));
-    command.spawn().is_ok_and(|mut child| super::wait_encoder(&mut child, timeout))
-        && output.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
+    command
+        .spawn()
+        .is_ok_and(|mut child| super::wait_encoder(&mut child, timeout))
+        && output
+            .metadata()
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false)
 }
 
 fn mix_filter(tracks: &[MixTrack]) -> String {
@@ -544,7 +625,11 @@ mod tests {
     use super::*;
 
     fn track(name: &str, gain: u32, source: Source) -> MixTrack {
-        MixTrack { path: PathBuf::from(name), gain, source }
+        MixTrack {
+            path: PathBuf::from(name),
+            gain,
+            source,
+        }
     }
 
     #[test]

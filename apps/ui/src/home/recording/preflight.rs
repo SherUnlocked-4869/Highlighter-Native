@@ -14,13 +14,19 @@ impl Page {
             Ok(check) => {
                 self.message = None;
                 self.mic_check = Some(check);
-                self.mic_tick = Some(cx.spawn(async move |this, cx| loop {
-                    cx.background_executor().timer(Duration::from_millis(120)).await;
-                    let active = this.update(cx, |this, cx| {
-                        cx.notify();
-                        this.mic_check.as_ref().is_some_and(|meter| !meter.done())
-                    });
-                    if !matches!(active, Ok(true)) { break; }
+                self.mic_tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(120))
+                            .await;
+                        let active = this.update(cx, |this, cx| {
+                            cx.notify();
+                            this.mic_check.as_ref().is_some_and(|meter| !meter.done())
+                        });
+                        if !matches!(active, Ok(true)) {
+                            break;
+                        }
+                    }
                 }));
             }
             Err(message) => self.message = Some(message.into()),
@@ -39,25 +45,64 @@ impl Page {
             (_, _, 10..=79) => "音量偏低，请靠近麦克风或提高输入音量。",
             _ => "已检测到麦克风声音",
         };
-        let color = if meter.failed() || level < 80 { 0xb56a00 } else { 0x2e7d51 };
-        Some(toolbar::group().py(px(12.)).gap(px(8.))
-            .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                .child(note(message).text_color(rgb(color)))
-                .when(done, |row| row.child(control("mic-retry", "重新检查", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.check_microphone(cx)))))
-                .when(done && (meter.failed() || level < 80), |row| row
-                    .child(control("mic-settings", "麦克风权限", false)
-                        .on_click(|_, _, cx| cx.open_url("ms-settings:privacy-microphone")))
-                    .child(control("mic-off", "关闭麦克风", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_audio_microphone(cx)))))
-                .child(control("mic-close", if done { "关闭" } else { "停止检查" }, false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.mic_check = None;
-                        this.mic_tick = None;
-                        cx.notify();
-                    }))))
-            .child(div().w_full().h(px(7.)).rounded_full().bg(rgb(0xdce5ef))
-                .child(div().h_full().rounded_full().bg(rgb(color))
-                    .w(gpui::relative((level as f32 / 1000.).sqrt())))))
+        let color = if meter.failed() || level < 80 {
+            0xb56a00
+        } else {
+            0x2e7d51
+        };
+        Some(
+            toolbar::group()
+                .py(px(12.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(note(message).text_color(rgb(color)))
+                        .when(done, |row| {
+                            row.child(
+                                control("mic-retry", "重新检查", false).on_click(
+                                    cx.listener(|this, _, _, cx| this.check_microphone(cx)),
+                                ),
+                            )
+                        })
+                        .when(done && (meter.failed() || level < 80), |row| {
+                            row.child(
+                                control("mic-settings", "麦克风权限", false).on_click(
+                                    |_, _, cx| cx.open_url("ms-settings:privacy-microphone"),
+                                ),
+                            )
+                            .child(
+                                control("mic-off", "关闭麦克风", false).on_click(
+                                    cx.listener(|this, _, _, cx| this.toggle_audio_microphone(cx)),
+                                ),
+                            )
+                        })
+                        .child(
+                            control("mic-close", if done { "关闭" } else { "停止检查" }, false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.mic_check = None;
+                                    this.mic_tick = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(7.))
+                        .rounded_full()
+                        .bg(rgb(0xdce5ef))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(color))
+                                .w(gpui::relative((level as f32 / 1000.).sqrt())),
+                        ),
+                ),
+        )
     }
 }
