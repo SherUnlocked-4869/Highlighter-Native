@@ -1203,34 +1203,42 @@ pub fn export_project(
         .creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|_| "无法启动导出")?;
     progress.store(0, Ordering::Release);
-    if let Some(stdout) = child.stdout.take() {
-        use std::io::BufRead;
-        let reader = std::io::BufReader::new(stdout);
-        for line in reader.lines() {
-            if cancel.load(Ordering::Acquire) {
+    // Cancellation must not depend on FFmpeg sending another progress line.
+    let updates = progress.clone();
+    let reader = child.stdout.take().and_then(|stdout| {
+        thread::Builder::new().name("highlighter-export-progress".into()).spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(value) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms="))
+                    && let Ok(us) = value.trim().parse::<u64>()
+                {
+                    updates.store((us / duration.max(1)).min(999) as u32, Ordering::Release);
+                }
+            }
+        }).ok()
+    });
+    let success = loop {
+        if cancel.load(Ordering::Acquire) || reader.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = fs::remove_file(&output);
-                return Err("已取消导出");
-            }
-            let Ok(line) = line else { break };
-            if let Some(value) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
-                if let Ok(microseconds) = value.trim().parse::<u64>() {
-                    let done_ms = (microseconds / 1000).min(duration);
-                    let permille = ((u128::from(done_ms) * 1000) / u128::from(duration.max(1))).min(1000) as u32;
-                    progress.store(permille, Ordering::Release);
-                }
-            } else if line.starts_with("progress=end") {
-                progress.store(1000, Ordering::Release);
+                break false;
             }
         }
-    }
-    let status = child.wait().map_err(|_| "导出失败")?;
+    };
+    if let Some(reader) = reader { let _ = reader.join(); }
     if cancel.load(Ordering::Acquire) {
         let _ = fs::remove_file(&output);
         return Err("已取消导出");
     }
-    if !status.success()
+    if !success
         || !output.is_file()
         || fs::metadata(&output).map(|meta| meta.len() == 0).unwrap_or(true)
     {
@@ -1417,18 +1425,23 @@ pub fn start_player(
     start_ms: u64,
     fps: u32,
     max_width: u32,
+    playing: bool,
 ) -> Result<PlayerSession, &'static str> {
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
     let fps = fps.clamp(1, 30);
     let width = max_width.clamp(160, 1920);
-    let mut child = Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
-        .arg(format!("{:.3}", start_ms.min(u64::from(u32::MAX)) as f64 / 1000.0))
-        .arg("-i")
-        .arg(&path)
-        .args(["-an", "-vf"])
-        .arg(format!("fps={fps},scale={width}:-2"))
+    let mut command = Command::new(ffmpeg);
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
+        .arg(format!("{:.3}", start_ms.min(u64::from(u32::MAX)) as f64 / 1000.0));
+    if playing { command.arg("-re"); }
+    command.arg("-i").arg(&path).arg("-an");
+    if playing {
+        command.arg("-vf").arg(format!("fps={fps},scale={width}:-2"));
+    } else {
+        command.args(["-frames:v", "1", "-vf"]).arg(format!("scale={width}:-2"));
+    }
+    let mut child = command
         .args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

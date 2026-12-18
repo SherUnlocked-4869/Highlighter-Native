@@ -933,12 +933,13 @@ impl Page {
         player.session = None;
         player.position_ms = position;
         player.start_ms = position;
-        player.play_started = if player.playing { Some(Instant::now()) } else { None };
+        player.play_started = None;
         player.image = None;
         player.loading = true;
         player.error = None;
         let path = player.path.clone();
-        match host_recording::start_player(&path, position, 12, 800) {
+        let seek = if position == player.duration_ms { position.saturating_sub(100) } else { position };
+        match host_recording::start_player(&path, seek, 12, 800, player.playing) {
             Ok(session) => player.session = Some(session),
             Err(message) => {
                 player.loading = false;
@@ -1048,7 +1049,6 @@ impl Page {
             export_note: None,
             export_task: None,
         });
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.player_seek_to(0, cx);
         self.start_player_tick(w, cx);
         cx.notify();
@@ -1064,6 +1064,7 @@ impl Page {
                 let Some(player) = this.player.as_mut() else {
                     return false;
                 };
+                if player.session.is_none() && !player.exporting { return true; }
                 let mut stop_session = false;
                 if let Some(session) = player.session.as_ref() {
                     if let Some(bytes) = session.take_latest() {
@@ -1072,13 +1073,18 @@ impl Page {
                             bytes,
                         )));
                         player.loading = false;
-                        if !player.playing {
+                        if player.playing {
+                            player.play_started.get_or_insert_with(Instant::now);
+                        } else {
                             stop_session = true;
                         }
                     } else if session.finished() {
                         player.loading = false;
+                        if player.image.is_none() {
+                            player.error = Some("无法读取预览画面，请尝试播放原片".to_owned());
+                        }
                         if player.playing {
-                            player.position_ms = player.duration_ms;
+                            player.position_ms = player_position(player);
                             player.playing = false;
                             player.play_started = None;
                         }
@@ -2153,7 +2159,22 @@ impl Render for Page {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(toolbar::heading("内置播放器"))
+                    .child(div().flex().items_center().flex_wrap().gap(px(10.))
+                        .child(toolbar::heading("画面预览"))
+                        .child(note("预览不播放声音，音量设置用于导出。").flex_1())
+                        .child(control("play-source", "播放原片", false).tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(player) = this.player.as_mut() {
+                                    player.position_ms = player_position(player);
+                                    player.session = None;
+                                    player.playing = false;
+                                    player.play_started = None;
+                                    player.loading = false;
+                                    player.error = highlighter_host::local_search::open_path(&player.path)
+                                        .err().map(str::to_owned);
+                                    cx.notify();
+                                }
+                            }))))
                     .child(
                         self.spot(
                             "内置播放器",

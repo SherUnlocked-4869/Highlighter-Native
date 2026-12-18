@@ -1,6 +1,10 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "画面预览" => ("Video preview", "畫面預覽"),
+        "预览不播放声音，音量设置用于导出。" => ("Preview is silent. Volume settings apply to exports.", "預覽不播放聲音，音量設定用於匯出。"),
+        "播放原片" => ("Play original", "播放原片"),
+        "无法读取预览画面，请尝试播放原片" => ("Cannot preview this frame. Try playing the original.", "無法讀取預覽畫面，請嘗試播放原片"),
         "编码速度不足，已提前停止，请降低帧率或缩小录制范围" => ("Encoding fell behind. Recording stopped early. Reduce the frame rate or capture area.", "編碼速度不足，已提前停止，請降低影格率或縮小錄製範圍"),
         "主屏" => ("Primary", "主螢幕"),
         "已选中" => ("Selected", "已選取"),
