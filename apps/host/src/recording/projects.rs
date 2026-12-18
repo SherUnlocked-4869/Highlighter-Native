@@ -7,7 +7,7 @@ use std::{
     process::Child,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -26,6 +26,16 @@ pub struct ProjectEdit {
     pub kind: String,
     pub created_at: u64,
     pub note: String,
+    #[serde(default)]
+    pub data: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditData {
+    pub trim_start_ms: u64,
+    pub trim_end_ms: u64,
+    pub mute: bool,
+    pub volume_percent: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -405,6 +415,7 @@ pub fn append_project_edit(
         kind: kind.trim().to_owned(),
         created_at: now_ms(),
         note: note.trim().to_owned(),
+        data: String::new(),
     };
     project.edits.push(edit.clone());
     if project.edits.len() > MAX_EDITS {
@@ -532,6 +543,7 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
                 kind: "recovered".to_owned(),
                 created_at: now,
                 note: project.name.clone(),
+                data: String::new(),
             };
             project.edits.push(edit);
             if project.edits.len() > MAX_EDITS {
@@ -556,6 +568,7 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
                     kind: "recovered".to_owned(),
                     created_at: now,
                     note: name,
+                    data: String::new(),
                 }],
                 removed: false,
                 missing: false,
@@ -563,6 +576,253 @@ pub(super) fn record_recovered_project(session_dir: &Path, output: &Path, tracks
         }
         save_store(&store)
     })();
+}
+
+/// Latest saved trim/audio edit plan for a project, if any. Edits are stored
+/// separately from the original media and never modify it.
+pub fn latest_edit_plan(project: &Project) -> Option<EditData> {
+    project
+        .edits
+        .iter()
+        .rev()
+        .find(|edit| edit.kind == "trim-audio")
+        .and_then(|edit| serde_json::from_str::<EditData>(&edit.data).ok())
+}
+pub fn save_project_edit_plan(
+    project_id: &str,
+    start_ms: u64,
+    end_ms: u64,
+    mute: bool,
+    volume_percent: u32,
+) -> Result<ProjectEdit, &'static str> {
+    if end_ms <= start_ms || !(25..=200).contains(&volume_percent) {
+        return Err("裁剪范围无效");
+    }
+    let data = EditData {
+        trim_start_ms: start_ms,
+        trim_end_ms: end_ms,
+        mute,
+        volume_percent,
+    };
+    let serialized = serde_json::to_string(&data).map_err(|_| "无法保存编辑记录")?;
+    let note = format!(
+        "裁剪 {}–{} ms · {} · 音量 {}%",
+        start_ms,
+        end_ms,
+        if mute { "静音" } else { "有声" },
+        volume_percent
+    );
+    let _lock = lock_projects()?;
+    let mut store = load_store();
+    let edit = {
+        let project = store
+            .projects
+            .iter_mut()
+            .find(|project| project.id == project_id)
+            .ok_or("未找到录制项目")?;
+        let edit = ProjectEdit {
+            id: unique_id(&[]),
+            kind: "trim-audio".to_owned(),
+            created_at: now_ms(),
+            note,
+            data: serialized,
+        };
+        project.edits.push(edit.clone());
+        if project.edits.len() > MAX_EDITS {
+            let excess = project.edits.len() - MAX_EDITS;
+            project.edits.drain(..excess);
+        }
+        project.modified_at = edit.created_at;
+        edit
+    };
+    save_store(&store)?;
+    Ok(edit)
+}
+fn parse_encoder_names(output: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(flags) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        if flags.len() == 6 && flags.chars().all(|c| "VASFXBD.".contains(c)) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+fn export_encoders(ffmpeg: &Path) -> Vec<String> {
+    let Ok(output) = Command::new(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_encoder_names(&String::from_utf8_lossy(&output.stdout))
+}
+fn unique_export_path(source: &Path, extension: &str) -> Result<PathBuf, &'static str> {
+    let parent = source.parent().ok_or("无效的文件路径")?;
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "recording".to_owned());
+    let mut suffix = 1u32;
+    loop {
+        let name = if suffix == 1 {
+            format!("{stem}-export.{extension}")
+        } else {
+            format!("{stem}-export-{suffix}.{extension}")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() && candidate != source {
+            return Ok(candidate);
+        }
+        suffix += 1;
+    }
+}
+/// Export a trimmed/audio-adjusted copy as a new file without touching the
+/// source. `cancel` aborts and removes the partial file; `progress` receives
+/// permille (0..=1000) from FFmpeg's progress stream.
+pub fn export_project(
+    target: &str,
+    format: &str,
+    start_ms: u64,
+    end_ms: u64,
+    mute: bool,
+    volume_percent: u32,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<AtomicU32>,
+) -> Result<PathBuf, &'static str> {
+    let source = valid_media_path(target)?;
+    if end_ms <= start_ms {
+        return Err("裁剪范围无效");
+    }
+    if !(0..=200).contains(&volume_percent) {
+        return Err("裁剪范围无效");
+    }
+    let format = format.to_lowercase();
+    if !matches!(format.as_str(), "mp4" | "webm" | "gif") {
+        return Err("不支持的导出格式");
+    }
+    let ffmpeg = media_ffmpeg()?;
+    let encoders = export_encoders(&ffmpeg);
+    let has = |name: &str| encoders.iter().any(|encoder| encoder == name);
+    match format.as_str() {
+        "mp4" if !(has("libx264") && has("aac")) => {
+            return Err("FFmpeg 缺少 MP4 导出编码器（libx264/aac）");
+        }
+        "webm" if !(has("libvpx") && has("libvorbis")) => {
+            return Err("FFmpeg 缺少 WebM 导出编码器（libvpx/libvorbis）");
+        }
+        "gif" if !has("gif") => {
+            return Err("FFmpeg 缺少 GIF 导出编码器（gif）");
+        }
+        _ => {}
+    }
+    let output = unique_export_path(&source, &format)?;
+    let duration = end_ms.saturating_sub(start_ms);
+    let mut command = Command::new(&ffmpeg);
+    command
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
+        .arg(format!("{:.3}", start_ms as f64 / 1000.0))
+        .arg("-i")
+        .arg(&source)
+        .arg("-t")
+        .arg(format!("{:.3}", duration as f64 / 1000.0));
+    match format.as_str() {
+        "mp4" => {
+            if mute {
+                command.arg("-an");
+            } else {
+                if volume_percent != 100 {
+                    command
+                        .arg("-af")
+                        .arg(format!("volume={:.2}", f64::from(volume_percent) / 100.0));
+                }
+                command.args(["-c:a", "aac", "-b:a", "160k"]);
+            }
+            command.args([
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+            ]);
+        }
+        "webm" => {
+            if mute {
+                command.arg("-an");
+            } else {
+                if volume_percent != 100 {
+                    command
+                        .arg("-af")
+                        .arg(format!("volume={:.2}", f64::from(volume_percent) / 100.0));
+                }
+                command.args(["-c:a", "libvorbis", "-q:a", "5"]);
+            }
+            command.args([
+                "-c:v", "libvpx", "-b:v", "0", "-crf", "32", "-deadline", "realtime",
+                "-cpu-used", "8", "-pix_fmt", "yuv420p",
+            ]);
+        }
+        _ => {
+            command.args([
+                "-an",
+                "-vf",
+                "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                "-loop",
+                "0",
+            ]);
+        }
+    }
+    command
+        .args(["-progress", "pipe:1", "-nostats"])
+        .arg(&output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(|_| "无法启动导出")?;
+    progress.store(0, Ordering::Release);
+    if let Some(stdout) = child.stdout.take() {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(stdout);
+        for line in reader.lines() {
+            if cancel.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&output);
+                return Err("已取消导出");
+            }
+            let Ok(line) = line else { break };
+            if let Some(value) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
+                if let Ok(microseconds) = value.trim().parse::<u64>() {
+                    let done_ms = (microseconds / 1000).min(duration);
+                    let permille = ((u128::from(done_ms) * 1000) / u128::from(duration.max(1))).min(1000) as u32;
+                    progress.store(permille, Ordering::Release);
+                }
+            } else if line.starts_with("progress=end") {
+                progress.store(1000, Ordering::Release);
+            }
+        }
+    }
+    let status = child.wait().map_err(|_| "导出失败")?;
+    if cancel.load(Ordering::Acquire) {
+        let _ = fs::remove_file(&output);
+        return Err("已取消导出");
+    }
+    if !status.success()
+        || !output.is_file()
+        || fs::metadata(&output).map(|meta| meta.len() == 0).unwrap_or(true)
+    {
+        let _ = fs::remove_file(&output);
+        return Err("导出失败");
+    }
+    progress.store(1000, Ordering::Release);
+    Ok(output)
 }
 
 /// Probe only the duration for a project whose stored metadata is incomplete.
@@ -749,5 +1009,9 @@ mod tests {
         assert!(tracks_from_mask(0).is_empty());
         let existing = Vec::new();
         assert_ne!(unique_id(&existing), unique_id(&existing));
+        assert_eq!(
+            parse_encoder_names("Encoders:\n V....D libx264 H.264\n A....D aac AAC\n V..... gif GIF\n"),
+            vec!["libx264", "aac", "gif"]
+        );
     }
 }

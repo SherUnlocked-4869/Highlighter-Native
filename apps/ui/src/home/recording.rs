@@ -17,9 +17,29 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
+
+const VOLUME_LEVELS: [u32; 4] = [50, 100, 150, 200];
+fn volume_key(volume: u32) -> &'static str {
+    match volume {
+        50 => "音量 50%",
+        150 => "音量 150%",
+        200 => "音量 200%",
+        _ => "音量 100%",
+    }
+}
+fn export_format_label(format: &str) -> &'static str {
+    match format {
+        "webm" => "WebM",
+        "gif" => "GIF",
+        _ => "MP4",
+    }
+}
 
 struct PlayerState {
     project_id: String,
@@ -37,6 +57,16 @@ struct PlayerState {
     bar_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     seeking: bool,
     last_scrub: Option<Instant>,
+    trim_start_ms: u64,
+    trim_end_ms: u64,
+    mute: bool,
+    volume: u32,
+    format: String,
+    exporting: bool,
+    export_cancel: Option<Arc<AtomicBool>>,
+    export_progress: Option<Arc<AtomicU32>>,
+    export_note: Option<String>,
+    export_task: Option<gpui::Task<()>>,
 }
 
 fn player_position(player: &PlayerState) -> u64 {
@@ -189,6 +219,40 @@ impl Page {
 
     pub(super) fn scroll_handle(&self) -> gpui::ScrollHandle {
         self.scroll.clone()
+    }
+
+    pub(super) fn handle_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.player.is_none() || event.is_held {
+            return false;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "space" => {
+                self.player_toggle(w, cx);
+                true
+            }
+            "left" => {
+                self.player_step(-5000, cx);
+                true
+            }
+            "right" => {
+                self.player_step(5000, cx);
+                true
+            }
+            "escape" => {
+                self.player_close(cx);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -685,6 +749,26 @@ impl Page {
         if duration_ms == 0 {
             duration_ms = host_recording::media_duration_ms(&project.path);
         }
+        let plan = host_recording::latest_edit_plan(&project);
+        let mut trim_start_ms = plan.as_ref().map(|plan| plan.trim_start_ms).unwrap_or(0);
+        let mut trim_end_ms = plan.as_ref().map(|plan| plan.trim_end_ms).unwrap_or(duration_ms);
+        if duration_ms > 0 {
+            trim_start_ms = trim_start_ms.min(duration_ms);
+            trim_end_ms = trim_end_ms.clamp(trim_start_ms, duration_ms);
+            if trim_end_ms <= trim_start_ms {
+                trim_start_ms = 0;
+                trim_end_ms = duration_ms;
+            }
+        } else {
+            trim_start_ms = 0;
+            trim_end_ms = 0;
+        }
+        let mute = plan.as_ref().is_some_and(|plan| plan.mute);
+        let volume = plan
+            .as_ref()
+            .map(|plan| plan.volume_percent)
+            .filter(|volume| VOLUME_LEVELS.contains(volume))
+            .unwrap_or(100);
         self.player = Some(PlayerState {
             project_id: project.id,
             name: project.name,
@@ -701,6 +785,16 @@ impl Page {
             bar_bounds: Rc::new(RefCell::new(None)),
             seeking: false,
             last_scrub: None,
+            trim_start_ms,
+            trim_end_ms,
+            mute,
+            volume,
+            format: "mp4".to_owned(),
+            exporting: false,
+            export_cancel: None,
+            export_progress: None,
+            export_note: None,
+            export_task: None,
         });
         self.player_seek_to(0, cx);
         self.start_player_tick(w, cx);
@@ -747,8 +841,13 @@ impl Page {
                     let current = player
                         .start_ms
                         .saturating_add(started.elapsed().as_millis() as u64);
-                    if player.duration_ms > 0 && current >= player.duration_ms {
-                        player.position_ms = player.duration_ms;
+                    let end = if player.trim_end_ms > 0 {
+                        player.trim_end_ms.min(player.duration_ms)
+                    } else {
+                        player.duration_ms
+                    };
+                    if end > 0 && current >= end {
+                        player.position_ms = end;
                         player.playing = false;
                         player.play_started = None;
                         player.session = None;
@@ -767,6 +866,153 @@ impl Page {
         self.player_tick = Some(task);
     }
 
+    fn player_set_trim(&mut self, start: bool, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else { return };
+        let duration = player.duration_ms;
+        if duration == 0 {
+            return;
+        }
+        let position = player_position(player).min(duration);
+        if let Some(player) = self.player.as_mut() {
+            if start {
+                player.trim_start_ms = position.min(player.trim_end_ms.saturating_sub(1));
+            } else {
+                player.trim_end_ms = position
+                    .max(player.trim_start_ms.saturating_add(1))
+                    .min(duration);
+            }
+        }
+        cx.notify();
+    }
+
+    fn player_preview_trim(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else { return };
+        let start = player.trim_start_ms.min(player.duration_ms);
+        if let Some(player) = self.player.as_mut() {
+            player.position_ms = start;
+            player.playing = true;
+            player.play_started = None;
+        }
+        self.player_seek_to(start, cx);
+        self.start_player_tick(w, cx);
+    }
+
+    fn player_toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.mute = !player.mute;
+        }
+        cx.notify();
+    }
+
+    fn player_cycle_volume(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        let index = VOLUME_LEVELS
+            .iter()
+            .position(|level| *level == player.volume)
+            .unwrap_or(1);
+        player.volume = VOLUME_LEVELS[(index + 1) % VOLUME_LEVELS.len()];
+        cx.notify();
+    }
+
+    fn player_cycle_format(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        player.format = match player.format.as_str() {
+            "mp4" => "webm".to_owned(),
+            "webm" => "gif".to_owned(),
+            _ => "mp4".to_owned(),
+        };
+        cx.notify();
+    }
+
+    fn player_save_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else { return };
+        let result = host_recording::save_project_edit_plan(
+            &player.project_id,
+            player.trim_start_ms,
+            player.trim_end_ms,
+            player.mute,
+            player.volume,
+        );
+        let success = result.is_ok();
+        let saved = match result {
+            Ok(edit) => {
+                if let Some(project) = self.projects.iter_mut().find(|project| project.id == player.project_id) {
+                    project.edits.push(edit);
+                }
+                tr("编辑记录已保存（原片未修改）").to_owned()
+            }
+            Err(message) => tr(message).to_owned(),
+        };
+        if let Some(player) = self.player.as_mut() {
+            player.export_note = Some(saved);
+        }
+        if success {
+            self.message = None;
+            self.refresh_projects(cx);
+        }
+        cx.notify();
+    }
+
+    fn player_start_export(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        if player.exporting {
+            return;
+        }
+        if player.duration_ms == 0 || player.trim_end_ms <= player.trim_start_ms {
+            player.export_note = Some(tr("裁剪范围无效").to_owned());
+            cx.notify();
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU32::new(0));
+        player.exporting = true;
+        player.export_cancel = Some(cancel.clone());
+        player.export_progress = Some(progress.clone());
+        player.export_note = None;
+        let path = player.path.clone();
+        let format = player.format.clone();
+        let start = player.trim_start_ms;
+        let end = player.trim_end_ms;
+        let mute = player.mute;
+        let volume = player.volume;
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    host_recording::export_project(
+                        &path, &format, start, end, mute, volume, cancel, progress,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(player) = this.player.as_mut() {
+                    player.exporting = false;
+                    player.export_cancel = None;
+                    player.export_progress = None;
+                    player.export_note = Some(match result {
+                        Ok(output) => {
+                            format!("{}: {}", tr("已导出"), output.display())
+                        }
+                        Err(message) => tr(message).to_owned(),
+                    });
+                }
+                cx.notify();
+            });
+        });
+        if let Some(player) = self.player.as_mut() {
+            player.export_task = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn player_cancel_export(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_ref()
+            && let Some(cancel) = player.export_cancel.as_ref()
+        {
+            cancel.store(true, Ordering::Release);
+        }
+        cx.notify();
+    }
+
     fn player_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_ref() else { return };
         if player.playing {
@@ -782,8 +1028,11 @@ impl Page {
             return;
         }
         let position = if let Some(player) = self.player.as_mut() {
-            if player.duration_ms > 0 && player.position_ms >= player.duration_ms {
-                player.position_ms = 0;
+            let end = player.trim_end_ms.min(player.duration_ms).max(player.trim_start_ms);
+            if player.duration_ms > 0
+                && (player.position_ms < player.trim_start_ms || player.position_ms >= end)
+            {
+                player.position_ms = player.trim_start_ms.min(player.duration_ms);
             }
             player.playing = true;
             player.position_ms
@@ -1400,7 +1649,7 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
-            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入；时间线剪辑、导出与音频轨道编辑暂未接入。"))
+            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入，可在播放器中设置裁剪范围、静音/音量并导出为新的 MP4、WebM 或 GIF 文件（不覆盖原片）；标注、鼠标效果、快捷键提示、空闲片段建议与分轨音频编辑暂未接入。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
         let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
@@ -1475,6 +1724,11 @@ impl Render for Page {
             let position = player_position(player);
             let duration = player.duration_ms.max(1);
             let fraction = (position as f32 / duration as f32).clamp(0.0, 1.0);
+            let trim_start_fraction =
+                (player.trim_start_ms as f32 / duration as f32).clamp(0.0, 1.0);
+            let trim_end_fraction =
+                (player.trim_end_ms as f32 / duration as f32).clamp(0.0, 1.0);
+            let trim_fraction = (trim_end_fraction - trim_start_fraction).max(0.0);
             let canvas_bounds = player.bar_bounds.clone();
             let play_label = if player.playing { "暂停" } else { "播放" };
             let frame = if let Some(image) = player.image.as_ref() {
@@ -1573,6 +1827,15 @@ impl Render for Page {
                 .child(
                     div()
                         .absolute()
+                        .left(gpui::relative(trim_start_fraction))
+                        .top(px(4.))
+                        .h(px(10.))
+                        .w(gpui::relative(trim_fraction))
+                        .bg(rgb(0x155fb0).alpha(0.18)),
+                )
+                .child(
+                    div()
+                        .absolute()
                         .left_0()
                         .top(px(6.))
                         .h(px(6.))
@@ -1623,6 +1886,122 @@ impl Render for Page {
                                 )
                                 .child(frame)
                                 .child(progress)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div().flex_1().min_w_0().child(note(format!(
+                                                "{} {} – {} ({})",
+                                                tr("裁剪范围"),
+                                                duration_ms_text(player.trim_start_ms),
+                                                duration_ms_text(player.trim_end_ms),
+                                                duration_ms_text(
+                                                    player
+                                                        .trim_end_ms
+                                                        .saturating_sub(player.trim_start_ms)
+                                                )
+                                            ))),
+                                        )
+                                        .child(
+                                            control("record-edit-trim-start", "设起点为当前位置", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_set_trim(true, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            control("record-edit-trim-end", "设终点为当前位置", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_set_trim(false, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            control("record-edit-preview-trim", "预览裁剪", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, w, cx| {
+                                                    this.player_preview_trim(w, cx)
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            control(
+                                                "record-edit-mute",
+                                                if player.mute { "取消静音" } else { "静音音轨" },
+                                                false,
+                                            )
+                                            .tab_index(0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.player_toggle_mute(cx)
+                                            })),
+                                        )
+                                        .child(
+                                            control(
+                                                "record-edit-volume",
+                                                tr(volume_key(player.volume)),
+                                                false,
+                                            )
+                                            .tab_index(0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.player_cycle_volume(cx)
+                                            })),
+                                        )
+                                        .child(
+                                            control(
+                                                "record-edit-format",
+                                                export_format_label(&player.format),
+                                                false,
+                                            )
+                                            .tab_index(0)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.player_cycle_format(cx)
+                                            })),
+                                        )
+                                        .child(
+                                            control("record-edit-save", "保存编辑记录", true)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_save_edit(cx)
+                                                })),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(if player.exporting {
+                                            control("record-export-cancel", "取消导出", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_cancel_export(cx)
+                                                }))
+                                        } else {
+                                            control("record-export", "导出", true)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_start_export(cx)
+                                                }))
+                                        }),
+                                )
+                                .when(player.exporting, |panel| {
+                                    let permille = player
+                                        .export_progress
+                                        .as_ref()
+                                        .map(|progress| progress.load(Ordering::Relaxed))
+                                        .unwrap_or(0);
+                                    panel.child(note(format!(
+                                        "{} {}%",
+                                        tr("导出中"),
+                                        (permille / 10).min(100)
+                                    )))
+                                })
+                                .when_some(player.export_note.clone(), |panel, message| {
+                                    panel.child(note(message))
+                                })
+                                .child(note("播放器快捷键：空格 播放/暂停 · ←/→ 后退/前进 5 秒 · Esc 关闭播放器。仅响应上述允许动作，不采集输入内容。"))
                                 .child(
                                     div()
                                         .flex()

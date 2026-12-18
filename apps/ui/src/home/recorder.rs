@@ -147,6 +147,13 @@ impl Home {
             }
             return;
         }
+        if self.page == 11
+            && let Some(video) = &self.video_page
+            && video.update(cx, |page, cx| page.handle_key(e, w, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.page == 3
             && key == "enter"
             && [&self.shot_limit, &self.mask]
