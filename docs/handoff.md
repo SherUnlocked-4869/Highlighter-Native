@@ -4,13 +4,14 @@
 
 ## 新会话从这里接手
 
-**最新源码进展 · P0-5 FFmpeg 随包分发准备（2026-12-18，未入包）**　`find_ffmpeg` 改为探测程序目录/`tools`/PATH 候选的 `libvpx` 与 `libvorbis` 能力：缺 VP8 或音频缺 Vorbis 返回 `ERROR_ENCODER_VPX`/`ERROR_ENCODER_VORBIS` 具体提示，保留 PATH 兼容与无声录制；`build.ps1`、`collect-notices.ps1`、NSIS 增加可选清单 `tools/setup/ffmpeg-resources.json`（校验版本/许可/来源/哈希/声明后随包并纳入第三方声明与卸载），清单缺失时保持当前不随包行为。**分发资源仍未确认，当前安装包不内置 FFmpeg**；详见[本轮记录](#ffmpeg-delivery)与 [progress](progress.md)。**下一项 P1-1 本地搜索体验。**
+**最新源码进展 · P1-1 本地搜索体验（2026-12-18，未入包）**　独立搜索面板补齐逐文件 Shell 图标（可见行按需加载并缓存；宿主 `SHGetFileInfoW` 转 PNG）、文件拖出（OLE `CF_HDROP`，仅文件，目录不拖）、`复制文件` 到剪贴板、Markdown 块渲染与代码行号预览、AVIF 经 WIC 解码转 PNG（失败回退元数据）。新增[拖放模块](../apps/ui/src/file_drag.rs)与三语提示。提交 `7882e0c`；详见[本轮记录](#p1-1-search-delivery)与 [progress](progress.md)。**下一项 P1-2 内置 Everything。**
+**前一项源码 · P0-5 FFmpeg 随包分发准备（2026-12-18，未入包）**　`find_ffmpeg` 改为探测程序目录/`tools`/PATH 候选的 `libvpx` 与 `libvorbis` 能力：缺 VP8 或音频缺 Vorbis 返回 `ERROR_ENCODER_VPX`/`ERROR_ENCODER_VORBIS` 具体提示，保留 PATH 兼容与无声录制；`build.ps1`、`collect-notices.ps1`、NSIS 增加可选清单 `tools/setup/ffmpeg-resources.json`（校验版本/许可/来源/哈希/声明后随包并纳入第三方声明与卸载），清单缺失时保持当前不随包行为。**分发资源仍未确认，当前安装包不内置 FFmpeg**；详见[本轮记录](#ffmpeg-delivery)与 [progress](progress.md)。详见[本轮记录](#ffmpeg-delivery)。
 **前一项源码 · P0-4 异常收尾与素材恢复（2026-12-18，未入包）**　临时视频/音频改写到输出目录 `.recording/<时间戳>` 隐藏子目录，临时文件不进最近录制；WGC 采帧与编码器等待可在停止时快速回收（编码器 5 秒超时后结束进程），FFmpeg stderr 识别磁盘满（`ERROR_DISK`）。停止后区分主动取消、窗口中断与失败；有帧失败时把会话素材保留到 `.recovery`，失败不改上次成功路径；空闲时工作台提供「中断录制恢复」，恢复用 FFmpeg 混音/重封装另写 `<原名>-recovered.webm`，崩溃 WAV 以副本修复头部，原素材不覆盖。提交 `030b8bd`；详见[本轮记录](#recovery-delivery)。
 **前一项源码 · P0-3 全局快捷键与控制条（2026-12-18，未入包）**　`KEY_COMMANDS` 追加「开始/停止录制」与「暂停/继续录制」（原有编号不变），默认未绑定，沿用设置页改键/清除/冲突提示；`MOD_NOREPEAT` 加按键仍按下校验避免按住连续切换。录制引擎新增 `toggle()`/`show_bar()` 与内存控制条区域记录；托盘按阶段显示取消/停止/正在停止并禁用停止中操作，活动会话可重开控制条；工作台新增「显示控制条」，准备阶段显示「取消录制」；修正快捷命令返回状态包覆盖主窗状态的问题。提交 `fb8cfb7`；详见[本轮记录](#shortcut-bar-delivery)。
 **前一项源码 · P0-2 麦克风与混音（2026-12-18，未入包）**　接入默认输入设备（麦克风）采集与系统声音/麦克风双路混音：新增 `audio_microphone`（默认关闭）、`audio_system_gain`/`audio_microphone_gain`（50–200%），支持无声、仅系统声、仅麦克风与混音；FFmpeg 将保留音轨重采样到 48 kHz 立体声、按轨增益、`amix` 混合与 `alimiter` 限幅后编码 Vorbis，视频流复制；视频与音轨共用 `ActiveClock` 扣除暂停。采集/混音/合并失败时逐级回退保留可用视频，状态显示实际保留音轨与具体警告；工作台新增麦克风开关、双路音量、状态提示与三语文案。提交 `e226d23`；详见[本轮记录](#mic-mix-delivery)。
 **前一项源码 · P0-1 窗口录制（2026-12-18，未入包）**　工作台可切换「录制显示器 / 录制窗口」、枚举并选择顶层窗口；宿主经 WGC `CreateForWindow` 采集原 HWND，倒计时后复核，窗口移动仍跟随。窗口最小化自动暂停并提示、还原后可继续；关闭/隐藏、尺寸变化或显示亲和性受限时结束并保存已录内容，再显示具体错误；不会改录桌面或其他窗口。提交 `591fdc5`、`93d77d4`；详见[本轮记录](#window-recording-delivery)。
 
-**本轮完成 · [截图工具栏「区域录制」](region-recording-handoff.md)（已纳入 0.9.3 包）**　在同步到的 `b96c8be` 上按专项交接接通普通截图的区域录制闭环：选区启动、标注确认、倒计时、WGC GPU 裁剪、共享控制条/托盘/工作台、保存与最近录制。提交 `b1a7f03`、`1c5aa3e`、`13a8b4b`、`b396a7d`、`186f027`；详见[本轮记录](#region-recording-delivery)。已纳入 2026-12-17 23:38 与 2026-12-18 08:55 重制的 0.9.3 Setup；23:43–23:58 首轮实机验证核心流程通过。**下一步按[区域录制后的开发清单](development-roadmap.md)从 P1-1 本地搜索体验继续；用户新增实机反馈优先。**
+**本轮完成 · [截图工具栏「区域录制」](region-recording-handoff.md)（已纳入 0.9.3 包）**　在同步到的 `b96c8be` 上按专项交接接通普通截图的区域录制闭环：选区启动、标注确认、倒计时、WGC GPU 裁剪、共享控制条/托盘/工作台、保存与最近录制。提交 `b1a7f03`、`1c5aa3e`、`13a8b4b`、`b396a7d`、`186f027`；详见[本轮记录](#region-recording-delivery)。已纳入 2026-12-17 23:38 与 2026-12-18 08:55 重制的 0.9.3 Setup；23:43–23:58 首轮实机验证核心流程通过。**下一步按[区域录制后的开发清单](development-roadmap.md)从 P1-2 内置 Everything 继续；用户新增实机反馈优先。**
 **DeepSeek 接手进展**　已按[交接顺序](deepseek-handoff.md#本地搜索怎么接)接入[本地搜索](deepseek-handoff.md#本地搜索接手记录)源码：设置页、Alt+F 面板、已有 Everything 实例只读查询、分类/排序、打开定位、空格预览分页与三语提示。本地提交见 `7deaa5e`、`4b6021b`、`1d2706a`、`b9fcbdb`、`83317ef`、`139bc71`；**已推送**；已纳入 23:38 与 2026-12-18 重制的 0.9.3 Setup，本地搜索待实机确认。
 
 **视频录制持续接入中（已入 0.9.3 包）**　用户于 2026-12-17 晚解除视频录制排除并两轮要求继续开发。已接入侧栏「录屏」工作台（页号 11）、设置保存与备份、全屏 WGC 采帧 + 本机 FFmpeg WebM、倒计时/开始/停止、**独立置顶控制条（从捕获排除）、暂停继续、托盘暂停/停止、最近录制文件列表、WASAPI 默认播放设备系统声音回环与 mux（失败回退无声）**。提交见 `35beb5f`、`fab836f`、`a3989a2`、`e0f0e7c`、`c49d534`、`ebaa17c`；**已推送，未安装**。随后在本地接入截图工具栏区域录制（`b1a7f03`…`186f027`，未推送，见下）。上述录屏与区域录制均已纳入 23:38 与 2026-12-18 重制的 0.9.3 Setup；P0-1 窗口录制、P0-2 麦克风/混音、P0-3 录制快捷键/控制条重开、P0-4 异常收尾/中断恢复与 P0-5 FFmpeg 探测/可选随包脚本见下方记录（未入包）。仍无设备选择、录制项目历史、剪辑导出；当前仍依赖本机 FFmpeg，安装包未内置编码器。
@@ -33,9 +34,23 @@
 |---|---|
 | 最近有实机反馈的版本 | [0.9.3 四项实机反馈](#feedback-093)（2026-12-17）：文本识别原文覆盖偶发留用源图、用量趋势悬浮导致布局跳动、马克笔/马赛克笔画空洞、贴图文字标注时十字指针。修复提交 `6bcd6e8`、`434e7d5`、`761e426`、`78da872`，已纳入 19:00 重制的 0.9.3 Setup，待实机确认。此前[0.9.1 四项实机反馈](#091-四项实机反馈)仍无逐项确认。 |
 | 最新交付 | [0.9.3 安装包](#最近交付和安装说明)于 2026-12-18 08:55 在 `183a2c6` 上重制，**32,134,143 字节**，SHA-256 `bdc03fedce894feda612c7640bd1c321e0fcb5993b850cc315039810847d5208`。程序源码仍为 `186f027`，含区域录制、本地搜索与录屏；四个 Release 入口编译完成，14 项包内文件哈希一致，ProductVersion 0.9.3。未启动、安装、测试或运行 CI。 |
-| 当前源码 | `33e3bef`（2026-12-18 P0-5 FFmpeg 探测与可选随包脚本；其后为文档提交），基于 `030b8bd`/`fb8cfb7`/`e226d23`/`93d77d4`/`f00bb85`/`183a2c6`。0.9.3 Setup 内程序源码仍为 `186f027`；P0-1 至 P0-5 改动尚未入包，FFmpeg 未内置，版本号仍为 0.9.3。 |
+| 当前源码 | `7882e0c`（2026-12-18 P1-1 本地搜索体验；其后为文档提交），基于 `33e3bef`/`030b8bd`/`fb8cfb7`/`e226d23`/`93d77d4`/`f00bb85`/`183a2c6`。0.9.3 Setup 内程序源码仍为 `186f027`；P0-1 至 P0-5 与 P1-1 尚未入包，FFmpeg 未内置，版本号仍为 0.9.3。 |
 | 历史 0.9.3 包 | 17:14 的 `34f715d` 版本（31,768,543 字节、摘要 `dda1db8b220910c324a57f96a628126bf0dd74f523dbf65692f35585b37ceece`）移存 `dist/history/0.9.3-34f715d/`；41fc412 首次交付版本（29,575,751 字节、摘要 `79318405f6240794b6bf0f5e358d20708f58a126ee0c9b254bcf5fb785c13569`）移存 `dist/history/0.9.3-41fc412/`；20:01 的 `51dd551` 版本（31,846,807 字节、摘要 `a5f64d6a3ecb26e7596d62d5177acc090ee6de0aa8da8bb12ec381dea8cf29ae`）移存 `dist/history/0.9.3-51dd551/`；均保留包与同名 `.sha256`；2026-12-18 制包前本机 dist 实际为 19:00 的 `218b0c1` 版本（31,772,243 字节、摘要 `d7a1ab5dd1a8b2611f9846fc6841166bef368d0421873c635642333f0af576be`），已移存 `dist/history/0.9.3-218b0c1/`。 |
-| 实机待确认 | P0-5 安装目录 ffmpeg.exe 优先解析、PATH 回退、libvpx/libvorbis 能力探测及缺 VP8/Vorbis/FFmpeg 的具体提示、关闭声音时缺 Vorbis 仍可无声录制均待确认；FFmpeg 随包资源未确认（缺来源/版本哈希/分发许可与源码提供方式/第三方声明清单），`build.ps1` 与 `collect-notices.ps1` 的可选清单分支尚未打包验证。P0-4 首帧超时、目标丢失、磁盘满、编码器退出、宿主关闭、停止回收线程/进程、主动取消与失败区分、失败素材保留、`recovered.webm` 新文件与恢复不覆盖原素材、临时文件不进最近录制、失败不改上次成功路径均待确认；P0-3 录制全局快捷键的注册、改键/清除/冲突提示、按住不重复切换、游戏模式暂停、托盘/工作台/控制条状态同步、控制条关闭后重开、准备中取消及停止中禁止重启均待确认；P0-2 麦克风与混音的实际采集、权限拒绝/设备断开提示、系统/麦克风四种模式、双路增益与重采样/限幅效果、与视频同步扣除暂停、混音/合并失败回退及最终 WebM 音轨均待确认；P0-1 窗口录制的窗口列表/选择、移动跟随、最小化自动暂停与还原继续、关闭/尺寸变化时保存并提示、捕获受限提示、控制条排除、暂停继续停止、最终 WebM 可播放性及全屏/区域入口回归均待确认。悬浮筛选、窄柱趋势、小时统计、趋势详情与此前四项反馈修复均待用户安装确认。Winc 缺少可确认的 Windows 选区发布接口，不能记为已修复。此前[0.8.0 五项反馈](#080-新增五项实机反馈)及[结果窗样式](#080-实机反馈与划词结果窗调整)仍无逐项确认。区域录制已做首轮实机验证（2026-12-17 23:43–23:58：主屏 900×540、默认 24fps 与系统声音，约 101s；暂停/继续/停止、计时与 WebM 成片通过，详见 progress）；标注确认、0 秒、重复启动、准备期停止恢复、断屏、副屏与托盘/控制条按钮仍未逐项验证。 |
+| 实机待确认 | P1-1 本地搜索的 Shell 图标、文件拖出与目录不误拖、复制文件到剪贴板、Markdown/代码预览排版、AVIF（WIC/系统扩展）解码与失败元数据回退、分页追加保留选择和布局/焦点均待确认；内置 Everything 资源与许可仍未确认。P0-5 安装目录 ffmpeg.exe 优先解析、PATH 回退、libvpx/libvorbis 能力探测及缺 VP8/Vorbis/FFmpeg 的具体提示、关闭声音时缺 Vorbis 仍可无声录制均待确认；FFmpeg 随包资源未确认（缺来源/版本哈希/分发许可与源码提供方式/第三方声明清单），`build.ps1` 与 `collect-notices.ps1` 的可选清单分支尚未打包验证。P0-4 首帧超时、目标丢失、磁盘满、编码器退出、宿主关闭、停止回收线程/进程、主动取消与失败区分、失败素材保留、`recovered.webm` 新文件与恢复不覆盖原素材、临时文件不进最近录制、失败不改上次成功路径均待确认；P0-3 录制全局快捷键的注册、改键/清除/冲突提示、按住不重复切换、游戏模式暂停、托盘/工作台/控制条状态同步、控制条关闭后重开、准备中取消及停止中禁止重启均待确认；P0-2 麦克风与混音的实际采集、权限拒绝/设备断开提示、系统/麦克风四种模式、双路增益与重采样/限幅效果、与视频同步扣除暂停、混音/合并失败回退及最终 WebM 音轨均待确认；P0-1 窗口录制的窗口列表/选择、移动跟随、最小化自动暂停与还原继续、关闭/尺寸变化时保存并提示、捕获受限提示、控制条排除、暂停继续停止、最终 WebM 可播放性及全屏/区域入口回归均待确认。悬浮筛选、窄柱趋势、小时统计、趋势详情与此前四项反馈修复均待用户安装确认。Winc 缺少可确认的 Windows 选区发布接口，不能记为已修复。此前[0.8.0 五项反馈](#080-新增五项实机反馈)及[结果窗样式](#080-实机反馈与划词结果窗调整)仍无逐项确认。区域录制已做首轮实机验证（2026-12-17 23:43–23:58：主屏 900×540、默认 24fps 与系统声音，约 101s；暂停/继续/停止、计时与 WebM 成片通过，详见 progress）；标注确认、0 秒、重复启动、准备期停止恢复、断屏、副屏与托盘/控制条按钮仍未逐项验证。 |
+
+<a id="p1-1-search-delivery"></a>
+
+## P1-1 本地搜索体验（2026-12-18，源码已接入，未入包）
+
+按[开发清单](development-roadmap.md)从 P1-1 继续，版本号仍为 0.9.3。**未启动应用、未连接真实 Everything 或用户文件，未打包或推送；未运行 UI/全仓测试/CI，只做离线编译和宿主定向单测。**
+
+- `7882e0c`　[查询宿主](../apps/host/src/local_search.rs)：`shell_icon` 用 `SHGetFileInfoW` 取图标、`GetIconInfo`/`GetDIBits` 转 RGBA（32bpp 色彩+1bpp 掩码回退）并编码 PNG，按目录/扩展名/自定义图标完整路径缓存 256 项。`preview_file` 对 AVIF 经 Windows Imaging Component（`IWICImagingFactory` 解码、`IWICFormatConverter` 转 `32bppBGRA`）转 PNG，像素上限 16,777,216；失败返回 `image-decode-failed` 元数据。`Preview` 增加 `image_png`；保持文本 512 KiB、图片 24 MiB 限制。
+- `7882e0c`　[搜索面板](../apps/ui/src/local_search.rs)与[原生拖放](../apps/ui/src/file_drag.rs)：可见行按需异步请求并缓存图标（`icons`/`icon_tasks`，加载前显示扩展名徽标/文件夹图标）；行左侧按下后移动 ≥4px 且不是文件夹才启动 OLE `DoDragDrop`（`IDataObject`+`IDropSource`，`CF_HDROP`，默认复制效果），拖动后抑制误触单击；目录不启动拖动。新增「复制文件」行内操作（`CF_HDROP` 写剪贴板）及「已复制路径/已复制文件」底部提示；保留打开所在目录、复制路径、打开与分页追加不改变选择。
+- `7882e0c`　**预览与文案**：Markdown 解析为标题/段落/列表/引用/分隔线/代码块的原生文本元素，不解析执行 HTML（最多 2000 块、代码块 400 行）；代码按行号显示（最多 4000 行）；AVIF 转码图用 PNG 格式显示，无法解码显示元数据；补充搜索窗口[三语文案](../crates/platform-win/src/locale/search.rs)。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib local_search:: --offline`：**5 passed / 0 failed**；`cargo test -p highlighter-host --lib settings::search:: --offline`：**1 passed / 0 failed**。未运行 UI 单测（既有 `Stop` 枚举引用阻塞历史）、实机 Everything、真实拖放/剪贴板/AVIF 或应用启动。
+
+**未完成 / 待确认**　Shell 图标实际提取与缓存、拖放阈值/文件夹不拖/其他应用接收、复制文件粘贴到资源管理器、Markdown/代码/AVIF 实际呈现与三语、WIC AVIF 依赖系统图像扩展时的回退、分页追加选择和面板布局/焦点/DPI 均待实机确认。内置 Everything（P1-2）尚未接入，仍只有外接模式。**下一项 P1-2 内置 Everything。**
 
 <a id="ffmpeg-delivery"></a>
 
@@ -49,7 +64,7 @@
 
 **有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**5 passed / 0 failed**（新增 `parse_ffmpeg_encoders` 与 VPX/Vorbis 错误文案断言）。PowerShell 解析器检查 `build.ps1` 与 `collect-notices.ps1` 语法通过。未运行安装脚本、NSIS/7-Zip、打包、应用或实机录制。
 
-**未完成 / 待确认**　**仍欠缺的分发材料**：选定的 FFmpeg 构建来源与版本、可核验的 SHA-256 清单、GPL/LGPL 对应的许可文本与源码获取/提供材料、第三方组件与构建配置声明；`tools/setup/ffmpeg-resources.json` 与 `.tmp-ffmpeg-resources` 尚未提供。当前源码仅完成安装目录优先解析、PATH 兼容、VP8/Vorbis 能力提示与脚本可选打包接口，**不宣称已随包**。后续取得资源后需验证清单校验、打包载荷、安装目录直接解析、PATH 回退及缺失/能力不足提示。**下一项 P1-1 本地搜索体验。**
+**未完成 / 待确认**　**仍欠缺的分发材料**：选定的 FFmpeg 构建来源与版本、可核验的 SHA-256 清单、GPL/LGPL 对应的许可文本与源码获取/提供材料、第三方组件与构建配置声明；`tools/setup/ffmpeg-resources.json` 与 `.tmp-ffmpeg-resources` 尚未提供。当前源码仅完成安装目录优先解析、PATH 兼容、VP8/Vorbis 能力提示与脚本可选打包接口，**不宣称已随包**。后续取得资源后需验证清单校验、打包载荷、安装目录直接解析、PATH 回退及缺失/能力不足提示。后续已按清单接入 P1-1 本地搜索体验。
 
 <a id="recovery-delivery"></a>
 

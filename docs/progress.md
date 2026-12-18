@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-1 本地搜索体验（源码，未入包）
+
+按开发清单从 P1-1 继续补齐独立搜索面板与查询宿主的图标、文件拖出、资源管理器操作、Markdown/代码预览与 AVIF 解码，版本号仍为 0.9.3。**仅做离线编译检查与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或访问真实 Everything/用户文件，未打包或推送。**
+
+- `7882e0c`　[查询宿主](../apps/host/src/local_search.rs)：新增 `shell_icon`，用 `SHGetFileInfoW` 取逐文件/文件夹 Shell 图标，经 `GetIconInfo`/`GetDIBits`（含 1bpp 掩码回退）转 PNG 并按文件夹/扩展名（自定义图标类型按完整路径）缓存 256 项。AVIF 预览经 Windows Imaging Component（`IWICImagingFactory`/`IWICFormatConverter`）解码转 PNG（像素上限 16,777,216），失败时返回 `image-decode-failed` 元数据；`Preview` 新增 `image_png` 标记。文本/图片 512 KiB / 24 MiB 等原有限制保持不变。
+- `7882e0c`　[独立搜索面板](../apps/ui/src/local_search.rs)与[原生拖放](../apps/ui/src/file_drag.rs)：可见行按需异步加载图标（按 key 缓存，失败回退扩展名徽标/文件夹图标）；行按下后移动 4px 且目标为文件时经 `DoDragDrop`+`IDataObject`/`IDropSource` 提供 `CF_HDROP` 任意文件拖出，目录不启动拖动，拖动后抑制误触单击；新增「复制文件」按钮（`CF_HDROP` 写入剪贴板，可粘贴到资源管理器），复制路径/文件给予底部提示。保留既有打开所在目录、打开、双击/Enter/Ctrl+Enter 与分页追加不改变选择的行为。
+- `7882e0c`　**只读预览**：Markdown 按标题/段落/列表/引用/分隔线/代码块解析为原生文本元素，不解析或执行 HTML；代码按行号显示（单文件最多 4000 行，代码块最多 400 行，Markdown 最多 2000 块，超出提示）；AVIF 转码图按 PNG 显示；补充 `image-decode-failed` 与新界面[三语文案](../crates/platform-win/src/locale/search.rs)，以及复制/拖放错误的本地化文案。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）。`cargo test -p highlighter-host --lib local_search:: --offline`：**5 passed / 0 failed**；`cargo test -p highlighter-host --lib settings::search:: --offline`：**1 passed / 0 failed**。未运行 UI 单测（既有 UI 测试编译受历史 `Stop` 枚举引用阻塞）、实机 Everything 查询、真实文件拖放/剪贴板/AVIF 解码或应用启动。
+
+**未完成 / 待确认**　真实 Shell 图标加载与缓存、文件拖入其他应用、目录不可拖出、复制文件后粘贴到资源管理器、Markdown/代码预览排版与三语、WIC 解码 AVIF（依赖系统 AVIF 图像扩展，缺失时显示元数据）、图标/拖拽与键盘焦点交互、滚动追加选择保持和面板布局/DPI 均待实机确认。内置 Everything（P1-2）仍需单独核对资源与许可。**下一项 P1-2 内置 Everything。**
+
 ## 2026-12-18 · P0-5 FFmpeg 随包分发准备（源码与脚本，未随包）
 
 在 P0-4 之后按开发清单补齐 FFmpeg 能力校验与可选随包脚本入口，版本号仍为 0.9.3。**未复制或提交任何 FFmpeg 二进制，未运行安装脚本或打包，未启动应用、实机录制或推送。**
