@@ -74,6 +74,7 @@ struct PlayerState {
     idle_note: Option<String>,
     idle_busy: bool,
     idle_task: Option<gpui::Task<()>>,
+    pin_task: Option<gpui::Task<()>>,
     options: host_recording::ExportOptions,
     output: String,
     exporting: bool,
@@ -446,6 +447,7 @@ impl Page {
             p.export_cancel = None;
             p.export_progress = None;
             p.exporting = false;
+            p.pin_task = None;
             p.idle_task = None;
             p.idle_busy = false;
         } else {
@@ -1361,6 +1363,7 @@ impl Page {
             idle_note: None,
             idle_busy: false,
             idle_task: None,
+            pin_task: None,
             options,
             output: project.last_export,
             exporting: false,

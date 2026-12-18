@@ -156,6 +156,7 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) ->
                 home::owns(pid) && IsWindowVisible(panel) != 0 && IsIconic(panel) == 0
             } else {
                 tools::owns_clipboard(pid)
+                    || (home::owns(pid) && IsWindowVisible(panel) != 0 && IsIconic(panel) == 0)
             })
         {
             return false;

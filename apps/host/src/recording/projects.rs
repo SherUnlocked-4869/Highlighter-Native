@@ -1426,6 +1426,37 @@ pub fn media_info(target: &str) -> Result<(u64, Vec<String>), &'static str> {
     Ok(info)
 }
 
+/// Original source frame, with no editor decorations or preview scaling.
+/// Keep the same 9 MP limit as ImagePin and never write a still to disk.
+pub fn pin_frame_png(target: &str, ms: u64) -> Result<Vec<u8>, &'static str> {
+    let path = valid_media_path(target)?;
+    let mut command = Command::new(media_ffmpeg()?);
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
+        .arg(format!("{:.3}", ms as f64 / 1000.))
+        .arg("-i")
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-an",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ]);
+    let bytes = media_output(&mut command, false, 8, 38 * 1024 * 1024).ok_or("无法读取原片帧")?;
+    if bytes.len() < 24 || !bytes.starts_with(&PNG_SIGNATURE) {
+        return Err("无法读取原片帧");
+    }
+    Ok(bytes)
+}
+
 /// Generate a PNG thumbnail for a recording using FFmpeg's single-frame seek.
 pub fn video_thumbnail(
     target: &str,

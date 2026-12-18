@@ -523,6 +523,17 @@ impl Page {
                 control("editor-original", "播放原片", false)
                     .on_click(cx.listener(|this, _, _, cx| this.open_video(false, false, cx))),
             )
+            .child(
+                if p.pin_task.is_some() || p.loading || p.timeline.clips.is_empty() {
+                    control("pin-frame", "贴出当前帧", false)
+                        .opacity(0.5)
+                        .cursor_default()
+                } else {
+                    control("pin-frame", "贴出当前帧", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, w, cx| this.pin_current_frame(w, cx)))
+                },
+            )
             .child(note("空格播放或暂停，左右键跳转，Ctrl+Z/Y 撤销或重做。"));
         let cards = div()
             .grid()
@@ -539,6 +550,83 @@ impl Page {
             .child(cards)
             .child(self.spot("内置播放器", self.annotations_panel(p, cx)))
             .child(self.idle_panel(p, cx))
+    }
+
+    fn pin_current_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.player.as_mut() else {
+            return;
+        };
+        if p.pin_task.is_some() {
+            return;
+        }
+        let pos = player_position(p);
+        let Some(clip) = p
+            .timeline
+            .clips
+            .iter()
+            .min_by_key(|c| pos.abs_diff(pos.clamp(c.start, c.end - 1)))
+        else {
+            return;
+        };
+        let time = pos.clamp(clip.start, clip.end.saturating_sub(40).max(clip.start));
+        let path = p.path.clone();
+        if u64::from(p.dimensions.0) * u64::from(p.dimensions.1) > 9_000_000 {
+            p.error = Some("当前帧超过贴图的 900 万像素限制".into());
+            cx.notify();
+            return;
+        }
+        p.playing = false;
+        p.play_started = None;
+        p.session = None;
+        p.position_ms = time;
+        p.error = None;
+        p.pin_task = Some(cx.spawn_in(w, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let png = host_recording::pin_frame_png(&path, time)?;
+                    let width =
+                        u32::from_be_bytes(png[16..20].try_into().map_err(|_| "无法读取原片帧")?);
+                    let height =
+                        u32::from_be_bytes(png[20..24].try_into().map_err(|_| "无法读取原片帧")?);
+                    if u64::from(width) * u64::from(height) > 9_000_000 {
+                        return Err("当前帧超过贴图的 900 万像素限制");
+                    }
+                    let mut pixels =
+                        image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                            .map_err(|_| "无法读取原片帧")?
+                            .into_rgba8()
+                            .into_raw();
+                    for px in pixels.chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                    highlighter_host::image_pin::ImagePin::prepare(width, height, &pixels)
+                        .ok_or("贴图准备失败")
+                })
+                .await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                if !this.visible {
+                    return;
+                }
+                let Some(p) = this.player.as_mut() else {
+                    return;
+                };
+                p.pin_task = None;
+                if p.position_ms == time && !p.playing {
+                    p.error = match result {
+                        Ok(job) => {
+                            if handle(w).is_some_and(|hwnd| job.send(hwnd)) {
+                                None
+                            } else {
+                                Some("无法贴出当前帧，请保持主窗口在前台".into())
+                            }
+                        }
+                        Err(err) => Some(err.into()),
+                    };
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn open_video(&mut self, exported: bool, reveal: bool, cx: &mut Context<Self>) {

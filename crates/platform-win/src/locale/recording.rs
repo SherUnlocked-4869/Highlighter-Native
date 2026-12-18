@@ -1,6 +1,10 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "贴出当前帧" => ("Pin current frame", "貼出目前影格"),
+        "无法读取原片帧" => ("Cannot read the source frame", "無法讀取原片影格"),
+        "当前帧超过贴图的 900 万像素限制" => ("Frame exceeds the 9 MP limit for pins", "目前影格超過貼圖的 900 萬像素限制"),
+        "无法贴出当前帧，请保持主窗口在前台" => ("Keep the main window in front to pin a frame", "無法貼出目前影格，請保持主視窗在前景"),
         "导出格式" => ("Format", "匯出格式"),
         "导出分辨率" => ("Resolution", "匯出解析度"),
         "原始尺寸" => ("Original", "原始尺寸"),
