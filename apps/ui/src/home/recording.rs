@@ -2,7 +2,7 @@
 //! display, frame-rate/quality/countdown preferences, start/stop and status.
 use super::*;
 use highlighter_host::{
-    home::{RECORD_START, RECORD_STATUS, RECORD_STOP},
+    home::{RECORD_START, RECORD_START_WINDOW, RECORD_STATUS, RECORD_STOP},
     home::RECORD_TOGGLE_PAUSE,
     recording as host_recording,
     settings::recording::{
@@ -19,6 +19,9 @@ pub(super) struct Page {
     settings: RecordingSettings,
     monitors: Vec<host_recording::MonitorInfo>,
     selected: String,
+    windows: Vec<host_recording::WindowInfo>,
+    selected_window: isize,
+    target_window: bool,
     status: host_recording::Status,
     status_known: bool,
     last_output: Option<String>,
@@ -84,6 +87,9 @@ impl Page {
             settings,
             monitors,
             selected,
+            windows: Vec::new(),
+            selected_window: 0,
+            target_window: false,
             status: idle_status(),
             status_known: false,
             last_output: recording_settings::last_output(),
@@ -106,6 +112,12 @@ impl Page {
         self.refresh_status(cx);
         if !self.status.active() {
             self.refresh_monitors(cx);
+            if self.target_window {
+                self.windows = host_recording::windows();
+                if !self.windows.iter().any(|window| window.handle == self.selected_window) {
+                    self.selected_window = 0;
+                }
+            }
             self.recent = host_recording::recent_recordings(&self.settings, 6);
         }
         self.start_poll(w, cx);
@@ -131,7 +143,7 @@ impl Page {
                 }
                 let was_active = this.status.active();
                 this.refresh_status(cx);
-                if was_active && !this.status.active() && this.status.phase == host_recording::PHASE_IDLE {
+                if was_active && !this.status.active() && this.status_known {
                     this.last_output = recording_settings::last_output();
                     this.recent = host_recording::recent_recordings(&this.settings, 6);
                 }
@@ -155,7 +167,7 @@ impl Page {
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
             "最近录制" => "最近录制",
             "帧率" | "画质" | "倒计时" | "录制参数" => "录制参数",
-            "录制目标（显示器）" => "录制目标（显示器）",
+            "录制目标" | "录制目标（显示器）" | "录制窗口" => "录制目标",
             _ => name,
         };
         self.hit_label = Some(target);
@@ -247,6 +259,48 @@ impl Page {
         cx.notify();
     }
 
+    fn refresh_windows(&mut self, cx: &mut Context<Self>) {
+        if self.status.active() {
+            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            cx.notify();
+            return;
+        }
+        self.windows = host_recording::windows();
+        if !self.windows.iter().any(|window| window.handle == self.selected_window) {
+            self.selected_window = 0;
+        }
+        self.message = None;
+        cx.notify();
+    }
+
+    fn select_target(&mut self, window: bool, cx: &mut Context<Self>) {
+        if self.status.active() {
+            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            cx.notify();
+            return;
+        }
+        self.target_window = window;
+        if window {
+            self.refresh_windows(cx);
+        } else {
+            self.message = None;
+            cx.notify();
+        }
+    }
+
+    fn select_window(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.status.active() {
+            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            cx.notify();
+            return;
+        }
+        let Some(window) = self.windows.get(index) else { return };
+        self.selected_window = window.handle;
+        self.target_window = true;
+        self.message = None;
+        cx.notify();
+    }
+
     fn choose_frame_rate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let labels: Vec<&str> = FRAME_RATES.iter().map(|rate| tr(frame_rate_key(*rate))).collect();
         let current = FRAME_RATES.iter().position(|rate| *rate == self.settings.frame_rate).unwrap_or(0);
@@ -286,24 +340,40 @@ impl Page {
             cx.notify();
             return;
         }
-        if self.monitors.is_empty() || self.selected.is_empty() {
-            self.message = Some(tr("显示器列表暂不可用").to_owned());
-            cx.notify();
-            return;
-        }
-        let mut next = self.settings.clone();
-        next.last_display_id = self.selected.clone();
-        if self.settings.save_changes(next.clone()).is_none() {
-            self.message = Some(tr("无法保存录屏设置").to_owned());
-            cx.notify();
-            return;
-        }
-        self.settings = next;
-        let answer = Home::request_from(self.owner as HWND, RECORD_START);
+        let command = if self.target_window {
+            if self.selected_window == 0
+                || !self.windows.iter().any(|window| window.handle == self.selected_window)
+            {
+                self.message = Some(tr("请先选择要录制的窗口").to_owned());
+                cx.notify();
+                return;
+            }
+            RECORD_START_WINDOW | ((self.selected_window as usize) << 8)
+        } else {
+            if self.monitors.is_empty() || self.selected.is_empty() {
+                self.message = Some(tr("显示器列表暂不可用").to_owned());
+                cx.notify();
+                return;
+            }
+            let mut next = self.settings.clone();
+            next.last_display_id = self.selected.clone();
+            if self.settings.save_changes(next.clone()).is_none() {
+                self.message = Some(tr("无法保存录屏设置").to_owned());
+                cx.notify();
+                return;
+            }
+            self.settings = next;
+            RECORD_START
+        };
+        let answer = Home::request_from(self.owner as HWND, command);
         if answer == 0 {
             self.refresh_status(cx);
             self.message = Some(if self.status.active() {
                 tr("已有录制正在进行").to_owned()
+            } else if self.status.phase == host_recording::PHASE_ERROR
+                && self.status.error_code != 0
+            {
+                tr(host_recording::error_key(self.status.error_code)).to_owned()
             } else {
                 tr("录制状态不可用").to_owned()
             });
@@ -437,6 +507,9 @@ impl Render for Page {
                 tr("录制中"),
                 duration_text(self.status.elapsed_secs)
             ),
+            host_recording::PHASE_PAUSED if self.status.error_code != 0 => {
+                tr(host_recording::error_key(self.status.error_code)).to_owned()
+            }
             host_recording::PHASE_PAUSED => format!(
                 "{} · {}",
                 tr("已暂停"),
@@ -447,6 +520,12 @@ impl Render for Page {
             _ => tr("未录制").to_owned(),
         };
         let timer = duration_text(self.status.elapsed_secs);
+        let target_ready = if self.target_window {
+            self.selected_window != 0
+                && self.windows.iter().any(|window| window.handle == self.selected_window)
+        } else {
+            !self.monitors.is_empty() && !self.selected.is_empty()
+        };
         let action = if stoppable {
             control("record-stop", "停止录制", true)
                 .tab_index(0)
@@ -456,7 +535,7 @@ impl Render for Page {
             control("record-stopping", "正在停止录制...", false)
                 .w(px(118.))
                 .opacity(0.6)
-        } else if self.monitors.is_empty() {
+        } else if !target_ready {
             control("record-start", "开始录制", false)
                 .w(px(92.))
                 .opacity(0.55)
@@ -494,7 +573,9 @@ impl Render for Page {
                             .text_size(px(14.))
                             .child(tr("当前状态"))
                             .child(note(detail).when(
-                                self.status.phase == host_recording::PHASE_ERROR,
+                                self.status.phase == host_recording::PHASE_ERROR
+                                    || (self.status.phase == host_recording::PHASE_PAUSED
+                                        && self.status.error_code != 0),
                                 |d| d.text_color(rgb(0xb42318)),
                             )),
                     )
@@ -629,30 +710,122 @@ impl Render for Page {
                 .on_click(cx.listener(move |this, _, _, cx| this.select_display(index, cx)));
             monitor_list = monitor_list.child(row);
         }
-        let monitors_group = self
-            .spot(
-                "录制目标（显示器）",
-                toolbar::group().px(px(18.)).py(px(10.)),
-            )
+        let mut window_list = div().flex().flex_col().gap(px(6.)).py(px(6.));
+        if self.windows.is_empty() {
+            window_list = window_list.child(note("没有可录制的窗口"));
+        }
+        for (index, window) in self.windows.iter().enumerate() {
+            let selected = window.handle == self.selected_window;
+            let detail = if window.app.is_empty() {
+                format!("{} × {}", window.width, window.height)
+            } else {
+                format!("{} · {} × {}", window.app, window.width, window.height)
+            };
+            let row = div()
+                .id(("recording-window", index))
+                .role(Role::Button)
+                .aria_label(format!("{} · {detail}", window.title))
+                .aria_selected(selected)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_h(px(38.))
+                .px(px(10.))
+                .rounded_md()
+                .border_1()
+                .border_color(if selected { rgb(0x78aee0) } else { rgb(0xd7e1ec) })
+                .bg(if selected { rgb(0xeaf4ff) } else { rgb(0xfafcfe) })
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0xf1f6fc)))
+                .child(
+                    div()
+                        .size(px(15.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected { rgb(0x155fb0) } else { rgb(0xaebdcd) })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |d| {
+                            d.child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(rgb(0x155fb0)),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .truncate()
+                        .child(window.title.clone()),
+                )
+                .child(note(detail))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_window(index, cx)));
+            window_list = window_list.child(row);
+        }
+
+        let target_modes = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tr("录制目标（显示器）"))
-                            .child(note("选择要录制的显示器。录制期间切换选项不会改变当前文件。")),
-                    )
-                    .child(
-                        control("recording-refresh-monitors", "重新读取显示器", false)
-                            .tab_index(0)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_monitors(cx))),
-                    ),
+                    .flex_1()
+                    .min_w_0()
+                    .child(tr(if self.target_window { "录制窗口" } else { "录制显示器" }))
+                    .child(note(if self.target_window {
+                        "选择要录制的窗口。窗口移动时继续跟随；最小化会自动暂停；关闭或尺寸变化会结束并保存已录内容。"
+                    } else {
+                        "选择要录制的显示器。录制期间切换选项不会改变当前文件。"
+                    })),
             )
-            .child(monitor_list);
+            .child(
+                control("recording-target-display", "录制显示器", !self.target_window)
+                    .tab_index(0)
+                    .aria_selected(!self.target_window)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_target(false, cx))),
+            )
+            .child(
+                control("recording-target-window", "录制窗口", self.target_window)
+                    .tab_index(0)
+                    .aria_selected(self.target_window)
+                    .on_click(cx.listener(|this, _, _, cx| this.select_target(true, cx))),
+            );
+
+        let refresh_row = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div().flex_1().min_w_0().child(note(if self.target_window {
+                    "只列出可见且有标题的窗口（最多 48 个）；本应用的窗口不列入。"
+                } else {
+                    "显示当前连接的活动显示器。"
+                })),
+            )
+            .child(if self.target_window {
+                control("recording-refresh-windows", "重新读取窗口", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_windows(cx)))
+            } else {
+                control("recording-refresh-monitors", "重新读取显示器", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_monitors(cx)))
+            });
+
+        let mut target_group = self
+            .spot("录制目标", toolbar::group().px(px(18.)).py(px(10.)))
+            .child(target_modes)
+            .child(refresh_row);
+        if self.target_window {
+            target_group = target_group.child(window_list);
+        } else {
+            target_group = target_group.child(monitor_list);
+        }
 
         let params_group = toolbar::group().px(px(18.)).py(px(8.));
         let params_group = self
@@ -697,7 +870,7 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
-            .child(note("首批录制可录制所选显示器，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与系统声音设置）。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启，可在本页关闭）；不含麦克风或混音，采集失败时会回退为无声视频。窗口录制、录制项目、剪辑导出与音频轨道编辑暂未接入。"))
+            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与系统声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启，可在本页关闭）；不含麦克风或混音，采集失败时会回退为无声视频。录制项目、剪辑导出与音频轨道编辑暂未接入。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
         let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
@@ -755,14 +928,14 @@ impl Render for Page {
             .flex_col()
             .gap(px(10.))
             .track_focus(&self.focus)
-            .child(note("先选择显示器、帧率、画质、系统声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音可选。"))
+            .child(note("先选择显示器或窗口、帧率、画质、系统声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音可选。"))
             .when_some(self.message.clone(), |page, message| {
                 page.child(div().px(px(4.)).child(note(message).text_color(rgb(0xb42318))))
             })
             .child(toolbar::heading("当前状态"))
             .child(status_group)
-            .child(toolbar::heading("录制目标（显示器）"))
-            .child(monitors_group)
+            .child(toolbar::heading("录制目标"))
+            .child(target_group)
             .child(toolbar::heading("录制参数"))
             .child(params_group)
             .child(toolbar::heading("最近录制"))
