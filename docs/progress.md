@@ -1,7 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+<a id="local-search-appearance-setup"></a>
+## 2026-12-18 23:00 · 本地搜索外观反馈并入 0.9.3 x64 Setup
+
+按用户「构建setup安装包」要求制包，版本仍为 0.9.3。未运行测试/CI、未安装或启动应用、未推送。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-18 23:00` · **34,613,623 字节** · 未签名；SHA-256 `911a4860d8bec1cf2c05eef549280e29d22f92132954b9c44f2fcf1b98ad7acb`，与校验文件一致；ProductVersion 0.9.3 / FileVersion 0.9.3.0。
+- 源码 `54b5627`（程序源码 `ff5f01b`，含上节本地搜索窗口外观改动）。按锁文件离线 Release 重新编译 `highlighter-native`（22:59:38，36,585,984 字节，既有 29 条未使用警告、`local_search.rs` 无新警告）；Cargo 判定 `highlighter-host`、`highlighter-battery`、`selection-toolbar` 与独立工作区 `highlighter-ocr` 为最新，沿用既有 Release 产物；两条 `cargo build --locked --offline --release` 均退出 0。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 成功：7-Zip 解包核对 **16 项载荷哈希** 通过，第三方声明 **294 个 crate、213 份去重文本**，成品摘要与校验文件一致。
+- 制包前已核对 22:36 旧包（34,605,885 字节，SHA-256 `982679025bb70d6be29110d60d04c737cb021d702b934fb6806de2d7a88a7e59`）与同名校验文件，并原样移存 `dist/history/0.9.3-d1efd20/`。
+- **待确认**　新包未安装、未实机验证；需用户自行安装后确认搜索窗口输入框右侧关闭叉已移除（Esc 仍可关闭、输入后清空按钮保留）、排序只显示当前字段名和上下双箭头高亮且点击仍可切换八种排序；上节记录的其余搜索窗与既有功能实机项仍待确认。
+
 <a id="local-search-appearance"></a>
-## 2026-12-18 · 本地搜索窗口外观反馈（源码，未制包）
+## 2026-12-18 · 本地搜索窗口外观反馈（源码；后已随 23:00 Setup 入包）
 
 **用户截图反馈**　搜索窗口输入框右侧的关闭叉（红框）需移除；底部带边框的「按修改时间降序 ▾」排序按钮不美观，要求只保留「修改时间」四字，并用排序图标的上、下箭头高亮区分升序与降序。版本仍为 0.9.3。
 
