@@ -4,6 +4,8 @@
 
 ## 新会话从这里接手
 
+**2026-12-18 17:31 · 最新 0.9.3 Windows x64 安装包已生成**　按用户要求用 `98745ff` 制包，包含下文的[外设电量协议合并](progress.md#peripheral-battery-union)、独立读取器及[录屏修复](progress.md#recording-flicker-mp4)。以下「源码未入包」为制包前的历史状态。已核对包内 16 项文件和成品校验值，未启动、安装或读取实机电量。用户自行安装，显示效果和加载速度待反馈。见[最近交付和安装说明](#最近交付和安装说明)。
+
 **2026-12-18 · 外设电量按两仓库并集接入，源码未入包**　用户要求按 Octans 和 X-Battery 支持的设备合并电量读取，保持只读和紧凑圆环。已接入独立的 `highlighter-battery.exe`、分批显示、限时回收和安装脚本。后续获授权集中制包时，同步构建 `highlighter-battery` 的 Release 程序，安装脚本会附带该程序的 GPL 源码及许可。详见[来源、范围及待确认项](progress.md#peripheral-battery-union)。本轮未编译、测试、运行、打包或推送，原 0.9.3 安装包没有这些更改。
 
 **2026-12-18 · 录屏标注与播放闪烁、默认 MP4、结束后控制条残留，源码未入包**　用户实机反馈标注时和播放时均有闪烁，编辑器打开后控制条仍置顶，要求原片默认改为 MP4。已改为标注离屏合成、预览整帧替换、打开编辑器前销毁录制浮层。全屏、区域、窗口原片统一使用 MP4（libx264，有声时用 AAC），旧 WebM 仍可打开和恢复。见[改动及待确认项](progress.md#recording-flicker-mp4)。版本仍为 0.9.3，16:17 安装包不含本轮修复。未编译、测试、启动应用、打包或推送，修复效果待实机确认。
@@ -635,7 +637,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 16:17** · 未签名，**32,884,813 字节**，SHA-256 `c9bba04ed8acf9129db6ce4cf08a39688856e0bca9066ded1cd8d97120d078f2`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 17:31** · 未签名，**34,483,280 字节**，SHA-256 `a9fbd33dea9dffbc69b8aa0fc62d0c61b3632b15c4fb1318a4178df6221aeb88`。
+- 源码 `98745ff`，锁定依赖离线构建宿主、主窗、划词工具栏、外设电量读取器和独立 OCR。随包附带 `highlighter-battery.exe` 和 `battery-source.zip`。第三方声明含 294 个 crate、213 份去重文本。通过 `tools/setup/build.ps1 -VerifyPayload` 核对全部 16 项文件哈希，成品 SHA-256 与校验文件一致。未运行测试、CI、应用或安装程序，未推送。安装前请从托盘退出旧 Native，安装时可手动选择目录。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-7bac605/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-7bac605/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 16:17** · 未签名，**32,884,813 字节**，SHA-256 `c9bba04ed8acf9129db6ce4cf08a39688856e0bca9066ded1cd8d97120d078f2`。
 - 程序源码 `7bac605`，含[外设电量圆环卡片](progress.md#peripheral-battery)。按锁文件离线构建，独立 OCR 沿用 Cargo 判定为最新的产物。第三方声明共 284 个 crate、211 份文本。7-Zip 解包核对全部 14 项文件哈希，成品摘要与校验文件一致。未运行测试、CI、应用或安装程序，未推送。
 - 制包前本机同名文件的哈希与 2026-12-17 23:38 的 `a030578` 记录一致，旧包和校验文件已移存 [dist/history/0.9.3-a030578/](../dist/history/0.9.3-a030578/Highlighter-Native-Setup-0.9.3-x64.exe)。安装前请从托盘退出旧 Native，安装时仍可手动选择目录。
 
