@@ -5,7 +5,9 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $OutputDirectory,
     [ValidateCount(4, 4)]
-    [object[]] $OcrFiles
+    [object[]] $OcrFiles,
+    [AllowNull()]
+    [object] $Ffmpeg = $null
 )
 
 Set-StrictMode -Version Latest
@@ -140,6 +142,31 @@ Add-NoticeText 'RapidOCR model license (Apache-2.0)' $apache
 [void]$index.AppendLine('The model files and runtime DLL are renamed without changing their contents.')
 foreach ($resource in $OcrFiles) {
     [void]$index.AppendLine("  $($resource.source) -> $($resource.name)    SHA-256 $($resource.sha256)")
+}
+if ($null -ne $Ffmpeg) {
+    if ($Ffmpeg -isnot [Collections.IDictionary] -or
+        $Ffmpeg['version'] -isnot [string] -or [string]::IsNullOrWhiteSpace($Ffmpeg.version) -or
+        $Ffmpeg['license'] -isnot [string] -or [string]::IsNullOrWhiteSpace($Ffmpeg.license) -or
+        $Ffmpeg['source_url'] -isnot [string] -or $Ffmpeg['source_url'] -notmatch '^https://' -or
+        $Ffmpeg['binary'] -isnot [Collections.IDictionary] -or
+        $Ffmpeg['notices'] -isnot [array]) {
+        throw 'Invalid FFmpeg attribution data.'
+    }
+    [void]$index.AppendLine()
+    [void]$index.AppendLine("FFmpeg $($Ffmpeg.version) ($($Ffmpeg.license))")
+    [void]$index.AppendLine($Ffmpeg.source_url)
+    [void]$index.AppendLine('Bundled unmodified as ffmpeg.exe in the installation directory.')
+    [void]$index.AppendLine("  $($Ffmpeg.binary.source) -> ffmpeg.exe    SHA-256 $($Ffmpeg.binary.sha256)")
+    foreach ($notice in $Ffmpeg.notices) {
+        if ($notice -isnot [Collections.IDictionary] -or
+            $notice['name'] -isnot [string] -or $notice['source'] -isnot [string] -or
+            $notice['sha256'] -isnot [string] -or
+            $notice.name -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z') {
+            throw 'Invalid FFmpeg notice entry.'
+        }
+        [void]$index.AppendLine("  $($notice.source) -> $($notice.name)    SHA-256 $($notice.sha256)")
+    }
+    [void]$index.AppendLine('See the listed FFmpeg notice files in the installation directory.')
 }
 
 $options = [IO.EnumerationOptions]::new()

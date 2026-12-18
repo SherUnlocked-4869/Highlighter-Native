@@ -5,7 +5,9 @@ param(
     [switch] $VerifyPayload,
     [string] $SevenZip = "$env:ProgramFiles\7-Zip\7z.exe",
     [ValidateNotNullOrEmpty()]
-    [string] $OcrResources = '.tmp-ocr-resources'
+    [string] $OcrResources = '.tmp-ocr-resources',
+    [string] $FfmpegManifest = 'tools/setup/ffmpeg-resources.json',
+    [string] $FfmpegResources = '.tmp-ffmpeg-resources'
 )
 
 # Package an existing release. This step neither rebuilds nor runs the app.
@@ -52,6 +54,68 @@ function Copy-OcrInput([string] $SourceName, [string] $InstalledName, [long] $Ex
         throw "OCR resource length mismatch for $SourceName."
     }
     [IO.File]::Copy($inputFile.FullName, (Join-Path $payload $InstalledName))
+}
+# Optional FFmpeg bundle. Without a confirmed manifest (source URL, version,
+# license, SHA-256 and notice texts) packaging keeps the PATH-only behavior.
+$ffmpegManifestPath = [IO.Path]::GetFullPath($FfmpegManifest, $repo)
+$ffmpegResourceRoot = [IO.Path]::GetFullPath($FfmpegResources, $repo)
+$ffmpegManifest = $null
+$ffmpegEntries = @()
+if (Test-Path -LiteralPath $ffmpegManifestPath -PathType Leaf) {
+    $rawFfmpeg = Get-Content -LiteralPath $ffmpegManifestPath -Raw -Encoding utf8 |
+        ConvertFrom-Json -AsHashtable -NoEnumerate -Depth 8
+    if ($rawFfmpeg -isnot [Collections.IDictionary] -or
+        $rawFfmpeg['version'] -isnot [string] -or [string]::IsNullOrWhiteSpace($rawFfmpeg.version) -or
+        $rawFfmpeg['license'] -isnot [string] -or [string]::IsNullOrWhiteSpace($rawFfmpeg.license) -or
+        $rawFfmpeg['source_url'] -isnot [string] -or $rawFfmpeg['source_url'] -notmatch '^https://' -or
+        $rawFfmpeg['binary'] -isnot [Collections.IDictionary] -or
+        $rawFfmpeg['notices'] -isnot [array] -or $rawFfmpeg.notices.Count -lt 1 -or $rawFfmpeg.notices.Count -gt 8) {
+        throw 'Invalid FFmpeg resource manifest.'
+    }
+    $seenFfmpeg = @{
+        'ffmpeg.exe' = $true
+        'LICENSE-GPUI' = $true
+        '使用说明.txt' = $true
+        'THIRD-PARTY-NOTICES.txt' = $true
+    }
+    foreach ($ocrName in $required) { $seenFfmpeg[$ocrName] = $true }
+    $entries = [Collections.Generic.List[object]]::new()
+    $binary = $rawFfmpeg['binary']
+    $entries.Add(@{
+        source = $binary['source']; name = 'ffmpeg.exe';
+        size = $binary['size']; sha256 = $binary['sha256']
+    })
+    foreach ($notice in $rawFfmpeg.notices) {
+        if ($notice -isnot [Collections.IDictionary]) { throw 'Invalid FFmpeg notice entry.' }
+        $entries.Add(@{
+            source = $notice['source']; name = $notice['name'];
+            size = $notice['size']; sha256 = $notice['sha256']
+        })
+    }
+    foreach ($entry in $entries) {
+        if ($entry.source -isnot [string] -or $entry.source -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z' -or
+            $entry.name -isnot [string] -or $entry.name -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z' -or
+            ($entry.size -isnot [long] -and $entry.size -isnot [int]) -or $entry.size -le 0 -or
+            $entry.sha256 -isnot [string] -or $entry.sha256 -notmatch '\A[0-9a-fA-F]{64}\z' -or
+            $seenFfmpeg.ContainsKey($entry.name)) {
+            throw 'Invalid FFmpeg resource entry.'
+        }
+        $entry.sha256 = $entry.sha256.ToLowerInvariant()
+        $seenFfmpeg[$entry.name] = $true
+    }
+    $ffmpegEntries = $entries.ToArray()
+    $ffmpegManifest = $rawFfmpeg
+}
+function Copy-FfmpegInput([object] $Entry) {
+    $inputFile = Get-Item -LiteralPath (Join-Path $ffmpegResourceRoot $Entry.source) -Force
+    if ($inputFile.PSIsContainer -or ($inputFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $inputFile.Length -ne $Entry.size) {
+        throw "FFmpeg resource length mismatch for $($Entry.source)."
+    }
+    if ((Get-FileHash -LiteralPath $inputFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Entry.sha256) {
+        throw "FFmpeg resource SHA-256 mismatch for $($Entry.source)."
+    }
+    [IO.File]::Copy($inputFile.FullName, (Join-Path $payload $Entry.name))
 }
 $manifest = Get-Content -LiteralPath (Join-Path $repo 'Cargo.toml') -Raw
 if ($manifest -notmatch '(?m)^\[workspace\.package\]\s+version\s*=\s*"(\d+\.\d+\.\d+)"') {
@@ -124,12 +188,35 @@ try {
             throw "Missing ONNX Runtime license text in $($license.Value)."
         }
     }
-    & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources
+    $ffmpegInclude = $null
+    if ($null -ne $ffmpegManifest) {
+        foreach ($entry in $ffmpegEntries) { Copy-FfmpegInput $entry }
+        $ffmpegInclude = Join-Path $work 'ffmpeg-files.nsh'
+        $macro = [Collections.Generic.List[string]]::new()
+        $macro.Add('!macro ffmpeg_files ACTION')
+        foreach ($entry in $ffmpegEntries) {
+            $macro.Add('  !insertmacro ${ACTION} "' + $entry.name + '"')
+        }
+        $macro.Add('!macroend')
+        [IO.File]::WriteAllLines($ffmpegInclude, $macro, [Text.UTF8Encoding]::new($false))
+    }
+    if ($null -ne $ffmpegManifest) {
+        & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources -Ffmpeg $ffmpegManifest
+    } else {
+        & (Join-Path $PSScriptRoot 'collect-notices.ps1') -OutputDirectory $payload -OcrFiles $resources
+    }
     $inputs = @(Get-ChildItem -LiteralPath $payload -File)
-    if ($inputs.Count -ne $files.Count + $resources.Count + $licenses.Count + 1 -or
+    $ffmpegCount = if ($null -ne $ffmpegManifest) { $ffmpegEntries.Count } else { 0 }
+    if ($inputs.Count -ne $files.Count + $resources.Count + $licenses.Count + 1 + $ffmpegCount -or
         ($inputs | Where-Object Length -EQ 0)) { throw 'Unexpected or empty payload contents.' }
     $size = [math]::Ceiling(($inputs | Measure-Object Length -Sum).Sum / 1KB)
-    & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DREVISION=$revision" "/DSIZE_KB=$size" "/DPAYLOAD=$payload" "/DDESTINATION=$stage" (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
+    $nsisArgs = @('/V2', '/INPUTCHARSET', 'UTF8', "/DVERSION=$version", "/DREVISION=$revision",
+        "/DSIZE_KB=$size", "/DPAYLOAD=$payload", "/DDESTINATION=$stage")
+    if ($null -ne $ffmpegManifest) {
+        $nsisArgs += '/DHAVE_FFMPEG=1', "/DFFMPEG_INCLUDE=$ffmpegInclude"
+    }
+    $nsisArgs += (Join-Path $PSScriptRoot 'HighlighterNative.nsi')
+    & $Makensis @nsisArgs
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
 
     if ($VerifyPayload) {

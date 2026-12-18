@@ -18,6 +18,9 @@ OutFile "${DESTINATION}"
 InstallDir "${ROOT}"
 InstallDirRegKey HKCU "${UNKEY}" "InstallLocation"
 BrandingText "Highlighter Native    /    Windows 11 x64"
+!ifdef HAVE_FFMPEG
+  !include "${FFMPEG_INCLUDE}"
+!endif
 VIProductVersion "${VERSION}.${REVISION}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "Highlighter Native · Windows 11 x64 安装程序"
@@ -61,6 +64,7 @@ Var ApprovedFrom
 Var ApprovedTo
 Var HasDesktop
 Var HadOcr
+Var HadFfmpeg
 Var OldVersion
 Var OldSize
 
@@ -95,6 +99,7 @@ Var OldSize
   ReadRegStr $Previous HKCU "${UNKEY}" "InstallLocation"
   ReadRegDWORD $HasDesktop HKCU "${UNKEY}" "DesktopShortcut"
   ReadRegDWORD $HadOcr HKCU "${UNKEY}" "OcrPayload"
+  ReadRegDWORD $HadFfmpeg HKCU "${UNKEY}" "FfmpegPayload"
   ${If} $Previous != ""
     ReadRegStr $0 HKCU "${UNKEY}" "DisplayName"
     ReadRegStr $1 HKCU "${UNKEY}" "UninstallString"
@@ -164,8 +169,16 @@ FunctionEnd
     ${If} $HadOcr == 1
       !insertmacro ocr_files ${OP}
     ${EndIf}
+    !ifdef HAVE_FFMPEG
+      ${If} $HadFfmpeg == 1
+        !insertmacro ffmpeg_files ${OP}
+      ${EndIf}
+    !endif
   !else
     !insertmacro ocr_files ${OP}
+    !ifdef HAVE_FFMPEG
+      !insertmacro ffmpeg_files ${OP}
+    !endif
   !endif
   !insertmacro ${OP} "Uninstall.exe"
 !macroend
@@ -227,6 +240,11 @@ Function CheckDestination
       ${If} $HadOcr != 1
         !insertmacro ocr_files guard
       ${EndIf}
+      !ifdef HAVE_FFMPEG
+        ${If} $HadFfmpeg != 1
+          !insertmacro ffmpeg_files guard
+        ${EndIf}
+      !endif
       Return
     ${EndIf}
     ; Never retire an unrecognized tree based solely on a registry path.
@@ -330,6 +348,10 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
   ; Record ownership only after all files and shortcuts have been published.
   WriteRegDWORD HKCU "${UNKEY}" "OcrPayload" 1
   IfErrors registration_failed
+  !ifdef HAVE_FFMPEG
+    WriteRegDWORD HKCU "${UNKEY}" "FfmpegPayload" 1
+    IfErrors registration_failed
+  !endif
   ${If} $Previous != ""
     ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native"
     ${If} $0 == '"$Previous\highlighter-host.exe" --start-to-tray'

@@ -57,6 +57,8 @@ pub const ERROR_WINDOW_MINIMIZED: u8 = 8;
 pub const ERROR_WINDOW_RESIZED: u8 = 9;
 pub const ERROR_WINDOW_BLOCKED: u8 = 10;
 pub const ERROR_DISK: u8 = 11;
+pub const ERROR_ENCODER_VPX: u8 = 12;
+pub const ERROR_ENCODER_VORBIS: u8 = 13;
 pub const AUDIO_TRACK_SYSTEM: u8 = 1;
 pub const AUDIO_TRACK_MIC: u8 = 2;
 pub const AUDIO_WARNING_SYSTEM_FAILED: u8 = 1;
@@ -130,7 +132,7 @@ pub fn audio_warning_key(code: u8) -> &'static str {
 pub fn error_key(code: u8) -> &'static str {
     match code {
         ERROR_NO_MONITOR => "找不到所选的录制显示器",
-        ERROR_NO_ENCODER => "未找到 FFmpeg 编码组件（请安装并在 PATH 中提供）",
+        ERROR_NO_ENCODER => "未找到可用的 FFmpeg 编码组件（请安装完整版并加入 PATH，或将 ffmpeg.exe 放在程序目录）",
         ERROR_OUTPUT => "无法创建录制保存目录",
         ERROR_CAPTURE => "屏幕捕获启动或读取失败",
         ERROR_ENCODER => "FFmpeg 编码进程异常退出，录制文件可能不完整",
@@ -140,6 +142,8 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_WINDOW_RESIZED => "录制窗口尺寸已变化，录制已结束",
         ERROR_WINDOW_BLOCKED => "所选窗口无法捕获（可能已禁止捕获或受保护）",
         ERROR_DISK => "无法写入录制文件（磁盘空间不足或路径不可写）",
+        ERROR_ENCODER_VPX => "FFmpeg 缺少 VP8（libvpx）视频编码支持，请更换完整版 FFmpeg",
+        ERROR_ENCODER_VORBIS => "FFmpeg 缺少 Vorbis（libvorbis）音频编码支持，请关闭声音录制或更换完整版 FFmpeg",
         _ => "录制失败",
     }
 }
@@ -189,11 +193,15 @@ struct RegionPlan {
 
 /// Prepared value passed from the screenshot thread to `start_region`
 /// without re-reading the selection or settings after the window is hidden.
+struct Encoder {
+    path: PathBuf,
+    vorbis: bool,
+}
 pub(crate) struct RegionStart {
     target: RegionTarget,
     plan: RegionPlan,
     settings: RecordingSettings,
-    ffmpeg: PathBuf,
+    ffmpeg: Encoder,
     output: PathBuf,
     host: usize,
     token: usize,
@@ -948,7 +956,7 @@ pub fn recover() -> Result<(usize, usize), &'static str> {
     if sessions.is_empty() {
         return Ok((0, 0));
     }
-    let ffmpeg = find_ffmpeg().ok_or("未找到 FFmpeg 编码组件（请安装并在 PATH 中提供）")?;
+    let ffmpeg = find_ffmpeg().map_err(error_key)?.path;
     let mut recovered = 0usize;
     let mut failed = 0usize;
     for session in sessions {
@@ -1018,25 +1026,64 @@ pub fn open_output_dir(settings: &RecordingSettings) -> Result<(), &'static str>
     };
     if result as isize > 32 { Ok(()) } else { Err("无法打开录制保存目录") }
 }
-fn find_ffmpeg() -> Option<PathBuf> {
+fn parse_ffmpeg_encoders(output: &str) -> (bool, bool) {
+    let mut vpx = false;
+    let mut vorbis = false;
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(flags) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        if flags.len() != 6 || !flags.chars().all(|c| "VASFXBD.".contains(c)) {
+            continue;
+        }
+        if name == "libvpx" {
+            vpx = true;
+        } else if name == "libvorbis" {
+            vorbis = true;
+        }
+    }
+    (vpx, vorbis)
+}
+fn probe_ffmpeg(path: &Path) -> Option<(bool, bool)> {
+    let output = Command::new(path)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_ffmpeg_encoders(&String::from_utf8_lossy(&output.stdout)))
+}
+/// Prefer an encoder beside the executable (or in its tools folder), then
+/// fall back to PATH. Every candidate must provide the libvpx encoder; the
+/// libvorbis capability is reported so audio requests get a specific error.
+fn find_ffmpeg() -> Result<Encoder, u8> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         for candidate in [dir.join("ffmpeg.exe"), dir.join("tools").join("ffmpeg.exe")] {
             if candidate.is_file() {
-                return Some(candidate);
+                candidates.push(candidate);
             }
         }
     }
-    let status = Command::new("ffmpeg")
-        .args(["-version"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .ok()?;
-    status.success().then(|| PathBuf::from("ffmpeg"))
+    candidates.push(PathBuf::from("ffmpeg"));
+    let mut vpx_missing = false;
+    for candidate in candidates {
+        let Some((vpx, vorbis)) = probe_ffmpeg(&candidate) else {
+            continue;
+        };
+        if vpx {
+            return Ok(Encoder { path: candidate, vorbis });
+        }
+        vpx_missing = true;
+    }
+    Err(if vpx_missing { ERROR_ENCODER_VPX } else { ERROR_NO_ENCODER })
 }
 fn set_error(code: u8) {
     if let Ok(mut status) = recorder().status.lock() {
@@ -1078,7 +1125,7 @@ fn spawn_worker(
     rec: &'static Recorder,
     target: RunTarget,
     settings: RecordingSettings,
-    ffmpeg: Option<PathBuf>,
+    ffmpeg: Option<Encoder>,
     output: PathBuf,
 ) -> Result<(), &'static str> {
     let handle = thread::Builder::new()
@@ -1197,7 +1244,10 @@ pub(crate) fn prepare_region(
     if fs::create_dir_all(&dir).is_err() {
         return Err("无法创建录制保存目录");
     }
-    let ffmpeg = find_ffmpeg().ok_or("未找到 FFmpeg 编码组件（请安装并在 PATH 中提供）")?;
+    let ffmpeg = find_ffmpeg().map_err(error_key)?;
+    if (settings.audio_system || settings.audio_microphone) && !ffmpeg.vorbis {
+        return Err(error_key(ERROR_ENCODER_VORBIS));
+    }
     let output = output_file_path(&dir);
     Ok(RegionStart { target, plan, settings, ffmpeg, output, host, token })
 }
@@ -1419,14 +1469,18 @@ fn run_recording(
     target: &RunTarget,
     settings: RecordingSettings,
     output: PathBuf,
-    ffmpeg: Option<PathBuf>,
+    ffmpeg: Option<Encoder>,
 ) -> Result<RecordOutcome, u8> {
     let rec = recorder();
     let stop = rec.stop.clone();
-    let ffmpeg = match ffmpeg {
-        Some(path) => path,
-        None => find_ffmpeg().ok_or(ERROR_NO_ENCODER)?,
+    let encoder = match ffmpeg {
+        Some(encoder) => encoder,
+        None => find_ffmpeg()?,
     };
+    if (settings.audio_system || settings.audio_microphone) && !encoder.vorbis {
+        return Err(ERROR_ENCODER_VORBIS);
+    }
+    let ffmpeg = encoder.path;
     // Countdown is interruptible by the Stop button and never creates a file.
     for _ in 0..settings.countdown {
         let until = Instant::now() + Duration::from_secs(1);
@@ -2072,5 +2126,11 @@ mod tests {
         assert!(ffmpeg_disk_failure("av_interleaved_write_frame(): No space left on device"));
         assert!(ffmpeg_disk_failure("Error writing trailer: Disk full"));
         assert!(!ffmpeg_disk_failure("Conversion failed!"));
+        assert_eq!(parse_ffmpeg_encoders("Encoders:\n V....D libvpx libvpx VP8 (codec vp8)\n A....D libvorbis libvorbis (codec vorbis)\n"), (true, true));
+        assert_eq!(parse_ffmpeg_encoders(" V....D libvpx-vp9 libvpx VP9 (codec vp9)"), (false, false));
+        assert_eq!(parse_ffmpeg_encoders(" A....D libvorbis libvorbis (codec vorbis)"), (false, true));
+        assert_eq!(parse_ffmpeg_encoders(""), (false, false));
+        assert_eq!(error_key(ERROR_ENCODER_VPX), "FFmpeg 缺少 VP8（libvpx）视频编码支持，请更换完整版 FFmpeg");
+        assert_eq!(error_key(ERROR_ENCODER_VORBIS), "FFmpeg 缺少 Vorbis（libvorbis）音频编码支持，请关闭声音录制或更换完整版 FFmpeg");
     }
 }

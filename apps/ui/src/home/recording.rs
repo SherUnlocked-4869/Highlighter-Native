@@ -737,7 +737,7 @@ impl Render for Page {
                                             .into_owned(),
                                     ),
                             )
-                            .child(note("首批录制依赖本机 PATH 或安装目录中的 FFmpeg 编码 WebM；找不到时会在页面显示错误并停止，不会开始捕获。未内置编码器。")),
+                            .child(note("录制依赖 FFmpeg（优先程序目录或 tools 下的 ffmpeg.exe，其次 PATH）并校验 libvpx/libvorbis 能力；缺失或能力不足时在页面显示具体错误，不会开始捕获。当前安装包未内置编码器。")),
                     )
                     .child(
                         control("record-open-dir", "打开保存目录", false)
