@@ -1,6 +1,4 @@
-//! First product recording slice: capture one selected physical monitor with
-//! Windows Graphics Capture and encode it as video-only WebM through FFmpeg.
-//! The recorder runs only in the resident host; UI processes ask for start/stop/status.
+//! Host-owned screen, region and window recording with WGC, WASAPI and FFmpeg.
 mod wgc;
 mod audio;
 mod projects;
@@ -17,7 +15,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -49,6 +47,7 @@ pub const PHASE_CANCELLED: u8 = 9;
 pub const PHASE_DISCARDED: u8 = 10;
 pub const ERROR_CONTROLS: u8 = 14;
 pub const ERROR_INDEX: u8 = 15;
+pub const ERROR_SLOW: u8 = 16;
 pub const ERROR_NO_MONITOR: u8 = 1;
 pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
@@ -146,6 +145,7 @@ pub fn result_label(phase: u8) -> &'static str {
 }
 pub fn error_key(code: u8) -> &'static str {
     match code {
+        ERROR_SLOW => "编码速度不足，已提前停止，请降低帧率或缩小录制范围",
         ERROR_CONTROLS => "无法安全显示录制控制条，已取消录制",
         ERROR_INDEX => "视频已保存，项目记录写入失败，请打开保存目录",
         ERROR_NO_MONITOR => "找不到所选的录制显示器",
@@ -296,6 +296,11 @@ impl ActiveClock {
             }),
         }
     }
+    fn reset(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.accumulated = Duration::ZERO;
+        state.active_since = Some(Instant::now());
+    }
     pub(super) fn elapsed(&self) -> Duration {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.accumulated + state.active_since.map(|since| since.elapsed()).unwrap_or_default()
@@ -325,6 +330,10 @@ struct Recorder {
     discard: Arc<AtomicBool>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     mic_muted: AtomicBool,
+    clock: Arc<ActiveClock>,
+    resume_after: AtomicI64,
+    mic_after: AtomicI64,
+    stop_writer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 fn recorder() -> &'static Recorder {
     static RECORDER: OnceLock<Recorder> = OnceLock::new();
@@ -335,6 +344,10 @@ fn recorder() -> &'static Recorder {
         discard: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
         mic_muted: AtomicBool::new(false),
+        clock: Arc::new(ActiveClock::new()),
+        resume_after: AtomicI64::new(0),
+        mic_after: AtomicI64::new(0),
+        stop_writer: Mutex::new(None),
     })
 }
 /// Input devices for the recording workbench's microphone selector.
@@ -910,8 +923,8 @@ fn remux_video(ffmpeg: &Path, video: &Path, output: &Path) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .status();
-    status.map(|status| status.success()).unwrap_or(false)
+        .spawn();
+    status.is_ok_and(|mut child| wait_encoder(&mut child, Duration::from_secs(120)))
         && output.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
 }
 /// A WAV header written before a crash still has zero RIFF/data sizes. Use
@@ -1213,6 +1226,8 @@ fn reset_for_start(rec: &'static Recorder) {
     rec.paused.store(false, Ordering::Release);
     rec.discard.store(false, Ordering::Release);
     rec.mic_muted.store(false, Ordering::Release);
+    rec.resume_after.store(0, Ordering::Release);
+    rec.mic_after.store(0, Ordering::Release);
     if let Ok(mut status) = rec.status.lock() {
         *status = Status { phase: PHASE_STARTING, ..Default::default() };
     }
@@ -1379,32 +1394,38 @@ pub(crate) fn start_region(prepared: RegionStart) -> Result<(), &'static str> {
         output,
     )
 }
-pub fn stop() {
+// WGC SystemRelativeTime and WASAPI packet QPC timestamps both use 100 ns.
+fn timestamp() -> i64 {
+    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let (mut ticks, mut rate) = (0, 0);
+    unsafe {
+        QueryPerformanceFrequency(&mut rate);
+        QueryPerformanceCounter(&mut ticks);
+    }
+    (i128::from(ticks) * 10_000_000 / i128::from(rate.max(1))) as i64
+}
+
+fn request_stop(discard: bool) {
     let rec = recorder();
-    if let Ok(mut status) = rec.status.lock() {
-        if matches!(status.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) {
-            status.phase = PHASE_STOPPING;
-            rec.stop.store(true, Ordering::Release);
-        }
+    let Ok(mut status) = rec.status.lock() else { return };
+    if !matches!(status.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) { return; }
+    rec.discard.store(discard, Ordering::Release);
+    status.phase = PHASE_STOPPING;
+    rec.clock.pause();
+    rec.stop.store(true, Ordering::Release);
+    if let Ok(watch) = rec.stop_writer.lock() && let Some(tx) = watch.as_ref() {
+        let _ = tx.send(());
     }
 }
-/// Abort the active session and delete its partial material without saving a
-/// recording file or touching the last successful output path.
-pub fn discard() {
-    let rec = recorder();
-    if let Ok(mut status) = rec.status.lock() {
-        if matches!(status.phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) {
-            rec.discard.store(true, Ordering::Release);
-            status.phase = PHASE_STOPPING;
-            rec.stop.store(true, Ordering::Release);
-        }
-    }
-}
+
+pub fn stop() { request_stop(false); }
+pub fn discard() { request_stop(true); }
 pub fn pause() {
     let rec = recorder();
     if let Ok(mut status) = rec.status.lock() {
         if status.phase == PHASE_RECORDING {
             rec.paused.store(true, Ordering::Release);
+            rec.clock.pause();
             status.phase = PHASE_PAUSED;
         }
     }
@@ -1413,6 +1434,8 @@ pub fn resume() {
     let rec = recorder();
     if let Ok(mut status) = rec.status.lock() {
         if status.phase == PHASE_PAUSED && status.error_code != ERROR_WINDOW_MINIMIZED {
+            rec.resume_after.store(timestamp(), Ordering::Release);
+            rec.clock.resume();
             rec.paused.store(false, Ordering::Release);
             status.phase = PHASE_RECORDING;
             status.error_code = 0;
@@ -1709,7 +1732,12 @@ fn run_recording(
                     break;
                 }
                 match source.next_frame(&capture_stop) {
-                    Ok((bytes, width, height)) => {
+                    Ok((bytes, width, height, stamp)) => {
+                        if rec.paused.load(Ordering::Acquire)
+                            || stamp < rec.resume_after.load(Ordering::Acquire)
+                        {
+                            continue;
+                        }
                         let (lock, cv) = &*capture_slot;
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                         guard.frame.clear();
@@ -1928,15 +1956,35 @@ fn run_recording(
             })
             .ok()
     });
+    // A full stdin pipe can block write_all before wait_encoder is reached.
+    // Sleep until an explicit stop, then bound that write. Dropping the sender
+    // disarms the guard immediately during a normal shutdown.
+    let child = Arc::new(Mutex::new(child));
+    let watched = child.clone();
+    let (signal, receiver) = std::sync::mpsc::channel();
+    let watchdog = thread::Builder::new().name("highlighter-record-stop".into())
+        .spawn(move || {
+            if receiver.recv().is_ok()
+                && matches!(receiver.recv_timeout(ENCODER_WAIT), Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+                && let Ok(mut encoder) = watched.lock()
+            {
+                let _ = encoder.kill();
+            }
+        });
+    let clock = rec.clock.clone();
+    *rec.stop_writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(signal);
+    if let Ok(mut status) = rec.status.lock()
+        && status.phase == PHASE_STARTING
     {
-        if let Ok(mut status) = rec.status.lock() {
+        if watchdog.is_err() {
+            stop.store(true, Ordering::Release);
+        } else {
+            clock.reset();
             status.phase = PHASE_RECORDING;
             status.elapsed_secs = 0;
             status.error_code = 0;
         }
     }
-    let frame_time = Duration::from_secs_f64(1.0 / f64::from(fps));
-    let clock = Arc::new(ActiveClock::new());
     let paused = rec.paused.clone();
     let mut audio_handles: Vec<(
         audio::Source,
@@ -1946,6 +1994,7 @@ fn run_recording(
     )> = Vec::new();
     let mut failed_capture: u8 = 0;
     for (source, gain, device_id) in audio_requests {
+        if stop.load(Ordering::Acquire) { break; }
         let wav = match source {
             audio::Source::System => system_wav.clone(),
             audio::Source::Microphone => mic_wav.clone(),
@@ -1978,10 +2027,9 @@ fn run_recording(
             }
         }
     }
-    let mut next = Instant::now();
+    let mut highlighted = Vec::new();
     let mut last_report = Instant::now();
-    let mut clock_paused = false;
-    let mut failure = None;
+    let mut failure = watchdog.is_err().then_some(ERROR_ENCODER);
     let mut interrupt = None;
     let mut frames_written = 0u64;
     loop {
@@ -1991,8 +2039,9 @@ fn run_recording(
         if let Some(target) = &window_target {
             match window_problem(target, window_baseline) {
                 Some(ERROR_WINDOW_MINIMIZED) => {
-                    if !paused.load(Ordering::Acquire) {
-                        paused.store(true, Ordering::Release);
+                    pause();
+                    if let Ok(mut status) = rec.status.lock() && status.phase == PHASE_PAUSED {
+                        status.error_code = ERROR_WINDOW_MINIMIZED;
                     }
                 }
                 Some(code) => {
@@ -2004,16 +2053,11 @@ fn run_recording(
             }
         }
         if paused.load(Ordering::Acquire) {
-            if !clock_paused {
-                clock.pause();
-                clock_paused = true;
-            }
             if last_report.elapsed() >= Duration::from_millis(200) {
                 last_report = Instant::now();
                 let secs = clock.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
                 if let Ok(mut status) = rec.status.lock() {
-                    if matches!(status.phase, PHASE_RECORDING | PHASE_PAUSED) {
-                        status.phase = PHASE_PAUSED;
+                    if status.phase == PHASE_PAUSED {
                         status.elapsed_secs = secs;
                         status.error_code = if window_target.as_ref().is_some_and(|target| {
                             window_problem(target, window_baseline) == Some(ERROR_WINDOW_MINIMIZED)
@@ -2042,31 +2086,27 @@ fn run_recording(
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        if clock_paused {
-            clock.resume();
-            clock_paused = false;
-            next = Instant::now();
-            if let Ok(mut status) = rec.status.lock() {
-                if status.phase == PHASE_PAUSED {
-                    status.phase = PHASE_RECORDING;
-                }
-                status.error_code = 0;
-            }
-        }
-        let now = Instant::now();
-        if next > now {
-            let wait = (next - now).min(Duration::from_millis(10));
-            thread::sleep(wait);
+        // Rawvideo has no per-frame timestamps. Keep its frame count aligned
+        // with active audio time, including after short encoder stalls.
+        let due = Duration::from_secs_f64(frames_written as f64 / f64::from(fps));
+        let now = clock.elapsed();
+        if due > now {
+            thread::sleep((due - now).min(Duration::from_millis(10)));
             continue;
         }
+        if now - due > Duration::from_secs(2) {
+            interrupt = Some(ERROR_SLOW);
+            stop.store(true, Ordering::Release);
+            break;
+        }
         let (lock, _) = &*slot;
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(code) = guard.error {
             match window_target.as_ref().and_then(|target| {
                 window_problem(target, window_baseline)
             }) {
                 Some(ERROR_WINDOW_MINIMIZED) => {
-                    paused.store(true, Ordering::Release);
+                    pause();
                     drop(guard);
                     continue;
                 }
@@ -2078,18 +2118,17 @@ fn run_recording(
             && guard.height == height
             && guard.frame.len() == frame_bytes
         {
-            if cursor_highlight
-                && let Some((cx, cy)) = cursor_space.position(width, height)
+            if paused.load(Ordering::Acquire) || stop.load(Ordering::Acquire) { continue; }
+            let frame = if cursor_highlight
+                && let Some((x, y)) = cursor_space.position(width, height)
             {
-                draw_cursor_highlight(
-                    &mut guard.frame,
-                    width as usize,
-                    height as usize,
-                    cx,
-                    cy,
-                );
-            }
-            if stdin.write_all(&guard.frame).is_err() {
+                highlighted.clone_from(&guard.frame);
+                draw_cursor_highlight(&mut highlighted, width, height, x, y);
+                &highlighted
+            } else {
+                &guard.frame
+            };
+            if stdin.write_all(frame).is_err() {
                 failure = Some(ERROR_ENCODER);
             } else {
                 frames_written += 1;
@@ -2112,17 +2151,13 @@ fn run_recording(
                 status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
             }
         }
-        next = next + frame_time;
-        if next + frame_time < Instant::now() {
-            next = Instant::now();
-        }
     }
     let user_stop = rec
         .status
         .lock()
         .map(|status| status.phase == PHASE_STOPPING)
         .unwrap_or(false);
-    let elapsed = clock.finish();
+    let elapsed = clock.finish().min(Duration::from_secs_f64(frames_written as f64 / f64::from(fps)));
     if let Ok(mut status) = rec.status.lock() {
         status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
         if status.phase != PHASE_ERROR {
@@ -2132,7 +2167,9 @@ fn run_recording(
 
     stop.store(true, Ordering::Release);
     drop(stdin);
-    let encoded = wait_encoder(&mut child, ENCODER_WAIT);
+    rec.stop_writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Ok(watchdog) = watchdog { let _ = watchdog.join(); }
+    let encoded = wait_encoder(&mut child.lock().unwrap_or_else(|e| e.into_inner()), ENCODER_WAIT);
     let encoder_error = stderr_thread
         .and_then(|handle| handle.join().ok())
         .unwrap_or_default();

@@ -421,7 +421,7 @@ impl Source {
     /// rectangle into `output`. Static desktops may legitimately emit no new
     /// frame for a while (TimedOut); a closed item is a hard error so the
     /// capture loop stops instead of waiting forever.
-    pub(super) fn next_frame(&mut self, stop: &AtomicBool) -> io::Result<(&[u8], usize, usize)> {
+    pub(super) fn next_frame(&mut self, stop: &AtomicBool) -> io::Result<(&[u8], usize, usize, i64)> {
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             if stop.load(Ordering::Acquire) {
@@ -452,10 +452,17 @@ impl Source {
                 let Some(frame) = slot.latest.take() else { continue };
                 frame
             };
+            let rec = super::recorder();
+            if rec.paused.load(Ordering::Acquire) {
+                after_close(Ok(()), frame.Close())?;
+                continue;
+            }
             let copied = self.copy_frame(&frame);
             let stamp = after_close(copied, frame.Close())?;
             drop(frame);
-            if let Some(previous) = self.last && stamp <= previous {
+            if stamp < rec.resume_after.load(Ordering::Acquire)
+                || self.last.is_some_and(|previous| stamp <= previous)
+            {
                 continue;
             }
             unsafe {
@@ -497,7 +504,7 @@ impl Source {
             if self.closed.load(Ordering::Acquire) {
                 return Err(io::Error::other("capture item closed"));
             }
-            return Ok((&self.output, self.width, self.height));
+            return Ok((&self.output, self.width, self.height, stamp));
         }
     }
 }

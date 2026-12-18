@@ -1,6 +1,7 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "编码速度不足，已提前停止，请降低帧率或缩小录制范围" => ("Encoding fell behind. Recording stopped early. Reduce the frame rate or capture area.", "編碼速度不足，已提前停止，請降低影格率或縮小錄製範圍"),
         "主屏" => ("Primary", "主螢幕"),
         "已选中" => ("Selected", "已選取"),
         "显示器" => ("Display", "顯示器"),

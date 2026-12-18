@@ -39,6 +39,9 @@ struct Hud {
     bar: HWND,
     edges: Vec<HWND>,
     bounds: RECT,
+    follow: HWND,
+    last_frame: Option<[i32; 4]>,
+    thickness: i32,
     target: String,
     mic: bool,
     status: Status,
@@ -322,7 +325,13 @@ fn click(action: Action) {
         Action::Pause => toggle_pause(),
         Action::Stop => stop(),
         Action::Mic => {
-            recorder().mic_muted.fetch_xor(true, Ordering::AcqRel);
+            let rec = recorder();
+            if rec.mic_muted.load(Ordering::Acquire) {
+                rec.mic_after.store(timestamp(), Ordering::Release);
+                rec.mic_muted.store(false, Ordering::Release);
+            } else {
+                rec.mic_muted.store(true, Ordering::Release);
+            }
         }
         Action::Ask | Action::Keep => HUD.with_borrow_mut(|slot| {
             if let Some(h) = slot {
@@ -350,8 +359,92 @@ fn click(action: Action) {
     }
 }
 
+fn strips([left, top, right, bottom]: [i32; 4], d: i32, m: RECT) -> [RECT; 4] {
+    let l = (left - d).max(m.left);
+    let t = (top - d).max(m.top);
+    let r = (right + d).min(m.right);
+    let b = (bottom + d).min(m.bottom);
+    [
+        RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: t + d,
+        },
+        RECT {
+            left: l,
+            top: b - d,
+            right: r,
+            bottom: b,
+        },
+        RECT {
+            left: l,
+            top: t,
+            right: l + d,
+            bottom: b,
+        },
+        RECT {
+            left: r - d,
+            top: t,
+            right: r,
+            bottom: b,
+        },
+    ]
+}
+
+// Do not reposition windows inside a RefCell borrow. SetWindowPos can
+// synchronously dispatch messages back to our window procedure.
+fn follow_target() {
+    let Some((target, last, d)) = HUD.with_borrow(|s| {
+        s.as_ref()
+            .filter(|hud| !hud.follow.is_null())
+            .map(|hud| (hud.follow, hud.last_frame, hud.thickness))
+    }) else {
+        return;
+    };
+    let frame = if unsafe { IsIconic(target) != 0 || IsWindowVisible(target) == 0 } {
+        None
+    } else {
+        window_frame(target)
+    };
+    if last == frame {
+        return;
+    }
+    let Some(edges) = HUD.with_borrow_mut(|s| {
+        s.as_mut().map(|hud| {
+            hud.last_frame = frame;
+            hud.edges.clone()
+        })
+    }) else {
+        return;
+    };
+    if let Some(rect) = frame {
+        for (edge, r) in edges.into_iter().zip(strips(
+            rect,
+            d,
+            RECT {
+                left: rect[0],
+                top: rect[1],
+                right: rect[2],
+                bottom: rect[3],
+            },
+        )) {
+            show(edge, Some(r));
+        }
+    } else {
+        for edge in edges {
+            unsafe {
+                ShowWindow(edge, SW_HIDE);
+            }
+        }
+    }
+}
+
 fn refresh(hwnd: HWND) {
     let current = status();
+    if current.active() {
+        follow_target();
+    }
     let mut finish = false;
     let mut expired = false;
     let mut edges = Vec::new();
@@ -506,7 +599,9 @@ pub(super) fn reveal() -> bool {
         return false;
     };
     for edge in edges {
-        show(edge, None);
+        if !show(edge, None) {
+            return false;
+        }
     }
     show(bar, Some(bounds))
 }
@@ -550,13 +645,13 @@ fn create(r: RECT, edge: bool, outside: bool) -> Option<HWND> {
 
 pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
     close();
-    let (rect, outline, name) = match target {
-        RunTarget::Display { rect, .. } => (*rect, true, tr("全屏录制").to_owned()),
+    let (rect, follow, name) = match target {
+        RunTarget::Display { rect, .. } => (*rect, null_mut(), tr("全屏录制").to_owned()),
         RunTarget::Region { target, plan, .. } => {
             let [x, y, ..] = target.selection;
             (
                 [x, y, x + plan.width as i32, y + plan.height as i32],
-                true,
+                null_mut(),
                 tr("区域录制").to_owned(),
             )
         }
@@ -564,7 +659,7 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
             let Some(r) = window_frame(target.hwnd as HWND) else {
                 return false;
             };
-            (r, false, window_text(target.hwnd as HWND))
+            (r, target.hwnd as HWND, window_text(target.hwnd as HWND))
         }
     };
     let [left, top, right, bottom] = rect;
@@ -622,40 +717,16 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
         return false;
     };
     let mut edges = Vec::new();
-    if outline {
-        let d = px(2);
-        let m = info.rcMonitor;
-        let l = (left - d).max(m.left);
-        let t = (top - d).max(m.top);
-        let r = (right + d).min(m.right);
-        let b = (bottom + d).min(m.bottom);
-        for line in [
-            RECT {
-                left: l,
-                top: t,
-                right: r,
-                bottom: t + d,
-            },
-            RECT {
-                left: l,
-                top: b - d,
-                right: r,
-                bottom: b,
-            },
-            RECT {
-                left: l,
-                top: t,
-                right: l + d,
-                bottom: b,
-            },
-            RECT {
-                left: r - d,
-                top: t,
-                right: r,
-                bottom: b,
-            },
-        ] {
-            let outside = line.right <= left
+    let d = px(2);
+    {
+        let m = if follow.is_null() {
+            info.rcMonitor
+        } else {
+            selected
+        };
+        for line in strips(rect, d, m) {
+            let outside = !follow.is_null()
+                || line.right <= left
                 || line.left >= right
                 || line.bottom <= top
                 || line.top >= bottom;
@@ -683,6 +754,9 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
         bar,
         edges,
         bounds,
+        follow,
+        last_frame: Some(rect),
+        thickness: d,
         target: format!(
             "{} FPS  ·  {}  ·  {} × {}",
             settings.frame_rate,

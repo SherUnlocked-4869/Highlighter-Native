@@ -160,14 +160,11 @@ fn capture_endpoint(
         if stop.load(Ordering::Acquire) {
             break;
         }
+        drain(&capture, &mut data_len, &mut file, block_align, source, name)?;
         if paused.load(Ordering::Acquire) {
-            drain(&capture, &mut data_len, &mut file, block_align, false, name)?;
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let muted = source == Source::Microphone
-            && super::recorder().mic_muted.load(Ordering::Acquire);
-        drain(&capture, &mut data_len, &mut file, block_align, !muted, name)?;
         let target = clock.elapsed().saturating_sub(Duration::from_millis(8));
         let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
         if target > written + Duration::from_millis(45) {
@@ -253,7 +250,7 @@ fn drain(
     data_len: &mut u64,
     file: &mut File,
     block_align: usize,
-    write_audio: bool,
+    source: Source,
     name: &str,
 ) -> Result<(), String> {
     loop {
@@ -265,17 +262,25 @@ fn drain(
         let mut data: *mut u8 = null_mut();
         let mut frames = 0u32;
         let mut flags = 0u32;
-        unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }
+        let mut stamp = 0u64;
+        unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut stamp)) }
             .map_err(|e| format!("{name} get buffer: {e}"))?;
-        if write_audio
-            && frames > 0
-            && !data.is_null()
-            && flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0
+        let rec = super::recorder();
+        let after = rec.resume_after.load(Ordering::Acquire) as u64;
+        let muted = source == Source::Microphone
+            && (rec.mic_muted.load(Ordering::Acquire)
+                || stamp < rec.mic_after.load(Ordering::Acquire) as u64);
+        if !rec.paused.load(Ordering::Acquire) && !rec.stop.load(Ordering::Acquire)
+            && stamp >= after && frames > 0
         {
             let bytes = (frames as usize).saturating_mul(block_align).min(16 * 1024 * 1024);
-            let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
-            file.write_all(slice).map_err(|e| format!("{name} write audio: {e}"))?;
-            *data_len += bytes as u64;
+            if muted || data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                write_silence(file, data_len, bytes)?;
+            } else {
+                let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
+                file.write_all(slice).map_err(|e| format!("{name} write audio: {e}"))?;
+                *data_len += bytes as u64;
+            }
         }
         unsafe { capture.ReleaseBuffer(frames) }
             .map_err(|e| format!("{name} release buffer: {e}"))?;
@@ -291,6 +296,10 @@ fn pad_silence(
 ) -> Result<(), String> {
     let target_bytes = (gap.as_secs_f64() * average_rate as f64) as usize;
     let bytes = target_bytes - target_bytes % block_align.max(1);
+    write_silence(file, data_len, bytes)
+}
+
+fn write_silence(file: &mut File, data_len: &mut u64, bytes: usize) -> Result<(), String> {
     let zeroes = [0u8; SILENCE_STEP];
     let mut left = bytes;
     while left > 0 {
@@ -337,7 +346,10 @@ pub(super) fn mux(ffmpeg: &Path, video: &Path, tracks: &[MixTrack], output: &Pat
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
-    command.status().map(|status| status.success()).unwrap_or(false)
+    // Allow longer finalization for large tracks, with an upper bound on a stuck muxer.
+    let bytes = tracks.iter().filter_map(|track| track.path.metadata().ok()).map(|m| m.len()).sum::<u64>();
+    let timeout = Duration::from_secs((30 + bytes / (4 * 1024 * 1024)).min(900));
+    command.spawn().is_ok_and(|mut child| super::wait_encoder(&mut child, timeout))
         && output.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
 }
 
