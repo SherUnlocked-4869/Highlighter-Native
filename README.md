@@ -25,7 +25,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 | 贴图 | 新图默认可操作。右键打开菜单，明确选择后仅当前一张穿透。支持按图恢复 |
 | 截图工具栏 | 按原版补齐标注选择与编辑、颜色线宽、图形、马赛克、序号、水印、放大镜、识别和输出等真实动作 |
 | 划词与剪贴板 | 保留选文、焦点和现有条目。用户没有请求时不抢前台、不改系统剪贴板 |
-| 设备电量 | 在工具箱查看外设名称、类型和电量。支持 Windows 上报电量的蓝牙外设、部分迈从接收器和具备 WinUSB 状态接口的 DJI Mic Mini 系列发射器。[适配范围](docs/progress.md#peripheral-battery) |
+| 设备电量 | 在工具箱查看外设名称、类型和电量。现有[圆环版安装包](docs/progress.md#peripheral-battery)可读部分迈从、DJI Mic Mini 和蓝牙外设。新增的[多品牌 HID、键盘、耳机与手柄适配](docs/progress.md#peripheral-battery-multibrand)尚未打包。 |
 
 ## 现有版本
 

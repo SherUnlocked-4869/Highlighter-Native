@@ -1,5 +1,25 @@
 # 开发进度 · Windows 11 x64
 
+<a id="peripheral-battery-multibrand"></a>
+## 2026-12-18 · 多品牌外设电量（`dbb3f60`，源码未入包）
+
+用户要求参考 [Octans 的协议表](https://github.com/s0ng1v/Octans/blob/b10bd62942f56a7d76ed52123fd832ada8dccb61/engine/prototable.h)和 [X-Battery 的适配说明](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/docs/COMPATIBILITY.md)，将接收器识别扩展到多个品牌。以下范围是源码中已实现的匹配和解析路径。各品牌均限相应型号、接口、固件及连接方式，未覆盖两个项目的完整清单。
+
+| 设备 | 读取范围与限制 |
+|---|---|
+| [标准 HID](../crates/platform-win/src/battery/hid/standard.rs) | 参照 [Battery Strength](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/standard.rs)，读取描述符明确声明的 `06:20` 字段。按逻辑范围区分百分比、档位及换算值。跳过电源和电池系统集合。 |
+| [罗技 HID++](../crates/platform-win/src/battery/hid/logitech.rs) | 对照 [Octans HID++](https://github.com/s0ng1v/Octans/blob/b10bd62942f56a7d76ed52123fd832ada8dccb61/engine/hidpp.c) 与 [X-Battery Logitech](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/logitech.rs)。按接收器槽位分别查询，最多六个。检查地址、功能、请求标识和响应状态，读取电量、名称与类型。短报告可读部分旧版寄存器。只在非充电状态采用放电曲线估算。 |
+| [鼠标](../crates/platform-win/src/battery/hid/profiles/mice.rs) | 部分 VGN、ATK、VXE、Scyrox、HECATE 等 [CompX](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/compx.rs) 鼠标，另有 [Razer](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/razer.rs) 91 字节接口、雷柏 MT760、赛睿 Rival 3 与 Aerox、HyperX Haste 2、部分 Glorious 与雷神。 |
+| [键盘](../crates/platform-win/src/battery/hid/profiles/keyboards.rs) | 部分 VGN / VXE、狼蛛 F87ProV2D、黑爵 AK980 PRO、Keychron、iKBC、Alienware、赛睿 Apex Pro，以及支持[电量扩展的 VIA / QMK 键盘](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/via_keyboard.rs)。按设备名、接口号和报告长度区分共用产品编号的键盘。 |
+| [耳机](../crates/platform-win/src/battery/hid/profiles/audio.rs) | 部分 [Arctis 7+、Nova 3 / 5 / 7](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/steelseries.rs)、罗技 PRO X 2、Astro A50、Audeze Maxwell、HyperX Cloud III S、狼蛛、西伯利亚、VGN 等。[雷柏部分 VT 鼠标、Sony PULSE 3D 和 JBL Quantum 910](../crates/platform-win/src/battery/hid/passive.rs) 只等当前状态报文，短时间内未上报时可能没有读数。 |
+| [手柄](../crates/platform-win/src/battery/hid/gamepad.rs) | 按 [DualSense](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/sony.rs) 与[其他设备的只读报文](https://github.com/youmikk/X-Battery/blob/f625d449e2becc048fb59c9f2f40f23a80ae8b72/src/backends/readonly_table.rs)解析 DualSense / Edge、DualShock 4、Switch Pro 和 Joy-Con，不切换手柄模式。另用 [XInput](../crates/platform-win/src/battery/xinput.rs) 读最多四个无线手柄槽位。该接口不提供型号与设备容器，名称显示槽号，无法可靠合并与蓝牙重复的读数。 |
+
+[HID 枚举](../crates/platform-win/src/battery/hid.rs)每轮只取一次当前接口列表。先读描述符，再按用途、收发长度、报告 ID 和具体协议条件筛选。相同设备的私有接口无法唯一判定时跳过私有查询。有独立标准电量字段时可以回退。只发送设备身份、能力、状态或电量查询，不改配对、灯光、DPI、按键和工作模式。
+
+[页面](../apps/ui/src/home/battery.rs)并行接收 HID、DJI、蓝牙和 XInput 四路结果。HID 按设备分批回传，最多三个接收器并发，进度通道最多缓存八批。按 Windows 容器合并不同来源，保留同一接收器的多个配对槽位。原生档位显示实际分母，估算值前加「≈」。保留 15 秒缓存、每路 1.2 秒预算和 1.5 秒页面等待上限。用户点刷新可跳过缓存。无常驻轮询，限时结束后保留本轮已到达的读数。系统调用可能超时返回，实机速度未测。
+
+仅做源码核对、格式整理和 Git 差异检查。没有编译、测试、启动应用、读取本机设备、打包或推送。现有 0.9.3 Setup 仍是 `7bac605` 的圆环版。型号识别、重复显示、电量准确性和速度待确认。
+
 <a id="peripheral-battery"></a>
 ## 2026-12-18 · 工具箱里的设备电量
 
