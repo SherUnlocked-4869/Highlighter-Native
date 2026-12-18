@@ -201,6 +201,16 @@ impl Home {
             (2, 0, "缩略图容量上限"),
             (4, 0, "支持图像输入"),
             (4, 0, "供应商与 API 密钥"),
+            (4, 0, "添加供应商"),
+            (4, 0, "API 地址"),
+            (4, 0, "API 协议"),
+            (4, 0, "自定义请求头"),
+            (4, 0, "模型目录"),
+            (4, 0, "模型 ID"),
+            (4, 0, "保存供应商配置"),
+            (4, 2, "默认翻译目标语言"),
+            (4, 2, "最大 Token"),
+            (4, 2, "Temperature"),
             (4, 1, "功能模型"),
             (4, 2, "默认参数"),
             (7, 0, "主题"),
@@ -284,6 +294,8 @@ impl Home {
             (11, 0, "最近录制"),
         ] {
             let keywords = match name {
+                "Temperature" => "温度 溫度",
+                "模型目录" => "添加模型 获取可用模型 add model fetch models 新增模型",
                 "桌面工具" => "其它 其他 other",
                 "清空截图历史" => "清除截图历史 系统与数据 系统数据 clear history",
                 "快捷键" => "热键 熱鍵 hotkeys shortcuts",
@@ -376,10 +388,106 @@ impl Home {
     }
 }
 
+struct Marker {
+    start: Cell<Option<std::time::Instant>>,
+    done: Cell<bool>,
+    ready: async_channel::Sender<bool>,
+}
+
+/// One owner per view. Layout callbacks hold weak references so an older
+/// result cannot scroll a new page or a replacement search hit.
 pub(super) struct Highlight {
     label: &'static str,
-    pending: Rc<Cell<bool>>,
+    marker: Rc<Marker>,
+    scroll: Option<gpui::ScrollHandle>,
     _expiry: gpui::Task<()>,
+}
+
+impl Highlight {
+    pub(super) fn new<T: 'static>(
+        label: &'static str,
+        scroll: Option<&gpui::ScrollHandle>,
+        cx: &mut Context<T>,
+    ) -> Self {
+        let (ready, rx) = async_channel::bounded::<bool>(1);
+        let marker = Rc::new(Marker { start: Cell::new(None), done: Cell::new(false), ready });
+        let weak = Rc::downgrade(&marker);
+        let executor = cx.background_executor().clone();
+        let expiry = cx.spawn(async move |owner, cx| {
+            let Ok(reduced) = rx.recv().await else { return };
+            executor.timer(Duration::from_millis(if reduced { 1800 } else { 1890 })).await;
+            if !reduced {
+                if owner.update(cx, |_, cx| cx.notify()).is_err() { return; }
+                executor.timer(Duration::from_millis(120)).await;
+            }
+            if let Some(marker) = weak.upgrade() {
+                marker.done.set(true);
+                let _ = owner.update(cx, |_, cx| cx.notify());
+            }
+        });
+        Self { label, marker, scroll: scroll.cloned(), _expiry: expiry }
+    }
+
+    pub(super) fn label(&self) -> &'static str { self.label }
+
+    pub(super) fn matches(&self, labels: &[&str]) -> bool {
+        !self.marker.done.get() && labels.contains(&self.label)
+    }
+}
+
+/// The absolute canvas measures the whole row (not its first child), without
+/// adding a border to layout or intercepting clicks. No frames during the hold.
+pub(super) fn mark<D: gpui::Styled + gpui::ParentElement>(
+    hit: Option<&Highlight>, labels: &[&str], row: D,
+) -> D {
+    let Some(hit) = hit.filter(|h| h.matches(labels)) else { return row };
+    let marker = Rc::downgrade(&hit.marker);
+    let live = marker.clone();
+    let scroll = hit.scroll.clone();
+    let ink = gpui::rgb(general::colors().link);
+    let radius = general::edge(6.);
+    row.relative().child(gpui::canvas(
+        move |bounds, w, _| {
+            if !marker.upgrade().is_some_and(|m| m.start.get().is_none()) { return; }
+            w.on_next_frame(move |w, cx| {
+                let Some(marker) = marker.upgrade() else { return };
+                if marker.start.get().is_some() { return; }
+                if let Some(scroll) = scroll {
+                    let area = scroll.bounds();
+                    let mut offset = scroll.offset();
+                    offset.y += if bounds.size.height + px(24.) >= area.size.height {
+                        area.origin.y + px(12.) - bounds.origin.y
+                    } else {
+                        area.center().y - bounds.center().y
+                    };
+                    scroll.set_offset(offset);
+                }
+                marker.start.set(Some(std::time::Instant::now()));
+                let _ = marker.ready.try_send(cx.reduce_motion());
+                w.refresh();
+            });
+        },
+        move |bounds, _, w, cx| {
+            let Some(marker) = live.upgrade().filter(|m| !m.done.get()) else { return };
+            let Some(start) = marker.start.get() else { return };
+            let ms = start.elapsed().as_secs_f32() * 1000.;
+            let alpha = if cx.reduce_motion() {
+                1.
+            } else if ms < 90. {
+                w.request_animation_frame();
+                let t = ms / 90.;
+                t * t * (3. - 2. * t)
+            } else if ms >= 1890. {
+                if ms < 2010. { w.request_animation_frame(); }
+                ((2010. - ms) / 120.).max(0.)
+            } else {
+                1.
+            };
+            let fill = if crate::tones::high_contrast() { 0. } else { 0.08 };
+            w.paint_quad(gpui::quad(bounds, radius, ink.alpha(alpha * fill),
+                px(2.), ink.alpha(alpha), Default::default()));
+        },
+    ).absolute().top_0().left_0().size_full())
 }
 
 impl Home {
@@ -423,12 +531,12 @@ impl Home {
             return;
         }
         self.navigate(page, tab, w, cx);
-        if page == 4 && matches!(name, "支持图像输入" | "功能模型" | "供应商与 API 密钥") {
-            if self.models.as_ref().is_some_and(|m| !m.read(cx).has_providers()) {
-                self.message = Some("请先添加供应商和模型。");
-            } else if name == "支持图像输入" {
-                self.message = Some("请展开供应商，在模型行调整图像输入。");
+        if page == 4 && !matches!(name, "启用翻译" | "启用 AI" | "模型与翻译") {
+            if let Some(models) = &self.models {
+                let scroll = self.extra_scroll[0].clone();
+                self.message = models.update(cx, |m, cx| m.locate(name, &scroll, w, cx));
             }
+            return;
         }
         if page == 6 {
             if let Some(gallery) = &self.shots {
@@ -438,6 +546,9 @@ impl Home {
         }
         if page == 9 {
             if let Some(usage) = &self.usage {
+                if !usage.read(cx).enabled() && !matches!(name, "开启统计" | "用量统计" | "数据来源与统计设置") {
+                    self.message = Some("统计未开启，开启后可使用此功能。");
+                }
                 usage.update(cx, |usage, cx| usage.focus_hit(name, w, cx));
             }
             return;
@@ -450,7 +561,7 @@ impl Home {
         }
         if page == 11 {
             if let Some(page) = &self.video_page {
-                page.update(cx, |page, cx| page.focus_hit(name, w, cx));
+                self.message = page.update(cx, |page, cx| page.focus_hit(name, w, cx));
             }
             return;
         }
@@ -504,7 +615,6 @@ impl Home {
             {
                 "运行状态"
             }
-            (4, "供应商与 API 密钥" | "功能模型" | "默认参数" | "支持图像输入") => "模型配置",
             (_, name) => name,
         };
         let field = match (page, label) {
@@ -525,61 +635,11 @@ impl Home {
         if let Some(input) = field {
             w.focus(&input.focus_handle(cx), cx);
         }
-        let timer = cx.background_executor().timer(Duration::from_millis(1800));
-        let expiry = cx.spawn_in(w, async move |home, cx| {
-            timer.await;
-            let _ = home.update_in(cx, |home, _, cx| {
-                home.highlight = None;
-                cx.notify();
-            });
-        });
-        self.highlight = Some(Highlight {
-            label,
-            pending: Rc::new(Cell::new(true)),
-            _expiry: expiry,
-        });
+        self.highlight = Some(Highlight::new(label, self.settings_scroll(), cx));
         cx.notify();
     }
 
     pub(super) fn spot(&self, label: &str, row: Div) -> Div {
-        let Some(hit) = self.highlight.as_ref().filter(|h| h.label == label) else {
-            return row;
-        };
-        let Some(scroll) = self.settings_scroll() else {
-            return row;
-        };
-        let row = row.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd));
-        if !hit.pending.get() {
-            return row;
-        }
-        // Resolve against the newly laid out row instead of counting rows.
-        // Reordering, DPI changes and multiline prompts all change its bounds.
-        let pending = Rc::downgrade(&hit.pending);
-        let scroll = scroll.clone();
-        row.on_children_prepainted(move |children, w, _| {
-            let Some(first) = children.first() else {
-                return;
-            };
-            let Some(flag) = pending.upgrade() else {
-                return;
-            };
-            if !flag.replace(false) {
-                return;
-            }
-            let mut offset = scroll.offset();
-            offset.y += if first.size.height > scroll.bounds().size.height {
-                scroll.bounds().origin.y + px(12.) - first.origin.y
-            } else {
-                scroll.bounds().center().y - first.center().y
-            };
-            let scroll = scroll.clone();
-            let live = pending.clone();
-            w.on_next_frame(move |w, _| {
-                if live.upgrade().is_some() {
-                    scroll.set_offset(offset);
-                    w.refresh();
-                }
-            });
-        })
+        mark(self.highlight.as_ref(), &[label], row)
     }
 }

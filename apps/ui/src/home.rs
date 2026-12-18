@@ -761,6 +761,7 @@ impl Home {
             && let Some(models) = &self.models
         {
             self.rail_model = models.read(cx).rail_model();
+            models.update(cx, |models, _| models.clear_hit());
         }
         if page == 6 {
             if self.shots.is_none() {
@@ -939,7 +940,7 @@ impl Home {
             4 => box_
                 .child(self.module_row(1, cx))
                 .child(self.module_row(2, cx))
-                .child(self.spot("模型配置", div().children(self.models.iter().cloned()))),
+                .child(div().children(self.models.iter().cloned())),
             7 => self.general_page(box_, cx),
             STARTUP_PAGE => self.startup_page(box_, cx),
             8 | PROXY_PAGE | DIAGNOSTICS_PAGE => self.system_page(box_, cx),

@@ -78,7 +78,16 @@ impl Parameters {
         Ok(())
     }
 
-    pub(super) fn view(&self, cx: &mut Context<Models>) -> Div {
+    pub(super) fn focus(&self, name: &str, w: &mut Window, cx: &mut Context<Models>) {
+        let input = match name {
+            "最大 Token" => &self.tokens,
+            "Temperature" => &self.temperature,
+            _ => return,
+        };
+        w.focus(&input.focus_handle(cx), cx);
+    }
+
+    pub(super) fn view(&self, hit: Option<&search::Highlight>, cx: &mut Context<Models>) -> Div {
         let selected = LANGUAGES
             .iter()
             .position(|&l| l == self.saved.target_language)
@@ -90,7 +99,7 @@ impl Parameters {
         ] {
             let handle = field.focus_handle(cx);
             content = content.child(
-                line().child(bold(label).flex_1()).child(
+                search::mark(hit, &[label], line()).child(bold(label).flex_1()).child(
                     line()
                         .w(px(168.))
                         .child(textbox(field))
@@ -109,7 +118,7 @@ impl Parameters {
         }
         content = content
             .child(
-                line().child(bold("默认翻译目标语言").flex_1()).child(
+                search::mark(hit, &["默认翻译目标语言"], line()).child(bold("默认翻译目标语言").flex_1()).child(
                     select("language", "默认翻译目标语言", tr(LANGUAGES[selected]))
                         .w(px(168.))
                         .on_click(cx.listener(move |this, _, w, cx| {

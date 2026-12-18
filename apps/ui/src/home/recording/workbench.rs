@@ -114,7 +114,7 @@ impl Page {
         {
             let active = self.mode == mode;
             cards = cards.child(
-                card("record-mode", index, tr(label).to_owned(), active)
+                search::mark(self.hit.as_ref(), &[label], card("record-mode", index, tr(label).to_owned(), active))
                     .flex_row()
                     .items_center()
                     .gap(px(10.))
@@ -237,7 +237,7 @@ impl Page {
             .child(
                 row()
                     .child(
-                        control("record-choose-dir", "选择录制保存目录", false)
+                        search::mark(self.hit.as_ref(), &["选择录制保存目录"], control("record-choose-dir", "选择录制保存目录", false))
                             .tab_index(0)
                             .when(self.picking_directory, |button| button.opacity(0.55))
                             .on_click(
@@ -245,13 +245,13 @@ impl Page {
                             ),
                     )
                     .child(
-                        control("record-open-dir", "打开保存目录", false)
+                        search::mark(self.hit.as_ref(), &["打开保存目录"], control("record-open-dir", "打开保存目录", false))
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| this.open_directory(cx))),
                     )
                     .when(!self.settings.save_directory.trim().is_empty(), |row| {
                         row.child(
-                            control("record-reset-dir", "恢复默认目录", false)
+                            search::mark(self.hit.as_ref(), &["恢复默认目录"], control("record-reset-dir", "恢复默认目录", false))
                                 .tab_index(0)
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.reset_save_directory(cx)),

@@ -1,6 +1,15 @@
 //! Navigation, search paths and the corresponding host entry points.
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "请先在此供应商下添加模型。" => ("Add a model for this provider first.", "請先為此供應商新增模型。"),
+        "请先关闭当前对话框。" => ("Close the current dialog first.", "請先關閉目前的對話方塊。"),
+        "统计未开启，开启后可使用此功能。" => ("Enable usage statistics to use this feature.", "尚未啟用統計，啟用後可使用此功能。"),
+        "请先打开一个录制项目，再使用编辑器中的功能。" => ("Open a recording project to access the editor.", "請先開啟錄製專案，再使用編輯器中的功能。"),
+        "此项目还没有文字标注。" => ("This project has no text annotations yet.", "此專案尚無文字標註。"),
+        "此项目没有所选的独立音轨。" => ("This project has no separate track for that source.", "此專案沒有所選的獨立音軌。"),
+        "当前已使用默认保存目录。" => ("Already using the default save folder.", "目前已使用預設儲存資料夾。"),
+        "录制结束且有中断素材时才能恢复。" => ("Recovery requires a stopped recording and interrupted footage.", "錄製結束且有中斷素材時才能復原。"),
+        "请先完成或取消放大焦点选择。" => ("Finish or cancel zoom point selection first.", "請先完成或取消放大焦點選擇。"),
         "工作区" => ("Workspace", "工作區"),
         "快捷操作" => ("Quick actions", "快速操作"),
         "桌面工具" => ("Desktop tools", "桌面工具"),

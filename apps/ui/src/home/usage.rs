@@ -6,8 +6,6 @@ use highlighter_host::usage as husage;
 use husage::query::{self, BreakdownPayload, DailyPayload, DetailProject, DetailsSummary, HeatmapPayload, HourlyPayload, SummaryPayload};
 use husage::{Period, QuerySpec, RangeError, SourceState, SourceStatus, TimeZone, Totals};
 use husage::Source as UsageSource;
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod format;
@@ -149,8 +147,7 @@ pub(super) struct Usage {
     pricing_open: bool,
     exchange_note: Option<String>,
     scroll: gpui::ScrollHandle,
-    hit_label: Option<&'static str>,
-    hit_pending: Rc<Cell<bool>>,
+    hit: Option<search::Highlight>,
     prices: Vec<husage::PriceVersion>,
     snapshots: Vec<husage::exchange::SnapshotMeta>,
     import_text: Option<String>,
@@ -221,8 +218,7 @@ impl Usage {
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
             modal: None, hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
-            exchange_note: None, scroll: gpui::ScrollHandle::new(), hit_label: None,
-            hit_pending: Rc::new(Cell::new(false)), prices: Vec::new(), snapshots: Vec::new(), import_text: None,
+            exchange_note: None, scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
             price_origin: None, price_errors: PriceErrors::default(),
             price_model, price_effective, price_input, price_cached, price_write, price_output,
@@ -239,19 +235,25 @@ impl Usage {
     pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.filters.close();
         self.dismiss_detail();
+        self.hit = None;
         if matches!(name, "用量" | "用量统计") {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             w.refresh();
             return;
         }
+        // Revealing an unavailable section must never opt in.
+        let name = match (self.enabled, name) {
+            (false, _) => "开启统计",
+            (true, "开启统计") => "数据来源与统计设置",
+            _ => name,
+        };
         if matches!(name, "模型单价") {
             self.pricing_open = true;
         }
         if matches!(name, "数据来源与统计设置" | "覆盖状态" | "开启统计") {
             self.sources_open = true;
         }
-        self.hit_label = Some(name);
-        self.hit_pending.set(true);
+        self.hit = Some(search::Highlight::new(name, Some(&self.scroll), cx));
         cx.notify();
         w.refresh();
     }
@@ -308,8 +310,7 @@ impl Usage {
         self.trend_hover = None;
         self.trend_cursor = None;
         self.hourly_generation = self.hourly_generation.wrapping_add(1);
-        self.hit_label = None;
-        self.hit_pending.set(false);
+        self.hit = None;
         let data = match store.load() {
             Ok(data) => data,
             Err(error) => {
@@ -418,8 +419,7 @@ impl Usage {
         self.stop_auto();
         self.filters.close();
         self.dismiss_detail();
-        self.hit_label = None;
-        self.hit_pending.set(false);
+        self.hit = None;
         cx.notify();
     }
 
@@ -626,7 +626,12 @@ impl Render for Usage {
         let state = self.state();
         if state == ViewState::Disabled { return self.consent_page(w, cx); }
         if state == ViewState::Loading { return self.loading_page(); }
-        if state == ViewState::LoadError { return self.load_error_page(cx); }
+        if state == ViewState::LoadError {
+            let error = self.load_error_page(cx);
+            return if let Some(hit) = &self.hit {
+                self.hit_wrap(&[hit.label()], error)
+            } else { error };
+        }
         div().child(self.dashboard_page(w, cx))
     }
 }

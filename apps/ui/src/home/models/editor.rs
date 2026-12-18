@@ -231,6 +231,26 @@ impl Editor {
         })
     }
 
+    pub(super) fn has_rows(&self) -> bool { !self.models.is_empty() }
+
+    pub(super) fn reveal(&mut self, target: &str, w: &mut Window, cx: &mut Context<Models>) {
+        let field = match target {
+            "API 地址" => Some(&self.url),
+            "API 密钥" => Some(&self.key),
+            "自定义请求头" => {
+                self.advanced = true;
+                Some(&self.headers)
+            }
+            "模型 ID" => self.models.first().map(|m| &m.id),
+            "支持图像输入" => {
+                if let Some(model) = self.models.first() { w.focus(&model.vision, cx); }
+                None
+            }
+            _ => None,
+        };
+        if let Some(field) = field { w.focus(&field.focus_handle(cx), cx); }
+    }
+
     pub(super) fn ids(&self, cx: &App) -> HashSet<String> {
         self.models
             .iter()
@@ -276,11 +296,12 @@ impl Editor {
         i: usize,
         j: usize,
         row: &ModelRow,
+        hit: Option<&search::Highlight>,
         cx: &mut Context<Models>,
     ) -> Stateful<Div> {
         let mut view = stack().id(("model-row", j)).child(
             line()
-                .child(textbox(&row.id))
+                .child(search::mark(hit, &["模型 ID"], textbox(&row.id)))
                 .child(textbox(&row.name))
                 .child(
                     control("details", if row.details { "⌄" } else { "›" }, false)
@@ -336,7 +357,7 @@ impl Editor {
             ));
         }
         view.child(
-            line()
+            search::mark(hit, &["支持图像输入"], line())
                 .child(note("支持图像输入").w(px(92.)))
                 .child(
                     switch("model-vision", "支持图像输入", row.capabilities.vision)
@@ -370,7 +391,7 @@ impl Editor {
         )
     }
 
-    pub(super) fn view(&self, i: usize, cx: &mut Context<Models>) -> Div {
+    pub(super) fn view(&self, i: usize, hit: Option<&search::Highlight>, cx: &mut Context<Models>) -> Div {
         let enabled = ["启用", "停用"];
         let expanded = self.advanced;
         let restore = plans::get(&self.preset_id)
@@ -431,12 +452,12 @@ impl Editor {
             .child(setting(
                 "API 地址",
                 "填写服务的基础地址，例如 https://api.example.com/v1。",
-                textbox(&self.url),
+                search::mark(hit, &["API 地址"], textbox(&self.url)),
             ))
             .child(setting(
                 "API 协议",
                 "",
-                select("protocol", "API 协议", PROTOCOLS[self.protocol].1)
+                search::mark(hit, &["API 协议"], select("protocol", "API 协议", PROTOCOLS[self.protocol].1))
                     .flex_1()
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let e = this.editor(i);
@@ -450,7 +471,7 @@ impl Editor {
             .child(setting(
                 "API 密钥",
                 "本机服务未启用鉴权时可留空。",
-                textbox(&self.key),
+                search::mark(hit, &["API 密钥"], textbox(&self.key)),
             ))
             .child(
                 line()
@@ -469,7 +490,7 @@ impl Editor {
             view = view.child(setting(
                 "自定义请求头",
                 "每行填写一组名称和值，最多 10 个。密钥请填在 API 密钥栏。",
-                textbox(&self.headers),
+                search::mark(hit, &["自定义请求头"], textbox(&self.headers)),
             ));
         }
         view.child(setting(
@@ -511,7 +532,7 @@ impl Editor {
                 ),
         ))
         .child(
-            line()
+            search::mark(hit, &["模型目录"], line())
                 .mt(px(8.))
                 .flex_wrap()
                 .child(
@@ -557,7 +578,7 @@ impl Editor {
                         },
                         false,
                     )
-                    .when(self.pending.is_some(), |v| v.opacity(0.5))
+                    .when(self.pending.is_some(), |v| v.tab_stop(false).cursor_default().opacity(0.5))
                     .when(self.pending.is_none(), |v| {
                         v.on_click(cx.listener(move |this, _, w, cx| this.request(i, true, w, cx)))
                     }),
@@ -589,7 +610,7 @@ impl Editor {
             self.models
                 .iter()
                 .enumerate()
-                .map(|(j, m)| self.model_row(i, j, m, cx)),
+                .map(|(j, m)| self.model_row(i, j, m, hit.filter(|_| j == 0), cx)),
         )
     }
 }

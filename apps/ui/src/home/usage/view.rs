@@ -117,25 +117,8 @@ impl Usage {
         (width - sidebar - px(36.)).max(px(280.))
     }
 
-    fn hit_wrap(&self, names: &[&str], child: Div) -> Div {
-        if let Some(label) = self.hit_label && names.contains(&label) {
-            let pending = self.hit_pending.clone();
-            let scroll = self.scroll.clone();
-            return div().rounded(px(12.)).border_1().border_color(accent())
-                .on_children_prepainted(move |children, w, _| {
-                    let Some(first) = children.first() else { return; };
-                    if !pending.replace(false) { return; }
-                    let mut offset = scroll.offset();
-                    offset.y += scroll.bounds().center().y - first.center().y;
-                    let scroll = scroll.clone();
-                    w.on_next_frame(move |w, _| {
-                        scroll.set_offset(offset);
-                        w.refresh();
-                    });
-                })
-                .child(child);
-        }
-        child
+    pub(super) fn hit_wrap(&self, names: &[&str], child: Div) -> Div {
+        search::mark(self.hit.as_ref(), names, child)
     }
 
     fn refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -323,7 +306,7 @@ impl Usage {
         let state = self.state();
         let mut root = div().id("usage-dashboard-root").aria_label(u("config.route.usage")).flex().flex_col().gap(px(10.)).w_full().min_w_0().relative();
         let toolbar = self.toolbar(w, cx);
-        root = root.child(self.hit_wrap(&["用量统计", "刷新", "自动刷新", "自定义区间", "导出 CSV", "导出 JSON", "导入 JSON"], toolbar));
+        root = root.child(toolbar);
         if let Some(banner) = self.state_banner(state, cx) { root = root.child(banner); }
         let details_status = self.summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.status);
         if let Some(status) = details_status && status != husage::DetailStatus::Ready {
@@ -339,7 +322,7 @@ impl Usage {
         dashboard = dashboard.child(self.hit_wrap(&["趋势指标", "每日趋势"], trend));
         dashboard = dashboard.child(self.rankings(w, cx));
         let drilldown = self.drilldown(w, cx);
-        dashboard = dashboard.child(self.hit_wrap(&["用量热力图", "最耗会话", "常用 Skills"], drilldown));
+        dashboard = dashboard.child(drilldown);
         let tools = self.activity_card(w, cx, false);
         dashboard = dashboard.child(self.hit_wrap(&["工具调用"], tools));
         let daily = self.daily_card(w, cx);
@@ -370,15 +353,16 @@ impl Usage {
         for (i, (period, key)) in PERIOD_TABS.iter().enumerate() {
             let active = self.period == *period;
             let button = tab_button(("usage-period", i), u(key), active);
+            let button = if *period == Period::Custom { search::mark(self.hit.as_ref(), &["自定义区间"], button) } else { button };
             periods = periods.child(button.on_click(cx.listener(move |this, _, w, cx| this.select_period(*period, w, cx))));
         }
         let auto_label = u("config.usage.dashboard.auto");
         let auto_caption = format!("{}  {}", auto_label, Self::interval_label(self.auto_interval_ms));
         let mut right = div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
-        right = right.child(button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, true).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false))));
-        right = right.child(button("usage-export-json", u("config.usage.dashboard.export-json"), false, true).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true))));
-        right = right.child(button("usage-import", u("config.usage.dashboard.import"), false, true).on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx))));
-        right = right.child(self.filters.button(
+        right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"], button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, true)).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false))));
+        right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"], button("usage-export-json", u("config.usage.dashboard.export-json"), false, true)).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true))));
+        right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"], button("usage-import", u("config.usage.dashboard.import"), false, true)).on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx))));
+        right = right.child(search::mark(self.hit.as_ref(), &["自动刷新"], self.filters.button(
             "usage-auto", auto_label, auto_caption,
             platform_win::locale::pick(146., 190., 146.), true,
             Some(self.auto_interval_ms.to_string()),
@@ -392,8 +376,8 @@ impl Usage {
                 }
             },
             cx,
-        ));
-        right = right.child(self.refresh_button(cx));
+        )));
+        right = right.child(search::mark(self.hit.as_ref(), &["刷新"], self.refresh_button(cx)));
         let toolbar = div().flex().items_center().justify_between().flex_wrap().gap(px(8.)).w_full().child(periods).child(right);
         let mut controls = div().flex().flex_col().gap(px(7.)).w_full().child(toolbar);
         if self.period == Period::Custom { controls = controls.child(self.custom_range_row(w, cx)); }
@@ -632,6 +616,9 @@ impl Usage {
         let heat = self.heatmap_card(w, cx);
         let sessions = self.sessions_card(w, cx);
         let skills = self.activity_card(w, cx, true);
+        let heat = self.hit_wrap(&["用量热力图"], heat);
+        let sessions = self.hit_wrap(&["最耗会话"], sessions);
+        let skills = self.hit_wrap(&["常用 Skills"], skills);
         if Self::content_width(w) >= px(670.) {
             div().flex().items_start().gap(px(10.)).w_full()
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(10.)).child(heat).child(skills))

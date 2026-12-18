@@ -4,7 +4,6 @@ use super::*;
 use highlighter_host::home::LOCAL_SEARCH;
 use highlighter_host::local_search as host_search;
 use highlighter_host::settings::search::{self as search_settings, Category, SearchSettings};
-use std::rc::Rc;
 
 struct DraftCategory {
     id: String,
@@ -26,8 +25,7 @@ pub(super) struct Page {
     next_custom: u32,
     language: platform_win::locale::Language,
     message: Option<String>,
-    hit_label: Option<&'static str>,
-    hit_pending: Rc<std::cell::Cell<bool>>,
+    hit: Option<search::Highlight>,
     focus: FocusHandle,
 }
 
@@ -63,8 +61,7 @@ impl Page {
             next_custom: 1,
             language: platform_win::locale::current(),
             message: None,
-            hit_label: None,
-            hit_pending: Rc::new(std::cell::Cell::new(false)),
+            hit: None,
             focus: cx.focus_handle(),
         };
         page.rebuild_drafts(w, cx, &settings.categories);
@@ -126,19 +123,18 @@ impl Page {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.checking = false;
-        self.hit_label = None;
-        self.hit_pending.set(false);
+        self.hit = None;
         cx.notify();
     }
 
     pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        self.hit = None;
         if name == "本地搜索" {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             w.refresh();
             return;
         }
-        self.hit_label = Some(name);
-        self.hit_pending.set(true);
+        self.hit = Some(search::Highlight::new(name, Some(&self.scroll), cx));
         if name == "单次结果上限" {
             w.focus(&self.max_results.focus_handle(cx), cx);
         }
@@ -335,32 +331,7 @@ impl Page {
     }
 
     fn spot(&self, label: &str, row: Div) -> Div {
-        let Some(_hit) = self.hit_label.filter(|hit| *hit == label) else {
-            return row;
-        };
-        let row = row.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd));
-        if !self.hit_pending.get() {
-            return row;
-        }
-        let pending = Rc::downgrade(&self.hit_pending);
-        let scroll = self.scroll.clone();
-        row.on_children_prepainted(move |children, w, _| {
-            let Some(first) = children.first() else { return };
-            let Some(flag) = pending.upgrade() else { return };
-            if !flag.replace(false) {
-                return;
-            }
-            let mut offset = scroll.offset();
-            offset.y += scroll.bounds().center().y - first.center().y;
-            let scroll = scroll.clone();
-            let live = pending.clone();
-            w.on_next_frame(move |w, _| {
-                if live.upgrade().is_some() {
-                    scroll.set_offset(offset);
-                    w.refresh();
-                }
-            });
-        })
+        search::mark(self.hit.as_ref(), &[label], row)
     }
 
     fn input_wrapper(field: &Entity<input::TextInput>) -> Div {

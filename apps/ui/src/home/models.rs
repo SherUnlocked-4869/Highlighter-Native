@@ -20,6 +20,8 @@ const PROTOCOLS: [(&str, &str); 2] = [
 ];
 
 pub(super) struct Models {
+    hit: Option<search::Highlight>,
+    hit_provider: Option<String>,
     saved: ModelSettings,
     cards: Vec<Card>,
     features: Option<features::Features>,
@@ -144,11 +146,61 @@ impl Models {
             .then(|| super::chrome::assigned_model(&self.saved))
     }
 
-    pub(super) fn has_providers(&self) -> bool {
-        !self.cards.is_empty()
+    pub(super) fn clear_hit(&mut self) {
+        self.hit = None;
+        self.hit_provider = None;
+    }
+
+    pub(super) fn locate(
+        &mut self, name: &'static str, scroll: &gpui::ScrollHandle,
+        w: &mut Window, cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        self.clear_hit();
+        let mut hint = None;
+        let mut target = name;
+        if self.load_error.is_some() {
+            target = "重新加载";
+        } else if self.dialog.is_some() {
+            return Some("请先关闭当前对话框。");
+        } else if matches!(name, "默认参数" | "默认翻译目标语言" | "最大 Token" | "Temperature") {
+            if let Some(params) = &self.parameters {
+                params.focus(name, w, cx);
+            } else {
+                target = "模型提示";
+            }
+        } else if self.cards.is_empty() {
+            hint = Some("请先添加供应商和模型。");
+            target = "添加供应商";
+        } else if name == "功能模型" {
+            if self.features.is_none() { target = "模型提示"; }
+        } else if name != "保存供应商配置" && name != "添加供应商" {
+            let wants_row = matches!(name, "支持图像输入" | "模型 ID");
+            // Prefer an expanded provider with a matching row. The provider ID
+            // survives reordering and no credential or model name enters the index.
+            let i = self.cards.iter().enumerate().min_by_key(|(_, card)| {
+                let empty = card.editor.as_ref().map_or_else(
+                    || card.base.models.is_empty(), |editor| !editor.has_rows(),
+                );
+                (wants_row && empty, !card.expanded)
+            }).map_or(0, |(i, _)| i);
+            let card = &mut self.cards[i];
+            self.hit_provider = Some(card.base.id.clone());
+            let editor = card.open(w, cx);
+            if wants_row && !editor.has_rows() {
+                hint = Some("请先在此供应商下添加模型。");
+                target = "模型目录";
+            } else if name == "供应商与 API 密钥" {
+                target = "API 密钥";
+            }
+            editor.reveal(target, w, cx);
+        }
+        self.hit = Some(search::Highlight::new(target, Some(scroll), cx));
+        cx.notify();
+        hint
     }
 
     pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.clear_hit();
         if self.load_error.is_some() {
             return;
         }
@@ -178,6 +230,8 @@ impl Models {
             Err(error) => (ModelSettings::default(), Some(error)),
         };
         Self {
+            hit: None,
+            hit_provider: None,
             cards: saved.providers.iter().cloned().map(Card::new).collect(),
             saved,
             load_error,
@@ -279,7 +333,7 @@ impl Models {
                     .child(bold("供应商").flex_1())
                     .child(self.plan_button(cx))
                     .child(
-                        control("add-provider", "＋ 添加供应商", !editing)
+                        search::mark(self.hit.as_ref(), &["添加供应商"], control("add-provider", "＋ 添加供应商", !editing))
                             .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
                     ),
             )
@@ -358,12 +412,13 @@ impl Models {
             if card.expanded
                 && let Some(editor) = &card.editor
             {
-                item = item.child(enter(editor.view(i, cx), "provider-in", Effect::Section));
+                let hit = self.hit.as_ref().filter(|_| self.hit_provider.as_ref() == Some(&card.base.id));
+                item = item.child(enter(editor.view(i, hit, cx), "provider-in", Effect::Section));
             }
             view = view.child(item);
         }
         view.child(line().justify_end().child(
-            control("save-providers", "保存供应商配置", editing).on_click(cx.listener(
+            search::mark(self.hit.as_ref(), &["保存供应商配置"], control("save-providers", "保存供应商配置", editing)).on_click(cx.listener(
                 |this, _, w, cx| {
                     this.notice = this
                         .save_providers(w, cx)
@@ -380,7 +435,7 @@ impl Render for Models {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.load_error {
             return row().child(note(platform_win::locale::tr_error(error)).flex_1()).child(
-                control("reload-models", "重新加载", false).on_click(cx.listener(
+                search::mark(self.hit.as_ref(), &["重新加载"], control("reload-models", "重新加载", false)).on_click(cx.listener(
                     |this, _, w, cx| {
                         *this = Self::new(w, cx);
                         cx.notify();
@@ -406,7 +461,7 @@ impl Render for Models {
                     .on_click(cx.listener(|this, _, w, cx| this.show(2, w, cx))),
             );
         let content = if let Some(parameters) = &self.parameters {
-            parameters.view(cx)
+            parameters.view(self.hit.as_ref(), cx)
         } else if self.cards.is_empty() {
             panel()
                 .p_4()
@@ -414,7 +469,7 @@ impl Render for Models {
                 .child(note("暂无供应商，请点击“添加供应商”创建。"))
                 .child(self.plan_button(cx))
                 .child(
-                    control("first-provider", "添加供应商", true)
+                    search::mark(self.hit.as_ref(), &["添加供应商"], control("first-provider", "添加供应商", true))
                         .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
                 )
         } else if let Some(features) = &self.features {
@@ -427,11 +482,11 @@ impl Render for Models {
             .child(note(
                 "管理供应商，为图片理解、截图翻译和划词工具指定模型。",
             ))
-            .child(tabs)
+            .child(search::mark(self.hit.as_ref(), &["功能模型", "默认参数"], tabs))
             .child(content)
             .when(!self.notice.is_empty(), |v| {
                 v.child(
-                    note(platform_win::locale::tr_error(&self.notice))
+                    search::mark(self.hit.as_ref(), &["模型提示"], note(platform_win::locale::tr_error(&self.notice)))
                         .p_2()
                         .bg(rgb(0xe3edf9))
                         .rounded_md(),

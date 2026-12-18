@@ -190,7 +190,7 @@ impl Page {
                 continue;
             }
             panel = panel.child(
-                row()
+                self.spot(label, row())
                     .child(note(label))
                     .child(
                         control(
@@ -398,7 +398,7 @@ impl Page {
             .gap(px(8.))
             .child(title("标注文字").text_size(px(15.)))
             .child(
-                row()
+                self.spot("标注文字", row())
                     .child(
                         div()
                             .flex_1()
@@ -410,7 +410,7 @@ impl Page {
                             .child(p.annotation_input.clone()),
                     )
                     .child(
-                        control("annotation-add", "添加标注", false)
+                        search::mark(self.hit.as_ref(), &["添加标注"], control("annotation-add", "添加标注", false))
                             .tab_index(0)
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.player_add_annotation(w, cx)),
@@ -436,7 +436,8 @@ impl Page {
                             ),
                     )
                     .child(
-                        control(("annotation-delete", i), "删除标注", false).on_click(
+                        search::mark(self.hit.as_ref().filter(|_| i == 0), &["删除标注"],
+                            control(("annotation-delete", i), "删除标注", false)).on_click(
                             cx.listener(move |this, _, _, cx| this.player_remove_annotation(i, cx)),
                         ),
                     ),
@@ -609,8 +610,7 @@ impl Page {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.player_close(cx);
                             if this.player.is_none() {
-                                this.hit_label = None;
-                                this.hit_pending.set(false);
+                                this.hit = None;
                                 this.scroll.set_offset(gpui::point(px(0.), px(0.)));
                             }
                         })),
@@ -808,9 +808,9 @@ impl Page {
             .grid()
             .grid_cols(if width >= 670. { 2 } else { 1 })
             .gap(px(10.))
-            .child(self.export_panel(p, cx))
+            .child(self.spot("剪辑与导出", self.export_panel(p, cx)))
             .child(self.canvas_panel(p, cx));
-        body.child(stage)
+        body.child(self.spot("内置播放器", stage))
             .child(transport)
             .when_some(p.error.as_ref(), |d, e| {
                 d.child(note(platform_win::locale::tr_error(e)).text_color(rgb(0xb42318)))
@@ -818,9 +818,9 @@ impl Page {
             .child(self.timeline_panel(p, cx))
             .child(cards)
             .child(self.zoom_panel(p, cx))
-            .child(self.track_panel(p, cx))
-            .child(self.spot("内置播放器", self.annotations_panel(p, cx)))
-            .child(self.idle_panel(p, cx))
+            .child(self.spot("音轨", self.track_panel(p, cx)))
+            .child(self.annotations_panel(p, cx))
+            .child(self.spot("分析空闲片段", self.idle_panel(p, cx)))
     }
 
     fn pin_current_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {

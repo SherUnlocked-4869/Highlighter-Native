@@ -224,8 +224,7 @@ pub(super) struct Page {
     message: Option<String>,
     visible: bool,
     poll_task: Option<gpui::Task<()>>,
-    hit_label: Option<&'static str>,
-    hit_pending: Rc<std::cell::Cell<bool>>,
+    hit: Option<search::Highlight>,
     focus: FocusHandle,
 }
 
@@ -306,8 +305,7 @@ impl Page {
             message: None,
             visible: false,
             poll_task: None,
-            hit_label: None,
-            hit_pending: Rc::new(std::cell::Cell::new(false)),
+            hit: None,
             focus: cx.focus_handle(),
         }
     }
@@ -485,8 +483,7 @@ impl Page {
         self.visible = false;
         self.open_after_refresh = None;
         self.poll_task = None;
-        self.hit_label = None;
-        self.hit_pending.set(false);
+        self.hit = None;
         self.cancel_player_export();
         if let Some(p) = self.player.as_mut() {
             p.clear_image(cx);
@@ -570,56 +567,66 @@ impl Page {
         self.poll_task = Some(task);
     }
 
-    pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        let mut target = match name {
-            "开始录制" | "停止录制" | "开始区域录制" | "当前状态" => "当前状态",
-            "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
-            "最近录制" | "录制历史" => "录制项目",
-            "帧率" | "画质" | "倒计时" | "录制参数" | "鼠标高亮" => "录制参数",
-            "系统声音" | "系统音量" | "麦克风" | "麦克风音量" | "麦克风设备" => {
-                "声音"
-            }
-            "选择录制保存目录" | "恢复默认目录" | "录制保存目录" => "保存位置",
-            "实际保留音轨" => "当前状态",
-            "中断录制恢复" | "恢复中断录制" => "中断录制恢复",
-            "标注文字" | "添加标注" | "删除标注" | "分析空闲片段" | "空闲片段" | "系统音轨"
-            | "麦克风音轨" => "内置播放器",
-            "录制项目" | "内置播放器" | "播放" => "录制项目",
-            "录制目标"
-            | "录制目标（显示器）"
-            | "录制显示器"
-            | "录制窗口"
-            | "窗口录制"
-            | "全屏录制"
-            | "区域录制"
-            | "录制模式" => "录制目标",
-            _ => name,
-        };
-        if target == "内置播放器" && self.player.is_none() {
-            target = "录制项目";
+    pub(super) fn focus_hit(
+        &mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        let editor = matches!(name, "内置播放器" | "剪辑与导出" | "标注文字" | "添加标注" |
+            "删除标注" | "分析空闲片段" | "系统音轨" | "麦克风音轨");
+        if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some()) {
+            return Some("请先完成或取消放大焦点选择。");
         }
-        if target != "内置播放器" && self.player.is_some() {
-            if let Some(p) = self.player.as_mut().filter(|p| p.exporting) {
-                p.export_note = Some("请等待导出完成或先取消导出".into());
-                cx.notify();
-                return;
-            }
+        if !editor && self.player.is_some() {
+            if self.exporting() { return Some("请等待导出完成或先取消导出"); }
             self.player_close(cx);
-            if self.player.is_some() {
-                return;
-            }
+            if self.player.is_some() { return None; }
         }
+        self.hit = None;
         if name == "录屏" {
-            self.hit_label = None;
-            self.hit_pending.set(false);
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             w.refresh();
-            return;
+            return None;
         }
-        self.hit_label = Some(target);
-        self.hit_pending.set(true);
+        let mut hint = None;
+        let target = match name {
+            _ if editor && self.player.is_none() => {
+                hint = Some("请先打开一个录制项目，再使用编辑器中的功能。");
+                "录制项目"
+            }
+            "标注文字" => {
+                if let Some(p) = &self.player { w.focus(&p.annotation_input.focus_handle(cx), cx); }
+                name
+            }
+            "删除标注" if self.player.as_ref().is_some_and(|p| p.annotations.is_empty()) => {
+                hint = Some("此项目还没有文字标注。");
+                "标注文字"
+            }
+            "系统音轨" | "麦克风音轨" if self.player.as_ref().is_some_and(|p| {
+                !p.has_audio || if name == "系统音轨" { p.system_track.is_empty() } else { p.microphone_track.is_empty() }
+            }) => {
+                hint = Some("此项目没有所选的独立音轨。");
+                "音轨"
+            }
+            "开始录制" | "停止录制" | "开始区域录制" | "实际保留音轨" => "当前状态",
+            "录制保存目录" | "最近保存" => "保存位置",
+            "恢复默认目录" if self.settings.save_directory.trim().is_empty() => {
+                hint = Some("当前已使用默认保存目录。");
+                "保存位置"
+            }
+            "最近录制" | "录制历史" | "播放" => "录制项目",
+            "录制显示器" if self.mode != "display" => "全屏录制",
+            "录制窗口" if self.mode != "window" => "窗口录制",
+            "录制显示器" | "录制窗口" => "录制目标",
+            "中断录制恢复" | "恢复中断录制" if self.status.active() || self.pending_recovery == 0 => {
+                hint = Some("录制结束且有中断素材时才能恢复。");
+                "录制项目"
+            }
+            "恢复中断录制" => "中断录制恢复",
+            _ => name,
+        };
+        self.hit = Some(search::Highlight::new(target, Some(&self.scroll), cx));
         cx.notify();
         w.refresh();
+        hint
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -1921,8 +1928,7 @@ impl Page {
         self.message = None;
         self.rename = None;
         cx.emit(EditorChanged);
-        self.hit_label = Some("录制项目");
-        self.hit_pending.set(true);
+        self.hit = Some(search::Highlight::new("录制项目", Some(&self.scroll), cx));
         cx.notify();
     }
 
@@ -2052,36 +2058,7 @@ impl Page {
     }
 
     fn spot(&self, label: &str, row: Div) -> Div {
-        let Some(_hit) = self.hit_label.filter(|hit| *hit == label) else {
-            return row;
-        };
-        let row = row.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd));
-        if !self.hit_pending.get() {
-            return row;
-        }
-        let pending = Rc::downgrade(&self.hit_pending);
-        let scroll = self.scroll.clone();
-        row.on_children_prepainted(move |children, w, _| {
-            let Some(first) = children.first() else {
-                return;
-            };
-            let Some(flag) = pending.upgrade() else {
-                return;
-            };
-            if !flag.replace(false) {
-                return;
-            }
-            let mut offset = scroll.offset();
-            offset.y += scroll.bounds().center().y - first.center().y;
-            let scroll = scroll.clone();
-            let live = pending.clone();
-            w.on_next_frame(move |w, _| {
-                if live.upgrade().is_some() {
-                    scroll.set_offset(offset);
-                    w.refresh();
-                }
-            });
-        })
+        search::mark(self.hit.as_ref(), &[label], row)
     }
 
     fn option_control(id: &'static str, text: &'static str) -> Stateful<Div> {
@@ -2250,7 +2227,8 @@ impl Render for Page {
             ),
             _ => None,
         };
-        let width = (f32::from(_w.viewport_size().width) - 272.).clamp(300., 980.);
+        let viewport = f32::from(crate::window_frame::breakpoint_width(_w));
+        let width = (viewport - navigation::sidebar_width(viewport) - 48.).clamp(300., 980.);
         let header = self.spot(
             "当前状态",
             div()
@@ -2342,7 +2320,7 @@ impl Render for Page {
             tr("已选设备不可用").to_owned()
         };
         let field = |label: &'static str, action: Stateful<Div>| {
-            div()
+            self.spot(label, div())
                 .flex_1()
                 .min_w(px(145.))
                 .flex()
@@ -2381,7 +2359,7 @@ impl Render for Page {
                     )),
             )
             .child(
-                toolbar::entry(true)
+                self.spot("鼠标高亮", toolbar::entry(true))
                     .child(general::label(
                         "鼠标高亮",
                         "录制时在鼠标指针周围绘制高亮光圈；仅影响下一次录制",
@@ -2398,7 +2376,7 @@ impl Render for Page {
             );
         let audio_group = self.spot("声音", toolbar::group())
             .child(
-                toolbar::entry(false)
+                self.spot("系统声音", toolbar::entry(false))
                     .child(icon("\u{e8d6}"))
                     .child(general::label("系统声音", "通过 WASAPI 回环录制默认播放设备；可单独使用或与麦克风混合，失败时保留可用音轨"))
                     .child(
@@ -2408,7 +2386,7 @@ impl Render for Page {
                     ),
             )
             .child(
-                toolbar::entry(false)
+                self.spot("系统音量", toolbar::entry(false))
                     .child(icon("\u{e8d6}"))
                     .child(general::label("系统音量", "系统声音增益；100% 为原始音量"))
                     .child(
@@ -2420,7 +2398,7 @@ impl Render for Page {
                     ),
             )
             .child(
-                toolbar::entry(false)
+                self.spot("麦克风", toolbar::entry(false))
                     .child(icon("\u{e720}"))
                     .child(general::label("麦克风", "默认关闭。仅在开始录制或点击「检查麦克风」时采集声音。"))
                     .child(
@@ -2430,7 +2408,7 @@ impl Render for Page {
                     ),
             )
             .child(
-                toolbar::entry(false)
+                self.spot("麦克风设备", toolbar::entry(false))
                     .child(icon("\u{e720}"))
                     .child(general::label(
                         "麦克风设备",
@@ -2446,7 +2424,7 @@ impl Render for Page {
                     ),
             )
             .child(
-                toolbar::entry(true)
+                self.spot("麦克风音量", toolbar::entry(true))
                     .child(icon("\u{e720}"))
                     .child(general::label("麦克风音量", "麦克风增益；100% 为原始音量"))
                     .child(

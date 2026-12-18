@@ -461,7 +461,7 @@ impl Render for Gallery {
             .iter()
             .map(Item::document_bytes)
             .fold(0u64, u64::saturating_add);
-        let target = self.target.as_ref().map(|(name, _)| *name);
+        let hit = self.target.as_ref();
         let can_clear = !self.busy && !self.loading && !self.items.is_empty();
         let stats = div()
             .flex()
@@ -489,13 +489,12 @@ impl Render for Gallery {
                 })),
             )
             .child(
-                action_button("clear-gallery", tr("清空截图历史").into(), false, can_clear)
-                    .when(target == Some("清空截图历史"), |d| d.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd)))
+                search::mark(hit, &["清空截图历史"],
+                    action_button("clear-gallery", tr("清空截图历史").into(), false, can_clear))
                     .when(can_clear, |d| d.text_color(rgb(0xac4240))
                         .on_click(cx.listener(|this, _, w, cx| this.remove(Removal::History, w, cx)))),
             );
-        let filters = row()
-            .when(target == Some("截图标签与搜索"), |d| d.border_color(rgb(0x4184cd)))
+        let filters = search::mark(hit, &["截图标签与搜索"], row())
             .flex_wrap()
             .child(
                 div()
@@ -562,12 +561,11 @@ impl Render for Gallery {
                 self.shown().len(),
                 self.rows.len()
             )));
-        let batch = div()
-            .when(matches!(target, Some("批量导出和删除截图" | "导出 PDF")), |d| d.bg(rgb(0xe5f1ff)))
-            .when(target == Some("导出 PDF") && self.selected.is_empty(), |d| {
+        let batch = search::mark(hit, &["批量导出和删除截图", "导出 PDF", "识别图中文字"], div())
+            .when(hit.is_some_and(|h| h.matches(&["导出 PDF"])) && self.selected.is_empty(), |d| {
                 d.child(note("先选择截图，再导出 PDF。"))
             })
-            .when(target == Some("识别图中文字"), |d| {
+            .when(hit.is_some_and(|h| h.matches(&["识别图中文字"])), |d| {
                 d.child(note("可在待识别的截图上点击识别文字。"))
             })
             .flex_none()

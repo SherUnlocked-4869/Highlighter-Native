@@ -66,7 +66,7 @@ pub(super) struct Gallery {
     index: index::State,
     busy: bool,
     focus: FocusHandle,
-    target: Option<(&'static str, gpui::Task<()>)>,
+    target: Option<search::Highlight>,
     preview: Option<Preview>,
     message: String,
 }
@@ -196,15 +196,7 @@ impl Gallery {
             w.focus(&self.query.focus_handle(cx), cx);
         }
         // Never focus the destructive button. A second Enter must be harmless.
-        let timer = cx.background_executor().timer(std::time::Duration::from_millis(1800));
-        let expiry = cx.spawn(async move |this, cx| {
-            timer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.target = None;
-                cx.notify();
-            });
-        });
-        self.target = Some((name, expiry));
+        self.target = Some(search::Highlight::new(name, None, cx));
         cx.notify();
     }
 
