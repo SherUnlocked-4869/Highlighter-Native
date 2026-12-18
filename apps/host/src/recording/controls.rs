@@ -41,7 +41,6 @@ enum Action {
     Keep,
     Discard,
     Open,
-    Folder,
     Close,
 }
 
@@ -141,9 +140,6 @@ impl Hud {
                 buttons.extend([(Stop, "完成"), (More, "⋯")]);
                 buttons
             }
-            PHASE_SAVED | PHASE_PARTIAL => {
-                vec![(Open, "查看录制"), (Folder, "打开目录"), (Close, "关闭")]
-            }
             PHASE_ERROR => vec![(Open, "录屏工作台"), (Close, "关闭")],
             _ => vec![(Close, "关闭")],
         }
@@ -163,7 +159,7 @@ impl Hud {
                     | Action::Color
                     | Action::Weight => 38,
                     Action::Highlight | Action::System | Action::Mic => 88,
-                    Action::Discard | Action::Keep | Action::Open | Action::Folder => 95,
+                    Action::Discard | Action::Keep | Action::Open => 95,
                     Action::Stop if self.status.phase == PHASE_STARTING => 94,
                     _ => 60,
                 };
@@ -182,8 +178,7 @@ impl Hud {
     fn accent(&self) -> u32 {
         match self.status.phase {
             PHASE_RECORDING | PHASE_ERROR => 0xff575e,
-            PHASE_PAUSED | PHASE_PARTIAL => 0xffba52,
-            PHASE_SAVED => 0x55d6a4,
+            PHASE_PAUSED => 0xffba52,
             _ => 0x77baff,
         }
     }
@@ -493,20 +488,8 @@ fn click(action: Action) {
         Action::Discard => discard(),
         Action::Close => close(),
         Action::Open => {
-            let s = status();
-            open_output(
-                matches!(s.phase, PHASE_SAVED | PHASE_PARTIAL) && s.error_code != ERROR_INDEX,
-            );
             close();
-        }
-        Action::Folder => {
-            if status().error_code != ERROR_INDEX
-                && let Some(file) = recording::last_output()
-            {
-                let _ = crate::local_search::reveal_path(&file);
-            } else {
-                let _ = open_output_dir(&RecordingSettings::load());
-            }
+            open_output(false);
         }
     }
 }
@@ -594,6 +577,15 @@ fn follow_target() {
 
 fn refresh(hwnd: HWND) {
     let current = status();
+    if matches!(current.phase, PHASE_SAVED | PHASE_PARTIAL) {
+        // Opening the editor can pump window messages. Retire the entire HUD
+        // (including capture, timer and outlines) before handing off the take.
+        if HUD.with_borrow(|slot| slot.as_ref().is_some_and(|h| h.bar == hwnd)) {
+            close();
+            open_output(current.error_code != ERROR_INDEX);
+        }
+        return;
+    }
     if current.active() {
         follow_target();
     }
@@ -610,7 +602,6 @@ fn refresh(hwnd: HWND) {
             finish = true;
             edges = std::mem::take(&mut hud.edges);
             let secs = match current.phase {
-                PHASE_SAVED if current.error_code == 0 => 5,
                 PHASE_CANCELLED | PHASE_DISCARDED => 2,
                 _ => 15,
             };
@@ -649,9 +640,6 @@ fn refresh(hwnd: HWND) {
         unsafe {
             InvalidateRect(hwnd, null_mut(), 0);
         }
-    }
-    if finish && matches!(current.phase, PHASE_SAVED | PHASE_PARTIAL) {
-        open_output(current.error_code != ERROR_INDEX);
     }
 }
 
@@ -708,8 +696,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                 }
                 if IsWindow(hwnd) != 0 {
-                    refresh(hwnd);
                     InvalidateRect(hwnd, null_mut(), 0);
+                    refresh(hwnd);
                 }
                 return 0;
             }

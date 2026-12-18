@@ -635,6 +635,28 @@ impl Page {
         };
         header = header.child(export);
         let mut body = div().flex().flex_col().gap(px(10.)).child(header);
+        // These details belong to the last take, never to an unrelated draft
+        // that happened to be open when the recording ended.
+        let s = &self.status;
+        if matches!(s.phase, host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL)
+            && s.error_code != host_recording::ERROR_INDEX
+            && self.last_output.as_deref() == Some(p.path.as_str())
+        {
+            if s.phase == host_recording::PHASE_PARTIAL {
+                let detail = format!(
+                    "{} · {}",
+                    tr(host_recording::result_label(s.phase)),
+                    tr(host_recording::error_key(s.error_code))
+                );
+                body = body.child(note(detail).text_color(rgb(0xb56a00)));
+            }
+            if s.audio_known && s.audio_warning != 0 {
+                body = body.child(
+                    note(host_recording::audio_warning_key(s.audio_warning))
+                        .text_color(rgb(0xb56a00)),
+                );
+            }
+        }
         if let Some(err) = p.save_error {
             body = body.child(
                 row()
