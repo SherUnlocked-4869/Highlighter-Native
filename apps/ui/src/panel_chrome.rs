@@ -134,7 +134,7 @@ pub(super) fn button(
     primary: bool,
 ) -> Stateful<Div> {
     let label = tr(label);
-    div()
+    let button = div()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
@@ -154,16 +154,10 @@ pub(super) fn button(
         .border_color(if primary { p.primary } else { p.outline })
         .bg(if primary { p.primary } else { p.surface })
         .text_color(if primary { p.on_primary } else { p.text })
-        .hover(move |v| {
-            v.bg(if primary {
-                p.primary.blend(p.on_primary.alpha(0.08))
-            } else {
-                p.hover
-            })
-        })
         .active(move |v| v.bg(if primary { p.primary.blend(p.on_primary.alpha(0.15)) } else { p.pressed }))
         .focus_visible(move |v| v.border_color(if primary { p.on_primary } else { p.text }))
-        .child(label)
+        .child(label);
+    crate::motion::interactive(button, if primary { p.on_primary } else { p.text }, p.radius.min(px(6.)))
 }
 
 pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {

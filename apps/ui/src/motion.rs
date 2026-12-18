@@ -45,8 +45,14 @@ pub(crate) enum Effect {
 
 // Multiple visible rows often belong to the same view. Enqueue at most one
 // frame callback per window, with bounded work even during fast pointer input.
+struct FrameBatch {
+    window: WindowId,
+    requests: u8,
+    owners: Vec<EntityId>,
+}
+
 thread_local! {
-    static FRAMES: RefCell<Vec<(WindowId, Vec<EntityId>)>> = const { RefCell::new(Vec::new()) };
+    static FRAMES: RefCell<Vec<FrameBatch>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn frame(w: &Window) -> bool {
@@ -54,18 +60,20 @@ pub(crate) fn frame(w: &Window) -> bool {
     let id = w.window_handle().window_id();
     let owner = w.current_view();
     FRAMES.with_borrow_mut(|frames| {
-        if let Some((_, views)) = frames.iter_mut().find(|(key, _)| *key == id) {
-            if views.contains(&owner) { return true; }
-            if views.len() >= 8 { return false; }
-            views.push(owner);
+        if let Some(batch) = frames.iter_mut().find(|batch| batch.window == id) {
+            // Count effects, including multiple rows owned by the same view.
+            // Deduplicate only the notifications, not the animation budget.
+            if batch.requests >= 8 { return false; }
+            batch.requests += 1;
+            if !batch.owners.contains(&owner) { batch.owners.push(owner); }
             return true;
         }
         // A window may have closed between frames.
         if frames.len() >= 8 { frames.remove(0); }
-        frames.push((id, vec![owner]));
+        frames.push(FrameBatch { window: id, requests: 1, owners: vec![owner] });
         w.on_next_frame(move |_, cx| {
             let batch = FRAMES.with_borrow_mut(|frames| {
-                frames.iter().position(|(key, _)| *key == id).map(|i| frames.swap_remove(i).1)
+                frames.iter().position(|batch| batch.window == id).map(|i| frames.swap_remove(i).owners)
             });
             if let Some(views) = batch {
                 for view in views { cx.notify(view); }
