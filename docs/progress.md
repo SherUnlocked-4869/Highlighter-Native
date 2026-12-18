@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P0-3 全局快捷键与控制条（源码，未入包）
+
+在 P0-2 之后按开发清单补齐录制全局快捷键、控制条重开与停止阶段处理，版本号仍为 0.9.3。**仅做离线编译检查与既有录制定向单测，未运行全仓测试/CI/自动化，未启动应用、实机注册热键或录屏，未打包或推送。**
+
+- `fb8cfb7`　[命令表与热键](../apps/host/src/home.rs)、[快捷键寄存](../apps/host/src/tools/keys.rs)：`KEY_COMMANDS` 在原有 24 项后追加「开始/停止录制」（`RECORD_TOGGLE=65`）与「暂停/继续录制」（复用 `RECORD_TOGGLE_PAUSE=63`），原有命令编号不变；热键 ID 追加 86/87。默认未绑定，沿用设置页录入、右键清除、保存与冲突提示；`WM_HOTKEY` 处理增加按键仍按下校验（结合 `MOD_NOREPEAT` 防止按住连续切换），新增录制切换与暂停/继续动作。
+- `fb8cfb7`　[录制引擎](../apps/host/src/recording.rs)：新增 `toggle()` 按状态机启动/停止/取消，`PHASE_STOPPING` 忽略重复触发；新增 `show_bar()` 与内存中的控制条区域记录（区域录制保留选区位置），允许活动会话重开已被关闭的控制条。停止期间保持不可重复启动，准备阶段仍可取消。
+- `fb8cfb7`　[托盘](../apps/host/src/lib.rs)、[录屏工作台](../apps/ui/src/home/recording.rs)与[控制条](../apps/ui/src/recording_bar.rs)：托盘菜单按阶段显示「取消录制 / 停止录屏 / 正在停止录制…」并禁用停止中操作，活动会话增加「显示录屏控制条」；工作台状态行新增「显示控制条」按钮，准备阶段按钮改为「取消录制」；控制条准备阶段同样显示「取消录制」。快捷功能「其它」页与快捷键列表加入两项录制命令并补充[三语文案](../crates/platform-win/src/locale/recording.rs)，修正快捷命令返回状态包时不覆盖主窗状态位。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）；`cargo test -p highlighter-host --lib recording:: --offline`：**4 passed / 0 failed**。未运行实机热键、UI/全仓测试、CI、探针、自动化或应用启动。
+
+**未完成 / 待确认**　全局快捷键实际注册、改键/清除/冲突提示、按住不重复切换、游戏模式暂停、托盘/工作台/控制条状态同步、控制条意外关闭后重开、准备中取消与停止中禁止重启均待实机确认。录制仍无录制项目/剪辑导出；**下一项 P0-4 异常收尾与素材恢复。**
+
 ## 2026-12-18 · P0-2 麦克风与混音（源码，未入包）
 
 在 P0-1 之后按开发清单接入录制音频双路采集与混音，版本号仍为 0.9.3。**仅做离线编译检查与针对本次改动的离线单元测试，未运行全仓测试/CI/自动化，未启动应用、实机录制或访问麦克风，未打包或推送。**
