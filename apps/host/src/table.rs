@@ -43,16 +43,18 @@ impl Workbook {
             cells.push(Cell {
                 x: left as f32,
                 end: right as f32,
+                top: top as f32,
+                bottom: bottom as f32,
                 mid: (top + bottom) as f32 * 0.5,
                 height: (bottom - top) as f32,
                 text: block.text,
             });
         }
-        let rows = grid(cells)?;
+        let table = grid(cells)?;
         if cancel.load(Ordering::Acquire) {
             return Err("表格识别已取消");
         }
-        Ok(Self(xlsx::encode(&rows)))
+        Ok(Self(xlsx::encode(&table.rows, &table.merges)))
     }
     pub fn choose(hwnd: HWND) -> Result<Option<PathBuf>> {
         file::choose_format(hwnd, "xlsx")
@@ -69,26 +71,75 @@ impl Workbook {
 struct Cell {
     x: f32,
     end: f32,
+    top: f32,
+    bottom: f32,
     mid: f32,
     height: f32,
     text: String,
 }
-fn grid(mut cells: Vec<Cell>) -> Result<Vec<Vec<(usize, String)>>> {
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Merge {
+    row: usize,
+    col: usize,
+    row_span: usize,
+    col_span: usize,
+}
+
+struct Table {
+    rows: Vec<Vec<(usize, String)>>,
+    merges: Vec<Merge>,
+}
+
+fn grid(mut cells: Vec<Cell>) -> Result<Table> {
     if cells.len() < 4 {
         return Err(NONE);
     }
     cells.sort_unstable_by(|a, b| a.height.total_cmp(&b.height));
     let unit = cells[cells.len() / 2].height.max(3.);
-    cells.sort_unstable_by(|a, b| a.mid.total_cmp(&b.mid));
-    let mut lines: Vec<Vec<Cell>> = Vec::new();
+    // Cluster normal-height cells into rows first; tall cells join the row
+    // whose vertical range overlaps them the most and may span several rows.
+    let mut normal = Vec::new();
+    let mut tall = Vec::new();
     for cell in cells {
+        if cell.height > unit * 1.7 {
+            tall.push(cell);
+        } else {
+            normal.push(cell);
+        }
+    }
+    if normal.is_empty() {
+        normal = tall.split_off(0);
+    }
+    normal.sort_unstable_by(|a, b| a.mid.total_cmp(&b.mid));
+    let mut lines: Vec<Vec<Cell>> = Vec::new();
+    for cell in normal {
         if lines
             .last()
             .is_none_or(|line| cell.mid - line[0].mid > unit * 0.6)
         {
-            lines.push(Vec::new())
+            lines.push(Vec::new());
         }
         lines.last_mut().unwrap().push(cell);
+    }
+    for cell in tall {
+        let best = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let line_top = line.iter().map(|c| c.top).fold(f32::MAX, f32::min);
+                let line_bottom = line.iter().map(|c| c.bottom).fold(f32::MIN, f32::max);
+                let shared = line_bottom.min(cell.bottom) - line_top.max(cell.top);
+                (shared, index)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
+            .map(|(_, index)| index)
+            .unwrap_or(0);
+        if let Some(line) = lines.get_mut(best) {
+            line.push(cell);
+        } else {
+            lines.push(vec![cell]);
+        }
     }
     if lines.len() < 2 {
         return Err(NONE);
@@ -96,9 +147,15 @@ fn grid(mut cells: Vec<Cell>) -> Result<Vec<Vec<(usize, String)>>> {
     if lines.len() > 2048 {
         return Err(LIMIT);
     }
-    // Cluster visually aligned lines first. Join adjacent words but keep the
-    // whitespace between cells. Repeated gaps identify shared column cuts
-    // even with centered headings, right-aligned numbers, and empty cells.
+    lines.sort_by(|a, b| {
+        let mut mids_a: Vec<f32> = a.iter().map(|cell| cell.mid).collect();
+        mids_a.sort_by(|x, y| x.total_cmp(y));
+        let mut mids_b: Vec<f32> = b.iter().map(|cell| cell.mid).collect();
+        mids_b.sort_by(|x, y| x.total_cmp(y));
+        mids_a[mids_a.len() / 2].total_cmp(&mids_b[mids_b.len() / 2])
+    });
+    // Repeated gaps identify shared column cuts even with centered headings,
+    // right-aligned numbers and empty cells.
     let mut gaps = Vec::new();
     for line in &mut lines {
         line.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
@@ -130,34 +187,172 @@ fn grid(mut cells: Vec<Cell>) -> Result<Vec<Vec<(usize, String)>>> {
     if cuts.len() >= 256 {
         return Err(LIMIT);
     }
-    let mut rows = Vec::new();
+    let columns = cuts.len() + 1;
+    let row_centers: Vec<f32> = lines
+        .iter()
+        .map(|line| {
+            let normal: Vec<&Cell> = line
+                .iter()
+                .filter(|cell| cell.height <= unit * 1.7)
+                .collect();
+            let cells: Vec<&Cell> = if normal.is_empty() {
+                line.iter().collect()
+            } else {
+                normal
+            };
+            cells.iter().map(|cell| cell.mid).sum::<f32>() / cells.len().max(1) as f32
+        })
+        .collect();
+    let mut raw_rows: Vec<Vec<(usize, usize, String, f32, f32)>> = Vec::new();
     for line in lines {
-        let mut row: Vec<(usize, String)> = Vec::new();
+        let mut row: Vec<(usize, usize, String, f32, f32)> = Vec::new();
         let mut right = 0.;
         for word in line {
-            let column = cuts.partition_point(|&x| x < word.x);
-            if let Some((col, text)) = row.last_mut()
-                && *col == column
+            let col = cuts
+                .partition_point(|&x| x < word.x)
+                .min(columns.saturating_sub(1));
+            let edge = word.end - unit * 0.1;
+            let end_col = (cuts.partition_point(|&x| x < edge) + 1).clamp(col + 1, columns);
+            if let Some(last) = row.last_mut()
+                && last.0 == col
+                && last.1 == end_col
             {
                 if word.x - right > 0.2 * unit
-                    || (text.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || (last.2.ends_with(|c: char| c.is_ascii_alphanumeric())
                         && word.text.starts_with(|c: char| c.is_ascii_alphanumeric()))
                 {
-                    text.push(' ');
+                    last.2.push(' ');
                 }
-                text.push_str(&word.text);
-                if text.len() > 32767 {
+                last.2.push_str(&word.text);
+                if last.2.len() > 32767 {
                     return Err(LIMIT);
                 }
+                last.3 = last.3.min(word.top);
+                last.4 = last.4.max(word.bottom);
             } else {
-                row.push((column, word.text));
+                row.push((col, end_col, word.text, word.top, word.bottom));
             }
             right = word.end;
         }
-        rows.push(row);
+        raw_rows.push(row);
     }
-    if rows.iter().filter(|r| r.len() >= 2).count() < 2 {
+    if raw_rows.iter().filter(|r| r.len() >= 2).count() < 2 {
         return Err(NONE);
     }
-    Ok(rows)
+    let mut merges = Vec::new();
+    let mut entries_by_row: Vec<Vec<(usize, String)>> = Vec::new();
+    for (row_index, row) in raw_rows.iter().enumerate() {
+        let mut entries = Vec::new();
+        for (col, end_col, text, top, bottom) in row {
+            let col_span = (*end_col - *col).max(1);
+            let mut row_span = 1usize;
+            if *bottom - *top > unit * 1.7 {
+                for center in row_centers.iter().skip(row_index + 1) {
+                    if *center >= *top && *center <= *bottom + unit * 0.2 {
+                        row_span += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if col_span > 1 || row_span > 1 {
+                merges.push(Merge {
+                    row: row_index,
+                    col: *col,
+                    row_span,
+                    col_span,
+                });
+            }
+            entries.push((*col, text.clone()));
+        }
+        entries.sort_by_key(|(col, _)| *col);
+        entries_by_row.push(entries);
+    }
+    merges.sort_by_key(|merge| (merge.row, merge.col));
+    let mut rows = Vec::with_capacity(entries_by_row.len());
+    for (row_index, entries) in entries_by_row.into_iter().enumerate() {
+        let mut kept = Vec::new();
+        for (col, text) in entries {
+            let covered = merges.iter().any(|merge| {
+                (merge.row == row_index
+                    && merge.col < col
+                    && col < merge.col + merge.col_span)
+                    || (merge.row < row_index
+                        && row_index < merge.row + merge.row_span
+                        && merge.col <= col
+                        && col < merge.col + merge.col_span)
+            });
+            if !covered {
+                kept.push((col, text));
+            }
+        }
+        rows.push(kept);
+    }
+    Ok(Table { rows, merges })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(text: &str, left: f32, top: f32, right: f32, bottom: f32) -> Cell {
+        Cell {
+            x: left,
+            end: right,
+            top,
+            bottom,
+            mid: (top + bottom) * 0.5,
+            height: bottom - top,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn grid_detects_plain_columns_and_merged_cells() {
+        let plain = vec![
+            cell("A", 10., 10., 90., 30.),
+            cell("B", 210., 10., 290., 30.),
+            cell("1", 10., 50., 90., 70.),
+            cell("2", 210., 50., 290., 70.),
+        ];
+        let table = grid(plain).unwrap();
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(table.rows[0], vec![(0, "A".to_owned()), (1, "B".to_owned())]);
+        assert_eq!(table.rows[1], vec![(0, "1".to_owned()), (1, "2".to_owned())]);
+        assert!(table.merges.is_empty());
+
+        let merged_header = vec![
+            cell("Title", 100., 10., 200., 30.),
+            cell("A", 10., 50., 80., 70.),
+            cell("B", 220., 50., 290., 70.),
+            cell("C", 10., 90., 80., 110.),
+            cell("D", 220., 90., 290., 110.),
+        ];
+        let table = grid(merged_header).unwrap();
+        assert_eq!(table.rows[0], vec![(0, "Title".to_owned())]);
+        assert!(table.merges.contains(&Merge {
+            row: 0,
+            col: 0,
+            row_span: 1,
+            col_span: 2,
+        }));
+        let encoded = xlsx::encode(&table.rows, &table.merges);
+        let xml = String::from_utf8_lossy(&encoded);
+        assert!(xml.contains(r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#));
+        let merged_rows = vec![
+            cell("Tall", 10., 0., 80., 90.),
+            cell("A", 220., 10., 290., 25.),
+            cell("B", 220., 55., 290., 70.),
+            cell("C", 10., 110., 80., 125.),
+            cell("D", 220., 110., 290., 125.),
+        ];
+        let table = grid(merged_rows).unwrap();
+        assert_eq!(table.rows.len(), 3);
+        assert!(table.merges.contains(&Merge {
+            row: 0,
+            col: 0,
+            row_span: 2,
+            col_span: 1,
+        }));
+    }
 }

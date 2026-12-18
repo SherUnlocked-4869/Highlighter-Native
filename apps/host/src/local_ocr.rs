@@ -2,6 +2,7 @@
 //! in the original image, with exclusive right and bottom edges.
 mod image;
 mod options;
+mod order;
 mod paddle;
 #[path = "../../ocr/src/protocol.rs"]
 mod protocol;
@@ -18,6 +19,7 @@ use windows_ocr::Output;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone)]
 pub struct Line {
     pub text: String,
     pub bounds: Option<[u32; 4]>,
@@ -107,6 +109,11 @@ impl Image {
                 }
             }
             allowed(cancel)?;
+            let lines = if matches!(output, Output::Lines) {
+                order::finalize(lines)
+            } else {
+                lines
+            };
             return Ok(lines);
         }
         Err("识字失败，原图已保留")

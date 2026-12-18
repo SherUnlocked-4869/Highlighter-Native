@@ -25,7 +25,10 @@ fn escape(out: &mut String, value: &str) {
         }
     }
 }
-pub(super) fn encode(rows: &[Vec<(usize, String)>]) -> Vec<u8> {
+fn cell_ref(row: usize, col: usize) -> String {
+    format!("{}{}", column(col), row + 1)
+}
+pub(super) fn encode(rows: &[Vec<(usize, String)>], merges: &[super::Merge]) -> Vec<u8> {
     let mut sheet = String::from(
         r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultColWidth="20" defaultRowHeight="18"/><sheetData>"#,
     );
@@ -43,7 +46,17 @@ pub(super) fn encode(rows: &[Vec<(usize, String)>]) -> Vec<u8> {
         }
         sheet.push_str("</row>");
     }
-    sheet.push_str("</sheetData></worksheet>");
+    sheet.push_str("</sheetData>");
+    if !merges.is_empty() {
+        let _ = write!(sheet, r#"<mergeCells count="{}">"#, merges.len());
+        for merge in merges {
+            let start = cell_ref(merge.row, merge.col);
+            let end = cell_ref(merge.row + merge.row_span - 1, merge.col + merge.col_span - 1);
+            let _ = write!(sheet, r#"<mergeCell ref="{start}:{end}"/>"#);
+        }
+        sheet.push_str("</mergeCells>");
+    }
+    sheet.push_str("</worksheet>");
     let parts = [
         (
             "[Content_Types].xml",
