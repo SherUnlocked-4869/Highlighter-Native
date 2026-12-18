@@ -1050,9 +1050,39 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
     record_recovered_project(session_dir, &output, tracks_from_mask(used_mask), &mode, width, height);
     true
 }
+// Requests are serialized on the host window thread. Return immediately and
+// let the workbench read the result even if it was hidden during recovery.
+pub const RECOVERY_BUSY: usize = 1;
+pub const RECOVERY_DONE: usize = 2;
+const RECOVERY_FAILED: usize = 3;
+const RECOVERY_IDLE: usize = 4;
+static RECOVERY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(RECOVERY_IDLE);
+
+pub(crate) fn recovery_status() -> usize {
+    RECOVERY.load(Ordering::Acquire)
+}
+
+pub(crate) fn begin_recovery() -> bool {
+    if recovery_status() == RECOVERY_BUSY { return true; }
+    if status().active() { return false; }
+    RECOVERY.store(RECOVERY_BUSY, Ordering::Release);
+    let worker = thread::Builder::new().name("highlighter-recover".into()).spawn(|| {
+        let result = match recover() {
+            Ok((saved, failed)) => RECOVERY_DONE | (saved.min(255) << 8) | (failed.min(255) << 16),
+            Err(_) => RECOVERY_FAILED,
+        };
+        RECOVERY.store(result, Ordering::Release);
+    });
+    if worker.is_err() {
+        RECOVERY.store(RECOVERY_FAILED, Ordering::Release);
+        return false;
+    }
+    true
+}
+
 /// Recover interrupted session material into new WebM files without
 /// overwriting the source material. Only the host calls this while idle.
-pub fn recover() -> Result<(usize, usize), &'static str> {
+fn recover() -> Result<(usize, usize), &'static str> {
     if status().active() {
         return Err("已有录制正在进行");
     }
@@ -1151,19 +1181,41 @@ fn parse_ffmpeg_encoders(output: &str) -> (bool, bool) {
     }
     (vpx, vorbis)
 }
-fn probe_ffmpeg(path: &Path) -> Option<(bool, bool)> {
-    let output = Command::new(path)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
+/// Read only one bounded stream while the worker enforces a process deadline.
+/// FFmpeg's metadata-only invocation exits nonzero but still returns useful stderr.
+fn media_output(command: &mut Command, stderr: bool, seconds: u64, limit: u64) -> Option<Vec<u8>> {
+    let mut child = command.stdin(Stdio::null())
+        .stdout(if stderr { Stdio::null() } else { Stdio::piped() })
+        .stderr(if stderr { Stdio::piped() } else { Stdio::null() })
+        .creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
+    let stream: Option<Box<dyn Read + Send>> = if stderr {
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)
+    } else {
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)
+    };
+    let reader = thread::Builder::new().name("highlighter-media-read".into()).spawn(move || {
+        let mut bytes = Vec::new();
+        stream?.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= limit).then_some(bytes)
+    });
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
         return None;
-    }
-    Some(parse_ffmpeg_encoders(&String::from_utf8_lossy(&output.stdout)))
+    };
+    let success = wait_encoder(&mut child, Duration::from_secs(seconds));
+    let bytes = reader.join().ok()??;
+    if !success && !stderr { return None; }
+    Some(bytes)
+}
+
+fn ffmpeg_capabilities(path: &Path, option: &str) -> Option<Vec<u8>> {
+    media_output(Command::new(path).args(["-hide_banner", option]), false, 4, 512 * 1024)
+}
+
+fn probe_ffmpeg(path: &Path) -> Option<(bool, bool)> {
+    let bytes = ffmpeg_capabilities(path, "-encoders")?;
+    Some(parse_ffmpeg_encoders(&String::from_utf8_lossy(&bytes)))
 }
 /// Prefer an encoder beside the executable (or in its tools folder), then
 /// fall back to PATH. Every candidate must provide the libvpx encoder; the
@@ -1208,6 +1260,7 @@ pub fn packed_status() -> usize {
     pack(&status())
 }
 fn begin_recording(rec: &'static Recorder) -> Result<(), &'static str> {
+    if recovery_status() == RECOVERY_BUSY { return Err("正在恢复录制，请稍候"); }
     {
         let status = rec.status.lock().map_err(|_| "录制状态不可用")?;
         if status.active() {
@@ -1358,6 +1411,7 @@ pub(crate) fn prepare_region(
     host: usize,
     token: usize,
 ) -> Result<RegionStart, &'static str> {
+    if recovery_status() == RECOVERY_BUSY { return Err("正在恢复录制，请稍候"); }
     if status().active() {
         return Err("已有录制正在进行");
     }

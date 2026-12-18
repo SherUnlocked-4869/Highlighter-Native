@@ -1,6 +1,7 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "正在恢复录制，请稍候" => ("Recovering recordings…", "正在恢復錄製，請稍候"),
         "画面预览" => ("Video preview", "畫面預覽"),
         "预览不播放声音，音量设置用于导出。" => ("Preview is silent. Volume settings apply to exports.", "預覽不播放聲音，音量設定用於匯出。"),
         "播放原片" => ("Play original", "播放原片"),

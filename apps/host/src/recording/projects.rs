@@ -282,19 +282,9 @@ fn probe_media(ffmpeg: Option<&Path>, path: &Path) -> (u64, Vec<String>) {
     let Some(ffmpeg) = ffmpeg else {
         return (0, Vec::new());
     };
-    let output = match Command::new(ffmpeg)
-        .args(["-hide_banner", "-i"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        Ok(output) => output,
-        Err(_) => return (0, Vec::new()),
-    };
-    parse_ffmpeg_info(&String::from_utf8_lossy(&output.stderr))
+    let bytes = media_output(Command::new(ffmpeg).args(["-hide_banner", "-i"]).arg(path),
+        true, 5, 512 * 1024).unwrap_or_default();
+    parse_ffmpeg_info(&String::from_utf8_lossy(&bytes))
 }
 fn valid_media_path(target: &str) -> Result<PathBuf, &'static str> {
     let value = target.trim();
@@ -701,7 +691,6 @@ pub(super) fn record_recovered_project(
                 project.edits.drain(..excess);
             }
         } else {
-            let (duration_ms, probed) = probe_media(media_ffmpeg().ok().as_deref(), output);
             let id = unique_id(&[]);
             store.projects.push(Project {
                 id,
@@ -710,11 +699,11 @@ pub(super) fn record_recovered_project(
                 source_path: source,
                 created_at: now,
                 modified_at: now,
-                duration_ms,
+                duration_ms: 0,
                 mode: mode.to_owned(),
                 width,
                 height,
-                tracks: if tracks.is_empty() { probed } else { tracks },
+                tracks,
                 system_track,
                 microphone_track,
                 status: "recovered".to_owned(),
@@ -861,20 +850,8 @@ fn parse_encoder_names(output: &str) -> Vec<String> {
     names
 }
 fn export_encoders(ffmpeg: &Path) -> Vec<String> {
-    let Ok(output) = Command::new(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    parse_encoder_names(&String::from_utf8_lossy(&output.stdout))
+    let bytes = ffmpeg_capabilities(ffmpeg, "-encoders").unwrap_or_default();
+    parse_encoder_names(&String::from_utf8_lossy(&bytes))
 }
 fn unique_export_path(source: &Path, extension: &str) -> Result<PathBuf, &'static str> {
     let parent = source.parent().ok_or("无效的文件路径")?;
@@ -1000,20 +977,8 @@ fn parse_filter_names(output: &str) -> Vec<String> {
 }
 
 fn ffmpeg_filter_names(ffmpeg: &Path) -> Vec<String> {
-    let Ok(output) = Command::new(ffmpeg)
-        .args(["-hide_banner", "-filters"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    parse_filter_names(&String::from_utf8_lossy(&output.stdout))
+    let bytes = ffmpeg_capabilities(ffmpeg, "-filters").unwrap_or_default();
+    parse_filter_names(&String::from_utf8_lossy(&bytes))
 }
 
 fn audio_mix_filter(tracks: &[(usize, u32)]) -> String {
@@ -1332,24 +1297,18 @@ pub fn video_thumbnail(target: &str, time_ms: u64, max_width: u32) -> Result<Vec
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
     let width = max_width.clamp(64, 1024);
-    let output = Command::new(ffmpeg)
+    let mut command = Command::new(ffmpeg);
+    command
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
         .arg(format!("{:.3}", time_ms.min(u64::from(u32::MAX)) as f64 / 1000.0))
         .arg("-i")
         .arg(&path)
         .args(["-frames:v", "1", "-an", "-vf"])
         .arg(format!("scale={width}:-2"))
-        .args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|_| "无法生成缩略图")?;
-    if !output.status.success() || output.stdout.len() < 8 || output.stdout[..8] != PNG_SIGNATURE {
-        return Err("无法生成缩略图");
-    }
-    Ok(output.stdout)
+        .args(["-f", "image2pipe", "-vcodec", "png", "pipe:1"]);
+    let bytes = media_output(&mut command, false, 8, 8 * 1024 * 1024).ok_or("无法生成缩略图")?;
+    if !bytes.starts_with(&PNG_SIGNATURE) { return Err("无法生成缩略图"); }
+    Ok(bytes)
 }
 
 /// A frame-streaming FFmpeg session for the built-in player. Frames arrive as

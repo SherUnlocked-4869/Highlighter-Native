@@ -282,6 +282,7 @@ pub const RECORD_TOGGLE: usize = 65;
 pub const RECORD_SHOW_BAR: usize = 66;
 /// Recover interrupted session material into new WebM files.
 pub const RECORD_RECOVER: usize = 67;
+pub const RECORD_RECOVERY_STATUS: usize = 70;
 /// A finished take opens the workbench at that exact output.
 pub const OPEN_RECORDED: usize = 68;
 /// Open the screenshot selection overlay to start a region recording.
@@ -595,15 +596,8 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         RECORD_SHOW_BAR => {
             return crate::recording::show_bar() as isize;
         }
-        RECORD_RECOVER => {
-            return match crate::recording::recover() {
-                Ok((recovered, failed)) => {
-                    1 | ((recovered.min(255) as isize) << 8)
-                        | ((failed.min(255) as isize) << 16)
-                }
-                Err(_) => 0,
-            };
-        }
+        RECORD_RECOVER => return crate::recording::begin_recovery() as isize,
+        RECORD_RECOVERY_STATUS => return crate::recording::recovery_status() as isize,
         RECORD_STOP => {
             crate::recording::stop();
             return 1;

@@ -3,7 +3,7 @@ mod workbench;
 use super::*;
 use highlighter_host::{
     home::{
-        RECORD_RECOVER, RECORD_REGION, RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW,
+        RECORD_RECOVER, RECORD_RECOVERY_STATUS, RECORD_REGION, RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW,
         RECORD_STATUS, RECORD_STOP,
     },
     home::RECORD_TOGGLE_PAUSE,
@@ -157,6 +157,7 @@ pub(super) struct Page {
     history_filter: &'static str,
     history_page: usize,
     rename: Option<(String, Entity<input::TextInput>)>,
+    recovering: bool,
     pending_recovery: usize,
     recovery_message: Option<String>,
     projects: Vec<host_recording::Project>,
@@ -244,6 +245,7 @@ impl Page {
             history_filter: "",
             history_page: 0,
             rename: None,
+            recovering: false,
             pending_recovery,
             recovery_message: None,
             projects: Vec::new(),
@@ -319,6 +321,10 @@ impl Page {
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         self.refresh_status(cx);
+        if !self.recovering {
+            self.recovering = Home::request_from(self.owner as HWND, RECORD_RECOVERY_STATUS)
+                == host_recording::RECOVERY_BUSY;
+        }
         if !self.status.active() {
             self.refresh_monitors(cx);
             self.microphones = host_recording::microphones();
@@ -372,6 +378,12 @@ impl Page {
             let alive = this.update_in(cx, |this, w, cx| {
                 if !this.visible {
                     return;
+                }
+                if this.recovering {
+                    let answer = Home::request_from(this.owner as HWND, RECORD_RECOVERY_STATUS);
+                    if answer != 0 && answer != host_recording::RECOVERY_BUSY {
+                        this.recovery_finished(answer, cx);
+                    }
                 }
                 let was_active = this.status.active();
                 this.refresh_status(cx);
@@ -820,8 +832,20 @@ impl Page {
             cx.notify();
             return;
         }
-        let answer = Home::request_from(self.owner as HWND, RECORD_RECOVER);
-        if answer == 0 {
+        if self.recovering { return; }
+        if Home::request_from(self.owner as HWND, RECORD_RECOVER) != 0 {
+            self.recovering = true;
+            self.recovery_message = Some(tr("正在恢复录制，请稍候").to_owned());
+            self.message = None;
+            cx.notify();
+        } else {
+            self.recovery_finished(0, cx);
+        }
+    }
+
+    fn recovery_finished(&mut self, answer: usize, cx: &mut Context<Self>) {
+        self.recovering = false;
+        if answer & 0xff != host_recording::RECOVERY_DONE {
             self.recovery_message = None;
             self.message = Some("无法恢复中断录制（请确认未在录制且已安装 FFmpeg）".to_owned());
         } else {
@@ -1733,7 +1757,7 @@ impl Render for Page {
             control("record-stopping", "正在停止录制...", false)
                 .w(px(118.))
                 .opacity(0.6)
-        } else if !target_ready || !self.status_known {
+        } else if !target_ready || !self.status_known || self.recovering {
             control("record-start", start_label, false)
                 .w(px(112.))
                 .opacity(0.55)
@@ -1914,7 +1938,7 @@ impl Render for Page {
                                 .child(note(text))
                                 .child(
                                     div().mt(px(6.)).child(
-                                        control("record-recover", "恢复中断录制", true)
+                                        control("record-recover", if self.recovering { "正在恢复录制，请稍候" } else { "恢复中断录制" }, !self.recovering)
                                             .tab_index(0)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.recover_recordings(cx)
