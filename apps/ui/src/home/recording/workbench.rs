@@ -423,6 +423,10 @@ impl Page {
             .child(strong(p.name.clone()))
             .child(note(meta.join(" · ")))
             .child(note(info.join(" · ")))
+            .when(!p.last_export.is_empty(), |panel| {
+                let file = std::path::Path::new(&p.last_export).file_name().unwrap_or_default();
+                panel.child(note(format!("{} · {}", tr("已导出"), file.to_string_lossy())).truncate())
+            })
             .child(div().flex_1());
         if let Some((id, field)) = &self.rename
             && id == &p.id

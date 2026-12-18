@@ -1,0 +1,574 @@
+//! Project actions, preview and export inspector. Timeline edits live in timeline.rs.
+use super::*;
+use host_recording::{Clip, ExportOptions};
+use timeline::stamp;
+
+fn row() -> Div {
+    div().flex().items_center().flex_wrap().gap(px(6.))
+}
+
+#[derive(Clone, Copy)]
+enum Setting {
+    Format,
+    Resolution,
+    Quality,
+    Fps,
+    GifEdge,
+    GifFps,
+}
+impl Setting {
+    fn choices(
+        self,
+        o: &ExportOptions,
+    ) -> (&'static str, &'static str, &'static [&'static str], usize) {
+        match self {
+            Self::Format => (
+                "edit-fmt",
+                "导出格式",
+                &["MP4", "GIF", "WebM"],
+                match o.format.as_str() {
+                    "gif" => 1,
+                    "webm" => 2,
+                    _ => 0,
+                },
+            ),
+            Self::Resolution => (
+                "edit-size",
+                "导出分辨率",
+                &["原始尺寸", "1080p", "720p", "480p"],
+                match o.edge {
+                    1920 => 1,
+                    1280 => 2,
+                    854 => 3,
+                    _ => 0,
+                },
+            ),
+            Self::Quality => (
+                "edit-quality",
+                "导出质量",
+                &["标准", "高清", "极高"],
+                o.quality,
+            ),
+            Self::Fps => (
+                "edit-fps",
+                "导出帧率",
+                &["源帧率", "30 FPS", "60 FPS"],
+                match o.fps {
+                    30 => 1,
+                    60 => 2,
+                    _ => 0,
+                },
+            ),
+            Self::GifEdge => (
+                "gif-edge",
+                "GIF 长边",
+                &["1280", "960", "640", "480"],
+                match o.gif_edge {
+                    1280 => 0,
+                    640 => 2,
+                    480 => 3,
+                    _ => 1,
+                },
+            ),
+            Self::GifFps => (
+                "gif-fps",
+                "GIF 帧率",
+                &["10 FPS", "15 FPS", "20 FPS"],
+                match o.gif_fps {
+                    10 => 0,
+                    20 => 2,
+                    _ => 1,
+                },
+            ),
+        }
+    }
+    fn set(self, o: &mut ExportOptions, i: usize) {
+        match self {
+            Self::Format => o.format = ["mp4", "gif", "webm"][i].into(),
+            Self::Resolution => o.edge = [0, 1920, 1280, 854][i],
+            Self::Quality => o.quality = i,
+            Self::Fps => o.fps = [0, 30, 60][i],
+            Self::GifEdge => o.gif_edge = [1280, 960, 640, 480][i],
+            Self::GifFps => o.gif_fps = [10, 15, 20][i],
+        }
+    }
+}
+
+impl Page {
+    fn export_panel(&self, p: &PlayerState, cx: &mut Context<Self>) -> Div {
+        let o = &p.options;
+        let gif = o.format == "gif";
+        let settings: &[Setting] = if gif {
+            &[Setting::Format, Setting::GifEdge, Setting::GifFps]
+        } else {
+            &[
+                Setting::Format,
+                Setting::Resolution,
+                Setting::Quality,
+                Setting::Fps,
+            ]
+        };
+        let mut fields = row();
+        for &setting in settings {
+            let (id, title, labels, index) = setting.choices(o);
+            fields = fields.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(note(title))
+                    .child(
+                        Self::option_control(id, labels[index])
+                            .w(px(125.))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                let Some(p) = this.player.as_mut() else {
+                                    return;
+                                };
+                                let names = labels.iter().map(|s| tr(s)).collect::<Vec<_>>();
+                                if let Some(i) = toolbar::choose(&names, index, w) {
+                                    setting.set(&mut p.options, i);
+                                    p.changed();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+        let dims = o
+            .dimensions(p.dimensions.0, p.dimensions.1)
+            .map(|(x, y)| format!("{x} × {y}  ·  "))
+            .unwrap_or_default();
+        let total = p.timeline.total();
+        toolbar::group()
+            .gap(px(9.))
+            .py(px(14.))
+            .min_w_0()
+            .child(title("导出设置").text_size(px(15.)))
+            .child(fields)
+            .child(note(format!(
+                "{}  {dims}{}",
+                tr("成片尺寸与时长"),
+                stamp(total)
+            )))
+            .when(gif, |d| d.child(note("GIF 无声音，最长 60 秒。")))
+            .when_some(o.check(total).err(), |d, e| {
+                d.child(note(e).text_color(rgb(0xb42318)))
+            })
+            .child(note("导出使用当前选区，原片保留，可多次导出。"))
+    }
+
+    fn track_panel(&self, p: &PlayerState, cx: &mut Context<Self>) -> Div {
+        let mut panel = toolbar::group()
+            .py(px(14.))
+            .gap(px(9.))
+            .min_w_0()
+            .child(title("声音").text_size(px(15.)));
+        if !p.has_audio {
+            return panel.child(note("无声"));
+        }
+        panel = panel.child(note("预览和导出使用当前音轨设置。"));
+        let split = !p.system_track.is_empty() || !p.microphone_track.is_empty();
+        for (i, (visible, label, mute, gain)) in [
+            (!split, "音频", p.mute, p.volume),
+            (
+                !p.system_track.is_empty(),
+                "系统音轨",
+                p.system_mute,
+                p.system_volume,
+            ),
+            (
+                !p.microphone_track.is_empty(),
+                "麦克风音轨",
+                p.microphone_mute,
+                p.microphone_volume,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !visible {
+                continue;
+            }
+            panel = panel.child(
+                row()
+                    .child(note(label))
+                    .child(
+                        control(
+                            ("track-mute", i),
+                            if mute { "取消静音" } else { "静音音轨" },
+                            mute,
+                        )
+                        .tab_index(0)
+                        .on_click(cx.listener(
+                            move |this, _, _, cx| match i {
+                                1 => this.player_toggle_system_mute(cx),
+                                2 => this.player_toggle_microphone_mute(cx),
+                                _ => this.player_toggle_mute(cx),
+                            },
+                        )),
+                    )
+                    .child(
+                        control(("track-volume", i), volume_key(gain), false)
+                            .tab_index(0)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                let values = VOLUME_LEVELS
+                                    .iter()
+                                    .map(|v| tr(volume_key(*v)))
+                                    .collect::<Vec<_>>();
+                                let Some(idx) = toolbar::choose(
+                                    &values,
+                                    VOLUME_LEVELS.iter().position(|v| *v == gain).unwrap_or(1),
+                                    w,
+                                ) else {
+                                    return;
+                                };
+                                if let Some(p) = this.player.as_mut() {
+                                    let volume = VOLUME_LEVELS[idx];
+                                    match i {
+                                        1 => p.system_volume = volume,
+                                        2 => p.microphone_volume = volume,
+                                        _ => p.volume = volume,
+                                    }
+                                    this.apply_mix(cx);
+                                }
+                            })),
+                    ),
+            );
+        }
+        panel
+    }
+
+    fn annotations_panel(&self, p: &PlayerState, cx: &mut Context<Self>) -> Div {
+        let mut panel = toolbar::group()
+            .py(px(14.))
+            .gap(px(8.))
+            .child(title("标注文字").text_size(px(15.)))
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0xd7e1ec))
+                            .overflow_hidden()
+                            .child(p.annotation_input.clone()),
+                    )
+                    .child(
+                        control("annotation-add", "添加标注", false)
+                            .tab_index(0)
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.player_add_annotation(w, cx)),
+                            ),
+                    ),
+            );
+        for (i, a) in p.annotations.iter().enumerate() {
+            let t = a.start_ms;
+            panel = panel.child(
+                row()
+                    .child(
+                        div()
+                            .id(("annotation-seek", i))
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                note(format!("{} – {}   {}", stamp(t), stamp(a.end_ms), a.text))
+                                    .truncate(),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.player_seek_to(t, cx)),
+                            ),
+                    )
+                    .child(
+                        control(("annotation-delete", i), "删除标注", false).on_click(
+                            cx.listener(move |this, _, _, cx| this.player_remove_annotation(i, cx)),
+                        ),
+                    ),
+            );
+        }
+        panel
+    }
+
+    fn idle_panel(&self, p: &PlayerState, cx: &mut Context<Self>) -> Div {
+        let mut panel = toolbar::group()
+            .py(px(14.))
+            .gap(px(8.))
+            .child(
+                row()
+                    .child(title("空闲片段").text_size(px(15.)))
+                    .child(if p.idle_busy {
+                        control("idle", "正在分析空闲片段…", false).opacity(0.6)
+                    } else {
+                        control("idle", "分析空闲片段", false)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| this.player_analyze_idle(cx)))
+                    }),
+            )
+            .child(note("仅分析画面静止的片段。请先试听，再决定是否移除。"))
+            .when_some(p.idle_note.as_ref(), |d, msg| {
+                d.child(note(platform_win::locale::tr_error(msg)))
+            });
+        for (i, span) in p.idle_suggestions.iter().take(20).enumerate() {
+            let clip = Clip {
+                start: span.start_ms,
+                end: span.end_ms,
+            };
+            panel = panel.child(
+                row()
+                    .child(note(format!("{} – {}", stamp(clip.start), stamp(clip.end))))
+                    .child(control(("idle-play", i), "定位", false).on_click(
+                        cx.listener(move |this, _, _, cx| this.player_seek_to(clip.start, cx)),
+                    ))
+                    .child(control(("idle-skip", i), "移除此段", false).on_click(
+                        cx.listener(move |this, _, _, cx| this.edit_cut(Cut::Skip(clip), cx)),
+                    )),
+            );
+        }
+        panel
+    }
+
+    pub(super) fn editor_panel(&self, p: &PlayerState, width: f32, cx: &mut Context<Self>) -> Div {
+        let pos = player_position(p);
+        let status = if p.save_error.is_some() {
+            "保存失败"
+        } else if p.dirty.is_some() {
+            "未保存"
+        } else if p.draft {
+            "已自动保存"
+        } else {
+            "录制剪辑"
+        };
+        let mut header = row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(140.))
+                    .truncate()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(p.name.clone()),
+            )
+            .child(note(status))
+            .when(p.dirty.is_some(), |h| {
+                h.child(
+                    control("save-now", "保存编辑记录", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.player_save_edit(cx))),
+                )
+            })
+            .child(
+                control("project-folder", "打开素材文件夹", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(p) = this.player.as_mut() {
+                            p.error = highlighter_host::local_search::reveal_path(&p.path)
+                                .err()
+                                .map(str::to_owned);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(!self.status.active(), |h| {
+                h.child(
+                    control("record-again", "重新录制", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.player_close(cx);
+                            if this.player.is_none() {
+                                this.hit_label = None;
+                                this.hit_pending.set(false);
+                                this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                            }
+                        })),
+                )
+            })
+            .child(
+                control("back-to-projects", "返回录屏记录", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| this.player_close(cx))),
+            );
+        let export = if p.exporting {
+            control("cancel-export", "取消导出", false)
+                .on_click(cx.listener(|this, _, _, cx| this.player_cancel_export(cx)))
+        } else if p.options.check(p.timeline.total()).is_ok() {
+            control("export", "导出", true)
+                .tab_index(0)
+                .on_click(cx.listener(|this, _, _, cx| this.player_start_export(cx)))
+        } else {
+            control("export", "导出", false)
+                .cursor_default()
+                .opacity(0.5)
+        };
+        header = header.child(export);
+        let mut body = div().flex().flex_col().gap(px(10.)).child(header);
+        if let Some(err) = p.save_error {
+            body = body.child(
+                row()
+                    .child(note(err).text_color(rgb(0xb42318)))
+                    .child(control("retry-save", "重试", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(p) = this.player.as_mut() {
+                                p.changed();
+                            }
+                            this.player_save_edit(cx);
+                        },
+                    )))
+                    .child(control("discard-edit", "放弃未保存的更改", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(p) = this.player.as_mut() {
+                                p.save_error = None;
+                            }
+                            this.player_close(cx);
+                            this.refresh_projects(cx);
+                        }),
+                    )),
+            );
+        }
+        if let Some(progress) = &p.export_progress {
+            let n = progress.load(Ordering::Relaxed).min(1000);
+            body = body.child(
+                row()
+                    .child(note(format!("{} {}%", tr("导出中"), n / 10)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(rgb(0xd7e1ec))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(gpui::relative(n as f32 / 1000.))
+                                    .bg(rgb(0x155fb0)),
+                            ),
+                    ),
+            );
+        }
+        if let Some(msg) = &p.export_note {
+            body = body.child(note(platform_win::locale::tr_error(msg)));
+        }
+        if !p.output.is_empty() {
+            body =
+                body.child(
+                    row()
+                        .child(control("export-play", "播放成片", false).on_click(
+                            cx.listener(|this, _, _, cx| this.open_video(true, false, cx)),
+                        ))
+                        .child(control("export-reveal", "定位成片", false).on_click(
+                            cx.listener(|this, _, _, cx| this.open_video(true, true, cx)),
+                        )),
+                );
+        }
+        let mut stage = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px((width * 0.41).clamp(180., 350.)))
+            .bg(rgb(0x101317))
+            .rounded_lg()
+            .overflow_hidden();
+        if let Some(image) = &p.image {
+            stage = stage.child(
+                gpui::img(image.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        } else {
+            stage = stage.child(
+                note(if p.loading {
+                    "正在加载画面…"
+                } else {
+                    "无画面"
+                })
+                .text_color(rgb(0xe3ebf6)),
+            );
+        }
+        if let Some(a) = p
+            .annotations
+            .iter()
+            .find(|a| a.start_ms <= pos && pos < a.end_ms)
+        {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .bottom(px(16.))
+                    .max_w_full()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_md()
+                    .bg(rgb(0x000000).alpha(0.7))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(16.))
+                    .child(a.text.clone()),
+            );
+        }
+        let transport = row()
+            .child(
+                control("editor-play", if p.playing { "暂停" } else { "播放" }, true)
+                    .on_click(cx.listener(|this, _, w, cx| this.player_toggle(w, cx))),
+            )
+            .child(
+                control("editor-prev", "后退 5 秒", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.player_step(-5000, cx))),
+            )
+            .child(
+                control("editor-next", "前进 5 秒", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.player_step(5000, cx))),
+            )
+            .child(
+                control("editor-original", "播放原片", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_video(false, false, cx))),
+            )
+            .child(note("空格播放或暂停，左右键跳转，Ctrl+Z/Y 撤销或重做。"));
+        let cards = div()
+            .grid()
+            .grid_cols(if width >= 670. { 2 } else { 1 })
+            .gap(px(10.))
+            .child(self.export_panel(p, cx))
+            .child(self.track_panel(p, cx));
+        body.child(stage)
+            .child(transport)
+            .when_some(p.error.as_ref(), |d, e| {
+                d.child(note(platform_win::locale::tr_error(e)).text_color(rgb(0xb42318)))
+            })
+            .child(self.timeline_panel(p, cx))
+            .child(cards)
+            .child(self.spot("内置播放器", self.annotations_panel(p, cx)))
+            .child(self.idle_panel(p, cx))
+    }
+
+    fn open_video(&mut self, exported: bool, reveal: bool, cx: &mut Context<Self>) {
+        let Some(p) = self.player.as_mut() else {
+            return;
+        };
+        let file = if exported { &p.output } else { &p.path };
+        if !matches!(
+            std::path::Path::new(file)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("mp4" | "webm" | "gif")
+        ) {
+            p.error = Some("无效的文件路径".into());
+        } else if reveal {
+            p.error = highlighter_host::local_search::reveal_path(file)
+                .err()
+                .map(str::to_owned);
+        } else {
+            p.position_ms = player_position(p);
+            p.playing = false;
+            p.play_started = None;
+            p.session = None;
+            p.loading = false;
+            p.error = highlighter_host::local_search::open_path(file)
+                .err()
+                .map(str::to_owned);
+        }
+        cx.notify();
+    }
+}

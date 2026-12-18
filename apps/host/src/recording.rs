@@ -2,6 +2,8 @@
 mod wgc;
 mod audio;
 pub use audio::MicCheck;
+mod media;
+pub use media::*;
 mod projects;
 pub use projects::*;
 mod controls;
