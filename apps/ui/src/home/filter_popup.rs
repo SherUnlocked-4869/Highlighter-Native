@@ -1,4 +1,4 @@
-//! Single-choice filters shared by the usage and screenshot history pages.
+//! Anchored, single-choice menus shared by the settings and filter bars.
 //! Only the trigger takes part in layout. Its first child's prepainted bounds
 //! include the page's scroll offset and are already in logical window pixels.
 use super::{general::rgb, input};
@@ -95,6 +95,33 @@ impl Picker {
 
     pub(super) fn close(&self) {
         self.menu.borrow_mut().take();
+    }
+
+    /// Fixed setting choices preserve the existing numeric preference values.
+    pub(super) fn setting<P: 'static, const N: usize>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        names: [&'static str; N],
+        current: usize,
+        width: f32,
+        cx: &mut Context<P>,
+        commit: impl Fn(&mut P, usize, &mut Window, &mut Context<P>) + 'static,
+    ) -> Stateful<Div> {
+        use platform_win::locale::tr;
+        self.button(
+            id, tr(label).to_owned(), tr(names[current]).to_owned(), width, true,
+            Some(current.to_string()),
+            || names.into_iter().enumerate().map(|(i, name)| {
+                (Some(i.to_string()), tr(name).to_owned())
+            }).collect(),
+            move |owner, value, w, cx| {
+                if let Some(index) = value.and_then(|key| key.parse::<usize>().ok()).filter(|&i| i < N) {
+                    commit(owner, index, w, cx);
+                }
+            },
+            cx,
+        )
     }
 
     /// Build candidates only for the open menu. A refresh can reorder them,
@@ -442,6 +469,7 @@ impl Picker {
             }).track_scroll(&scroll).w_full().h(body_h.min(px(ROW * n as f32)));
             panel = panel.child(list);
         }
+        let panel = super::enter(panel, "picker-in", super::Effect::Menu);
         deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(1)
     }
 }

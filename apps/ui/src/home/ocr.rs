@@ -361,18 +361,12 @@ impl Home {
         }
     }
 
-    pub(super) fn ocr_settings(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn ocr_settings(&self, cx: &mut Context<Self>) -> Div {
         const LABELS: [&str; 3] = ["显示识别结果", "复制全部文本", "复制文本并关闭截图"];
         let current = self.capture_form.ocr.after as usize;
-        let select = control("ocr-after-action", LABELS[current], false)
-            .aria_label(format!("{} · {}", tr("识别后操作"), tr(LABELS[current])))
-            .w(px(176.))
-            .justify_between()
-            .child(icon("\u{e70d}").text_size(px(11.)))
-            .on_click(cx.listener(move |home, _, w, cx| {
-                let Some(index) = toolbar::choose_setting(&LABELS, current, w) else {
-                    return;
-                };
+        let select = self.picker.setting(
+            "ocr-after-action", "识别后操作", LABELS, current, 192., cx,
+            |home, index, _, cx| {
                 let mode = AfterOcr::ALL[index];
                 if mode.save() {
                     home.capture_form.ocr.after = mode;
@@ -381,7 +375,8 @@ impl Home {
                     home.message = Some("无法保存识别后操作");
                 }
                 cx.notify();
-            }));
+            },
+        );
         let after = self
             .spot("识别后操作", entry(true))
             .child(general::label(

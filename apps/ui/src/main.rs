@@ -12,6 +12,7 @@ mod input;
 mod local_search;
 #[cfg(feature = "input-probe")]
 mod input_probe;
+mod motion;
 mod palette;
 mod panel_chrome;
 mod qr;
@@ -783,6 +784,7 @@ fn main() {
         None
     };
     gpui_platform::application().run(move |cx: &mut App| {
+        motion::refresh(cx);
         input::bind(cx);
         cx.bind_keys([
             KeyBinding::new("tab", Next, None),

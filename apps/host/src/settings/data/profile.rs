@@ -198,6 +198,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
     transaction(|key| {
         fields().all(|(name, _)| set_value(key, &name, REG_BINARY, None))
             && [
+                REDUCE_MOTION.0,
                 "SaveSelectionConversations",
                 "AIProvidersV1",
                 "LocalSearchV1",

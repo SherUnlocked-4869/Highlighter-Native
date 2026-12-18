@@ -76,6 +76,8 @@ pub fn set_pin_zoom_step(percent: u32) -> bool {
     PIN_ZOOM_STEPS.contains(&percent) && preferences::set("PinZoomStep", percent)
 }
 
+// Machine-local accessibility override. Kept out of the portable backup schema.
+pub const REDUCE_MOTION: Switch = Switch("ReduceMotion", false);
 pub const COMPACT: Switch = Switch("Compact", false);
 
 pub fn set_language(language: platform_win::locale::Language) -> bool {

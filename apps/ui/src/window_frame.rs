@@ -15,26 +15,35 @@ use windows_sys::Win32::{
 };
 
 const SUBCLASS: usize = 0x484c5246;
+const MOTION_CHANGED: u32 = WM_APP + 139;
 const LANGUAGE_VIEW: *const u16 = windows_sys::core::w!("Highlighter.Native.LanguageView");
 
 /// Notify only Native windows, including parked ones. No text or pointers
 /// cross processes. Each receiver reloads its own saved preference.
 pub(crate) fn broadcast_language() {
-    unsafe extern "system" fn visit(hwnd: HWND, _: LPARAM) -> i32 {
-        unsafe {
-            if !GetPropW(hwnd, LANGUAGE_VIEW).is_null() {
-                PostMessageW(hwnd, locale::CHANGED, 0, 0);
-            }
-        }
-        1
-    }
     unsafe {
         let host = FindWindowW(platform_win::HOST, null());
         if !host.is_null() {
             PostMessageW(host, locale::CHANGED, 0, 0);
         }
-        EnumWindows(Some(visit), 0);
     }
+    broadcast(locale::CHANGED);
+}
+
+pub(crate) fn broadcast_motion() {
+    broadcast(MOTION_CHANGED);
+}
+
+fn broadcast(message: u32) {
+    unsafe extern "system" fn visit(hwnd: HWND, msg: LPARAM) -> i32 {
+        unsafe {
+            if !GetPropW(hwnd, LANGUAGE_VIEW).is_null() {
+                PostMessageW(hwnd, msg as u32, 0, 0);
+            }
+        }
+        1
+    }
+    unsafe { EnumWindows(Some(visit), message as LPARAM); }
 }
 
 /// Pair every transparent title bar with a `title_region()` in its view.
@@ -88,6 +97,7 @@ pub(crate) fn install<T: 'static>(
             while rx.recv().await.is_ok() {
                 if view
                     .update_in(cx, |_, w, cx| {
+                        crate::motion::refresh(cx);
                         locale::reload();
                         if let Some(title) = title {
                             w.set_window_title(locale::tr(title));
@@ -103,6 +113,11 @@ pub(crate) fn install<T: 'static>(
         })
         .detach();
     }
+    cx.observe_window_activation(w, |_, w, cx| {
+        if w.is_window_active() {
+            crate::motion::refresh(cx);
+        }
+    }).detach();
     // Close the gap between process launch and message subscription.
     locale::reload();
     if let Some(title) = title {
@@ -244,13 +259,15 @@ unsafe extern "system" fn frame_proc(
     _data: usize,
 ) -> LRESULT {
     match msg {
-        locale::CHANGED => {
+        locale::CHANGED | MOTION_CHANGED | WM_SETTINGCHANGE => {
             with_frame(hwnd, |frame| {
                 if let Some(tx) = &frame.language {
                     let _ = tx.try_send(());
                 }
             });
-            return 0;
+            if msg != WM_SETTINGCHANGE {
+                return 0;
+            }
         }
         WM_ENTERSIZEMOVE => {
             let initial = client_size(hwnd);

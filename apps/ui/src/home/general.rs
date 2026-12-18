@@ -100,6 +100,7 @@ pub(super) struct General {
     start: bool,
     tray: bool,
     log: bool,
+    reduce_motion: bool,
     modules: [bool; 3],
     tracks: [Rc<Cell<Bounds<gpui::Pixels>>>; 2],
     dragging: Option<Slider>,
@@ -121,6 +122,7 @@ impl General {
             start: prefs::auto_start(),
             tray: prefs::enabled(prefs::TRAY),
             log: prefs::enabled(prefs::LOG),
+            reduce_motion: prefs::enabled(prefs::REDUCE_MOTION),
             modules: MODULES.map(|(key, _, _)| prefs::enabled(key)),
             tracks: Default::default(),
             dragging: None,
@@ -311,32 +313,25 @@ impl Home {
             )
     }
 
-    pub(super) fn general_page(&self, container: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn general_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
         let a = self.general.appearance;
         container
             .child(title("显示"))
             .child(
                 self.spot("主题", row())
                     .child(label("主题", "跟随系统、浅色或深色"))
-                    .child(
-                        control("theme", THEMES[a.theme as usize], false)
-                            .w(px(124.))
-                            .justify_between()
-                            .child(icon("\u{e70d}").text_size(px(10.)))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(next) =
-                                    toolbar::choose(&THEMES.map(tr), a.theme as usize, w)
-                                {
-                                    if Appearance::set_theme(next as u32) {
-                                        this.general.appearance.theme = next as u32;
-                                        this.message = None;
-                                    } else {
-                                        this.message = Some("无法保存主题");
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    .child(self.picker.setting(
+                        "theme", "主题", THEMES, a.theme as usize, 144., cx,
+                        |this, next, _, cx| {
+                            if Appearance::set_theme(next as u32) {
+                                this.general.appearance.theme = next as u32;
+                                this.message = None;
+                            } else {
+                                this.message = Some("无法保存主题");
+                            }
+                            cx.notify();
+                        },
+                    )),
             )
             .child(
                 self.spot("主色", row())
@@ -381,38 +376,40 @@ impl Home {
             .child(
                 self.spot("界面语言", row())
                     .child(label("界面语言", ""))
-                    .child(
-                        control("interface-language", locale::current().name(), false)
-                            .aria_label(format!(
-                                "{} · {}",
-                                tr("界面语言"),
-                                locale::current().name()
-                            ))
-                            .tab_index(0)
-                            .w(px(124.))
-                            .justify_between()
-                            .child(icon("\u{e70d}").text_size(px(10.)))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                let names = Language::ALL.map(Language::name);
-                                let Some(index) =
-                                    toolbar::choose(&names, locale::current() as usize, w)
-                                else {
-                                    return;
-                                };
-                                let language = Language::ALL[index];
-                                if language == locale::current() {
-                                    return;
-                                }
-                                if prefs::set_language(language) {
-                                    window_frame::broadcast_language();
-                                    this.message = Some("界面语言已切换");
-                                    cx.refresh_windows();
-                                } else {
-                                    this.message = Some("无法保存界面语言");
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                    .child(self.picker.setting(
+                        "interface-language", "界面语言", Language::ALL.map(Language::name),
+                        locale::current() as usize, 144., cx,
+                        |this, index, _, cx| {
+                            if prefs::set_language(Language::ALL[index]) {
+                                window_frame::broadcast_language();
+                                this.message = Some("界面语言已切换");
+                                cx.refresh_windows();
+                            } else {
+                                this.message = Some("无法保存界面语言");
+                            }
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(
+                self.spot("减少动态效果", row())
+                    .child(label("减少动态效果", "减少页面和菜单的过渡动画，不影响录屏和视频播放。"))
+                    .child(self.picker.setting(
+                        "reduce-motion", "减少动态效果", ["跟随系统", "始终减少"],
+                        usize::from(self.general.reduce_motion), 144., cx,
+                        |this, index, _, cx| {
+                            let reduced = index == 1;
+                            if prefs::set(prefs::REDUCE_MOTION, reduced) {
+                                this.general.reduce_motion = reduced;
+                                crate::motion::refresh(cx);
+                                window_frame::broadcast_motion();
+                                this.message = None;
+                            } else {
+                                this.message = Some("无法保存动态效果偏好");
+                            }
+                            cx.notify();
+                        },
+                    )),
             )
             .child(
                 self.spot("界面缩放", row())

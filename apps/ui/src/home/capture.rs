@@ -128,6 +128,7 @@ impl Home {
                 .child(note("在单张贴图的右键菜单开启点击穿透。按 Ctrl+Shift+F10 可让全部贴图退出穿透。")),
             _ => {}
         }
+        let direction = self.direction(cx);
         let toggle = |name: &'static str, detail: &'static str, on: bool, last: bool| {
             self.spot(name, entry(last))
                 .child(general::label(name, detail))
@@ -190,7 +191,7 @@ impl Home {
                     self.states & (1 << 13) == 0,
                     false,
                 ))
-                .child(self.spot("长截图默认方向", self.direction(cx)))
+                .child(self.spot("长截图默认方向", direction))
                 .child(self.capture_field(
                     "截图选区遮罩",
                     "支持十六进制颜色或 rgba。",
@@ -262,7 +263,7 @@ impl Home {
             )
     }
 
-    fn pin_settings(&self, cx: &Context<Self>) -> Div {
+    fn pin_settings(&self, cx: &mut Context<Self>) -> Div {
         let step = self.capture_form.pin_step;
         const LABELS: [&str; prefs::PIN_ZOOM_STEPS.len()] =
             ["5%", "10%", "15%", "20%", "25%", "50%"];
@@ -270,24 +271,19 @@ impl Home {
             .iter()
             .position(|&s| s == step)
             .unwrap_or(1);
-        let select = control("pin-zoom-step", LABELS[current], false)
-            .aria_label(format!("{} · {step}%", tr("贴图滚轮缩放步进")))
-            .w(px(128.))
-            .justify_between()
-            .child(icon("\u{e70d}").text_size(px(11.)))
-            .on_click(cx.listener(move |home, _, w, cx| {
-                let steps = prefs::PIN_ZOOM_STEPS;
-                let Some(index) = toolbar::choose(&LABELS, current, w) else {
-                    return;
-                };
-                if prefs::set_pin_zoom_step(steps[index]) {
-                    home.capture_form.pin_step = steps[index];
+        let select = self.picker.setting(
+            "pin-zoom-step", "贴图滚轮缩放步进", LABELS, current, 128., cx,
+            |home, index, _, cx| {
+                let step = prefs::PIN_ZOOM_STEPS[index];
+                if prefs::set_pin_zoom_step(step) {
+                    home.capture_form.pin_step = step;
                     home.message = None;
                 } else {
                     home.message = Some("无法保存贴图滚轮缩放步进");
                 }
                 cx.notify();
-            }));
+            },
+        );
         group()
             .child(
                 self.spot("贴图滚轮缩放步进", entry(false))
@@ -417,30 +413,22 @@ impl Home {
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
-                .child(dialog),
+                .child(enter(dialog, "delay-in", Effect::Overlay)),
         )
         .priority(2)
     }
 
-    pub(super) fn direction(&self, cx: &Context<Self>) -> Div {
-        let horizontal = self.states & (1 << 22) != 0;
-        let label = if horizontal { "横向" } else { "纵向" };
+    fn direction(&self, cx: &mut Context<Self>) -> Div {
+        let current = usize::from(self.states & (1 << 22) != 0);
         entry(false)
             .child(div().flex_1().text_size(px(14.)).child(tr("长截图默认方向")))
-            .child(
-                control("long-direction", label, false)
-                    .aria_label(format!("{} · {}", tr("长截图默认方向"), tr(label)))
-                    .w(px(128.))
-                    .justify_between()
-                    .child(icon("\u{e70d}").text_size(px(11.)))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        let current = usize::from(this.states & (1 << 22) != 0);
-                        if let Some(choice) = toolbar::choose_setting(&["纵向", "横向"], current, w)
-                            && choice != current
-                        {
-                            this.send(LONG_DIRECTION, w, cx);
-                        }
-                    })),
-            )
+            .child(self.picker.setting(
+                "long-direction", "长截图默认方向", ["纵向", "横向"], current, 128., cx,
+                |this, next, w, cx| {
+                    if next != usize::from(this.states & (1 << 22) != 0) {
+                        this.send(LONG_DIRECTION, w, cx);
+                    }
+                },
+            ))
     }
 }

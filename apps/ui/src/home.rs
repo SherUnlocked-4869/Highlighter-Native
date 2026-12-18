@@ -81,6 +81,7 @@ mod filter_popup;
 mod general;
 mod output;
 use general::rgb;
+use crate::motion::{enter, Effect};
 use output::Folder;
 mod history;
 mod local_search;
@@ -170,6 +171,7 @@ struct Home {
     states: usize,
     rail_model: Option<String>,
     general: general::General,
+    picker: filter_popup::Picker,
     system: system::System,
     folders: [output::Output; 2],
     capture_form: capture::CaptureForm,
@@ -436,6 +438,7 @@ impl Home {
             states: 0,
             rail_model: Self::rail_model(),
             general: general::General::new(w, cx),
+            picker: filter_popup::Picker::new(w, cx),
             system: system::System::default(),
             capture_form: capture::CaptureForm::new(w, cx),
             folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
@@ -645,6 +648,7 @@ impl Home {
 
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
+        self.picker.close();
         self.save_style_slider(w, cx);
         if self.page == 9 && page != 9
             && let Some(usage) = &self.usage
@@ -950,16 +954,18 @@ impl Render for Home {
                 .when(!editing && rail_width > 0., |d| d.child(self.sidebar(rail_width, cx)))
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col()
                     .when_some(rail, |v, message| {
-                        v.child(
+                        v.child(enter(
                             div()
                                 .mx(px(24.))
                                 .p_2()
                                 .rounded_md()
                                 .bg(rgb(0xe3edf9))
                                 .child(platform_win::locale::tr_error(message)),
-                        )
+                            message, Effect::Feedback,
+                        ))
                     })
-                    .child(page)
+                    .child(enter(page, ("page-in", self.page * 8 + self.tab),
+                        if self.current_route().settings() { Effect::Section } else { Effect::Page }))
                     .child(self.status_rail(w, cx))),
             )
             .when(drawer, |d| d
@@ -970,15 +976,16 @@ impl Render for Home {
                         cx.stop_propagation();
                         cx.notify();
                     })))
-                .child(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
-                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx)))
+                .child(enter(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
+                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx)),
+                    "nav-drawer", Effect::Overlay))
             )
             .when(
                 !self.search.read(cx).query().trim().is_empty()
                     && !self.search.read(cx).composing()
                     && self.search.focus_handle(cx).is_focused(w),
                 |v| {
-                    v.child(
+                    v.child(enter(
                         div()
                             .absolute()
                             .id("search-results")
@@ -1031,7 +1038,8 @@ impl Render for Home {
                                         cx.notify();
                                     }))
                             )),
-                    )
+                        "search-in", Effect::Menu,
+                    ))
                 },
             )
             .when_some(self.delay_toast.as_ref(), |v, (seconds, _)| {
