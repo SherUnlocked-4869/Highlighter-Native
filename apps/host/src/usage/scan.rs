@@ -5,12 +5,12 @@ use super::codex;
 use super::details::{ActivityRow, DetailStatus, SessionBucket, stable_id};
 use super::dsh;
 use super::opencode;
-use super::store::{CachedFile, SourceCache, Store, StoreError};
+use super::store::{CachedFile, FileCursor, SourceCache, Store, StoreError};
 use super::time;
 use super::types::{Bucket, Source, SourceState, SourceStatus};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -22,6 +22,14 @@ pub struct ParsedFile {
     pub sessions: Vec<SessionBucket>,
     pub activities: Vec<ActivityRow>,
     pub partial: bool,
+}
+
+/// Full-file parse result plus an optional incremental continuation state
+/// (plain newline-terminated Codex/DSH logs only).
+pub(crate) struct ParsedSource {
+    pub parsed: ParsedFile,
+    pub state: Option<serde_json::Value>,
+    pub offset: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -271,8 +279,81 @@ pub struct ScanReport {
     pub files: usize,
     pub parsed: usize,
     pub reused: usize,
+    /// Files continued from a stored append cursor instead of re-parsed.
+    pub incremental: usize,
+    /// Approximate source bytes read by this scan (tail plus cursor windows).
+    pub bytes_read: u64,
     pub partial: bool,
     pub error: Option<String>,
+}
+
+const CURSOR_WINDOW: u64 = 4096;
+
+fn window_digest(bytes: &[u8]) -> String {
+    let mut hi: u64 = 0xcbf29ce484222325;
+    let mut lo: u64 = 0x84222325cbf29ce4;
+    for &byte in bytes {
+        hi = (hi ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        lo = (lo ^ u64::from(byte.rotate_left(1))).wrapping_mul(0x100000001b3);
+    }
+    format!("{hi:016x}{lo:016x}")
+}
+
+fn read_window(path: &Path, start: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = vec![0u8; len];
+    file.read_exact(&mut data)?;
+    Ok(data)
+}
+
+fn mid_window_start(offset: u64, window: u64) -> u64 {
+    (offset / 2).min(offset - window)
+}
+
+fn make_cursor(path: &Path, offset: u64, state: serde_json::Value) -> Option<(FileCursor, u64)> {
+    if offset == 0 { return None; }
+    let window = offset.min(CURSOR_WINDOW);
+    let len = window as usize;
+    let head = read_window(path, 0, len).ok()?;
+    let mid = read_window(path, mid_window_start(offset, window), len).ok()?;
+    let tail = read_window(path, offset - window, len).ok()?;
+    let read = (head.len() + mid.len() + tail.len()) as u64;
+    Some((
+        FileCursor {
+            offset,
+            head: window_digest(&head),
+            mid: window_digest(&mid),
+            tail: window_digest(&tail),
+            state: Some(state),
+        },
+        read,
+    ))
+}
+
+fn verify_cursor(path: &Path, cursor: &FileCursor, len: u64) -> Option<u64> {
+    cursor.state.as_ref()?;
+    if cursor.offset == 0 || len <= cursor.offset {
+        return None;
+    }
+    let window = cursor.offset.min(CURSOR_WINDOW);
+    if window == 0 {
+        return None;
+    }
+    let size = window as usize;
+    let head = read_window(path, 0, size).ok()?;
+    if window_digest(&head) != cursor.head {
+        return None;
+    }
+    let mid = read_window(path, mid_window_start(cursor.offset, window), size).ok()?;
+    if window_digest(&mid) != cursor.mid {
+        return None;
+    }
+    let tail = read_window(path, cursor.offset - window, size).ok()?;
+    if window_digest(&tail) != cursor.tail {
+        return None;
+    }
+    Some((head.len() + mid.len() + tail.len()) as u64)
 }
 
 pub fn retention_cutoff(now: i64) -> i64 {
@@ -282,11 +363,15 @@ pub fn retention_cutoff(now: i64) -> i64 {
     time::days_from_civil(cut_year, cut_month, 1).unwrap_or(0) * time::DAY_SECS
 }
 
-fn parse_source_file(source: Source, path: &Path) -> Result<ParsedFile, String> {
+fn parse_source_file(source: Source, path: &Path) -> Result<ParsedSource, String> {
     match source {
-        Source::Codex => codex::parse_file(path),
-        Source::Dsh => dsh::parse_file(path),
-        Source::Opencode => opencode::parse_db(path),
+        Source::Codex => codex::parse_for_scan(path),
+        Source::Dsh => dsh::parse_for_scan(path),
+        Source::Opencode => opencode::parse_db(path).map(|parsed| ParsedSource {
+            parsed,
+            state: None,
+            offset: None,
+        }),
     }
 }
 
@@ -319,7 +404,10 @@ pub fn scan_source(
             data.last_scan_at = Some(now);
             Ok(())
         })?;
-        return Ok(ScanReport { source, state: discovery.state, files: 0, parsed: 0, reused: 0, partial: false, error: discovery.error });
+        return Ok(ScanReport {
+            source, state: discovery.state, files: 0, parsed: 0, reused: 0,
+            incremental: 0, bytes_read: 0, partial: false, error: discovery.error,
+        });
     }
     if matches!(discovery.state, SourceState::Unreadable | SourceState::Error) {
         store.update(|data| {
@@ -327,12 +415,17 @@ pub fn scan_source(
             data.last_scan_at = Some(now);
             Ok(())
         })?;
-        return Ok(ScanReport { source, state: discovery.state, files: 0, parsed: 0, reused: 0, partial: true, error: discovery.error });
+        return Ok(ScanReport {
+            source, state: discovery.state, files: 0, parsed: 0, reused: 0,
+            incremental: 0, bytes_read: 0, partial: true, error: discovery.error,
+        });
     }
     let cache = snapshot.cache.get(&source).cloned().unwrap_or_default();
     let mut files = BTreeMap::new();
     let mut parsed_count = 0usize;
     let mut reused_count = 0usize;
+    let mut incremental_count = 0usize;
+    let mut bytes_read_total = 0u64;
     let mut partial = false;
     let mut errors: Vec<String> = Vec::new();
     let mut saw_meta = false;
@@ -347,24 +440,71 @@ pub fn scan_source(
             reused_count += 1;
             continue;
         }
-        match parse_source_file(source, path) {
-            Ok(parsed) => {
-                parsed_count += 1;
-                if parsed.partial { partial = true; }
-                if !parsed.sessions.is_empty() || !parsed.activities.is_empty() { saw_meta = true; }
-                files.insert(key, CachedFile {
-                    stamp, buckets: parsed.buckets, sessions: parsed.sessions,
-                    activities: parsed.activities, partial: parsed.partial,
+        let mut file_read = 0u64;
+        let mut outcome: Option<(ParsedFile, Option<FileCursor>, usize)> = None;
+        if matches!(source, Source::Codex | Source::Dsh)
+            && let Some(prev) = &previous
+            && let Some(cursor) = &prev.cursor
+            && let Some(state) = &cursor.state
+            && let Ok(meta) = fs::metadata(path)
+            && meta.is_file()
+            && let Some(window_read) = verify_cursor(path, cursor, meta.len())
+        {
+            let previous_parsed = ParsedFile {
+                buckets: prev.buckets.clone(),
+                sessions: prev.sessions.clone(),
+                activities: prev.activities.clone(),
+                partial: prev.partial,
+            };
+            let continued = match source {
+                Source::Codex => codex::continue_file(path, cursor.offset, state, &previous_parsed),
+                Source::Dsh => dsh::continue_file(path, cursor.offset, state),
+                _ => None,
+            };
+            if let Some((parsed, new_state, new_offset)) = continued {
+                file_read += window_read + new_offset.saturating_sub(cursor.offset);
+                let new_cursor = make_cursor(path, new_offset, new_state).map(|(cursor, read)| {
+                    file_read += read;
+                    cursor
                 });
+                outcome = Some((parsed, new_cursor, 1));
             }
-            Err(error) => {
-                partial = true;
-                errors.push(error);
-                if let Some(mut previous) = previous {
-                    previous.partial = true;
-                    files.insert(key, previous);
+        }
+        if outcome.is_none() {
+            match parse_source_file(source, path) {
+                Ok(source_file) => {
+                    let parsed = source_file.parsed;
+                    let mut cursor = None;
+                    if let (Some(state), Some(offset)) = (source_file.state, source_file.offset) {
+                        cursor = make_cursor(path, offset, state).map(|(cursor, read)| {
+                            file_read += read;
+                            cursor
+                        });
+                    }
+                    file_read += fs::metadata(path).map_or(0, |meta| meta.len());
+                    outcome = Some((parsed, cursor, 0));
+                }
+                Err(error) => {
+                    partial = true;
+                    errors.push(error);
+                    if let Some(mut previous) = previous {
+                        previous.partial = true;
+                        previous.cursor = None;
+                        files.insert(key.clone(), previous);
+                    }
                 }
             }
+        }
+        if let Some((parsed, cursor, incremental)) = outcome {
+            parsed_count += 1;
+            incremental_count += incremental;
+            bytes_read_total += file_read;
+            if parsed.partial { partial = true; }
+            if !parsed.sessions.is_empty() || !parsed.activities.is_empty() { saw_meta = true; }
+            files.insert(key, CachedFile {
+                stamp, buckets: parsed.buckets, sessions: parsed.sessions,
+                activities: parsed.activities, partial: parsed.partial, cursor,
+            });
         }
     }
     progress(ScanProgress { source: Some(source), done: total, total });
@@ -386,7 +526,11 @@ pub fn scan_source(
     let cutoff = retention_cutoff(now);
     let error_summary = if errors.is_empty() { None } else { Some(errors[0].clone()) };
     let state = discovery.state;
-    let report = ScanReport { source, state, files: total, parsed: parsed_count, reused: reused_count, partial, error: error_summary.clone() };
+    let report = ScanReport {
+        source, state, files: total, parsed: parsed_count, reused: reused_count,
+        incremental: incremental_count, bytes_read: bytes_read_total,
+        partial, error: error_summary.clone(),
+    };
     let coverage = discovery.coverage_start_at;
     store.update(|data| {
         data.cache.insert(source, next_cache);
@@ -504,6 +648,223 @@ mod tests {
         assert_eq!(summary.totals.totals.input_tokens, 10500);
         assert_eq!(summary.totals.totals.conversation_count, 3);
         assert_eq!(summary.details.unwrap().session_count, 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn codex_pad_line(size: usize) -> String {
+        json!({"type":"event_msg","payload":{"type":"noop","pad":"x".repeat(size)}}).to_string()
+    }
+
+    fn dsh_line(value: serde_json::Value) -> String {
+        serde_json::to_string(&value).unwrap() + "\n"
+    }
+
+    #[test]
+    fn codex_cursor_reads_appended_bytes_and_rebuilds_after_truncate_or_replace() {
+        let root = temp_root();
+        let dir = root.join(".codex").join("sessions").join("2026").join("03").join("14");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-03-14T01-15-00-00000000-0000-4000-8000-000000000002.jsonl");
+        let tool = |timestamp: &str, call_id: &str| {
+            json!({
+                "timestamp": timestamp, "type": "response_item",
+                "payload": {"type": "function_call", "name": "exec_command", "call_id": call_id, "arguments": "{}"}
+            }).to_string()
+        };
+        let prefix = [
+            json!({"timestamp":"2026-03-14T01:15:00.000Z","type":"session_meta","payload":{"id":"cursor-session","cwd":"C:\\fixtures\\codex-project"}}).to_string(),
+            json!({"timestamp":"2026-03-14T01:15:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4-codex","current_date":"2026-03-14"}}).to_string(),
+            tool("2026-03-14T01:15:05.000Z", "call-a"),
+            codex_pad_line(40_000),
+            token_count("2026-03-14T01:15:10.000Z", 12000, 8000, 300, 100, 12300, (12000, 8000, 300, 100, 12300)).to_string(),
+        ].join("\n") + "\n";
+        fs::write(&path, &prefix).unwrap();
+        let store = Store::at(root.join("usage"));
+        let env = ScanEnv::sample(&root);
+        let now = time::days_from_civil(2026, 3, 16).unwrap() * time::DAY_SECS + 3600;
+        let spec = QuerySpec {
+            period: Period::Custom, from: Some("2026-03-14".into()), to: Some("2026-03-14".into()),
+            tz: TimeZone::Utc, sources: Vec::new(), model: None, project: None, now,
+        };
+        let first = scan_source(&store, Source::Codex, &env, now, &mut |_| {}).unwrap();
+        assert_eq!((first.parsed, first.reused, first.incremental), (1, 0, 0));
+        let cached = store.load().unwrap().cache.get(&Source::Codex).unwrap().files.values().next().unwrap().clone();
+        assert_eq!(cached.cursor.as_ref().unwrap().offset, prefix.len() as u64);
+        assert_eq!(query::summary(&store.load().unwrap(), &spec).unwrap().totals.totals.total_tokens, 12300);
+
+        let token_append = token_count("2026-03-14T01:15:40.000Z", 16000, 9000, 550, 150, 16550, (4000, 1000, 250, 50, 4250)).to_string();
+        let tool_append = tool("2026-03-14T01:15:45.000Z", "call-b");
+        let append = format!("{token_append}\n{tool_append}\n");
+        let full = format!("{prefix}{append}");
+        fs::write(&path, &full).unwrap();
+        let second = scan_source(&store, Source::Codex, &env, now + 60, &mut |_| {}).unwrap();
+        assert_eq!((second.parsed, second.reused, second.incremental), (1, 0, 1));
+        assert!(second.bytes_read < full.len() as u64, "read {} of {}", second.bytes_read, full.len());
+        let data = store.load().unwrap();
+        let cached = data.cache.get(&Source::Codex).unwrap().files.values().next().unwrap();
+        assert_eq!(cached.cursor.as_ref().unwrap().offset, full.len() as u64);
+        let summary = query::summary(&data, &spec).unwrap();
+        assert_eq!(summary.totals.totals.total_tokens, 16550);
+        assert_eq!(summary.totals.totals.input_tokens, 7000);
+        assert_eq!(summary.totals.totals.conversation_count, 2);
+        assert_eq!(data.details.activities.iter().map(|row| row.calls).sum::<u64>(), 2);
+        let active: f64 = data.details.sessions.iter().map(|row| row.active_seconds).sum();
+        assert!((active - 30.0).abs() < 1e-9, "active {active}");
+
+        let third = scan_source(&store, Source::Codex, &env, now + 120, &mut |_| {}).unwrap();
+        assert_eq!((third.parsed, third.reused, third.incremental), (0, 1, 0));
+        assert_eq!(third.bytes_read, 0);
+        assert_eq!(query::summary(&store.load().unwrap(), &spec).unwrap().totals.totals.total_tokens, 16550);
+
+        // Replayed trailing lines keep the checkpoint dedup and do not bill twice.
+        let duplicate = format!("{full}{token_append}\n{tool_append}\n");
+        fs::write(&path, &duplicate).unwrap();
+        let duplicated = scan_source(&store, Source::Codex, &env, now + 150, &mut |_| {}).unwrap();
+        assert_eq!(duplicated.incremental, 1);
+        let data = store.load().unwrap();
+        let summary = query::summary(&data, &spec).unwrap();
+        assert_eq!(summary.totals.totals.total_tokens, 16550);
+        assert_eq!(summary.totals.totals.conversation_count, 2);
+        assert_eq!(data.details.activities.iter().map(|row| row.calls).sum::<u64>(), 2);
+        let active: f64 = data.details.sessions.iter().map(|row| row.active_seconds).sum();
+        assert!((active - 30.0).abs() < 1e-9, "active {active}");
+
+        // Truncation falls back to a full rebuild and replaces the contribution.
+        fs::write(&path, &prefix).unwrap();
+        let truncated = scan_source(&store, Source::Codex, &env, now + 180, &mut |_| {}).unwrap();
+        assert_eq!((truncated.parsed, truncated.reused, truncated.incremental), (1, 0, 0));
+        assert_eq!(query::summary(&store.load().unwrap(), &spec).unwrap().totals.totals.total_tokens, 12300);
+        let new_append = format!(
+            "{}\n",
+            token_count("2026-03-14T01:15:50.000Z", 14000, 8500, 400, 120, 14420, (2000, 500, 100, 20, 2120))
+        );
+        fs::write(&path, format!("{prefix}{new_append}")).unwrap();
+        let resumed = scan_source(&store, Source::Codex, &env, now + 240, &mut |_| {}).unwrap();
+        assert_eq!(resumed.incremental, 1);
+        let data = store.load().unwrap();
+        let summary = query::summary(&data, &spec).unwrap();
+        assert_eq!(summary.totals.totals.total_tokens, 14420);
+        assert_eq!(summary.totals.totals.input_tokens, 5500);
+
+        // Replacement (larger, different prefix) also rebuilds rather than merging.
+        let replacement = [
+            json!({"timestamp":"2026-03-14T01:15:00.000Z","type":"session_meta","payload":{"id":"replacement-session","cwd":"C:\\fixtures\\other"}}).to_string(),
+            json!({"timestamp":"2026-03-14T01:15:01.000Z","type":"turn_context","payload":{"model":"gpt-replaced","current_date":"2026-03-14"}}).to_string(),
+            codex_pad_line(60_000),
+            token_count("2026-03-14T01:15:10.000Z", 5000, 0, 100, 0, 5100, (5000, 0, 100, 0, 5100)).to_string(),
+        ].join("\n") + "\n";
+        assert!(replacement.len() as u64 > fs::metadata(&path).unwrap().len());
+        fs::write(&path, &replacement).unwrap();
+        let replaced = scan_source(&store, Source::Codex, &env, now + 300, &mut |_| {}).unwrap();
+        assert_eq!((replaced.parsed, replaced.reused, replaced.incremental), (1, 0, 0));
+        let data = store.load().unwrap();
+        let cached = data.cache.get(&Source::Codex).unwrap().files.values().next().unwrap();
+        assert_eq!(cached.cursor.as_ref().unwrap().offset, replacement.len() as u64);
+        assert_eq!(query::summary(&data, &spec).unwrap().totals.totals.total_tokens, 5100);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dsh_seq_cursor_reads_appended_lines_and_skips_duplicate_seq() {
+        let root = temp_root();
+        let dir = root.join(".dsh").join("sessions").join("proj").join("sess");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.v2.jsonl");
+        let base = 1_773_457_200_000i64;
+        let header = serde_json::json!({"type":"session","version":2,"id":"s-inc","cwd":"F:/Work/Inc","isSeeded":false});
+        let model = serde_json::json!({"type":"request/header","seq":1,"time":base-1000,"data":{"header":{"config":{"model":"vendor/dsh-model"}}}});
+        let pad = serde_json::json!({"type":"noop","seq":0,"pad":"x".repeat(30_000)});
+        let first_msg = serde_json::json!({"type":"assistant/message","seq":2,"time":base,"data":{"message":{"id":"m1"},"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":30,"cacheWriteTokens":40,"reasoningTokens":50}}});
+        let prefix = [header, model, pad, first_msg.clone()].into_iter().map(dsh_line).collect::<String>();
+        fs::write(&path, &prefix).unwrap();
+        let store = Store::at(root.join("usage"));
+        let env = ScanEnv::sample(&root);
+        let now = time::days_from_civil(2026, 3, 16).unwrap() * time::DAY_SECS + 3600;
+        let first = scan_source(&store, Source::Dsh, &env, now, &mut |_| {}).unwrap();
+        assert_eq!((first.parsed, first.reused, first.incremental), (1, 0, 0));
+        let cached = store.load().unwrap().cache.get(&Source::Dsh).unwrap().files.values().next().unwrap().clone();
+        assert_eq!(cached.cursor.as_ref().unwrap().offset, prefix.len() as u64);
+        let data = store.load().unwrap();
+        assert_eq!(data.buckets.iter().map(|b| b.totals.total_tokens).sum::<u64>(), 240);
+        assert_eq!(data.details.sessions.iter().map(|r| r.totals.total_tokens).sum::<u64>(), 240);
+
+        // Duplicate seq 2 must not be counted again; seq 4 is a live event 60s later.
+        let second_msg = serde_json::json!({"type":"assistant/message","seq":4,"time":base+60_000,"data":{"message":{"id":"m2"},"usage":{"inputTokens":10,"outputTokens":5,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0}}});
+        let append = format!("{}{}", dsh_line(first_msg), dsh_line(second_msg));
+        let full = format!("{prefix}{append}");
+        fs::write(&path, &full).unwrap();
+        let second = scan_source(&store, Source::Dsh, &env, now + 60, &mut |_| {}).unwrap();
+        assert_eq!((second.parsed, second.reused, second.incremental), (1, 0, 1));
+        assert!(second.bytes_read < full.len() as u64, "read {} of {}", second.bytes_read, full.len());
+        let data = store.load().unwrap();
+        let cached = data.cache.get(&Source::Dsh).unwrap().files.values().next().unwrap();
+        assert_eq!(cached.cursor.as_ref().unwrap().offset, full.len() as u64);
+        assert_eq!(data.buckets.iter().map(|b| b.totals.total_tokens).sum::<u64>(), 255);
+        assert_eq!(data.buckets.iter().map(|b| b.totals.conversation_count).sum::<u64>(), 2);
+        assert_eq!(data.details.sessions.iter().map(|r| r.totals.total_tokens).sum::<u64>(), 255);
+        let active: f64 = data.details.sessions.iter().map(|r| r.active_seconds).sum();
+        assert!((active - 60.0).abs() < 1e-9, "active {active}");
+
+        let third = scan_source(&store, Source::Dsh, &env, now + 120, &mut |_| {}).unwrap();
+        assert_eq!((third.parsed, third.reused, third.incremental), (0, 1, 0));
+        assert_eq!(store.load().unwrap().buckets.iter().map(|b| b.totals.total_tokens).sum::<u64>(), 255);
+
+        fs::write(&path, &prefix).unwrap();
+        let truncated = scan_source(&store, Source::Dsh, &env, now + 180, &mut |_| {}).unwrap();
+        assert_eq!((truncated.parsed, truncated.reused, truncated.incremental), (1, 0, 0));
+        let data = store.load().unwrap();
+        assert_eq!(data.buckets.iter().map(|b| b.totals.total_tokens).sum::<u64>(), 240);
+        assert_eq!(data.details.sessions.iter().map(|r| r.active_seconds).sum::<f64>(), 0.0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dsh_inherited_seed_excluded_from_totals_and_details_across_appends() {
+        let root = temp_root();
+        let dir = root.join(".dsh").join("sessions").join("proj").join("seed");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.v2.jsonl");
+        let base = 1_773_457_200_000i64;
+        let header = serde_json::json!({"type":"session","version":2,"id":"s-seed","cwd":"C:\\Work\\Seed","isSeeded":true,"seedLength":3});
+        let seed_tool = serde_json::json!({"type":"tool/call","seq":1,"time":base,"data":{"name":"inherited_tool","callId":"x0"}});
+        let seed_msg = serde_json::json!({"type":"assistant/message","seq":2,"time":base,"data":{"model":"vendor/parent-model","usage":{"inputTokens":999,"outputTokens":1}}});
+        let prefix = [header, seed_tool, seed_msg].into_iter().map(dsh_line).collect::<String>();
+        fs::write(&path, &prefix).unwrap();
+        let store = Store::at(root.join("usage"));
+        let env = ScanEnv::sample(&root);
+        let now = time::days_from_civil(2026, 3, 16).unwrap() * time::DAY_SECS + 3600;
+        let first = scan_source(&store, Source::Dsh, &env, now, &mut |_| {}).unwrap();
+        assert_eq!((first.parsed, first.incremental), (1, 0));
+        let data = store.load().unwrap();
+        assert_eq!(data.buckets.iter().map(|b| b.totals.total_tokens).sum::<u64>(), 0);
+        assert!(data.details.sessions.is_empty());
+        assert!(data.details.activities.is_empty());
+        assert!(data.cache.get(&Source::Dsh).unwrap().files.values().next().unwrap().cursor.is_some());
+
+        let end_seed = serde_json::json!({"type":"session/end-seed","seq":3,"time":base+1,"data":{"inherited":true}});
+        let live = serde_json::json!({"type":"assistant/message","seq":5,"time":base+4,"data":{"message":{"id":"ok"},"model":"vendor/current-model","usage":{"inputTokens":11,"outputTokens":2,"cacheReadTokens":3,"cacheWriteTokens":4,"reasoningTokens":5}}});
+        let tool = serde_json::json!({"type":"tool/call","seq":6,"time":base+4,"data":{"name":"read","callId":"oktool"}});
+        let append = [end_seed, live, tool].into_iter().map(dsh_line).collect::<String>();
+        fs::write(&path, format!("{prefix}{append}")).unwrap();
+        let second = scan_source(&store, Source::Dsh, &env, now + 60, &mut |_| {}).unwrap();
+        assert_eq!((second.parsed, second.incremental), (1, 1));
+        let data = store.load().unwrap();
+        let bucket_total: u64 = data.buckets.iter().map(|b| b.totals.total_tokens).sum();
+        let detail_total: u64 = data.details.sessions.iter().map(|r| r.totals.total_tokens).sum();
+        assert_eq!(bucket_total, 25);
+        assert_eq!(detail_total, 25);
+        assert_eq!(data.details.activities.len(), 1);
+        assert_eq!(data.details.activities[0].name, "read");
+        assert_eq!(data.details.activities[0].project_name, "Seed");
+        assert_eq!(data.details.sessions[0].project_name, "Seed");
+
+        let inherited_flag = serde_json::json!({"type":"assistant/message","seq":7,"time":base+5,"data":{"inherited":true,"usage":{"inputTokens":777,"outputTokens":1}}});
+        fs::write(&path, format!("{prefix}{append}{}", dsh_line(inherited_flag))).unwrap();
+        let third = scan_source(&store, Source::Dsh, &env, now + 120, &mut |_| {}).unwrap();
+        assert_eq!((third.parsed, third.incremental), (1, 1));
+        let data = store.load().unwrap();
+        assert_eq!(data.buckets.iter().map(|b| b.totals.total_tokens).sum::<u64>(), 25);
+        assert_eq!(data.details.sessions.iter().map(|r| r.totals.total_tokens).sum::<u64>(), 25);
         let _ = fs::remove_dir_all(root);
     }
 

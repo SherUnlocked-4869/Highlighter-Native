@@ -41,8 +41,23 @@ impl From<std::io::Error> for StoreError {
     fn from(_: std::io::Error) -> Self { StoreError::Io }
 }
 
+/// Incremental parser cursor for one append-only plain-text source log.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileCursor {
+    /// Consumed newline-terminated prefix length in bytes.
+    pub offset: u64,
+    /// Digests of the head, middle and tail verification windows of the prefix.
+    pub head: String,
+    pub mid: String,
+    pub tail: String,
+    /// Source-specific parser continuation state.
+    pub state: Option<serde_json::Value>,
+}
+
 /// Per-file parser cache. A file is reparsed only when its size or mtime
-/// changes, and its contribution is replaced (never added twice).
+/// changes, and its contribution is replaced (never added twice). Append-only
+/// plain JSONL sources also keep a cursor so only appended bytes are parsed.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CachedFile {
@@ -51,6 +66,7 @@ pub struct CachedFile {
     pub sessions: Vec<SessionBucket>,
     pub activities: Vec<ActivityRow>,
     pub partial: bool,
+    pub cursor: Option<FileCursor>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

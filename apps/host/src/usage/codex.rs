@@ -4,13 +4,14 @@
 #![allow(dead_code)]
 
 use super::details::{stable_id, ActivityRow, SessionBucket};
-use super::scan::ParsedFile;
+use super::scan::{ParsedFile, ParsedSource};
 use super::time;
 use super::types::{Bucket, Source, Totals};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 const MAX_USAGE_BASELINES: usize = 32;
@@ -270,7 +271,8 @@ fn rollout_date_from_path(path: &str) -> Option<String> {
 // Codex model attribution (codex-model-attribution.js).
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct ModelState {
     selected: Option<String>,
     effective: Option<String>,
@@ -391,7 +393,7 @@ fn is_codex_turn_end_event(obj: &Value) -> bool {
 // Cumulative token usage state (codex-token-usage.js).
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Usage {
     input: u64,
     cached: u64,
@@ -479,7 +481,8 @@ fn diff_usage(total: Usage, previous: Usage) -> Usage {
 
 fn totals_reset(total: Usage, previous: Usage) -> bool { total.total < previous.total }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct DeltaState {
     last_total: Option<Usage>,
     baselines: Vec<Usage>,
@@ -623,6 +626,7 @@ fn extract_token_usage_record(obj: &Value) -> Option<UsageRecord> {
     Some(UsageRecord { usage, timestamp, response_id })
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct CompactionCandidate {
     response_id: String,
     bucket_start: i64,
@@ -630,12 +634,14 @@ struct CompactionCandidate {
     delta: Usage,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct CompactionState {
     candidate: CompactionCandidate,
     compacted: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct UsageRecordState {
     saw_token_count: bool,
     unmatched_record: bool,
@@ -712,6 +718,25 @@ struct BucketScanner {
     partial: bool,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct BucketCheckpoint {
+    model_state: ModelState,
+    model: Option<String>,
+    service_tier: Option<String>,
+    delta: DeltaState,
+    record_state: UsageRecordState,
+    record_ids: Vec<String>,
+    seen_events: Vec<String>,
+    session_key: String,
+    rollout_date: Option<String>,
+    current_date: Option<String>,
+    is_forked: bool,
+    replay_prefix_active: bool,
+    prev_forked_token_ms: Option<i64>,
+    partial: bool,
+}
+
 impl BucketScanner {
     fn new(session_key: String, rollout_date: Option<String>) -> Self {
         Self {
@@ -730,6 +755,45 @@ impl BucketScanner {
             prev_forked_token_ms: None,
             buckets: BTreeMap::new(),
             partial: false,
+        }
+    }
+
+    fn checkpoint(&self) -> BucketCheckpoint {
+        BucketCheckpoint {
+            model_state: self.model_state.clone(),
+            model: self.model.clone(),
+            service_tier: self.service_tier.clone(),
+            delta: self.delta.clone(),
+            record_state: self.record_state.clone(),
+            record_ids: self.record_ids.iter().cloned().collect(),
+            seen_events: self.seen_events.iter().cloned().collect(),
+            session_key: self.session_key.clone(),
+            rollout_date: self.rollout_date.clone(),
+            current_date: self.current_date.clone(),
+            is_forked: self.is_forked,
+            replay_prefix_active: self.replay_prefix_active,
+            prev_forked_token_ms: self.prev_forked_token_ms,
+            partial: self.partial,
+        }
+    }
+
+    fn from_checkpoint(state: BucketCheckpoint, buckets: BTreeMap<(i64, String), Totals>) -> Self {
+        Self {
+            model_state: state.model_state,
+            model: state.model,
+            service_tier: state.service_tier,
+            delta: state.delta,
+            record_state: state.record_state,
+            record_ids: state.record_ids.into_iter().collect(),
+            seen_events: state.seen_events.into_iter().collect(),
+            session_key: state.session_key,
+            rollout_date: state.rollout_date,
+            current_date: state.current_date,
+            is_forked: state.is_forked,
+            replay_prefix_active: state.replay_prefix_active,
+            prev_forked_token_ms: state.prev_forked_token_ms,
+            buckets,
+            partial: state.partial,
         }
     }
 
@@ -891,7 +955,8 @@ fn is_forked_replay_token(is_forked: bool, rollout_date: Option<&str>, current_d
 // Detail scanner (usage-detail-scan.js Codex branch).
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct DetailContext {
     session: String,
     project: String,
@@ -900,6 +965,7 @@ struct DetailContext {
     model: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct DetailBucketAccum {
     session: String,
     title: String,
@@ -914,6 +980,7 @@ struct DetailBucketAccum {
     times: Vec<i64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct DetailCallAccum {
     session: String,
     project: String,
@@ -942,6 +1009,31 @@ struct DetailScanner {
     partial: bool,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct DetailCheckpoint {
+    context: DetailContext,
+    model_state: ModelState,
+    seen_header: bool,
+    cumulative: Option<[u64; 6]>,
+    fork_cutoff_ms: Option<i64>,
+    session_titles: HashMap<String, String>,
+    buckets: Vec<DetailBucketAccum>,
+    calls: Vec<DetailCallAccum>,
+    call_ids: HashSet<(String, String, String, String)>,
+    records: usize,
+    partial: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Checkpoint {
+    bucket: BucketCheckpoint,
+    detail: DetailCheckpoint,
+    line_number: usize,
+    partial: bool,
+}
+
 impl DetailScanner {
     fn new(fallback_session: String) -> Self {
         Self {
@@ -964,6 +1056,79 @@ impl DetailScanner {
             call_ids: HashSet::new(),
             records: 0,
             partial: false,
+        }
+    }
+
+    fn checkpoint(&self) -> DetailCheckpoint {
+        DetailCheckpoint {
+            context: self.context.clone(),
+            model_state: self.model_state.clone(),
+            seen_header: self.seen_header,
+            cumulative: self.cumulative,
+            fork_cutoff_ms: self.fork_cutoff_ms,
+            session_titles: self.session_titles.clone(),
+            buckets: self.buckets.iter().map(|row| DetailBucketAccum {
+                session: row.session.clone(),
+                title: row.title.clone(),
+                project: row.project.clone(),
+                project_name: row.project_name.clone(),
+                model: row.model.clone(),
+                hour_start: row.hour_start,
+                first_ms: row.first_ms,
+                last_ms: row.last_ms,
+                active_seconds: row.active_seconds,
+                totals: row.totals,
+                times: row.times.clone(),
+            }).collect(),
+            calls: self.calls.iter().map(|row| DetailCallAccum {
+                session: row.session.clone(),
+                project: row.project.clone(),
+                project_name: row.project_name.clone(),
+                model: row.model.clone(),
+                hour_start: row.hour_start,
+                kind: row.kind.clone(),
+                name: row.name.clone(),
+                calls: row.calls,
+                last_ms: row.last_ms,
+            }).collect(),
+            call_ids: self.call_ids.clone(),
+            records: self.records,
+            partial: self.partial,
+        }
+    }
+
+    fn from_checkpoint(state: DetailCheckpoint) -> Self {
+        let mut bucket_index = HashMap::new();
+        for (index, row) in state.buckets.iter().enumerate() {
+            bucket_index.insert(
+                (row.session.clone(), row.project.clone(), row.model.clone(), row.hour_start),
+                index,
+            );
+        }
+        let mut call_index = HashMap::new();
+        for (index, row) in state.calls.iter().enumerate() {
+            call_index.insert(
+                (
+                    row.session.clone(), row.project.clone(), row.model.clone(),
+                    row.hour_start, row.kind.clone(), row.name.clone(),
+                ),
+                index,
+            );
+        }
+        Self {
+            context: state.context,
+            model_state: state.model_state,
+            seen_header: state.seen_header,
+            cumulative: state.cumulative,
+            fork_cutoff_ms: state.fork_cutoff_ms,
+            session_titles: state.session_titles,
+            buckets: state.buckets,
+            bucket_index,
+            calls: state.calls,
+            call_index,
+            call_ids: state.call_ids,
+            records: state.records,
+            partial: state.partial,
         }
     }
 
@@ -1457,25 +1622,14 @@ fn read_log_bytes(path: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-pub fn parse_file(path: &Path) -> Result<ParsedFile, String> {
-    let meta = fs::metadata(path).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?;
-    if !meta.is_file() { return Err("Codex 会话文件不是普通文件".to_owned()); }
-    if !is_compressed(path) && meta.len() > MAX_LOG_BYTES as u64 {
-        return Ok(ParsedFile { partial: true, ..Default::default() });
-    }
-    let bytes = read_log_bytes(path)?;
-    if bytes.len() > MAX_LOG_BYTES {
-        return Ok(ParsedFile { partial: true, ..Default::default() });
-    }
-    let mut partial = bytes.len() > DETAIL_FILE_LIMIT;
-    let path_text = path.to_string_lossy().into_owned();
-    let session_key = codex_session_id_from_path(&path_text).unwrap_or_else(|| path_text.clone());
-    let rollout_date = rollout_date_from_path(&path_text);
-    let mut bucket = BucketScanner::new(session_key, rollout_date);
-    let mut detail = DetailScanner::new(session_id(&path_text));
-
+fn scan_lines(
+    bytes: &[u8],
+    mut line_number: usize,
+    partial: &mut bool,
+    bucket: &mut BucketScanner,
+    detail: &mut DetailScanner,
+) -> usize {
     let mut start = 0usize;
-    let mut line_number = 0usize;
     while start < bytes.len() {
         let end = match bytes[start..].iter().position(|byte| *byte == b'\n') {
             Some(offset) => start + offset,
@@ -1492,23 +1646,127 @@ pub fn parse_file(path: &Path) -> Result<ParsedFile, String> {
             bucket.on_malformed_line(terminated);
             continue;
         }
-        if content.len() > DETAIL_RECORD_LIMIT { partial = true; }
+        if content.len() > DETAIL_RECORD_LIMIT { *partial = true; }
         match serde_json::from_slice::<Value>(content) {
             Ok(value) => {
                 bucket.ingest(&value);
                 detail.ingest(&value, line_number);
             }
             Err(_) => {
-                partial = true;
+                *partial = true;
                 bucket.on_malformed_line(terminated);
             }
         }
     }
+    line_number
+}
 
+fn checkpoint(
+    bucket: &BucketScanner,
+    detail: &DetailScanner,
+    line_number: usize,
+    partial: bool,
+) -> Checkpoint {
+    Checkpoint {
+        bucket: bucket.checkpoint(),
+        detail: detail.checkpoint(),
+        line_number,
+        partial,
+    }
+}
+
+pub(crate) fn parse_for_scan(path: &Path) -> Result<ParsedSource, String> {
+    let meta = fs::metadata(path).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?;
+    if !meta.is_file() { return Err("Codex 会话文件不是普通文件".to_owned()); }
+    if !is_compressed(path) && meta.len() > MAX_LOG_BYTES as u64 {
+        return Ok(ParsedSource {
+            parsed: ParsedFile { partial: true, ..Default::default() },
+            state: None,
+            offset: None,
+        });
+    }
+    let bytes = read_log_bytes(path)?;
+    if bytes.len() > MAX_LOG_BYTES {
+        return Ok(ParsedSource {
+            parsed: ParsedFile { partial: true, ..Default::default() },
+            state: None,
+            offset: None,
+        });
+    }
+    let mut partial = bytes.len() > DETAIL_FILE_LIMIT;
+    let path_text = path.to_string_lossy().into_owned();
+    let session_key = codex_session_id_from_path(&path_text).unwrap_or_else(|| path_text.clone());
+    let rollout_date = rollout_date_from_path(&path_text);
+    let mut bucket = BucketScanner::new(session_key, rollout_date);
+    let mut detail = DetailScanner::new(session_id(&path_text));
+    let line_number = scan_lines(&bytes, 0, &mut partial, &mut bucket, &mut detail);
     partial |= bucket.partial || detail.partial;
+    let eligible = !is_compressed(path) && bytes.last() == Some(&b'\n');
+    let state = eligible
+        .then(|| serde_json::to_value(checkpoint(&bucket, &detail, line_number, partial)).ok())
+        .flatten();
+    let offset = eligible.then_some(bytes.len() as u64);
     let buckets = bucket.finish();
     let (sessions, activities) = detail.finish();
-    Ok(ParsedFile { buckets, sessions, activities, partial })
+    Ok(ParsedSource {
+        parsed: ParsedFile { buckets, sessions, activities, partial },
+        state,
+        offset,
+    })
+}
+
+/// Continue a plain JSONL file from the previous consumed byte offset. Returns
+/// None when the tail is not a complete appended line or the checkpoint is
+/// unusable, so the caller rebuilds the whole file contribution instead.
+pub(crate) fn continue_file(
+    path: &Path,
+    offset: u64,
+    state: &Value,
+    previous: &ParsedFile,
+) -> Option<(ParsedFile, Value, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() <= offset || meta.len() > MAX_LOG_BYTES as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty()
+        || bytes.last() != Some(&b'\n')
+        || offset.checked_add(bytes.len() as u64)? != meta.len()
+    {
+        return None;
+    }
+    let saved: Checkpoint = serde_json::from_value(state.clone()).ok()?;
+    let mut buckets: BTreeMap<(i64, String), Totals> = BTreeMap::new();
+    for bucket in &previous.buckets {
+        if bucket.source == Source::Codex {
+            buckets
+                .entry((bucket.hour_start, bucket.model.clone()))
+                .or_default()
+                .add(&bucket.totals);
+        }
+    }
+    let mut bucket = BucketScanner::from_checkpoint(saved.bucket, buckets);
+    let mut detail = DetailScanner::from_checkpoint(saved.detail);
+    let mut partial = saved.partial;
+    let line_number = scan_lines(&bytes, saved.line_number, &mut partial, &mut bucket, &mut detail);
+    partial |= bucket.partial || detail.partial;
+    let new_offset = offset + bytes.len() as u64;
+    let next = checkpoint(&bucket, &detail, line_number, partial);
+    let state = serde_json::to_value(next).ok()?;
+    let buckets = bucket.finish();
+    let (sessions, activities) = detail.finish();
+    Some((
+        ParsedFile { buckets, sessions, activities, partial },
+        state,
+        new_offset,
+    ))
+}
+
+pub fn parse_file(path: &Path) -> Result<ParsedFile, String> {
+    parse_for_scan(path).map(|source| source.parsed)
 }
 
 pub fn read_titles(path: &Path) -> Result<BTreeMap<String, String>, String> {
