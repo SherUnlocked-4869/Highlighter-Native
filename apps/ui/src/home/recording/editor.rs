@@ -271,6 +271,9 @@ impl Page {
             return panel;
         }
         let mut colors = row().child(note("背景"));
+        let selected = style
+            .custom_color
+            .unwrap_or(host_recording::Presentation::COLORS[style.background]);
         for (i, color) in host_recording::Presentation::COLORS.into_iter().enumerate() {
             colors = colors.child(
                 div()
@@ -278,12 +281,12 @@ impl Page {
                     .role(Role::Button)
                     .tab_index(0)
                     .aria_label(format!("#{color:06X}"))
-                    .aria_selected(i == style.background)
+                    .aria_selected(color == selected)
                     .cursor_pointer()
                     .rounded_md()
                     .border_1()
                     .p(px(2.))
-                    .border_color(rgb(if i == style.background {
+                    .border_color(rgb(if color == selected {
                         0x1670d2
                     } else {
                         0xd7e1ec
@@ -296,10 +299,37 @@ impl Page {
                             .bg(gpui::rgb(color)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.adjust_frame(|c| c.background = i, cx)
+                        this.adjust_frame(
+                            |c| {
+                                c.background = i;
+                                c.custom_color = None;
+                            },
+                            cx,
+                        )
                     })),
             );
         }
+        colors = colors
+            .child(
+                control("custom-bg", "自定义颜色", style.custom_color.is_some())
+                    .tab_index(0)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if let Some(color) = handle(w).and_then(|owner| {
+                            highlighter_host::settings::pick_accent(owner, selected)
+                        }) {
+                            this.adjust_frame(|c| c.custom_color = Some(color), cx);
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .size(px(16.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(0xd7e1ec))
+                    .bg(gpui::rgb(selected)),
+            )
+            .child(note(format!("#{selected:06X}")));
         panel = panel.child(colors);
         for (field, label, value, limit) in [
             ("frame-padding", "边距", style.padding, 20u32),

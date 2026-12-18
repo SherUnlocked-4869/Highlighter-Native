@@ -141,6 +141,7 @@ impl Default for ExportOptions {
 pub struct Presentation {
     pub enabled: bool,
     pub background: usize,
+    pub custom_color: Option<u32>,
     pub padding: u32,
     pub radius: u32,
     pub shadow: bool,
@@ -151,6 +152,7 @@ impl Default for Presentation {
         Self {
             enabled: false,
             background: 0,
+            custom_color: None,
             padding: 8,
             radius: 12,
             shadow: true,
@@ -161,7 +163,10 @@ impl Default for Presentation {
 impl Presentation {
     pub const COLORS: [u32; 4] = [0x0f1115, 0x1e1e1e, 0xf5f2ea, 0x0a2540];
     pub fn valid(self) -> bool {
-        self.padding <= 20 && self.radius <= 24 && self.background < Self::COLORS.len()
+        self.padding <= 20
+            && self.radius <= 24
+            && self.background < Self::COLORS.len()
+            && self.custom_color.is_none_or(|c| c <= 0xffffff)
     }
     fn content_percent(self) -> u32 {
         if self.enabled {
@@ -183,7 +188,7 @@ impl Presentation {
             return String::new();
         }
         let k = self.content_percent();
-        let color = Self::COLORS[self.background];
+        let color = self.custom_color.unwrap_or(Self::COLORS[self.background]);
         let pad = format!(
             ",format=rgba,pad='round(iw*50/{k})*2':'round(ih*50/{k})*2':(ow-iw)/2:(oh-ih)/2:color=0x{color:06x}"
         );

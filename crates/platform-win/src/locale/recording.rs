@@ -1,6 +1,7 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "自定义颜色" => ("Custom color", "自訂顏色"),
         "局部放大" => ("Zooms", "局部放大"),
         "局部放大参数无效" => ("Invalid zoom settings", "局部放大參數無效"),
         "无法获取源帧率，请选择 30 或 60 FPS" => ("Source frame rate unavailable. Choose 30 or 60 FPS.", "無法取得來源影格率，請選擇 30 或 60 FPS"),
