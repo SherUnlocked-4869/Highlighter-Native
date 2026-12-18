@@ -1574,6 +1574,7 @@ pub fn start_player(
     playing: bool,
     end_ms: u64,
     audio: Option<&ExportAudio>,
+    canvas: Presentation,
 ) -> Result<PlayerSession, &'static str> {
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
@@ -1613,6 +1614,7 @@ pub fn start_player(
     command.args(["-map", "0:v:0", "-an"]);
     let scale =
         format!("scale=min(iw\\,{width}):min(ih\\,720):force_original_aspect_ratio=decrease");
+    let scale = format!("{scale}{}", canvas.filter());
     if playing {
         command
             .args(["-t", &duration, "-vf"])

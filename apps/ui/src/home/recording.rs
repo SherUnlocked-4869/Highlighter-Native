@@ -1205,8 +1205,16 @@ impl Page {
             .timeline
             .selected()
             .map_or(player.duration_ms, |c| c.end);
-        match host_recording::start_player(&path, seek, 12, 960, player.playing, end, Some(&audio))
-        {
+        match host_recording::start_player(
+            &path,
+            seek,
+            12,
+            960,
+            player.playing,
+            end,
+            Some(&audio),
+            player.options.canvas,
+        ) {
             Ok(session) => player.session = Some(session),
             Err(message) => {
                 player.loading = false;

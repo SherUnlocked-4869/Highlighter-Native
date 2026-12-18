@@ -238,6 +238,124 @@ impl Page {
         panel
     }
 
+    fn canvas_panel(&self, p: &PlayerState, cx: &mut Context<Self>) -> Div {
+        let style = p.options.canvas;
+        let mut panel = toolbar::group()
+            .py(px(14.))
+            .gap(px(9.))
+            .min_w_0()
+            .child(
+                row()
+                    .child(title("演示增强").text_size(px(15.)))
+                    .child(div().flex_1())
+                    .child(
+                        control("frame-default", "恢复默认", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.adjust_frame(|c| *c = Default::default(), cx);
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                row()
+                    .child(
+                        switch("frame-on", "背景画布", style.enabled)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_frame(|c| c.enabled = !c.enabled, cx)
+                            })),
+                    )
+                    .child(note("背景画布")),
+            );
+        if !style.enabled {
+            return panel;
+        }
+        let mut colors = row().child(note("背景"));
+        for (i, color) in host_recording::Presentation::COLORS.into_iter().enumerate() {
+            colors = colors.child(
+                div()
+                    .id(("frame-color", i))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(format!("#{color:06X}"))
+                    .aria_selected(i == style.background)
+                    .cursor_pointer()
+                    .rounded_md()
+                    .border_1()
+                    .p(px(2.))
+                    .border_color(rgb(if i == style.background {
+                        0x1670d2
+                    } else {
+                        0xd7e1ec
+                    }))
+                    .child(div().w(px(33.)).h(px(20.)).rounded_sm().bg(rgb(color)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.adjust_frame(|c| c.background = i, cx)
+                    })),
+            );
+        }
+        panel = panel.child(colors);
+        for (field, label, value, limit) in [
+            ("frame-padding", "边距", style.padding, 20u32),
+            ("frame-radius", "圆角", style.radius, 24u32),
+        ] {
+            let percent = field == "frame-padding";
+            let suffix = if percent { "%" } else { " px" };
+            panel = panel.child(
+                row().child(note(label)).child(
+                    Self::option_control_owned(field, format!("{value}{suffix}"))
+                        .w(px(100.))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            let values = (0..=limit)
+                                .map(|n| format!("{n}{suffix}"))
+                                .collect::<Vec<_>>();
+                            let labels = values.iter().map(String::as_str).collect::<Vec<_>>();
+                            if let Some(i) = toolbar::choose(&labels, value as usize, w) {
+                                this.adjust_frame(
+                                    |c| {
+                                        if percent {
+                                            c.padding = i as u32;
+                                        } else {
+                                            c.radius = i as u32;
+                                        }
+                                    },
+                                    cx,
+                                );
+                            }
+                        })),
+                ),
+            );
+        }
+        panel.child(
+            row()
+                .child(
+                    switch("frame-shadow", "阴影", style.shadow)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.adjust_frame(|c| c.shadow = !c.shadow, cx)
+                        })),
+                )
+                .child(note("阴影")),
+        )
+    }
+
+    fn adjust_frame(
+        &mut self,
+        update: impl FnOnce(&mut host_recording::Presentation),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.player.as_mut() else {
+            return;
+        };
+        let before = p.options.canvas;
+        update(&mut p.options.canvas);
+        if p.options.canvas != before {
+            p.changed();
+            let position = player_position(p);
+            self.player_seek_to(position, cx);
+        }
+    }
+
     fn annotations_panel(&self, p: &PlayerState, cx: &mut Context<Self>) -> Div {
         let mut panel = toolbar::group()
             .py(px(14.))
@@ -540,7 +658,7 @@ impl Page {
             .grid_cols(if width >= 670. { 2 } else { 1 })
             .gap(px(10.))
             .child(self.export_panel(p, cx))
-            .child(self.track_panel(p, cx));
+            .child(self.canvas_panel(p, cx));
         body.child(stage)
             .child(transport)
             .when_some(p.error.as_ref(), |d, e| {
@@ -548,6 +666,7 @@ impl Page {
             })
             .child(self.timeline_panel(p, cx))
             .child(cards)
+            .child(self.track_panel(p, cx))
             .child(self.spot("内置播放器", self.annotations_panel(p, cx)))
             .child(self.idle_panel(p, cx))
     }

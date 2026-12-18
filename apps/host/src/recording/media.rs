@@ -31,6 +31,7 @@ pub fn valid_clips(clips: &[Clip], duration: u64) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportOptions {
+    pub canvas: Presentation,
     pub format: String,
     pub edge: u32,
     pub quality: usize,
@@ -42,6 +43,7 @@ pub struct ExportOptions {
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
+            canvas: Presentation::default(),
             format: "mp4".into(),
             edge: 0,
             quality: 0,
@@ -52,10 +54,85 @@ impl Default for ExportOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Presentation {
+    pub enabled: bool,
+    pub background: usize,
+    pub padding: u32,
+    pub radius: u32,
+    pub shadow: bool,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            background: 0,
+            padding: 8,
+            radius: 12,
+            shadow: true,
+        }
+    }
+}
+
+impl Presentation {
+    pub const COLORS: [u32; 4] = [0x0f1115, 0x1e1e1e, 0xf5f2ea, 0x0a2540];
+    pub fn valid(self) -> bool {
+        self.padding <= 20 && self.radius <= 24 && self.background < Self::COLORS.len()
+    }
+    fn content_percent(self) -> u32 {
+        if self.enabled {
+            100 - self.padding.min(20) * 2
+        } else {
+            100
+        }
+    }
+    fn expand(self, v: u32) -> u32 {
+        let k = u64::from(self.content_percent());
+        ((u64::from(v) * 50 + k / 2) / k * 2).min(u64::from(u32::MAX)) as u32
+    }
+
+    // Use exactly the same frame treatment on the scaled preview and export.
+    // Compute the corner mask and soft shadow once on the first frame. Overlay
+    // repeats the matte; it does not re-evaluate per-pixel math for every frame.
+    pub(super) fn filter(self) -> String {
+        if !self.enabled || !self.valid() {
+            return String::new();
+        }
+        let k = self.content_percent();
+        let color = Self::COLORS[self.background];
+        let pad = format!(
+            ",format=rgba,pad='round(iw*50/{k})*2':'round(ih*50/{k})*2':(ow-iw)/2:(oh-ih)/2:color=0x{color:06x}"
+        );
+        if self.radius == 0 && (!self.shadow || self.padding == 0) {
+            return pad;
+        }
+        let radius = self.radius;
+        let distance = format!(
+            "st(0,min(min(W,H)*{k}/200,W*{k}*{radius}/128000));st(1,abs(X+0.5-W/2)-W*{k}/200+ld(0));st(2,abs(Y+0.5-H/2)-H*{k}/200+ld(0));st(3,hypot(max(ld(1),0),max(ld(2),0))+min(max(ld(1),ld(2)),0)-ld(0))"
+        );
+        let channel = |v: u32| {
+            if self.shadow && self.padding > 0 {
+                format!("'{distance};{v}*(1-0.34*exp(-max(0,ld(3))/max(1,W/100)))'")
+            } else {
+                v.to_string()
+            }
+        };
+        let red = channel(color >> 16);
+        let green = channel((color >> 8) & 255);
+        let blue = channel(color & 255);
+        format!(
+            "{pad},split[base][seed];[seed]trim=end_frame=1,format=gbrap,geq=r={red}:g={green}:b={blue}:a='{distance};255*clip(ld(3)+0.5,0,1)'[rim];[base][rim]overlay=eof_action=repeat:format=auto"
+        )
+    }
+}
+
 impl ExportOptions {
     pub fn valid(&self) -> bool {
         matches!(self.format.as_str(), "mp4" | "webm" | "gif")
             && matches!(self.edge, 0 | 1920 | 1280 | 854)
+            && self.canvas.valid()
             && self.quality <= 2
             && matches!(self.fps, 0 | 30 | 60)
             && matches!(self.gif_fps, 10 | 15 | 20)
@@ -80,7 +157,7 @@ impl ExportOptions {
             return None;
         }
         let edge = if self.format == "gif" {
-            self.gif_edge
+            self.gif_edge * self.canvas.content_percent() / 100
         } else {
             self.edge
         };
@@ -93,7 +170,10 @@ impl ExportOptions {
             };
             ((u64::from(v) * u64::from(cap) / u64::from(longest)) as u32 / 2 * 2).max(2)
         };
-        Some((size(width), size(height)))
+        Some((
+            self.canvas.expand(size(width)),
+            self.canvas.expand(size(height)),
+        ))
     }
 
     pub(super) fn crf(&self) -> &'static str {
@@ -106,7 +186,11 @@ impl ExportOptions {
 
     pub(super) fn video_filter(&self) -> String {
         let gif = self.format == "gif";
-        let edge = if gif { self.gif_edge } else { self.edge };
+        let edge = if gif {
+            self.gif_edge * self.canvas.content_percent() / 100
+        } else {
+            self.edge
+        };
         let fps = if gif { self.gif_fps } else { self.fps };
         let mut chain = String::new();
         if fps > 0 {
@@ -118,6 +202,7 @@ impl ExportOptions {
             format!("min(1,{edge}/max(iw,ih))")
         };
         chain.push_str(&format!("scale='max(2,trunc(iw*{factor}/2)*2)':'max(2,trunc(ih*{factor}/2)*2)':flags=lanczos,setsar=1"));
+        chain.push_str(&self.canvas.filter());
         if gif {
             // Per-frame palettes avoid buffering an entire minute at 1280px.
             chain.push_str(",split[frames][colors];[colors]palettegen=stats_mode=single[pal];[frames][pal]paletteuse=new=1");

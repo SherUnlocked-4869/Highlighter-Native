@@ -1,6 +1,13 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "演示增强" => ("Presentation", "簡報增強"),
+        "背景画布" => ("Background frame", "背景畫布"),
+        "边距" => ("Padding", "邊距"),
+        "圆角" => ("Corner radius", "圓角"),
+        "阴影" => ("Shadow", "陰影"),
+        "背景" => ("Background", "背景"),
+        "恢复默认" => ("Reset", "還原預設"),
         "右键退出绘制" => ("Right-click to exit", "右鍵結束繪製"),
         "无法打开标注层" => ("Cannot draw", "無法開啟標註層"),
         "贴出当前帧" => ("Pin current frame", "貼出目前影格"),
