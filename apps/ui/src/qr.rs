@@ -57,6 +57,7 @@ pub(super) fn launch() {
                     ResultView {
                         focus,
                         loading: true,
+                        waiting: Default::default(),
                         text: SharedString::default(),
                         link: None,
                         anchor: 0,
@@ -83,6 +84,7 @@ pub(super) fn launch() {
 struct ResultView {
     focus: FocusHandle,
     loading: bool,
+    waiting: crate::motion::Waiting,
     text: SharedString,
     link: Option<String>,
     anchor: usize,
@@ -186,6 +188,7 @@ impl ResultView {
 impl Render for ResultView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = crate::palette::Palette::current(w);
+        let waiting = self.waiting.visible(self.loading, cx);
         let summary = if self.loading {
             "正在扫描二维码…"
         } else if self.text.is_empty() {
@@ -244,6 +247,7 @@ impl Render for ResultView {
             body = body
                 .items_center()
                 .justify_center()
+                .when(self.loading && !waiting, |v| v.opacity(0.))
                 .child(note(if self.loading {
                     "正在扫描二维码…"
                 } else {

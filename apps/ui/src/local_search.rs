@@ -422,6 +422,9 @@ pub(super) struct Search {
     results: Vec<SearchItem>,
     total: u32,
     visible: usize,
+    changed: crate::motion::Pulse,
+    changed_from: usize,
+    waiting: crate::motion::Waiting,
     active: Option<usize>,
     searching: bool,
     error: Option<String>,
@@ -530,6 +533,9 @@ impl Search {
             results: Vec::new(),
             total: 0,
             visible: 0,
+            changed: Default::default(),
+            changed_from: 0,
+            waiting: Default::default(),
             active: None,
             searching: false,
             error: None,
@@ -626,6 +632,16 @@ impl Search {
     }
 
     fn start_query(&mut self, debounced: bool, cx: &mut Context<Self>) {
+        self.query_preserving(debounced, false, cx);
+    }
+
+    fn query_preserving(&mut self, debounced: bool, keep: bool, cx: &mut Context<Self>) {
+        // Only reorder the loaded pages. Never resolve an old row number
+        // against a new batch or fetch a distant page to restore a selection.
+        let previous = self.active.filter(|_| keep)
+            .and_then(|i| self.results.get(i)).map(|item| item.path.clone());
+        let limit = if keep { self.visible.max(search_settings::PAGE_SIZE) }
+            else { search_settings::PAGE_SIZE };
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
         self.close_preview(cx);
@@ -686,8 +702,15 @@ impl Search {
                 } else {
                     this.results = merged.items;
                     this.total = merged.total;
-                    this.visible = this.results.len().min(search_settings::PAGE_SIZE);
-                    this.active = None;
+                    this.visible = this.results.len().min(limit);
+                    this.active = previous.as_ref().and_then(|path| {
+                        this.results.iter().take(this.visible).position(|item| &item.path == path)
+                    });
+                    if let Some(index) = this.active {
+                        this.scroll.scroll_to_item(index);
+                    }
+                    this.changed_from = this.active.unwrap_or(0);
+                    this.changed.start(cx);
                     this.error = None;
                 }
                 cx.notify();
@@ -1055,7 +1078,7 @@ impl Search {
         let mode = search_settings::SORT_MODES[index];
         if self.settings.save_sort_mode(mode) {
             self.settings.sort_mode = mode.to_owned();
-            self.start_query(false, cx);
+            self.query_preserving(false, true, cx);
         }
     }
 
@@ -1063,7 +1086,7 @@ impl Search {
         let next = !self.settings.match_path;
         if self.settings.save_match_path(next) {
             self.settings.match_path = next;
-            self.start_query(false, cx);
+            self.query_preserving(false, true, cx);
         }
     }
 
@@ -1257,6 +1280,9 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
     let weak_copy_file = weak.clone();
     let row = div()
         .id(("local-search-row", index))
+        .when((search.changed_from..search.changed_from + 8).contains(&index), |row| {
+            search.changed.row(row, p.accent, 100.)
+        })
         .role(Role::ListItem)
         .aria_label(format!("{} · {}", item.name, item.path))
         .aria_selected(selected)
@@ -2011,10 +2037,11 @@ impl Render for Search {
                 }
             }))
             .children(rows);
+        let waiting = self.waiting.visible(self.searching, cx);
         let empty_text = if self.keyword.trim().is_empty() {
             Some(tr("输入关键字开始搜索").to_owned())
         } else if self.searching {
-            Some(tr("正在搜索...").to_owned())
+            waiting.then(|| tr("正在搜索...").to_owned())
         } else if let Some(error) = &self.error {
             Some(error.clone())
         } else if self.results.is_empty() {
@@ -2039,7 +2066,7 @@ impl Render for Search {
             );
         }
         if let Some(preview) = self.render_preview(cx) {
-            area = area.child(preview);
+            area = area.child(crate::motion::enter(preview, "file-preview-in", crate::motion::Effect::Overlay));
         }
         div()
             .id("local-search")

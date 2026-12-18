@@ -301,6 +301,10 @@ impl Panel {
             outside.or(update.recent)
         };
         if rows != *self.rows {
+            if !self.parked && matches!(change, Change::Filter | Change::Pin(_) | Change::Remove(_) | Change::Jump(_)) {
+                self.changed_id = self.selected.or_else(|| rows.first().copied());
+                self.changed.start(cx);
+            }
             self.rows = Rc::new(rows);
             self.reset_grid();
         }

@@ -180,6 +180,8 @@ struct Panel {
     history: History,
     archive: Option<(history::archive::Writer, Task<()>)>,
     rows: Rc<Vec<usize>>,
+    changed: crate::motion::Pulse,
+    changed_id: Option<usize>,
     list: ListState,
     grid: grid::Grid,
     limit: usize,
@@ -485,6 +487,8 @@ impl Panel {
             history: History::default(),
             archive: None,
             rows: Rc::default(),
+            changed: Default::default(),
+            changed_id: None,
             list: Self::history_list(cx),
             grid: grid::Grid::new(w),
             limit: grid::PAGE,
@@ -1409,6 +1413,7 @@ impl Render for Panel {
         }
         div()
             .id("clipboard")
+            .font_family("Segoe UI Variable Text")
             .relative()
             .role(Role::Application)
             .aria_label(tr("剪贴板历史"))
@@ -1484,7 +1489,10 @@ impl Render for Panel {
                     .on_click(cx.listener(move|this,_,_,cx|if this.intent==revision{this.more_rows(cx)}))
             ))
             .child(self.footer(pinned, revision, window, cx))
-            .when_some(self.menu,|root,menu|root.child(self.image_menu(menu,window,cx)))
+            .when_some(self.menu, |root, menu| {
+                root.child(crate::motion::enter(self.image_menu(menu, window, cx),
+                    "clip-image-menu", crate::motion::Effect::Menu))
+            })
     }
 }
 

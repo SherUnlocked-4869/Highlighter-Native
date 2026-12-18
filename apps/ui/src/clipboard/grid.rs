@@ -638,6 +638,7 @@ impl Panel {
         let description = label.description.clone();
         let row = div()
             .id(("clip", id))
+            .when(self.changed_id == Some(id), |v| self.changed.row(v, p.accent, 100.))
             .role(Role::ListItem)
             .when(image, |r| r.aria_label(description.clone()))
             .when(!image, |r| {
