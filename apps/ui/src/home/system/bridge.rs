@@ -106,7 +106,7 @@ impl Home {
         if self.system.bridge.is_none() {
             self.system.bridge = Some(Form::new(w, cx));
             updates::listen(w, proxy::CHANGED, cx, |home, cx| {
-                if home.page == 8 {
+                if home.page == PROXY_PAGE {
                     home.bridge_command(Action::Status, cx);
                 }
             });
@@ -124,8 +124,7 @@ impl Home {
         self.bridge_command(Action::Toggle, cx);
     }
 
-    pub(in crate::home) fn show_system(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.system.show();
+    pub(in crate::home) fn show_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.ensure_bridge(w, cx);
         self.bridge_command(Action::Status, cx);
     }
@@ -162,7 +161,7 @@ impl Home {
                         Status::Error(message) => message,
                     });
                 }
-                if std::mem::take(&mut form.refresh) && home.page == 8 {
+                if std::mem::take(&mut form.refresh) && home.page == PROXY_PAGE {
                     home.bridge_command(Action::Status, cx);
                 }
                 cx.notify();
@@ -182,7 +181,7 @@ impl Home {
         };
         let saved = form.store(auto, lan, cx);
         form.error = saved.err();
-        if saved == Ok(true) && self.page == 8 {
+        if saved == Ok(true) && self.page == PROXY_PAGE {
             self.message = Some("翻译服务设置已保存");
         }
         cx.notify();

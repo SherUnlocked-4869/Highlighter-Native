@@ -26,7 +26,7 @@ impl System {
         self.pending || self.backups.busy()
     }
 
-    fn show(&mut self) {
+    pub(super) fn show(&mut self) {
         self.root = settings::data_root()
             .ok()
             .map(|path| path.display().to_string().into());
@@ -111,48 +111,6 @@ impl Home {
         .detach();
         cx.notify();
     }
-    fn clear_shots(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.system.pending {
-            return;
-        }
-        let answer = w.prompt(
-            gpui::PromptLevel::Warning,
-            tr("确定清空截图历史并删除对应图片文件？"),
-            Some(tr("同时删除历史中的缩略图、标签和图中文字索引。手动保存的文件会保留。")),
-            &[tr("清除"), tr("取消")],
-            cx,
-        );
-        self.system.pending = true;
-        cx.spawn(async move |home, cx| {
-            let result = if matches!(answer.await, Ok(0)) && home.upgrade().is_some() {
-                cx.background_spawn(async move {
-                    Some(match gallery::list() {
-                        Err(reason) => reason,
-                        Ok(items) if items.is_empty() => "没有可清除的截图历史",
-                        Ok(items) => {
-                            let failed = items.into_iter().filter(|item| !item.remove()).count();
-                            if failed == 0 {
-                                "已清除截图历史"
-                            } else {
-                                "部分历史未能删除，请检查文件占用或权限"
-                            }
-                        }
-                    })
-                })
-                .await
-            } else {
-                None
-            };
-            let _ = home.update(cx, |this, cx| {
-                this.system.pending = false;
-                this.message = result;
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn diagnostics(&mut self, export: bool, w: &Window, cx: &mut Context<Self>) {
         let Some(owner) = handle(w).map(|h| h as isize) else {
             return;
@@ -203,8 +161,64 @@ impl Home {
                 .tab_index(0)
                 .when(!idle, |b| b.opacity(0.55).cursor_default())
         };
+        if self.page == PROXY_PAGE {
+            return container
+                .child(title("翻译服务（Index-Translate 代理）"))
+                .child(self.bridge_card(cx));
+        }
+        if self.page == DIAGNOSTICS_PAGE {
+            return container
+                .child(self.log_row(cx))
+                .child(title("本地诊断"))
+                .child(
+                    self.spot("预览诊断信息", row())
+                        .child(label(
+                            "预览诊断信息",
+                            "仅展示版本、系统、显示器、组件和日志文件大小，不上传任何数据。",
+                        ))
+                        .child(
+                            button("preview-diagnostics", "预览", false)
+                                .on_click(cx.listener(|this, _, w, cx| this.diagnostics(false, w, cx))),
+                        ),
+                )
+                .when_some(self.system.preview.clone(), |d, report| {
+                    d.child(
+                        div()
+                            .p(px(12.))
+                            .bg(rgb(0xffffff))
+                            .rounded(general::radius())
+                            .border_1()
+                            .border_color(rgb(0xd7e1ec))
+                            .font_family("Cascadia Mono")
+                            .text_size(px(12.))
+                            .child(report),
+                    )
+                })
+                .child(
+                    self.spot("导出诊断包", row())
+                        .child(label(
+                            "导出诊断包",
+                            "不包含配置、凭据、划词内容、截图、识别结果或历史记录。",
+                        ))
+                        .child(
+                            button("export-diagnostics", "导出 ZIP", true)
+                                .on_click(cx.listener(|this, _, w, cx| this.diagnostics(true, w, cx))),
+                        ),
+                )
+                .child(title("危险操作"))
+                .child(
+                    self.spot("恢复默认设置", row())
+                        .child(label("恢复默认设置", "将应用设置恢复为默认值。"))
+                        .child(
+                            button("reset-settings", "恢复默认设置", false)
+                                .text_color(rgb(0xb42318))
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.confirm_restart(None, w, cx)),
+                                ),
+                        ),
+                );
+        }
         container
-            .child(note("软件数据目录、本地备份与恢复、翻译服务、诊断和重置。"))
             .child(title("软件数据"))
             .child(
                 self.spot("软件数据目录", row())
@@ -238,67 +252,13 @@ impl Home {
             )
             .child(title("本地备份与恢复"))
             .child(self.backup_card(cx))
-            .child(title("翻译服务（Index-Translate 代理）"))
-            .child(self.bridge_card(cx))
-            .child(title("本地诊断"))
             .child(
-                self.spot("预览诊断信息", row())
-                    .child(label(
-                        "预览诊断信息",
-                        "仅展示版本、系统、显示器、组件和日志文件大小，不上传任何数据。",
-                    ))
-                    .child(
-                        button("preview-diagnostics", "预览", false)
-                            .on_click(cx.listener(|this, _, w, cx| this.diagnostics(false, w, cx))),
-                    ),
-            )
-            .when_some(self.system.preview.clone(), |d, report| {
-                d.child(
-                    div()
-                        .p(px(12.))
-                        .bg(rgb(0xffffff))
-                        .rounded(general::radius())
-                        .border_1()
-                        .border_color(rgb(0xd7e1ec))
-                        .font_family("Cascadia Mono")
-                        .text_size(px(12.))
-                        .child(report),
-                )
-            })
-            .child(
-                self.spot("导出诊断包", row())
-                    .child(label(
-                        "导出诊断包",
-                        "不包含配置、凭据、划词内容、截图、识别结果或历史记录。",
-                    ))
-                    .child(
-                        button("export-diagnostics", "导出 ZIP", true)
-                            .on_click(cx.listener(|this, _, w, cx| this.diagnostics(true, w, cx))),
-                    ),
-            )
-            .child(title("危险操作"))
-            .child(
-                self.spot("清除截图历史", row())
-                    .child(label(
-                        "清除截图历史",
-                        "同时删除截图历史目录中的对应图片文件。",
-                    ))
-                    .child(
-                        button("clear-shots", "清除", false)
-                            .text_color(rgb(0xb42318))
-                            .on_click(cx.listener(|this, _, w, cx| this.clear_shots(w, cx))),
-                    ),
-            )
-            .child(
-                self.spot("恢复默认设置", row())
-                    .child(label("恢复默认设置", "将应用设置恢复为默认值。"))
-                    .child(
-                        button("reset-settings", "恢复默认设置", false)
-                            .text_color(rgb(0xb42318))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.confirm_restart(None, w, cx)),
-                            ),
-                    ),
+                row()
+                    .child(label("清空截图历史", "前往截图历史查看文件，清空前需再次确认。"))
+                    .child(button("manage-shots", "前往截图历史", false)
+                        .when(idle, |b| b.on_click(cx.listener(|this, _, w, cx| {
+                            this.open_hit(6, 0, "清空截图历史", w, cx)
+                        })))),
             )
     }
 }

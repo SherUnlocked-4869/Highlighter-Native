@@ -117,7 +117,7 @@ fn button(id: impl Into<gpui::ElementId>, text: String, primary: bool, enabled: 
 impl Usage {
     fn content_width(w: &Window) -> gpui::Pixels {
         let width = crate::window_frame::breakpoint_width(w);
-        let sidebar = if width < px(840.) { px(188.) } else { px(224.) };
+        let sidebar = px(crate::home::navigation::sidebar_width(width.into()));
         (width - sidebar - px(36.)).max(px(280.))
     }
 
@@ -161,7 +161,7 @@ impl Usage {
         }
         consent = consent.child(div().flex().justify_end().pt(px(4.))
             .child(button("usage-enable", u("config.usage.consent.enable"), true, true).on_click(cx.listener(|this, _, w, cx| this.enable(w, cx)))));
-        root.child(consent)
+        root.child(self.hit_wrap(&["数据来源与统计设置", "开启统计"], consent))
     }
 
     fn consent_refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {

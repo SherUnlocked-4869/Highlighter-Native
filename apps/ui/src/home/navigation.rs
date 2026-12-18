@@ -1,0 +1,205 @@
+//! One directory for the rail, page headings and Ctrl+K. The numeric pair
+//! belongs to the existing page controllers, never to the menu order.
+use super::*;
+
+pub(super) const STARTUP_PAGE: usize = 13;
+pub(super) const PROXY_PAGE: usize = 14;
+pub(super) const DIAGNOSTICS_PAGE: usize = 15;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Route(pub usize, pub usize);
+
+#[derive(Clone, Copy)]
+enum Target {
+    Page(Route),
+    Locate(Route, &'static str),
+    Launch(usize),
+}
+use Target::{Launch, Locate, Page};
+
+#[derive(Clone, Copy)]
+struct Item {
+    label: &'static str,
+    mark: &'static str,
+    target: Target,
+}
+const fn item(label: &'static str, mark: &'static str, target: Target) -> Item {
+    Item { label, mark, target }
+}
+type Directory = &'static [(&'static str, &'static [Item])];
+const MAIN: Directory = &[
+    ("工作区", &[
+        item("快捷操作", "\u{e945}", Page(Route(0, 0))),
+        item("截图历史", "\u{e81c}", Page(Route(6, 0))),
+        item("录屏", "\u{e714}", Page(Route(11, 0))),
+    ]),
+    ("工具", &[
+        item("剪贴板历史", "\u{e77f}", Launch(CLIPBOARD)),
+        item("本地搜索", "\u{e721}", Launch(LOCAL_SEARCH)),
+    ]),
+    ("概览", &[
+        item("用量统计", "\u{e9d9}", Page(Route(9, 0))),
+        item("设备电量", "\u{e858}", Page(Route(BATTERY_PAGE, 0))),
+    ]),
+];
+const SETTINGS: Directory = &[
+    ("应用", &[
+        item("外观与语言", "\u{e7f4}", Page(Route(7, 0))),
+        item("启动与托盘", "\u{e7e8}", Page(Route(STARTUP_PAGE, 0))),
+        item("快捷键", "\u{e765}", Page(Route(0, SHORTCUTS_TAB))),
+    ]),
+    ("工具", &[
+        item("截图与保存", "\u{e722}", Page(Route(3, 0))),
+        item("贴图", "\u{e718}", Page(Route(3, 2))),
+        item("文字识别", "\u{e8d2}", Page(Route(3, 1))),
+        item("录屏参数", "\u{e714}", Locate(Route(11, 0), "录制参数")),
+        item("划词工具", "\u{e8c1}", Page(Route(1, 0))),
+        item("剪贴板", "\u{e77f}", Page(Route(2, 0))),
+        item("本地搜索", "\u{e721}", Page(Route(10, 0))),
+        item("用量设置", "\u{e9d9}", Locate(Route(9, 0), "数据来源与统计设置")),
+    ]),
+    ("智能服务", &[
+        item("模型与翻译", "\u{e977}", Page(Route(4, 0))),
+        item("翻译代理", "\u{e968}", Page(Route(PROXY_PAGE, 0))),
+    ]),
+    ("维护", &[
+        item("数据与备份", "\u{e950}", Page(Route(8, 0))),
+        item("诊断与重置", "\u{e9d9}", Page(Route(DIAGNOSTICS_PAGE, 0))),
+        item("关于与更新", "\u{e946}", Page(Route(5, 0))),
+    ]),
+];
+
+pub(super) fn pages() -> impl Iterator<Item = (Route, &'static str)> {
+    MAIN.iter().chain(SETTINGS).flat_map(|(_, group)| group.iter()).filter_map(|entry| {
+        if let Page(route) = entry.target { Some((route, entry.label)) } else { None }
+    })
+}
+impl Route {
+    fn root(self) -> Self {
+        match self {
+            Route(0, 1) | Route(4, _) => Route(self.0, 0),
+            _ => self,
+        }
+    }
+    pub(super) fn label(self) -> &'static str {
+        pages().find(|(route, _)| *route == self.root()).map_or("Highlighter", |(_, name)| name)
+    }
+    pub(super) fn settings(self) -> bool {
+        !matches!(self.root(), Route(0 | 6 | 9 | 11 | BATTERY_PAGE, 0))
+    }
+    pub(super) fn aliases(self) -> &'static str {
+        match self {
+            Route(0, 1) => "快捷功能 其它 其他 桌面工具 Other",
+            Route(0, SHORTCUTS_TAB) => "快捷功能 管理快捷键 快捷鍵 热键 熱鍵 hotkeys shortcuts",
+            Route(0, _) => "快捷功能 快速功能 quick actions",
+            Route(2, _) => "剪贴板历史 剪貼簿歷史 clipboard history",
+            Route(3, 2) => "截图与录制 固定到屏幕 固定到螢幕 pin to screen",
+            Route(3, 1) => "截图与录制 文本识别 文字辨識 OCR",
+            Route(3, _) => "截图与录制 截图与输出 螢幕擷取 capture recording",
+            Route(4, _) => "AI 与模型 AI 與模型 AI models",
+            Route(7 | STARTUP_PAGE, _) => "通用 一般 general",
+            Route(DIAGNOSTICS_PAGE, _) => "通用 一般 general 系统与数据 系统数据 系統與資料 system data",
+            Route(8 | PROXY_PAGE, _) => "系统与数据 系统数据 系統與資料 system data",
+            Route(BATTERY_PAGE, _) => "外设电量 外設電量 电池 電池 蓝牙 藍牙 鼠标 滑鼠 键盘 鍵盤 耳机 耳機 麦克风 麥克風 迈从 邁從 MCHOSE 大疆 DJI Mic Mini 2.4G battery batteries bluetooth peripheral",
+            _ => "",
+        }
+    }
+}
+
+pub(super) fn sidebar_width(width: f32) -> f32 {
+    if width < 800. { 0. } else if width < 960. { 176. } else { 200. }
+}
+
+impl Home {
+    pub(super) fn current_route(&self) -> Route {
+        Route(self.page, self.tab)
+    }
+
+    fn open_item(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
+        self.drawer = false;
+        match target {
+            Launch(cmd) => {
+                w.focus(&self.focus, cx);
+                self.send(cmd, w, cx);
+            }
+            Locate(Route(page, tab), label) => self.open_hit(page, tab, label, w, cx),
+            Page(Route(0, 0)) => self.navigate(0, self.quick_tab, w, cx),
+            Page(Route(page, tab)) => self.navigate(page, tab, w, cx),
+        }
+    }
+
+    fn nav_item(&self, item: Item, cx: &Context<Self>) -> Stateful<Div> {
+        let Item { label, mark, target } = item;
+        let active = matches!(target, Page(route) if route == self.current_route().root());
+        let link = !matches!(target, Page(_));
+        let name = tr(label);
+        let accessible = match target {
+            Launch(_) => format!("{} · {}", name, tr("打开独立面板")),
+            Locate(_, _) => format!("{} · {}", name, tr("前往工作区")),
+            Page(_) => name.to_owned(),
+        };
+        div()
+            .id(match target {
+                Page(Route(page, tab)) => ("nav-page", page * 8 + tab),
+                Launch(cmd) => ("nav-tool", cmd),
+                Locate(Route(page, _), _) => ("nav-link", page),
+            })
+            .role(Role::Button)
+            .aria_label(accessible)
+            .when(!link, |d| d.aria_toggled(if active { Toggled::True } else { Toggled::False }))
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(if general::compact() || self.current_route().settings() { 34. } else { 38. }))
+            .py(px(4.))
+            .pr(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(14.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(active, |d| d.bg(rgb(0xe0ecfa)).font_weight(gpui::FontWeight::SEMIBOLD))
+            .when(!active, |d| d.hover(|s| s.bg(rgb(0xe3edf7))))
+            .focus_visible(|s| s.border_color(rgb(0x20344a)))
+            .child(div().flex_none().w(px(3.)).h(px(18.)).rounded_full()
+                .when(active, |d| d.bg(rgb(0x155fb0))))
+            .child(icon(mark).flex_none())
+            .child(div().flex_1().min_w_0().child(name))
+            .when(link, |d| d.child(note("↗").flex_none()))
+            .on_click(cx.listener(move |this, _, w, cx| this.open_item(target, w, cx)))
+    }
+
+    pub(super) fn sidebar(&self, width: f32, cx: &Context<Self>) -> Div {
+        let settings = self.current_route().settings();
+        let mut nav = div()
+            .id(if settings { "settings-nav" } else { "workspace-nav" })
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll[usize::from(settings)])
+            .px(px(10.))
+            .pb(px(10.));
+        for &(group, entries) in if settings { SETTINGS } else { MAIN } {
+            nav = nav.child(note(group).pt(px(12.)).pb(px(4.)).pl(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD));
+            for &entry in entries {
+                nav = nav.child(self.nav_item(entry, cx));
+            }
+        }
+        div()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(0xd8e1eb))
+            .bg(self.general.surface(0xeef3f9))
+            .child(nav)
+            .when(!settings, |d| d.child(
+                div().flex_none().border_t_1().border_color(rgb(0xd8e1eb)).p(px(10.))
+                    .child(self.nav_item(item("设置", "\u{e713}", Page(self.last_settings)), cx))
+            ))
+    }
+}

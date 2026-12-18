@@ -3,10 +3,9 @@ use super::toolbar::{entry, group};
 use super::*;
 use highlighter_host::settings::{self as prefs, watermark::Watermark};
 
-pub(super) const SECTIONS: [&str; 3] = ["截图与输出", "文本识别", "固定到屏幕"];
+pub(super) const SECTION_COUNT: usize = 3;
 
 pub(super) struct CaptureForm {
-    pub(super) tab: usize,
     pub(super) ocr: ocr::Settings,
     pub(super) fields: [Entity<input::TextInput>; 3],
     date: bool,
@@ -37,7 +36,6 @@ impl CaptureForm {
             field
         });
         Self {
-            tab: 0,
             ocr: ocr::Settings::new(w, cx),
             fields,
             date: mark.date,
@@ -124,10 +122,10 @@ impl Home {
     }
 
     pub(super) fn capture_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
-        let container = container.child(self.page_tabs(&SECTIONS, cx));
         match self.tab {
-            1 => return container.child(self.ocr_settings(cx)),
-            2 => return container.child(self.pin_settings(cx)),
+            1 => return container.child(self.module_row(0, cx)).child(self.ocr_settings(cx)),
+            2 => return container.child(self.pin_settings(cx))
+                .child(note("在单张贴图的右键菜单开启点击穿透。按 Ctrl+Shift+F10 可让全部贴图退出穿透。")),
             _ => {}
         }
         let toggle = |name: &'static str, detail: &'static str, on: bool, last: bool| {
@@ -171,86 +169,97 @@ impl Home {
         let field = |i: usize, detail| {
             self.capture_field(NAMES[i], detail, &self.capture_form.fields[i], i == 2, cx)
         };
-        let form = group()
-            .child(toggle(
-                "复制后自动保存",
-                "复制截图后另存一份 PNG。需先选定保存目录。勾选「本次不存历史」会跳过自动保存。",
-                self.capture_form.auto_save,
-                false,
-            ))
-            .child(toggle(
-                "一键快速保存",
-                "保存时直接写入上次使用的目录，首次保存时选择位置。",
-                self.states & (1 << 15) != 0,
-                false,
-            ))
-            .child(toggle(
-                "截图快门音",
-                "打开截图窗口时播放一次快门音，关闭后静音。",
-                self.capture_form.shutter,
-                false,
-            ))
-            .child(toggle(
-                "截图带光标",
-                "在框选和全屏截图的成品中显示截图时的鼠标指针。光标位置在选区外时不显示。",
-                self.capture_form.cursor,
-                false,
-            ))
-            .child(toggle(
-                "截图时隐藏主界面",
-                "开始截图时自动隐藏主窗口，截图结束或取消后恢复。",
-                self.states & (1 << 13) == 0,
-                false,
-            ))
-            .child(self.spot("长截图默认方向", self.direction(cx)))
-            .child(self.spot("截图导出目录", self.output_row(Folder::Export, cx)))
-            .child(field(
-                0,
-                "在时间戳后附加名称，支持 {app}、{date}、{time}、{datetime}。",
-            ))
-            .child(toggle(
-                "序号跨截图保留",
-                "开启后本次运行的多张截图连续编号，关闭后每张从 1 开始。",
-                self.capture_form.serial,
-                false,
-            ))
-            .child(toggle(
-                "记录截图历史",
-                "将截图成品保存在本机，关闭后保留已有记录。",
-                self.keep_shots,
-                false,
-            ))
-            .child(self.capture_field(
-                "历史数量上限",
-                "10–1000 张，达到上限后从最早的历史开始清理。",
-                &self.shot_limit,
-                true,
-                cx,
-            ))
-            .child(self.spot("截图历史存储目录", self.output_row(Folder::History, cx)))
-            .child(self.capture_field(
-                "截图选区遮罩",
-                "支持十六进制颜色或 rgba。",
-                &self.mask,
-                false,
-                cx,
-            ))
-            .child(field(1, "选择水印工具时使用的默认文字。"))
-            .child(field(2, "0–100%"))
-            .child(toggle(
-                "水印附加日期",
-                "在水印文字后附加年月日和时分秒。",
-                self.capture_form.date,
-                false,
-            ))
-            .child(toggle("双击复制截图", "", self.double_copy, false))
-            .child(toggle(
-                "截图工具栏显示取色",
-                "在选区工具栏中显示取色工具。",
-                self.states & (1 << 14) != 0,
-                true,
-            ));
-        container.child(form)
+        container
+            .child(title("选区与工具栏"))
+            .child(group()
+                .child(toggle(
+                    "截图快门音",
+                    "打开截图窗口时播放一次快门音，关闭后静音。",
+                    self.capture_form.shutter,
+                    false,
+                ))
+                .child(toggle(
+                    "截图带光标",
+                    "在框选和全屏截图的成品中显示截图时的鼠标指针。光标位置在选区外时不显示。",
+                    self.capture_form.cursor,
+                    false,
+                ))
+                .child(toggle(
+                    "截图时隐藏主界面",
+                    "开始截图时自动隐藏主窗口，截图结束或取消后恢复。",
+                    self.states & (1 << 13) == 0,
+                    false,
+                ))
+                .child(self.spot("长截图默认方向", self.direction(cx)))
+                .child(self.capture_field(
+                    "截图选区遮罩",
+                    "支持十六进制颜色或 rgba。",
+                    &self.mask,
+                    false,
+                    cx,
+                ))
+                .child(toggle("双击复制截图", "", self.double_copy, false))
+                .child(toggle(
+                    "截图工具栏显示取色",
+                    "在选区工具栏中显示取色工具。",
+                    self.states & (1 << 14) != 0,
+                    true,
+                ))
+            )
+            .child(title("文件与输出"))
+            .child(group()
+                .child(self.spot("截图导出目录", self.output_row(Folder::Export, cx)))
+                .child(field(
+                    0,
+                    "在时间戳后附加名称，支持 {app}、{date}、{time}、{datetime}。",
+                ))
+                .child(toggle(
+                    "复制后自动保存",
+                    "复制截图后另存一份 PNG。需先选定保存目录。勾选「本次不存历史」会跳过自动保存。",
+                    self.capture_form.auto_save,
+                    false,
+                ))
+                .child(toggle(
+                    "一键快速保存",
+                    "保存时直接写入上次使用的目录，首次保存时选择位置。",
+                    self.states & (1 << 15) != 0,
+                    true,
+                ))
+            )
+            .child(title("标注与水印"))
+            .child(group()
+                .child(toggle(
+                    "序号跨截图保留",
+                    "开启后本次运行的多张截图连续编号，关闭后每张从 1 开始。",
+                    self.capture_form.serial,
+                    false,
+                ))
+                .child(field(1, "选择水印工具时使用的默认文字。"))
+                .child(field(2, "0–100%"))
+                .child(toggle(
+                    "水印附加日期",
+                    "在水印文字后附加年月日和时分秒。",
+                    self.capture_form.date,
+                    true,
+                ))
+            )
+            .child(title("历史"))
+            .child(group()
+                .child(toggle(
+                    "记录截图历史",
+                    "将截图成品保存在本机，关闭后保留已有记录。",
+                    self.keep_shots,
+                    false,
+                ))
+                .child(self.capture_field(
+                    "历史数量上限",
+                    "10–1000 张，达到上限后从最早的历史开始清理。",
+                    &self.shot_limit,
+                    true,
+                    cx,
+                ))
+                .child(self.spot("截图历史存储目录", self.output_row(Folder::History, cx)))
+            )
     }
 
     fn pin_settings(&self, cx: &Context<Self>) -> Div {

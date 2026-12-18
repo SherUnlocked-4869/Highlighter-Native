@@ -240,7 +240,7 @@ impl Usage {
     pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.filters.close();
         self.dismiss_detail();
-        if name == "用量" {
+        if matches!(name, "用量" | "用量统计") {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             w.refresh();
             return;

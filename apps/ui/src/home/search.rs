@@ -3,16 +3,344 @@
 use super::*;
 use std::{cell::Cell, time::Duration};
 
-/// Keep the original captions searchable when the display language changes.
-/// The result still carries its unmodified key for focus and highlighting.
-pub(super) fn terms(key: &str) -> String {
-    let caption = tr(key);
-    let mut terms = caption.to_lowercase();
-    if caption != key {
-        terms.push(' ');
-        terms.push_str(&key.to_lowercase());
+pub(super) const RESULT_PAGE: usize = 12;
+
+// Source keys remain stable across language changes. Commands always carry
+// the host ID, including when the action caption changes with runtime state.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Anchor {
+    Page,
+    Field(&'static str),
+    Command(usize),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Hit {
+    pub route: Route,
+    pub anchor: Anchor,
+    pub caption: &'static str,
+}
+impl Hit {
+    pub(super) fn path(self) -> String {
+        let route = self.route;
+        if route.0 == 0 && route.1 != SHORTCUTS_TAB && self.anchor != Anchor::Page {
+            format!("{} › {}", tr("快捷操作"), tr(TABS[route.1]))
+        } else if route.settings() {
+            format!("{} › {}", tr("设置"), tr(route.label()))
+        } else {
+            format!("{} › {}", tr("主窗"), tr(route.label()))
+        }
     }
-    terms
+}
+
+pub(super) fn terms(key: &str) -> String {
+    if let Some((en, tw)) = platform_win::locale::search_names(key) {
+        format!("{key} {en} {tw}").to_lowercase()
+    } else {
+        key.to_lowercase()
+    }
+}
+
+impl Home {
+    pub(super) fn find_hits(&self, query: &str) -> Vec<Hit> {
+        let mut tokens = Vec::new();
+        for token in query.split_whitespace() {
+            if !tokens.contains(&token) { tokens.push(token); }
+            if tokens.len() == 8 { break; }
+        }
+        let mut entries = Vec::new();
+        let mut paths = std::collections::HashMap::new();
+        let mut add = |route: Route, anchor: Anchor, detail: &str| {
+            let name = match anchor {
+                Anchor::Page => route.label(),
+                Anchor::Field(key) => key,
+                Anchor::Command(cmd) => {
+                    let Some((_, row)) = quick_commands().find(|(_, row)| row.0 == cmd) else { return };
+                    row.1
+                }
+            };
+            let caption = terms(name);
+            let description = detail.to_lowercase();
+            let path = paths.entry(route).or_insert_with(|| {
+                let section = if route.settings() { "设置" } else { "主窗" };
+                format!("{} {} {}", terms(section), terms(route.label()), route.aliases().to_lowercase())
+            });
+            let sources = [caption.as_str(), description.as_str(), path.as_str()];
+            let score: Option<usize> = tokens.iter().map(|token| {
+                sources.iter().enumerate().filter_map(|(index, source)| {
+                    let offset = source.find(*token)?;
+                    Some(index * 1000 + source[..offset].encode_utf16().count())
+                }).min()
+            }).sum();
+            if let Some(score) = score {
+                let tier = if query == name.to_lowercase() || query == tr(name).to_lowercase() {
+                    0
+                } else if matches!(anchor, Anchor::Command(cmd) if query == old_action_name(cmd).to_lowercase()) {
+                    1
+                } else if score < 1000 { 2 } else { 3 };
+                entries.push(((tier, score), Hit { route, anchor, caption: name }));
+            }
+        };
+        for (route, _) in navigation::pages() {
+            add(route, Anchor::Page, "");
+        }
+        for (group, (cmd, _, desc, _)) in quick_commands() {
+            let detail = format!("{} {} {}", terms(desc), terms(old_action_name(cmd)),
+                if matches!(cmd, REGION_FAST | REGION_SAVE_AS) { "其它 其他 other" } else { "" });
+            if group != SHORTCUTS_TAB {
+                add(Route(0, group), Anchor::Command(cmd), &detail);
+            }
+            let chord: &str = KEY_COMMANDS.iter()
+                .position(|&key| key == cmd)
+                .filter(|&i| self.keys[i] as u32 != 0)
+                .map(|i| self.key_labels[i].as_ref())
+                .unwrap_or("");
+            add(Route(0, SHORTCUTS_TAB), Anchor::Command(cmd),
+                &format!("{detail} {chord} 快捷键 热键 快速鍵 熱鍵 hotkeys shortcuts"));
+        }
+        for (page, tab, name) in [
+            (0, 1, "桌面工具"),
+            (5, 0, "更新源地址"),
+            (9, 0, "数据来源与统计设置"),
+            (1, 0, "启用划词工具栏"),
+            (1, 0, "剪贴板兼容模式"),
+            (1, 0, "搜索引擎"),
+            (1, 0, "内置功能设置"),
+            (1, 0, "保存划词工具设置"),
+            (1, 0, "功能与顺序"),
+            (1, 0, "翻译提示词"),
+            (1, 0, "解释提示词"),
+            (1, 0, "翻译原语言"),
+            (1, 0, "翻译目标语言"),
+            (1, 0, "翻译思考强度"),
+            (1, 0, "解释思考强度"),
+            (1, 0, "划词追问"),
+            (1, 0, "追问轮数"),
+            (1, 0, "保存对话到本地"),
+            (1, 0, "自定义 AI 功能"),
+            (1, 0, "跳转 · 打开链接"),
+            (1, 0, "单行复制"),
+            (1, 0, "查历史"),
+            (1, 0, "收录"),
+            (2, 0, "启用剪贴板历史"),
+            (2, 0, "暂停记录"),
+            (2, 0, "记录文本和链接"),
+            (2, 0, "记录图片"),
+            (2, 0, "记录文件"),
+            (2, 0, "普通记录数量上限"),
+            (2, 0, "普通记录保留天数"),
+            (2, 0, "容量与保留"),
+            (2, 0, "排除应用"),
+            (2, 0, "打开历史面板"),
+            (2, 0, "清空普通记录"),
+            (2, 0, "清空全部记录（含置顶）"),
+            (3, 0, "截图导出目录"),
+            (3, 0, "截图历史存储目录"),
+            (3, 0, "文件命名模板"),
+            (3, 0, "序号跨截图保留"),
+            (3, 0, "水印文字"),
+            (3, 0, "水印不透明度"),
+            (3, 0, "水印附加日期"),
+            (3, 0, "截图选区遮罩"),
+            (3, 0, "双击复制截图"),
+            (3, 0, "截图快门音"),
+            (3, 0, "截图带光标"),
+            (3, 0, "截图时隐藏主界面"),
+            (3, 0, "截图工具栏显示取色"),
+            (3, 0, "复制后自动保存"),
+            (3, 0, "一键快速保存"),
+            (3, 0, "长截图默认方向"),
+            (3, 0, "记录截图历史"),
+            (3, 0, "历史数量上限"),
+            (3, 1, "识别模型"),
+            (3, 1, "运行状态"),
+            (3, 1, "文字方向检测"),
+            (3, 1, "启动时预热 OCR"),
+            (3, 1, "最低置信度"),
+            (3, 1, "识别后操作"),
+            (3, 2, "贴图滚轮缩放步进"),
+            (3, 2, "滚轮调透明度"),
+            (6, 0, "截图标签与搜索"),
+            (6, 0, "批量导出和删除截图"),
+            (6, 0, "导出 PDF"),
+            (6, 0, "识别图中文字"),
+            (2, 0, "隐藏后释放面板"),
+            (2, 0, "原件容量上限"),
+            (2, 0, "磁盘软上限"),
+            (2, 0, "缩略图容量上限"),
+            (4, 0, "支持图像输入"),
+            (4, 0, "供应商与 API 密钥"),
+            (4, 1, "功能模型"),
+            (4, 2, "默认参数"),
+            (7, 0, "主题"),
+            (7, 0, "主色"),
+            (7, 0, "圆角"),
+            (7, 0, "紧凑布局"),
+            (7, 0, "皮肤图片路径"),
+            (7, 0, "皮肤透明度"),
+            (7, 0, "自定义 CSS"),
+            (7, 0, "界面语言"),
+            (7, 0, "界面缩放"),
+            (STARTUP_PAGE, 0, "开机自动启动"),
+            (STARTUP_PAGE, 0, "启用系统托盘"),
+            (STARTUP_PAGE, 0, "游戏模式"),
+            (DIAGNOSTICS_PAGE, 0, "运行日志"),
+            (3, 1, "启用文字识别"),
+            (4, 0, "启用翻译"),
+            (4, 0, "启用 AI"),
+            (8, 0, "软件数据目录"),
+            (PROXY_PAGE, 0, "代理状态"),
+            (PROXY_PAGE, 0, "随 Highlighter 启动"),
+            (PROXY_PAGE, 0, "端口"),
+            (PROXY_PAGE, 0, "监听地址"),
+            (PROXY_PAGE, 0, "上游 API 地址"),
+            (PROXY_PAGE, 0, "沉浸式翻译配置"),
+            (8, 0, "备份模块"),
+            (8, 0, "单文件加密备份"),
+            (8, 0, "备份密码"),
+            (8, 0, "导出单文件"),
+            (8, 0, "导入单文件"),
+            (8, 0, "备份目标目录"),
+            (8, 0, "备份来源目录"),
+            (8, 0, "外部截图历史目录"),
+            (8, 0, "创建目录备份"),
+            (8, 0, "预览备份"),
+            (8, 0, "恢复备份"),
+            (DIAGNOSTICS_PAGE, 0, "预览诊断信息"),
+            (DIAGNOSTICS_PAGE, 0, "导出诊断包"),
+            (6, 0, "清空截图历史"),
+            (DIAGNOSTICS_PAGE, 0, "恢复默认设置"),
+            (10, 0, "运行状态"),
+            (10, 0, "打开搜索窗口"),
+            (10, 0, "匹配路径"),
+            (10, 0, "单次结果上限"),
+            (10, 0, "自动启动内置 Everything"),
+            (10, 0, "搜索分类"),
+            (11, 0, "当前状态"),
+            (11, 0, "录制目标"),
+            (11, 0, "区域录制"),
+            (11, 0, "录制显示器"),
+            (11, 0, "录制窗口"),
+            (11, 0, "录制参数"),
+            (11, 0, "帧率"),
+            (11, 0, "画质"),
+            (11, 0, "系统声音"),
+            (11, 0, "系统音量"),
+            (11, 0, "麦克风"),
+            (11, 0, "麦克风设备"),
+            (11, 0, "麦克风音量"),
+            (11, 0, "鼠标高亮"),
+            (11, 0, "倒计时"),
+            (11, 0, "保存位置"),
+            (11, 0, "录制保存目录"),
+            (11, 0, "选择录制保存目录"),
+            (11, 0, "恢复默认目录"),
+            (11, 0, "开始录制"),
+            (11, 0, "开始区域录制"),
+            (11, 0, "停止录制"),
+            (11, 0, "打开保存目录"),
+            (11, 0, "中断录制恢复"),
+            (11, 0, "恢复中断录制"),
+            (11, 0, "录制项目"),
+            (11, 0, "内置播放器"),
+            (11, 0, "剪辑与导出"),
+            (11, 0, "系统音轨"),
+            (11, 0, "麦克风音轨"),
+            (11, 0, "标注文字"),
+            (11, 0, "添加标注"),
+            (11, 0, "删除标注"),
+            (11, 0, "分析空闲片段"),
+            (11, 0, "最近录制"),
+        ] {
+            let keywords = match name {
+                "桌面工具" => "其它 其他 other",
+                "录制参数" => "录屏参数",
+                "数据来源与统计设置" => "用量设置 来源 usage settings",
+                "清空截图历史" => "清除截图历史 系统与数据 系统数据 clear history",
+                "快捷键" => "热键 熱鍵 hotkeys shortcuts",
+                "界面语言" => "简体中文 繁体中文 簡體中文 繁體中文 英文 英語 中文 English language locale Chinese simplified traditional zh-CN zh-TW en-US 介面語言",
+                "主题" => "外观 深色 浅色 跟随系统 外觀 淺色 跟隨系統 appearance dark light system",
+                "主色" | "圆角" | "紧凑布局" => "外观",
+                "皮肤图片路径" | "皮肤透明度" => "外观 背景 壁纸 图片 不透明度 skin",
+                "自定义 CSS" => "外观 皮肤 样式 配色 css",
+                "代理状态" | "随 Highlighter 启动" | "端口" | "监听地址"
+                | "上游 API 地址" | "沉浸式翻译配置" => "翻译服务 代理 Index-Translate proxy",
+                "开机自动启动" => "启动与托盘 开机自启 登录",
+                "启用文字识别" => "通用 功能模块 插件 文本识别 OCR general modules",
+                "启用翻译" | "启用 AI" => "通用 功能模块 插件 general modules",
+                "备份模块" => "本地备份与恢复 剪贴板 截图 对话 设置",
+                "单文件加密备份" | "备份密码" | "导出单文件" | "导入单文件" =>
+                    "备份 恢复 加密 密码 備份 還原 密碼 password archive backup encrypted hnbackup",
+                "备份来源目录" => "删除未完成备份 清理中断 备份恢复目录",
+                "创建目录备份" => "创建备份 建立備份 本地备份 导出 backup",
+                "预览备份" => "检查备份 校验",
+                "恢复备份" => "还原 导入 restore",
+                "导出诊断包" => "本地诊断 ZIP",
+                "启用划词工具栏" => "自动划词",
+                "翻译原语言" | "翻译目标语言" => "语言方向 自动检测",
+                "排除应用" => "隐私 忽略应用",
+                "打开历史面板" => "刷新",
+                "搜索引擎" => "Bing 百度 Google",
+                "识别图中文字" => "OCR 索引",
+                "水印文字" | "水印不透明度" | "水印附加日期" => "watermark",
+                "截图快门音" => "声音 音效 静音 快门 shutter",
+                "截图带光标" => "鼠标 指针 光标 cursor",
+                "截图时隐藏主界面" => "截图时包含主界面",
+                "文件命名模板" => "文件名 name template",
+                "识别模型" | "运行状态" if page == 3 => "文本识别 文字识别 PaddleOCR v4 简体中文 英文 Windows OCR 语言包 回退 fallback language pack",
+                "文字方向检测" => "文本识别 文字识别 OCR PaddleOCR 角度 旋转 方向偵測 orientation angle rotation",
+                "启动时预热 OCR" => "文本识别 文字识别 PaddleOCR 热启动 熱啟動 预热 預熱 hot start preload warmup",
+                "最低置信度" => "文本识别 文字识别 OCR PaddleOCR 最小置信度 信賴度 阈值 過濾 confidence threshold",
+                "识别后操作" => "截图 文本识别 OCR 复制全部文本 关闭截图",
+                "贴图滚轮缩放步进" => "固定到屏幕 鼠标 zoom pin",
+                "滚轮调透明度" => "贴图 Ctrl 鼠标 透明度 opacity",
+                "截图导出目录" => "保存目录 save directory",
+                "截图历史存储目录" => "历史目录 保存路径 history directory",
+                "运行状态" | "打开搜索窗口" | "匹配路径" | "单次结果上限"
+                | "自动启动内置 Everything" | "搜索分类" => {
+                    "Everything 本地搜索 文件搜索 搜索窗口 快捷键 Alt+F 匹配路径 结果上限 分类 category"
+                }
+                "录屏" | "当前状态" | "录制目标" | "区域录制" | "录制显示器" | "录制窗口"
+                | "帧率" | "画质" | "系统声音" | "系统音量" | "麦克风" | "麦克风设备"
+                | "麦克风音量" | "鼠标高亮" | "倒计时" | "录制参数" | "保存位置"
+                | "录制保存目录" | "选择录制保存目录" | "恢复默认目录" | "开始录制"
+                | "开始区域录制" | "停止录制" | "打开保存目录" | "中断录制恢复"
+                | "恢复中断录制" | "录制项目" | "内置播放器" | "剪辑与导出" | "系统音轨"
+                | "麦克风音轨" | "标注文字" | "添加标注" | "删除标注" | "分析空闲片段"
+                | "最近录制" => {
+                    "录屏 录制 录影 视频 screen recording MP4 WebM WGC FFmpeg 显示器 窗口 窗口录制 帧率 画质 倒计时 保存位置 开始 停止 系统声音 麦克风 音量 增益 混音 microphone mix audio 中断 恢复 素材 recovery 项目 播放 历史 project player 鼠标高亮 cursor highlight 标注 annotation 空闲 idle 分轨 track"
+                }
+                _ => "",
+            };
+            add(Route(page, tab), Anchor::Field(name), keywords);
+        }
+        for (name, keywords) in [
+            ("刷新", "refresh"),
+            ("自动刷新", "auto refresh interval 间隔"),
+            ("自定义区间", "日期 时间 custom date range"),
+            ("覆盖状态", "数据来源 sources coverage"),
+            ("数据来源与统计设置", "sources coverage 数据源"),
+            ("用量热力图", "heatmap 热力"),
+            ("最耗会话", "sessions top"),
+            ("常用 Skills", "skills 技能"),
+            ("工具调用", "tools"),
+            ("每日明细", "daily table 每日 表格"),
+            ("每日趋势", "trend 趋势"),
+            ("趋势指标", "metric 指标"),
+            ("模型单价", "price pricing 价格 费用"),
+            ("聚合快照", "snapshot 快照"),
+            ("导出 CSV", "export csv"),
+            ("导出 JSON", "export json"),
+            ("导入 JSON", "import json 快照"),
+            ("开启统计", "enable 授权 consent 用量"),
+        ] {
+            add(Route(9, 0), Anchor::Field(name), keywords);
+        }
+        entries.sort_by_key(|v| v.0);
+        let mut seen = std::collections::HashSet::new();
+        entries.into_iter().map(|(_, hit)| hit)
+            .filter(|hit| seen.insert((hit.route, hit.anchor))).collect()
+    }
 }
 
 pub(super) struct Highlight {
@@ -28,6 +356,11 @@ impl Home {
             1 => self.prompts.as_ref().map(|p| &p.scroll),
             2 => Some(&self.clipboard_scroll),
             3 => self.capture_scroll.get(self.tab),
+            4 => Some(&self.extra_scroll[0]),
+            5 => Some(&self.extra_scroll[1]),
+            STARTUP_PAGE => Some(&self.extra_scroll[2]),
+            PROXY_PAGE => Some(&self.extra_scroll[3]),
+            DIAGNOSTICS_PAGE => Some(&self.extra_scroll[4]),
             7 => Some(&self.general.scroll),
             8 => Some(&self.system.scroll),
             9 => Some(&self.usage_scroll),
@@ -46,11 +379,16 @@ impl Home {
         cx: &mut Context<Self>,
     ) {
         let tab = match page {
-            0 if name == PAGES[page].0 => self.quick_tab,
-            3 if name == PAGES[page].0 => self.capture_form.tab,
+            0 if name == Route(0, 0).label() => self.quick_tab,
             _ => tab,
         };
         self.navigate(page, tab, w, cx);
+        if page == 6 {
+            if let Some(gallery) = &self.shots {
+                gallery.update(cx, |gallery, cx| gallery.locate(name, w, cx));
+            }
+            return;
+        }
         if page == 9 {
             if let Some(usage) = &self.usage {
                 usage.update(cx, |usage, cx| usage.focus_hit(name, w, cx));
@@ -69,8 +407,13 @@ impl Home {
             }
             return;
         }
-        if self.settings_scroll().is_none() || name == PAGES[page].0 {
+        let Some(scroll) = self.settings_scroll() else { return };
+        if name == Route(page, tab).label() {
+            scroll.set_offset(gpui::point(px(0.), px(0.)));
             return;
+        }
+        if page == 5 && let Some(about) = &self.about {
+            w.focus(&about.read(cx).source.focus_handle(cx), cx);
         }
         // The installed engine determines which OCR rows actually exist.
         // Wait for their layout before focusing a field or starting the timer.
@@ -110,7 +453,6 @@ impl Home {
             (2, "记录文本和链接") => "记录文本与链接",
             (2, "记录图片") => "记录静态图片",
             (2, "记录文件") => "记录复制的文件（仅保存路径）",
-            (2, "清空全部记录（含置顶）") => "清空普通记录",
             (3, "识别模型") if !self.general.ocr_enabled() => "运行状态",
             (3, "文字方向检测" | "启动时预热 OCR" | "最低置信度")
                 if !self.general.ocr_enabled()
@@ -118,6 +460,7 @@ impl Home {
             {
                 "运行状态"
             }
+            (4, "供应商与 API 密钥" | "功能模型" | "默认参数" | "支持图像输入") => "模型配置",
             (_, name) => name,
         };
         let field = match (page, label) {
@@ -132,7 +475,7 @@ impl Home {
             (3, _) => self.capture_form.input_for(label),
             (7, _) => self.general.skin_field(label),
             (8, "备份密码") => self.archive_field(),
-            (8, _) => self.system.bridge_field(label),
+            (PROXY_PAGE, _) => self.system.bridge_field(label),
             _ => None,
         };
         if let Some(input) = field {
@@ -180,7 +523,11 @@ impl Home {
                 return;
             }
             let mut offset = scroll.offset();
-            offset.y += scroll.bounds().center().y - first.center().y;
+            offset.y += if first.size.height > scroll.bounds().size.height {
+                scroll.bounds().origin.y + px(12.) - first.origin.y
+            } else {
+                scroll.bounds().center().y - first.center().y
+            };
             let scroll = scroll.clone();
             let live = pending.clone();
             w.on_next_frame(move |w, _| {

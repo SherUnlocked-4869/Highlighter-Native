@@ -61,6 +61,7 @@ pub(super) struct Gallery {
     index: index::State,
     busy: bool,
     focus: FocusHandle,
+    target: Option<(&'static str, gpui::Task<()>)>,
     preview: Option<Preview>,
     message: String,
 }
@@ -175,12 +176,33 @@ impl Gallery {
             index: index::State::default(),
             busy: false,
             focus: cx.focus_handle(),
+            target: None,
             preview: None,
             message: String::new(),
         };
         result.refresh(false, cx);
         result
     }
+    pub(super) fn locate(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        self.filters.close();
+        self.target = None;
+        if name == "截图历史" { return; }
+        if name == "截图标签与搜索" {
+            w.focus(&self.query.focus_handle(cx), cx);
+        }
+        // Never focus the destructive button. A second Enter must be harmless.
+        let timer = cx.background_executor().timer(std::time::Duration::from_millis(1800));
+        let expiry = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.target = None;
+                cx.notify();
+            });
+        });
+        self.target = Some((name, expiry));
+        cx.notify();
+    }
+
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
         if self.loading || self.busy {
             return;
@@ -426,12 +448,7 @@ impl Gallery {
         self.message.clear();
         match action {
             Action::Ocr => {
-                let label = if item.ocr == gallery::Ocr::Failed {
-                    "重新识别"
-                } else {
-                    "识别文字"
-                };
-                if toolbar::choose_setting(&[label], usize::MAX, w) == Some(0) {
+                if self.index.can_request(&item) {
                     self.enqueue_ocr(Some(id), cx);
                 }
             }

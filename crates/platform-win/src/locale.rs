@@ -82,11 +82,14 @@ pub fn pick<T>(zh: T, en: T, tw: T) -> T {
 /// Canonical captions double as stable search anchors. Translate only at
 /// display time, and keep the source caption if a translation is missing.
 pub fn tr(key: &str) -> &str {
-    localize(key, || {
-        common(key)
-            .or_else(|| panels::lookup(key))
-            .or_else(|| native::lookup(key))
-    })
+    localize(key, || search_names(key))
+}
+
+/// Keep the directory searchable in all supported languages.
+pub fn search_names(key: &str) -> Option<(&'static str, &'static str)> {
+    common(key)
+        .or_else(|| panels::lookup(key))
+        .or_else(|| native::lookup(key))
 }
 
 /// Translate an error or status string that may embed runtime values. Exact

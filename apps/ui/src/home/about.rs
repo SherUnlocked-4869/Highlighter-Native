@@ -15,7 +15,7 @@ enum Busy {
 
 pub(super) struct Page {
     home: WeakEntity<Home>,
-    source: Entity<input::TextInput>,
+    pub(super) source: Entity<input::TextInput>,
     busy: Option<Busy>,
     release: Option<host_update::Release>,
     available: bool,

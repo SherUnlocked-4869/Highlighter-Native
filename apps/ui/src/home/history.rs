@@ -505,18 +505,14 @@ impl Home {
                         cx.notify();
                     })),
             );
-        let cleanup = self
-            .spot(
-                "清空普通记录",
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .border_t_1()
-                    .border_color(rgb(0xe0e6ee))
-                    .pt(px(8.)),
-            )
-            .child(
+        let cleanup = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(rgb(0xe0e6ee))
+            .pt(px(8.))
+            .child(self.spot("清空普通记录", div().p(px(2.)).rounded_md().child(
                 control("clear-ordinary", "清空普通记录", false)
                     .text_color(rgb(0xb42318))
                     .border_color(rgb(0xffffff))
@@ -527,8 +523,8 @@ impl Home {
                             cx.listener(|this, _, w, cx| this.clear_records(false, w, cx)),
                         )
                     }),
-            )
-            .child(
+            )))
+            .child(self.spot("清空全部记录（含置顶）", div().p(px(2.)).rounded_md().child(
                 control("clear-all", "清空全部记录（含置顶）", false)
                     .text_color(rgb(0xb42318))
                     .border_color(rgb(0xf2c6c0))
@@ -538,7 +534,7 @@ impl Home {
                         d.tab_index(0)
                             .on_click(cx.listener(|this, _, w, cx| this.clear_records(true, w, cx)))
                     }),
-            );
+            )));
         card()
             .py(px(12.))
             .gap(px(8.))

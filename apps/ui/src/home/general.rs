@@ -9,13 +9,13 @@ const THEMES: [&str; 3] = ["跟随系统", "浅色", "深色"];
 const MODULES: [(Switch, &str, &str); 3] = [
     (
         prefs::OCR,
-        "文本识别",
+        "启用文字识别",
         "截图文字提取、二维码扫描、表格和剪贴板图片识别。",
     ),
-    (prefs::TRANSLATION, "翻译", "截图识别翻译和划词翻译。"),
+    (prefs::TRANSLATION, "启用翻译", "截图识别翻译和划词翻译。"),
     (
         prefs::AI,
-        "AI",
+        "启用 AI",
         "划词解释、追问、自定义 AI 功能和图片理解。",
     ),
 ];
@@ -155,15 +155,6 @@ pub(super) fn label(name: &'static str, detail: &'static str) -> Div {
         .when(!detail.is_empty(), |d| d.child(note(detail)))
 }
 impl Home {
-    pub(super) fn enable_ocr_module(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.general.ocr_enabled() {
-            self.preference(OptionId::Module(0), true, w, cx);
-            if self.general.ocr_enabled() {
-                self.refresh_ocr_languages(w, cx);
-            }
-        }
-    }
-
     fn preference(&mut self, id: OptionId, on: bool, w: &mut Window, cx: &mut Context<Self>) {
         let ok = match id {
             OptionId::Start => prefs::set_auto_start(on),
@@ -194,6 +185,11 @@ impl Home {
                     self.general.modules[index] = on;
                     if index == 0 {
                         self.notify_ocr_change(w);
+                        if on {
+                            self.refresh_ocr_languages(w, cx);
+                        } else {
+                            self.capture_form.ocr.pending_hit = None;
+                        }
                     }
                 }
             }
@@ -317,9 +313,8 @@ impl Home {
 
     pub(super) fn general_page(&self, container: Div, cx: &Context<Self>) -> Div {
         let a = self.general.appearance;
-        let mut page = container
-            .child(note("外观、界面语言、启动与托盘、功能模块。"))
-            .child(title("外观"))
+        container
+            .child(title("显示"))
             .child(
                 self.spot("主题", row())
                     .child(label("主题", "跟随系统、浅色或深色"))
@@ -382,15 +377,7 @@ impl Home {
                     .child(self.style_slider(Slider::Radius, cx)),
             )
             .child(self.toggle_row(OptionId::Compact, "紧凑布局", "", a.compact, cx))
-            .child(self.skin_path_row(cx))
-            .child(
-                self.spot("皮肤透明度", row())
-                    .child(label("皮肤透明度", ""))
-                    .child(note(format!("{}%", self.general.skin.opacity)))
-                    .child(self.style_slider(Slider::Opacity, cx)),
-            )
-            .child(self.style_row(cx))
-            .child(title("界面"))
+            .child(title("语言与辅助功能"))
             .child(
                 self.spot("界面语言", row())
                     .child(label("界面语言", ""))
@@ -432,7 +419,19 @@ impl Home {
                     .child(label("界面缩放", "使用系统 DPI 与窗口缩放"))
                     .child(tr("自动")),
             )
-            .child(title("启动与托盘"))
+            .child(title("个性化"))
+            .child(self.skin_path_row(cx))
+            .child(
+                self.spot("皮肤透明度", row())
+                    .child(label("皮肤透明度", ""))
+                    .child(note(format!("{}%", self.general.skin.opacity)))
+                    .child(self.style_slider(Slider::Opacity, cx)),
+            )
+            .child(self.style_row(cx))
+    }
+
+    pub(super) fn startup_page(&self, container: Div, cx: &Context<Self>) -> Div {
+        container
             .child(self.toggle_row(
                 OptionId::Start,
                 "开机自动启动",
@@ -454,23 +453,20 @@ impl Home {
                 self.states & 128 != 0,
                 cx,
             ))
-            .child(self.toggle_row(
-                OptionId::Log,
-                "运行日志",
-                "仅在本机记录启动、退出、托盘和游戏模式变更。",
-                self.general.log,
-                cx,
-            ))
-            .child(title("功能模块"));
-        for (i, (_, name, detail)) in MODULES.iter().copied().enumerate() {
-            page = page.child(self.toggle_row(
-                OptionId::Module(i),
-                name,
-                detail,
-                self.general.modules[i],
-                cx,
-            ));
-        }
-        page
+    }
+
+    pub(super) fn log_row(&self, cx: &Context<Self>) -> Div {
+        self.toggle_row(
+            OptionId::Log,
+            "运行日志",
+            "仅在本机记录启动、退出、托盘和游戏模式变更。",
+            self.general.log,
+            cx,
+        )
+    }
+
+    pub(super) fn module_row(&self, index: usize, cx: &Context<Self>) -> Div {
+        let (_, name, detail) = MODULES[index];
+        self.toggle_row(OptionId::Module(index), name, detail, self.general.modules[index], cx)
     }
 }

@@ -97,158 +97,68 @@ pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
 const BATTERY_PAGE: usize = 12;
-const PAGES: [(&str, &str); 13] = [
-    ("快捷功能", "\u{e945}"),
-    ("划词工具", "\u{e8d2}"),
-    ("剪贴板历史", "\u{e77f}"),
-    ("截图与录制", "\u{e722}"),
-    ("AI 与模型", "\u{e977}"),
-    ("关于", "\u{e946}"),
-    ("截图历史", "\u{e81c}"),
-    ("通用", "\u{e713}"),
-    ("系统与数据", "\u{e950}"),
-    ("用量", "\u{e9d9}"),
-    ("本地搜索", "\u{e721}"),
-    ("录屏", "\u{e714}"),
-    ("设备电量", "\u{e858}"),
-];
-const TABS: [&str; 3] = ["截图", "其它", "快捷键"];
+mod navigation;
+use navigation::{Route, STARTUP_PAGE, PROXY_PAGE, DIAGNOSTICS_PAGE};
+const TABS: [&str; 3] = ["截图", "桌面工具", "快捷键"];
 const SHORTCUTS_TAB: usize = 2;
 type QuickCommand = (usize, &'static str, &'static str, &'static str);
-// The launch tabs, all-shortcuts list and search share one ordered catalogue.
-// The final group has no launcher: selection happens in the foreground app.
+// The last group is binding-only. Selection happens in the foreground app.
 const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
     &[
-        (CAPTURE, "截图", "自由框选、智能标注与导出", "\u{e722}"),
-        (REGION_DELAY, "延迟截图", "倒计时后开始区域截图", "\u{e916}"),
-        (
-            REGION_PIN,
-            "固定到屏幕",
-            "截图完成后直接贴到桌面",
-            "\u{e718}",
-        ),
-        (
-            REGION_OCR,
-            "文本识别",
-            "截图后提取中文、英文等文字",
-            "\u{e8d2}",
-        ),
-        (
-            REGION_TABLE,
-            "表格识别",
-            "恢复截图中的行列并保存到 Excel",
-            "\u{e80a}",
-        ),
-        (
-            REGION_QR,
-            "二维码识别",
-            "扫描二维码内容或打开其中的链接",
-            "\u{ed14}",
-        ),
-        (
-            REGION_TRANSLATE,
-            "文本识别翻译",
-            "识别选区文字并在贴图原位显示译文",
-            "\u{e8c1}",
-        ),
-        (
-            REGION_COPY,
-            "复制到剪贴板",
-            "完成选区后立即复制",
-            "\u{e8c8}",
-        ),
-        (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
+        (CAPTURE, "区域截图", "自由框选、智能标注与导出", "\u{e722}"),
         (REGION_FULL, "截取全屏", "捕获鼠标所在显示器", "\u{e740}"),
-        (REGION_FOCUS, "当前焦点窗口", "捕获当前活动窗口", "\u{e737}"),
+        (REGION_FOCUS, "截取焦点窗口", "捕获当前活动窗口", "\u{e737}"),
+        (REGION_DELAY, "延迟截图", "倒计时后开始区域截图", "\u{e916}"),
+        (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
+        (REGION_OCR, "文字识别", "截图后提取中文、英文等文字", "\u{e8d2}"),
+        (REGION_TRANSLATE, "截图翻译", "识别选区文字并在贴图原位显示译文", "\u{e8c1}"),
+        (REGION_TABLE, "表格识别", "恢复截图中的行列并保存到 Excel", "\u{e80a}"),
+        (REGION_QR, "二维码识别", "扫描二维码内容或打开其中的链接", "\u{ed14}"),
+        (REGION_PIN, "截图贴图", "截图完成后直接贴到桌面", "\u{e718}"),
+        (REGION_COPY, "截图并复制", "完成选区后立即复制", "\u{e8c8}"),
+        (REGION_FAST, "截图并快速保存", "将选区直接保存为 PNG", "\u{e74e}"),
+        (REGION_SAVE_AS, "截图并另存为", "选择截图文件名及保存位置", "\u{e792}"),
     ],
     &[
-        (
-            LOCAL_SEARCH,
-            "本地搜索",
-            "使用 Everything 快速查找本机文件并打开或定位",
-            "\u{e721}",
-        ),
-        (
-            CLIPBOARD,
-            "剪贴板历史",
-            "查看、搜索和粘贴本地记录",
-            "\u{e77f}",
-        ),
-        (
-            EXPLAIN_CLIPBOARD,
-            "解释剪贴板文本",
-            "只读剪贴板并送入解释窗口，不写回剪贴板",
-            "\u{e8bd}",
-        ),
-        (
-            PIN_LOCAL,
-            "固定本地图片",
-            "选择图片并固定到桌面",
-            "\u{e718}",
-        ),
-        (
-            FULL_SCREEN_DRAW,
-            "全屏画布",
-            "在白色全屏画布中绘制",
-            "\u{e70f}",
-        ),
-        (
-            TOGGLE_PINS,
-            "显示/隐藏所有贴图",
-            "批量控制桌面贴图",
-            "\u{e7b3}",
-        ),
-        (
-            OPEN_PICTURES,
-            "打开图片目录",
-            "打开默认截图保存位置",
-            "\u{e8da}",
-        ),
-        (
-            OPEN_GALLERY,
-            "打开截图历史",
-            "回顾、复制和重新编辑截图",
-            "\u{e81c}",
-        ),
-        (REGION_FAST, "快速保存", "将选区直接保存为 PNG", "\u{e74e}"),
-        (
-            REGION_SAVE_AS,
-            "另存为",
-            "选择截图文件名及保存位置",
-            "\u{e792}",
-        ),
-        (
-            EXIT_THROUGH,
-            "取消全部穿透",
-            "立即让所有贴图退出点击穿透状态",
-            "\u{e718}",
-        ),
-        (
-            RECORD_TOGGLE,
-            "开始/停止录制",
-            "切换全屏录制：空闲时开始，录制中停止",
-            "\u{e714}",
-        ),
-        (
-            RECORD_TOGGLE_PAUSE,
-            "暂停/继续录制",
-            "暂停或继续当前录制；未录制时无效",
-            "\u{e769}",
-        ),
-        (
-            TOGGLE_PROXY,
-            "翻译代理开关",
-            "启动或停止 Index-Translate 本地代理（沉浸式翻译用）",
-            "\u{e945}",
-        ),
+        (CLIPBOARD, "打开剪贴板历史", "查看、搜索和粘贴本地记录", "\u{e77f}"),
+        (LOCAL_SEARCH, "打开本地搜索", "使用 Everything 快速查找本机文件并打开或定位", "\u{e721}"),
+        (EXPLAIN_CLIPBOARD, "解释剪贴板文本", "只读剪贴板并送入解释窗口，不写回剪贴板", "\u{e8bd}"),
+        (OPEN_GALLERY, "打开截图历史", "回顾、复制和重新编辑截图", "\u{e81c}"),
+        (OPEN_PICTURES, "打开截图导出目录", "打开默认截图保存位置", "\u{e8da}"),
+        (PIN_LOCAL, "贴出本地图片", "选择图片并固定到桌面", "\u{e718}"),
+        (FULL_SCREEN_DRAW, "全屏画布", "在白色全屏画布中绘制", "\u{e70f}"),
+        (TOGGLE_PINS, "显示或隐藏全部贴图", "批量控制桌面贴图", "\u{e7b3}"),
+        (EXIT_THROUGH, "退出全部贴图穿透", "立即让所有贴图退出点击穿透状态", "\u{e718}"),
+        (RECORD_TOGGLE, "开始/停止录制", "切换全屏录制：空闲时开始，录制中停止", "\u{e714}"),
+        (RECORD_TOGGLE_PAUSE, "暂停/继续录制", "暂停或继续当前录制；未录制时无效", "\u{e769}"),
+        (TOGGLE_PROXY, "翻译代理开关", "启动或停止 Index-Translate 本地代理（沉浸式翻译用）", "\u{e945}"),
     ],
-    &[(
-        SELECTION_KEY,
-        "划词工具栏",
-        "选中文字后用快捷键呼出工具栏",
-        "\u{e8d2}",
-    )],
+    &[
+        (SELECTION_KEY, "呼出划词工具栏", "选中文字后用快捷键呼出工具栏", "\u{e8d2}"),
+    ],
 ];
+
+fn old_action_name(command: usize) -> &'static str {
+    match command {
+        CAPTURE => "截图",
+        REGION_PIN => "固定到屏幕",
+        REGION_OCR => "文本识别",
+        REGION_TRANSLATE => "文本识别翻译",
+        REGION_COPY => "复制到剪贴板",
+        REGION_FOCUS => "当前焦点窗口",
+        LOCAL_SEARCH => "本地搜索",
+        CLIPBOARD => "剪贴板历史",
+        PIN_LOCAL => "固定本地图片",
+        TOGGLE_PINS => "显示/隐藏所有贴图",
+        OPEN_PICTURES => "打开图片目录",
+        REGION_FAST => "快速保存",
+        REGION_SAVE_AS => "另存为",
+        EXIT_THROUGH => "取消全部穿透",
+        SELECTION_KEY => "划词工具栏",
+        _ => "",
+    }
+}
+
 fn quick_commands() -> impl Iterator<Item = (usize, QuickCommand)> {
     QUICK_GROUPS
         .into_iter()
@@ -270,11 +180,17 @@ struct Home {
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
     quick_tab: usize,
+    last_settings: Route,
+    last_workspace: Route,
+    return_to_settings: bool,
+    drawer: bool,
+    extra_scroll: [gpui::ScrollHandle; 5],
+    nav_scroll: [gpui::ScrollHandle; 2],
     quick_focus: [FocusHandle; TABS.len()],
     key_focus: [FocusHandle; KEY_COMMANDS.len()],
     quick_scroll: [gpui::ScrollHandle; TABS.len()],
     clipboard_scroll: gpui::ScrollHandle,
-    capture_scroll: [gpui::ScrollHandle; capture::SECTIONS.len()],
+    capture_scroll: [gpui::ScrollHandle; capture::SECTION_COUNT],
     highlight: Option<search::Highlight>,
     delay: Option<Entity<input::TextInput>>,
     delay_error: bool,
@@ -295,7 +211,8 @@ struct Home {
     page: usize,
     tab: usize,
     search: Entity<input::TextInput>,
-    hits: Vec<(usize, usize, &'static str)>,
+    hits: Vec<search::Hit>,
+    result_limit: usize,
     active: usize,
     focus: FocusHandle,
     keys: [usize; KEY_COMMANDS.len()],
@@ -426,10 +343,14 @@ impl Home {
                 close
             }).unwrap_or(true)
         });
-        let search = input::field(cx, w, "搜索设置", "搜索设置", 1, String::new());
+        let search = input::field(cx, w, "搜索功能或设置", "搜索功能或设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
-        cx.on_blur(&search.focus_handle(cx), w, |this: &mut Home, _, cx| {
-            if this.editing_video(cx) { cx.notify(); }
+        cx.on_blur(&search.focus_handle(cx), w, |_: &mut Home, _, cx| {
+            cx.notify();
+        }).detach();
+        cx.on_focus(&search.focus_handle(cx), w, |this: &mut Home, _, cx| {
+            this.drawer = false;
+            cx.notify();
         }).detach();
         let mask = input::field(
             cx,
@@ -481,7 +402,7 @@ impl Home {
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.refresh(w);
-                if this.page == 3 {
+                if this.page == 3 && this.tab == 0 {
                     this.folders[Folder::Export as usize].refresh_destination(w, cx);
                 }
                 if this.page == 11
@@ -506,310 +427,8 @@ impl Home {
             let query = field.query().trim().to_lowercase();
             this.active = usize::MAX;
             this.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
-            this.hits.clear();
-            if !query.is_empty() {
-                let mut tokens = Vec::new();
-                for token in query.split_whitespace() {
-                    if !tokens.contains(&token) {
-                        tokens.push(token);
-                    }
-                    if tokens.len() >= 8 {
-                        break;
-                    }
-                }
-                let mut entries = vec![];
-                let page_names = PAGES.map(|(name, _)| search::terms(name));
-                let mut add = |page: usize, tab: usize, name: &'static str, detail: &str| {
-                    let caption = search::terms(name);
-                    let description = search::terms(detail);
-                    let terms = [&caption, &description, &page_names[page]];
-                    let score: Option<usize> = tokens
-                        .iter()
-                        .map(|&token| {
-                            terms
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(n, s)| {
-                                    let offset = s.find(token)?;
-                                    Some(n * 1000 + s[..offset].encode_utf16().count())
-                                })
-                                .min()
-                        })
-                        .sum();
-                    if let Some(score) = score {
-                        entries.push((score, page, tab, name));
-                    }
-                };
-                for (page, (name, _)) in PAGES.iter().enumerate() {
-                    let detail = if page == BATTERY_PAGE {
-                        "外设电量 外設電量 电池 電池 蓝牙 藍牙 鼠标 滑鼠 键盘 鍵盤 耳机 耳機 麦克风 麥克風 迈从 邁從 MCHOSE 大疆 DJI Mic Mini 2.4G battery batteries bluetooth peripheral"
-                    } else {
-                        ""
-                    };
-                    add(page, 0, name, detail)
-                }
-                let keys = tokens.iter().any(|&t| {
-                    matches!(t, "快捷键" | "热键" | "快速鍵" | "熱鍵" | "hotkey" | "hotkeys" | "shortcut" | "shortcuts") || t.contains('+')
-                });
-                for (group, (cmd, name, desc, _)) in quick_commands() {
-                    if keys {
-                        let chord: &str = KEY_COMMANDS
-                            .iter()
-                            .position(|&key| key == cmd)
-                            .filter(|&i| this.keys[i] as u32 != 0)
-                            .map(|i| this.key_labels[i].as_ref())
-                            .unwrap_or("");
-                        add(
-                            0,
-                            SHORTCUTS_TAB,
-                            name,
-                            &format!("{} {chord} 快捷键 热键 快速鍵 熱鍵 hotkeys shortcuts", search::terms(desc)),
-                        );
-                    } else {
-                        add(0, group, name, desc);
-                    }
-                }
-                for (page, tab, name) in [
-                    (0, 1, "其它"),
-                    (0, SHORTCUTS_TAB, "快捷键"),
-                    (1, 0, "启用划词工具栏"),
-                    (1, 0, "剪贴板兼容模式"),
-                    (1, 0, "搜索引擎"),
-                    (1, 0, "内置功能设置"),
-                    (1, 0, "保存划词工具设置"),
-                    (1, 0, "功能与顺序"),
-                    (1, 0, "翻译提示词"),
-                    (1, 0, "解释提示词"),
-                    (1, 0, "翻译原语言"),
-                    (1, 0, "翻译目标语言"),
-                    (1, 0, "翻译思考强度"),
-                    (1, 0, "解释思考强度"),
-                    (1, 0, "划词追问"),
-                    (1, 0, "追问轮数"),
-                    (1, 0, "保存对话到本地"),
-                    (1, 0, "自定义 AI 功能"),
-                    (1, 0, "跳转 · 打开链接"),
-                    (1, 0, "单行复制"),
-                    (1, 0, "查历史"),
-                    (1, 0, "收录"),
-                    (2, 0, "启用剪贴板历史"),
-                    (2, 0, "暂停记录"),
-                    (2, 0, "记录文本和链接"),
-                    (2, 0, "记录图片"),
-                    (2, 0, "记录文件"),
-                    (2, 0, "普通记录数量上限"),
-                    (2, 0, "普通记录保留天数"),
-                    (2, 0, "容量与保留"),
-                    (2, 0, "排除应用"),
-                    (2, 0, "打开历史面板"),
-                    (2, 0, "清空普通记录"),
-                    (2, 0, "清空全部记录（含置顶）"),
-                    (3, 0, "截图导出目录"),
-                    (3, 0, "截图历史存储目录"),
-                    (3, 0, "文件命名模板"),
-                    (3, 0, "序号跨截图保留"),
-                    (3, 0, "水印文字"),
-                    (3, 0, "水印不透明度"),
-                    (3, 0, "水印附加日期"),
-                    (3, 0, "截图选区遮罩"),
-                    (3, 0, "双击复制截图"),
-                    (3, 0, "截图快门音"),
-                    (3, 0, "截图带光标"),
-                    (3, 0, "截图时隐藏主界面"),
-                    (3, 0, "截图工具栏显示取色"),
-                    (3, 0, "复制后自动保存"),
-                    (3, 0, "一键快速保存"),
-                    (3, 0, "长截图默认方向"),
-                    (3, 0, "记录截图历史"),
-                    (3, 0, "历史数量上限"),
-                    (3, 1, "识别模型"),
-                    (3, 1, "运行状态"),
-                    (3, 1, "文字方向检测"),
-                    (3, 1, "启动时预热 OCR"),
-                    (3, 1, "最低置信度"),
-                    (3, 1, "识别后操作"),
-                    (3, 2, "贴图滚轮缩放步进"),
-                    (3, 2, "滚轮调透明度"),
-                    (6, 0, "截图标签与搜索"),
-                    (6, 0, "批量导出和删除截图"),
-                    (6, 0, "导出 PDF"),
-                    (6, 0, "识别图中文字"),
-                    (2, 0, "隐藏后释放面板"),
-                    (2, 0, "原件容量上限"),
-                    (2, 0, "磁盘软上限"),
-                    (2, 0, "缩略图容量上限"),
-                    (4, 0, "支持图像输入"),
-                    (4, 0, "供应商与 API 密钥"),
-                    (4, 1, "功能模型"),
-                    (4, 2, "默认参数"),
-                    (7, 0, "主题"),
-                    (7, 0, "主色"),
-                    (7, 0, "圆角"),
-                    (7, 0, "紧凑布局"),
-                    (7, 0, "皮肤图片路径"),
-                    (7, 0, "皮肤透明度"),
-                    (7, 0, "自定义 CSS"),
-                    (7, 0, "界面语言"),
-                    (7, 0, "界面缩放"),
-                    (7, 0, "开机自动启动"),
-                    (7, 0, "启用系统托盘"),
-                    (7, 0, "游戏模式"),
-                    (7, 0, "运行日志"),
-                    (7, 0, "文本识别"),
-                    (7, 0, "翻译"),
-                    (7, 0, "AI"),
-                    (8, 0, "软件数据目录"),
-                    (8, 0, "代理状态"),
-                    (8, 0, "随 Highlighter 启动"),
-                    (8, 0, "端口"),
-                    (8, 0, "监听地址"),
-                    (8, 0, "上游 API 地址"),
-                    (8, 0, "沉浸式翻译配置"),
-                    (8, 0, "备份模块"),
-                    (8, 0, "单文件加密备份"),
-                    (8, 0, "备份密码"),
-                    (8, 0, "导出单文件"),
-                    (8, 0, "导入单文件"),
-                    (8, 0, "备份目标目录"),
-                    (8, 0, "备份来源目录"),
-                    (8, 0, "外部截图历史目录"),
-                    (8, 0, "创建目录备份"),
-                    (8, 0, "预览备份"),
-                    (8, 0, "恢复备份"),
-                    (8, 0, "预览诊断信息"),
-                    (8, 0, "导出诊断包"),
-                    (8, 0, "清除截图历史"),
-                    (8, 0, "恢复默认设置"),
-                    (10, 0, "运行状态"),
-                    (10, 0, "打开搜索窗口"),
-                    (10, 0, "匹配路径"),
-                    (10, 0, "单次结果上限"),
-                    (10, 0, "自动启动内置 Everything"),
-                    (10, 0, "搜索分类"),
-                    (11, 0, "当前状态"),
-                    (11, 0, "录制目标"),
-                    (11, 0, "区域录制"),
-                    (11, 0, "录制显示器"),
-                    (11, 0, "录制窗口"),
-                    (11, 0, "录制参数"),
-                    (11, 0, "帧率"),
-                    (11, 0, "画质"),
-                    (11, 0, "系统声音"),
-                    (11, 0, "系统音量"),
-                    (11, 0, "麦克风"),
-                    (11, 0, "麦克风设备"),
-                    (11, 0, "麦克风音量"),
-                    (11, 0, "鼠标高亮"),
-                    (11, 0, "倒计时"),
-                    (11, 0, "保存位置"),
-                    (11, 0, "录制保存目录"),
-                    (11, 0, "选择录制保存目录"),
-                    (11, 0, "恢复默认目录"),
-                    (11, 0, "开始录制"),
-                    (11, 0, "开始区域录制"),
-                    (11, 0, "停止录制"),
-                    (11, 0, "打开保存目录"),
-                    (11, 0, "中断录制恢复"),
-                    (11, 0, "恢复中断录制"),
-                    (11, 0, "录制项目"),
-                    (11, 0, "内置播放器"),
-                    (11, 0, "剪辑与导出"),
-                    (11, 0, "系统音轨"),
-                    (11, 0, "麦克风音轨"),
-                    (11, 0, "标注文字"),
-                    (11, 0, "添加标注"),
-                    (11, 0, "删除标注"),
-                    (11, 0, "分析空闲片段"),
-                    (11, 0, "最近录制"),
-                ] {
-                    let keywords = match name {
-                        "其它" => "其他 桌面工具",
-                        "快捷键" => "热键 熱鍵 hotkeys shortcuts",
-                        "界面语言" => "简体中文 繁体中文 簡體中文 繁體中文 英文 英語 中文 English language locale Chinese simplified traditional zh-CN zh-TW en-US 介面語言",
-                        "主题" => "外观 深色 浅色 跟随系统 外觀 淺色 跟隨系統 appearance dark light system",
-                        "主色" | "圆角" | "紧凑布局" => "外观",
-                        "皮肤图片路径" | "皮肤透明度" => "外观 背景 壁纸 图片 不透明度 skin",
-                        "自定义 CSS" => "外观 皮肤 样式 配色 css",
-                        "代理状态" | "随 Highlighter 启动" | "端口" | "监听地址"
-                        | "上游 API 地址" | "沉浸式翻译配置" => "翻译服务 代理 Index-Translate proxy",
-                        "开机自动启动" => "启动与托盘 开机自启 登录",
-                        "文本识别" | "翻译" | "AI" if page == 7 => "功能模块 插件",
-                        "备份模块" => "本地备份与恢复 剪贴板 截图 对话 设置",
-                        "单文件加密备份" | "备份密码" | "导出单文件" | "导入单文件" =>
-                            "备份 恢复 加密 密码 備份 還原 密碼 password archive backup encrypted hnbackup",
-                        "备份来源目录" => "删除未完成备份 清理中断 备份恢复目录",
-                        "创建目录备份" => "创建备份 建立備份 本地备份 导出 backup",
-                        "预览备份" => "检查备份 校验",
-                        "恢复备份" => "还原 导入 restore",
-                        "导出诊断包" => "本地诊断 ZIP",
-                        "启用划词工具栏" => "自动划词",
-                        "翻译原语言" | "翻译目标语言" => "语言方向 自动检测",
-                        "排除应用" => "隐私 忽略应用",
-                        "打开历史面板" => "刷新",
-                        "搜索引擎" => "Bing 百度 Google",
-                        "识别图中文字" => "OCR 索引",
-                        "水印文字" | "水印不透明度" | "水印附加日期" => "watermark",
-                        "截图快门音" => "声音 音效 静音 快门 shutter",
-                        "截图带光标" => "鼠标 指针 光标 cursor",
-                        "截图时隐藏主界面" => "截图时包含主界面",
-                        "文件命名模板" => "文件名 name template",
-                        "识别模型" | "运行状态" if page == 3 => "文本识别 文字识别 PaddleOCR v4 简体中文 英文 Windows OCR 语言包 回退 fallback language pack",
-                        "文字方向检测" => "文本识别 文字识别 OCR PaddleOCR 角度 旋转 方向偵測 orientation angle rotation",
-                        "启动时预热 OCR" => "文本识别 文字识别 PaddleOCR 热启动 熱啟動 预热 預熱 hot start preload warmup",
-                        "最低置信度" => "文本识别 文字识别 OCR PaddleOCR 最小置信度 信賴度 阈值 過濾 confidence threshold",
-                        "识别后操作" => "截图 文本识别 OCR 复制全部文本 关闭截图",
-                        "贴图滚轮缩放步进" => "固定到屏幕 鼠标 zoom pin",
-                        "滚轮调透明度" => "贴图 Ctrl 鼠标 透明度 opacity",
-                        "截图导出目录" => "保存目录 save directory",
-                        "截图历史存储目录" => "历史目录 保存路径 history directory",
-                        "运行状态" | "打开搜索窗口" | "匹配路径" | "单次结果上限"
-                        | "自动启动内置 Everything" | "搜索分类" => {
-                            "Everything 本地搜索 文件搜索 搜索窗口 快捷键 Alt+F 匹配路径 结果上限 分类 category"
-                        }
-                        "录屏" | "当前状态" | "录制目标" | "区域录制" | "录制显示器" | "录制窗口"
-                        | "帧率" | "画质" | "系统声音" | "系统音量" | "麦克风" | "麦克风设备"
-                        | "麦克风音量" | "鼠标高亮" | "倒计时" | "录制参数" | "保存位置"
-                        | "录制保存目录" | "选择录制保存目录" | "恢复默认目录" | "开始录制"
-                        | "开始区域录制" | "停止录制" | "打开保存目录" | "中断录制恢复"
-                        | "恢复中断录制" | "录制项目" | "内置播放器" | "剪辑与导出" | "系统音轨"
-                        | "麦克风音轨" | "标注文字" | "添加标注" | "删除标注" | "分析空闲片段"
-                        | "最近录制" => {
-                            "录屏 录制 录影 视频 screen recording MP4 WebM WGC FFmpeg 显示器 窗口 窗口录制 帧率 画质 倒计时 保存位置 开始 停止 系统声音 麦克风 音量 增益 混音 microphone mix audio 中断 恢复 素材 recovery 项目 播放 历史 project player 鼠标高亮 cursor highlight 标注 annotation 空闲 idle 分轨 track"
-                        }
-                        _ => "",
-                    };
-                    add(page, tab, name, keywords);
-                }
-                for (name, keywords) in [
-                    ("刷新", "refresh"),
-                    ("自动刷新", "auto refresh interval 间隔"),
-                    ("自定义区间", "日期 时间 custom date range"),
-                    ("覆盖状态", "数据来源 sources coverage"),
-                    ("数据来源与统计设置", "sources coverage 数据源"),
-                    ("用量热力图", "heatmap 热力"),
-                    ("最耗会话", "sessions top"),
-                    ("常用 Skills", "skills 技能"),
-                    ("工具调用", "tools"),
-                    ("每日明细", "daily table 每日 表格"),
-                    ("每日趋势", "trend 趋势"),
-                    ("趋势指标", "metric 指标"),
-                    ("模型单价", "price pricing 价格 费用"),
-                    ("聚合快照", "snapshot 快照"),
-                    ("导出 CSV", "export csv"),
-                    ("导出 JSON", "export json"),
-                    ("导入 JSON", "import json 快照"),
-                    ("开启统计", "enable 授权 consent 用量"),
-                ] {
-                    add(9, 0, name, keywords);
-                }
-                entries.sort_by_key(|v| v.0);
-                this.hits.extend(
-                    entries
-                        .into_iter()
-                        .take(12)
-                        .map(|(_, page, tab, name)| (page, tab, name)),
-                );
-            }
+            this.result_limit = search::RESULT_PAGE;
+            this.hits = if query.is_empty() { Vec::new() } else { this.find_hits(&query) };
             cx.notify();
         })
         .detach();
@@ -829,6 +448,12 @@ impl Home {
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
             quick_tab: 0,
+            last_settings: Route(7, 0),
+            last_workspace: Route(0, 0),
+            return_to_settings: false,
+            drawer: false,
+            extra_scroll: Default::default(),
+            nav_scroll: Default::default(),
             quick_focus: std::array::from_fn(|_| cx.focus_handle()),
             key_focus: std::array::from_fn(|_| cx.focus_handle()),
             quick_scroll: Default::default(),
@@ -856,6 +481,7 @@ impl Home {
             search,
             focus,
             hits: vec![],
+            result_limit: search::RESULT_PAGE,
             active: usize::MAX,
             keys: [0; KEY_COMMANDS.len()],
             key_labels: std::array::from_fn(|_| "未设置".into()),
@@ -951,7 +577,7 @@ impl Home {
                 CLIPBOARD | INCLUDE_HOME..=FAST_SAVE | HIDE_HOME_ON | HIDE_HOME_OFF | LONG_DIRECTION
             )
         {
-            self.message = Some("请先在「通用」或托盘关闭游戏模式");
+            self.message = Some("请先在「启动与托盘」或托盘关闭游戏模式");
         } else {
             let answer = Self::request(w, cmd);
             if answer == 0 {
@@ -972,7 +598,7 @@ impl Home {
         self.cancel_recording(w);
         let sequence = unsafe { GetClipboardSequenceNumber() };
         self.message = if self.states & 128 != 0 {
-            Some("请先在「通用」或托盘关闭游戏模式")
+            Some("请先在「启动与托盘」或托盘关闭游戏模式")
         } else if sequence == 0 || unsafe { IsClipboardFormatAvailable(13) } == 0 {
             Some("剪贴板没有可解释的文本")
         } else if Self::request(w, CLIP_OWNER) == 0 {
@@ -1050,8 +676,17 @@ impl Home {
         } else {
             self.shots = None;
         }
+        let next = Route(page, tab);
+        self.drawer = false;
+        self.return_to_settings = matches!(page, 6 | 9 | 11)
+            && (self.current_route().settings() || (self.return_to_settings && self.page == page));
+        if next.settings() {
+            self.last_settings = next;
+        } else {
+            self.last_workspace = next;
+        }
         self.page = page;
-        if page == 0 {
+        if page == 0 && tab != SHORTCUTS_TAB {
             self.quick_tab = tab;
         }
         if page == 1 && self.prompts.is_none() {
@@ -1119,7 +754,6 @@ impl Home {
             self.refresh_counts(w);
         }
         if page == 3 {
-            self.capture_form.tab = tab;
             if tab == 0 {
                 self.folders[Folder::Export as usize].refresh_destination(w, cx);
             } else if tab == 1 {
@@ -1128,7 +762,9 @@ impl Home {
         }
         self.archive_page(page == 8, w, cx);
         if page == 8 {
-            self.show_system(w, cx);
+            self.system.show();
+        } else if page == PROXY_PAGE {
+            self.show_bridge(w, cx);
         }
         self.tab = tab;
         self.message = None;
@@ -1141,109 +777,6 @@ impl Home {
         });
         w.focus(&self.focus, cx);
         cx.notify();
-    }
-    fn sidebar(&self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let mut nav = div()
-            .id("navigation")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(10.))
-            .py(px(6.));
-        for page in [0, 6, 11, BATTERY_PAGE, 1, 10, 2, 9, 7, 3, 4, 8, 5] {
-            let (label, mark) = PAGES[page];
-            let label = tr(label);
-            if matches!(page, 1 | 7 | 6) {
-                nav = nav.child(
-                    div()
-                        .pt(px(16.))
-                        .pb(px(6.))
-                        .pl(px(12.))
-                        .text_size(px(10.5))
-                        .text_color(rgb(0x7c899a))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(tr(match page {
-                            1 => "工具设置",
-                            6 => "工具箱",
-                            _ => "设置",
-                        })),
-                );
-            }
-            let active = page == self.page;
-            nav = nav.child(
-                div()
-                    .id(("route", page))
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .flex()
-                    .items_center()
-                    .gap(px(platform_win::locale::pick(10., 8., 10.)))
-                    .h(px(if general::compact() { 34. } else { 40. }))
-                    .my(px(2.))
-                    .when(page == 5, |v| {
-                        v.mt(px(14.)).border_t_1().border_color(rgb(0xd9e2ee))
-                    })
-                    .px(px(platform_win::locale::pick(12., 10., 12.)))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(px(13.5))
-                    .child(icon(mark))
-                    .child(div().flex_1().min_w_0().text_ellipsis().child(label))
-                    .when(active, |v| {
-                        v.bg(rgb(0xffffff))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .shadow_sm()
-                    })
-                    .hover(|v| v.bg(rgb(0xe0eaf5)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let tab = match page {
-                            0 => this.quick_tab,
-                            3 => this.capture_form.tab,
-                            _ => 0,
-                        };
-                        this.navigate(page, tab, w, cx);
-                    })),
-            );
-        }
-        let narrow = self.narrow_sidebar(w);
-        div()
-            .w(px(if narrow { 188. } else { 224. }))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .border_r_1()
-            .border_color(rgb(0xd8e1eb))
-            .bg(self.general.surface(0xeef3f9))
-            .child(
-                window_frame::title_region()
-                    .h(px(76.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_size(px(22.))
-                    .child(div().text_color(rgb(0x1759ae)).child("High"))
-                    .child("lighter"),
-            )
-            .child(
-                div()
-                    .mx(px(10.))
-                    .mb(px(6.))
-                    .flex()
-                    .items_center()
-                    .px(px(9.))
-                    .gap(px(6.))
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(rgb(0xd2ddea))
-                    .rounded_md()
-                    .child(icon("\u{e721}").text_size(px(14.)))
-                    .child(div().flex_1().min_w_0().child(self.search.clone()))
-                    .when(!narrow, |v| v.child(note("Ctrl+K").text_size(px(10.5)))),
-            )
-            .child(nav)
     }
     fn save_limit(&mut self, cx: &mut Context<Self>) {
         let field = self.shot_limit.read(cx);
@@ -1306,11 +839,15 @@ impl Home {
             1 => self.toolbar_page(box_, cx),
             2 => self.clipboard_page(box_, cx),
             3 => self.capture_page(box_, cx),
-            4 => box_.children(self.models.iter().cloned()),
+            4 => box_
+                .child(self.module_row(1, cx))
+                .child(self.module_row(2, cx))
+                .child(self.spot("模型配置", div().children(self.models.iter().cloned()))),
             7 => self.general_page(box_, cx),
-            8 => self.system_page(box_, cx),
+            STARTUP_PAGE => self.startup_page(box_, cx),
+            8 | PROXY_PAGE | DIAGNOSTICS_PAGE => self.system_page(box_, cx),
             5 => box_
-                .children(self.about.iter().cloned())
+                .child(self.spot("更新源地址", div().children(self.about.iter().cloned())))
                 .when(self.about.is_none(), |box_| {
                     box_
                         .child(title("Highlighter"))
@@ -1330,7 +867,11 @@ impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.general.apply(w);
         let editing = self.editing_video(cx);
-        let heading = tr(if editing { "录屏编辑器" } else { PAGES[self.page].0 });
+        let heading = tr(if editing { "录屏编辑器" } else { self.current_route().label() });
+        let width: f32 = window_frame::breakpoint_width(w).into();
+        let rail_width = navigation::sidebar_width(width);
+        self.drawer &= rail_width == 0. && !editing;
+        let drawer = self.drawer;
         let usage_overview = self.page == 9 && self.usage.as_ref().is_some_and(|usage| usage.read(cx).hide_heading());
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
@@ -1348,10 +889,14 @@ impl Render for Home {
         if !usage_overview && !matches!(self.page, 11 | BATTERY_PAGE) {
             page = page.child(
                 div()
-                    .text_size(px(24.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .flex().items_center().justify_between()
                     .mb(px(8.))
-                    .child(heading),
+                    .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
+                    .when(self.page == 0 && self.tab != SHORTCUTS_TAB, |d| d.child(
+                        control("manage-shortcuts", "管理快捷键", false)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, w, cx| this.navigate(0, SHORTCUTS_TAB, w, cx)))
+                    )),
             );
         }
         page = page.child(if self.page == 0 {
@@ -1372,7 +917,7 @@ impl Render for Home {
             Some("托盘暂时无响应")
         } else if self.states & 128 != 0 {
             self.message.or(Some(
-                "游戏模式已开启，截图和快捷键已暂停。可在「通用」或托盘关闭。",
+                "游戏模式已开启，截图和快捷键已暂停。可在「启动与托盘」或托盘关闭。",
             ))
         } else {
             self.message
@@ -1383,30 +928,26 @@ impl Render for Home {
             .track_focus(&self.focus)
             .size_full()
             .flex()
+            .flex_col()
             .text_size(px(13.))
             .bg(rgb(0xf7f9fc))
             .text_color(rgb(0x152d47))
             .capture_key_down(cx.listener(Self::key))
             // A picker or the trend dialog handles Tab first. Otherwise allow
             // traversal of the page's controls, including the chart itself.
-            .when(matches!(self.page, 6 | 9 | 11 | BATTERY_PAGE), |v| v.on_key_down(|event, w, cx| {
+            .on_key_down(|event, w, cx| {
                 let mods = event.keystroke.modifiers;
                 if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
                     if mods.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
                     cx.stop_propagation();
                 }
-            }))
+            })
             .children(self.general.background())
-            .when(!editing || self.search.focus_handle(cx).is_focused(w), |v| v.child(self.sidebar(w, cx)))
+            .child(self.titlebar(rail_width == 0. && !editing, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.titlebar(heading, cx))
-                    .child(self.status_rail(w, cx))
+                div().flex().flex_1().min_h_0().w_full()
+                .when(!editing && rail_width > 0., |d| d.child(self.sidebar(rail_width, cx)))
+                .child(div().flex_1().min_w_0().h_full().flex().flex_col()
                     .when_some(rail, |v, message| {
                         v.child(
                             div()
@@ -1417,7 +958,19 @@ impl Render for Home {
                                 .child(platform_win::locale::tr_error(message)),
                         )
                     })
-                    .child(page),
+                    .child(page)
+                    .child(self.status_rail(w, cx))),
+            )
+            .when(drawer, |d| d
+                .child(div().absolute().left_0().right_0().bottom_0().top(px(52.)).occlude().bg(gpui::rgba(0x14212e40))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
+                        this.drawer = false;
+                        w.focus(&this.focus, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    })))
+                .child(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
+                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx)))
             )
             .when(
                 !self.search.read(cx).query().trim().is_empty()
@@ -1429,12 +982,12 @@ impl Render for Home {
                             .absolute()
                             .id("search-results")
                             .occlude()
-                            .max_h((w.viewport_size().height - px(138.)).min(px(420.)))
+                            .max_h((w.viewport_size().height - px(68.)).min(px(420.)))
                             .overflow_y_scroll()
                             .track_scroll(&self.results_scroll)
-                            .top(px(114.))
-                            .left(px(10.))
-                            .w(px(platform_win::locale::pick(310., 384., 310.)))
+                            .top(px(46.))
+                            .left((w.viewport_size().width - px(440.)) / 2.)
+                            .w(px(440.))
                             .p(px(6.))
                             .rounded_md()
                             .shadow_lg()
@@ -1442,8 +995,8 @@ impl Render for Home {
                             .when(self.hits.is_empty(), |v| {
                                 v.child(note("未找到匹配的设置").p_2())
                             })
-                            .children(self.hits.iter().copied().enumerate().map(
-                                |(i, (page, tab, name))| {
+                            .children(self.hits.iter().take(self.result_limit).copied().enumerate().map(
+                                |(i, hit)| {
                                     div()
                                         .id(("result", i))
                                         .on_mouse_down(MouseButton::Left, |_, w, cx| {
@@ -1459,21 +1012,23 @@ impl Render for Home {
                                         .cursor_pointer()
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)))
                                         .hover(|v| v.bg(rgb(0xe8f1fb)))
-                                        .child(div().flex_1().min_w_0().text_ellipsis().child(tr(name)))
-                                        .child(note(
-                                            if page == 0
-                                                && name != PAGES[0].0
-                                                && (tab == 0 || name != TABS[tab])
-                                            {
-                                                TABS[tab]
-                                            } else {
-                                                PAGES[page].0
-                                            },
-                                        ))
+                                        .child(div().flex_1().min_w_0().text_ellipsis().child(tr(hit.caption)))
+                                        .child(note(hit.path()).max_w(px(208.)).text_ellipsis())
                                         .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.open_hit(page, tab, name, w, cx)
+                                            this.open_hit(hit.route.0, hit.route.1, hit.caption, w, cx)
                                         }))
                                 },
+                            ))
+                            .when(self.hits.len() > self.result_limit, |d| d.child(
+                                control("more-hits", "显示其余结果", false).w_full()
+                                    .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                        w.prevent_default();
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.result_limit = this.hits.len();
+                                        cx.notify();
+                                    }))
                             )),
                     )
                 },

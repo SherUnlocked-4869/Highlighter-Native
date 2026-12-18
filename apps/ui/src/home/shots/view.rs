@@ -147,8 +147,8 @@ impl Gallery {
         }
         if self.index.can_request(item) {
             actions = actions.child(div().flex_1()).child(
-                button(("more-shot", i), "⋯")
-                    .aria_label(tr("更多操作"))
+                button(("ocr-shot", i), if failed { "重新识别" } else { "识别文字" })
+                    .px(px(4.))
                     .border_0()
                     .bg(rgb(0xffffff))
                     .on_click(handler(owner, item, Action::Ocr)),
@@ -435,7 +435,7 @@ impl Render for Gallery {
         // anchor down to an earlier item or reset a partly scrolled row.
         if !resizing {
             let width = f32::from(w.viewport_size().width);
-            let pane = (width - if width < 840. { 188. } else { 224. } - 48.).min(980.);
+            let pane = (width - crate::home::navigation::sidebar_width(width) - 48.).min(980.);
             let cols = (((pane + 16.) / 256.).floor() as usize).max(1);
             if cols != self.cols {
                 let top = self.list.logical_scroll_top();
@@ -461,6 +461,7 @@ impl Render for Gallery {
             .iter()
             .map(Item::document_bytes)
             .fold(0u64, u64::saturating_add);
+        let target = self.target.as_ref().map(|(name, _)| *name);
         let stats = div()
             .flex()
             .items_center()
@@ -487,11 +488,13 @@ impl Render for Gallery {
                 })),
             )
             .child(
-                button("clear-gallery", "清空全部")
+                button("clear-gallery", "清空截图历史")
+                    .when(target == Some("清空截图历史"), |d| d.bg(rgb(0xe5f1ff)).border_color(rgb(0x4184cd)))
                     .text_color(rgb(0xac4240))
                     .on_click(cx.listener(|this, _, w, cx| this.remove(this.items.clone(), w, cx))),
             );
         let filters = row()
+            .when(target == Some("截图标签与搜索"), |d| d.border_color(rgb(0x4184cd)))
             .flex_wrap()
             .child(
                 div()
@@ -559,6 +562,13 @@ impl Render for Gallery {
                 self.rows.len()
             )));
         let batch = div()
+            .when(matches!(target, Some("批量导出和删除截图" | "导出 PDF")), |d| d.bg(rgb(0xe5f1ff)))
+            .when(target == Some("导出 PDF") && self.selected.is_empty(), |d| {
+                d.child(note("先选择截图，再导出 PDF。"))
+            })
+            .when(target == Some("识别图中文字"), |d| {
+                d.child(note("可在待识别的截图上点击识别文字。"))
+            })
             .flex_none()
             .flex()
             .items_center()

@@ -392,24 +392,12 @@ impl Home {
         if self.general.ocr_enabled() {
             return self.engine_rows(cx).child(after);
         }
-        let enable = self
-            .spot("运行状态", entry(true))
-            .child(general::label(
-                "OCR 模块已在「通用 · 功能模块」中关闭。",
-                "",
-            ))
-            .child(
-                control("ocr-enable", "前往开启", true)
-                    .tab_index(0)
-                    .on_click(cx.listener(|home, _, w, cx| home.enable_ocr_module(w, cx))),
-            );
         div()
             .flex()
             .flex_col()
-            .flex_none()
-            .w_full()
-            .gap(px(16.))
-            .child(group().child(enable))
+            .gap(px(8.))
+            .child(self.spot("运行状态", entry(true))
+                .child(general::label("运行状态", "文字识别已关闭，开启后可配置引擎。")))
             .child(group().child(after))
     }
 }

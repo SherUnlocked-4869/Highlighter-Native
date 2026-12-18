@@ -147,7 +147,14 @@ impl Home {
             }
             return;
         }
-        if self.page == 11
+        if self.drawer && key == "escape" {
+            self.drawer = false;
+            w.focus(&self.focus, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.page == 11 && !self.drawer
             && !self.search.focus_handle(cx).is_focused(w)
             && let Some(video) = &self.video_page
             && video.update(cx, |page, cx| page.handle_key(e, w, cx))
@@ -169,6 +176,7 @@ impl Home {
             return;
         }
         if key == "k" && m == gpui::Modifiers::control() {
+            self.drawer = false;
             if self.page == 9 && let Some(usage) = &self.usage {
                 usage.update(cx, |usage, cx| {
                     usage.dismiss_detail();
@@ -195,12 +203,14 @@ impl Home {
                         (i, "up") => (i + n - 1) % n,
                         (i, _) => (i + 1) % n,
                     };
+                    if self.active >= self.result_limit {
+                        self.result_limit = self.hits.len();
+                    }
                     self.results_scroll.scroll_to_item(self.active);
                 }
                 "enter" if !self.hits.is_empty() => {
-                    let (page, tab, name) =
-                        self.hits.get(self.active).copied().unwrap_or(self.hits[0]);
-                    self.open_hit(page, tab, name, w, cx);
+                    let hit = self.hits.get(self.active).copied().unwrap_or(self.hits[0]);
+                    self.open_hit(hit.route.0, hit.route.1, hit.caption, w, cx);
                 }
                 _ => return,
             }
