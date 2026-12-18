@@ -2,6 +2,8 @@
 
 [返回总方案](README.md) · [改造顺序与验收](implementation.md)
 
+本文保留原设计目标。实际源码的动效时长、减少动态、弹层退出和列表反馈取舍见[续批开发记录](../progress.md#navigation-followup)。样式图用于对照，尚未进行实机验收。
+
 ## 1. 证据、边界和取舍
 
 [Argus v0.9.1 发布页](https://github.com/Ray-lea/Argus/releases/tag/v0.9.1) 指向 `6344fde`，正文侧重修复，没有完整的视觉参数。参考同标签的 [设计说明](https://github.com/Ray-lea/Argus/blob/v0.9.1/docs/design/README.md)、[浅色图](https://github.com/Ray-lea/Argus/blob/v0.9.1/docs/images/screenshot-light.png) 与 [深色图](https://github.com/Ray-lea/Argus/blob/v0.9.1/docs/images/screenshot-dark.png)。两张配图页脚显示 v0.8.0，属于该标签沿用的视觉例图，不能当成 v0.9.1 的实机捕获。只看公开设计说明和图像。下表的右栏及后续数值均为 Highlighter 原创建议，未提取对方实现或图标。
