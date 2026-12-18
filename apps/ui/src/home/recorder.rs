@@ -207,7 +207,7 @@ impl Home {
                 }
                 "enter" if !self.hits.is_empty() => {
                     let hit = self.hits.get(self.active).copied().unwrap_or(self.hits[0]);
-                    self.open_hit(hit.route.0, hit.route.1, hit.caption, w, cx);
+                    self.open_hit(hit.route.0, hit.route.1, hit.target(), w, cx);
                 }
                 _ => return,
             }

@@ -1095,7 +1095,7 @@ impl Render for Home {
                             .shadow_lg()
                             .bg(rgb(0xffffff))
                             .when(self.hits.is_empty(), |v| {
-                                v.child(note("未找到匹配的设置").p_2())
+                                v.child(note("未找到匹配的功能或设置").p_2())
                             })
                             .children(self.hits.iter().take(self.result_limit).copied().enumerate().map(
                                 |(i, hit)| {
@@ -1118,7 +1118,7 @@ impl Render for Home {
                                         .child(note(hit.path()).max_w(px(208.)).text_ellipsis()
                                             .when(i == self.active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))
                                         .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.open_hit(hit.route.0, hit.route.1, hit.caption, w, cx)
+                                            this.open_hit(hit.route.0, hit.route.1, hit.target(), w, cx)
                                         }))
                                 },
                             ))

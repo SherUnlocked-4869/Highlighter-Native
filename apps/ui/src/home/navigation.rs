@@ -74,6 +74,17 @@ pub(super) fn pages() -> impl Iterator<Item = (Route, &'static str)> {
         if let Page(route) = entry.target { Some((route, entry.label)) } else { None }
     })
 }
+
+pub(super) fn settings_links() -> impl Iterator<Item = (Route, &'static str, &'static str)> {
+    SETTINGS.iter().flat_map(|(_, group)| group.iter()).filter_map(|entry| {
+        if let Locate(route, anchor) = entry.target {
+            Some((route, entry.label, anchor))
+        } else {
+            None
+        }
+    })
+}
+
 impl Route {
     fn root(self) -> Self {
         match self {

@@ -24,6 +24,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "打开独立面板" => ("Open separate panel", "開啟獨立面板"),
         "前往工作区" => ("Go to workspace", "前往工作區"),
         "搜索功能或设置" => ("Search actions or settings", "搜尋功能或設定"),
+        "未找到匹配的功能或设置" => ("No matching actions or settings", "找不到符合的功能或設定"),
         "显示其余结果" => ("Show remaining results", "顯示其餘結果"),
         "管理快捷键" => ("Manage shortcuts", "管理快捷鍵"),
         "点击操作名称执行，点击右侧按键框修改快捷键。" => ("Select an action to run it. Select the key on its right to edit the shortcut.", "按一下操作名稱即可執行，按右側按鍵框可修改快捷鍵。"),

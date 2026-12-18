@@ -11,6 +11,7 @@ pub(super) const RESULT_PAGE: usize = 12;
 pub(super) enum Anchor {
     Page,
     Field(&'static str),
+    Link { label: &'static str, target: &'static str },
     Command(usize),
 }
 
@@ -21,9 +22,18 @@ pub(super) struct Hit {
     pub caption: &'static str,
 }
 impl Hit {
+    pub(super) fn target(self) -> &'static str {
+        match self.anchor {
+            Anchor::Link { target, .. } => target,
+            _ => self.caption,
+        }
+    }
+
     pub(super) fn path(self) -> String {
         let route = self.route;
-        if route.0 == 0 && route.1 != SHORTCUTS_TAB && self.anchor != Anchor::Page {
+        if matches!(self.anchor, Anchor::Link { .. }) {
+            format!("{} ↗ {}", tr("设置"), tr(route.label()))
+        } else if route.0 == 0 && route.1 != SHORTCUTS_TAB && self.anchor != Anchor::Page {
             format!("{} › {}", tr("快捷操作"), tr(TABS[route.1]))
         } else if route.settings() {
             format!("{} › {}", tr("设置"), tr(route.label()))
@@ -54,6 +64,7 @@ impl Home {
             let name = match anchor {
                 Anchor::Page => route.label(),
                 Anchor::Field(key) => key,
+                Anchor::Link { label, .. } => label,
                 Anchor::Command(cmd) => {
                     let Some((_, row)) = quick_commands().find(|(_, row)| row.0 == cmd) else { return };
                     row.1
@@ -87,6 +98,15 @@ impl Home {
         };
         for (route, _) in navigation::pages() {
             add(route, Anchor::Page, "");
+        }
+        for (route, label, target) in navigation::settings_links() {
+            let keywords = match target {
+                "录制参数" => "录制 录影 视频 screen recording settings",
+                "数据来源与统计设置" => "来源 sources coverage 数据源",
+                _ => "",
+            };
+            let detail = format!("{} {} {} {keywords}", terms("设置"), terms("工具"), terms(target));
+            add(route, Anchor::Link { label, target }, &detail);
         }
         for (group, (cmd, _, desc, _)) in quick_commands() {
             let state_labels = match cmd {
@@ -233,7 +253,6 @@ impl Home {
             (11, 0, "区域录制"),
             (11, 0, "录制显示器"),
             (11, 0, "录制窗口"),
-            (11, 0, "录制参数"),
             (11, 0, "帧率"),
             (11, 0, "画质"),
             (11, 0, "系统声音"),
@@ -266,7 +285,6 @@ impl Home {
         ] {
             let keywords = match name {
                 "桌面工具" => "其它 其他 other",
-                "录制参数" => "录屏参数 录制 录影 视频 screen recording settings",
                 "清空截图历史" => "清除截图历史 系统与数据 系统数据 clear history",
                 "快捷键" => "热键 熱鍵 hotkeys shortcuts",
                 "界面语言" => "简体中文 繁体中文 簡體中文 繁體中文 英文 英語 中文 English language locale Chinese simplified traditional zh-CN zh-TW en-US 介面語言",
@@ -335,7 +353,6 @@ impl Home {
             ("自动刷新", "auto refresh interval 间隔"),
             ("自定义区间", "日期 时间 custom date range"),
             ("覆盖状态", "数据来源 sources coverage"),
-            ("数据来源与统计设置", "用量设置 来源 usage settings sources coverage 数据源"),
             ("用量热力图", "heatmap 热力"),
             ("最耗会话", "sessions top"),
             ("常用 Skills", "skills 技能"),
