@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P0-2 麦克风与混音（源码，未入包）
+
+在 P0-1 之后按开发清单接入录制音频双路采集与混音，版本号仍为 0.9.3。**仅做离线编译检查与针对本次改动的离线单元测试，未运行全仓测试/CI/自动化，未启动应用、实机录制或访问麦克风，未打包或推送。**
+
+- `e226d23`　[音频采集](../apps/host/src/recording/audio.rs)：`capture` 支持默认渲染端点回环（系统声音）与默认输入端点（麦克风），沿用共享模式原生混音格式；失败返回原因交录制引擎处理。`mux` 将保留音轨经 FFmpeg `filter_complex` 重采样到 48 kHz 立体声、按各轨增益 `volume`、`amix` 混合并用 `alimiter` 限幅后编码 libvorbis，视频流直接复制。双路各自写临时 WAV，停止后清理。
+- `e226d23`　[录制引擎](../apps/host/src/recording.rs)：新增 `ActiveClock` 供视频循环与所有音轨共用，暂停/恢复时统一扣除暂停时间，音轨按同一活动时钟补齐静音。按设置支持无声、仅系统声、仅麦克风与混音；按轨收集采集结果，混合失败时逐轨回退，全部失败时保留无声视频；状态新增 `audio_tracks`/`audio_warning`/`audio_known` 并打包上送，反映实际保留音轨与权限拒绝/设备断开/混音失败/合并失败提示。
+- `e226d23`　[录制设置](../apps/host/src/settings/recording.rs)与[工作台](../apps/ui/src/home/recording.rs)：`RecordingSettingsV1` 新增 `audio_microphone`（默认 false，旧设置兼容）、`audio_system_gain`/`audio_microphone_gain`（50/75/100/125/150/200%，默认 100）；工作台新增麦克风开关、双路音量选择，状态区显示实际保留音轨及警告，更新说明、[三语文案](../crates/platform-win/src/locale/recording.rs)、Ctrl+K 定位与搜索条目；控制条适配新状态解包。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）。`cargo test -p highlighter-host --lib recording:: --offline`：**4 passed / 0 failed**（含状态打包往返、音轨/警告键、混音滤镜、录制设置）；`cargo test -p highlighter-host --lib settings::recording:: --offline`：**1 passed / 0 failed**。未运行 FFmpeg/WASAPI 实机采集、UI/全仓测试、CI、探针、自动化，未启动或安装应用。
+
+**未完成 / 待确认**　实际麦克风采集与权限、系统声音/麦克风混合及重采样/限幅效果、麦克风默认关闭且开启后仅在录制时采集、双路与视频同步扣除暂停、权限拒绝/设备断开/混音失败时的回退音轨提示、无声/仅系统声/仅麦克风/混音四种模式、最终 WebM 音轨可播放性均待实机确认。默认输入/输出设备不做设备选择与持久化；录制项目、剪辑导出与音轨编辑仍未接入。**下一项 P0-3 全局快捷键与控制条。**
+
 ## 2026-12-18 · P0-1 窗口录制（源码，未入包）
 
 按用户要求先同步 `origin/main`（`183a2c6`，本地保留 `f00bb85` 的交付记录提交）并确认区域录制完成后，按开发清单从 P0-1 继续。**只做离线编译检查，未运行单测/测试/CI/自动化，未启动应用、未实机录制、未打包或推送。**
@@ -9,7 +21,7 @@
 
 **有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有未使用代码警告）。未运行 `cargo test`、全仓测试、CI、探针、自动化或实机采集。
 
-**未完成 / 待确认**　窗口录制的实际 WGC 窗口采集、移动跟随、最小化自动暂停与还原继续、关闭/隐藏/尺寸变化时保存并提示、捕获受限提示、控制条排除、暂停/继续/停止、窗口枚举与 DPI/多屏、最终 WebM 可播放性和全屏/区域入口回归均待实机确认。窗口列表不持久化选择，只列可见且有标题的顶层窗口（最多 48 个）。麦克风/混音、录制项目、历史回放与剪辑导出仍未接入，**下一项 P0-2 麦克风与混音**。
+**未完成 / 待确认**　窗口录制的实际 WGC 窗口采集、移动跟随、最小化自动暂停与还原继续、关闭/隐藏/尺寸变化时保存并提示、捕获受限提示、控制条排除、暂停/继续/停止、窗口枚举与 DPI/多屏、最终 WebM 可播放性和全屏/区域入口回归均待实机确认。窗口列表不持久化选择，只列可见且有标题的顶层窗口（最多 48 个）。录制项目、历史回放与剪辑导出仍未接入；后续已按清单接入 P0-2 麦克风与混音（见上）。
 
 ## 2026-12-18 · 在 183a2c6 上重新构建 0.9.3 Setup
 
