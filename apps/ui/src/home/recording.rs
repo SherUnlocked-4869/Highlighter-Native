@@ -1,5 +1,5 @@
-//! 录屏工作台. First slice coordinates the resident host recorder: selected
-//! display, frame-rate/quality/countdown preferences, start/stop and status.
+//! 录屏工作台、录制历史和剪辑预览。
+mod workbench;
 use super::*;
 use highlighter_host::{
     home::{
@@ -151,7 +151,12 @@ pub(super) struct Page {
     status_known: bool,
     last_output: Option<String>,
     open_after_refresh: Option<String>,
-    recent: Vec<host_recording::RecordedFile>,
+    window_task: Option<gpui::Task<()>>,
+    window_error: Option<&'static str>,
+    history_all: bool,
+    history_filter: &'static str,
+    history_page: usize,
+    rename: Option<(String, Entity<input::TextInput>)>,
     pending_recovery: usize,
     recovery_message: Option<String>,
     projects: Vec<host_recording::Project>,
@@ -200,7 +205,7 @@ impl Page {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, owner: HWND) -> Self {
         let mut settings = RecordingSettings::load();
         let monitors = host_recording::monitors();
-        let selected = if monitors.iter().any(|monitor| monitor.id == settings.last_display_id) {
+        let selected = if !settings.last_display_id.is_empty() {
             settings.last_display_id.clone()
         } else if let Some(primary) = monitors.iter().find(|monitor| monitor.primary).or_else(|| monitors.first()) {
             let id = primary.id.clone();
@@ -210,7 +215,6 @@ impl Page {
         } else {
             String::new()
         };
-        let recent = host_recording::recent_recordings(&settings, 6);
         let pending_recovery = host_recording::recovery_pending(&settings);
         let microphones = host_recording::microphones();
         let mode = if recording_settings::MODES.contains(&settings.last_mode.as_str()) {
@@ -234,7 +238,12 @@ impl Page {
             status_known: false,
             last_output: recording_settings::last_output(),
             open_after_refresh: None,
-            recent,
+            window_task: None,
+            window_error: None,
+            history_all: false,
+            history_filter: "",
+            history_page: 0,
+            rename: None,
             pending_recovery,
             recovery_message: None,
             projects: Vec::new(),
@@ -314,12 +323,8 @@ impl Page {
             self.refresh_monitors(cx);
             self.microphones = host_recording::microphones();
             if self.mode == "window" {
-                self.windows = host_recording::windows();
-                if !self.windows.iter().any(|window| window.handle == self.selected_window) {
-                    self.selected_window = 0;
-                }
+                self.refresh_windows(cx);
             }
-            self.recent = host_recording::recent_recordings(&self.settings, 6);
             self.pending_recovery = host_recording::recovery_pending(&self.settings);
             self.refresh_projects(cx);
         }
@@ -372,7 +377,6 @@ impl Page {
                 this.refresh_status(cx);
                 if was_active && !this.status.active() && this.status_known {
                     this.last_output = recording_settings::last_output();
-                    this.recent = host_recording::recent_recordings(&this.settings, 6);
                     this.pending_recovery = host_recording::recovery_pending(&this.settings);
                     this.refresh_projects(cx);
                 }
@@ -400,9 +404,9 @@ impl Page {
         let target = match name {
             "开始录制" | "停止录制" | "开始区域录制" | "当前状态" => "当前状态",
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
-            "最近录制" => "最近录制",
-            "帧率" | "画质" | "倒计时" | "录制参数" | "系统声音" | "系统音量" | "麦克风"
-            | "麦克风音量" | "麦克风设备" | "鼠标高亮" => "录制参数",
+            "最近录制" | "录制历史" => "录制项目",
+            "帧率" | "画质" | "倒计时" | "录制参数" | "鼠标高亮" => "录制参数",
+            "系统声音" | "系统音量" | "麦克风" | "麦克风音量" | "麦克风设备" => "声音",
             "选择录制保存目录" | "恢复默认目录" | "录制保存目录" => "保存位置",
             "实际保留音轨" => "当前状态",
             "中断录制恢复" | "恢复中断录制" => "中断录制恢复",
@@ -449,27 +453,8 @@ impl Page {
             return;
         }
         self.monitors = host_recording::monitors();
-        if !self.monitors.iter().any(|monitor| monitor.id == self.selected) {
-            let previous = self.selected.clone();
-            let next = self
-                .monitors
-                .iter()
-                .find(|monitor| monitor.primary)
-                .or_else(|| self.monitors.first())
-                .map(|monitor| monitor.id.clone())
-                .unwrap_or_default();
-            self.selected = next.clone();
-            let mut updated = self.settings.clone();
-            updated.last_display_id = next;
-            if let Some(saved) = self.settings.save_changes(updated) {
-                self.settings = saved;
-                self.message = (!previous.is_empty() && !self.selected.is_empty())
-                    .then(|| "显示器不可用，已选择主显示器".to_owned());
-            } else {
-                self.message = Some("无法保存录屏设置".to_owned());
-            }
-        } else {
-            self.message = None;
+        if self.selected.is_empty() && let Some(first) = self.monitors.first() {
+            self.selected = first.id.clone();
         }
         cx.notify();
     }
@@ -510,11 +495,22 @@ impl Page {
             cx.notify();
             return;
         }
-        self.windows = host_recording::windows();
-        if !self.windows.iter().any(|window| window.handle == self.selected_window) {
-            self.selected_window = 0;
-        }
-        self.message = None;
+        if self.window_task.is_some() { return; }
+        self.window_error = None;
+        self.window_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async { host_recording::windows() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.window_task = None;
+                this.windows = result.unwrap_or_else(|error| {
+                    this.window_error = Some(error);
+                    Vec::new()
+                });
+                if !this.windows.iter().any(|window| window.handle == this.selected_window) {
+                    this.selected_window = 0;
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -651,7 +647,6 @@ impl Page {
     }
 
     fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
-        self.recent = host_recording::recent_recordings(&self.settings, 6);
         self.pending_recovery = host_recording::recovery_pending(&self.settings);
         self.refresh_projects(cx);
     }
@@ -731,7 +726,7 @@ impl Page {
         self.player_tick = None;
         let region = self.mode == "region";
         let command = if self.mode == "window" {
-            if self.selected_window == 0
+            if self.window_task.is_some() || self.selected_window == 0
                 || !self.windows.iter().any(|window| window.handle == self.selected_window)
             {
                 self.message = Some("请先选择要录制的窗口".to_owned());
@@ -742,7 +737,7 @@ impl Page {
         } else if region {
             RECORD_REGION
         } else {
-            if self.monitors.is_empty() || self.selected.is_empty() {
+            if !self.monitors.iter().any(|monitor| monitor.id == self.selected) {
                 self.message = Some("显示器列表暂不可用".to_owned());
                 cx.notify();
                 return;
@@ -864,7 +859,6 @@ impl Page {
                 );
                 format!("{base} · {rest}")
             });
-            self.recent = host_recording::recent_recordings(&self.settings, 6);
             self.pending_recovery = host_recording::recovery_pending(&self.settings);
             self.refresh_projects(cx);
         }
@@ -878,6 +872,7 @@ impl Page {
                 .background_spawn(async move { host_recording::list_projects(&settings) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.project_refresh_task = None;
                 match projects {
                     Ok(items) => this.projects = items,
                     Err(message) => {
@@ -891,9 +886,11 @@ impl Page {
         self.project_refresh_task = Some(task);
     }
 
-    fn ensure_project_thumbnails(&mut self, cx: &mut Context<Self>) {
+    fn ensure_project_thumbnails(&mut self, indices: &[usize], cx: &mut Context<Self>) {
+        if !self.visible || self.status.active() || self.player.is_some() { return; }
         let mut jobs: Vec<(String, String, u64)> = Vec::new();
-        for project in self.projects.iter().take(24) {
+        for project in indices.iter().filter_map(|&i| self.projects.get(i)) {
+            if jobs.len() + self.project_thumb_tasks.len() >= 2 { break; }
             if project.missing || project.removed {
                 continue;
             }
@@ -1011,6 +1008,7 @@ impl Page {
             String::new(),
         );
         annotation_input.update(cx, |field, _| field.compact = true);
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.player = Some(PlayerState {
             project_id: project.id,
             name: project.name,
@@ -1556,7 +1554,6 @@ impl Page {
                     self.player = None;
                     self.player_tick = None;
                 }
-                self.recent = host_recording::recent_recordings(&self.settings, 6);
                 self.pending_recovery = host_recording::recovery_pending(&self.settings);
                 self.refresh_projects(cx);
             }
@@ -1579,15 +1576,6 @@ impl Page {
             Ok(()) => self.message = None,
             Err(message) => self.message = Some(message.to_owned()),
         }
-        cx.notify();
-    }
-
-    fn open_recorded(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(file) = self.recent.get(index) else { return };
-        let path = file.path.to_string_lossy().into_owned();
-        self.message = highlighter_host::local_search::open_path(&path)
-            .err()
-            .map(str::to_owned);
         cx.notify();
     }
 
@@ -1706,7 +1694,6 @@ impl Render for Page {
             host_recording::PHASE_SAVED => self.last_output.clone().unwrap_or_default(),
             phase => tr(host_recording::result_label(phase)).to_owned(),
         };
-        let timer = duration_text(self.status.elapsed_secs);
         let audio_line = self
             .status
             .audio_known
@@ -1716,20 +1703,20 @@ impl Render for Page {
         let target_ready = match self.mode.as_str() {
             "region" => true,
             "window" => {
-                self.selected_window != 0
+                self.window_task.is_none() && self.selected_window != 0
                     && self.windows.iter().any(|window| window.handle == self.selected_window)
             }
-            _ => !self.monitors.is_empty() && !self.selected.is_empty(),
+            _ => self.monitors.iter().any(|m| m.id == self.selected),
         };
         let stop_label = if self.status.phase == host_recording::PHASE_STARTING {
             "取消录制"
         } else {
             "停止录制"
         };
-        let start_label = if self.mode == "region" {
-            "开始区域录制"
-        } else {
-            "开始录制"
+        let start_label = match self.mode.as_str() {
+            "region" => "开始区域录制",
+            "window" => "开始窗口录制",
+            _ => "开始全屏录制",
         };
         let action = if stoppable {
             control("record-stop", stop_label, true)
@@ -1740,7 +1727,7 @@ impl Render for Page {
             control("record-stopping", "正在停止录制...", false)
                 .w(px(118.))
                 .opacity(0.6)
-        } else if !target_ready {
+        } else if !target_ready || !self.status_known {
             control("record-start", start_label, false)
                 .w(px(112.))
                 .opacity(0.55)
@@ -1766,322 +1753,26 @@ impl Render for Page {
             ),
             _ => None,
         };
-        let status_group = self
-            .spot("当前状态", toolbar::group().px(px(18.)).py(px(10.)))
-            .child(
-                toolbar::entry(false)
-                    .child(icon("\u{e714}"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .child(tr("当前状态"))
-                            .child(note(detail).when(
-                                self.status.phase == host_recording::PHASE_ERROR
-                                    || (self.status.phase == host_recording::PHASE_PAUSED
-                                        && self.status.error_code != 0),
-                                |d| d.text_color(rgb(0xb42318)),
-                            ))
-                            .when_some(audio_line, |column, line| column.child(note(line)))
-                            .when_some(audio_warning, |column, warning| {
-                                column.child(note(warning).text_color(rgb(0xb42318)))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(state_color))
-                                    .child(state_text),
-                            )
-                            .when(
-                                matches!(
-                                    self.status.phase,
-                                    host_recording::PHASE_RECORDING
-                                        | host_recording::PHASE_PAUSED
-                                        | host_recording::PHASE_STOPPING
-                                ),
-                                |row| row.child(note(timer.clone())),
-                            )
-                            .when_some(pause_action, |row, button| row.child(button))
-                            .when(stoppable, |row| {
-                                row.child(
-                                    control("record-show-bar", "显示控制条", false)
-                                        .tab_index(0)
-                                        .on_click(cx.listener(|this, _, _, cx| this.show_bar(cx))),
-                                )
-                            })
-                            .child(action),
-                    ),
-            )
-            .child(self.spot(
-                "保存位置",
-                toolbar::entry(false)
-                    .child(icon("\u{e8da}"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tr("保存位置"))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(0x637486))
-                                    .truncate()
-                                    .child(
-                                        host_recording::output_dir(&self.settings)
-                                            .to_string_lossy()
-                                            .into_owned(),
-                                    ),
-                            )
-                            .child(note(if self.settings.save_directory.trim().is_empty() {
-                                "未选择保存目录时使用默认目录；点击「选择录制保存目录」可更改。"
-                            } else {
-                                "录制文件保存在所选目录；点击「恢复默认目录」可改回默认位置。"
-                            }))
-                            .child(note("录制依赖 FFmpeg（优先程序目录或 tools 下的 ffmpeg.exe，其次 PATH）并校验 libvpx/libvorbis 能力；缺失或能力不足时在页面显示具体错误，不会开始捕获。当前安装包未内置编码器。")),
-                    )
-                    .child(
-                        control("record-choose-dir", "选择录制保存目录", false)
-                            .tab_index(0)
-                            .when(self.picking_directory, |button| button.opacity(0.55))
-                            .on_click(cx.listener(|this, _, w, cx| this.choose_save_directory(w, cx))),
-                    )
-                    .when(!self.settings.save_directory.trim().is_empty(), |entry| {
-                        entry.child(
-                            control("record-reset-dir", "恢复默认目录", false)
-                                .tab_index(0)
-                                .on_click(cx.listener(|this, _, _, cx| this.reset_save_directory(cx))),
-                        )
-                    })
-                    .child(
-                        control("record-open-dir", "打开保存目录", false)
-                            .tab_index(0)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_directory(cx))),
-                    ),
-            ))
-            .child(
-                toolbar::entry(true)
-                    .child(icon("\u{e8b7}"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tr("最近保存"))
-                            .child(note(
-                                self.last_output
-                                    .clone()
-                                    .unwrap_or_else(|| tr("尚无录制文件").to_owned()),
-                            )),
-                    ),
-            );
-
-        let mut monitor_list = div().flex().flex_col().gap(px(6.)).py(px(6.));
-        if self.monitors.is_empty() {
-            monitor_list = monitor_list.child(note("显示器列表暂不可用"));
-        }
-        for (index, monitor) in self.monitors.iter().enumerate() {
-            let selected = monitor.id == self.selected;
-            let mut name = platform_win::tr_format!(
-                "显示器 {n}",
-                "Display {n}",
-                "顯示器 {n}",
-                n = index + 1
-            );
-            if monitor.primary {
-                name.push_str(" · ");
-                name.push_str(tr("主显示器"));
-            }
-            let detail = format!("{} × {}", monitor.width, monitor.height);
-            let row = div()
-                .id(("recording-display", index))
-                .role(Role::Button)
-                .aria_label(format!("{name} · {detail}"))
-                .aria_selected(selected)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(38.))
-                .px(px(10.))
-                .rounded_md()
-                .border_1()
-                .border_color(if selected { rgb(0x78aee0) } else { rgb(0xd7e1ec) })
-                .bg(if selected { rgb(0xeaf4ff) } else { rgb(0xfafcfe) })
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(0xf1f6fc)))
-                .child(
-                    div()
-                        .size(px(15.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if selected { rgb(0x155fb0) } else { rgb(0xaebdcd) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(selected, |d| {
-                            d.child(
-                                div()
-                                    .size(px(7.))
-                                    .rounded_full()
-                                    .bg(rgb(0x155fb0)),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .child(name),
-                )
-                .child(note(detail))
-                .on_click(cx.listener(move |this, _, _, cx| this.select_display(index, cx)));
-            monitor_list = monitor_list.child(row);
-        }
-        let mut window_list = div().flex().flex_col().gap(px(6.)).py(px(6.));
-        if self.windows.is_empty() {
-            window_list = window_list.child(note("没有可录制的窗口"));
-        }
-        for (index, window) in self.windows.iter().enumerate() {
-            let selected = window.handle == self.selected_window;
-            let detail = if window.app.is_empty() {
-                format!("{} × {}", window.width, window.height)
-            } else {
-                format!("{} · {} × {}", window.app, window.width, window.height)
-            };
-            let row = div()
-                .id(("recording-window", index))
-                .role(Role::Button)
-                .aria_label(format!("{} · {detail}", window.title))
-                .aria_selected(selected)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(38.))
-                .px(px(10.))
-                .rounded_md()
-                .border_1()
-                .border_color(if selected { rgb(0x78aee0) } else { rgb(0xd7e1ec) })
-                .bg(if selected { rgb(0xeaf4ff) } else { rgb(0xfafcfe) })
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(0xf1f6fc)))
-                .child(
-                    div()
-                        .size(px(15.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if selected { rgb(0x155fb0) } else { rgb(0xaebdcd) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(selected, |d| {
-                            d.child(
-                                div()
-                                    .size(px(7.))
-                                    .rounded_full()
-                                    .bg(rgb(0x155fb0)),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .truncate()
-                        .child(window.title.clone()),
-                )
-                .child(note(detail))
-                .on_click(cx.listener(move |this, _, _, cx| this.select_window(index, cx)));
-            window_list = window_list.child(row);
-        }
-
-        let region_mode = self.mode == "region";
-        let window_mode = self.mode == "window";
-        let target_modes = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(tr(if region_mode {
-                        "区域录制"
-                    } else if window_mode {
-                        "录制窗口"
-                    } else {
-                        "录制显示器"
-                    }))
-                    .child(note(if region_mode {
-                        "区域录制会先打开选区，框选后在截图工具栏点击「区域录制」开始；跨屏选区不在本轮支持范围。"
-                    } else if window_mode {
-                        "选择要录制的窗口。窗口移动时继续跟随；最小化会自动暂停；关闭或尺寸变化会结束并保存已录内容。"
-                    } else {
-                        "选择要录制的显示器。录制期间切换选项不会改变当前文件。"
-                    })),
-            )
-            .child(
-                control("recording-target-region", "区域录制", region_mode)
-                    .tab_index(0)
-                    .aria_selected(region_mode)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_mode("region", cx))),
-            )
-            .child(
-                control("recording-target-display", "录制显示器", !region_mode && !window_mode)
-                    .tab_index(0)
-                    .aria_selected(!region_mode && !window_mode)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_mode("display", cx))),
-            )
-            .child(
-                control("recording-target-window", "录制窗口", window_mode)
-                    .tab_index(0)
-                    .aria_selected(window_mode)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_mode("window", cx))),
-            );
-
-        let refresh_row = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div().flex_1().min_w_0().child(note(if region_mode {
-                    "选区仅在本次录制有效，不写入截图历史、剪贴板或自动保存。"
-                } else if window_mode {
-                    "只列出可见且有标题的窗口（最多 48 个）；本应用的窗口不列入。"
-                } else {
-                    "显示当前连接的活动显示器。"
-                })),
-            )
-            .when(!region_mode, |row| {
-                row.child(if window_mode {
-                    control("recording-refresh-windows", "重新读取窗口", false)
-                        .tab_index(0)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_windows(cx)))
-                } else {
-                    control("recording-refresh-monitors", "重新读取显示器", false)
-                        .tab_index(0)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_monitors(cx)))
-                })
-            });
-
-        let mut target_group = self
-            .spot("录制目标", toolbar::group().px(px(18.)).py(px(10.)))
-            .child(target_modes)
-            .child(refresh_row);
-        if window_mode {
-            target_group = target_group.child(window_list);
-        } else if !region_mode {
-            target_group = target_group.child(monitor_list);
-        }
-
+        let width = (f32::from(_w.viewport_size().width) - 272.).clamp(300., 980.);
+        let header = self.spot("当前状态", div().flex().items_center().flex_wrap().gap(px(10.))
+            .child(div().flex_1().min_w_0()
+                .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr(if self.player.is_some() { "录制剪辑" } else { "录屏工作台" })))
+                .child(note(self.source_summary()).truncate()))
+            .when(stoppable, |row| row.child(control("record-show-bar", "显示控制条", false)
+                .tab_index(0).on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)))))
+            .when_some(pause_action, |row, button| row.child(button))
+            .when(self.player.is_none() || self.status.active(), |row| row.child(action))
+            .when(self.player.is_some(), |row| row.child(control("record-back", "返回工作台", false)
+                .tab_index(0).on_click(cx.listener(|this, _, _, cx| this.player_close(cx))))));
+        let status_group = (!self.status_known || self.status.phase != host_recording::PHASE_IDLE).then(|| {
+            toolbar::group().gap(px(4.)).border_color(rgb(state_color))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(state_color)).child(state_text))
+                .when(detail != state_text, |row| row.child(note(detail)))
+                .when_some(audio_line, |row, text| row.child(note(text)))
+                .when_some(audio_warning, |row, text| row.child(note(text).text_color(rgb(0xb56a00))))
+        });
+        let storage = self.storage_card(cx);
         let microphone_id = self.settings.audio_microphone_device_id.trim();
         let microphone_missing = !microphone_id.is_empty()
             && !self.microphones.iter().any(|device| device.id == microphone_id);
@@ -2113,6 +1804,27 @@ impl Render for Page {
                             .on_click(cx.listener(|this, _, w, cx| this.choose_quality(w, cx))),
                     ),
             )
+            .child(
+                toolbar::entry(false)
+                    .child(icon("\u{e714}"))
+                    .child(general::label("鼠标高亮", "录制时在鼠标指针周围绘制高亮光圈；仅影响下一次录制"))
+                    .child(
+                        switch("record-cursor-highlight", "鼠标高亮", self.settings.cursor_highlight)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_cursor_highlight(cx))),
+                    ),
+            )
+            .child(
+                toolbar::entry(true)
+                    .child(icon("\u{e823}"))
+                    .child(general::label("倒计时", "点击开始到实际录制前的准备时间；期间可以停止"))
+                    .child(
+                        Self::option_control("record-countdown", tr(countdown_key(self.settings.countdown)))
+                            .on_click(cx.listener(|this, _, w, cx| this.choose_countdown(w, cx))),
+                    ),
+            );
+
+        let audio_group = self.spot("声音", toolbar::group())
             .child(
                 toolbar::entry(false)
                     .child(icon("\u{e8d6}"))
@@ -2162,7 +1874,7 @@ impl Render for Page {
                     ),
             )
             .child(
-                toolbar::entry(false)
+                toolbar::entry(true)
                     .child(icon("\u{e720}"))
                     .child(general::label("麦克风音量", "麦克风增益；100% 为原始音量"))
                     .child(
@@ -2172,66 +1884,8 @@ impl Render for Page {
                         )
                         .on_click(cx.listener(|this, _, w, cx| this.choose_gain(true, w, cx))),
                     ),
-            )
-            .child(
-                toolbar::entry(false)
-                    .child(icon("\u{e714}"))
-                    .child(general::label("鼠标高亮", "录制时在鼠标指针周围绘制高亮光圈；仅影响下一次录制"))
-                    .child(
-                        switch("record-cursor-highlight", "鼠标高亮", self.settings.cursor_highlight)
-                            .tab_index(0)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_cursor_highlight(cx))),
-                    ),
-            )
-            .child(
-                toolbar::entry(true)
-                    .child(icon("\u{e823}"))
-                    .child(general::label("倒计时", "点击开始到实际录制前的准备时间；期间可以停止"))
-                    .child(
-                        Self::option_control("record-countdown", tr(countdown_key(self.settings.countdown)))
-                            .on_click(cx.listener(|this, _, w, cx| this.choose_countdown(w, cx))),
-                    ),
             );
 
-        let notes_group = toolbar::group().px(px(18.)).py(px(12.))
-            .child(tr("首批录制说明"))
-            .child(note("区域录制也可从本页「录制目标」选择「区域录制」后点击「开始区域录制」，在打开的截图中框选并在工具栏点击「区域录制」；沿用当前帧率、画质、倒计时与声音设置，选区仅本次有效。"))
-            .child(note("录制过程中可在控制条暂停/继续、停止，或点击「丢弃录制」两次确认后丢弃本次素材（不保存文件）。倒计时会在控制条显示剩余秒数。"))
-            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入，可在播放器中设置裁剪范围、静音/音量并导出为新的 MP4、WebM 或 GIF 文件（不覆盖原片）；已支持系统/麦克风分轨音量与静音、文字标注叠加导出、空闲片段分析与跳过裁剪，以及仅在录制时叠加的鼠标高亮光圈（仅影响下一次录制）。"))
-            .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
-
-        let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
-        if self.recent.is_empty() {
-            recent_list = recent_list.child(note("尚无录制文件"));
-        }
-        for (index, file) in self.recent.iter().enumerate() {
-            recent_list = recent_list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .min_h(px(34.))
-                    .px(px(10.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(0xd7e1ec))
-                    .bg(rgb(0xfafcfe))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .truncate()
-                            .child(file.name.clone()),
-                    )
-                    .child(note(size_text(file.size)))
-                    .child(
-                        control(("record-file-open", index), "打开", false)
-                            .tab_index(0)
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_recorded(index, cx))),
-                    ),
-            );
-        }
         let recovery_section = if !self.status.active() && self.pending_recovery > 0 {
             let text = platform_win::tr_format!(
                 "发现 {n} 个中断录制素材，可恢复为新的 WebM 文件；恢复过程不会覆盖原素材。",
@@ -2267,7 +1921,6 @@ impl Render for Page {
         } else {
             None
         };
-        self.ensure_project_thumbnails(cx);
         let player_section = if let Some(player) = self.player.as_ref() {
             let position = player_position(player);
             let duration = player.duration_ms.max(1);
@@ -2796,253 +2449,31 @@ impl Render for Page {
         } else {
             None
         };
-        let mut project_list = div().flex().flex_col().gap(px(6.)).py(px(6.));
-        if self.projects.is_empty() {
-            project_list = project_list.child(note("尚无录制项目"));
-        }
-        for (index, project) in self.projects.iter().enumerate() {
-            let thumb_key = format!("{}:{}", project.id, project.path);
-            let thumb = self.project_thumbnails.get(&thumb_key).cloned().flatten();
-            let thumb_box = if let Some(image) = thumb {
-                div()
-                    .flex_none()
-                    .w(px(96.))
-                    .h(px(54.))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(0xd7e1ec))
-                    .bg(rgb(0x101820))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        gpui::img(image)
-                            .size(px(96.))
-                            .h(px(54.))
-                            .object_fit(gpui::ObjectFit::Contain),
-                    )
-            } else {
-                div()
-                    .flex_none()
-                    .w(px(96.))
-                    .h(px(54.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(0xd7e1ec))
-                    .bg(rgb(0xf1f5fa))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family("Segoe Fluent Icons")
-                    .text_size(px(20.))
-                    .text_color(rgb(0x486783))
-                    .child("\u{e714}")
-            };
-            let status = tr(project_status_label(&project.status));
-            let mut badges = vec![status.to_owned()];
-            if project.missing {
-                badges.push(tr("文件缺失").to_owned());
-            }
-            if project.removed {
-                badges.push(
-                    if project.missing {
-                        tr("已移除记录（素材已删除）")
-                    } else {
-                        tr("已移除记录（文件保留）")
-                    }
-                    .to_owned(),
-                );
-            }
-            let mut meta_parts = Vec::new();
-            if !project.mode.is_empty() {
-                meta_parts.push(tr(project_mode_label(&project.mode)).to_owned());
-            }
-            if project.width > 0 && project.height > 0 {
-                meta_parts.push(format!("{} × {}", project.width, project.height));
-            }
-            meta_parts.push(duration_ms_text(project.duration_ms));
-            meta_parts.push(project_tracks_text(&project.tracks));
-            if !project.edits.is_empty() {
-                meta_parts.push(platform_win::tr_format!(
-                    "{n} 条编辑记录",
-                    "{n} edit(s)",
-                    "{n} 筆編輯記錄",
-                    n = project.edits.len()
-                ));
-            }
-            let meta = meta_parts
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let confirm = self.confirm_delete.as_deref() == Some(project.id.as_str());
-            let delete_label = if confirm { "确认删除" } else { "删除素材" };
-            let mut actions = div().flex().flex_none().items_center().gap(px(5.));
-            if !project.missing && !project.removed {
-                actions = actions.child(
-                    control(("project-play", index), "播放", true)
-                        .tab_index(0)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.play_project(index, w, cx)
-                        })),
-                );
-            }
-            if !project.missing {
-                actions = actions.child(
-                    control(("project-locate", index), "定位", false)
-                        .tab_index(0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.reveal_project(index, cx))),
-                );
-            }
-            if project.removed {
-                actions = actions.child(
-                    control(("project-restore", index), "恢复记录", false)
-                        .tab_index(0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.restore_project(index, cx))),
-                );
-            } else {
-                actions = actions.child(
-                    control(("project-remove", index), "移除记录", false)
-                        .tab_index(0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_project(index, cx))),
-                );
-            }
-            if !project.missing {
-                actions = actions.child(
-                    control(("project-delete", index), delete_label, false)
-                        .tab_index(0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.delete_project(index, cx))),
-                );
-            }
-            project_list = project_list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(0xd7e1ec))
-                    .bg(if project.removed { rgb(0xf7f4ef) } else { rgb(0xfafcfe) })
-                    .child(thumb_box)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .truncate()
-                                    .child(project.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(if project.missing || project.removed {
-                                        rgb(0xb42318)
-                                    } else {
-                                        rgb(0x637486)
-                                    })
-                                    .child(badges.join(" · ")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(0x637486))
-                                    .child(meta),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(0x8899aa))
-                                    .truncate()
-                                    .child(project.path.clone()),
-                            )
-                            .when(
-                                !project.source_path.is_empty()
-                                    && !project.source_path.eq_ignore_ascii_case(&project.path),
-                                |column| {
-                                    column.child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(0x8899aa))
-                                            .truncate()
-                                            .child(format!(
-                                                "{}: {}",
-                                                tr("原素材"),
-                                                project.source_path
-                                            )),
-                                    )
-                                },
-                            ),
-                    )
-                    .child(actions),
-            );
-        }
-        let project_group = self
-            .spot("录制项目", toolbar::group().px(px(18.)).py(px(10.)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tr("录制项目"))
-                            .child(note("录制项目记录保存在软件数据目录；旧 WebM 会自动登记，可定位、播放、移除记录或删除素材。")),
-                    ),
-            )
-            .child(project_list);
-        let recent_group = self
-            .spot("最近录制", toolbar::group().px(px(18.)).py(px(10.)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(tr("最近录制"))
-                            .child(note("最近保存的录制文件；点击打开默认播放器")),
-                    ),
-            )
-            .child(recent_list);
-
-        div()
-            .id("recording-workbench")
-            .flex()
-            .flex_col()
-            .gap(px(10.))
+        let page = div().id("recording-workbench").flex().flex_col().gap(px(10.))
             .track_focus(&self.focus)
-            .child(note("先选择显示器或窗口、帧率、画质、声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音与麦克风可选，支持混音。"))
+            .child(header)
+            .when_some(status_group, |page, section| page.child(section))
             .when_some(self.message.clone(), |page, message| {
-                page.child(div().px(px(4.)).child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0xb42318))))
+                page.child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0xb42318)))
             })
             .when_some(self.recovery_message.clone(), |page, message| {
-                page.child(div().px(px(4.)).child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0x2e7d51))))
-            })
-            .child(toolbar::heading("当前状态"))
-            .child(status_group)
-            .when_some(recovery_section, |page, section| page.child(section))
-            .when_some(player_section, |page, section| page.child(section))
-            .child(toolbar::heading("录制项目"))
-            .child(project_group)
+                page.child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0x2e7d51)))
+            });
+        if let Some(player) = player_section {
+            return page.child(player);
+        }
+        page.child(toolbar::heading("录制模式"))
+            .child(self.mode_cards(width, cx))
             .child(toolbar::heading("录制目标"))
-            .child(target_group)
+            .child(self.target_cards(width, cx))
+            .child(toolbar::heading("声音"))
+            .child(audio_group)
             .child(toolbar::heading("录制参数"))
             .child(params_group)
-            .child(toolbar::heading("最近录制"))
-            .child(recent_group)
-            .child(toolbar::heading("首批录制说明"))
-            .child(notes_group)
+            .child(toolbar::heading("保存位置"))
+            .child(storage)
+            .when_some(recovery_section, |page, section| page.child(section))
+            .child(toolbar::heading("录制历史"))
+            .child(self.history_cards(width, cx))
     }
 }

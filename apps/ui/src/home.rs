@@ -1310,7 +1310,7 @@ impl Render for Home {
                 page.track_scroll(scroll)
             })
             .p(px(if self.page == 9 { 18. } else { 24. }));
-        if !usage_overview {
+        if !usage_overview && self.page != 11 {
             page = page.child(
                 div()
                     .text_size(px(24.))

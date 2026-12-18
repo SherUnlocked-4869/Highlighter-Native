@@ -110,6 +110,8 @@ pub struct Project {
     pub removed: bool,
     #[serde(skip)]
     pub missing: bool,
+    #[serde(skip)]
+    pub bytes: u64,
 }
 
 fn default_project_status() -> String {
@@ -345,11 +347,12 @@ fn visible_webm_files(settings: &RecordingSettings) -> Vec<(PathBuf, SystemTime)
 /// output folder as stable legacy projects. Missing media is flagged at read
 /// time so a deleted or moved file is visible without losing the project id.
 pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'static str> {
-    let _lock = lock_projects().ok();
+    let candidates = visible_webm_files(settings);
+    let lock = lock_projects()?;
     let mut store = load_store()?;
-    let ffmpeg = media_ffmpeg().ok();
     let mut changed = false;
-    for (path, modified) in visible_webm_files(settings) {
+    for (path, modified) in candidates {
+        if store.projects.len() >= MAX_PROJECTS { break; }
         let full = path.to_string_lossy().into_owned();
         if store
             .projects
@@ -364,7 +367,8 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             id = format!("{}-{suffix}", legacy_id(&full));
             suffix += 1;
         }
-        let (duration_ms, tracks) = probe_media(ffmpeg.as_deref(), &path);
+        // Defer media inspection until the user opens this legacy item.
+        let (duration_ms, tracks) = (0, Vec::new());
         let modified_ms = system_time_ms(modified);
         let name = path
             .file_name()
@@ -387,28 +391,45 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             status: "legacy".to_owned(),
             edits: Vec::new(),
             removed: false,
+            bytes: 0,
             missing: false,
         });
         changed = true;
     }
-    if store.projects.len() > MAX_PROJECTS {
-        store.projects.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
-        store.projects.truncate(MAX_PROJECTS);
-        changed = true;
-    }
-    if changed && _lock.is_some() {
-        let _ = save_store(&store);
-    }
+    if changed { save_store(&store)?; }
+    drop(lock);
+    // Hide non-recordings imported by older versions without rewriting their metadata.
+    store.projects.retain(|p| p.status != "legacy" || native_file(&p.path));
     for project in &mut store.projects {
-        project.missing = !Path::new(&project.path).is_file();
+        let meta = fs::metadata(&project.path).ok().filter(|m| m.is_file());
+        project.missing = meta.is_none();
+        project.bytes = meta.map_or(0, |m| m.len());
     }
     store.projects.sort_by(|a, b| {
         a.removed
             .cmp(&b.removed)
-            .then_with(|| b.modified_at.cmp(&a.modified_at))
+            .then_with(|| b.created_at.cmp(&a.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(store.projects)
+}
+
+fn native_file(path: &str) -> bool {
+    Path::new(path).file_name().and_then(|name| name.to_str()).is_some_and(visible_recording_name)
+}
+
+pub fn rename_project(project_id: &str, name: &str) -> Result<(), &'static str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err("项目名称应为 1 至 120 个字符");
+    }
+    let _lock = lock_projects()?;
+    let mut store = load_store()?;
+    let project = store.projects.iter_mut().find(|p| p.id == project_id)
+        .ok_or("未找到录制项目")?;
+    project.name = name.to_owned();
+    project.modified_at = now_ms();
+    save_store(&store)
 }
 
 pub fn remove_project(project_id: &str) -> Result<(), &'static str> {
@@ -444,6 +465,9 @@ pub fn delete_project_media(project_id: &str) -> Result<(), &'static str> {
         .iter_mut()
         .find(|project| project.id == project_id)
         .ok_or("未找到录制项目")?;
+    if project.status == "legacy" {
+        return Err("历史文件仅支持移除记录");
+    }
     let path = PathBuf::from(&project.path);
     if path.is_absolute() && path.is_file() {
         fs::remove_file(&path).map_err(|_| "无法删除录制文件")?;
@@ -566,6 +590,7 @@ pub(super) fn record_completed_project(
             status,
             edits: Vec::new(),
             removed: false,
+            bytes: 0,
             missing: false,
         });
     }
@@ -615,6 +640,7 @@ pub(super) fn record_interrupted_project(
             status: "interrupted".to_owned(),
             edits: Vec::new(),
             removed: false,
+            bytes: 0,
             missing: false,
         });
         save_store(&store)
@@ -700,6 +726,7 @@ pub(super) fn record_recovered_project(
                     data: String::new(),
                 }],
                 removed: false,
+                bytes: 0,
                 missing: false,
             });
         }

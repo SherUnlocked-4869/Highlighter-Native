@@ -82,6 +82,8 @@ pub(crate) const REGION_TOO_SMALL: &str = "区域录制选区至少需要 2 × 2
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorInfo {
     pub id: String,
+    pub name: String,
+    pub scale_percent: u32,
     pub width: u32,
     pub height: u32,
     pub primary: bool,
@@ -98,12 +100,6 @@ pub struct WindowInfo {
 pub struct MicrophoneInfo {
     pub id: String,
     pub name: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordedFile {
-    pub path: PathBuf,
-    pub name: String,
-    pub size: u64,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -361,8 +357,13 @@ unsafe extern "system" fn enum_monitor(
     if unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast::<MONITORINFO>()) } != 0 {
         let end = info.szDevice.iter().position(|c| *c == 0).unwrap_or(info.szDevice.len());
         let id = String::from_utf16_lossy(&info.szDevice[..end]);
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        let (mut dpi, mut dy) = (96, 96);
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy) };
         out.push(MonitorInfo {
             id,
+            name: String::new(),
+            scale_percent: (dpi.clamp(96, 480) * 100 + 48) / 96,
             width: (info.monitorInfo.rcMonitor.right - info.monitorInfo.rcMonitor.left).max(0) as u32,
             height: (info.monitorInfo.rcMonitor.bottom - info.monitorInfo.rcMonitor.top).max(0) as u32,
             primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
@@ -370,12 +371,50 @@ unsafe extern "system" fn enum_monitor(
     }
     1
 }
+// Map the GDI source (the capture identity) to the monitor's EDID label.
+// Remote sessions and drivers without a friendly name keep the numbered label.
+fn display_names(monitors: &mut [MonitorInfo]) {
+    use windows_sys::Win32::Devices::Display::*;
+    let (mut count, mut modes) = (0, 0);
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut count, &mut modes) != 0
+            || !(1..=128).contains(&count) || !(1..=512).contains(&modes)
+        {
+            return;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); count as usize];
+        let mut buffer = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut count, paths.as_mut_ptr(),
+            &mut modes, buffer.as_mut_ptr(), null_mut()) != 0 { return; }
+        for path in paths.into_iter().take(count as usize) {
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: std::mem::size_of_val(&src) as u32, adapterId: path.sourceInfo.adapterId, id: path.sourceInfo.id,
+            };
+            let mut dst = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            dst.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                size: std::mem::size_of_val(&dst) as u32, adapterId: path.targetInfo.adapterId, id: path.targetInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 || DisplayConfigGetDeviceInfo(&mut dst.header) != 0 {
+                continue;
+            }
+            let id = String::from_utf16_lossy(&src.viewGdiDeviceName);
+            if let Some(m) = monitors.iter_mut().find(|m| m.id == id.trim_end_matches('\0')) {
+                m.name = String::from_utf16_lossy(&dst.monitorFriendlyDeviceName).trim_end_matches('\0').trim().to_owned();
+            }
+        }
+    }
+}
+
 /// Enumerate active physical displays, primary first.
 pub fn monitors() -> Vec<MonitorInfo> {
     let mut result: Vec<MonitorInfo> = Vec::new();
     unsafe {
         EnumDisplayMonitors(null_mut(), null_mut(), Some(enum_monitor), (&mut result as *mut Vec<MonitorInfo>) as isize);
     }
+    display_names(&mut result);
     result.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.id.cmp(&b.id)));
     result
 }
@@ -584,12 +623,11 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lp: isize) -> windows_sys::cor
 
 /// Visible, titled top-level windows in z-order (the foreground candidate
 /// first after excluding this process). Never persists titles or handles.
-pub fn windows() -> Vec<WindowInfo> {
+pub fn windows() -> Result<Vec<WindowInfo>, &'static str> {
     let mut list = WindowList { out: Vec::new(), own_pid: unsafe { GetCurrentProcessId() } };
-    unsafe {
-        EnumWindows(Some(enum_window), (&mut list as *mut WindowList) as isize);
-    }
-    list.out
+    let ok = unsafe { EnumWindows(Some(enum_window), (&mut list as *mut WindowList) as isize) };
+    if ok == 0 && list.out.len() < 48 { return Err("无法读取窗口列表，请重试"); }
+    Ok(list.out)
 }
 
 fn window_target(handle: isize) -> Result<WindowTarget, u8> {
@@ -714,49 +752,26 @@ pub fn output_dir(settings: &RecordingSettings) -> PathBuf {
         PathBuf::from(custom)
     }
 }
-/// Completed-looking WebM files in the output folder, newest first. An active
-/// recording is still growing; callers refresh only when idle.
-pub fn recent_recordings(settings: &RecordingSettings, limit: usize) -> Vec<RecordedFile> {
-    let dir = output_dir(settings);
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Vec<(std::time::SystemTime, RecordedFile)> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()).map(|ext| !ext.eq_ignore_ascii_case("webm")).unwrap_or(true) {
-                return None;
-            }
-            let meta = entry.metadata().ok()?;
-            if !meta.is_file() || meta.len() == 0 {
-                return None;
-            }
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            if !visible_recording_name(&name) {
-                return None;
-            }
-            Some((meta.modified().ok()?, RecordedFile { path, name, size: meta.len() }))
-        })
-        .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.name.cmp(&a.1.name)));
-    files.into_iter().take(limit.min(20)).map(|(_, file)| file).collect()
-}
-fn exported_recording_name(name: &str) -> bool {
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let Some((_, suffix)) = stem.rsplit_once("-export") else {
-        return false;
-    };
-    suffix.is_empty()
-        || suffix
-            .strip_prefix('-')
-            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-}
+// A custom destination may contain unrelated videos. Only import names
+// produced by output_file_path / recovered_file_name, never arbitrary WebM.
 fn visible_recording_name(name: &str) -> bool {
-    !(name.starts_with('.')
-        || name.contains(".part")
-        || name.contains(".video.")
-        || name.contains(".system.")
-        || name.contains(".mic.")
-        || exported_recording_name(name))
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    if !ext.eq_ignore_ascii_case("webm") { return false; }
+    let mut fields = stem.split('-');
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if fields.next() != Some("录屏")
+        || !fields.next().is_some_and(|s| s.len() == 8 && digits(s))
+        || !fields.next().is_some_and(|s| s.len() == 6 && digits(s))
+    {
+        return false;
+    }
+    let mut suffix = fields.next();
+    if suffix.is_some_and(digits) { suffix = fields.next(); }
+    match suffix {
+        None => true,
+        Some("recovered") => fields.next().is_none_or(digits) && fields.next().is_none(),
+        _ => false,
+    }
 }
 fn recovered_file_name(stem: &str, suffix: u32) -> String {
     if suffix <= 1 {
