@@ -1,5 +1,20 @@
 # 开发进度 · Windows 11 x64
 
+<a id="dropdown-audit"></a>
+## 2026-12-18 · 全应用下拉框统一（源码，未制包）
+
+**用户实机反馈**　附图为录屏页面的录制历史编辑页（“录制剪辑”）：导出设置的「MP4 / 原始尺寸 / 标准画质」等触发器样式不一致，点击后仍弹出白色原生系统菜单。用户要求修复该页，并检查其他页面还有哪些下拉框风格未统一，一并修改。版本仍为 0.9.3。
+
+- `e40e16d`　[共用选择器](../apps/ui/src/home/filter_popup.rs)：`Picker::button`/`sort_button` 的 id 改为 `impl Into<SharedString>`，`Menu.id`、`last` 与 `triggers` 同步为 `SharedString`，支持动态行控件（如 `feature-provider-{i}`、`block-kind-{id}`、`zoom-scale-{i}`）；`button` 提为 `pub(crate)`，新增 `is_open`；浮层优先级由 1 提为 3，使选择器面板能显示在对话框、预览查看器（优先级 2）之上。现有 `setting` 与 `button` 调用方式不变。
+- 同提交　[录制剪辑编辑页](../apps/ui/src/home/recording/editor.rs)、[局部放大](../apps/ui/src/home/recording/zoom.rs)：导出格式/导出分辨率/导出质量/导出帧率（GIF 时为格式/GIF 长边/GIF 帧率）、音频/系统音轨/麦克风音轨音量、背景画布边距与圆角、每段局部放大的倍率与时长全部由 `option_control`/`control` + 原生 `toolbar::choose` 改为 `self.picker.button`（复用录屏页已有的 Picker）。导出与画布参数继续走原 `Setting::set`、`adjust_frame`，音量继续走 `apply_mix`；局部放大触发器显示当前倍率/时长而非静态“倍率/时长”文字，选项值仍按原范围校验后写回并定位到该段中点。`recording::Page::handle_key` 在 Picker 打开时让位，避免空格/方向键/ Esc 先触发播放器快捷键。
+- 同提交　[模型设置](../apps/ui/src/home/models.rs)（[默认参数](../apps/ui/src/home/models/defaults.rs)、[功能模型](../apps/ui/src/home/models/features.rs)、[供应商编辑](../apps/ui/src/home/models/editor.rs)、[Coding Plan 向导](../apps/ui/src/home/models/wizard/guide.rs)/[弹窗](../apps/ui/src/home/models/dialog.rs)）：`Models` 新增自己的 Picker；默认翻译目标语言、功能模型的供应商/模型、供应商启用状态/API 协议/连接测试模型、Coding Plan 各行模型选择全部改为 `picker.button`，稳定键为语言序号/供应商 ID/模型 ID/协议序号/模型序号等；功能模型供应商切换仍自动选首个适用模型并清空提示，无适用模型时按钮禁用并显示原提示。弹窗在 Picker 打开时不抢先处理 Esc/键盘。删除 `select`、`features::picker` 与 `choose_feature`。
+- 同提交　[划词工具设置](../apps/ui/src/home/prompts.rs)、[自定义 AI 功能](../apps/ui/src/home/custom.rs)、[文字识别](../apps/ui/src/home/ocr.rs)：划词页 6 个选择器（翻译思考强度/原语言/目标语言、解释思考强度、搜索引擎、追问轮数）与自定义功能思考强度改用 Home 的 `self.picker.button`，文案改为渲染时 `tr` 并保留追问关闭时的禁用及引擎草稿保存语义；OCR 识别模型（单选项）改用 `picker.button`，`paddle_rows`/`engine_rows` 改为可变 Context。
+- 同提交　[截图历史](../apps/ui/src/home/shots/view.rs)：预览查看器的版本下拉改用 Gallery 已有的 `self.filters.button`，选择版本仍调用 `change_version`；`Gallery::key` 在 Picker 打开时让位。历史卡片上的「版本 N」胶囊改为直接打开预览（随后可在查看器顶部版本下拉切换），移除原生 `Action::Versions`/`choose_version` 菜单，避免卡片虚拟列表内再嵌选择器。
+- 同提交　[文档识别窗口](../apps/ui/src/document.rs)（[源图/选区切换](../apps/ui/src/document/sources.rs)、[块类型](../apps/ui/src/document/results.rs)）与[智能拆图窗口](../apps/ui/src/split.rs)（[单位](../apps/ui/src/split/view.rs)）：`Document`、split `Editor` 各新增 Picker；源图/选区、块类型（标题/正文/公式/插图/图注）与像素/百分比单位改用同款触发器与浮层；块类型直接按目标类型执行原转换（含丢弃旧图、同步编辑框文本、重测行高与选中滚动），单位换算与重新分块保持原逻辑。`Editor::key` 在 Picker 打开时让位。
+- 同提交　清理：删除 [home/toolbar.rs](../apps/ui/src/home/toolbar.rs) 的 `choose`/`choose_setting`（最后一个原生弹出菜单调用点）、录制页的 `option_control`/`option_control_owned` 与模型页的 `select` 触发器。全应用下拉统一复用 `Picker`；保留的 `▾`/`⌄` 仅为展开/折叠控件（回答面板、模型详情），不属于下拉框；宿主托盘/右键/文件对话框仍按系统原生处理。
+- **审计与检查范围**　已逐文件检索 `toolbar::choose`/`choose_setting`/`TrackPopupMenu`/`option_control`/`select(`/`⌄`/`▾`，改动 23 个 UI 源文件。`cargo check -p highlighter-native --bin highlighter-native --offline` 退出 0（29 条既有未使用警告，改动文件无新警告位置），`git diff --check` 通过。未运行单测、UI 自动化或其他测试，未启动应用、未实机截图、未制包或推送；23:35 的 0.9.3 Setup 与已有安装不含本改动。
+- **待确认**　需用户安装重新构建的版本后确认：录制剪辑编辑页导出四类设置（GIF 三字段）、三条音轨音量、画布边距/圆角、每段放大倍率/时长下拉均与「全部来源」同款且选择生效；模型设置默认语言/功能模型/供应商启用与协议/测试模型/Coding Plan 各功能模型选择正常，弹窗内浮层可点选且 Esc 只关菜单；划词页 6 项选择与自定义功能思考强度、OCR 模型、截图历史查看器版本下拉、文档识别源图/块类型、智能拆图单位正常，深色/高对比主题及键盘/点外/Esc/滚动跟随无异常。
+
 <a id="dropdown-consistency-setup"></a>
 ## 2026-12-18 23:35 · 下拉框统一样式并入 0.9.3 x64 Setup
 
