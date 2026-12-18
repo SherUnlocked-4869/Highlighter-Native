@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="450" viewBox="0 0 680 450" role="img" aria-labelledby="title desc">
+<title id="title">Highlighter · 清空确认</title>
+<desc id="desc">680 × 450 窄窗示意，包含置顶记录的危险操作默认聚焦取消，数字为样例。</desc>
+<defs><filter id="shadow" x="-25%" y="-40%" width="150%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-opacity="0.13"/></filter></defs>
+<g font-family="Microsoft YaHei">
+<rect x="0.5" y="0.5" width="679" height="449" rx="11" fill="#F6F8F9" stroke="#DCE4E7" stroke-width="1" />
+<rect x="1" y="1" width="678" height="51" rx="10" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<rect x="1" y="40" width="678" height="12" rx="0" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<path d="M1 52L679 52" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M3 6h18M3 12h18M3 18h18" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(14 16) scale(0.8333333333333334)"/>
+<text x="45" y="32" fill="#19272F" font-size="16" font-weight="600" text-anchor="start" >设置</text>
+<rect x="209" y="10" width="262" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(219 18) scale(0.6666666666666666)"/>
+<text x="244" y="31" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >搜索功能或设置</text>
+<text x="459" y="30.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="end" >Ctrl + K</text>
+<path d="M4 12h16" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(599.5 17.5) scale(0.7083333333333334)"/>
+<path d="M5 5l14 14M5 19L19 5" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(647.5 17.5) scale(0.7083333333333334)"/>
+<text x="20" y="94" fill="#19272F" font-size="22" font-weight="650" text-anchor="start" >剪贴板</text>
+<rect x="486" y="69" width="94" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="533" y="89.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >打开历史</text>
+<rect x="588" y="69" width="72" height="32" rx="6" fill="#006B63" stroke="none" stroke-width="1" />
+<text x="624" y="89.5" fill="#FFFFFF" font-size="13" font-weight="500" text-anchor="middle" >保存</text>
+<text x="20" y="133" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >清理记录</text>
+<rect x="20" y="145" width="640" height="118" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<path d="M36 204L644 204" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="36" y="179" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >普通记录</text>
+<text x="36" y="239" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >全部记录（含置顶）</text>
+<rect x="564" y="159" width="78" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="603" y="179.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >清空</text>
+<rect x="564" y="218" width="78" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="603" y="238.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >清空</text>
+<text x="20" y="301" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >容量与保留</text>
+<rect x="20" y="313" width="640" height="115" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<text x="36" y="346" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >普通记录数量上限</text>
+<text x="636" y="346" fill="#50636E" font-size="14" font-weight="400" text-anchor="end" >500 条</text>
+<path d="M36 369L644 369" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="36" y="403" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >普通记录保留天数</text>
+<text x="636" y="403" fill="#50636E" font-size="14" font-weight="400" text-anchor="end" >30 天</text>
+<rect x="1" y="1" width="678" height="448" rx="10" fill="#0F2029" stroke="none" stroke-width="1" opacity=".32"/>
+<rect x="120" y="118" width="440" height="214" rx="12" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" filter="url(#shadow)"/>
+<rect x="144" y="142" width="32" height="32" rx="8" fill="#FDEDEC" stroke="none" stroke-width="1" />
+<path d="M2 21L12 3l10 18zM12 10v4M12 17h.1" fill="none" stroke="#AC302C" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(150 148) scale(0.8333333333333334)"/>
+<text x="188" y="164" fill="#19272F" font-size="18" font-weight="600" text-anchor="start" >清空全部 128 条剪贴板记录？</text>
+<text x="144" y="205" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >将删除 120 条普通记录和 8 条置顶记录。</text>
+<text x="144" y="230" fill="#AC302C" font-size="14" font-weight="500" text-anchor="start" >此操作无法撤销。</text>
+<path d="M120 258L560 258" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="303" y="274" width="92" height="40" rx="9" fill="none" stroke="#006B63" stroke-width="2" />
+<rect x="307" y="278" width="84" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="349" y="298.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >取消</text>
+<rect x="403" y="278" width="133" height="32" rx="6" fill="#AC302C" stroke="none" stroke-width="1" />
+<text x="469.5" y="298.5" fill="#FFFFFF" font-size="13" font-weight="500" text-anchor="middle" >清空全部记录</text>
+</g>
+</svg>

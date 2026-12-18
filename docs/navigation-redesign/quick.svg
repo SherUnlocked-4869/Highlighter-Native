@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="730" viewBox="0 0 1024 730" role="img" aria-labelledby="title desc">
+<title id="title">Highlighter · 快捷操作</title>
+<desc id="desc">1024 × 730 设计示意，示例键位不代表产品默认。区域截图被悬停。</desc>
+<defs><filter id="shadow" x="-25%" y="-40%" width="150%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-opacity="0.13"/></filter></defs>
+<g font-family="Microsoft YaHei">
+<rect x="0.5" y="0.5" width="1023" height="729" rx="11" fill="#F6F8F9" stroke="#DCE4E7" stroke-width="1" />
+<rect x="1" y="1" width="1022" height="51" rx="10" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<rect x="1" y="40" width="1022" height="12" rx="0" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<path d="M1 52L1023 52" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="1" y="53" width="198" height="667" rx="0" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<rect x="1" y="710" width="198" height="19" rx="10" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<path d="M199.5 53L199.5 729" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="18" y="13" width="26" height="26" rx="7" fill="#006B63" stroke="none" stroke-width="1" />
+<path d="M6 6v14M20 6v14M6 14l14-4" fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" transform="translate(18 13)"/>
+<text x="54" y="32" fill="#19272F" font-size="18" font-weight="650" text-anchor="start" >Highlighter</text>
+<rect x="340" y="10" width="344" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(350 18) scale(0.6666666666666666)"/>
+<text x="375" y="31" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >搜索功能或设置</text>
+<text x="672" y="30.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="end" >Ctrl + K</text>
+<path d="M4 12h16" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(943.5 17.5) scale(0.7083333333333334)"/>
+<path d="M5 5l14 14M5 19L19 5" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(991.5 17.5) scale(0.7083333333333334)"/>
+<text x="24" y="89" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >工作区</text>
+<text x="24" y="247" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >工具</text>
+<text x="24" y="369" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >概览</text>
+<rect x="10" y="99" width="180" height="38" rx="7" fill="#D9F2ED" stroke="none" stroke-width="1" />
+<rect x="10" y="109" width="3" height="18" rx="1.5" fill="#006B63" stroke="none" stroke-width="1" />
+<path d="M14 2L4 14h7l-1 8 10-12h-7z" fill="none" stroke="#006B63" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 109) scale(0.75)"/>
+<text x="52" y="123" fill="#006B63" font-size="14" font-weight="600" text-anchor="start" >快捷操作</text>
+<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 151) scale(0.75)"/>
+<text x="52" y="165" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图历史</text>
+<path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2zM15 10l7-4v12l-7-4" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 193) scale(0.75)"/>
+<text x="52" y="207" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >录屏</text>
+<path d="M8 5H5q-1 0-1 2v13q0 1 1 1h14q1 0 1-1V6q0-1-2-1h-2M8 3h8v4H8zM8 12h8M8 16h5" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 267) scale(0.75)"/>
+<text x="52" y="281" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >剪贴板历史</text>
+<path d="M6 18L18 6M7 6h11v11" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(163.5 268.5) scale(0.625)"/>
+<path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 309) scale(0.75)"/>
+<text x="52" y="323" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >本地搜索</text>
+<path d="M6 18L18 6M7 6h11v11" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(163.5 310.5) scale(0.625)"/>
+<path d="M3 20V4M3 20h18M8 16v-4M13 16V6M18 16V9" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 389) scale(0.75)"/>
+<text x="52" y="403" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >用量统计</text>
+<path d="M3 6h15q1 0 1 1v10q0 1-1 1H3q-1 0-1-1V7q0-1 1-1zM22 10v4M6 10v4M10 10v4M14 10v4" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 431) scale(0.75)"/>
+<text x="52" y="445" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >设备电量</text>
+<path d="M9 4l1-2h4l1 2 2 1 2-.2 2 3-1 2v4l1 2-2 3-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3 1-2v-4l-1-2 2-3 2 .2zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 684) scale(0.75)"/>
+<text x="52" y="698" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >设置</text>
+<path d="M18 661L181 661" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="224" y="101" fill="#19272F" font-size="24" font-weight="650" text-anchor="start" >快捷操作</text>
+<path d="M2 5h20v14H2zM6 9h.3M10 9h.3M14 9h.3M18 9h.3M6 12h.3M10 12h.3M14 12h.3M18 12h.3M8 15h8" fill="none" stroke="#006B63" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(875 83) scale(0.75)"/>
+<text x="901" y="97" fill="#006B63" font-size="14" font-weight="600" text-anchor="start" >管理快捷键</text>
+<text x="224" y="131" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >选择操作后框选区域。点击右侧按键框可直接改键。</text>
+<text x="244" y="172" fill="#006B63" font-size="15" font-weight="600" text-anchor="start" >截图</text>
+<text x="313" y="172" fill="#50636E" font-size="15" font-weight="500" text-anchor="start" >桌面工具</text>
+<path d="M224 185L999 185" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="232" y="182" width="54" height="3" rx="1.5" fill="#006B63" stroke="none" stroke-width="1" />
+<text x="224" y="216" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >范围</text>
+<rect x="224" y="229" width="380" height="270" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<rect x="229" y="234" width="370" height="44" rx="7" fill="#D9F2ED" stroke="none" stroke-width="1" />
+<path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4M12 8v8M8 12h8" fill="none" stroke="#006B63" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 246) scale(0.8333333333333334)"/>
+<text x="277" y="261" fill="#006B63" font-size="14" font-weight="600" text-anchor="start" >区域截图</text>
+<rect x="506" y="241" width="84" height="30" rx="6" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="260.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >F1</text>
+<path d="M238 283L590 283" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M4 4h16q1 0 1 1v11H3V5q0-1 1-1M12 16v4M8 20h8" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 300) scale(0.8333333333333334)"/>
+<text x="277" y="315" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截取全屏</text>
+<rect x="506" y="295" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="314.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M238 337L590 337" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M3 4h18v16H3zM3 9h18M6 6.5h1" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 354) scale(0.8333333333333334)"/>
+<text x="277" y="369" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截取焦点窗口</text>
+<rect x="506" y="349" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="368.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M238 391L590 391" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0M9 2h6M12 6V2M12 14l3-4M18 7l2-2" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 408) scale(0.8333333333333334)"/>
+<text x="277" y="423" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >延迟截图</text>
+<rect x="506" y="403" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="422.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >Alt + D</text>
+<path d="M238 445L590 445" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M4 8V4h16v4M4 16v4h16v-4M12 7v10M9 10l3-3 3 3M9 14l3 3 3-3" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 462) scale(0.8333333333333334)"/>
+<text x="277" y="477" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >长截图</text>
+<rect x="506" y="457" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="476.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<text x="620" y="216" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >识别</text>
+<rect x="620" y="229" width="379" height="216" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5M8 8h8M12 8v9" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(637 246) scale(0.8333333333333334)"/>
+<text x="673" y="261" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >文字识别</text>
+<rect x="901" y="241" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="943" y="260.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >Alt + O</text>
+<path d="M634 283L985 283" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M2 6h12M8 3v3M11 6c0 4-4 9-9 11M5 9l6 6M12 21l5-12 5 12M14 17h6" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(637 300) scale(0.8333333333333334)"/>
+<text x="673" y="315" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图翻译</text>
+<rect x="901" y="295" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="943" y="314.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M634 337L985 337" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M3 4h18v16H3zM3 10h18M3 15h18M9 10v10M15 10v10" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(637 354) scale(0.8333333333333334)"/>
+<text x="673" y="369" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >表格识别</text>
+<rect x="901" y="349" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="943" y="368.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M634 391L985 391" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h2v3h4v3M14 21h1M21 14v1" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(637 408) scale(0.8333333333333334)"/>
+<text x="673" y="423" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >二维码识别</text>
+<rect x="901" y="403" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="943" y="422.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<text x="224" y="536" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >输出</text>
+<rect x="224" y="548" width="775" height="108" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<path d="M240 602L983 602" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M612 561L612 643" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M14 3l7 7-4 1-4 5-1 4-8-8 4-1 5-4zM8 16l-5 5" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 565) scale(0.8333333333333334)"/>
+<text x="277" y="580" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图贴图</text>
+<rect x="506" y="560" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="579.5" fill="#19272F" font-size="12" font-weight="500" text-anchor="middle" >Alt + P</text>
+<path d="M8 8h13v13H8zM16 4V3H3v13h1" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(629 565) scale(0.8333333333333334)"/>
+<text x="665" y="580" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图并复制</text>
+<rect x="894" y="560" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="936" y="579.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M3 3h14l4 4v14H3zM7 3v6h9V3M7 21v-8h10v8" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(241 619) scale(0.8333333333333334)"/>
+<text x="277" y="634" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图并快速保存</text>
+<rect x="506" y="614" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="548" y="633.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M2 5h8l2 3h10l-2 12H3zM3 11h18" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(629 619) scale(0.8333333333333334)"/>
+<text x="665" y="634" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图并另存为</text>
+<rect x="894" y="614" width="84" height="30" rx="6" fill="#F2F6F7" stroke="#DCE4E7" stroke-width="1" />
+<text x="936" y="633.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="middle" >未设置</text>
+<path d="M224 679L999 679" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<circle cx="231" cy="701" r="4" fill="#126C48"/>
+<text x="244" y="706" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >文字识别</text>
+<text x="309" y="706" fill="#19272F" font-size="13" font-weight="600" text-anchor="start" >PaddleOCR v4</text>
+<path d="M428 694L428 708" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="449" y="706" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >模型</text>
+<text x="490" y="706" fill="#19272F" font-size="13" font-weight="500" text-anchor="start" >未配置</text>
+<path d="M570 694L570 708" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="591" y="706" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >快捷键</text>
+<text x="647" y="706" fill="#19272F" font-size="13" font-weight="600" text-anchor="start" >5 / 26 已配置</text>
+</g>
+</svg>

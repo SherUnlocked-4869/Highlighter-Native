@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="730" viewBox="0 0 1024 730" role="img" aria-labelledby="title desc">
+<title id="title">Highlighter · 数据与备份</title>
+<desc id="desc">示例位置和备份模块。左栏把翻译代理、诊断与重置分开；导入后先预览，不立即写入。</desc>
+<defs><filter id="shadow" x="-25%" y="-40%" width="150%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-opacity="0.13"/></filter></defs>
+<g font-family="Microsoft YaHei">
+<rect x="0.5" y="0.5" width="1023" height="729" rx="11" fill="#F6F8F9" stroke="#DCE4E7" stroke-width="1" />
+<rect x="1" y="1" width="1022" height="51" rx="10" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<rect x="1" y="40" width="1022" height="12" rx="0" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<path d="M1 52L1023 52" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<rect x="1" y="53" width="198" height="667" rx="0" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<rect x="1" y="710" width="198" height="19" rx="10" fill="#EEF3F4" stroke="none" stroke-width="1" />
+<path d="M199.5 53L199.5 729" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M20 12H4M11 5l-7 7 7 7" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(16.5 15.5) scale(0.875)"/>
+<text x="52" y="32" fill="#19272F" font-size="17" font-weight="600" text-anchor="start" >设置</text>
+<rect x="340" y="10" width="344" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(350 18) scale(0.6666666666666666)"/>
+<text x="375" y="31" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >搜索功能或设置</text>
+<text x="672" y="30.5" fill="#50636E" font-size="12" font-weight="500" text-anchor="end" >Ctrl + K</text>
+<path d="M4 12h16" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(943.5 17.5) scale(0.7083333333333334)"/>
+<path d="M5 5l14 14M5 19L19 5" fill="none" stroke="#19272F" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(991.5 17.5) scale(0.7083333333333334)"/>
+<text x="24" y="77" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >应用</text>
+<path d="M4 4h16q1 0 1 1v11H3V5q0-1 1-1M12 16v4M8 20h8" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 94) scale(0.75)"/>
+<text x="52" y="108" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >外观与语言</text>
+<path d="M12 2v10M6 6a9 9 0 1 0 12 0" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 128) scale(0.75)"/>
+<text x="52" y="142" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >启动与托盘</text>
+<path d="M2 5h20v14H2zM6 9h.3M10 9h.3M14 9h.3M18 9h.3M6 12h.3M10 12h.3M14 12h.3M18 12h.3M8 15h8" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 162) scale(0.75)"/>
+<text x="52" y="176" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >快捷键</text>
+<text x="24" y="205" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >工具</text>
+<path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4M12 8v8M8 12h8" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 222) scale(0.75)"/>
+<text x="52" y="236" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >截图与保存</text>
+<path d="M14 3l7 7-4 1-4 5-1 4-8-8 4-1 5-4zM8 16l-5 5" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 256) scale(0.75)"/>
+<text x="52" y="270" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >贴图</text>
+<path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5M8 8h8M12 8v9" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 290) scale(0.75)"/>
+<text x="52" y="304" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >文字识别</text>
+<path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2zM15 10l7-4v12l-7-4" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 324) scale(0.75)"/>
+<text x="52" y="338" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >录屏参数</text>
+<path d="M6 18L18 6M7 6h11v11" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(163.5 325.5) scale(0.625)"/>
+<path d="M4 3l17 9-7 1 4 7-3 2-4-7-4 5z" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 358) scale(0.75)"/>
+<text x="52" y="372" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >划词工具</text>
+<path d="M8 5H5q-1 0-1 2v13q0 1 1 1h14q1 0 1-1V6q0-1-2-1h-2M8 3h8v4H8zM8 12h8M8 16h5" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 392) scale(0.75)"/>
+<text x="52" y="406" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >剪贴板</text>
+<path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 426) scale(0.75)"/>
+<text x="52" y="440" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >本地搜索</text>
+<path d="M3 20V4M3 20h18M8 16v-4M13 16V6M18 16V9" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 460) scale(0.75)"/>
+<text x="52" y="474" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >用量设置</text>
+<path d="M6 18L18 6M7 6h11v11" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(163.5 461.5) scale(0.625)"/>
+<text x="24" y="503" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >智能服务</text>
+<path d="M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 4l9 5" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 520) scale(0.75)"/>
+<text x="52" y="534" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >模型与翻译</text>
+<path d="M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 8v4M6 15v-3h12v3" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 554) scale(0.75)"/>
+<text x="52" y="568" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >翻译代理</text>
+<text x="24" y="597" fill="#50636E" font-size="12" font-weight="600" text-anchor="start" >维护</text>
+<rect x="10" y="606" width="180" height="34" rx="7" fill="#D9F2ED" stroke="none" stroke-width="1" />
+<rect x="10" y="614" width="3" height="18" rx="1.5" fill="#006B63" stroke="none" stroke-width="1" />
+<path d="M4 6c0-5 16-5 16 0s-16 5-16 0v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0" fill="none" stroke="#006B63" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 614) scale(0.75)"/>
+<text x="52" y="628" fill="#006B63" font-size="14" font-weight="600" text-anchor="start" >数据与备份</text>
+<path d="M2 12h5l3-8 4 16 3-8h5" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 648) scale(0.75)"/>
+<text x="52" y="662" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >诊断与重置</text>
+<path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6M12 7h.1" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(23 682) scale(0.75)"/>
+<text x="52" y="696" fill="#19272F" font-size="14" font-weight="400" text-anchor="start" >关于与更新</text>
+<text x="224" y="101" fill="#19272F" font-size="24" font-weight="650" text-anchor="start" >数据与备份</text>
+<text x="224" y="143" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >软件数据目录</text>
+<rect x="224" y="155" width="775" height="78" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<path d="M2 5h8l2 3h10l-2 12H3zM3 11h18" fill="none" stroke="#006B63" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(242.5 181.5) scale(0.9583333333333334)"/>
+<text x="281" y="187" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >D:\Highlighter\Data</text>
+<text x="281" y="210" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >更改目录后需要重启，原目录会保留。</text>
+<rect x="819" y="178" width="72" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="855" y="198.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >打开</text>
+<rect x="901" y="178" width="80" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="941" y="198.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >更改…</text>
+<text x="224" y="273" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >选择模块</text>
+<text x="979" y="273" fill="#50636E" font-size="13" font-weight="500" text-anchor="end" >已选 4 / 5</text>
+<rect x="224" y="285" width="775" height="92" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<rect x="244" y="307" width="17" height="17" rx="4" fill="#006B63" stroke="#006B63" stroke-width="1" />
+<path d="M4 12l5 5L20 6" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" transform="translate(245.5 308.5) scale(0.5833333333333334)"/>
+<text x="270" y="321" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >截图历史</text>
+<rect x="383" y="307" width="17" height="17" rx="4" fill="#006B63" stroke="#006B63" stroke-width="1" />
+<path d="M4 12l5 5L20 6" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" transform="translate(384.5 308.5) scale(0.5833333333333334)"/>
+<text x="409" y="321" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >剪贴板历史</text>
+<rect x="535" y="307" width="17" height="17" rx="4" fill="#006B63" stroke="#006B63" stroke-width="1" />
+<path d="M4 12l5 5L20 6" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" transform="translate(536.5 308.5) scale(0.5833333333333334)"/>
+<text x="561" y="321" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >设置</text>
+<rect x="642" y="307" width="17" height="17" rx="4" fill="#006B63" stroke="#006B63" stroke-width="1" />
+<path d="M4 12l5 5L20 6" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" transform="translate(643.5 308.5) scale(0.5833333333333334)"/>
+<text x="668" y="321" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >用量统计</text>
+<rect x="793" y="307" width="17" height="17" rx="4" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="819" y="321" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >划词对话</text>
+<text x="244" y="356" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >设置不含供应商、API 密钥和自启动。用量统计只包含账本和导入快照。</text>
+<text x="224" y="417" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >单文件备份</text>
+<rect x="224" y="429" width="775" height="122" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<text x="244" y="460" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >备份密码</text>
+<text x="244" y="483" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >可选，导入时需使用相同密码。</text>
+<rect x="622" y="450" width="224" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="635" y="471" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >留空则仅绑定当前账户</text>
+<rect x="858" y="450" width="122" height="32" rx="6" fill="#006B63" stroke="none" stroke-width="1" />
+<text x="919" y="470.5" fill="#FFFFFF" font-size="13" font-weight="500" text-anchor="middle" >导出单文件…</text>
+<path d="M244 501L979 501" fill="none" stroke="#DCE4E7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6M12 7h.1" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(245 518) scale(0.6666666666666666)"/>
+<text x="271" y="531" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >文件始终由当前 Windows 账户加密。密码忘记后无法找回。</text>
+<rect x="224" y="567" width="775" height="56" rx="10" fill="#FFFFFF" stroke="#DCE4E7" stroke-width="1" />
+<path d="M2 5h8l2 3h10l-2 12H3zM3 11h18" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(243.5 585.5) scale(0.7916666666666666)"/>
+<text x="274" y="600" fill="#19272F" font-size="14" font-weight="500" text-anchor="start" >目录备份</text>
+<text x="414" y="600" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >截图和识别文字将以明文保存</text>
+<path d="M5 9l7 7 7-7" fill="none" stroke="#50636E" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" transform="translate(960 587) scale(0.6666666666666666)"/>
+<text x="224" y="661" fill="#19272F" font-size="15" font-weight="600" text-anchor="start" >导入与恢复</text>
+<text x="224" y="690" fill="#50636E" font-size="13" font-weight="400" text-anchor="start" >先预览内容并检查冲突，确认后才会写入。</text>
+<rect x="690" y="660" width="139" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="759.5" y="680.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >选择备份目录…</text>
+<rect x="840" y="660" width="159" height="32" rx="6" fill="#FFFFFF" stroke="#788991" stroke-width="1" />
+<text x="919.5" y="680.5" fill="#19272F" font-size="13" font-weight="500" text-anchor="middle" >导入备份文件…</text>
+</g>
+</svg>
