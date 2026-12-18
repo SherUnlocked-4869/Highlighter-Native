@@ -18,7 +18,7 @@ fn recognize_bitmap(
 ) -> Result<String, &'static str> {
     check_cancel(cancel)?;
     if !highlighter_host::settings::enabled(highlighter_host::settings::OCR) {
-        return Err("请在「通用 → 功能模块」启用文本识别");
+        return Err("请在「设置 → 文字识别」启用文字识别");
     }
     // Archived originals may require decryption. Only materialize the one
     // running request, and check again before handing its pixels to OCR.
@@ -174,7 +174,7 @@ impl Panel {
         self.confirming = false;
         self.ocr_note = None;
         if !settings::enabled(settings::OCR) {
-            let reason = "请在「通用 → 功能模块」启用文本识别";
+            let reason = "请在「设置 → 文字识别」启用文字识别";
             if self.preview {
                 self.ocr_note = Some(reason);
             } else {

@@ -1,4 +1,4 @@
-//! 工具设置 → 本地搜索. Owns only the settings draft; actual queries and
+//! 设置 → 本地搜索. Owns only the settings draft; actual queries and
 //! file previews live in the standalone search window.
 use super::*;
 use highlighter_host::home::LOCAL_SEARCH;
@@ -406,10 +406,10 @@ impl Render for Page {
             );
         let home = self.home.clone();
         let open_row = self
-            .spot("打开搜索窗口", toolbar::entry(false))
+            .spot("打开本地搜索", toolbar::entry(false))
             .child(icon("\u{e721}"))
             .child(general::label(
-                "打开搜索窗口",
+                "打开本地搜索",
                 "也可在快捷键设置中自定义快捷键",
             ))
             .child(

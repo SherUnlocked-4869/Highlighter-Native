@@ -23,23 +23,13 @@ thread_local! {static ACTIVE:RefCell<Option<Picker>>=const{RefCell::new(None)};}
 
 pub(crate) fn append(menu: HMENU, game: bool) -> bool {
     unsafe {
-        let tools = CreatePopupMenu();
-        if tools.is_null() {
-            return false;
-        }
-        if AppendMenuW(
-            tools,
+        AppendMenuW(
+            menu,
             if game { MF_GRAYED } else { MF_STRING },
             COMMAND,
-            crate::caption("固定图片到屏幕").as_ptr(),
-        ) == 0
-            || AppendMenuW(menu, MF_POPUP, tools as usize, crate::caption("工具").as_ptr()) == 0
-        {
-            DestroyMenu(tools);
-            return false;
-        }
+            crate::caption("贴出本地图片").as_ptr(),
+        ) != 0
     }
-    true
 }
 
 fn receive(mut input: impl Read) -> Reply {

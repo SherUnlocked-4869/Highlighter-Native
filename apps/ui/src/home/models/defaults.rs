@@ -125,7 +125,7 @@ impl Parameters {
                     .border_color(rgb(0xe7ecf2))
                     .pt(px(10.))
                     .child(
-                        note("划词翻译/解释的提示词与思考强度在「工具设置 · 划词工具」中调整。")
+                        note("划词翻译/解释的提示词与思考强度在「设置 → 划词工具」中调整。")
                             .flex_1(),
                     )
                     .child(

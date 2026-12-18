@@ -488,9 +488,9 @@ impl Home {
     fn management(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
         let clearable = enabled && self.clips.pending.is_none();
         let actions = self
-            .spot("打开历史面板", div().flex().flex_wrap().gap(px(8.)))
+            .spot("打开剪贴板历史", div().flex().flex_wrap().gap(px(8.)))
             .child(
-                control("open-clips", "打开历史面板", false)
+                control("open-clips", "打开剪贴板历史", false)
                     .when(!enabled, |d| d.opacity(0.5).cursor_default())
                     .when(enabled, |d| {
                         d.tab_index(0)

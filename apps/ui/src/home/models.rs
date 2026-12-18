@@ -292,6 +292,9 @@ impl Models {
                 .id(("provider-head", i))
                 .role(Role::Button)
                 .aria_label(name.to_owned())
+                .aria_expanded(card.expanded)
+                .tab_index(0)
+                .focus_visible(|d| d.border_1().border_color(rgb(0x20344a)))
                 .cursor_pointer()
                 .h(px(46.))
                 .px(px(14.))
@@ -418,7 +421,7 @@ impl Render for Models {
         stack()
             .w_full()
             .child(note(
-                "管理 AI 供应商，并为对话、翻译和划词功能分别指定模型。",
+                "管理供应商，为图片理解、截图翻译和划词工具指定模型。",
             ))
             .child(tabs)
             .child(content)

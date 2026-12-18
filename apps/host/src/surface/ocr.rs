@@ -19,10 +19,10 @@ const ERROR: &str = "识字失败，原图已保留";
 pub(super) fn allowed(translate: bool) -> Result<(), &'static str> {
     use crate::settings::{OCR, TRANSLATION, enabled};
     if !enabled(OCR) {
-        return Err("文字识别已关闭，请在「通用」启用");
+        return Err("文字识别已关闭，请在「设置 → 文字识别」启用");
     }
     if translate && !enabled(TRANSLATION) {
-        return Err("翻译已关闭，请在「通用」启用");
+        return Err("翻译已关闭，请在「设置 → 模型与翻译」启用");
     }
     Ok(())
 }

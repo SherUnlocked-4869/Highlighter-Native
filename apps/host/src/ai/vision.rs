@@ -37,7 +37,7 @@ impl Destination {
 
 pub fn destination() -> Result<Destination, String> {
     if !crate::settings::enabled(crate::settings::AI) {
-        return Err("请在「通用 → 功能模块」启用 AI".into());
+        return Err("请在「设置 → 模型与翻译」启用 AI".into());
     }
     let saved = Secrets::load()?;
     let (provider, model) = saved.0.vision_model().ok_or(NO_PROVIDER)?;
@@ -175,7 +175,7 @@ fn call(
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     if !crate::settings::enabled(crate::settings::AI) {
-        return Err("请在「通用 → 功能模块」启用 AI".into());
+        return Err("请在「设置 → 模型与翻译」启用 AI".into());
     }
     let saved = Secrets::load()?;
     let (provider, model) = saved.0.vision_model().ok_or(NO_PROVIDER)?;

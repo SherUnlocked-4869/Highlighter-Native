@@ -1,8 +1,8 @@
 use super::*;
 
 const FEATURES: [(&str, &str, &str); 5] = [
-    ("chat", "AI 对话", "主界面的多轮 AI 对话"),
-    ("translation", "翻译工具", "翻译窗口与选中文本快速翻译"),
+    ("chat", "默认对话模型", "用于图片理解，模型需支持图像输入"),
+    ("translation", "翻译模型", "未分配默认对话模型时，也是图片理解的候选模型"),
     ("ocr-translate", "截图 OCR 翻译", "截图识别文字后调用翻译"),
     ("toolbar:translate", "划词翻译", "划词工具栏“翻译”按钮"),
     ("toolbar:explain", "划词解释", "划词工具栏“解释”按钮"),

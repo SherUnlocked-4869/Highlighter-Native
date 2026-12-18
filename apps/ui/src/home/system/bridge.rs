@@ -116,7 +116,7 @@ impl Home {
     pub(in crate::home) fn toggle_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         if self.states & 128 != 0 {
-            self.message = Some("请先在「通用」或托盘关闭游戏模式");
+            self.message = Some("请先在「启动与托盘」或托盘关闭游戏模式");
             cx.notify();
             return;
         }

@@ -129,7 +129,7 @@ impl Status {
 const OCCUPIED: &str = "端口已被占用，请更换端口并同步修改沉浸式翻译的接口地址";
 const FAILED: &str = "无法监听，请检查端口和监听地址";
 const INVALID: &str = "翻译服务配置无效，请检查上游 API 地址与端口";
-const OFFLINE: &str = "未收到代理状态，请重新打开系统与数据页";
+const OFFLINE: &str = "未收到代理状态，请重新打开翻译代理页";
 
 struct Controller {
     client: u32,

@@ -310,7 +310,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
         let capture = caption(if surface::has_suspended() {
             "返回截图或贴图"
         } else {
-            "截图"
+            "区域截图"
         });
         let pins = surface::through_pins(hwnd);
         let valid = AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture.as_ptr()) != 0
@@ -329,7 +329,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     m,
                     MF_STRING,
                     RECOVER_PINS,
-                    caption("恢复贴图鼠标操作").as_ptr(),
+                    caption("退出全部贴图穿透").as_ptr(),
                 ) != 0)
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
@@ -338,7 +338,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 m,
                 if game { MF_GRAYED } else { MF_STRING },
                 home::LOCAL_SEARCH,
-                caption("本地搜索").as_ptr(),
+                caption("打开本地搜索").as_ptr(),
             ) != 0
             && AppendMenuW(
                 m,
@@ -346,7 +346,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 if recording.phase == crate::recording::PHASE_STOPPING { 0 } else { RECORDING_MENU },
                 caption(match recording.phase {
                     crate::recording::PHASE_STARTING => "取消录制",
-                    crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED => "停止录屏",
+                    crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED => "停止录制",
                     crate::recording::PHASE_STOPPING => "正在停止录制...",
                     _ => "开始全屏录制",
                 }).as_ptr(),
@@ -373,11 +373,11 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 m,
                 MF_STRING,
                 RECORDING_PAGE_MENU,
-                caption("录屏工作台").as_ptr(),
+                caption("打开录屏工作台").as_ptr(),
             ) != 0
             && match proxy::status() {
                 proxy::Status::Running { .. } => AppendMenuW(
-                    m, MF_STRING, STOP_PROXY, caption("停止翻译代理（Index-Translate）").as_ptr()
+                    m, MF_STRING, STOP_PROXY, caption("停止翻译代理").as_ptr()
                 ) != 0,
                 proxy::Status::Error(reason) => AppendMenuW(m, MF_GRAYED, 0, caption(reason).as_ptr()) != 0,
                 proxy::Status::Idle => true,
@@ -390,7 +390,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     MF_STRING
                 },
                 13,
-                caption("快速保存到截图导出目录").as_ptr(),
+                caption("保存时使用导出目录").as_ptr(),
             ) != 0
             && AppendMenuW(
                 m,
@@ -409,6 +409,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 caption("游戏模式").as_ptr(),
             ) != 0
             && AppendMenuW(m, MF_STRING, 1, caption("打开主界面").as_ptr()) != 0
+            && AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null()) != 0
             && AppendMenuW(m, MF_STRING, 3, caption("退出").as_ptr()) != 0;
         let mut action = 0;
         let mut previous = None;

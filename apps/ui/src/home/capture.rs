@@ -137,7 +137,7 @@ impl Home {
                         let saved = match name {
                             "复制后自动保存" => prefs::set(prefs::AUTO_SAVE_COPY, next)
                                 .then(|| home.capture_form.auto_save = next),
-                            "一键快速保存" => return home.send(FAST_SAVE, w, cx),
+                            "保存时使用导出目录" => return home.send(FAST_SAVE, w, cx),
                             "截图快门音" => prefs::set(prefs::SHUTTER, next)
                                 .then(|| home.capture_form.shutter = next),
                             "截图带光标" => prefs::set(prefs::CAPTURE_CURSOR, next)
@@ -220,7 +220,7 @@ impl Home {
                     false,
                 ))
                 .child(toggle(
-                    "一键快速保存",
+                    "保存时使用导出目录",
                     "保存时直接写入上次使用的目录，首次保存时选择位置。",
                     self.states & (1 << 15) != 0,
                     true,

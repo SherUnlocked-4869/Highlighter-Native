@@ -30,8 +30,8 @@ pub(crate) fn append(m: HMENU, game: bool) -> bool {
         let ok = [
             (REGION_FULL, "截取全屏"),
             (REGION_FOCUS, "截取焦点窗口"),
+            (REGION_DELAY, "延迟截图（3 秒）"),
             (REGION_LONG, "长截图"),
-            (REGION_DELAY, "延迟截图"),
         ]
         .into_iter()
         .all(|(id, text)| AppendMenuW(submenu, MF_STRING, id, wide(tr(text)).as_ptr()) != 0)

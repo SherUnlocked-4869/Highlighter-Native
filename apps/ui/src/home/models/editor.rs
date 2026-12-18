@@ -331,43 +331,42 @@ impl Editor {
                                 .min_w_0()
                                 .text_ellipsis(),
                         )
-                    }))
-                    .child(
-                        line()
-                            .child(note("支持图像输入").w(px(92.)))
-                            .child(
-                                switch("model-vision", "支持图像输入", row.capabilities.vision)
-                                    .flex_none()
-                                    .track_focus(&row.vision)
-                                    .focus_visible(|s| s.border_1().border_color(rgb(0x155fb0)))
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &KeyDownEvent, _, cx| {
-                                            if matches!(
-                                                event.keystroke.key.as_str(),
-                                                "space" | "enter"
-                                            ) && !event.keystroke.modifiers.modified()
-                                                && !event.is_held
-                                            {
-                                                this.toggle_vision(i, j, cx);
-                                                cx.stop_propagation();
-                                            }
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_vision(i, j, cx);
-                                    })),
-                            )
-                            .child(
-                                note(
-                                    "勾选后可用「图片转 Markdown / HTML」，需供应商支持多模态输入",
-                                )
-                                .flex_1()
-                                .min_w_0(),
-                            ),
-                    ),
+                    })),
             );
         }
-        view
+        view.child(
+            line()
+                .child(note("支持图像输入").w(px(92.)))
+                .child(
+                    switch("model-vision", "支持图像输入", row.capabilities.vision)
+                        .flex_none()
+                        .track_focus(&row.vision)
+                        .focus_visible(|s| s.border_1().border_color(rgb(0x155fb0)))
+                        .on_key_down(cx.listener(
+                            move |this, event: &KeyDownEvent, _, cx| {
+                                if matches!(
+                                    event.keystroke.key.as_str(),
+                                    "space" | "enter"
+                                ) && !event.keystroke.modifiers.modified()
+                                    && !event.is_held
+                                {
+                                    this.toggle_vision(i, j, cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_vision(i, j, cx);
+                        })),
+                )
+                .child(
+                    note(
+                        "勾选后可用「图片转 Markdown / HTML」，需供应商支持多模态输入",
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                ),
+        )
     }
 
     pub(super) fn view(&self, i: usize, cx: &mut Context<Models>) -> Div {

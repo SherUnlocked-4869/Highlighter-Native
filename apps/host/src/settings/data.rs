@@ -184,6 +184,10 @@ pub(crate) fn startup_route() -> usize {
         .map_or(0, |index| RESULT_BASE + index)
 }
 
+pub fn is_reset_result(route: usize) -> bool {
+    RESULTS.get(route.wrapping_sub(RESULT_BASE)).is_some_and(|(flag, _)| *flag == "--after-settings-reset")
+}
+
 pub fn result_message(route: usize) -> Option<&'static str> {
     RESULTS.get(route.checked_sub(RESULT_BASE)?).map(|v| v.1)
 }

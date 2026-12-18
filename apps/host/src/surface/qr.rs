@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn start(hwnd: HWND) {
     if !crate::settings::enabled(crate::settings::OCR) {
-        crate::tools::surface_notice("请在「通用 → 功能模块」启用文本识别");
+        crate::tools::surface_notice("请在「设置 → 文字识别」启用文字识别");
         return;
     }
     split::qr(hwnd);

@@ -29,7 +29,7 @@ fn allowed(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
         Err("识别已取消")
     } else if !crate::settings::enabled(crate::settings::OCR) {
-        Err("请在「通用 → 功能模块」启用文本识别")
+        Err("请在「设置 → 文字识别」启用文字识别")
     } else {
         Ok(())
     }

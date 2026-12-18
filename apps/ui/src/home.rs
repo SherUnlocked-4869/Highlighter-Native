@@ -621,6 +621,7 @@ impl Home {
             OPEN_MODELS => 4,
             OPEN_GALLERY => 6,
             OPEN_RECORDING | OPEN_RECORDED => 11,
+            _ if highlighter_host::settings::data::is_reset_result(route) => DIAGNOSTICS_PAGE,
             _ if message.is_some() => 8,
             _ => return,
         };

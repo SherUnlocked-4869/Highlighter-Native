@@ -150,7 +150,7 @@ impl Tools {
     pub fn append(&self, menu: HMENU, game: bool) -> bool {
         let binding = if game { MF_GRAYED } else { MF_STRING };
         unsafe {
-            AppendMenuW(menu, MF_STRING, CLIPBOARD, caption("剪贴板").as_ptr()) != 0
+            AppendMenuW(menu, MF_STRING, CLIPBOARD, caption("打开剪贴板历史").as_ptr()) != 0
                 && AppendMenuW(menu, MF_SEPARATOR, 0, null_mut()) != 0
                 && AppendMenuW(
                     menu,
@@ -162,9 +162,9 @@ impl Tools {
                         },
                     AUTO_SELECTION,
                     caption(if self.automatic.unavailable() {
-                        "划词工具栏（监听失败）"
+                        "启用自动划词（监听失败）"
                     } else {
-                        "划词工具栏"
+                        "启用自动划词"
                     }).as_ptr(),
                 ) != 0
                 && self

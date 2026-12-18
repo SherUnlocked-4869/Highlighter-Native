@@ -223,7 +223,7 @@ impl Home {
             .child(
                 self.setting(
                     AUTO_SELECTION,
-                    "启用划词工具栏",
+                    "启用自动划词",
                     if self.states & (1 << 23) != 0 {
                         "划词监听未能启动，关闭后重新开启可重试"
                     } else {

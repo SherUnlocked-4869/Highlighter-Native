@@ -129,11 +129,11 @@ fn request_bounded(
     image: bool,
 ) -> Result<(), String> {
     if !provider.enabled {
-        return Err("该模型供应商已禁用，请前往“模型”启用".into());
+        return Err("该模型供应商已禁用，请前往“模型与翻译”启用".into());
     }
     let base = endpoint(&provider.base_url)?;
     if provider.api_key.is_empty() && !local(&base) {
-        return Err("请先在“模型”设置中为该供应商配置 API 密钥".into());
+        return Err("请先在“模型与翻译”设置中为该供应商配置 API 密钥".into());
     }
     let start = Instant::now();
     check(cancel, start)?;
