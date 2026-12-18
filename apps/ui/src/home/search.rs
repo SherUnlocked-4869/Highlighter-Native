@@ -63,7 +63,11 @@ impl Home {
             let description = detail.to_lowercase();
             let path = paths.entry(route).or_insert_with(|| {
                 let section = if route.settings() { "设置" } else { "主窗" };
-                format!("{} {} {}", terms(section), terms(route.label()), route.aliases().to_lowercase())
+                let group = match route.group() {
+                    "应用" => "应用 應用程式 application".to_owned(),
+                    group => terms(group),
+                };
+                format!("{} {group} {} {}", terms(section), terms(route.label()), route.aliases().to_lowercase())
             });
             let sources = [caption.as_str(), description.as_str(), path.as_str()];
             let score: Option<usize> = tokens.iter().map(|token| {
@@ -108,7 +112,6 @@ impl Home {
         for (page, tab, name) in [
             (0, 1, "桌面工具"),
             (5, 0, "更新源地址"),
-            (9, 0, "数据来源与统计设置"),
             (1, 0, "启用自动划词"),
             (1, 0, "剪贴板兼容模式"),
             (1, 0, "搜索引擎"),
@@ -131,9 +134,10 @@ impl Home {
             (1, 0, "收录"),
             (2, 0, "启用剪贴板历史"),
             (2, 0, "暂停记录"),
-            (2, 0, "记录文本和链接"),
-            (2, 0, "记录图片"),
-            (2, 0, "记录文件"),
+            (2, 0, "保存剪贴板设置"),
+            (2, 0, "记录文本与链接"),
+            (2, 0, "记录静态图片"),
+            (2, 0, "记录复制的文件（仅保存路径）"),
             (2, 0, "普通记录数量上限"),
             (2, 0, "普通记录保留天数"),
             (2, 0, "容量与保留"),
@@ -262,8 +266,7 @@ impl Home {
         ] {
             let keywords = match name {
                 "桌面工具" => "其它 其他 other",
-                "录制参数" => "录屏参数",
-                "数据来源与统计设置" => "用量设置 来源 usage settings",
+                "录制参数" => "录屏参数 录制 录影 视频 screen recording settings",
                 "清空截图历史" => "清除截图历史 系统与数据 系统数据 clear history",
                 "快捷键" => "热键 熱鍵 hotkeys shortcuts",
                 "界面语言" => "简体中文 繁体中文 簡體中文 繁體中文 英文 英語 中文 English language locale Chinese simplified traditional zh-CN zh-TW en-US 介面語言",
@@ -288,6 +291,9 @@ impl Home {
                 "启用自动划词" => "启用划词工具栏 自动划词",
                 "翻译原语言" | "翻译目标语言" => "语言方向 自动检测",
                 "排除应用" => "隐私 忽略应用",
+                "记录文本与链接" => "记录文本和链接",
+                "记录静态图片" => "记录图片",
+                "记录复制的文件（仅保存路径）" => "记录文件",
                 "打开剪贴板历史" => "打开历史面板 刷新",
                 "保存时使用导出目录" => "快速保存到截图导出目录 一键快速保存",
                 "搜索引擎" => "Bing 百度 Google",
@@ -312,7 +318,7 @@ impl Home {
                 }
                 "录屏" | "当前状态" | "录制目标" | "区域录制" | "录制显示器" | "录制窗口"
                 | "帧率" | "画质" | "系统声音" | "系统音量" | "麦克风" | "麦克风设备"
-                | "麦克风音量" | "鼠标高亮" | "倒计时" | "录制参数" | "保存位置"
+                | "麦克风音量" | "鼠标高亮" | "倒计时" | "保存位置"
                 | "录制保存目录" | "选择录制保存目录" | "恢复默认目录" | "开始录制"
                 | "开始区域录制" | "停止录制" | "打开保存目录" | "中断录制恢复"
                 | "恢复中断录制" | "录制项目" | "内置播放器" | "剪辑与导出" | "系统音轨"
@@ -329,7 +335,7 @@ impl Home {
             ("自动刷新", "auto refresh interval 间隔"),
             ("自定义区间", "日期 时间 custom date range"),
             ("覆盖状态", "数据来源 sources coverage"),
-            ("数据来源与统计设置", "sources coverage 数据源"),
+            ("数据来源与统计设置", "用量设置 来源 usage settings sources coverage 数据源"),
             ("用量热力图", "heatmap 热力"),
             ("最耗会话", "sessions top"),
             ("常用 Skills", "skills 技能"),
@@ -392,7 +398,21 @@ impl Home {
             0 if name == Route(0, 0).label() => self.quick_tab,
             _ => tab,
         };
+        // A search result must not silently cancel a running video export.
+        if self.page == 11 && page != 11 && self.video_page.as_ref().is_some_and(|p| p.read(cx).exporting()) {
+            self.message = Some("请等待导出完成或先取消导出");
+            w.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
         self.navigate(page, tab, w, cx);
+        if page == 4 && matches!(name, "支持图像输入" | "功能模型" | "供应商与 API 密钥") {
+            if self.models.as_ref().is_some_and(|m| !m.read(cx).has_providers()) {
+                self.message = Some("请先添加供应商和模型。");
+            } else if name == "支持图像输入" {
+                self.message = Some("请展开供应商，在模型行调整图像输入。");
+            }
+        }
         if page == 6 {
             if let Some(gallery) = &self.shots {
                 gallery.update(cx, |gallery, cx| gallery.locate(name, w, cx));
@@ -460,9 +480,6 @@ impl Home {
         }
         let label = match (page, name) {
             (1, "跳转 · 打开链接") => "跳转",
-            (2, "记录文本和链接") => "记录文本与链接",
-            (2, "记录图片") => "记录静态图片",
-            (2, "记录文件") => "记录复制的文件（仅保存路径）",
             (3, "识别模型") if !self.general.ocr_enabled() => "运行状态",
             (3, "文字方向检测" | "启动时预热 OCR" | "最低置信度")
                 if !self.general.ocr_enabled()

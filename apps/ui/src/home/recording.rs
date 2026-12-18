@@ -312,6 +312,10 @@ impl Page {
         }
     }
 
+    pub(super) fn exporting(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.exporting)
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.player.is_some()
     }

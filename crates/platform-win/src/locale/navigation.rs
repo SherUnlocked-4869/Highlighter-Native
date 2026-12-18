@@ -87,6 +87,13 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "请在「设置 → 模型与翻译」启用 AI" => ("Enable AI in Settings → Models & translation.", "請在「設定 → 模型與翻譯」啟用 AI"),
         "请在「设置 → 文字识别」启用文字识别" => ("Enable text recognition in Settings → Text recognition.", "請在「設定 → 文字辨識」啟用文字辨識"),
         "未收到代理状态，请重新打开翻译代理页" => ("No proxy response. Reopen Translation proxy.", "未收到代理狀態，請重新開啟翻譯代理頁"),
+        "记录内容" => ("What to record", "記錄內容"),
+        "隐私与排除" => ("Privacy & exclusions", "隱私與排除"),
+        "记录状态" => ("History status", "記錄狀態"),
+        "清理记录" => ("Clear history", "清理記錄"),
+        "保存剪贴板设置" => ("Save clipboard settings", "儲存剪貼簿設定"),
+        "请展开供应商，在模型行调整图像输入。" => ("Expand a provider to adjust image input on each model.", "請展開供應商，在模型列調整影像輸入。"),
+        "请先添加供应商和模型。" => ("Add a provider and model first.", "請先新增供應商和模型。"),
         _ => return None,
     })
 }

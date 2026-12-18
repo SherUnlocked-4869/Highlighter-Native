@@ -161,7 +161,7 @@ fn form_row() -> Div {
         .flex()
         .items_center()
         .flex_none()
-        .min_h(px(if general::compact() { 44. } else { 48. }))
+        .min_h(px(if general::compact() { 44. } else { 56. }))
         .gap(px(14.))
         .py(px(6.))
         .text_size(px(14.))
@@ -563,7 +563,8 @@ impl Home {
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .cursor_pointer()
                 .child(div().flex_1().min_w_0().child(tr(label)))
-                .child(switch(("option", CLIP_SETTINGS | flag as usize), label, on))
+                .focus_visible(|v| v.border_color(rgb(0x20344a)))
+                .child(SwitchTrack(on))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.draft = Some(this.clipboard_draft() ^ flag);
                     this.message = None;
@@ -572,43 +573,52 @@ impl Home {
             settings = settings.child(toggle);
         }
         let enabled = self.states & ((ENABLED as usize) << 16) != 0;
-        let settings = settings
-            .child(self.spot("普通记录数量上限", numeric("普通记录数量上限",100,5000,&self.clips.limit)))
-            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数",1,365,&self.clips.days)))
-            .children(BUDGETS.into_iter().zip(&self.clips.budgets)
-                .map(|((name, _, min, max), field)| self.spot(name.trim_end_matches("（MiB）"), numeric(name, min,max,field))))
-            .child(self.spot("隐藏后释放面板", form_row())
-                .child(div().flex_1().min_w_0().child(tr("隐藏后释放面板")))
-                .child(control("release-clips",DELAYS[self.clips.release],false)
-                    .w(relative(0.45)).max_w(px(220.)).h(px(if general::compact(){32.}else{36.}))
-                    .justify_between().tab_index(0).child(icon("\u{e70d}").text_size(px(10.)))
-                    .on_click(cx.listener(|this,_,w,cx|{
-                        if let Some(index)=toolbar::choose_setting(&DELAYS,this.clips.release,w) {
-                            this.clips.release=index;
-                            this.message=None;
-                            cx.notify();
-                        }
-                    }))))
-            .child(self.spot("排除应用", form_row().border_b(px(0.)))
-                .child(field_label("排除应用",&self.clips.excluded)
+        let privacy = card().child(
+            self.spot("排除应用", form_row().border_b(px(0.)))
+                .child(field_label("排除应用", &self.clips.excluded)
                     .child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
-                .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec)).rounded_md().overflow_hidden()
-                    .child(self.clips.excluded.clone())));
+                .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec))
+                    .rounded_md().overflow_hidden().child(self.clips.excluded.clone())),
+        );
+        let limits = card()
+            .child(self.spot("普通记录数量上限", numeric("普通记录数量上限", 100, 5000, &self.clips.limit)))
+            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数", 1, 365, &self.clips.days)))
+            .children(BUDGETS.into_iter().zip(&self.clips.budgets)
+                .map(|((name, _, min, max), field)| {
+                    self.spot(name.trim_end_matches("（MiB）"), numeric(name, min, max, field))
+                }))
+            .child(self.spot("隐藏后释放面板", form_row().border_b(px(0.)))
+                .child(div().flex_1().min_w_0().child(tr("隐藏后释放面板")))
+                .child(self.picker.setting(
+                    "release-clips", "隐藏后释放面板", DELAYS, self.clips.release, 160., cx,
+                    |this, index, _, cx| {
+                        this.clips.release = index;
+                        this.message = None;
+                        cx.notify();
+                    },
+                )));
         container
             .child(note("本地加密保存文本、链接、静态图片和复制的文件路径。关闭后停止采集并保留历史。"))
-            .child(note("复制的文件只记录路径，不读取文件内容。复制敏感内容前请先暂停记录，或排除相关应用。"))
+            .child(title("记录内容"))
             .child(settings)
-            .child(div().flex().justify_end().child(control("save-clips","保存设置",true)
-                .tab_index(0).on_click(cx.listener(|this,_,w,cx| this.save_clipboard(w,cx)))))
-            .child(self.management(enabled,cx))
+            .child(title("隐私与排除"))
+            .child(note("复制的文件只记录路径，不读取文件内容。复制敏感内容前请先暂停记录，或排除相关应用。"))
+            .child(privacy)
+            .child(self.spot("容量与保留", div().child(title("容量与保留"))))
+            .child(limits)
+            .child(self.spot("保存剪贴板设置", div().flex().justify_end().child(
+                control("save-clips", "保存剪贴板设置", true)
+                    .on_click(cx.listener(|this, _, w, cx| this.save_clipboard(w, cx))),
+            )))
+            .child(title("记录状态"))
             .child(card().child(form_row().border_b(px(0.)).flex_wrap()
-                .child(div().flex_1().child(tr("打开剪贴板历史"))).child(self.shortcut(CLIPBOARD,cx))))
+                .child(div().flex_1().child(tr("打开剪贴板历史"))).child(self.shortcut(CLIPBOARD, cx))))
             .child(card().gap(px(8.)).py(px(12.))
-                .child(self.spot("容量与保留",div().flex().flex_wrap().items_center().gap(px(6.))
-                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child(tr("容量与保留")))
-                    .child(note("数据来自本机历史库的汇总统计，标有「估算」的值为近似值。"))))
+                .child(note("数据来自本机历史库的汇总统计，标有「估算」的值为近似值。"))
                 .child(self.clips.capacity_card(enabled))
                 .child(self.preview_limit(cx)))
+            .child(title("清理记录"))
+            .child(self.management(enabled, cx))
     }
 }
 

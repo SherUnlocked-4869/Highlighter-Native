@@ -189,6 +189,7 @@ struct Home {
     drawer: bool,
     extra_scroll: [gpui::ScrollHandle; 5],
     nav_scroll: [gpui::ScrollHandle; 2],
+    nav_focus: [Vec<FocusHandle>; 2],
     quick_focus: [FocusHandle; TABS.len()],
     key_focus: [FocusHandle; KEY_COMMANDS.len()],
     quick_scroll: [gpui::ScrollHandle; TABS.len()],
@@ -542,6 +543,7 @@ impl Home {
             drawer: false,
             extra_scroll: Default::default(),
             nav_scroll: Default::default(),
+            nav_focus: navigation::focus_handles(cx),
             quick_focus: std::array::from_fn(|_| cx.focus_handle()),
             key_focus: std::array::from_fn(|_| cx.focus_handle()),
             quick_scroll: Default::default(),
@@ -768,6 +770,7 @@ impl Home {
             self.shots = None;
         }
         let next = Route(page, tab);
+        self.reveal_route(next);
         self.drawer = false;
         self.return_to_settings = matches!(page, 6 | 9 | 11)
             && (self.current_route().settings() || (self.return_to_settings && self.page == page));
@@ -964,7 +967,9 @@ impl Render for Home {
         let heading = tr(if editing { "录屏编辑器" } else { self.current_route().label() });
         let width: f32 = window_frame::breakpoint_width(w).into();
         let rail_width = navigation::sidebar_width(width);
-        self.drawer &= rail_width == 0. && !editing;
+        if self.drawer && (rail_width > 0. || editing) {
+            self.drawer = false;
+        }
         let drawer = self.drawer;
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
@@ -1108,7 +1113,7 @@ impl Render for Home {
                                         .rounded_md()
                                         .cursor_pointer()
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
-                                        .hover(|v| v.bg(rgb(0xe8f1fb)))
+                                        .when(i != self.active, |d| d.hover(|v| v.bg(rgb(0xe8f1fb))))
                                         .child(div().flex_1().min_w_0().text_ellipsis().child(tr(hit.caption)))
                                         .child(note(hit.path()).max_w(px(208.)).text_ellipsis()
                                             .when(i == self.active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))

@@ -147,11 +147,8 @@ impl Home {
             }
             return;
         }
-        if self.drawer && key == "escape" {
-            self.drawer = false;
-            w.focus(&self.focus, cx);
+        if self.drawer && self.drawer_key(e, w, cx) {
             cx.stop_propagation();
-            cx.notify();
             return;
         }
         if self.page == 11 && !self.drawer

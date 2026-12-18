@@ -83,6 +83,9 @@ pub(super) fn rgb(c: u32) -> gpui::Rgba {
         0x899aaa | 0xb7c3d2 => t.outline,
         0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0 => t.primary,
         0x104f95 => return t.emphasis(false),
+        // A search spotlight contains mixed controls with their own foregrounds.
+        // Use its outline alone when Windows supplies the contrast colors.
+        0xe5f1ff if high_contrast() => t.surface,
         0xe0ecfa | 0xe5f1ff => t.selected,
         0xe3edf7 | 0xe3edf9 | 0xe8f1fb | 0xe2e9f2 | 0xf2f7ff => t.hover,
         0xb42318 | 0xb72d28 | 0xac4240 | 0xad3635 | 0xad342f => t.danger,

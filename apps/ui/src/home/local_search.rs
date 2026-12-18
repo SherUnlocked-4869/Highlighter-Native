@@ -491,7 +491,7 @@ impl Render for Page {
                 .tab_index(0)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle("bundled", cx)))
         } else {
-            bundled_switch.opacity(0.55)
+            bundled_switch.tab_stop(false).cursor_default().opacity(0.55)
         };
         let bundled_row = self
             .spot("自动启动内置 Everything", toolbar::entry(true))

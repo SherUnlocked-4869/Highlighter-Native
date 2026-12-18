@@ -123,9 +123,7 @@ impl Home {
                     .hover(|v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                     .focus_visible(|v| v.border_1().border_color(rgb(INK)))
                     .on_click(cx.listener(|this, _, w, cx| {
-                        this.drawer = !this.drawer;
-                        w.focus(&this.focus, cx);
-                        cx.notify();
+                        this.toggle_drawer(w, cx);
                     }))
             ));
         let start = if let Some((label, Route(page, tab))) = back {

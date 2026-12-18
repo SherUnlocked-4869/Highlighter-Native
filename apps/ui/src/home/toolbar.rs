@@ -348,7 +348,7 @@ impl Home {
                         .text_size(px(15.))
                         .px_0()
                         .when(!allowed, |v| {
-                            v.opacity(0.35).cursor(gpui::CursorStyle::Arrow)
+                            v.tab_stop(false).opacity(0.35).cursor(gpui::CursorStyle::Arrow)
                         })
                         .when(allowed, |v| {
                             v.on_click(cx.listener(move |this, _, w, cx| {

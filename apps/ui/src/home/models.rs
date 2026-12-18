@@ -144,6 +144,10 @@ impl Models {
             .then(|| super::chrome::assigned_model(&self.saved))
     }
 
+    pub(super) fn has_providers(&self) -> bool {
+        !self.cards.is_empty()
+    }
+
     pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.load_error.is_some() {
             return;
@@ -354,7 +358,7 @@ impl Models {
             if card.expanded
                 && let Some(editor) = &card.editor
             {
-                item = item.child(editor.view(i, cx));
+                item = item.child(enter(editor.view(i, cx), "provider-in", Effect::Section));
             }
             view = view.child(item);
         }
