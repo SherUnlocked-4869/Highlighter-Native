@@ -47,6 +47,10 @@ struct Preview {
 pub(super) struct Gallery {
     items: Vec<Item>,
     rows: Vec<usize>,
+    changed: motion::Pulse,
+    changed_from: usize,
+    waiting: motion::Waiting,
+    departing: Option<(String, std::time::Instant)>,
     loaded: usize,
     cols: usize,
     list: ListState,
@@ -128,7 +132,7 @@ impl Gallery {
             if this.search != text {
                 this.search = text;
                 this.search_ocr(cx);
-                this.filter_items(true);
+                this.apply_filter(cx);
                 cx.notify();
             }
         })
@@ -163,6 +167,10 @@ impl Gallery {
         let mut result = Self {
             items: vec![],
             rows: vec![],
+            changed: Default::default(),
+            changed_from: 0,
+            waiting: Default::default(),
+            departing: None,
             loaded: PAGE,
             cols: 1,
             list: ListState::new(0, ListAlignment::Top, px(50.)),
@@ -207,6 +215,7 @@ impl Gallery {
             return;
         }
         self.loading = true;
+        let leaving = self.departing.as_ref().map(|(_, at)| *at);
         self.refresh_pending = false;
         cx.spawn(async move |this, cx| {
             if after_capture {
@@ -231,8 +240,17 @@ impl Gallery {
                     )
                 })
                 .await;
+            // Listing starts immediately. Only hold the new layout until
+            // the confirmed, single-document removal has finished fading.
+            if let Some(at) = leaving {
+                let remaining = std::time::Duration::from_millis(90).saturating_sub(at.elapsed());
+                if !remaining.is_zero() {
+                    cx.background_executor().timer(remaining).await;
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                let removed = this.departing.take();
                 this.index.disabled = disabled;
                 match result {
                     Ok(items) => {
@@ -256,13 +274,27 @@ impl Gallery {
                             this.message = "有截图因写入失败、尺寸或内存上限未能记录".into();
                         }
                     }
-                    Err(e) => this.message = e.into(),
+                    Err(e) => {
+                        if let Some((id, _)) = removed {
+                            this.items.retain(|item| item.document_id() != id.as_str());
+                            this.selected.remove(id.as_str());
+                            this.tag.take_if(|(key, _)| *key == id);
+                            this.filter_items(false);
+                        }
+                        this.message = e.into();
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
     }
+    fn apply_filter(&mut self, cx: &App) {
+        self.filter_items(true);
+        self.changed_from = 0;
+        self.changed.start(cx);
+    }
+
     fn filter_items(&mut self, reset: bool) {
         if reset {
             self.loaded = PAGE;
@@ -437,7 +469,7 @@ impl Gallery {
         cx.notify();
     }
     fn act(&mut self, id: &str, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.preview.is_some() {
+        if self.busy || self.departing.is_some() || self.preview.is_some() {
             return;
         }
         let Some(i) = self.items.iter().position(|item| item.id() == id) else {
@@ -655,6 +687,8 @@ impl Gallery {
             Removal::Items(items) => (items, false),
         };
         if items.is_empty() { return; }
+        let single = (!clear_history && items.len() == 1)
+            .then(|| items[0].document_id().to_owned());
         let question = if clear_history {
             platform_win::tr_format!(
                 "确定清空全部 {} 条截图历史？包括筛选和分页未显示的记录。",
@@ -692,6 +726,11 @@ impl Gallery {
                 this.busy = false;
                 if yes {
                     this.message = if failed == 0 {
+                        if !cx.reduce_motion() && let Some(id) = single
+                            && this.shown().iter().any(|&i| this.items[i].document_id() == id.as_str())
+                        {
+                            this.departing = Some((id, std::time::Instant::now()));
+                        }
                         "已删除".into()
                     } else {
                         platform_win::tr_format!(
@@ -709,7 +748,7 @@ impl Gallery {
         cx.notify();
     }
     fn export_pdf(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.busy || self.selected.is_empty() {
+        if self.busy || self.departing.is_some() || self.selected.is_empty() {
             return;
         }
         let Some(owner) = handle(w).map(|hwnd| hwnd as isize) else {

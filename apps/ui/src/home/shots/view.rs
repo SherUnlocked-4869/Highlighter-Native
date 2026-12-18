@@ -245,11 +245,26 @@ impl Gallery {
                     .on_click(handler(owner, item, Action::Select)),
             )
     }
-    fn line(&self, n: usize, owner: &WeakEntity<Self>, needed: &mut Vec<Item>) -> Div {
+    fn line(&self, n: usize, owner: &WeakEntity<Self>, needed: &mut Vec<Item>,
+        w: &Window, cx: &App) -> Div {
         let mut row = div().w_full().flex().gap(px(16.)).pb(px(16.));
         for k in 0..self.cols {
             if let Some(&i) = self.shown().get(n * self.cols + k) {
-                row = row.child(self.card(i, owner));
+                let card = self.card(i, owner);
+                let pos = n * self.cols + k;
+                if let Some((id, at)) = &self.departing && self.items[i].document_id() == id.as_str() {
+                    let t = at.elapsed().as_secs_f32() / 0.09;
+                    let alpha = if t < 1. && !cx.reduce_motion() && motion::frame(w) {
+                        1. - t * t
+                    } else { 0. };
+                    row = row.child(card.opacity(alpha));
+                    continue;
+                }
+                row = if (self.changed_from..self.changed_from + 8).contains(&pos) {
+                    row.child(self.changed.row(card, field_focus_color(), 100.))
+                } else {
+                    row.child(card)
+                };
                 if !self.resizing && !self.thumbs.iter().any(|(key, _)| key == self.items[i].id()) {
                     needed.push(self.items[i].clone());
                 }
@@ -461,6 +476,8 @@ impl Render for Gallery {
             .iter()
             .map(Item::document_bytes)
             .fold(0u64, u64::saturating_add);
+        let loading = self.rows.is_empty() && (self.loading || self.index.searching);
+        let waiting = self.waiting.visible(loading, cx);
         let hit = self.target.as_ref();
         let can_clear = !self.busy && !self.loading && !self.items.is_empty();
         let stats = div()
@@ -524,7 +541,7 @@ impl Render for Gallery {
                     this.source = Source::ALL.into_iter().find(|source| {
                         Some(source.label()) == key.as_deref()
                     });
-                    this.filter_items(true);
+                    this.apply_filter(cx);
                     cx.notify();
                 },
                 cx,
@@ -551,7 +568,7 @@ impl Render for Gallery {
                 },
                 |this: &mut Self, key, _, cx| {
                     this.filter = key;
-                    this.filter_items(true);
+                    this.apply_filter(cx);
                     cx.notify();
                 },
                 cx,
@@ -620,7 +637,12 @@ impl Render for Gallery {
                 )
             })
             .when(!self.message.is_empty(), |v| {
-                v.child(enter(note(platform_win::locale::tr_error(&self.message)), "gallery-feedback", Effect::Feedback))
+                let message = note(platform_win::locale::tr_error(&self.message));
+                if self.message == "已删除" {
+                    v.child(enter(message.text_color(rgb(0x36865e)), "gallery-feedback", Effect::Feedback))
+                } else {
+                    v.child(message)
+                }
             });
         div()
             .relative()
@@ -663,6 +685,7 @@ impl Render for Gallery {
                         v.flex()
                             .items_center()
                             .justify_center()
+                            .when(loading && !waiting, |d| d.opacity(0.))
                             .child(note(if self.loading {
                                 "正在读取截图历史…"
                             } else if self.index.searching {
@@ -675,13 +698,13 @@ impl Render for Gallery {
                     })
                     .when(!self.rows.is_empty(), |v| {
                         v.child(
-                            list(self.list.clone(), move |n, _, cx| {
+                            list(self.list.clone(), move |n, w, cx| {
                                 let Some(gallery) = owner.upgrade() else {
                                     return div().into_any_element();
                                 };
                                 let view = gallery.read(cx);
                                 let mut needed = vec![];
-                                let line = view.line(n, &owner, &mut needed);
+                                let line = view.line(n, &owner, &mut needed, w, cx);
                                 if !needed.is_empty() {
                                     let target = owner.clone();
                                     cx.defer(move |cx| {
@@ -697,6 +720,8 @@ impl Render for Gallery {
             .when(self.rows.len() > self.loaded, |v| {
                 v.child(
                     button("more-shots", "加载更多").on_click(cx.listener(|this, _, _, cx| {
+                        this.changed_from = this.loaded;
+                        this.changed.start(cx);
                         this.loaded += PAGE;
                         this.layout(true);
                         cx.notify();
