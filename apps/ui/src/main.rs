@@ -3,6 +3,7 @@ use highlighter_host::ai;
 mod answer;
 mod clipboard;
 mod document;
+mod file_drag;
 mod file_pin;
 #[cfg(feature = "frame-probe")]
 mod frames;

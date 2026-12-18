@@ -5,7 +5,7 @@
 //! and the module never terminates or reconfigures an external instance.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     io::Read,
     os::windows::ffi::OsStrExt,
@@ -21,6 +21,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Graphics::Gdi::{
+        BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ, RGBQUAD,
+    },
     System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
@@ -79,6 +83,9 @@ const MAX_PROBED_WINDOWS: usize = 6;
 const QUERY_CACHE_LIMIT: usize = 24;
 const PREVIEW_TEXT_MAX: usize = 512 * 1024;
 const PREVIEW_IMAGE_MAX: u64 = 24 * 1024 * 1024;
+const PREVIEW_IMAGE_PIXELS_MAX: u64 = 16_777_216;
+const SHELL_ICON_CACHE_LIMIT: usize = 256;
+static SHELL_ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<u8>>>>> = OnceLock::new();
 const MAX_KEYWORD_UNITS: usize = 2048;
 static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -869,6 +876,266 @@ pub fn query(mut spec: QuerySpec) -> Result<QueryResult, SearchError> {
     Ok(result)
 }
 
+// ==================== Shell icons and image decoding ====================
+fn icon_cache() -> &'static Mutex<HashMap<String, Option<Vec<u8>>>> {
+    SHELL_ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn icon_cache_key(path: &std::path::Path, meta: &std::fs::Metadata) -> String {
+    if meta.is_dir() {
+        return "dir".to_owned();
+    }
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "exe" | "lnk" | "ico" | "url" | "cur" | "cpl" | "scr" | "msi" => {
+            format!("path:{}", path.to_string_lossy().to_lowercase())
+        }
+        "" => "file".to_owned(),
+        _ => format!("ext:{extension}"),
+    }
+}
+fn bitmap_size(bitmap: HBITMAP, dc: HDC) -> Option<(i32, i32)> {
+    let mut info = BITMAP::default();
+    let read = unsafe {
+        GetObjectW(
+            bitmap as HGDIOBJ,
+            size_of::<BITMAP>() as i32,
+            (&mut info as *mut BITMAP).cast(),
+        )
+    };
+    (read != 0 && info.bmWidth > 0 && info.bmHeight > 0 && !dc.is_null())
+        .then_some((info.bmWidth, info.bmHeight))
+}
+fn icon_to_png(icon: HICON) -> Option<Vec<u8>> {
+    let mut info = ICONINFO::default();
+    if unsafe { GetIconInfo(icon, &mut info) } == 0 {
+        return None;
+    }
+    let result = (|| {
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        if dc.is_null() {
+            return None;
+        }
+        let png = (|| {
+            if info.hbmColor.is_null() {
+                return None;
+            }
+            let (width, height) = bitmap_size(info.hbmColor, dc)?;
+            if width > 256 || height > 256 {
+                return None;
+            }
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            };
+            let mut pixels = vec![0u8; width as usize * height as usize * 4];
+            let lines = unsafe {
+                GetDIBits(
+                    dc,
+                    info.hbmColor,
+                    0,
+                    height as u32,
+                    pixels.as_mut_ptr().cast(),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                )
+            };
+            if lines == 0 {
+                return None;
+            }
+            let mut has_alpha = pixels.chunks_exact(4).any(|pixel| pixel[3] != 0);
+            if !has_alpha && !info.hbmMask.is_null() && !info.hbmColor.is_null() {
+                #[repr(C)]
+                struct MonoInfo {
+                    header: BITMAPINFOHEADER,
+                    colors: [RGBQUAD; 2],
+                }
+                let row_bytes = ((width as usize + 31) / 32) * 4;
+                let mut mask = vec![0u8; row_bytes * height as usize];
+                let mut mono = MonoInfo {
+                    header: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width,
+                        biHeight: -height,
+                        biPlanes: 1,
+                        biBitCount: 1,
+                        biCompression: BI_RGB,
+                        biClrUsed: 2,
+                        ..Default::default()
+                    },
+                    colors: [
+                        RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 },
+                        RGBQUAD { rgbBlue: 255, rgbGreen: 255, rgbRed: 255, rgbReserved: 0 },
+                    ],
+                };
+                let copied = unsafe {
+                    GetDIBits(
+                        dc,
+                        info.hbmMask,
+                        0,
+                        height as u32,
+                        mask.as_mut_ptr().cast(),
+                        &mut mono as *mut MonoInfo as *mut BITMAPINFO,
+                        DIB_RGB_COLORS,
+                    )
+                };
+                if copied != 0 {
+                    has_alpha = true;
+                    for y in 0..height as usize {
+                        for x in 0..width as usize {
+                            let bit = (mask[y * row_bytes + x / 8] >> (7 - (x & 7))) & 1;
+                            pixels[(y * width as usize + x) * 4 + 3] = if bit == 1 { 0 } else { 255 };
+                        }
+                    }
+                }
+            }
+            if !has_alpha {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel[3] = 255;
+                }
+            }
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&pixels).ok()?;
+            writer.finish().ok()?;
+            Some(out)
+        })();
+        unsafe { DeleteDC(dc) };
+        png
+    })();
+    unsafe {
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor as HGDIOBJ);
+        }
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask as HGDIOBJ);
+        }
+    }
+    result
+}
+/// Extract the per-file shell icon on demand as encoded PNG bytes. Results are
+/// cached by folder/file type (or full path for custom-icon file types).
+pub fn shell_icon(target: &str) -> Option<Vec<u8>> {
+    let path = path_string(target)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let key = icon_cache_key(&path, &meta);
+    if let Some(hit) = icon_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return hit.clone();
+    }
+    let wide = wide_path(&path);
+    let mut info = SHFILEINFOW::default();
+    let found = unsafe {
+        SHGetFileInfoW(
+            wide.as_ptr(),
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    let icon = if found != 0 && !info.hIcon.is_null() {
+        let png = icon_to_png(info.hIcon);
+        unsafe { DestroyIcon(info.hIcon) };
+        png
+    } else {
+        None
+    };
+    {
+        let mut cache = icon_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= SHELL_ICON_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, icon.clone());
+    }
+    icon
+}
+fn decode_avif_with_wic(path: &std::path::Path) -> Option<Vec<u8>> {
+    use windows::core::{Interface, PCWSTR};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource,
+        IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+        WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::Foundation::GENERIC_READ;
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let decoded = (|| {
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        let wide = wide_path(path);
+        let decoder = unsafe {
+            factory.CreateDecoderFromFilename(
+                PCWSTR(wide.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+        }
+        .ok()?;
+        let frame = unsafe { decoder.GetFrame(0) }.ok()?;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        unsafe { frame.GetSize(&mut width, &mut height) }.ok()?;
+        if width == 0
+            || height == 0
+            || u64::from(width) * u64::from(height) > PREVIEW_IMAGE_PIXELS_MAX
+        {
+            return None;
+        }
+        let converter = unsafe { factory.CreateFormatConverter() }.ok()?;
+        let source: IWICBitmapSource = frame.cast().ok()?;
+        unsafe {
+            converter
+                .Initialize(
+                    &source,
+                    &GUID_WICPixelFormat32bppBGRA,
+                    WICBitmapDitherTypeNone,
+                    None::<&windows::Win32::Graphics::Imaging::IWICPalette>,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+        }
+        let stride = width.checked_mul(4)?;
+        let len = (stride as usize).checked_mul(height as usize)?;
+        let mut pixels = vec![0u8; len];
+        unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut pixels) }.ok()?;
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&pixels).ok()?;
+        writer.finish().ok()?;
+        Some(out)
+    })();
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    decoded
+}
+
 // ==================== File actions and Quick Look ====================
 #[derive(Clone, Debug)]
 pub struct Preview {
@@ -885,6 +1152,7 @@ pub struct Preview {
     pub truncated: bool,
     pub limit_bytes: u64,
     pub image: Option<Vec<u8>>,
+    pub image_png: bool,
 }
 #[derive(Clone, Debug)]
 struct FileMeta {
@@ -1050,6 +1318,7 @@ pub fn preview_file(target: &str) -> Preview {
             truncated: false,
             limit_bytes: PREVIEW_TEXT_MAX as u64,
             image: None,
+            image_png: false,
         }
     };
     let Some(path) = path_string(target) else { return fail("invalid-path", None) };
@@ -1069,6 +1338,7 @@ pub fn preview_file(target: &str) -> Preview {
         truncated: false,
         limit_bytes: limit,
         image: None,
+        image_png: false,
     };
     if stat.is_dir() {
         return info("directory", PREVIEW_TEXT_MAX as u64);
@@ -1088,6 +1358,27 @@ pub fn preview_file(target: &str) -> Preview {
         if bytes.is_empty() {
             return info("empty", PREVIEW_IMAGE_MAX);
         }
+        if meta.extension == "avif" {
+            let Some(png_bytes) = decode_avif_with_wic(&path) else {
+                return info("image-decode-failed", PREVIEW_IMAGE_MAX);
+            };
+            return Preview {
+                ok: true,
+                kind: "image",
+                reason: None,
+                name: meta.name,
+                path: meta.path,
+                extension: meta.extension,
+                size: meta.size,
+                modified_at: meta.modified_at,
+                text: String::new(),
+                formatted: false,
+                truncated: false,
+                limit_bytes: PREVIEW_IMAGE_MAX,
+                image: Some(png_bytes),
+                image_png: true,
+            };
+        }
         return Preview {
             ok: true,
             kind: "image",
@@ -1102,6 +1393,7 @@ pub fn preview_file(target: &str) -> Preview {
             truncated: false,
             limit_bytes: PREVIEW_IMAGE_MAX,
             image: Some(bytes),
+            image_png: false,
         };
     }
     let truncated_file = meta.size > PREVIEW_TEXT_MAX as u64;
@@ -1141,6 +1433,7 @@ pub fn preview_file(target: &str) -> Preview {
         truncated,
         limit_bytes: PREVIEW_TEXT_MAX as u64,
         image: None,
+        image_png: false,
     }
 }
 
@@ -1294,6 +1587,7 @@ mod tests {
     #[test]
     fn preview_decoding_and_classification_are_bounded() {
         assert_eq!(preview_kind("png", "photo.PNG"), "image");
+        assert_eq!(preview_kind("avif", "photo.avif"), "image");
         assert_eq!(preview_kind("rs", "main.rs"), "code");
         assert_eq!(preview_kind("", "README"), "text");
         assert_eq!(preview_kind("bin", "data.bin"), "info");

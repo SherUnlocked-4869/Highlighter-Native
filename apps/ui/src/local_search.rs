@@ -12,6 +12,7 @@ use highlighter_host::settings::search::{self as search_settings, SearchSettings
 use platform_win::locale::tr;
 use crate::{home::{self, note}, palette::Palette};
 use std::{
+    collections::HashMap,
     ops::Range,
     sync::Arc,
     time::{Duration, Instant},
@@ -187,6 +188,191 @@ fn image_format(extension: &str) -> Option<ImageFormat> {
         _ => None,
     }
 }
+fn icon_key(item: &SearchItem) -> String {
+    if item.is_folder {
+        return "dir".to_owned();
+    }
+    let extension = item.extension.to_lowercase();
+    match extension.as_str() {
+        "exe" | "lnk" | "ico" | "url" | "cur" | "cpl" | "scr" | "msi" => {
+            format!("path:{}", item.full_path.to_lowercase())
+        }
+        "" => "file".to_owned(),
+        _ => format!("ext:{extension}"),
+    }
+}
+
+enum MarkBlock {
+    Heading(u8, String),
+    Paragraph(String),
+    ListItem { indent: usize, ordered: bool, number: String, text: String },
+    Code { lang: String, lines: Vec<String> },
+    Quote(String),
+    Rule,
+}
+
+fn clean_inline(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '`' => {
+                let mut end = index + 1;
+                while end < chars.len() && chars[end] != '`' {
+                    end += 1;
+                }
+                if end < chars.len() {
+                    for c in &chars[index + 1..end] {
+                        out.push(*c);
+                    }
+                    index = end + 1;
+                } else {
+                    out.push('`');
+                    index += 1;
+                }
+            }
+            '*' | '_' if chars.get(index + 1) == Some(&chars[index]) => {
+                index += 2;
+            }
+            '[' => {
+                let mut close = index + 1;
+                while close < chars.len() && chars[close] != ']' && chars[close] != '\n' {
+                    close += 1;
+                }
+                if close < chars.len()
+                    && chars[close] == ']'
+                    && chars.get(close + 1) == Some(&'(')
+                {
+                    let mut end = close + 2;
+                    while end < chars.len() && chars[end] != ')' && chars[end] != '\n' {
+                        end += 1;
+                    }
+                    if end < chars.len() && chars[end] == ')' {
+                        for c in &chars[index + 1..close] {
+                            out.push(*c);
+                        }
+                        out.push_str(" (");
+                        for c in &chars[close + 2..end] {
+                            out.push(*c);
+                        }
+                        out.push(')');
+                        index = end + 1;
+                        continue;
+                    }
+                }
+                out.push(chars[index]);
+                index += 1;
+            }
+            c => {
+                out.push(c);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn ordered_list_item(line: &str) -> Option<(String, &str)> {
+    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 6 {
+        return None;
+    }
+    let rest = &line[digits..];
+    let rest = rest
+        .strip_prefix(". ")
+        .or_else(|| rest.strip_prefix(") "))?;
+    Some((line[..digits].to_owned(), rest.trim()))
+}
+
+fn text_block(blocks: &mut Vec<MarkBlock>, paragraph: &mut Vec<String>) {
+    if paragraph.is_empty() {
+        return;
+    }
+    blocks.push(MarkBlock::Paragraph(clean_inline(&paragraph.join(" "))));
+    paragraph.clear();
+}
+
+fn parse_markdown(text: &str) -> Vec<MarkBlock> {
+    let mut blocks = Vec::new();
+    let mut paragraph: Vec<String> = Vec::new();
+    let mut code: Option<(String, Vec<String>)> = None;
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        if let Some((_, lines)) = code.as_mut() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let (lang, lines) = code.take().unwrap_or_default();
+                blocks.push(MarkBlock::Code { lang, lines });
+            } else {
+                lines.push(line.to_owned());
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            text_block(&mut blocks, &mut paragraph);
+            let lang = trimmed.trim_start_matches(['`', '~']).trim().to_owned();
+            code = Some((lang, Vec::new()));
+            continue;
+        }
+        if trimmed.is_empty() {
+            text_block(&mut blocks, &mut paragraph);
+            continue;
+        }
+        let indent = (line.len() - trimmed.len()) / 2;
+        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && trimmed.chars().nth(hashes) == Some(' ') {
+            text_block(&mut blocks, &mut paragraph);
+            let heading = trimmed[hashes + 1..].trim().trim_end_matches('#').trim();
+            blocks.push(MarkBlock::Heading(hashes as u8, clean_inline(heading)));
+            continue;
+        }
+        if trimmed.len() >= 3
+            && trimmed.chars().all(|c| matches!(c, '-' | '*' | '_' | '='))
+        {
+            text_block(&mut blocks, &mut paragraph);
+            blocks.push(MarkBlock::Rule);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            text_block(&mut blocks, &mut paragraph);
+            blocks.push(MarkBlock::Quote(clean_inline(rest.trim())));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            text_block(&mut blocks, &mut paragraph);
+            blocks.push(MarkBlock::ListItem {
+                indent,
+                ordered: false,
+                number: String::new(),
+                text: clean_inline(rest.trim()),
+            });
+            continue;
+        }
+        if let Some((number, rest)) = ordered_list_item(trimmed) {
+            text_block(&mut blocks, &mut paragraph);
+            blocks.push(MarkBlock::ListItem {
+                indent,
+                ordered: true,
+                number,
+                text: clean_inline(rest),
+            });
+            continue;
+        }
+        paragraph.push(trimmed.to_owned());
+    }
+    if let Some((lang, lines)) = code.take() {
+        blocks.push(MarkBlock::Code { lang, lines });
+    }
+    text_block(&mut blocks, &mut paragraph);
+    blocks
+}
+
 fn preview_reason(reason: Option<&str>) -> String {
     let key = match reason {
         Some("directory") => "这是一个文件夹，不提供内容预览",
@@ -194,6 +380,7 @@ fn preview_reason(reason: Option<&str>) -> String {
         Some("empty") => "文件为空",
         Some("unsupported") => "此文件类型暂不支持内容预览",
         Some("image-too-large") => "图片超过大小上限，未加载预览",
+        Some("image-decode-failed") => "无法解码此图片，仅显示元数据",
         Some("unreadable") | Some("missing") | Some("invalid-path") => "无法读取此文件",
         _ => "无法读取此文件",
     };
@@ -241,6 +428,11 @@ pub(super) struct Search {
     preview_seq: u64,
     preview_task: Option<gpui::Task<()>>,
     reclaim_task: Option<gpui::Task<()>>,
+    icons: HashMap<String, Option<Arc<gpui::Image>>>,
+    icon_tasks: HashMap<String, gpui::Task<()>>,
+    press: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    suppress_click: bool,
+    notice: Option<String>,
 }
 
 pub(super) fn launch() {
@@ -344,6 +536,11 @@ impl Search {
             preview_seq: 0,
             preview_task: None,
             reclaim_task: None,
+            icons: HashMap::new(),
+            icon_tasks: HashMap::new(),
+            press: None,
+            suppress_click: false,
+            notice: None,
         };
         w.focus(&input.focus_handle(cx), cx);
         search.refresh_status(cx);
@@ -421,6 +618,9 @@ impl Search {
         self.close_preview(cx);
         self.active = None;
         self.error = None;
+        self.notice = None;
+        self.press = None;
+        self.suppress_click = false;
         self.results.clear();
         self.total = 0;
         self.visible = 0;
@@ -531,7 +731,12 @@ impl Search {
             let payload = cx.background_spawn(async move { search::preview_file(&path) }).await;
             let image = if payload.ok && payload.kind == "image" {
                 payload.image.as_ref().and_then(|bytes| {
-                    image_format(&payload.extension).map(|format| {
+                    let format = if payload.image_png {
+                        Some(ImageFormat::Png)
+                    } else {
+                        image_format(&payload.extension)
+                    };
+                    format.map(|format| {
                         Arc::new(gpui::Image::from_bytes(format, bytes.clone()))
                     })
                 })
@@ -581,7 +786,96 @@ impl Search {
     fn copy_path(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(item) = self.results.get(index) else { return };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(item.full_path.clone()));
+        self.error = None;
+        self.notice = Some(tr("已复制路径").to_owned());
         cx.notify();
+    }
+
+    fn copy_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(index) else { return };
+        if item.is_folder {
+            return;
+        }
+        match crate::file_drag::copy_file_to_clipboard(&item.full_path) {
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some(tr("已复制文件").to_owned());
+            }
+            Err(message) => {
+                self.notice = None;
+                self.error = Some(tr(message).to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    fn begin_press(&mut self, index: usize, position: gpui::Point<gpui::Pixels>, _cx: &mut Context<Self>) {
+        self.suppress_click = false;
+        self.press = self.results.get(index).filter(|item| !item.is_folder).map(|_| (index, position));
+    }
+
+    fn end_press(&mut self) {
+        self.press = None;
+    }
+
+    fn drag_move(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some((index, start)) = self.press.take() else { return };
+        let dx = (position.x - start.x).as_f32();
+        let dy = (position.y - start.y).as_f32();
+        if dx * dx + dy * dy < 16.0 {
+            self.press = Some((index, start));
+            return;
+        }
+        let Some(item) = self.results.get(index).cloned() else { return };
+        if item.is_folder {
+            return;
+        }
+        self.suppress_click = true;
+        if let Err(message) = crate::file_drag::drag_file(&item.full_path) {
+            self.error = Some(tr(message).to_owned());
+        }
+        cx.notify();
+    }
+
+    fn consume_click_suppress(&mut self) -> bool {
+        std::mem::take(&mut self.suppress_click)
+    }
+
+    fn ensure_icons(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.icons.len() > 1024 {
+            self.icons.clear();
+        }
+        let mut jobs: Vec<(String, String)> = Vec::new();
+        for index in 0..count.min(self.results.len()) {
+            let item = &self.results[index];
+            let key = icon_key(item);
+            if self.icons.contains_key(&key)
+                || self.icon_tasks.contains_key(&key)
+                || jobs.iter().any(|(queued, _)| *queued == key)
+            {
+                continue;
+            }
+            jobs.push((key, item.full_path.clone()));
+        }
+        for (key, path) in jobs {
+            let task_key = key.clone();
+            let cleanup_key = task_key.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let bytes = cx.background_spawn(async move { search::shell_icon(&path) }).await;
+                let image = bytes.map(|bytes| {
+                    Arc::new(gpui::Image::from_bytes(ImageFormat::Png, bytes))
+                });
+                let _ = this.update(cx, |this, cx| {
+                    this.icon_tasks.remove(&cleanup_key);
+                    if this.icons.len() > 1024 {
+                        this.icons.clear();
+                    }
+                    this.icons.insert(key, image);
+                    cx.notify();
+                });
+            });
+            self.icon_tasks.insert(task_key, task);
+        }
     }
 
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -876,7 +1170,23 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
     } else {
         item.extension.chars().take(4).collect::<String>().to_uppercase()
     };
-    let icon = if item.is_folder {
+    let shell_icon = search
+        .icons
+        .get(&icon_key(item))
+        .and_then(|entry| entry.clone());
+    let icon = if let Some(image) = shell_icon {
+        div()
+            .flex_none()
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                gpui::img(image)
+                    .size(px(24.))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+    } else if item.is_folder {
         div()
             .flex_none()
             .size(px(30.))
@@ -916,8 +1226,12 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
     };
     let date = format_time(item.modified_at);
     let weak_click = weak.clone();
+    let weak_down = weak.clone();
+    let weak_move = weak.clone();
+    let weak_up = weak.clone();
     let weak_reveal = weak.clone();
     let weak_copy = weak.clone();
+    let weak_copy_file = weak.clone();
     let row = div()
         .id(("local-search-row", index))
         .role(Role::ListItem)
@@ -945,10 +1259,26 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
         })
         .hover(|d| d.bg(p.hover))
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .on_mouse_down(MouseButton::Left, move |event, w, cx| {
+            w.prevent_default();
+            let _ = weak_down.update(cx, |this, cx| {
+                this.begin_press(index, event.position, cx);
+            });
+        })
+        .on_mouse_move(move |event, _, cx| {
+            if event.dragging() {
+                let _ = weak_move.update(cx, |this, cx| this.drag_move(event.position, cx));
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            let _ = weak_up.update(cx, |this, _| this.end_press());
+        })
         .on_click(move |event, _, cx| {
             let double = event.click_count() >= 2;
             let _ = weak_click.update(cx, |this, cx| {
+                if this.consume_click_suppress() {
+                    return;
+                }
                 if double {
                     this.activate(index, false, cx);
                 } else {
@@ -1018,11 +1348,38 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
                         .text_color(p.muted)
                         .hover(|d| d.bg(p.hover).text_color(p.text))
                         .child(tr("打开所在目录"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = weak_reveal.update(cx, |this, cx| this.activate(index, true, cx));
                         }),
                 )
+                .when(!item.is_folder, |actions| {
+                    actions.child(
+                        div()
+                            .id(("local-search-copy-file", index))
+                            .role(Role::Button)
+                            .aria_label(tr("复制文件"))
+                            .cursor_pointer()
+                            .h(px(24.))
+                            .px(px(7.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.surface)
+                            .text_size(px(10.5))
+                            .text_color(p.muted)
+                            .hover(|d| d.bg(p.hover).text_color(p.text))
+                            .child(tr("复制文件"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = weak_copy_file.update(cx, |this, cx| this.copy_file(index, cx));
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .id(("local-search-copy", index))
@@ -1041,6 +1398,7 @@ fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> An
                         .text_color(p.muted)
                         .hover(|d| d.bg(p.hover).text_color(p.text))
                         .child(tr("复制路径"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = weak_copy.update(cx, |this, cx| this.copy_path(index, cx));
@@ -1130,6 +1488,163 @@ impl Search {
                     .unwrap_or_else(|| "—".to_owned()),
             ),
         ]
+    }
+
+    fn render_markdown(&self, text: &str, p: Palette) -> Div {
+        let blocks = parse_markdown(text);
+        let total = blocks.len();
+        let mut column = div().flex().flex_col().gap(px(6.)).flex_none();
+        for block in blocks.iter().take(2000) {
+            let element = match block {
+                MarkBlock::Heading(level, text) => {
+                    let size = match level {
+                        1 => 19.,
+                        2 => 16.,
+                        3 => 14.,
+                        _ => 13.,
+                    };
+                    div()
+                        .text_size(px(size))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(text.clone())
+                }
+                MarkBlock::Paragraph(text) => div()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .child(text.clone()),
+                MarkBlock::ListItem { indent, ordered, number, text } => {
+                    let gutter = if *ordered {
+                        format!("{number}.")
+                    } else {
+                        "•".to_owned()
+                    };
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .pl(px(14. * (*indent as f32).min(4.)))
+                        .child(div().flex_none().text_color(p.muted).child(gutter))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .line_height(px(19.))
+                                .child(text.clone()),
+                        )
+                }
+                MarkBlock::Code { lang, lines } => {
+                    let mut body = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.line)
+                        .bg(p.soft)
+                        .px(px(10.))
+                        .py(px(8.))
+                        .font_family("Consolas")
+                        .text_size(px(11.5))
+                        .line_height(px(17.));
+                    if !lang.is_empty() {
+                        body = body.child(
+                            div()
+                                .font_family("Microsoft YaHei UI")
+                                .text_size(px(10.))
+                                .text_color(p.muted)
+                                .child(lang.clone()),
+                        );
+                    }
+                    for line in lines.iter().take(400) {
+                        body = body.child(div().child(line.replace('\t', "    ")));
+                    }
+                    if lines.len() > 400 {
+                        body = body.child(
+                            div()
+                                .font_family("Microsoft YaHei UI")
+                                .text_size(px(11.))
+                                .text_color(p.muted)
+                                .child(tr("代码块过大，仅显示前 400 行")),
+                        );
+                    }
+                    body
+                }
+                MarkBlock::Quote(text) => div()
+                    .border_l_2()
+                    .border_color(p.outline)
+                    .pl(px(9.))
+                    .text_size(px(13.))
+                    .text_color(p.muted)
+                    .child(text.clone()),
+                MarkBlock::Rule => div().h(px(1.)).w_full().bg(p.line),
+            };
+            column = column.child(element);
+        }
+        if total > 2000 {
+            column = column.child(note(tr("内容较大，仅显示前 2000 个块")));
+        }
+        column
+    }
+
+    fn render_code(&self, text: &str, extension: &str, p: Palette) -> Div {
+        let lines: Vec<&str> = text.lines().collect();
+        let max_lines = 4000usize;
+        let mut column = div().flex().flex_col().gap(px(2.)).flex_none();
+        let label = if extension.is_empty() {
+            platform_win::tr_format!(
+                "{count} 行",
+                "{count} lines",
+                "{count} 行",
+                count = lines.len()
+            )
+        } else {
+            platform_win::tr_format!(
+                "{ext} · {count} 行",
+                "{ext} · {count} lines",
+                "{ext} · {count} 行",
+                ext = extension.to_uppercase(),
+                count = lines.len()
+            )
+        };
+        column = column.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(p.muted)
+                .child(label),
+        );
+        let width = lines.len().min(max_lines).to_string().len().max(2);
+        for (index, line) in lines.iter().take(max_lines).enumerate() {
+            let number = format!("{:>width$}", index + 1);
+            let text = line.replace('\t', "    ");
+            column = column.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family("Consolas")
+                            .text_size(px(10.5))
+                            .line_height(px(18.))
+                            .text_color(p.muted)
+                            .child(number),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family("Consolas")
+                            .text_size(px(11.5))
+                            .line_height(px(18.))
+                            .child(text),
+                    ),
+            );
+        }
+        if lines.len() > max_lines {
+            column = column.child(note(tr("代码过长，仅显示前 4000 行")));
+        }
+        column
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -1252,6 +1767,20 @@ impl Search {
                     );
                 }
                 content = content.child(info);
+            } else if payload.kind == "markdown" {
+                let mut block = div().flex().flex_col().flex_none().gap(px(8.));
+                if payload.truncated {
+                    block = block.child(note("内容过大，仅显示前 512 KiB"));
+                }
+                block = block.child(self.render_markdown(&payload.text, p));
+                content = content.child(block);
+            } else if payload.kind == "code" {
+                let mut block = div().flex().flex_col().flex_none().gap(px(8.));
+                if payload.truncated {
+                    block = block.child(note("内容过大，仅显示前 512 KiB"));
+                }
+                block = block.child(self.render_code(&payload.text, &payload.extension, p));
+                content = content.child(block);
             } else {
                 let mut text_block = div().flex().flex_col().flex_none().gap(px(8.));
                 if payload.kind == "json" && !payload.formatted {
@@ -1327,6 +1856,8 @@ impl Search {
         let status = if let Some(error) = &self.error {
             failed = true;
             error.clone()
+        } else if let Some(notice) = &self.notice {
+            notice.clone()
         } else {
             status
         };
@@ -1435,6 +1966,7 @@ impl Render for Search {
         let weak = cx.entity().downgrade();
         let n = self.results.len();
         let loaded = self.visible.min(n);
+        self.ensure_icons(loaded, cx);
         let rows = (0..loaded)
             .map(|index| render_row(&weak, index, cx))
             .collect::<Vec<_>>();
