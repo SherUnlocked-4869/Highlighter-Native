@@ -15,6 +15,13 @@ pub(super) use layers::Base;
 pub(crate) use layers::MAX_LAYERS;
 pub(crate) use location::checked_local;
 use location::{Folder, directory};
+pub(crate) fn legacy_target(create: bool) -> Result<Option<(PathBuf, String)>, &'static str> {
+    match directory(create) {
+        Ok(folder) => Ok(Some((folder.path, folder.prefix))),
+        Err(error) if !create && error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("截图历史目录不可用，无法导入原版截图。"),
+    }
+}
 pub use location::{history_directory, set_history_directory};
 pub(crate) use revision::{Edit, EditInput, IDENTITY, Revision, Saved};
 use std::{

@@ -1,6 +1,7 @@
 //! Passwords stay in the home process. Archive restore passes a temporary
 //! account-sealed ticket and the approved digest over the private host pipe.
 use super::*;
+use highlighter_host::settings::data::backup::legacy::{self, LegacyPreview, SourceKind};
 use highlighter_host::settings::data::backup::{self, Inspection, Interrupted, Module, Preview};
 use std::sync::{
     Arc,
@@ -16,6 +17,7 @@ pub(super) struct Backups {
     password: Option<Entity<input::TextInput>>,
     visible: bool,
     preview: Option<Preview>,
+    legacy: Option<LegacyPreview>,
     interrupted: Option<Interrupted>,
     busy: Option<&'static str>,
     cancel: Option<Arc<AtomicBool>>,
@@ -31,6 +33,7 @@ impl Default for Backups {
             password: None,
             visible: false,
             preview: None,
+            legacy: None,
             interrupted: None,
             busy: None,
             cancel: None,
@@ -74,7 +77,7 @@ impl Location {
             Self::External => "外部截图历史目录",
             Self::Restore => "选择空文件夹作为新的软件数据目录",
             Self::Export => "选择单文件备份的保存目录",
-            Self::Import => "选择 Native 单文件备份（.hnbackup）",
+            Self::Import => "选择 Native 单文件备份（.hnbackup）或原版备份 ZIP",
         }
     }
 }
@@ -108,6 +111,50 @@ fn size_label(n: u64) -> String {
         1_048_576..1_073_741_824 => format!("{:.1} MB", n as f64 / 1_048_576.),
         _ => format!("{:.2} GB", n as f64 / 1_073_741_824.),
     }
+}
+
+fn legacy_preview_card(info: &LegacyPreview) -> Div {
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .p(px(12.))
+        .border_t_1()
+        .border_color(rgb(0xe0e6ee))
+        .bg(rgb(0xf7f9fc))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("原版备份预览（ZIP）")))
+        .child(note(format!(
+            "{} · 共 {} 项：支持 {} 张截图（{}），冲突 {}，跳过 {}",
+            info.path.display(),
+            info.entries,
+            info.supported,
+            size_label(info.supported_bytes),
+            info.conflicts,
+            info.skipped
+        )));
+    if info.encrypted {
+        card = card.child(note(tr("包含加密条目，需要原版密码的条目已跳过。")));
+    }
+    if !info.supported_names.is_empty() {
+        card = card.child(note(format!("{}：{}", tr("将导入"), info.supported_names.join("、"))));
+    }
+    if !info.conflict_names.is_empty() {
+        card = card.child(note(format!("{}：{}", tr("冲突跳过"), info.conflict_names.join("、"))).text_color(rgb(0xc17e21)));
+    }
+    for (reason, count) in &info.reasons {
+        card = card.child(note(format!("{}：{} × {count}", tr("跳过原因"), tr(reason))));
+    }
+    if !info.skipped_names.is_empty() {
+        card = card.child(note(format!("{}：{}", tr("跳过示例"), info.skipped_names.join("、"))));
+    }
+    if info.supported == 0 {
+        card = card.child(note(if info.conflicts > 0 {
+            tr("支持的截图已全部存在（冲突），不会重复导入。")
+        } else {
+            tr("没有可导入的截图。")
+        }));
+    }
+    card
 }
 
 fn preview_card(info: &Preview) -> Div {
@@ -275,14 +322,24 @@ impl Home {
                         Location::Target => state.target = Some(path),
                         Location::Export => this.start_backup(Job::Export, Some(path), w, cx),
                         Location::Import => {
-                            state.source = Some(path);
+                            let kind = legacy::classify(&path);
+                            state.source = Some(path.clone());
                             state.preview = None;
+                            state.legacy = None;
                             state.interrupted = None;
-                            this.backup_action(Job::Import, w, cx);
+                            match kind {
+                                SourceKind::LegacyZip => this.start_legacy_preview(path, w, cx),
+                                SourceKind::NativeArchive => this.backup_action(Job::Import, w, cx),
+                                _ => {
+                                    state.source = None;
+                                    this.message = Some("请选择 Native 单文件备份（.hnbackup）或原版备份 ZIP。".into());
+                                }
+                            }
                         }
                         Location::Source => {
                             state.source = Some(path);
                             state.preview = None;
+                            state.legacy = None;
                             state.interrupted = None;
                             this.backup_action(Job::Inspect, w, cx);
                         }
@@ -304,6 +361,120 @@ impl Home {
         self.start_backup(job, None, w, cx)
     }
 
+    fn start_legacy_preview(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        if self.system.pending {
+            return;
+        }
+        self.system.pending = true;
+        self.message = None;
+        let state = &mut self.system.backups;
+        state.busy = Some("正在解析原版备份…");
+        state.cancel = None;
+        state.preview = None;
+        state.interrupted = None;
+        cx.spawn_in(w, async move |home, cx| {
+            let result = cx.background_spawn(async move { legacy::preview(&path) }).await;
+            let _ = home.update_in(cx, |this, _, cx| {
+                this.system.pending = false;
+                let state = &mut this.system.backups;
+                state.busy = None;
+                match result {
+                    Ok(preview) => {
+                        state.legacy = Some(preview);
+                        this.message = Some("原版备份已解析，请核对预览后导入。".into());
+                    }
+                    Err(error) => {
+                        state.legacy = None;
+                        state.source = None;
+                        this.message = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_legacy_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.system.pending {
+            return;
+        }
+        let Some(preview) = self.system.backups.legacy.clone() else { return; };
+        if preview.supported == 0 {
+            self.message = Some(
+                if preview.conflicts > 0 { "支持的截图已全部存在（冲突），不会重复导入。" } else { "原版备份中没有可导入的截图。" }.into(),
+            );
+            cx.notify();
+            return;
+        }
+        let detail = platform_win::tr_format!(
+            "将导入 {} 张截图（{}），跳过 {} 个冲突和 {} 个不支持项目。只读读取原版备份，不修改原版数据；失败会回退本次新建文件。",
+            "{} screenshots ({}) will be imported; {} conflicts and {} unsupported items will be skipped. The original backup is read-only and is not modified; new files are rolled back on failure.",
+            "將匯入 {} 張截圖（{}），略過 {} 個衝突和 {} 個不支援項目。唯讀讀取原版備份，不修改原版資料；失敗會還原本次新建檔案。",
+            preview.supported,
+            size_label(preview.supported_bytes),
+            preview.conflicts,
+            preview.skipped
+        );
+        let answer = w.prompt(
+            gpui::PromptLevel::Warning,
+            tr("导入原版备份中的截图？"),
+            Some(&detail),
+            &[tr("导入截图"), tr("取消")],
+            cx,
+        );
+        self.system.pending = true;
+        self.message = None;
+        cx.spawn_in(w, async move |home, cx| {
+            let confirmed = matches!(answer.await, Ok(0));
+            let _ = home.update_in(cx, |this, w, cx| {
+                if !confirmed {
+                    this.system.pending = false;
+                    cx.notify();
+                    return;
+                }
+                let state = &mut this.system.backups;
+                let Some(path) = state.source.clone() else {
+                    this.system.pending = false;
+                    cx.notify();
+                    return;
+                };
+                state.busy = Some("正在导入原版截图…");
+                let cancel = Arc::new(AtomicBool::new(false));
+                state.cancel = Some(cancel.clone());
+                cx.spawn_in(w, async move |home, cx| {
+                    let result = cx.background_spawn(async move { legacy::import(&path, &cancel) }).await;
+                    let _ = home.update_in(cx, |this, w, cx| {
+                        if this.system.backups.closing {
+                            w.remove_window();
+                            return;
+                        }
+                        this.system.pending = false;
+                        let state = &mut this.system.backups;
+                        state.busy = None;
+                        state.cancel = None;
+                        match result {
+                            Ok(summary) => {
+                                let _ = summary;
+                                state.legacy = None;
+                                this.message = Some("已导入原版截图，冲突和不支持项目已跳过。");
+                            }
+                            Err(error) => {
+                                this.message = Some(error.into());
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn start_backup(
         &mut self,
         job: Job,
@@ -316,6 +487,9 @@ impl Home {
         }
         let state = &mut self.system.backups;
         let create = matches!(job, Job::Create | Job::Export);
+        if matches!(job, Job::Create | Job::Inspect | Job::Import) {
+            state.legacy = None;
+        }
         let modules: Vec<_> = Module::ALL
             .into_iter()
             .zip(state.modules)
@@ -690,6 +864,10 @@ impl Home {
                             .min_w_0()
                             .child(tr(
                                 if which == Location::Source
+                                    && state.legacy.is_some()
+                                {
+                                    "原版备份 ZIP"
+                                } else if which == Location::Source
                                     && state.preview.as_ref().is_some_and(Preview::is_archive)
                                 {
                                     "备份来源文件"
@@ -816,7 +994,7 @@ impl Home {
             card.child(
                 self.spot("单文件加密备份", line()).flex_col().items_start()
                     .child(tr("单文件加密备份"))
-                    .child(note("单文件始终使用当前 Windows 账户加密。可再设密码，忘记后无法恢复。导入后先预览。"))
+                    .child(note("单文件始终使用当前 Windows 账户加密。可再设密码，忘记后无法恢复。导入后先预览。导入文件时会区分 .hnbackup 与原版备份 ZIP（原版 .hlbackup.zip 暂不解密）。"))
                     .child(self.spot("备份密码", div()).w_full().flex().flex_wrap().gap(px(8.)).items_center()
                         .child(tr("备份密码"))
                         .child(div().flex_1().min_w(px(132.)).px_2().rounded_md()
@@ -828,6 +1006,31 @@ impl Home {
         })
         .when_some(state.preview.as_ref(), |card, info| {
             card.child(preview_card(info))
+        })
+        .when_some(state.legacy.as_ref(), |card, info| {
+            let enabled = idle && info.supported > 0;
+            card.child(legacy_preview_card(info)).child(
+                line().justify_end().child(
+                    div().flex().items_center().gap(px(8.))
+                        .child(
+                            control("legacy-import", "导入截图", true)
+                                .tab_index(0)
+                                .when(!enabled, |d| d.opacity(0.55).cursor_default())
+                                .when(enabled, |d| d.on_click(cx.listener(|this, _, w, cx| this.confirm_legacy_import(w, cx)))),
+                        )
+                        .child(
+                            control("legacy-cancel", "取消", false)
+                                .tab_index(0)
+                                .when(!idle, |d| d.opacity(0.55).cursor_default())
+                                .when(idle, |d| d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.system.backups.legacy = None;
+                                    this.system.backups.source = None;
+                                    this.message = None;
+                                    cx.notify();
+                                }))),
+                        ),
+                ),
+            )
         })
         .when_some(state.interrupted.as_ref(), |card, info| {
             card.child(

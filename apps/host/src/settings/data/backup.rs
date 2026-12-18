@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 mod archive;
 mod files;
+pub mod legacy;
 mod pending;
 use files::{Library, Stage, Stamp};
 pub use pending::Interrupted;
