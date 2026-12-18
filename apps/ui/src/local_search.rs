@@ -1188,11 +1188,7 @@ impl Search {
             )
     }
 }
-fn render_row(weak: &gpui::WeakEntity<Search>, index: usize, cx: &mut App) -> AnyElement {
-    let Some(view) = weak.upgrade() else {
-        return div().into_any_element();
-    };
-    let search = view.read(cx);
+fn render_row(search: &Search, weak: &gpui::WeakEntity<Search>, index: usize) -> AnyElement {
     let Some(item) = search.results.get(index) else {
         return div().into_any_element();
     };
@@ -2019,7 +2015,7 @@ impl Render for Search {
         let loaded = self.visible.min(n);
         self.ensure_icons(loaded, cx);
         let rows = (0..loaded)
-            .map(|index| render_row(&weak, index, cx))
+            .map(|index| render_row(self, &weak, index))
             .collect::<Vec<_>>();
         let scroll = self.scroll.clone();
         let list = div()
