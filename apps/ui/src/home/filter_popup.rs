@@ -15,8 +15,8 @@ use std::{
     rc::Rc,
 };
 
-type Key = Option<String>;
-type Choice = (Key, String);
+pub(crate) type Key = Option<String>;
+pub(crate) type Choice = (Key, String);
 type Session = Rc<RefCell<Option<Menu>>>;
 type Choose = Rc<dyn Fn(&Key, &mut Window, &mut App)>;
 
@@ -39,7 +39,7 @@ struct Menu {
     scroll: UniformListScrollHandle,
 }
 
-pub(super) struct Picker {
+pub(crate) struct Picker {
     menu: Session,
     trail: crate::motion::Trail,
     last: Cell<Option<&'static str>>,
@@ -50,7 +50,7 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub(super) fn new<P: 'static>(w: &mut Window, cx: &mut Context<P>) -> Self {
+    pub(crate) fn new<P: 'static>(w: &mut Window, cx: &mut Context<P>) -> Self {
         let menu: Session = Rc::default();
         let focus = cx.focus_handle();
         let search = input::field(cx, w, "搜索", "搜索", 0, String::new());
@@ -97,9 +97,13 @@ impl Picker {
         }
     }
 
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.menu.borrow_mut().take();
         self.trail.clear();
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.menu.borrow().is_some()
     }
 
     /// Fixed setting choices preserve the existing numeric preference values.
@@ -131,7 +135,6 @@ impl Picker {
 
     /// Build candidates only for the open menu. A refresh can reorder them,
     /// so both the keyboard cursor and the commit callback use stable keys.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn button<P: 'static>(
         &self,
         id: &'static str,
@@ -142,6 +145,47 @@ impl Picker {
         selected: Key,
         choices: impl FnOnce() -> Vec<Choice>,
         on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
+        cx: &mut Context<P>,
+    ) -> Stateful<Div> {
+        self.button_with_indicator(
+            id, label, caption, width, enabled, selected, choices, on_select,
+            Indicator::Chevron, cx,
+        )
+    }
+
+    /// The search window's sort control uses the shared dropdown shell and
+    /// floating menu, with a two-arrow direction icon instead of a chevron.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sort_button<P: 'static>(
+        &self,
+        id: &'static str,
+        label: String,
+        caption: String,
+        width: f32,
+        ascending: bool,
+        selected: Key,
+        choices: impl FnOnce() -> Vec<Choice>,
+        on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
+        cx: &mut Context<P>,
+    ) -> Stateful<Div> {
+        self.button_with_indicator(
+            id, label, caption, width, true, selected, choices, on_select,
+            Indicator::Sort(ascending), cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button_with_indicator<P: 'static>(
+        &self,
+        id: &'static str,
+        label: String,
+        caption: String,
+        width: f32,
+        enabled: bool,
+        selected: Key,
+        choices: impl FnOnce() -> Vec<Choice>,
+        on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
+        indicator: Indicator,
         cx: &mut Context<P>,
     ) -> Stateful<Div> {
         let trigger = self.triggers.borrow_mut().entry(id)
@@ -198,7 +242,10 @@ impl Picker {
             .child(
                 div().size_full().px(px(9.)).flex().items_center().gap(px(7.))
                     .child(div().flex_1().min_w_0().text_ellipsis().child(caption.clone()))
-                    .child(icon("\u{e70d}", 10.)),
+                    .child(match indicator {
+                        Indicator::Chevron => icon("\u{e70d}", 10.),
+                        Indicator::Sort(ascending) => sort_indicator(ascending),
+                    }),
             );
         if !enabled {
             return base.opacity(0.68);
@@ -516,6 +563,37 @@ impl Placement {
 
 fn icon(glyph: &'static str, size: f32) -> Div {
     div().flex_none().font_family("Segoe Fluent Icons").text_size(px(size)).child(glyph)
+}
+
+#[derive(Clone, Copy)]
+enum Indicator {
+    Chevron,
+    Sort(bool),
+}
+
+fn sort_indicator(ascending: bool) -> Div {
+    let tones = super::general::colors();
+    let active = gpui::rgb(tones.link);
+    let idle = gpui::rgb(tones.secondary).alpha(0.35);
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .font_family("Segoe Fluent Icons")
+        .text_size(px(7.))
+        .line_height(px(6.))
+        .child(
+            div()
+                .text_color(if ascending { active } else { idle })
+                .child("\u{e70e}"),
+        )
+        .child(
+            div()
+                .text_color(if ascending { idle } else { active })
+                .child("\u{e70d}"),
+        )
 }
 
 fn estimate(label: &str) -> f32 {

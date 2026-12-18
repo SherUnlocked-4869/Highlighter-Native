@@ -230,6 +230,7 @@ pub(super) struct Page {
     poll_task: Option<gpui::Task<()>>,
     hit: Option<search::Highlight>,
     focus: FocusHandle,
+    picker: filter_popup::Picker,
 }
 
 fn idle_status() -> host_recording::Status {
@@ -271,7 +272,7 @@ impl Page {
         } else {
             recording_settings::DEFAULT_MODE.to_owned()
         };
-        let _ = w;
+        let picker = filter_popup::Picker::new(w, cx);
         Self {
             owner: owner as usize,
             scroll: gpui::ScrollHandle::new(),
@@ -315,6 +316,7 @@ impl Page {
             poll_task: None,
             hit: None,
             focus: cx.focus_handle(),
+            picker,
         }
     }
 
@@ -484,6 +486,7 @@ impl Page {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.picker.close();
         self.history_wait = Default::default();
         self.probe_wait = Default::default();
         self.settings_receipt.clear();
@@ -829,42 +832,6 @@ impl Page {
         cx.notify();
     }
 
-    fn choose_microphone(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
-            return;
-        }
-        self.microphones = host_recording::microphones();
-        cx.notify();
-        let mut labels: Vec<String> = vec![tr("默认输入设备").to_owned()];
-        labels.extend(self.microphones.iter().map(|device| device.name.clone()));
-        let selected = self.settings.audio_microphone_device_id.as_str();
-        let current = if selected.is_empty() {
-            0
-        } else {
-            self.microphones
-                .iter()
-                .position(|device| device.id == selected)
-                .map_or(0, |index| index + 1)
-        };
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let Some(index) = crate::home::toolbar::choose(&refs, current, w) else {
-            return;
-        };
-        let id = if index == 0 {
-            String::new()
-        } else {
-            self.microphones
-                .get(index - 1)
-                .map(|device| device.id.clone())
-                .unwrap_or_default()
-        };
-        let mut next = self.settings.clone();
-        next.audio_microphone_device_id = id;
-        self.save_settings(next, cx);
-    }
-
     fn choose_save_directory(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.picking_directory {
             return;
@@ -927,57 +894,6 @@ impl Page {
         self.refresh_projects(cx);
     }
 
-    fn choose_frame_rate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let labels: Vec<&str> = FRAME_RATES
-            .iter()
-            .map(|rate| tr(frame_rate_key(*rate)))
-            .collect();
-        let current = FRAME_RATES
-            .iter()
-            .position(|rate| *rate == self.settings.frame_rate)
-            .unwrap_or(0);
-        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else {
-            return;
-        };
-        let mut next = self.settings.clone();
-        next.frame_rate = FRAME_RATES[index];
-        self.save_settings(next, cx);
-    }
-
-    fn choose_quality(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let labels: Vec<&str> = QUALITY_LEVELS
-            .iter()
-            .map(|quality| tr(quality_key(quality)))
-            .collect();
-        let current = QUALITY_LEVELS
-            .iter()
-            .position(|quality| *quality == self.settings.quality)
-            .unwrap_or(0);
-        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else {
-            return;
-        };
-        let mut next = self.settings.clone();
-        next.quality = QUALITY_LEVELS[index].to_owned();
-        self.save_settings(next, cx);
-    }
-
-    fn choose_countdown(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let labels: Vec<&str> = COUNTDOWNS
-            .iter()
-            .map(|seconds| tr(countdown_key(*seconds)))
-            .collect();
-        let current = COUNTDOWNS
-            .iter()
-            .position(|seconds| *seconds == self.settings.countdown)
-            .unwrap_or(0);
-        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else {
-            return;
-        };
-        let mut next = self.settings.clone();
-        next.countdown = COUNTDOWNS[index];
-        self.save_settings(next, cx);
-    }
-
     fn toggle_audio_system(&mut self, cx: &mut Context<Self>) {
         let mut next = self.settings.clone();
         next.audio_system = !self.settings.audio_system;
@@ -993,29 +909,6 @@ impl Page {
     fn toggle_cursor_highlight(&mut self, cx: &mut Context<Self>) {
         let mut next = self.settings.clone();
         next.cursor_highlight = !self.settings.cursor_highlight;
-        self.save_settings(next, cx);
-    }
-
-    fn choose_gain(&mut self, microphone: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let current_gain = if microphone {
-            self.settings.audio_microphone_gain
-        } else {
-            self.settings.audio_system_gain
-        };
-        let labels: Vec<&str> = GAIN_LEVELS.iter().map(|gain| gain_key(*gain)).collect();
-        let current = GAIN_LEVELS
-            .iter()
-            .position(|gain| *gain == current_gain)
-            .unwrap_or(0);
-        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else {
-            return;
-        };
-        let mut next = self.settings.clone();
-        if microphone {
-            next.audio_microphone_gain = GAIN_LEVELS[index];
-        } else {
-            next.audio_system_gain = GAIN_LEVELS[index];
-        }
         self.save_settings(next, cx);
     }
 
@@ -2080,6 +1973,46 @@ impl Page {
         Self::option_control_owned(id, tr(text).to_owned())
     }
 
+    fn gain_control(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        gain: u32,
+        microphone: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.picker.button(
+            id,
+            tr(label).to_owned(),
+            tr(gain_key(gain)).to_owned(),
+            184.,
+            true,
+            Some(gain.to_string()),
+            || {
+                GAIN_LEVELS
+                    .into_iter()
+                    .map(|gain| (Some(gain.to_string()), tr(gain_key(gain)).to_owned()))
+                    .collect()
+            },
+            move |this, key, _w, cx| {
+                let Some(gain) = key
+                    .and_then(|key| key.parse::<u32>().ok())
+                    .filter(|gain| GAIN_LEVELS.contains(gain))
+                else {
+                    return;
+                };
+                let mut next = this.settings.clone();
+                if microphone {
+                    next.audio_microphone_gain = gain;
+                } else {
+                    next.audio_system_gain = gain;
+                }
+                this.save_settings(next, cx);
+            },
+            cx,
+        )
+    }
+
     fn option_control_owned(
         id: &'static str,
         text: impl Into<gpui::SharedString>,
@@ -2337,6 +2270,16 @@ impl Render for Page {
         } else {
             tr("已选设备不可用").to_owned()
         };
+        let mut microphone_choices: Vec<(Option<String>, String)> =
+            vec![(None, tr("默认输入设备").to_owned())];
+        microphone_choices.extend(
+            self.microphones
+                .iter()
+                .map(|device| (Some(device.id.clone()), device.name.clone())),
+        );
+        if microphone_missing {
+            microphone_choices.push((Some(microphone_id.to_owned()), microphone_label.clone()));
+        }
         let field = |label: &'static str, action: Stateful<Div>| {
             self.spot(label, div())
                 .flex_1()
@@ -2347,6 +2290,86 @@ impl Render for Page {
                 .child(title(label).mt(px(0.)).mb(px(0.)).text_size(px(13.)))
                 .child(action.w_full())
         };
+        let frame_rate_control = self.picker.button(
+            "record-frame-rate",
+            tr("帧率").to_owned(),
+            tr(frame_rate_key(self.settings.frame_rate)).to_owned(),
+            184.,
+            true,
+            Some(self.settings.frame_rate.to_string()),
+            || {
+                FRAME_RATES
+                    .into_iter()
+                    .map(|rate| (Some(rate.to_string()), tr(frame_rate_key(rate)).to_owned()))
+                    .collect()
+            },
+            |this, key, _w, cx| {
+                let Some(rate) = key
+                    .and_then(|key| key.parse::<u32>().ok())
+                    .filter(|rate| FRAME_RATES.contains(rate))
+                else {
+                    return;
+                };
+                let mut next = this.settings.clone();
+                next.frame_rate = rate;
+                this.save_settings(next, cx);
+            },
+            cx,
+        );
+        let quality_control = self.picker.button(
+            "record-quality",
+            tr("画质").to_owned(),
+            tr(quality_key(&self.settings.quality)).to_owned(),
+            184.,
+            true,
+            Some(self.settings.quality.clone()),
+            || {
+                QUALITY_LEVELS
+                    .iter()
+                    .map(|quality| {
+                        (Some((*quality).to_owned()), tr(quality_key(quality)).to_owned())
+                    })
+                    .collect()
+            },
+            |this, key, _w, cx| {
+                let Some(quality) = key.filter(|quality| QUALITY_LEVELS.contains(&quality.as_str()))
+                else {
+                    return;
+                };
+                let mut next = this.settings.clone();
+                next.quality = quality;
+                this.save_settings(next, cx);
+            },
+            cx,
+        );
+        let countdown_control = self.picker.button(
+            "record-countdown",
+            tr("倒计时").to_owned(),
+            tr(countdown_key(self.settings.countdown)).to_owned(),
+            184.,
+            true,
+            Some(self.settings.countdown.to_string()),
+            || {
+                COUNTDOWNS
+                    .into_iter()
+                    .map(|seconds| {
+                        (Some(seconds.to_string()), tr(countdown_key(seconds)).to_owned())
+                    })
+                    .collect()
+            },
+            |this, key, _w, cx| {
+                let Some(seconds) = key
+                    .and_then(|key| key.parse::<u32>().ok())
+                    .filter(|seconds| COUNTDOWNS.contains(seconds))
+                else {
+                    return;
+                };
+                let mut next = this.settings.clone();
+                next.countdown = seconds;
+                this.save_settings(next, cx);
+            },
+            cx,
+        );
         let params_group = self
             .spot("录制参数", toolbar::group().pt(px(14.)))
             .child(
@@ -2354,27 +2377,9 @@ impl Render for Page {
                     .flex()
                     .flex_wrap()
                     .gap(px(12.))
-                    .child(field(
-                        "帧率",
-                        Self::option_control(
-                            "record-frame-rate",
-                            frame_rate_key(self.settings.frame_rate),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.choose_frame_rate(w, cx))),
-                    ))
-                    .child(field(
-                        "画质",
-                        Self::option_control("record-quality", quality_key(&self.settings.quality))
-                            .on_click(cx.listener(|this, _, w, cx| this.choose_quality(w, cx))),
-                    ))
-                    .child(field(
-                        "倒计时",
-                        Self::option_control(
-                            "record-countdown",
-                            countdown_key(self.settings.countdown),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.choose_countdown(w, cx))),
-                    )),
+                    .child(field("帧率", frame_rate_control))
+                    .child(field("画质", quality_control))
+                    .child(field("倒计时", countdown_control)),
             )
             .child(
                 self.spot("鼠标高亮", toolbar::entry(true))
@@ -2407,13 +2412,13 @@ impl Render for Page {
                 self.spot("系统音量", toolbar::entry(false))
                     .child(icon("\u{e8d6}"))
                     .child(general::label("系统音量", "系统声音增益；100% 为原始音量"))
-                    .child(
-                        Self::option_control(
-                            "record-system-gain",
-                            tr(gain_key(self.settings.audio_system_gain)),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.choose_gain(false, w, cx))),
-                    ),
+                    .child(self.gain_control(
+                        "record-system-gain",
+                        "系统音量",
+                        self.settings.audio_system_gain,
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 self.spot("麦克风", toolbar::entry(false))
@@ -2436,22 +2441,38 @@ impl Render for Page {
                             "选择开始录制时采集的输入设备；默认使用系统默认输入设备"
                         },
                     ))
-                    .child(
-                        Self::option_control_owned("record-mic-device", microphone_label)
-                            .on_click(cx.listener(|this, _, w, cx| this.choose_microphone(w, cx))),
-                    ),
+                    .child(self.picker.button(
+                        "record-mic-device",
+                        tr("麦克风设备").to_owned(),
+                        microphone_label.clone(),
+                        184.,
+                        true,
+                        (!microphone_id.is_empty()).then(|| microphone_id.to_owned()),
+                        move || microphone_choices,
+                        |this, key, _w, cx| {
+                            if this.status.active() {
+                                this.message = Some("正在录制，请先点击停止".to_owned());
+                                cx.notify();
+                                return;
+                            }
+                            let mut next = this.settings.clone();
+                            next.audio_microphone_device_id = key.unwrap_or_default();
+                            this.save_settings(next, cx);
+                        },
+                        cx,
+                    )),
             )
             .child(
                 self.spot("麦克风音量", toolbar::entry(true))
                     .child(icon("\u{e720}"))
                     .child(general::label("麦克风音量", "麦克风增益；100% 为原始音量"))
-                    .child(
-                        Self::option_control(
-                            "record-mic-gain",
-                            tr(gain_key(self.settings.audio_microphone_gain)),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.choose_gain(true, w, cx))),
-                    ),
+                    .child(self.gain_control(
+                        "record-mic-gain",
+                        "麦克风音量",
+                        self.settings.audio_microphone_gain,
+                        true,
+                        cx,
+                    )),
             );
 
         let recovery_section = if !self.status.active() && self.pending_recovery > 0 {

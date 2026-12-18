@@ -78,6 +78,7 @@ mod custom;
 mod about;
 mod battery;
 mod filter_popup;
+pub(crate) use filter_popup::Picker;
 mod general;
 mod output;
 use general::rgb;

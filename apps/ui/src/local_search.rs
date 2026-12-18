@@ -421,6 +421,7 @@ struct PreviewState {
 
 pub(super) struct Search {
     focus: FocusHandle,
+    sort_picker: home::Picker,
     palette: Palette,
     input: Entity<input::TextInput>,
     keyword: String,
@@ -493,6 +494,7 @@ impl Search {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 本地搜索"));
         let palette = Palette::load(w);
+        let sort_picker = home::Picker::new(w, cx);
         let input = input::field(
             cx,
             w,
@@ -532,6 +534,7 @@ impl Search {
             .unwrap_or(0);
         let mut search = Self {
             focus: cx.focus_handle(),
+            sort_picker,
             palette,
             input: input.clone(),
             keyword: String::new(),
@@ -926,6 +929,7 @@ impl Search {
     }
 
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sort_picker.close();
         self.close_preview(cx);
         self.query_task = None;
         if let Some(hwnd) = home::handle(w) {
@@ -960,6 +964,7 @@ impl Search {
     }
 
     fn on_deactivate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sort_picker.close();
         self.close_preview(cx);
         self.query_task = None;
         if let Some(hwnd) = home::handle(w) {
@@ -978,7 +983,7 @@ impl Search {
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).composing() {
+        if self.input.read(cx).composing() || self.sort_picker.is_open() {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -1074,19 +1079,7 @@ impl Search {
         }
     }
 
-    fn select_sort(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let labels: Vec<&str> = search_settings::SORT_MODES
-            .iter()
-            .map(|mode| tr(sort_label(mode)))
-            .collect();
-        let current = search_settings::SORT_MODES
-            .iter()
-            .position(|mode| *mode == self.settings.sort_mode)
-            .unwrap_or(0);
-        let Some(index) = crate::home::toolbar::choose(&labels, current, w) else {
-            return;
-        };
-        let mode = search_settings::SORT_MODES[index];
+    fn set_sort_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         if self.settings.save_sort_mode(mode) {
             self.settings.sort_mode = mode.to_owned();
             self.query_preserving(false, true, cx);
@@ -1910,6 +1903,28 @@ impl Search {
         } else {
             String::new()
         };
+        let sort_mode = self.settings.sort_mode.as_str();
+        let sort_control = self.sort_picker.sort_button(
+            "local-search-sort",
+            format!("{} · {}", tr("排序方式"), tr(sort_label(sort_mode))),
+            tr(sort_field_label(sort_mode)).to_owned(),
+            platform_win::locale::pick(104., 112., 104.),
+            sort_ascending(sort_mode),
+            Some(sort_mode.to_owned()),
+            || {
+                search_settings::SORT_MODES
+                    .iter()
+                    .map(|mode| (Some((*mode).to_owned()), tr(sort_label(mode)).to_owned()))
+                    .collect()
+            },
+            |this, key, w, cx| {
+                if let Some(mode) = key {
+                    this.set_sort_mode(&mode, cx);
+                }
+                w.focus(&this.input.focus_handle(cx), cx);
+            },
+            cx,
+        );
         div()
             .flex_none()
             .h(px(38.))
@@ -1967,56 +1982,7 @@ impl Search {
                     .child(tr("匹配路径"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_match_path(cx))),
             )
-            .child(
-                div()
-                    .id("local-search-sort")
-                    .role(Role::Button)
-                    .aria_label(format!(
-                        "{} · {}",
-                        tr("排序方式"),
-                        tr(sort_label(&self.settings.sort_mode))
-                    ))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.))
-                    .cursor_pointer()
-                    .rounded(px(6.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .text_color(p.muted)
-                    .hover(|d| d.bg(p.hover).text_color(p.text))
-                    .child(tr(sort_field_label(&self.settings.sort_mode)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .font_family("Segoe Fluent Icons")
-                            .text_size(px(7.))
-                            .line_height(px(6.))
-                            .child(
-                                div()
-                                    .text_color(if sort_ascending(&self.settings.sort_mode) {
-                                        p.accent
-                                    } else {
-                                        p.muted.alpha(0.35)
-                                    })
-                                    .child("\u{e70e}"),
-                            )
-                            .child(
-                                div()
-                                    .text_color(if sort_ascending(&self.settings.sort_mode) {
-                                        p.muted.alpha(0.35)
-                                    } else {
-                                        p.accent
-                                    })
-                                    .child("\u{e70d}"),
-                            ),
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| this.select_sort(w, cx))),
-            )
+            .child(sort_control)
             .when(!count_text.is_empty(), |bar| {
                 bar.child(
                     div()
