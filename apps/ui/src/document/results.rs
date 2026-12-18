@@ -110,16 +110,13 @@ impl Document {
         self.list.remeasure_items(index..index + 1);
         cx.notify();
     }
-    fn change_kind(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn change_kind(&mut self, id: usize, kind: usize, cx: &mut Context<Self>) {
         let Some(index) = self.rows.iter().position(|row| row.id == id) else {
             return;
         };
-        let current = self.rows[index].kind_index();
-        let Some(kind) =
-            home::toolbar::choose(&LABELS.map(tr), current, w).filter(|k| *k != current)
-        else {
+        if kind >= KINDS.len() || self.rows[index].kind_index() == kind {
             return;
-        };
+        }
         self.discard_picture(index, cx);
         self.stop_draw();
         let row = &mut self.rows[index];
@@ -356,7 +353,7 @@ impl Document {
             .child(actions)
     }
 
-    fn controls(&self, index: usize, cx: &Context<Self>) -> Div {
+    fn controls(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let row = &self.rows[index];
         let id = row.id;
         let selected = self.selected == Some(id);
@@ -366,19 +363,31 @@ impl Document {
             .when(!selected, |d| {
                 d.opacity(0.).group_hover("doc-block", |d| d.opacity(1.))
             })
-            .child(
-                div()
-                    .id(("block-kind", id))
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded_sm()
-                    .py_1()
-                    .px_2()
-                    .text_size(px(11.))
-                    .child(format!("{} ▾", tr(LABELS[row.kind_index()])))
-                    .on_click(cx.listener(move |this, _, w, cx| this.change_kind(id, w, cx))),
-            );
+            .child(self.picker.button(
+                format!("block-kind-{id}"),
+                tr("块类型").to_owned(),
+                tr(LABELS[row.kind_index()]).to_owned(),
+                platform_win::locale::pick(96., 112., 96.),
+                true,
+                Some(row.kind_index().to_string()),
+                || {
+                    LABELS
+                        .iter()
+                        .enumerate()
+                        .map(|(index, label)| (Some(index.to_string()), tr(*label).to_owned()))
+                        .collect()
+                },
+                move |this, key, _w, cx| {
+                    let Some(kind) = key
+                        .and_then(|key| key.parse::<usize>().ok())
+                        .filter(|kind| *kind < KINDS.len())
+                    else {
+                        return;
+                    };
+                    this.change_kind(id, kind, cx);
+                },
+                cx,
+            ));
         for (key, label, step) in [("block-up", "上移", -1isize), ("block-down", "下移", 1)] {
             let enabled = index.wrapping_add_signed(step) < self.rows.len();
             controls = controls.child(button((key, id), label, enabled).when(enabled, |d| {

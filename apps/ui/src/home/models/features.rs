@@ -25,18 +25,6 @@ fn provider_label(p: &Provider) -> String {
         platform_win::tr_format!("{}（已停用）", "{} (disabled)", "{}（已停用）", p.name)
     }
 }
-pub(super) fn picker(names: &[String], current: usize, w: &Window) -> Option<usize> {
-    if names.is_empty() {
-        return None;
-    }
-    let labels: Vec<_> = names.iter().map(|name| name.replace('&', "&&")).collect();
-    toolbar::choose(
-        &labels.iter().map(String::as_str).collect::<Vec<_>>(),
-        current,
-        w,
-    )
-}
-
 // Repair only existing assignments when a provider or model is deleted.
 // New choices stay in the feature draft until that tab's own save button is used.
 pub(super) fn repair(providers: &[Provider], assignments: &mut Vec<Assignment>) {
@@ -147,62 +135,6 @@ impl Models {
         Ok(())
     }
 
-    fn choose_feature(
-        &mut self,
-        i: usize,
-        provider_menu: bool,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(features) = &mut self.features else {
-            return;
-        };
-        let row = &mut features.rows[i];
-        let Some(current) = features
-            .providers
-            .iter()
-            .position(|p| p.id == row.provider_id)
-        else {
-            return;
-        };
-        if provider_menu {
-            let names = features
-                .providers
-                .iter()
-                .map(provider_label)
-                .collect::<Vec<_>>();
-            let Some(index) = picker(&names, current, w) else {
-                return;
-            };
-            if index == current {
-                return;
-            }
-            let provider = &features.providers[index];
-            row.provider_id.clone_from(&provider.id);
-            row.model = provider
-                .models
-                .iter()
-                .find(|m| available(m, &row.feature))
-                .map(|m| m.id.clone())
-                .unwrap_or_default();
-        } else {
-            let options: Vec<_> = features.providers[current]
-                .models
-                .iter()
-                .filter(|m| available(m, &row.feature))
-                .collect();
-            let names: Vec<_> = options.iter().map(|model| model.name.clone()).collect();
-            let selected = options.iter().position(|m| m.id == row.model).unwrap_or(0);
-            let Some(index) = picker(&names, selected, w) else {
-                return;
-            };
-            row.model.clone_from(&options[index].id);
-        }
-        self.assignments = Some(features.rows.clone());
-        self.notice.clear();
-        cx.notify();
-    }
-
     fn save_features(&mut self) -> Result<(), String> {
         let Some(features) = &self.features else {
             return Ok(());
@@ -243,7 +175,17 @@ impl Models {
 }
 
 impl Features {
-    pub(super) fn view(&self, dirty: bool, cx: &mut Context<Models>) -> Div {
+    pub(super) fn view(
+        &self,
+        dirty: bool,
+        picker: &crate::home::Picker,
+        cx: &mut Context<Models>,
+    ) -> Div {
+        let provider_choices: Vec<(Option<String>, String)> = self
+            .providers
+            .iter()
+            .map(|provider| (Some(provider.id.clone()), provider_label(provider)))
+            .collect();
         let mut table = panel()
             .p_3()
             .child(bold("AI 功能列表"))
@@ -264,7 +206,25 @@ impl Features {
                         m.name.clone()
                     }
                 })
-                .unwrap_or_else(|| tr("该供应商无适用模型").into());
+                .unwrap_or_else(|| tr("该供应商无适用模型").to_owned());
+            let model_options: Vec<(Option<String>, String)> = provider
+                .models
+                .iter()
+                .filter(|model| available(model, &row.feature))
+                .map(|model| {
+                    let label = if model.name.is_empty() {
+                        model.id.clone()
+                    } else {
+                        model.name.clone()
+                    };
+                    (Some(model.id.clone()), label)
+                })
+                .collect();
+            let model_keys: Vec<String> = model_options
+                .iter()
+                .filter_map(|(key, _)| key.clone())
+                .collect();
+            let provider_options = provider_choices.clone();
             table = table.child(
                 line()
                     .border_t_1()
@@ -278,15 +238,82 @@ impl Features {
                             .child(note(caption.hint())),
                     )
                     .child(
-                        select(("provider", i), "供应商", provider_label(provider))
-                            .flex_1()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.choose_feature(i, true, w, cx)
-                            })),
+                        picker
+                            .button(
+                                format!("feature-provider-{i}"),
+                                tr("供应商").to_owned(),
+                                provider_label(provider),
+                                180.,
+                                true,
+                                Some(row.provider_id.clone()),
+                                move || provider_options,
+                                move |this, key, _w, cx| {
+                                    let Some(provider_id) = key else {
+                                        return;
+                                    };
+                                    let rows = {
+                                        let Some(features) = this.features.as_mut() else {
+                                            return;
+                                        };
+                                        let Some(row) = features.rows.get_mut(i) else {
+                                            return;
+                                        };
+                                        let Some(provider) = features
+                                            .providers
+                                            .iter()
+                                            .find(|provider| provider.id == provider_id)
+                                        else {
+                                            return;
+                                        };
+                                        row.provider_id = provider_id;
+                                        row.model = provider
+                                            .models
+                                            .iter()
+                                            .find(|model| available(model, &row.feature))
+                                            .map(|model| model.id.clone())
+                                            .unwrap_or_default();
+                                        features.rows.clone()
+                                    };
+                                    this.assignments = Some(rows);
+                                    this.notice.clear();
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                            .flex_1(),
                     )
-                    .child(select(("model", i), "模型", model).flex_1().on_click(
-                        cx.listener(move |this, _, w, cx| this.choose_feature(i, false, w, cx)),
-                    )),
+                    .child(
+                        picker
+                            .button(
+                                format!("feature-model-{i}"),
+                                tr("模型").to_owned(),
+                                model,
+                                180.,
+                                !model_options.is_empty(),
+                                Some(row.model.clone()),
+                                move || model_options,
+                                move |this, key, _w, cx| {
+                                    let Some(model) = key.filter(|model| model_keys.contains(model)) else {
+                                        return;
+                                    };
+                                    let rows = {
+                                        let Some(features) = this.features.as_mut() else {
+                                            return;
+                                        };
+                                        let Some(row) = features.rows.get_mut(i) else {
+                                            return;
+                                        };
+                                        row.model = model;
+                                        features.rows.clone()
+                                    };
+                                    this.assignments = Some(rows);
+                                    this.notice.clear();
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                            .flex_1(),
+                    ),
             );
         }
         stack()

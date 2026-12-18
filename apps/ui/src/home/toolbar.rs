@@ -58,47 +58,6 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
     }
 }
 
-// Keep names supplied by users (models, providers, tags) out of the catalog.
-pub(super) fn choose_setting(names: &[&str], current: usize, w: &Window) -> Option<usize> {
-    let captions: Vec<_> = names.iter().map(|name| tr(name)).collect();
-    choose(&captions, current, w)
-}
-
-pub(crate) fn choose(names: &[&str], current: usize, w: &Window) -> Option<usize> {
-    let hwnd = handle(w)?;
-    let mut point = Default::default();
-    unsafe {
-        if GetCursorPos(&mut point) == 0 {
-            return None;
-        }
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return None;
-        }
-        for (i, name) in names.iter().enumerate() {
-            let text: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
-            let flags = MF_STRING | if i == current { MF_CHECKED } else { 0 };
-            if AppendMenuW(menu, flags, i + 1, text.as_ptr()) == 0 {
-                DestroyMenu(menu);
-                return None;
-            }
-        }
-        let id = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN,
-            point.x,
-            point.y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        DestroyMenu(menu);
-        (id as usize)
-            .checked_sub(1)
-            .filter(|idx| *idx < names.len())
-    }
-}
-
 impl Home {
     pub(super) fn apply_toolbar(
         &mut self,

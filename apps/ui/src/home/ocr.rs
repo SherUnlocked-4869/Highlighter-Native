@@ -253,7 +253,7 @@ impl Home {
             .child(input)
     }
 
-    fn paddle_rows(&self, options: Options, cx: &Context<Self>) -> Div {
+    fn paddle_rows(&self, options: Options, cx: &mut Context<Self>) -> Div {
         const MODEL: &str = "PaddleOCR v4 中英移动版";
         let (state, detail, color) = match self.capture_form.ocr.runtime {
             OCR_LOADING => ("加载中", "正在加载截图识别模型", 0x52667b),
@@ -265,14 +265,17 @@ impl Home {
             ),
             _ => ("可用", "本地模型资源已就绪", 0x36865e),
         };
-        let model = control("ocr-model", MODEL, false)
-            .aria_label(format!("{} · {}", tr("识别模型"), tr(MODEL)))
-            .justify_between()
-            .gap_2()
-            .child(icon("\u{e70d}").text_size(px(11.)))
-            .on_click(cx.listener(|_, _, w, _| {
-                let _ = toolbar::choose_setting(&[MODEL], 0, w);
-            }));
+        let model = self.picker.button(
+            "ocr-model",
+            tr("识别模型").to_owned(),
+            tr(MODEL).to_owned(),
+            220.,
+            true,
+            Some("0".to_owned()),
+            || vec![(Some("0".to_owned()), tr(MODEL).to_owned())],
+            |_, _, _, _| {},
+            cx,
+        );
         let toggle = |name: &'static str, hint: &'static str, on, hot_start| {
             self.spot(name, entry(false))
                 .child(general::label(name, hint))
@@ -319,7 +322,7 @@ impl Home {
             .child(self.confidence_row(cx))
     }
 
-    fn engine_rows(&self, cx: &Context<Self>) -> Div {
+    fn engine_rows(&self, cx: &mut Context<Self>) -> Div {
         match &self.capture_form.ocr.engine {
             Engine::Unknown | Engine::Checking => group().child(
                 self.spot("运行状态", entry(false))

@@ -83,12 +83,17 @@ impl Wizard {
         true
     }
 
-    pub(super) fn view(&self, w: &Window, cx: &mut Context<Models>) -> (String, Div) {
+    pub(super) fn view(
+        &self,
+        w: &Window,
+        chooser: &crate::home::Picker,
+        cx: &mut Context<Models>,
+    ) -> (String, Div) {
         let title = tr("添加 Coding Plan").to_owned();
         let body = match self {
             Self::Pick(focus) => picker(focus, cx),
             Self::Configure(form) => form.view(cx),
-            Self::Assign(guide) => return guide.view(w, cx),
+            Self::Assign(guide) => return guide.view(w, chooser, cx),
         };
         (
             title,

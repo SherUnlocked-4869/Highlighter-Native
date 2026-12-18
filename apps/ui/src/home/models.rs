@@ -21,6 +21,7 @@ const PROTOCOLS: [(&str, &str); 2] = [
 
 pub(super) struct Models {
     hit: Option<search::Highlight>,
+    picker: filter_popup::Picker,
     receipt: motion::Receipt,
     folded: Option<(String, motion::Pulse)>,
     hit_provider: Option<String>,
@@ -89,32 +90,6 @@ fn bold(text: impl Into<NoteText>) -> Div {
     div()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text.into().0)
-}
-fn select(
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    value: impl Into<gpui::SharedString>,
-) -> Stateful<Div> {
-    line()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(tr(label))
-        .h(px(32.))
-        .rounded_md()
-        .bg(rgb(0xffffff))
-        .border_1()
-        .border_color(rgb(0xd3dfec))
-        .px(px(10.))
-        .cursor_pointer()
-        .hover(|d| d.bg(rgb(0xf2f7ff)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_ellipsis()
-                .child(Into::<gpui::SharedString>::into(value)),
-        )
-        .child(icon("\u{e70d}").text_size(px(10.)))
 }
 fn field(
     label: &'static str,
@@ -217,6 +192,7 @@ impl Models {
     }
 
     pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.picker.close();
         self.clear_hit();
         self.receipt.clear();
         if self.load_error.is_some() {
@@ -242,13 +218,15 @@ impl Models {
         }
         cx.notify();
     }
-    pub(super) fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let picker = filter_popup::Picker::new(w, cx);
         let (saved, load_error) = match ai::models() {
             Ok(settings) => (settings, None),
             Err(error) => (ModelSettings::default(), Some(error)),
         };
         Self {
             hit: None,
+            picker,
             receipt: Default::default(),
             folded: None,
             hit_provider: None,
@@ -440,7 +418,7 @@ impl Models {
                 && let Some(editor) = &card.editor
             {
                 let hit = self.hit.as_ref().filter(|_| self.hit_provider.as_ref() == Some(&card.base.id));
-                item = item.child(enter(editor.view(i, hit, cx), "provider-in", Effect::Section));
+                item = item.child(enter(editor.view(i, hit, &self.picker, cx), "provider-in", Effect::Section));
             }
             view = view.child(item);
         }
@@ -486,7 +464,7 @@ impl Render for Models {
                     .on_click(cx.listener(|this, _, w, cx| this.show(2, w, cx))),
             );
         let content = if let Some(parameters) = &self.parameters {
-            parameters.view(self.hit.as_ref(), cx)
+            parameters.view(self.hit.as_ref(), &self.picker, cx)
         } else if self.cards.is_empty() {
             panel()
                 .p_4()
@@ -498,7 +476,7 @@ impl Render for Models {
                         .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
                 )
         } else if let Some(features) = &self.features {
-            features.view(self.assignments.is_some(), cx)
+            features.view(self.assignments.is_some(), &self.picker, cx)
         } else {
             self.provider_tab(cx)
         };
@@ -519,6 +497,6 @@ impl Render for Models {
                 )
             })
             .children(self.trail.exit(self.dialog.is_some(), 90., rgb(0xffffff)))
-            .when_some(self.dialog.as_ref(), |v, d| v.child(d.view(&self.trail, w, cx)))
+            .when_some(self.dialog.as_ref(), |v, d| v.child(d.view(&self.trail, w, &self.picker, cx)))
     }
 }

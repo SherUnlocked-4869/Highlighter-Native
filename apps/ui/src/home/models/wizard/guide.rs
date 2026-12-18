@@ -59,32 +59,6 @@ impl Models {
         })));
     }
 
-    fn choose_plan_model(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) {
-        let Some(Dialog::Plan(Wizard::Assign(guide))) = &mut self.dialog else {
-            return;
-        };
-        let row = &mut guide.rows[i];
-        let options: Vec<_> = guide
-            .provider
-            .models
-            .iter()
-            .enumerate()
-            .filter(|(_, model)| features::available(model, &row.feature))
-            .collect();
-        let current = options
-            .iter()
-            .position(|(j, _)| Some(*j) == row.model)
-            .unwrap_or(0);
-        let names = options
-            .iter()
-            .map(|(_, model)| model.name.clone())
-            .collect::<Vec<_>>();
-        if let Some(index) = features::picker(&names, current, w) {
-            row.model = Some(options[index].0);
-            cx.notify();
-        }
-    }
-
     fn apply_plan(&mut self, cx: &mut Context<Self>) {
         let Some(Dialog::Plan(Wizard::Assign(guide))) = &mut self.dialog else {
             return;
@@ -134,17 +108,36 @@ impl Models {
 }
 
 impl Guide {
-    pub(super) fn view(&self, w: &Window, cx: &mut Context<Models>) -> (String, Div) {
+    pub(super) fn view(
+        &self,
+        w: &Window,
+        picker: &crate::home::Picker,
+        cx: &mut Context<Models>,
+    ) -> (String, Div) {
         let mut rows = stack()
             .id("plan-features")
             .max_h((w.viewport_size().height - px(276.)).max(px(80.)))
             .overflow_y_scroll()
             .gap(px(0.));
         for (i, row) in self.rows.iter().enumerate() {
+            let allowed_models: Vec<usize> = self
+                .provider
+                .models
+                .iter()
+                .enumerate()
+                .filter(|(_, model)| features::available(model, &row.feature))
+                .map(|(index, _)| index)
+                .collect();
+            let model_options: Vec<(Option<String>, String)> = allowed_models
+                .iter()
+                .map(|index| {
+                    (Some(index.to_string()), self.provider.models[*index].name.clone())
+                })
+                .collect();
             let label = row
                 .model
                 .map(|j| self.provider.models[j].name.clone())
-                .unwrap_or_else(|| tr("无兼容模型").into());
+                .unwrap_or_else(|| tr("无兼容模型").to_owned());
             let toggle = line()
                 .id(("plan-choose", i))
                 .role(Role::Button)
@@ -192,13 +185,36 @@ impl Guide {
                     .border_color(rgb(0xe6edf4))
                     .child(toggle)
                     .child(
-                        select(("plan-model", i), "选择模型", label)
-                            .w(gpui::relative(0.42))
-                            .when(row.model.is_some(), |d| {
-                                d.on_click(cx.listener(move |this, _, w, cx| {
-                                    this.choose_plan_model(i, w, cx)
-                                }))
-                            }),
+                        picker
+                            .button(
+                                format!("plan-model-{i}"),
+                                tr("选择模型").to_owned(),
+                                label,
+                                180.,
+                                row.model.is_some(),
+                                row.model.map(|model| model.to_string()),
+                                move || model_options,
+                                move |this, key, _w, cx| {
+                                    let Some(model) = key
+                                        .and_then(|key| key.parse::<usize>().ok())
+                                        .filter(|model| allowed_models.contains(model))
+                                    else {
+                                        return;
+                                    };
+                                    let Some(Dialog::Plan(Wizard::Assign(guide))) =
+                                        this.dialog.as_mut()
+                                    else {
+                                        return;
+                                    };
+                                    let Some(row) = guide.rows.get_mut(i) else {
+                                        return;
+                                    };
+                                    row.model = Some(model);
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                            .w(gpui::relative(0.42)),
                     ),
             );
         }

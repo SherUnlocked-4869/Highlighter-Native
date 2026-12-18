@@ -25,7 +25,6 @@ enum Removal {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Preview,
-    Versions,
     Copy,
     Address,
     Edit,
@@ -418,6 +417,9 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.filters.is_open() {
+            return;
+        }
         let key = e.keystroke.key.as_str();
         if let Some(p) = self.preview.as_ref() {
             let index = p.index;
@@ -514,42 +516,12 @@ impl Gallery {
                     self.message = "截图文件不存在".into();
                 }
             }
-            Action::Edit | Action::Copy | Action::Preview | Action::Versions => {
+            Action::Edit | Action::Copy | Action::Preview => {
                 let latest = item.version_count() - 1;
-                if action == Action::Versions {
-                    if let Some(index) = Self::choose_version(&item, latest, w) {
-                        self.read_image(item, index, Action::Preview, w, cx);
-                    }
-                } else {
-                    self.read_image(item, latest, action, w, cx);
-                }
+                self.read_image(item, latest, action, w, cx);
             }
         }
         cx.notify();
-    }
-
-    fn choose_version(document: &Item, index: usize, w: &Window) -> Option<usize> {
-        let count = document.version_count();
-        let names = (0..count)
-            .rev()
-            .map(|i| {
-                let v = document.version_at(i).unwrap_or_default();
-                if i + 1 == count {
-                    platform_win::tr_format!(
-                        "版本 {v}（当前）",
-                        "Version {v} (current)",
-                        "版本 {v}（目前）"
-                    )
-                } else if v == 1 {
-                    tr("版本 1（原图）").into()
-                } else {
-                    platform_win::tr_format!("版本 {v}", "Version {v}", "版本 {v}")
-                }
-            })
-            .collect::<Vec<_>>();
-        let labels = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let choice = toolbar::choose(&labels, count - index - 1, w)?;
-        count.checked_sub(choice + 1)
     }
 
     fn change_version(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {

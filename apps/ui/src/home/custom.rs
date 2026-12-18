@@ -320,23 +320,39 @@ impl Home {
                         .child(Editor::field(&e.name)),
                 )
                 .child(
-                    div().child(field_title("思考强度").mb(px(7.))).child(
-                        control(("custom-thinking", i), THINKING[thinking], false)
-                            .w(px(104.))
-                            .h(px(34.))
-                            .justify_between()
-                            .child("⌄")
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(level) = toolbar::choose_setting(&THINKING, thinking, w)
-                                    && let Some(p) = &mut this.prompts
-                                    && let Some(editor) = p.custom.get_mut(i)
-                                {
-                                    editor.thinking = level;
-                                    p.notice = None;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    div().child(field_title("思考强度").mb(px(7.))).child(self.picker.button(
+                        format!("custom-thinking-{i}"),
+                        tr("思考强度").to_owned(),
+                        tr(THINKING[thinking]).to_owned(),
+                        104.,
+                        true,
+                        Some(thinking.to_string()),
+                        move || {
+                            THINKING
+                                .iter()
+                                .enumerate()
+                                .map(|(index, label)| {
+                                    (Some(index.to_string()), tr(*label).to_owned())
+                                })
+                                .collect()
+                        },
+                        move |this, key, _w, cx| {
+                            let Some(level) = key
+                                .and_then(|key| key.parse::<usize>().ok())
+                                .filter(|level| *level < THINKING.len())
+                            else {
+                                return;
+                            };
+                            if let Some(p) = &mut this.prompts
+                                && let Some(editor) = p.custom.get_mut(i)
+                            {
+                                editor.thinking = level;
+                                p.notice = None;
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    )),
                 )
                 .child(
                     control(("custom-delete", i), "删除", false)

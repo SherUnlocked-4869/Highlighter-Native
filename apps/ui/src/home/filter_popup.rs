@@ -4,7 +4,7 @@
 use super::{general::rgb, input};
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, Entity, EntityInputHandler, FocusHandle, Focusable,
-    MouseButton, Pixels, Role, ScrollStrategy, Stateful, Subscription, UniformListScrollHandle,
+    MouseButton, Pixels, Role, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle,
     Window, anchored, deferred, div, point, prelude::*, px, uniform_list,
 };
 use platform_win::locale::pick;
@@ -30,7 +30,7 @@ struct Placement {
 }
 
 struct Menu {
-    id: &'static str,
+    id: SharedString,
     placement: Placement,
     query: String,
     cursor: Key,
@@ -42,9 +42,9 @@ struct Menu {
 pub(crate) struct Picker {
     menu: Session,
     trail: crate::motion::Trail,
-    last: Cell<Option<&'static str>>,
+    last: RefCell<Option<SharedString>>,
     focus: FocusHandle,
-    triggers: RefCell<HashMap<&'static str, FocusHandle>>,
+    triggers: RefCell<HashMap<SharedString, FocusHandle>>,
     search: Entity<input::TextInput>,
     _subscriptions: [Subscription; 3],
 }
@@ -89,7 +89,7 @@ impl Picker {
         Self {
             menu,
             trail: Default::default(),
-            last: Cell::new(None),
+            last: RefCell::new(None),
             focus,
             triggers: RefCell::default(),
             search,
@@ -135,9 +135,9 @@ impl Picker {
 
     /// Build candidates only for the open menu. A refresh can reorder them,
     /// so both the keyboard cursor and the commit callback use stable keys.
-    pub(super) fn button<P: 'static>(
+    pub(crate) fn button<P: 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: String,
         caption: String,
         width: f32,
@@ -158,7 +158,7 @@ impl Picker {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sort_button<P: 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: String,
         caption: String,
         width: f32,
@@ -177,7 +177,7 @@ impl Picker {
     #[allow(clippy::too_many_arguments)]
     fn button_with_indicator<P: 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: String,
         caption: String,
         width: f32,
@@ -188,7 +188,8 @@ impl Picker {
         indicator: Indicator,
         cx: &mut Context<P>,
     ) -> Stateful<Div> {
-        let trigger = self.triggers.borrow_mut().entry(id)
+        let id: SharedString = id.into();
+        let trigger = self.triggers.borrow_mut().entry(id.clone())
             .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
             .clone();
         let expanded = self.menu.borrow().as_ref().is_some_and(|m| m.id == id);
@@ -201,6 +202,7 @@ impl Picker {
         let session = self.menu.clone();
         let button_focus = trigger.clone();
         let panel_focus = self.focus.clone();
+        let prepaint_id = id.clone();
         let base = div()
             .on_children_prepainted(move |children, w, cx| {
                 let Some(bounds) = children.first() else { return };
@@ -212,7 +214,7 @@ impl Picker {
                 // A page scroll, resize or toolbar reflow invalidates the anchor.
                 // Scrolling the list inside the popup leaves this rect unchanged.
                 if expanded && session.borrow().as_ref().is_some_and(|m| {
-                    m.id == id && m.placement != placement
+                    m.id == prepaint_id && m.placement != placement
                 }) {
                     session.borrow_mut().take();
                     let focus = button_focus.clone();
@@ -225,7 +227,7 @@ impl Picker {
                     });
                 }
             })
-            .id(id)
+            .id(id.clone())
             .role(Role::Button)
             .aria_label(format!("{label}，{caption}"))
             .aria_expanded(enabled && expanded)
@@ -256,9 +258,10 @@ impl Picker {
         let search = self.search.clone();
         let current = selected.clone();
         let hit = geometry.clone();
+        let toggle_id = id.clone();
         let toggle = Rc::new(move |keyboard: bool, w: &mut Window, cx: &mut App| {
             let Some(placement) = geometry.get() else { return };
-            if menu.borrow_mut().take().is_some_and(|m| m.id == id) {
+            if menu.borrow_mut().take().is_some_and(|m| m.id == toggle_id) {
                 w.focus(&restore, cx);
             } else {
                 search.update(cx, |field, cx| {
@@ -268,7 +271,7 @@ impl Picker {
                     }
                 });
                 menu.replace(Some(Menu {
-                    id,
+                    id: toggle_id.clone(),
                     placement,
                     query: String::new(),
                     cursor: current.clone(),
@@ -306,17 +309,18 @@ impl Picker {
             if estimate(&caption) > width - 38. {
                 button = button.tooltip(move |_, cx| cx.new(|_| Hint(caption.clone())).into());
             }
-            if self.last.get() == Some(id) && self.menu.borrow().is_none() {
+            if self.last.borrow().as_ref() == Some(&id) && self.menu.borrow().is_none() {
                 button = button.children(self.trail.exit(false, 70., rgb(0xffffff)));
             }
             return button;
         }
-        self.last.set(Some(id));
+        self.last.replace(Some(id.clone()));
         let session = self.menu.clone();
         let restore = trigger.clone();
         let old = selected.clone();
+        let choose_id = id.clone();
         let choose = cx.listener(move |parent, key: &Key, w, cx| {
-            if !session.borrow().as_ref().is_some_and(|m| m.id == id) {
+            if !session.borrow().as_ref().is_some_and(|m| m.id == choose_id) {
                 return;
             }
             session.borrow_mut().take();
@@ -361,7 +365,7 @@ impl Picker {
         }
         let keyboard = m.keyboard;
         let rect = m.placement.trigger;
-        let id = m.id;
+        let id = m.id.clone();
         let scroll = m.scroll.clone();
         drop(session);
 
@@ -532,7 +536,8 @@ impl Picker {
             panel = panel.child(list);
         }
         let panel = super::enter(self.trail.track(panel), "picker-in", super::Effect::Menu);
-        deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(1)
+        // Above page overlays and dialogs (priority 2) because pickers can live inside them.
+        deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(3)
     }
 }
 

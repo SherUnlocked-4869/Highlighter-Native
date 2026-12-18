@@ -117,21 +117,36 @@ impl Page {
                     .flex_col()
                     .gap(px(3.))
                     .child(note(title))
-                    .child(
-                        Self::option_control(id, labels[index])
-                            .w(px(125.))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                let Some(p) = this.player.as_mut() else {
-                                    return;
-                                };
-                                let names = labels.iter().map(|s| tr(s)).collect::<Vec<_>>();
-                                if let Some(i) = toolbar::choose(&names, index, w) {
-                                    setting.set(&mut p.options, i);
-                                    p.changed();
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    .child(self.picker.button(
+                        id,
+                        tr(title).to_owned(),
+                        tr(labels[index]).to_owned(),
+                        125.,
+                        true,
+                        Some(index.to_string()),
+                        move || {
+                            labels
+                                .iter()
+                                .enumerate()
+                                .map(|(i, label)| (Some(i.to_string()), tr(*label).to_owned()))
+                                .collect()
+                        },
+                        move |this, key, _w, cx| {
+                            let Some(index) = key
+                                .and_then(|key| key.parse::<usize>().ok())
+                                .filter(|index| *index < labels.len())
+                            else {
+                                return;
+                            };
+                            let Some(p) = this.player.as_mut() else {
+                                return;
+                            };
+                            setting.set(&mut p.options, index);
+                            p.changed();
+                            cx.notify();
+                        },
+                        cx,
+                    )),
             );
         }
         let dims = o
@@ -207,32 +222,41 @@ impl Page {
                             },
                         )),
                     )
-                    .child(
-                        control(("track-volume", i), volume_key(gain), false)
-                            .tab_index(0)
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                let values = VOLUME_LEVELS
-                                    .iter()
-                                    .map(|v| tr(volume_key(*v)))
-                                    .collect::<Vec<_>>();
-                                let Some(idx) = toolbar::choose(
-                                    &values,
-                                    VOLUME_LEVELS.iter().position(|v| *v == gain).unwrap_or(1),
-                                    w,
-                                ) else {
-                                    return;
-                                };
-                                if let Some(p) = this.player.as_mut() {
-                                    let volume = VOLUME_LEVELS[idx];
-                                    match i {
-                                        1 => p.system_volume = volume,
-                                        2 => p.microphone_volume = volume,
-                                        _ => p.volume = volume,
-                                    }
-                                    this.apply_mix(cx);
-                                }
-                            })),
-                    ),
+                    .child(self.picker.button(
+                        ["track-volume", "track-volume-system", "track-volume-microphone"][i.min(2)],
+                        tr("音量").to_owned(),
+                        tr(volume_key(gain)).to_owned(),
+                        platform_win::locale::pick(104., 132., 104.),
+                        true,
+                        Some(gain.to_string()),
+                        || {
+                            VOLUME_LEVELS
+                                .iter()
+                                .map(|volume| (
+                                    Some(volume.to_string()),
+                                    tr(volume_key(*volume)).to_owned(),
+                                ))
+                                .collect()
+                        },
+                        move |this, key, _w, cx| {
+                            let Some(volume) = key
+                                .and_then(|key| key.parse::<u32>().ok())
+                                .filter(|volume| VOLUME_LEVELS.contains(volume))
+                            else {
+                                return;
+                            };
+                            let Some(p) = this.player.as_mut() else {
+                                return;
+                            };
+                            match i {
+                                1 => p.system_volume = volume,
+                                2 => p.microphone_volume = volume,
+                                _ => p.volume = volume,
+                            }
+                            this.apply_mix(cx);
+                        },
+                        cx,
+                    )),
             );
         }
         panel
@@ -338,28 +362,38 @@ impl Page {
             let percent = field == "frame-padding";
             let suffix = if percent { "%" } else { " px" };
             panel = panel.child(
-                row().child(note(label)).child(
-                    Self::option_control_owned(field, format!("{value}{suffix}"))
-                        .w(px(100.))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let values = (0..=limit)
-                                .map(|n| format!("{n}{suffix}"))
-                                .collect::<Vec<_>>();
-                            let labels = values.iter().map(String::as_str).collect::<Vec<_>>();
-                            if let Some(i) = toolbar::choose(&labels, value as usize, w) {
-                                this.adjust_frame(
-                                    |c| {
-                                        if percent {
-                                            c.padding = i as u32;
-                                        } else {
-                                            c.radius = i as u32;
-                                        }
-                                    },
-                                    cx,
-                                );
-                            }
-                        })),
-                ),
+                row().child(note(label)).child(self.picker.button(
+                    field,
+                    tr(label).to_owned(),
+                    format!("{value}{suffix}"),
+                    100.,
+                    true,
+                    Some(value.to_string()),
+                    move || {
+                        (0..=limit)
+                            .map(|n| (Some(n.to_string()), format!("{n}{suffix}")))
+                            .collect()
+                    },
+                    move |this, key, _w, cx| {
+                        let Some(index) = key
+                            .and_then(|key| key.parse::<u32>().ok())
+                            .filter(|index| *index <= limit)
+                        else {
+                            return;
+                        };
+                        this.adjust_frame(
+                            |c| {
+                                if percent {
+                                    c.padding = index;
+                                } else {
+                                    c.radius = index;
+                                }
+                            },
+                            cx,
+                        );
+                    },
+                    cx,
+                )),
             );
         }
         panel.child(

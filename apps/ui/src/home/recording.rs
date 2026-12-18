@@ -338,6 +338,9 @@ impl Page {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.picker.is_open() {
+            return false;
+        }
         if event.is_held {
             return false;
         }
@@ -1969,10 +1972,6 @@ impl Page {
         search::mark(self.hit.as_ref(), &[label], row)
     }
 
-    fn option_control(id: &'static str, text: &'static str) -> Stateful<Div> {
-        Self::option_control_owned(id, tr(text).to_owned())
-    }
-
     fn gain_control(
         &self,
         id: &'static str,
@@ -2013,42 +2012,6 @@ impl Page {
         )
     }
 
-    fn option_control_owned(
-        id: &'static str,
-        text: impl Into<gpui::SharedString>,
-    ) -> Stateful<Div> {
-        let text = text.into();
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(text.clone())
-            .tab_index(0)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .h(px(if general::compact() { 28. } else { 32. }))
-            .px(px(12.))
-            .rounded(general::edge(6.))
-            .text_size(px(13.))
-            .border_1()
-            .text_color(rgb(0x244362))
-            .bg(rgb(0xfafcfe))
-            .border_color(rgb(0xd7e1ec))
-            .hover(|v| v.bg(rgb(0xe3edf7)))
-            .active(|v| v.bg(gpui::rgb(general::colors().pressed)))
-            .focus_visible(|v| v.border_color(rgb(0x20344a)))
-            .w(px(184.))
-            .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(
-                div()
-                    .flex_none()
-                    .font_family("Segoe Fluent Icons")
-                    .text_size(px(11.))
-                    .child("\u{e70d}"),
-            )
-    }
 }
 
 impl Render for Page {

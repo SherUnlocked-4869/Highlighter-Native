@@ -106,6 +106,7 @@ struct Row {
 }
 struct Document {
     focus: FocusHandle,
+    picker: crate::home::Picker,
     divider: FocusHandle,
     sources: Vec<Source>,
     source: usize,
@@ -181,11 +182,13 @@ impl Document {
         window_frame::install(w, cx, Some("Highlighter 文档识别"));
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        let picker = crate::home::Picker::new(w, cx);
         let full = [0, 0, width, height];
         let pixels = Arc::new(pixels);
         let display = stage::thumbnail(width, height, &pixels, full, 1600);
         Self {
             focus,
+            picker,
             divider: cx.focus_handle().tab_stop(true),
             sources: vec![Source {
                 number: 1,

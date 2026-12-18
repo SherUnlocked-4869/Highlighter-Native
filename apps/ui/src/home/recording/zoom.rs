@@ -56,75 +56,79 @@ impl Page {
                         })),
                 );
             for (kind, label) in [(0usize, "倍率"), (1, "时长")] {
-                tools = tools.child(
-                    control(
-                        (
-                            if kind == 0 {
-                                "zoom-scale"
-                            } else {
-                                "zoom-length"
-                            },
-                            i,
-                        ),
-                        label,
-                        false,
+                let limit = p
+                    .options
+                    .zooms
+                    .get(i + 1)
+                    .map_or(p.duration_ms, |next| next.start);
+                let (mut values, current) = if kind == 0 {
+                    (
+                        (125u64..=300).step_by(5).collect::<Vec<_>>(),
+                        u64::from(z.percent),
                     )
-                    .tab_index(0)
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                } else {
+                    let mut lengths =
+                        vec![600, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 8000, 10000];
+                    lengths.retain(|n| *n <= limit.saturating_sub(z.start));
+                    (lengths, z.end - z.start)
+                };
+                if !values.contains(&current) {
+                    values.push(current);
+                    values.sort_unstable();
+                }
+                let picker_id = if kind == 0 {
+                    format!("zoom-scale-{i}")
+                } else {
+                    format!("zoom-length-{i}")
+                };
+                let caption = if kind == 0 {
+                    format!("{}%", z.percent)
+                } else {
+                    stamp(current)
+                };
+                let allowed = values.clone();
+                tools = tools.child(self.picker.button(
+                    picker_id,
+                    tr(label).to_owned(),
+                    caption,
+                    112.,
+                    true,
+                    Some(current.to_string()),
+                    move || {
+                        values
+                            .into_iter()
+                            .map(|n| {
+                                (
+                                    Some(n.to_string()),
+                                    if kind == 0 { format!("{n}%") } else { stamp(n) },
+                                )
+                            })
+                            .collect()
+                    },
+                    move |this, key, _w, cx| {
+                        let Some(value) = key
+                            .and_then(|key| key.parse::<u64>().ok())
+                            .filter(|value| allowed.contains(value))
+                        else {
+                            return;
+                        };
                         let Some(p) = this.player.as_mut() else {
                             return;
                         };
-                        let limit = p
-                            .options
-                            .zooms
-                            .get(i + 1)
-                            .map_or(p.duration_ms, |n| n.start);
                         let Some(z) = p.options.zooms.get_mut(i) else {
                             return;
                         };
-                        let (mut values, current) = if kind == 0 {
-                            (
-                                (125u64..=300).step_by(5).collect::<Vec<_>>(),
-                                u64::from(z.percent),
-                            )
-                        } else {
-                            let mut lengths =
-                                vec![600, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 8000, 10000];
-                            lengths.retain(|n| *n <= limit.saturating_sub(z.start));
-                            (lengths, z.end - z.start)
-                        };
-                        if !values.contains(&current) {
-                            values.push(current);
-                            values.sort_unstable();
-                        }
-                        let names = values
-                            .iter()
-                            .map(|n| {
-                                if kind == 0 {
-                                    format!("{n}%")
-                                } else {
-                                    stamp(*n)
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        let labels = names.iter().map(String::as_str).collect::<Vec<_>>();
-                        let old = values.iter().position(|n| *n == current).unwrap_or(0);
-                        let Some(choice) = toolbar::choose(&labels, old, w) else {
-                            return;
-                        };
-                        if choice == old {
-                            return;
-                        }
                         if kind == 0 {
-                            z.percent = values[choice] as u32;
+                            z.percent = value as u32;
                         } else {
-                            z.end = z.start + values[choice];
+                            z.end = z.start + value;
                         }
                         let target = z.start + (z.end - z.start) / 2;
                         p.changed();
                         this.zoom_seek(target, cx);
-                    })),
-                );
+                    },
+                    cx,
+                ));
             }
             panel = panel.child(
                 tools

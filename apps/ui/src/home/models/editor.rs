@@ -391,7 +391,13 @@ impl Editor {
         )
     }
 
-    pub(super) fn view(&self, i: usize, hit: Option<&search::Highlight>, cx: &mut Context<Models>) -> Div {
+    pub(super) fn view(
+        &self,
+        i: usize,
+        hit: Option<&search::Highlight>,
+        picker: &crate::home::Picker,
+        cx: &mut Context<Models>,
+    ) -> Div {
         let enabled = ["启用", "停用"];
         let expanded = self.advanced;
         let restore = plans::get(&self.preset_id)
@@ -418,6 +424,11 @@ impl Editor {
                 }
             })
             .collect();
+        let model_ids: Vec<String> = models.iter().map(|model| model.id.clone()).collect();
+        let test_caption = choices
+            .get(selected)
+            .cloned()
+            .unwrap_or_else(|| tr("请先获取或手动添加模型").to_owned());
         let mut view = stack()
             .border_t_1()
             .border_color(rgb(0xe1e7ee))
@@ -425,23 +436,35 @@ impl Editor {
             .child(
                 line()
                     .child(bold("连接设置").flex_1())
-                    .child(
-                        select(
-                            "enabled",
-                            "启用状态",
-                            tr(enabled[usize::from(!self.enabled)]),
-                        )
-                        .w(px(108.))
-                        .on_click(cx.listener(move |this, _, w, cx| {
+                    .child(picker.button(
+                        format!("provider-enabled-{i}"),
+                        tr("启用状态").to_owned(),
+                        tr(enabled[usize::from(!self.enabled)]).to_owned(),
+                        108.,
+                        true,
+                        Some(usize::from(!self.enabled).to_string()),
+                        move || {
+                            enabled
+                                .iter()
+                                .enumerate()
+                                .map(|(index, label)| {
+                                    (Some(index.to_string()), tr(*label).to_owned())
+                                })
+                                .collect()
+                        },
+                        move |this, key, _w, cx| {
+                            let Some(index) = key
+                                .and_then(|key| key.parse::<usize>().ok())
+                                .filter(|index| *index < enabled.len())
+                            else {
+                                return;
+                            };
                             let e = this.editor(i);
-                            if let Some(index) =
-                                toolbar::choose_setting(&enabled, usize::from(!e.enabled), w)
-                            {
-                                e.enabled = index == 0;
-                                cx.notify();
-                            }
-                        })),
-                    )
+                            e.enabled = index == 0;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
                     .child(
                         control("delete", "删除供应商", false)
                             .text_color(rgb(0xc1363a))
@@ -457,16 +480,39 @@ impl Editor {
             .child(setting(
                 "API 协议",
                 "",
-                search::mark(hit, &["API 协议"], select("protocol", "API 协议", PROTOCOLS[self.protocol].1))
-                    .flex_1()
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let e = this.editor(i);
-                        if let Some(index) = toolbar::choose(&PROTOCOLS.map(|p| p.1), e.protocol, w)
-                        {
+                search::mark(
+                    hit,
+                    &["API 协议"],
+                    picker.button(
+                        format!("provider-protocol-{i}"),
+                        tr("API 协议").to_owned(),
+                        PROTOCOLS[self.protocol].1.to_owned(),
+                        188.,
+                        true,
+                        Some(self.protocol.to_string()),
+                        || {
+                            PROTOCOLS
+                                .iter()
+                                .enumerate()
+                                .map(|(index, (_, label))| {
+                                    (Some(index.to_string()), (*label).to_owned())
+                                })
+                                .collect()
+                        },
+                        move |this, key, _w, cx| {
+                            let Some(index) = key
+                                .and_then(|key| key.parse::<usize>().ok())
+                                .filter(|index| *index < PROTOCOLS.len())
+                            else {
+                                return;
+                            };
+                            let e = this.editor(i);
                             e.protocol = index;
                             cx.notify();
-                        }
-                    })),
+                        },
+                        cx,
+                    ),
+                ),
             ))
             .child(setting(
                 "API 密钥",
@@ -498,23 +544,32 @@ impl Editor {
             "",
             line()
                 .flex_1()
-                .child(
-                    select(
-                        "model-picker",
-                        "连接测试模型",
+                .child(picker.button(
+                    format!("provider-test-model-{i}"),
+                    tr("连接测试模型").to_owned(),
+                    test_caption,
+                    220.,
+                    !choices.is_empty(),
+                    Some(selected.to_string()),
+                    move || {
                         choices
-                            .get(selected)
-                            .cloned()
-                            .unwrap_or_else(|| tr("请先获取或手动添加模型").into()),
-                    )
-                    .flex_1()
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if let Some(index) = features::picker(&choices, selected, w) {
-                            this.editor(i).selected = models[index].id.clone();
-                            cx.notify();
-                        }
-                    })),
-                )
+                            .iter()
+                            .enumerate()
+                            .map(|(index, label)| (Some(index.to_string()), label.clone()))
+                            .collect()
+                    },
+                    move |this, key, _w, cx| {
+                        let Some(index) = key
+                            .and_then(|key| key.parse::<usize>().ok())
+                            .filter(|index| *index < model_ids.len())
+                        else {
+                            return;
+                        };
+                        this.editor(i).selected = model_ids[index].clone();
+                        cx.notify();
+                    },
+                    cx,
+                ))
                 .child(
                     control(
                         "connect",

@@ -408,31 +408,44 @@ impl Editor {
                 group()
                     .mb(px(6.))
                     .child(div().flex_1().child(tr("单位")))
-                    .child(
-                        button(
-                            "unit",
-                            if percent {
-                                "百分比  ⌄"
-                            } else {
-                                "像素  ⌄"
-                            },
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(idx) =
-                                home::toolbar::choose(&[tr("像素"), tr("百分比")], usize::from(percent), w)
-                            {
-                                let mut next = this.plan.clone();
-                                for d in 0..2 {
-                                    if next.axis == d || next.axis == 2 {
-                                        next.percent[d] = idx == 1;
-                                        next.step[d] = if idx == 1 { 25. } else { 300. };
-                                    }
-                                }
-                                this.recompute(next, w, cx)
+                    .child(self.picker.button(
+                        "unit",
+                        tr("单位").to_owned(),
+                        if percent {
+                            tr("百分比").to_owned()
+                        } else {
+                            tr("像素").to_owned()
+                        },
+                        112.,
+                        true,
+                        Some(usize::from(percent).to_string()),
+                        || {
+                            vec![
+                                (Some("0".to_owned()), tr("像素").to_owned()),
+                                (Some("1".to_owned()), tr("百分比").to_owned()),
+                            ]
+                        },
+                        move |this, key, w, cx| {
+                            let Some(idx) = key
+                                .and_then(|key| key.parse::<usize>().ok())
+                                .filter(|idx| *idx < 2)
+                            else {
+                                return;
+                            };
+                            if idx == usize::from(this.plan.percent[this.axis()]) {
+                                return;
                             }
-                        })),
-                    ),
+                            let mut next = this.plan.clone();
+                            for d in 0..2 {
+                                if next.axis == d || next.axis == 2 {
+                                    next.percent[d] = idx == 1;
+                                    next.step[d] = if idx == 1 { 25. } else { 300. };
+                                }
+                            }
+                            this.recompute(next, w, cx);
+                        },
+                        cx,
+                    )),
             );
         }
         let field = |entity: &Entity<input::TextInput>| {

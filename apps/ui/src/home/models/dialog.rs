@@ -139,7 +139,13 @@ impl Models {
 }
 
 impl Dialog {
-    pub(super) fn view(&self, trail: &motion::Trail, w: &Window, cx: &mut Context<Models>) -> impl IntoElement + use<> {
+    pub(super) fn view(
+        &self,
+        trail: &motion::Trail,
+        w: &Window,
+        picker: &crate::home::Picker,
+        cx: &mut Context<Models>,
+    ) -> impl IntoElement + use<> {
         let (label, mut body) = match self {
             Self::Add(focus) => {
                 let choices = stack()
@@ -178,7 +184,7 @@ impl Dialog {
                 )
             }
             Self::Import(catalog) => (tr("获取可用模型").to_owned(), catalog.view(w, cx)),
-            Self::Plan(wizard) => wizard.view(w, cx),
+            Self::Plan(wizard) => wizard.view(w, picker, cx),
         };
         body = panel()
             .p(px(18.))
@@ -198,6 +204,7 @@ impl Dialog {
                     ),
             )
             .child(body);
+        let picker_open = picker.is_open();
         let shade = div()
             .id("model-dialog")
             .occlude()
@@ -208,7 +215,10 @@ impl Dialog {
             .justify_center()
             .bg(gpui::rgba(0x13263666))
             .child(trail.track(body))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if picker_open {
+                    return;
+                }
                 if let Some(Dialog::Plan(wizard)) = &this.dialog
                     && wizard.key(event, w, cx)
                 {

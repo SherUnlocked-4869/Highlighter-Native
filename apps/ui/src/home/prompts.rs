@@ -1,7 +1,6 @@
 use platform_win::locale::tr;
 use super::*;
 use crate::ai;
-use toolbar::choose_setting;
 
 pub(super) struct Prompts {
     pub(super) settings: Result<ai::Toolbar, String>,
@@ -210,53 +209,60 @@ impl Home {
                 );
             }
             let enabled = id != 5 || s.follow_up;
-            let button = control(("selection-options", id), names[current], false)
-                .aria_label(tr(label))
-                .w(px(114.))
-                .h(px(if general::compact() { 32. } else { 36. }))
-                .flex_none()
-                .justify_between()
-                .child("⌄")
-                .when(!enabled, |v| {
-                    v.opacity(0.45).cursor(gpui::CursorStyle::Arrow)
-                })
-                .when(enabled, |v| {
-                    v.on_click(cx.listener(move |this, _, w, cx| {
-                        let Some(next) = choose_setting(names, current, w) else {
-                            return;
-                        };
-                        if next == current {
-                            return;
+            let button = self.picker.button(
+                format!("selection-options-{id}"),
+                tr(label).to_owned(),
+                tr(names[current]).to_owned(),
+                platform_win::locale::pick(114., 168., 114.),
+                enabled,
+                Some(current.to_string()),
+                move || {
+                    names
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| (Some(index.to_string()), tr(*name).to_owned()))
+                        .collect()
+                },
+                move |this, key, _w, cx| {
+                    let Some(next) = key
+                        .and_then(|key| key.parse::<usize>().ok())
+                        .filter(|next| *next < names.len())
+                    else {
+                        return;
+                    };
+                    if next == current {
+                        return;
+                    }
+                    if id == 4 {
+                        // Search engine belongs to the explicit editor
+                        // save, unlike the immediately applied selectors.
+                        if let Some(p) = &mut this.prompts {
+                            p.engine = Some(next as u8);
+                            p.notice = None;
+                            cx.notify();
                         }
-                        if id == 4 {
-                            // Search engine belongs to the explicit editor
-                            // save, unlike the immediately applied selectors.
-                            if let Some(p) = &mut this.prompts {
-                                p.engine = Some(next as u8);
-                                p.notice = None;
-                                cx.notify();
-                            }
-                        } else {
-                            this.edit_prompts(
-                                cx,
-                                |v| match id {
-                                    0 => v.translation_thinking = next,
-                                    1 => v.source = next,
-                                    2 => v.target = next,
-                                    3 => v.explanation_thinking = next,
-                                    _ => v.limit = next,
-                                },
-                                match id {
-                                    0 => "翻译思考强度已更新",
-                                    1 => "翻译原语言已更新",
-                                    2 => "翻译目标语言已更新",
-                                    3 => "解释思考强度已更新",
-                                    _ => "追问轮数已更新",
-                                },
-                            );
-                        }
-                    }))
-                });
+                    } else {
+                        this.edit_prompts(
+                            cx,
+                            |v| match id {
+                                0 => v.translation_thinking = next,
+                                1 => v.source = next,
+                                2 => v.target = next,
+                                3 => v.explanation_thinking = next,
+                                _ => v.limit = next,
+                            },
+                            match id {
+                                0 => "翻译思考强度已更新",
+                                1 => "翻译原语言已更新",
+                                2 => "翻译目标语言已更新",
+                                3 => "解释思考强度已更新",
+                                _ => "追问轮数已更新",
+                            },
+                        );
+                    }
+                },
+                cx,
+            );
             group = group.child(
                 self.spot(label, toolbar::entry(true))
                     .child(div().flex_1().min_w_0().child(tr(label)).child(note(hint)))

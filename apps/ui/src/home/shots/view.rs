@@ -210,7 +210,7 @@ impl Gallery {
                                             "版本 {}",
                                             item.version
                                         ))
-                                        .on_click(handler(owner, item, Action::Versions)),
+                                        .on_click(handler(owner, item, Action::Preview)),
                                 )
                             }),
                     ),
@@ -274,7 +274,7 @@ impl Gallery {
         }
         row
     }
-    fn viewer(&self, p: &Preview, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn viewer(&self, p: &Preview, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let v = w.viewport_size();
         let index = p.index;
         let count = p.document.version_count();
@@ -283,6 +283,37 @@ impl Gallery {
             .min(1.)
             .max(0.0001);
         let scale = if p.zoom { 1. } else { fit };
+        let versions: Vec<(Option<String>, String)> = (0..count)
+            .rev()
+            .map(|i| {
+                let version = p.document.version_at(i).unwrap_or_default();
+                let name = if i + 1 == count {
+                    platform_win::tr_format!(
+                        "版本 {version}（当前）",
+                        "Version {version} (current)",
+                        "版本 {version}（目前）"
+                    )
+                } else if version == 1 {
+                    tr("版本 1（原图）").to_owned()
+                } else {
+                    platform_win::tr_format!("版本 {version}", "Version {version}", "版本 {version}")
+                };
+                (Some(i.to_string()), name)
+            })
+            .collect();
+        let version_caption = platform_win::tr_format!(
+            "版本 {}{}",
+            "Version {}{}",
+            "版本 {}{}",
+            p.item.version,
+            if index + 1 == count {
+                tr("（当前）")
+            } else if p.item.version == 1 {
+                tr("（原图）")
+            } else {
+                ""
+            }
+        );
         let capture = div()
             .id("history-image-zoom")
             .flex_none()
@@ -355,35 +386,27 @@ impl Gallery {
                                                 this.change_version(index.saturating_sub(1), w, cx);
                                             })),
                                     )
-                                    .child(
-                                        button("history-version", "")
-                                            .aria_label(tr("选择截图版本"))
-                                            .child(platform_win::tr_format!(
-                                                "版本 {}{}  ▾",
-                                                "Version {}{}  ▾",
-                                                "版本 {}{}  ▾",
-                                                p.item.version,
-                                                if index + 1 == count {
-                                                    tr("（当前）")
-                                                } else if p.item.version == 1 {
-                                                    tr("（原图）")
-                                                } else {
-                                                    ""
-                                                }
-                                            ))
-                                            .on_click(cx.listener(|this, _, w, cx| {
-                                                if !this.busy
-                                                    && let Some(preview) = this.preview.as_ref()
-                                                    && let Some(i) = Self::choose_version(
-                                                        &preview.document,
-                                                        preview.index,
-                                                        w,
-                                                    )
-                                                {
-                                                    this.change_version(i, w, cx);
-                                                }
-                                            })),
-                                    )
+                                    .child(self.filters.button(
+                                        "history-version",
+                                        tr("选择截图版本").to_owned(),
+                                        version_caption,
+                                        platform_win::locale::pick(132., 164., 132.),
+                                        true,
+                                        Some(index.to_string()),
+                                        move || versions,
+                                        move |this, key, w, cx| {
+                                            let Some(next) = key
+                                                .and_then(|key| key.parse::<usize>().ok())
+                                                .filter(|next| *next < count)
+                                            else {
+                                                return;
+                                            };
+                                            if !this.busy {
+                                                this.change_version(next, w, cx);
+                                            }
+                                        },
+                                        cx,
+                                    ))
                                     .child(
                                         button("history-next", "›")
                                             .aria_label(tr("下一版"))

@@ -288,7 +288,7 @@ impl Document {
                 }),
             )
     }
-    pub(super) fn source_pane(&self, extent: f32, available: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn source_pane(&self, extent: f32, available: f32, cx: &mut Context<Self>) -> Div {
         let (width, height) = dimensions(self.displayed);
         let scale = ((extent - 28.) / width as f32)
             .min((available - 64.) / height as f32)

@@ -225,62 +225,58 @@ impl Document {
         }
     }
 
-    pub(super) fn source_picker(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let (title, n) = if self.review {
+    pub(super) fn source_picker(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (title, active) = if self.review {
             (tr("源图"), self.source)
         } else {
             (tr("选区"), self.region)
         };
-        div()
-            .id("pick-source")
-            .cursor_pointer()
-            .flex_none()
-            .px_2()
-            .py_1()
-            .bg(rgb(PAPER))
-            .rounded_sm()
-            .child(format!("{title} {} ▾", n + 1))
-            .on_click(cx.listener(|this, _, w, cx| {
-                let names = if this.review {
-                    this.sources
-                        .iter()
-                        .enumerate()
-                        .map(|(index, image)| {
-                            format!(
-                                "{} {} · {} × {} px",
-                                tr("源图"),
-                                index + 1,
-                                image.width,
-                                image.height
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                } else {
-                    (0..this.regions.len())
-                        .map(|index| this.region_label(index))
-                        .collect()
+        let choices: Vec<(Option<String>, String)> = if self.review {
+            self.sources
+                .iter()
+                .enumerate()
+                .map(|(index, image)| {
+                    (
+                        Some(index.to_string()),
+                        format!(
+                            "{} {} · {} × {} px",
+                            tr("源图"),
+                            index + 1,
+                            image.width,
+                            image.height
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            (0..self.regions.len())
+                .map(|index| (Some(index.to_string()), self.region_label(index)))
+                .collect()
+        };
+        self.picker.button(
+            "pick-source",
+            title.to_owned(),
+            format!("{title} {}", active + 1),
+            116.,
+            true,
+            Some(active.to_string()),
+            move || choices,
+            move |this, key, _w, cx| {
+                let Some(index) = key.and_then(|key| key.parse::<usize>().ok()) else {
+                    return;
                 };
-                let active = if this.review {
-                    this.source
-                } else {
-                    this.region
-                };
-                if let Some(i) = home::toolbar::choose(
-                    &names.iter().map(String::as_str).collect::<Vec<_>>(),
-                    active,
-                    w,
-                )
-                .filter(|&i| i != active && i < names.len())
-                {
-                    if this.review {
-                        this.review_source(i, cx);
-                    } else {
-                        this.set_region(i, cx);
-                        if let Some(index) = this.rows.iter().position(|row| row.region == i) {
-                            this.list.scroll_to_reveal_item(index);
-                        }
+                if this.review {
+                    if index < this.sources.len() && index != this.source {
+                        this.review_source(index, cx);
+                    }
+                } else if index < this.regions.len() && index != this.region {
+                    this.set_region(index, cx);
+                    if let Some(row) = this.rows.iter().position(|row| row.region == index) {
+                        this.list.scroll_to_reveal_item(row);
                     }
                 }
-            }))
+            },
+            cx,
+        )
     }
 }

@@ -87,7 +87,12 @@ impl Parameters {
         w.focus(&input.focus_handle(cx), cx);
     }
 
-    pub(super) fn view(&self, hit: Option<&search::Highlight>, cx: &mut Context<Models>) -> Div {
+    pub(super) fn view(
+        &self,
+        hit: Option<&search::Highlight>,
+        picker: &crate::home::Picker,
+        cx: &mut Context<Models>,
+    ) -> Div {
         let selected = LANGUAGES
             .iter()
             .position(|&l| l == self.saved.target_language)
@@ -119,13 +124,33 @@ impl Parameters {
         content = content
             .child(
                 search::mark(hit, &["默认翻译目标语言"], line()).child(bold("默认翻译目标语言").flex_1()).child(
-                    select("language", "默认翻译目标语言", tr(LANGUAGES[selected]))
-                        .w(px(168.))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(index) = toolbar::choose_setting(&LANGUAGES, selected, w) {
-                                this.apply_defaults(Some(index), cx);
-                            }
-                        })),
+                    picker.button(
+                        "defaults-language",
+                        tr("默认翻译目标语言").to_owned(),
+                        tr(LANGUAGES[selected]).to_owned(),
+                        168.,
+                        true,
+                        Some(selected.to_string()),
+                        move || {
+                            LANGUAGES
+                                .iter()
+                                .enumerate()
+                                .map(|(index, language)| {
+                                    (Some(index.to_string()), tr(*language).to_owned())
+                                })
+                                .collect()
+                        },
+                        move |this, key, _w, cx| {
+                            let Some(index) = key
+                                .and_then(|key| key.parse::<usize>().ok())
+                                .filter(|index| *index < LANGUAGES.len())
+                            else {
+                                return;
+                            };
+                            this.apply_defaults(Some(index), cx);
+                        },
+                        cx,
+                    ),
                 ),
             )
             .child(

@@ -121,6 +121,7 @@ impl Status {
 struct Editor {
     source: Source,
     focus: FocusHandle,
+    picker: crate::home::Picker,
     plan: Plan,
     past: Vec<Plan>,
     future: Vec<Plan>,
@@ -208,6 +209,7 @@ impl Editor {
     fn new(source: Source, w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 智能拆图"));
         let focus = cx.focus_handle();
+        let picker = crate::home::Picker::new(w, cx);
         let amount = input::field(cx, w, "份数或步长", "", 1, String::new());
         let coordinate = input::field(cx, w, "切线坐标", "源图像素", 2, String::new());
         for f in [&amount, &coordinate] {
@@ -218,6 +220,7 @@ impl Editor {
             plan: Plan::new(source.dim, Mode::Smart),
             source,
             focus,
+            picker,
             amount,
             coordinate,
             past: vec![],
@@ -452,7 +455,7 @@ impl Editor {
         }
     }
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() {
+        if self.picker.is_open() || self.locked() {
             return;
         }
         let k = event.keystroke.key.as_str();
