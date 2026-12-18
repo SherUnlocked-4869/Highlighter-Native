@@ -1,7 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+<a id="dropdown-audit-setup"></a>
+## 2026-12-19 00:05 · 全应用下拉框统一并入 0.9.3 x64 Setup
+
+按用户「构建setup安装包」要求制包，版本仍为 0.9.3。未运行测试/CI、未安装或启动应用、未推送。
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-19 00:05` · **34,731,510 字节** · 未签名；SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`，与校验文件一致；ProductVersion 0.9.3 / FileVersion 0.9.3.0。
+- 源码 `9be2401`（程序源码 `e40e16d`，含上节全应用下拉框统一改动）。按锁文件离线 Release 重新编译 `highlighter-native`（2026-12-19 00:04:44，37,908,992 字节，既有 29 条未使用警告、改动文件无新警告）；Cargo 判定 `highlighter-host`、`highlighter-battery`、`selection-toolbar` 与独立工作区 `highlighter-ocr` 为最新，沿用既有 Release 产物；两条 `cargo build --locked --offline --release` 均退出 0。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 成功：7-Zip 解包核对 **16 项载荷哈希** 通过，第三方声明 **294 个 crate、213 份去重文本**，成品摘要与校验文件一致。
+- 制包前已核对 23:35 旧包（34,640,332 字节，SHA-256 `2145be4cb609500d39a0557e57f6f6f39160f7ac2d13ace40643ed2ece0a2442`）与同名校验文件，并原样移存 `dist/history/0.9.3-0375a9d/`（含同名 `.sha256`）。
+- **待确认**　新包未安装、未实机验证；需用户自行安装后确认上节列出的录制剪辑编辑页、模型设置、划词/自定义功能/OCR、截图历史版本、文档识别与智能拆图的下拉框均已与「全部来源」同款并正常交互；既有搜索窗口排序、录制工作台及其他功能实机项仍待逐项确认。
+
 <a id="dropdown-audit"></a>
-## 2026-12-18 · 全应用下拉框统一（源码，未制包）
+## 2026-12-18 · 全应用下拉框统一（源码；后已随 00:05 Setup 入包）
 
 **用户实机反馈**　附图为录屏页面的录制历史编辑页（“录制剪辑”）：导出设置的「MP4 / 原始尺寸 / 标准画质」等触发器样式不一致，点击后仍弹出白色原生系统菜单。用户要求修复该页，并检查其他页面还有哪些下拉框风格未统一，一并修改。版本仍为 0.9.3。
 
