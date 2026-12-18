@@ -4,7 +4,9 @@
 
 ## 新会话从这里接手
 
-**2026-12-18 17:31 · 最新 0.9.3 Windows x64 安装包已生成**　按用户要求用 `98745ff` 制包，包含下文的[外设电量协议合并](progress.md#peripheral-battery-union)、独立读取器及[录屏修复](progress.md#recording-flicker-mp4)。以下「源码未入包」为制包前的历史状态。已核对包内 16 项文件和成品校验值，未启动、安装或读取实机电量。用户自行安装，显示效果和加载速度待反馈。见[最近交付和安装说明](#最近交付和安装说明)。
+**2026-12-18 19:55 · 已修复已安装版的外设电量空白，0.9.3 x64 已重新制包**　用户反馈 17:31 版一个外设都未读出，明确允许本次在副屏实机验证。已复现读取器崩溃，修复后在副屏看到迈从 A7 V2 Ultra+ 和 K87S 的电量，点击后约 0.76 秒两张卡片均已显示，手动刷新可用。DJI 接收器电量接口缺驱动，未修改驱动。详见[实机记录](progress.md#peripheral-battery-repair)和[安装包](#最近交付和安装说明)。未替用户安装，安装后的表现待用户确认。本次授权仅用于此次修复。
+
+**2026-12-18 17:31 · 此前 0.9.3 Windows x64 安装包已归档**　按用户要求用 `98745ff` 制包，包含下文的[外设电量协议合并](progress.md#peripheral-battery-union)、独立读取器及[录屏修复](progress.md#recording-flicker-mp4)。以下「源码未入包」为制包前的历史状态。已核对包内 16 项文件和成品校验值，未启动、安装或读取实机电量。用户自行安装，显示效果和加载速度待反馈。见[最近交付和安装说明](#最近交付和安装说明)。
 
 **2026-12-18 · 外设电量按两仓库并集接入，源码未入包**　用户要求按 Octans 和 X-Battery 支持的设备合并电量读取，保持只读和紧凑圆环。已接入独立的 `highlighter-battery.exe`、分批显示、限时回收和安装脚本。后续获授权集中制包时，同步构建 `highlighter-battery` 的 Release 程序，安装脚本会附带该程序的 GPL 源码及许可。详见[来源、范围及待确认项](progress.md#peripheral-battery-union)。本轮未编译、测试、运行、打包或推送，原 0.9.3 安装包没有这些更改。
 
@@ -637,7 +639,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 17:31** · 未签名，**34,483,280 字节**，SHA-256 `a9fbd33dea9dffbc69b8aa0fc62d0c61b3632b15c4fb1318a4178df6221aeb88`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 19:55** · 未签名，**34,490,000 字节**，SHA-256 `e171b4a05aca0907b4daa5cf39f0a609d5bcf0e514f915c8c3045519280e6085`。
+- 源码 `3c6f707`，包含读取器修复 `5c248dc`。锁定依赖离线构建，随包附带修复后的读取器和对应源码。第三方声明含 294 个 crate、213 份去重文本。通过 `tools/setup/build.ps1 -VerifyPayload` 核对 16 项文件哈希，成品摘要与校验文件一致。副屏验证使用本次 Release 产物，未执行安装程序。用户安装前从托盘退出旧 Native，仍可手动选择目录。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-98745ff/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-98745ff/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 17:31** · 未签名，**34,483,280 字节**，SHA-256 `a9fbd33dea9dffbc69b8aa0fc62d0c61b3632b15c4fb1318a4178df6221aeb88`。
 - 源码 `98745ff`，锁定依赖离线构建宿主、主窗、划词工具栏、外设电量读取器和独立 OCR。随包附带 `highlighter-battery.exe` 和 `battery-source.zip`。第三方声明含 294 个 crate、213 份去重文本。通过 `tools/setup/build.ps1 -VerifyPayload` 核对全部 16 项文件哈希，成品 SHA-256 与校验文件一致。未运行测试、CI、应用或安装程序，未推送。安装前请从托盘退出旧 Native，安装时可手动选择目录。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-7bac605/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-7bac605/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 16:17** · 未签名，**32,884,813 字节**，SHA-256 `c9bba04ed8acf9129db6ce4cf08a39688856e0bca9066ded1cd8d97120d078f2`。
