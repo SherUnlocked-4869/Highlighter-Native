@@ -1,0 +1,19 @@
+[package]
+name = "highlighter-battery"
+version.workspace = true
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+serde_json = "=1.0.157"
+windows = { version = "=0.61.3", features = [
+    "Devices_Bluetooth_Advertisement", "Storage_Streams", "Devices_Power", "System_Power",
+    "Gaming_Input", "Win32_System_WinRT",
+] }
+winapi = { version = "=0.3.9", features = [
+    "winbase", "winerror", "hidpi", "hidclass", "cfgmgr32", "ws2bth", "winsock2",
+] }
+
+[build-dependencies]
+cc = "=1.14.0"
