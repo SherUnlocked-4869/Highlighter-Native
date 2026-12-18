@@ -3,6 +3,8 @@
 //! The recorder runs only in the resident host; UI processes ask for start/stop/status.
 mod wgc;
 mod audio;
+mod projects;
+pub use projects::*;
 use crate::{
     STATE,
     home::{RECORD_STATUS, RECORD_STOP, RECORD_TOGGLE_PAUSE},
@@ -729,24 +731,20 @@ fn session_directory(output: &Path) -> Option<PathBuf> {
 fn discard_session(session_dir: &Path) {
     let _ = fs::remove_dir_all(session_dir);
 }
-fn preserve_session(session_dir: &Path) -> bool {
-    let Some(root) = session_dir.parent().and_then(Path::parent) else {
-        return false;
-    };
+fn preserve_session(session_dir: &Path) -> Option<PathBuf> {
+    let root = session_dir.parent().and_then(Path::parent)?;
     let target_root = root.join(RECOVERY_DIR);
     if fs::create_dir_all(&target_root).is_err() {
-        return false;
+        return None;
     }
-    let Some(name) = session_dir.file_name() else {
-        return false;
-    };
+    let name = session_dir.file_name()?;
     let mut target = target_root.join(name);
     let mut suffix = 1u32;
     while target.exists() {
         target = target_root.join(format!("{}-{suffix}", name.to_string_lossy()));
         suffix += 1;
     }
-    fs::rename(session_dir, &target).is_ok()
+    fs::rename(session_dir, &target).ok().map(|_| target)
 }
 fn read_session_gains(session_dir: &Path) -> (u32, u32) {
     let mut system = 100u32;
@@ -915,15 +913,19 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
         }
     }
     let mut ok = false;
+    let mut used_mask = 0u8;
     if !tracks.is_empty() {
+        let all_mask = tracks.iter().fold(0u8, |mask, track| mask | track.source.bit());
         let _ = fs::remove_file(&output);
         if audio::mux(ffmpeg, &video, &tracks, &output) {
             ok = true;
+            used_mask = all_mask;
         } else if tracks.len() > 1 {
             for track in &tracks {
                 let _ = fs::remove_file(&output);
                 if audio::mux(ffmpeg, &video, std::slice::from_ref(track), &output) {
                     ok = true;
+                    used_mask = track.source.bit();
                     break;
                 }
             }
@@ -935,12 +937,14 @@ fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool
     if !ok {
         let _ = fs::remove_file(&output);
         ok = remux_video(ffmpeg, &video, &output);
+        used_mask = 0;
     }
     if !ok {
         let _ = fs::remove_file(&output);
         return false;
     }
     let _ = fs::write(session_dir.join(RECOVERED_MARKER), output.to_string_lossy().as_bytes());
+    record_recovered_project(session_dir, &output, tracks_from_mask(used_mask));
     true
 }
 /// Recover interrupted session material into new WebM files without
@@ -1140,6 +1144,7 @@ fn spawn_worker(
                         status.error_code = 0;
                         apply_audio(&mut status, audio);
                         recording::set_last_output(&output);
+                        projects::record_completed_project(&output, elapsed, audio, false);
                     }
                     Ok(RecordOutcome::SavedWithError(elapsed, code, audio)) => {
                         status.phase = PHASE_ERROR;
@@ -1147,6 +1152,7 @@ fn spawn_worker(
                         status.error_code = code;
                         apply_audio(&mut status, audio);
                         recording::set_last_output(&output);
+                        projects::record_completed_project(&output, elapsed, audio, true);
                     }
                     Ok(RecordOutcome::Cancelled) => {
                         status.phase = PHASE_IDLE;
@@ -1977,7 +1983,12 @@ fn run_recording(
     if let Some(code) = failure {
         let code = if code == ERROR_ENCODER && disk_failure { ERROR_DISK } else { code };
         if frames_written > 0 {
-            preserve_session(&session_dir);
+            if let Some(session) = preserve_session(&session_dir) {
+                let mask = ready_tracks
+                    .iter()
+                    .fold(0u8, |mask, track| mask | track.source.bit());
+                record_interrupted_project(&session, elapsed, tracks_from_mask(mask));
+            }
         } else {
             discard_session(&session_dir);
         }
@@ -1999,7 +2010,12 @@ fn run_recording(
         return Ok(RecordOutcome::Cancelled);
     }
     if !encoded {
-        preserve_session(&session_dir);
+        if let Some(session) = preserve_session(&session_dir) {
+            let mask = ready_tracks
+                .iter()
+                .fold(0u8, |mask, track| mask | track.source.bit());
+            record_interrupted_project(&session, elapsed, tracks_from_mask(mask));
+        }
         let _ = fs::remove_file(&output);
         return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
     }
@@ -2045,7 +2061,9 @@ fn run_recording(
     } else {
         let _ = fs::remove_file(&output);
         if fs::rename(&video_path, &output).is_err() {
-            preserve_session(&session_dir);
+            if let Some(session) = preserve_session(&session_dir) {
+                record_interrupted_project(&session, elapsed, tracks_from_mask(audio_report.tracks));
+            }
             return Err(ERROR_DISK);
         }
         discard_session(&session_dir);

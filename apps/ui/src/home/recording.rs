@@ -13,8 +13,74 @@ use highlighter_host::{
         QUALITY_LEVELS, countdown_key, frame_rate_key, gain_key, quality_key,
     },
 };
-use std::rc::Rc;
-use std::time::Duration;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct PlayerState {
+    project_id: String,
+    name: String,
+    path: String,
+    duration_ms: u64,
+    position_ms: u64,
+    playing: bool,
+    start_ms: u64,
+    play_started: Option<Instant>,
+    session: Option<host_recording::PlayerSession>,
+    image: Option<Arc<gpui::Image>>,
+    loading: bool,
+    error: Option<String>,
+    bar_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    seeking: bool,
+    last_scrub: Option<Instant>,
+}
+
+fn player_position(player: &PlayerState) -> u64 {
+    if player.playing
+        && let Some(started) = player.play_started
+    {
+        let current = player
+            .start_ms
+            .saturating_add(started.elapsed().as_millis() as u64);
+        if player.duration_ms > 0 {
+            current.min(player.duration_ms)
+        } else {
+            current
+        }
+    } else {
+        player.position_ms
+    }
+}
+fn duration_ms_text(ms: u64) -> String {
+    duration_text((ms / 1000).min(u64::from(u32::MAX)) as u32)
+}
+fn project_status_label(status: &str) -> &'static str {
+    match status {
+        "interrupted" => "录制中断",
+        "recovered" => "已恢复",
+        "legacy" => "历史录制",
+        _ => "已保存",
+    }
+}
+fn project_tracks_text(tracks: &[String]) -> String {
+    if tracks.is_empty() {
+        return tr("无声").to_owned();
+    }
+    tracks
+        .iter()
+        .map(|track| match track.as_str() {
+            "system" => tr("系统声音"),
+            "microphone" => tr("麦克风"),
+            "audio" => tr("音频"),
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
 
 pub(super) struct Page {
     owner: usize,
@@ -31,6 +97,13 @@ pub(super) struct Page {
     recent: Vec<host_recording::RecordedFile>,
     pending_recovery: usize,
     recovery_message: Option<String>,
+    projects: Vec<host_recording::Project>,
+    project_thumbnails: HashMap<String, Option<Arc<gpui::Image>>>,
+    project_thumb_tasks: HashMap<String, gpui::Task<()>>,
+    project_refresh_task: Option<gpui::Task<()>>,
+    confirm_delete: Option<String>,
+    player: Option<PlayerState>,
+    player_tick: Option<gpui::Task<()>>,
     message: Option<String>,
     visible: bool,
     poll_task: Option<gpui::Task<()>>,
@@ -98,6 +171,13 @@ impl Page {
             recent,
             pending_recovery,
             recovery_message: None,
+            projects: Vec::new(),
+            project_thumbnails: HashMap::new(),
+            project_thumb_tasks: HashMap::new(),
+            project_refresh_task: None,
+            confirm_delete: None,
+            player: None,
+            player_tick: None,
             message: None,
             visible: false,
             poll_task: None,
@@ -124,6 +204,7 @@ impl Page {
             }
             self.recent = host_recording::recent_recordings(&self.settings, 6);
             self.pending_recovery = host_recording::recovery_pending(&self.settings);
+            self.refresh_projects(cx);
         }
         self.start_poll(w, cx);
     }
@@ -133,6 +214,8 @@ impl Page {
         self.poll_task = None;
         self.hit_label = None;
         self.hit_pending.set(false);
+        self.player = None;
+        self.player_tick = None;
         cx.notify();
     }
 
@@ -152,6 +235,7 @@ impl Page {
                     this.last_output = recording_settings::last_output();
                     this.recent = host_recording::recent_recordings(&this.settings, 6);
                     this.pending_recovery = host_recording::recovery_pending(&this.settings);
+                    this.refresh_projects(cx);
                 }
                 cx.notify();
             });
@@ -176,6 +260,7 @@ impl Page {
             | "麦克风音量" => "录制参数",
             "实际保留音轨" => "当前状态",
             "中断录制恢复" | "恢复中断录制" => "中断录制恢复",
+            "录制项目" | "内置播放器" | "播放" => "录制项目",
             "录制目标" | "录制目标（显示器）" | "录制窗口" => "录制目标",
             _ => name,
         };
@@ -373,6 +458,8 @@ impl Page {
             return;
         }
         self.recovery_message = None;
+        self.player = None;
+        self.player_tick = None;
         let command = if self.target_window {
             if self.selected_window == 0
                 || !self.windows.iter().any(|window| window.handle == self.selected_window)
@@ -503,6 +590,302 @@ impl Page {
             });
             self.recent = host_recording::recent_recordings(&self.settings, 6);
             self.pending_recovery = host_recording::recovery_pending(&self.settings);
+            self.refresh_projects(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let projects = cx
+                .background_spawn(async move { host_recording::list_projects(&settings) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.projects = projects;
+                cx.notify();
+            });
+        });
+        self.project_refresh_task = Some(task);
+    }
+
+    fn ensure_project_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let mut jobs: Vec<(String, String, u64)> = Vec::new();
+        for project in self.projects.iter().take(24) {
+            if project.missing || project.removed {
+                continue;
+            }
+            let key = format!("{}:{}", project.id, project.path);
+            if self.project_thumbnails.contains_key(&key)
+                || self.project_thumb_tasks.contains_key(&key)
+                || jobs.iter().any(|(queued, _, _)| *queued == key)
+            {
+                continue;
+            }
+            let time = (project.duration_ms / 10).min(5000);
+            jobs.push((key, project.path.clone(), time));
+        }
+        for (key, path, time) in jobs {
+            let task_key = key.clone();
+            let cleanup_key = key.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let bytes = cx
+                    .background_spawn(async move { host_recording::video_thumbnail(&path, time, 160) })
+                    .await;
+                let image = bytes.ok().map(|bytes| {
+                    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+                });
+                let _ = this.update(cx, |this, cx| {
+                    this.project_thumb_tasks.remove(&cleanup_key);
+                    if this.project_thumbnails.len() > 128 {
+                        this.project_thumbnails.clear();
+                    }
+                    this.project_thumbnails.insert(task_key, image);
+                    cx.notify();
+                });
+            });
+            self.project_thumb_tasks.insert(key, task);
+        }
+    }
+
+    fn player_seek_to(&mut self, position_ms: u64, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_mut() else { return };
+        let position = position_ms.min(player.duration_ms);
+        player.session = None;
+        player.position_ms = position;
+        player.start_ms = position;
+        player.play_started = if player.playing { Some(Instant::now()) } else { None };
+        player.image = None;
+        player.loading = true;
+        player.error = None;
+        let path = player.path.clone();
+        match host_recording::start_player(&path, position, 12, 800) {
+            Ok(session) => player.session = Some(session),
+            Err(message) => {
+                player.loading = false;
+                player.playing = false;
+                player.error = Some(tr(message).to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    fn player_open(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.get(index).cloned() else { return };
+        if project.missing || project.removed {
+            self.message = Some(tr("录制文件已缺失").to_owned());
+            cx.notify();
+            return;
+        }
+        self.player = None;
+        self.player_tick = None;
+        self.message = None;
+        self.confirm_delete = None;
+        let mut duration_ms = project.duration_ms;
+        if duration_ms == 0 {
+            duration_ms = host_recording::media_duration_ms(&project.path);
+        }
+        self.player = Some(PlayerState {
+            project_id: project.id,
+            name: project.name,
+            path: project.path,
+            duration_ms,
+            position_ms: 0,
+            playing: false,
+            start_ms: 0,
+            play_started: None,
+            session: None,
+            image: None,
+            loading: true,
+            error: None,
+            bar_bounds: Rc::new(RefCell::new(None)),
+            seeking: false,
+            last_scrub: None,
+        });
+        self.player_seek_to(0, cx);
+        self.start_player_tick(w, cx);
+        cx.notify();
+    }
+
+    fn start_player_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.player_tick.is_some() {
+            return;
+        }
+        let task = cx.spawn_in(w, async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let alive = this.update_in(cx, |this, _w, cx| {
+                let Some(player) = this.player.as_mut() else {
+                    return false;
+                };
+                let mut stop_session = false;
+                if let Some(session) = player.session.as_ref() {
+                    if let Some(bytes) = session.take_latest() {
+                        player.image = Some(Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Png,
+                            bytes,
+                        )));
+                        player.loading = false;
+                        if !player.playing {
+                            stop_session = true;
+                        }
+                    } else if session.finished() {
+                        player.loading = false;
+                        if player.playing {
+                            player.position_ms = player.duration_ms;
+                            player.playing = false;
+                            player.play_started = None;
+                        }
+                        stop_session = true;
+                    }
+                }
+                if stop_session {
+                    player.session = None;
+                }
+                if player.playing
+                    && let Some(started) = player.play_started
+                {
+                    let current = player
+                        .start_ms
+                        .saturating_add(started.elapsed().as_millis() as u64);
+                    if player.duration_ms > 0 && current >= player.duration_ms {
+                        player.position_ms = player.duration_ms;
+                        player.playing = false;
+                        player.play_started = None;
+                        player.session = None;
+                        player.loading = false;
+                    } else {
+                        player.position_ms = current;
+                    }
+                }
+                cx.notify();
+                true
+            });
+            if !matches!(alive, Ok(true)) {
+                break;
+            }
+        });
+        self.player_tick = Some(task);
+    }
+
+    fn player_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else { return };
+        if player.playing {
+            let position = player_position(player);
+            if let Some(player) = self.player.as_mut() {
+                player.position_ms = position;
+                player.playing = false;
+                player.play_started = None;
+                player.session = None;
+                player.loading = false;
+            }
+            cx.notify();
+            return;
+        }
+        let position = if let Some(player) = self.player.as_mut() {
+            if player.duration_ms > 0 && player.position_ms >= player.duration_ms {
+                player.position_ms = 0;
+            }
+            player.playing = true;
+            player.position_ms
+        } else {
+            return;
+        };
+        self.player_seek_to(position, cx);
+        self.start_player_tick(w, cx);
+    }
+
+    fn player_step(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else { return };
+        let current = player_position(player) as i64;
+        let duration = player.duration_ms as i64;
+        let target = (current + delta_ms).clamp(0, duration.max(0)) as u64;
+        self.player_seek_to(target, cx);
+    }
+
+    fn player_scrub_at(&mut self, x: f32, final_seek: bool, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else { return };
+        let Some(bounds) = player.bar_bounds.borrow().clone() else { return };
+        let width = bounds.size.width.as_f32();
+        if width <= 0.0 {
+            return;
+        }
+        if !final_seek
+            && player
+                .last_scrub
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(120))
+        {
+            return;
+        }
+        let ratio = ((x - bounds.origin.x.as_f32()) / width).clamp(0.0, 1.0);
+        let duration = player.duration_ms;
+        if let Some(player) = self.player.as_mut() {
+            player.last_scrub = Some(Instant::now());
+        }
+        self.player_seek_to((f64::from(ratio) * duration as f64).round() as u64, cx);
+    }
+
+    fn player_close(&mut self, cx: &mut Context<Self>) {
+        self.player = None;
+        self.player_tick = None;
+        cx.notify();
+    }
+
+    fn play_project(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.player_open(index, w, cx);
+    }
+    fn reveal_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.get(index) else { return };
+        self.message = host_recording::locate_project(&project.id)
+            .err()
+            .map(|message| tr(message).to_owned());
+        cx.notify();
+    }
+    fn remove_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.get(index) else { return };
+        match host_recording::remove_project(&project.id) {
+            Ok(()) => {
+                self.message = None;
+                self.confirm_delete = None;
+                self.refresh_projects(cx);
+            }
+            Err(message) => self.message = Some(tr(message).to_owned()),
+        }
+        cx.notify();
+    }
+    fn restore_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.get(index) else { return };
+        match host_recording::restore_project(&project.id) {
+            Ok(()) => {
+                self.message = None;
+                self.confirm_delete = None;
+                self.refresh_projects(cx);
+            }
+            Err(message) => self.message = Some(tr(message).to_owned()),
+        }
+        cx.notify();
+    }
+    fn delete_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.get(index) else { return };
+        let id = project.id.clone();
+        if self.confirm_delete.as_deref() != Some(id.as_str()) {
+            self.confirm_delete = Some(id);
+            cx.notify();
+            return;
+        }
+        self.confirm_delete = None;
+        match host_recording::delete_project_media(&id) {
+            Ok(()) => {
+                self.message = None;
+                self.recovery_message = Some(tr("已删除录制素材").to_owned());
+                if self.player.as_ref().is_some_and(|player| player.project_id == id) {
+                    self.player = None;
+                    self.player_tick = None;
+                }
+                self.recent = host_recording::recent_recordings(&self.settings, 6);
+                self.pending_recovery = host_recording::recovery_pending(&self.settings);
+                self.refresh_projects(cx);
+            }
+            Err(message) => self.message = Some(tr(message).to_owned()),
         }
         cx.notify();
     }
@@ -1017,7 +1400,7 @@ impl Render for Page {
 
         let notes_group = toolbar::group().px(px(18.)).py(px(12.))
             .child(tr("首批录制说明"))
-            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目、剪辑导出与音频轨道编辑暂未接入。"))
+            .child(note("当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目历史与内置播放器已接入；时间线剪辑、导出与音频轨道编辑暂未接入。"))
             .child(note("录制中请保持本应用运行；退出托盘宿主前会先结束并保存当前文件。录制期间更改选项只影响下一次录制。"));
 
         let mut recent_list = div().flex().flex_col().gap(px(5.)).py(px(6.));
@@ -1087,6 +1470,402 @@ impl Render for Page {
         } else {
             None
         };
+        self.ensure_project_thumbnails(cx);
+        let player_section = if let Some(player) = self.player.as_ref() {
+            let position = player_position(player);
+            let duration = player.duration_ms.max(1);
+            let fraction = (position as f32 / duration as f32).clamp(0.0, 1.0);
+            let canvas_bounds = player.bar_bounds.clone();
+            let play_label = if player.playing { "暂停" } else { "播放" };
+            let frame = if let Some(image) = player.image.as_ref() {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::img(image.clone())
+                            .max_w_full()
+                            .max_h(px(360.))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                    .into_any_element()
+            } else if player.loading {
+                div()
+                    .h(px(180.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(note("正在加载画面…"))
+                    .into_any_element()
+            } else {
+                div()
+                    .h(px(180.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(note("无画面"))
+                    .into_any_element()
+            };
+            let progress = div()
+                .relative()
+                .w_full()
+                .h(px(18.))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(player) = this.player.as_mut() {
+                            player.seeking = true;
+                        }
+                        this.player_scrub_at(event.position.x.as_f32(), true, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(
+                    |this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if event.dragging()
+                            && this.player.as_ref().is_some_and(|player| player.seeking)
+                        {
+                            this.player_scrub_at(event.position.x.as_f32(), false, cx);
+                        }
+                    },
+                ))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                        if let Some(player) = this.player.as_mut() {
+                            player.seeking = false;
+                        }
+                        this.player_scrub_at(event.position.x.as_f32(), true, cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                        if let Some(player) = this.player.as_mut() {
+                            player.seeking = false;
+                        }
+                        this.player_scrub_at(event.position.x.as_f32(), true, cx);
+                    }),
+                )
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            *canvas_bounds.borrow_mut() = Some(bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .h(px(6.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(rgb(0xd8e4f2)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .h(px(6.))
+                        .w(gpui::relative(fraction))
+                        .rounded_full()
+                        .bg(rgb(0x155fb0)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(fraction))
+                        .top(px(3.))
+                        .ml(px(-6.))
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(rgb(0x155fb0)),
+                );
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(toolbar::heading("内置播放器"))
+                    .child(
+                        self.spot(
+                            "内置播放器",
+                            toolbar::group()
+                                .px(px(18.))
+                                .py(px(12.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(13.))
+                                                .truncate()
+                                                .child(player.name.clone()),
+                                        )
+                                        .child(note(format!(
+                                            "{} / {}",
+                                            duration_ms_text(position),
+                                            duration_ms_text(player.duration_ms)
+                                        ))),
+                                )
+                                .child(frame)
+                                .child(progress)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            control("record-player-play", play_label, true)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, w, cx| {
+                                                    this.player_toggle(w, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            control("record-player-back", "后退 5 秒", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_step(-5000, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            control("record-player-forward", "前进 5 秒", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_step(5000, cx)
+                                                })),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            control("record-player-close", "关闭播放器", false)
+                                                .tab_index(0)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.player_close(cx)
+                                                })),
+                                        ),
+                                )
+                                .when_some(player.error.clone(), |panel, error| {
+                                    panel.child(note(error).text_color(rgb(0xb42318)))
+                                }),
+                        ),
+                    ),
+            )
+        } else {
+            None
+        };
+        let mut project_list = div().flex().flex_col().gap(px(6.)).py(px(6.));
+        if self.projects.is_empty() {
+            project_list = project_list.child(note("尚无录制项目"));
+        }
+        for (index, project) in self.projects.iter().enumerate() {
+            let thumb_key = format!("{}:{}", project.id, project.path);
+            let thumb = self.project_thumbnails.get(&thumb_key).cloned().flatten();
+            let thumb_box = if let Some(image) = thumb {
+                div()
+                    .flex_none()
+                    .w(px(96.))
+                    .h(px(54.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(0xd7e1ec))
+                    .bg(rgb(0x101820))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::img(image)
+                            .size(px(96.))
+                            .h(px(54.))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+            } else {
+                div()
+                    .flex_none()
+                    .w(px(96.))
+                    .h(px(54.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0xd7e1ec))
+                    .bg(rgb(0xf1f5fa))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family("Segoe Fluent Icons")
+                    .text_size(px(20.))
+                    .text_color(rgb(0x486783))
+                    .child("\u{e714}")
+            };
+            let status = tr(project_status_label(&project.status));
+            let mut badges = vec![status.to_owned()];
+            if project.missing {
+                badges.push(tr("文件缺失").to_owned());
+            }
+            if project.removed {
+                badges.push(
+                    if project.missing {
+                        tr("已移除记录（素材已删除）")
+                    } else {
+                        tr("已移除记录（文件保留）")
+                    }
+                    .to_owned(),
+                );
+            }
+            let mut meta_parts = vec![
+                duration_ms_text(project.duration_ms),
+                project_tracks_text(&project.tracks),
+            ];
+            if !project.edits.is_empty() {
+                meta_parts.push(platform_win::tr_format!(
+                    "{n} 条编辑记录",
+                    "{n} edit(s)",
+                    "{n} 筆編輯記錄",
+                    n = project.edits.len()
+                ));
+            }
+            let meta = meta_parts
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let confirm = self.confirm_delete.as_deref() == Some(project.id.as_str());
+            let delete_label = if confirm { "确认删除" } else { "删除素材" };
+            let mut actions = div().flex().flex_none().items_center().gap(px(5.));
+            if !project.missing && !project.removed {
+                actions = actions.child(
+                    control(("project-play", index), "播放", true)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.play_project(index, w, cx)
+                        })),
+                );
+            }
+            if !project.missing {
+                actions = actions.child(
+                    control(("project-locate", index), "定位", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |this, _, _, cx| this.reveal_project(index, cx))),
+                );
+            }
+            if project.removed {
+                actions = actions.child(
+                    control(("project-restore", index), "恢复记录", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |this, _, _, cx| this.restore_project(index, cx))),
+                );
+            } else {
+                actions = actions.child(
+                    control(("project-remove", index), "移除记录", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_project(index, cx))),
+                );
+            }
+            if !project.missing {
+                actions = actions.child(
+                    control(("project-delete", index), delete_label, false)
+                        .tab_index(0)
+                        .on_click(cx.listener(move |this, _, _, cx| this.delete_project(index, cx))),
+                );
+            }
+            project_list = project_list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0xd7e1ec))
+                    .bg(if project.removed { rgb(0xf7f4ef) } else { rgb(0xfafcfe) })
+                    .child(thumb_box)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .truncate()
+                                    .child(project.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(if project.missing || project.removed {
+                                        rgb(0xb42318)
+                                    } else {
+                                        rgb(0x637486)
+                                    })
+                                    .child(badges.join(" · ")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0x637486))
+                                    .child(meta),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(0x8899aa))
+                                    .truncate()
+                                    .child(project.path.clone()),
+                            )
+                            .when(
+                                !project.source_path.is_empty()
+                                    && !project.source_path.eq_ignore_ascii_case(&project.path),
+                                |column| {
+                                    column.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(0x8899aa))
+                                            .truncate()
+                                            .child(format!(
+                                                "{}: {}",
+                                                tr("原素材"),
+                                                project.source_path
+                                            )),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(actions),
+            );
+        }
+        let project_group = self
+            .spot("录制项目", toolbar::group().px(px(18.)).py(px(10.)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(tr("录制项目"))
+                            .child(note("录制项目记录保存在软件数据目录；旧 WebM 会自动登记，可定位、播放、移除记录或删除素材。")),
+                    ),
+            )
+            .child(project_list);
         let recent_group = self
             .spot("最近录制", toolbar::group().px(px(18.)).py(px(10.)))
             .child(
@@ -1120,6 +1899,9 @@ impl Render for Page {
             .child(toolbar::heading("当前状态"))
             .child(status_group)
             .when_some(recovery_section, |page, section| page.child(section))
+            .when_some(player_section, |page, section| page.child(section))
+            .child(toolbar::heading("录制项目"))
+            .child(project_group)
             .child(toolbar::heading("录制目标"))
             .child(target_group)
             .child(toolbar::heading("录制参数"))
