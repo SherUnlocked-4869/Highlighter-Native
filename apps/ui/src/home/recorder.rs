@@ -180,6 +180,7 @@ impl Home {
         } else if self.search.focus_handle(cx).is_focused(w) {
             match key {
                 "escape" => {
+                    if self.editing_video(cx) { w.focus(&self.focus, cx); }
                     self.hits.clear();
                     self.search.update(cx, |field, cx| {
                         let n = field.query().encode_utf16().count();

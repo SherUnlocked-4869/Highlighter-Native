@@ -46,7 +46,7 @@ impl Setting {
             Self::Quality => (
                 "edit-quality",
                 "导出质量",
-                &["标准", "高清", "极高"],
+                &["标准画质", "高质量", "极高画质"],
                 o.quality,
             ),
             Self::Fps => (
@@ -288,7 +288,13 @@ impl Page {
                     } else {
                         0xd7e1ec
                     }))
-                    .child(div().w(px(33.)).h(px(20.)).rounded_sm().bg(rgb(color)))
+                    .child(
+                        div()
+                            .w(px(33.))
+                            .h(px(20.))
+                            .rounded_sm()
+                            .bg(gpui::rgb(color)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.adjust_frame(|c| c.background = i, cx)
                     })),
@@ -458,16 +464,50 @@ impl Page {
         } else {
             "录制剪辑"
         };
+        let identity = if let Some((_, field)) = &self.rename {
+            row()
+                .min_w(px(220.))
+                .flex_1()
+                .child(div().min_w(px(110.)).flex_1().child(field.clone()))
+                .child(
+                    control("name-ok", "保存", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_rename(cx))),
+                )
+                .child(control("name-cancel", "取消", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.rename = None;
+                        cx.notify();
+                    },
+                )))
+                .into_any_element()
+        } else {
+            div()
+                .id("editor-name")
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(tr("重命名"))
+                .cursor_pointer()
+                .flex_1()
+                .min_w(px(140.))
+                .truncate()
+                .text_size(px(16.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(p.name.clone())
+                .hover(|d| d.text_color(rgb(0x155fb0)))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let Some(p) = &this.player else { return };
+                    let f = input::field(cx, w, "项目名称", "项目名称", 0, p.name.clone());
+                    f.update(cx, |field, cx| {
+                        field.compact = true;
+                        field.focus_and_select_all(w, cx);
+                    });
+                    this.rename = Some((p.project_id.clone(), f));
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
         let mut header = row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(140.))
-                    .truncate()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(p.name.clone()),
-            )
+            .child(identity)
             .child(note(status))
             .when(p.dirty.is_some(), |h| {
                 h.child(

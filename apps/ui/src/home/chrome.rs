@@ -90,7 +90,9 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
         .on_click(cx.listener(move |this, _, w, cx| {
             this.cancel_recording(w);
             if close {
-                if this.system.allow_close() {
+                if this.close_video_editor(cx) {
+                    cx.notify();
+                } else if this.system.allow_close() {
                     w.remove_window();
                 } else {
                     cx.notify();

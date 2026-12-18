@@ -169,6 +169,9 @@ fn project_tracks_text(tracks: &[String]) -> String {
         .join(" + ")
 }
 
+pub(super) struct EditorChanged;
+impl gpui::EventEmitter<EditorChanged> for Page {}
+
 pub(super) struct Page {
     owner: usize,
     scroll: gpui::ScrollHandle,
@@ -294,6 +297,10 @@ impl Page {
         }
     }
 
+    pub(super) fn editing(&self) -> bool {
+        self.player.is_some()
+    }
+
     pub(super) fn scroll_handle(&self) -> gpui::ScrollHandle {
         self.scroll.clone()
     }
@@ -304,7 +311,26 @@ impl Page {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.player.is_none() || event.is_held {
+        if event.is_held {
+            return false;
+        }
+        if let Some((_, field)) = &self.rename
+            && field.read(cx).focus_handle(cx).is_focused(w)
+        {
+            if field.read(cx).composing() {
+                return false;
+            }
+            match event.keystroke.key.as_str() {
+                "enter" => self.save_rename(cx),
+                "escape" => {
+                    self.rename = None;
+                    cx.notify();
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if self.player.is_none() {
             return false;
         }
         let modifiers = event.keystroke.modifiers;
@@ -515,12 +541,7 @@ impl Page {
     }
 
     pub(super) fn focus_hit(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        if name == "录屏" {
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-            w.refresh();
-            return;
-        }
-        let target = match name {
+        let mut target = match name {
             "开始录制" | "停止录制" | "开始区域录制" | "当前状态" => "当前状态",
             "打开保存目录" | "保存位置" | "最近保存" => "保存位置",
             "最近录制" | "录制历史" => "录制项目",
@@ -544,6 +565,27 @@ impl Page {
             | "录制模式" => "录制目标",
             _ => name,
         };
+        if target == "内置播放器" && self.player.is_none() {
+            target = "录制项目";
+        }
+        if target != "内置播放器" && self.player.is_some() {
+            if let Some(p) = self.player.as_mut().filter(|p| p.exporting) {
+                p.export_note = Some("请等待导出完成或先取消导出".into());
+                cx.notify();
+                return;
+            }
+            self.player_close(cx);
+            if self.player.is_some() {
+                return;
+            }
+        }
+        if name == "录屏" {
+            self.hit_label = None;
+            self.hit_pending.set(false);
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            w.refresh();
+            return;
+        }
         self.hit_label = Some(target);
         self.hit_pending.set(true);
         cx.notify();
@@ -1327,6 +1369,7 @@ impl Page {
         );
         annotation_input.update(cx, |field, _| field.compact = true);
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.rename = None;
         self.player = Some(PlayerState {
             project_id: project.id,
             name: project.name,
@@ -1380,6 +1423,8 @@ impl Page {
             export_note: None,
             export_task: None,
         });
+        w.focus(&self.focus, cx);
+        cx.emit(EditorChanged);
         self.player_seek_to(trim_start_ms, cx);
         self.start_player_tick(w, cx);
         cx.notify();
@@ -1767,7 +1812,7 @@ impl Page {
         self.player_seek_to(target, cx);
     }
 
-    fn player_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn player_close(&mut self, cx: &mut Context<Self>) {
         self.player_save_edit(cx);
         if let Some(error) = self.player.as_ref().and_then(|p| p.save_error) {
             self.message = Some(error.into());
@@ -1778,8 +1823,42 @@ impl Page {
         self.player = None;
         self.player_tick = None;
         self.message = None;
+        self.rename = None;
+        cx.emit(EditorChanged);
         self.hit_label = Some("录制项目");
         self.hit_pending.set(true);
+        cx.notify();
+    }
+
+    fn save_rename(&mut self, cx: &mut Context<Self>) {
+        let Some((id, field)) = &self.rename else {
+            return;
+        };
+        if field.read(cx).composing() {
+            return;
+        }
+        let name = field.read(cx).query().trim().to_owned();
+        match host_recording::rename_project(id, &name) {
+            Ok(()) => {
+                if let Some(p) = self.player.as_mut().filter(|p| &p.project_id == id) {
+                    p.name.clone_from(&name);
+                    p.error = None;
+                }
+                if let Some(p) = self.projects.iter_mut().find(|p| &p.id == id) {
+                    p.name = name;
+                }
+                self.rename = None;
+                self.message = None;
+                self.refresh_projects(cx);
+            }
+            Err(e) => {
+                if let Some(p) = self.player.as_mut() {
+                    p.error = Some(e.into());
+                } else {
+                    self.message = Some(e.into());
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1846,6 +1925,7 @@ impl Page {
                     self.cancel_player_export();
                     self.player = None;
                     self.player_tick = None;
+                    cx.emit(EditorChanged);
                 }
                 self.pending_recovery = host_recording::recovery_pending(&self.settings);
                 self.refresh_projects(cx);
@@ -1947,6 +2027,15 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor_width = (f32::from(_w.viewport_size().width) - 32.).clamp(300., 1280.);
+        if let Some(p) = &self.player
+            && !self.status.active()
+        {
+            return div()
+                .id("recording-editor")
+                .track_focus(&self.focus)
+                .child(self.editor_panel(p, editor_width, cx));
+        }
         let stoppable = matches!(
             self.status.phase,
             host_recording::PHASE_STARTING
@@ -2151,42 +2240,47 @@ impl Render for Page {
         } else {
             tr("已选设备不可用").to_owned()
         };
-        let params_group = toolbar::group().px(px(18.)).py(px(8.));
+        let field = |label: &'static str, action: Stateful<Div>| {
+            div()
+                .flex_1()
+                .min_w(px(145.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(title(label).mt(px(0.)).mb(px(0.)).text_size(px(13.)))
+                .child(action.w_full())
+        };
         let params_group = self
-            .spot("录制参数", params_group)
+            .spot("录制参数", toolbar::group().pt(px(14.)))
             .child(
-                toolbar::entry(false)
-                    .child(icon("\u{e916}"))
-                    .child(general::label(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .child(field(
                         "帧率",
-                        "录制画面每秒帧数；录制期间更改只影响下次录制",
-                    ))
-                    .child(
                         Self::option_control(
                             "record-frame-rate",
-                            tr(frame_rate_key(self.settings.frame_rate)),
+                            frame_rate_key(self.settings.frame_rate),
                         )
                         .on_click(cx.listener(|this, _, w, cx| this.choose_frame_rate(w, cx))),
-                    ),
-            )
-            .child(
-                toolbar::entry(false)
-                    .child(icon("\u{e9d9}"))
-                    .child(general::label(
-                        "画质",
-                        "标准、高清或极高；更高画质需要更多编码性能",
                     ))
-                    .child(
+                    .child(field(
+                        "画质",
+                        Self::option_control("record-quality", quality_key(&self.settings.quality))
+                            .on_click(cx.listener(|this, _, w, cx| this.choose_quality(w, cx))),
+                    ))
+                    .child(field(
+                        "倒计时",
                         Self::option_control(
-                            "record-quality",
-                            tr(quality_key(&self.settings.quality)),
+                            "record-countdown",
+                            countdown_key(self.settings.countdown),
                         )
-                        .on_click(cx.listener(|this, _, w, cx| this.choose_quality(w, cx))),
-                    ),
+                        .on_click(cx.listener(|this, _, w, cx| this.choose_countdown(w, cx))),
+                    )),
             )
             .child(
-                toolbar::entry(false)
-                    .child(icon("\u{e714}"))
+                toolbar::entry(true)
                     .child(general::label(
                         "鼠标高亮",
                         "录制时在鼠标指针周围绘制高亮光圈；仅影响下一次录制",
@@ -2200,23 +2294,7 @@ impl Render for Page {
                         .tab_index(0)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_cursor_highlight(cx))),
                     ),
-            )
-            .child(
-                toolbar::entry(true)
-                    .child(icon("\u{e823}"))
-                    .child(general::label(
-                        "倒计时",
-                        "点击开始到实际录制前的准备时间；期间可以停止",
-                    ))
-                    .child(
-                        Self::option_control(
-                            "record-countdown",
-                            tr(countdown_key(self.settings.countdown)),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.choose_countdown(w, cx))),
-                    ),
             );
-
         let audio_group = self.spot("声音", toolbar::group())
             .child(
                 toolbar::entry(false)
@@ -2327,7 +2405,7 @@ impl Render for Page {
         let player_section = self
             .player
             .as_ref()
-            .map(|p| self.editor_panel(p, width, cx));
+            .map(|p| self.editor_panel(p, editor_width, cx));
         let page = div()
             .id("recording-workbench")
             .flex()

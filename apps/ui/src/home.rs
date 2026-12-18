@@ -417,13 +417,16 @@ impl Home {
         let owner = cx.weak_entity();
         w.on_window_should_close(cx, move |_, cx| {
             owner.update(cx, |this, cx| {
-                let close = this.system.allow_close();
+                let close = !this.close_video_editor(cx) && this.system.allow_close();
                 if !close { cx.notify(); }
                 close
             }).unwrap_or(true)
         });
         let search = input::field(cx, w, "搜索设置", "搜索设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
+        cx.on_blur(&search.focus_handle(cx), w, |this: &mut Home, _, cx| {
+            if this.editing_video(cx) { cx.notify(); }
+        }).detach();
         let mask = input::field(
             cx,
             w,
@@ -988,6 +991,18 @@ impl Home {
         }
         self.message = message;
     }
+    fn editing_video(&self, cx: &App) -> bool {
+        self.page == 11 && self.video_page.as_ref().is_some_and(|p| p.read(cx).editing())
+    }
+
+    fn close_video_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.editing_video(cx) { return false; }
+        if let Some(p) = &self.video_page {
+            p.update(cx, |p, cx| p.player_close(cx));
+        }
+        true
+    }
+
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.save_style_slider(w, cx);
@@ -1075,6 +1090,7 @@ impl Home {
                 let owner = handle(w).unwrap_or(std::ptr::null_mut());
                 let page = cx.new(|cx| recording::Page::new(w, cx, owner));
                 self.video_scroll = page.read(cx).scroll_handle();
+                cx.subscribe_in(&page, w, |_, _, _: &recording::EditorChanged, _, cx| cx.notify()).detach();
                 self.video_page = Some(page);
             }
             if let Some(page) = &self.video_page {
@@ -1295,21 +1311,22 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.general.apply(w);
-        let heading = tr(PAGES[self.page].0);
+        let editing = self.editing_video(cx);
+        let heading = tr(if editing { "录屏编辑器" } else { PAGES[self.page].0 });
         let usage_overview = self.page == 9 && self.usage.as_ref().is_some_and(|usage| usage.read(cx).hide_heading());
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(px(if self.page == 9 { 1320. } else { 1028. }))
+            .max_w(px(if self.page == 9 || editing { 1320. } else { 1028. }))
             .mx_auto()
             .when(self.page != 6, |v| v.overflow_y_scroll())
             .when(self.page == 6, |v| v.flex().flex_col().overflow_hidden())
             .when_some(self.settings_scroll(), |page, scroll| {
                 page.track_scroll(scroll)
             })
-            .p(px(if self.page == 9 { 18. } else { 24. }));
+            .p(px(if editing { 14. } else if self.page == 9 { 18. } else { 24. }));
         if !usage_overview && self.page != 11 {
             page = page.child(
                 div()
@@ -1354,7 +1371,7 @@ impl Render for Home {
             .capture_key_down(cx.listener(Self::key))
             // A picker or the trend dialog handles Tab first. Otherwise allow
             // traversal of the page's controls, including the chart itself.
-            .when(matches!(self.page, 6 | 9), |v| v.on_key_down(|event, w, cx| {
+            .when(matches!(self.page, 6 | 9 | 11), |v| v.on_key_down(|event, w, cx| {
                 let mods = event.keystroke.modifiers;
                 if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
                     if mods.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
@@ -1362,7 +1379,7 @@ impl Render for Home {
                 }
             }))
             .children(self.general.background())
-            .child(self.sidebar(w, cx))
+            .when(!editing || self.search.focus_handle(cx).is_focused(w), |v| v.child(self.sidebar(w, cx)))
             .child(
                 div()
                     .flex_1()

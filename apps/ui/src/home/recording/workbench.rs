@@ -82,9 +82,18 @@ impl Page {
         }
         if self.settings.audio_microphone {
             let id = &self.settings.audio_microphone_device_id;
-            let name = self.microphones.iter().find(|item| &item.id == id)
+            let name = self
+                .microphones
+                .iter()
+                .find(|item| &item.id == id)
                 .map(|item| item.name.as_str())
-                .unwrap_or_else(|| tr(if id.is_empty() { "默认输入设备" } else { "已选设备不可用" }));
+                .unwrap_or_else(|| {
+                    tr(if id.is_empty() {
+                        "默认输入设备"
+                    } else {
+                        "已选设备不可用"
+                    })
+                });
             sources.push(format!("{} · {name}", tr("麦克风")));
         }
         if sources.len() == 1 {
@@ -424,8 +433,12 @@ impl Page {
             .child(note(meta.join(" · ")))
             .child(note(info.join(" · ")))
             .when(!p.last_export.is_empty(), |panel| {
-                let file = std::path::Path::new(&p.last_export).file_name().unwrap_or_default();
-                panel.child(note(format!("{} · {}", tr("已导出"), file.to_string_lossy())).truncate())
+                let file = std::path::Path::new(&p.last_export)
+                    .file_name()
+                    .unwrap_or_default();
+                panel.child(
+                    note(format!("{} · {}", tr("已导出"), file.to_string_lossy())).truncate(),
+                )
             })
             .child(div().flex_1());
         if let Some((id, field)) = &self.rename
@@ -434,23 +447,8 @@ impl Page {
             return panel.child(field.clone()).child(
                 row()
                     .child(
-                        control(("rename-ok", index), "保存", true).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let Some((id, input)) = &this.rename else {
-                                    return;
-                                };
-                                let name = input.read(cx).query().trim().to_owned();
-                                match host_recording::rename_project(id, &name) {
-                                    Ok(()) => {
-                                        this.rename = None;
-                                        this.message = None;
-                                        this.refresh_projects(cx);
-                                    }
-                                    Err(error) => this.message = Some(error.to_owned()),
-                                }
-                                cx.notify();
-                            },
-                        )),
+                        control(("rename-ok", index), "保存", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_rename(cx))),
                     )
                     .child(
                         control(("rename-no", index), "取消", false).on_click(cx.listener(
