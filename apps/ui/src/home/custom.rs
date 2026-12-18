@@ -1,4 +1,4 @@
-use platform_win::locale::tr;
+use platform_win::locale::{pick, tr};
 use super::*;
 use crate::ai::{CUSTOM_LIMIT, CustomAction, Toolbar};
 use platform_win::selection::Tool;
@@ -221,8 +221,13 @@ impl Home {
                     id: format!("native-{serial:x}-{slot}"),
                     slot,
                     position,
-                    name: "新功能".into(),
-                    prompt: "请根据要求处理这段文字。".into(),
+                    name: pick("新功能", "New action", "新功能").into(),
+                    prompt: pick(
+                        "请根据要求处理这段文字。",
+                        "Process this text as instructed.",
+                        "請依要求處理這段文字。",
+                    )
+                    .into(),
                     enabled: true,
                     thinking: 2,
                 });

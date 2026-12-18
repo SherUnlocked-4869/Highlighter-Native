@@ -1338,7 +1338,7 @@ impl Render for Home {
                                 .p_2()
                                 .rounded_md()
                                 .bg(rgb(0xe3edf9))
-                                .child(tr(message)),
+                                .child(platform_win::locale::tr_error(message)),
                         )
                     })
                     .child(page),

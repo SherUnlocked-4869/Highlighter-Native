@@ -88,13 +88,12 @@ pub(crate) fn install<T: 'static>(
             while rx.recv().await.is_ok() {
                 if view
                     .update_in(cx, |_, w, cx| {
-                        if locale::reload() {
-                            if let Some(title) = title {
-                                w.set_window_title(locale::tr(title));
-                            }
-                            cx.refresh_windows();
-                            cx.notify();
+                        locale::reload();
+                        if let Some(title) = title {
+                            w.set_window_title(locale::tr(title));
                         }
+                        cx.refresh_windows();
+                        cx.notify();
                     })
                     .is_err()
                 {

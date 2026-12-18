@@ -88,6 +88,64 @@ pub fn tr(key: &str) -> &str {
     })
 }
 
+/// Translate an error or status string that may embed runtime values. Exact
+/// table entries win; the few formatted host messages are rebuilt in the
+/// active language so English and Traditional do not fall back to Chinese.
+pub fn tr_error(key: &str) -> String {
+    if let Some(rest) = key
+        .strip_prefix("无法连接模型服务，请检查 API 地址和网络（")
+        .and_then(|s| s.strip_suffix("）"))
+    {
+        return crate::tr_format!(
+            "无法连接模型服务，请检查 API 地址和网络（{rest}）",
+            "Could not reach the model service. Check the API address and network ({rest}).",
+            "無法連線至模型服務，請檢查 API 位址和網路（{rest}）。"
+        );
+    }
+    if let Some(rest) = key
+        .strip_prefix("模型服务返回 HTTP ")
+        .and_then(|s| s.strip_suffix("，请检查协议、模型和请求参数"))
+    {
+        return crate::tr_format!(
+            "模型服务返回 HTTP {rest}，请检查协议、模型和请求参数",
+            "Model service returned HTTP {rest}. Check the protocol, model and request parameters.",
+            "模型服務傳回 HTTP {rest}，請檢查協定、模型和請求參數。"
+        );
+    }
+    if let Some(rest) = key
+        .strip_prefix("请为“")
+        .and_then(|s| s.strip_suffix("”填写提示词，最多 6000 个字符"))
+    {
+        return crate::tr_format!(
+            "请为“{rest}”填写提示词，最多 6000 个字符",
+            "Enter a prompt for “{rest}” (up to 6,000 characters).",
+            "請為「{rest}」填寫提示詞，最多 6000 個字元。"
+        );
+    }
+    if let Some(rest) = key.strip_prefix("无法读取 Codex 会话文件: ") {
+        return crate::tr_format!(
+            "无法读取 Codex 会话文件: {rest}",
+            "Could not read the Codex session file: {rest}",
+            "無法讀取 Codex 工作階段檔案：{rest}"
+        );
+    }
+    if let Some(rest) = key.strip_prefix("无法解压 Codex 会话文件: ") {
+        return crate::tr_format!(
+            "无法解压 Codex 会话文件: {rest}",
+            "Could not decompress the Codex session file: {rest}",
+            "無法解壓縮 Codex 工作階段檔案：{rest}"
+        );
+    }
+    if let Some(rest) = key.strip_prefix("无法读取 Codex 会话索引: ") {
+        return crate::tr_format!(
+            "无法读取 Codex 会话索引: {rest}",
+            "Could not read the Codex session index: {rest}",
+            "無法讀取 Codex 工作階段索引：{rest}"
+        );
+    }
+    tr(key).to_owned()
+}
+
 /// Original config.usage.* keys carry their zh-CN, English and Traditional
 /// columns in one table. Callers that display an original key use this helper
 /// because simplified mode normally treats the key itself as the caption.

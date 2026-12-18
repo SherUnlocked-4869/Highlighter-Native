@@ -175,7 +175,7 @@ impl Usage {
     }
 
     pub(super) fn load_error_page(&mut self, cx: &mut Context<Self>) -> Div {
-        let body = self.load_error.clone().unwrap_or_else(|| u("config.usage.state.error-body"));
+        let body = self.load_error.as_deref().map(platform_win::locale::tr_error).unwrap_or_else(|| u("config.usage.state.error-body"));
         div().w_full().flex().flex_col().gap(px(12.)).child(self.coverage_card(cx, false)).child(self.error_card(body.clone(), cx))
     }
 
@@ -248,7 +248,7 @@ impl Usage {
         if !disabled {
             for status in &self.sources {
                 if let Some(error) = &status.last_error {
-                    inner = inner.child(div().text_size(px(11.)).text_color(rgb(0xb42318)).child(error.clone()));
+                    inner = inner.child(div().text_size(px(11.)).text_color(rgb(0xb42318)).child(platform_win::locale::tr_error(error)));
                 }
             }
         }
@@ -266,7 +266,7 @@ impl Usage {
             meta = meta.child(uf("config.usage.coverage.retention", &[("months", "24".to_owned())]));
             meta = meta.child(uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]));
             meta = meta.child(uf("config.usage.coverage.timezone", &[("zone", husage::time::local_time_zone_label())]));
-            if let Some(message) = &self.message && self.scanning { meta = meta.child(tr(message).to_owned()); }
+            if let Some(message) = &self.message && self.scanning { meta = meta.child(platform_win::locale::tr_error(message)); }
             meta = meta.child(div().flex_1()).child(button("usage-clear", u("config.usage.clear"), false, !self.scanning).on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
             inner = inner.child(meta);
             if self.scanning {
@@ -316,7 +316,7 @@ impl Usage {
         let Some(store) = self.store.clone() else { return; };
         match store.clear_usage() {
             Ok(()) => { self.message = Some(u("config.usage.clear-done")); self.summary = None; self.daily = None; self.breakdown_scope = None; self.heatmap = None; self.dismiss_detail(); self.reload_queries(cx); }
-            Err(error) => { self.message = Some(format!("{}：{}", u("config.usage.clear-failed"), tr(error.message()))); }
+            Err(error) => { self.message = Some(platform_win::tr_format!("{}：{}", "{}: {}", "{}：{}", u("config.usage.clear-failed"), platform_win::locale::tr_error(error.message()))); }
         }
         cx.notify();
     }
@@ -335,7 +335,7 @@ impl Usage {
             root = root.child(div().text_size(px(12.)).text_color(muted()).child(u(key)));
         }
         if let Some(message) = &self.message.clone() {
-            root = root.child(div().text_size(px(11.5)).text_color(muted()).child(tr(message).to_owned()));
+            root = root.child(div().text_size(px(11.5)).text_color(muted()).child(platform_win::locale::tr_error(message)));
         }
         let mut dashboard = div().flex().flex_col().gap(px(10.)).w_full().min_w_0();
         dashboard = dashboard.child(self.kpi_grid(w, cx));
@@ -1083,7 +1083,7 @@ impl Usage {
         };
         let Some(store) = self.store.clone() else { return; };
         if let Err(error) = store.update(|data| { data.prices = validated.clone(); Ok(()) }) {
-            self.message = Some(tr(error.message()).to_owned());
+            self.message = Some(error.message().to_owned());
             cx.notify();
             return;
         }
@@ -1194,12 +1194,11 @@ impl Usage {
     fn export_report(&mut self, w: &mut Window, cx: &mut Context<Self>, json: bool) {
         let Some(store) = self.store.clone() else { return; };
         let spec = match self.make_spec() { Ok(spec) => spec, Err(_) => { self.message = Some(u(RANGE_INVALID)); cx.notify(); return; } };
-        let data = match store.load() { Ok(data) => data, Err(error) => { self.message = Some(tr(error.message()).to_owned()); cx.notify(); return; } };
+        let data = match store.load() { Ok(data) => data, Err(error) => { self.message = Some(error.message().to_owned()); cx.notify(); return; } };
         let report = match husage::exchange::build_report(&data, &spec, env!("CARGO_PKG_VERSION"), Self::now()) {
             Ok(report) => report,
             Err(error) => {
-                let message = error.message();
-                self.message = Some(tr(&message).to_owned());
+                self.message = Some(error.message());
                 cx.notify();
                 return;
             },
@@ -1235,7 +1234,7 @@ impl Usage {
         let Some(store) = self.store.clone() else { return; };
         match husage::exchange::preview_import(&store, &text) {
             Ok(preview) => { self.import_text = Some(text); self.import_preview = Some(preview); self.import_error = None; }
-            Err(error) => { let message = error.message(); self.import_preview = None; self.import_text = Some(text); self.import_error = Some(tr(&message).to_owned()); }
+            Err(error) => { let message = error.message(); self.import_preview = None; self.import_text = Some(text); self.import_error = Some(message); }
         }
         cx.notify();
     }
@@ -1255,7 +1254,7 @@ impl Usage {
                 self.import_text = None; self.import_preview = None; self.import_error = None;
                 self.reload_queries(cx);
             }
-            Err(error) => { let message = error.message(); let message = tr(&message).to_owned(); self.import_error = Some(message.clone()); self.message = Some(message); }
+            Err(error) => { let message = error.message(); self.import_error = Some(message.clone()); self.message = Some(message); }
         }
         cx.notify();
     }
@@ -1271,7 +1270,7 @@ impl Usage {
             .child(div().text_size(px(10.5)).text_color(muted()).child(u("config.usage.dashboard.snapshots-note")));
         let mut body = div().flex().flex_col().gap(px(6.)).w_full().mt(px(8.));
         if let Some(error) = &self.import_error {
-            body = body.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(error.clone()));
+            body = body.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(platform_win::locale::tr_error(error)));
         }
         if let Some(preview) = &self.import_preview {
             let sources = preview.sources.iter().map(|s| UsageSource::parse(s).map(|v| v.label().to_owned()).unwrap_or_else(|| s.clone())).collect::<Vec<_>>().join(", ");

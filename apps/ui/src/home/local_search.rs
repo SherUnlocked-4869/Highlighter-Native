@@ -9,6 +9,7 @@ use std::rc::Rc;
 struct DraftCategory {
     id: String,
     original_label: String,
+    default_text: String,
     label: Entity<input::TextInput>,
     rule: Entity<input::TextInput>,
 }
@@ -23,6 +24,7 @@ pub(super) struct Page {
     checking: bool,
     task: Option<gpui::Task<()>>,
     next_custom: u32,
+    language: platform_win::locale::Language,
     message: Option<String>,
     hit_label: Option<&'static str>,
     hit_pending: Rc<std::cell::Cell<bool>>,
@@ -59,6 +61,7 @@ impl Page {
             checking: false,
             task: None,
             next_custom: 1,
+            language: platform_win::locale::current(),
             message: None,
             hit_label: None,
             hit_pending: Rc::new(std::cell::Cell::new(false)),
@@ -76,7 +79,7 @@ impl Page {
         self.categories.clear();
         for (index, category) in categories.iter().enumerate() {
             let label_text = tr(&category.label).to_owned();
-            let label = input::field(cx, w, "名称", "名称", index as isize, label_text);
+            let label = input::field(cx, w, "名称", "名称", index as isize, label_text.clone());
             label.update(cx, |field, _| field.compact = true);
             let rule = input::field(
                 cx,
@@ -90,6 +93,7 @@ impl Page {
             self.categories.push(DraftCategory {
                 id: category.id.clone(),
                 original_label: category.label.clone(),
+                default_text: label_text,
                 label,
                 rule,
             });
@@ -97,6 +101,25 @@ impl Page {
     }
 
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let language = platform_win::locale::current();
+        if language != self.language {
+            self.language = language;
+            for category in &mut self.categories {
+                if category.original_label.is_empty() {
+                    continue;
+                }
+                let next = tr(&category.original_label).to_owned();
+                if next != category.default_text
+                    && category.label.read(cx).query() == category.default_text
+                {
+                    let len = category.label.read(cx).query().encode_utf16().count();
+                    category.label.update(cx, |field, cx| {
+                        field.replace_text_in_range(Some(0..len), &next, w, cx);
+                    });
+                }
+                category.default_text = next;
+            }
+        }
         self.refresh_status(w, cx);
     }
 
@@ -164,7 +187,7 @@ impl Page {
                 }
                 self.message = None;
             }
-            None => self.message = Some(tr("无法保存本地搜索设置").to_owned()),
+            None => self.message = Some("无法保存本地搜索设置".to_owned()),
         }
         cx.notify();
     }
@@ -189,7 +212,7 @@ impl Page {
             }
             _ => false,
         };
-        self.message = (!ok).then(|| tr("无法保存本地搜索设置").to_owned());
+        self.message = (!ok).then(|| "无法保存本地搜索设置".to_owned());
         cx.notify();
     }
 
@@ -215,6 +238,7 @@ impl Page {
         self.categories.push(DraftCategory {
             id,
             original_label: String::new(),
+            default_text: String::new(),
             label,
             rule,
         });
@@ -240,7 +264,7 @@ impl Page {
             cleaned.push(Category { id: category.id.clone(), label: stored_label, rule });
         }
         if cleaned.is_empty() {
-            self.message = Some(tr("至少保留一个分类").to_owned());
+            self.message = Some("至少保留一个分类".to_owned());
             cx.notify();
             return;
         }
@@ -249,9 +273,9 @@ impl Page {
                 self.settings.categories = saved.clone();
                 self.rebuild_drafts(w, cx, &saved);
                 w.focus(&self.focus, cx);
-                self.message = Some(tr("分类已保存").to_owned());
+                self.message = Some("分类已保存".to_owned());
             }
-            None => self.message = Some(tr("无法保存本地搜索设置").to_owned()),
+            None => self.message = Some("无法保存本地搜索设置".to_owned()),
         }
         cx.notify();
     }
@@ -263,9 +287,9 @@ impl Page {
                 self.settings.categories = saved.clone();
                 self.rebuild_drafts(w, cx, &saved);
                 w.focus(&self.focus, cx);
-                self.message = Some(tr("已恢复默认分类").to_owned());
+                self.message = Some("已恢复默认分类".to_owned());
             }
-            None => self.message = Some(tr("无法保存本地搜索设置").to_owned()),
+            None => self.message = Some("无法保存本地搜索设置".to_owned()),
         }
         cx.notify();
     }
@@ -564,7 +588,7 @@ impl Render for Page {
             .child(toolbar::heading("搜索分类"))
             .child(category_group)
             .when_some(self.message.clone(), |page, message| {
-                page.child(div().px(px(4.)).child(note(message)))
+                page.child(div().px(px(4.)).child(note(tr(&message).to_owned())))
             })
             .when(
                 self.status.as_ref().is_some_and(|status| !status.running) && !self.checking,

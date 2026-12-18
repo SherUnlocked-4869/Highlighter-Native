@@ -372,7 +372,7 @@ impl Models {
 impl Render for Models {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.load_error {
-            return row().child(note(tr(error).to_owned()).flex_1()).child(
+            return row().child(note(platform_win::locale::tr_error(error)).flex_1()).child(
                 control("reload-models", "重新加载", false).on_click(cx.listener(
                     |this, _, w, cx| {
                         *this = Self::new(w, cx);
@@ -424,7 +424,7 @@ impl Render for Models {
             .child(content)
             .when(!self.notice.is_empty(), |v| {
                 v.child(
-                    note(tr(&self.notice).to_owned())
+                    note(platform_win::locale::tr_error(&self.notice))
                         .p_2()
                         .bg(rgb(0xe3edf9))
                         .rounded_md(),

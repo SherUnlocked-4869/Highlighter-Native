@@ -260,7 +260,7 @@ impl Home {
         let busy = form.busy || self.system.pending;
         let (state, detail) = match form.status {
             None => ("正在读取…", String::new()),
-            Some(Status::Error(reason)) => ("启动或停止失败", tr(reason).to_owned()),
+            Some(Status::Error(reason)) => ("启动或停止失败", platform_win::locale::tr_error(reason)),
             Some(status) => {
                 let mut detail = form.endpoint();
                 if matches!(status, Status::Running { lan: true, .. }) {

@@ -388,12 +388,16 @@ fn preview_reason(reason: Option<&str>) -> String {
 }
 fn translate_search_error(message: &str) -> String {
     if let Some(rest) = message.strip_prefix("Everything 查询失败：") {
-        return format!("{}：{rest}", tr("查询失败"));
+        return platform_win::tr_format!(
+            "查询失败：{rest}",
+            "Query failed: {rest}",
+            "查詢失敗：{rest}"
+        );
     }
     if message.starts_with("Everything 返回了无法解析的结果：") {
         return tr("查询失败").to_owned();
     }
-    tr(message).to_owned()
+    platform_win::locale::tr_error(message)
 }
 
 struct PreviewState {

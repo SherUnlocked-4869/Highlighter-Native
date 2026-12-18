@@ -70,7 +70,7 @@ impl State {
         );
         if let Some(reason) = self.disabled {
             label.push_str(" · ");
-            label.push_str(tr(reason));
+            label.push_str(&platform_win::locale::tr_error(reason));
         }
         Some((label, self.disabled.is_none()))
     }

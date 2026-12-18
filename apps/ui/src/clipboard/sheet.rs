@@ -359,7 +359,7 @@ impl Panel {
                     .text_size(px(11.5))
                     .line_height(px(19.))
                     .when(self.sheet.load.is_some(), |d| d.child(tr("正在读取…")))
-                    .when_some(self.sheet.error, |d, reason| d.child(tr(reason)))
+                    .when_some(self.sheet.error, |d, reason| d.child(platform_win::locale::tr_error(reason)))
                     .when(!self.sheet.text.is_empty(), |d| {
                         d.child(self.selectable(cx))
                     }),

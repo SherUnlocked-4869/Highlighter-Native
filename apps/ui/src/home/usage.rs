@@ -315,7 +315,7 @@ impl Usage {
             Ok(data) => data,
             Err(error) => {
                 self.dismiss_detail();
-                self.load_error = Some(tr(error.message()).to_owned());
+                self.load_error = Some(error.message().to_owned());
                 self.loaded = true;
                 return;
             }
@@ -496,7 +496,7 @@ impl Usage {
                         let error = reports.iter().find_map(|r| r.error.clone());
                         if let Some(error) = error { this.message = Some(error); }
                     }
-                    Err(error) => { this.message = Some(tr(error.message()).to_owned()); }
+                    Err(error) => { this.message = Some(error.message().to_owned()); }
                 }
                 this.reload_queries(cx);
                 if this.visible { this.schedule_auto(w, cx); }
@@ -547,18 +547,18 @@ impl Usage {
                 self.custom_range = Some((range.from, range.to));
                 self.period = Period::Custom;
                 self.custom_error = None;
-                self.message = Some(tr("config.usage.range.applied").to_owned());
+                self.message = Some("已切换到自定义区间".to_owned());
                 self.reload_queries(cx);
             }
             Err(error) => {
-                let key = match error {
-                    RangeError::Invalid => RANGE_INVALID,
-                    RangeError::Order => RANGE_ORDER,
-                    RangeError::Future => RANGE_FUTURE,
-                    RangeError::Span => RANGE_SPAN,
+                let (key, message) = match error {
+                    RangeError::Invalid => (RANGE_INVALID, "请选择有效的开始与结束日期"),
+                    RangeError::Order => (RANGE_ORDER, "开始日期不能晚于结束日期"),
+                    RangeError::Future => (RANGE_FUTURE, "不能选择未来日期"),
+                    RangeError::Span => (RANGE_SPAN, "区间跨度不能超过 800 天"),
                 };
                 self.custom_error = Some(key);
-                self.message = Some(tr(key).to_owned());
+                self.message = Some(message.to_owned());
                 self.period = Period::Last7;
                 self.custom_range = None;
                 self.reload_queries(cx);

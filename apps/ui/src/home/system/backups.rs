@@ -123,8 +123,10 @@ fn legacy_preview_card(info: &LegacyPreview) -> Div {
         .border_color(rgb(0xe0e6ee))
         .bg(rgb(0xf7f9fc))
         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("原版备份预览（ZIP）")))
-        .child(note(format!(
+        .child(note(platform_win::tr_format!(
             "{} · 共 {} 项：支持 {} 张截图（{}），冲突 {}，跳过 {}",
+            "{} · {} entries: {} screenshots supported ({}), {} conflicts, {} skipped",
+            "{} · 共 {} 項：支援 {} 張截圖（{}），衝突 {}，略過 {}",
             info.path.display(),
             info.entries,
             info.supported,
@@ -135,17 +137,18 @@ fn legacy_preview_card(info: &LegacyPreview) -> Div {
     if info.encrypted {
         card = card.child(note(tr("包含加密条目，需要原版密码的条目已跳过。")));
     }
+    let separator = platform_win::locale::pick("、", ", ", "、");
     if !info.supported_names.is_empty() {
-        card = card.child(note(format!("{}：{}", tr("将导入"), info.supported_names.join("、"))));
+        card = card.child(note(format!("{}：{}", tr("将导入"), info.supported_names.join(separator))));
     }
     if !info.conflict_names.is_empty() {
-        card = card.child(note(format!("{}：{}", tr("冲突跳过"), info.conflict_names.join("、"))).text_color(rgb(0xc17e21)));
+        card = card.child(note(format!("{}：{}", tr("冲突跳过"), info.conflict_names.join(separator))).text_color(rgb(0xc17e21)));
     }
     for (reason, count) in &info.reasons {
         card = card.child(note(format!("{}：{} × {count}", tr("跳过原因"), tr(reason))));
     }
     if !info.skipped_names.is_empty() {
-        card = card.child(note(format!("{}：{}", tr("跳过示例"), info.skipped_names.join("、"))));
+        card = card.child(note(format!("{}：{}", tr("跳过示例"), info.skipped_names.join(separator))));
     }
     if info.supported == 0 {
         card = card.child(note(if info.conflicts > 0 {

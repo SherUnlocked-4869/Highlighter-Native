@@ -216,7 +216,7 @@ impl Guide {
             .child(rows)
             .child(note("Coding Plan 有额度窗口限制，建议只把常用功能切过来。"))
             .when(!self.error.is_empty(), |v| {
-                v.child(note(tr(&self.error).to_owned()).text_color(rgb(0xb33d31)))
+                v.child(note(platform_win::locale::tr_error(&self.error)).text_color(rgb(0xb33d31)))
             })
             .child(
                 line()

@@ -131,7 +131,7 @@ impl Form {
                 .child(readonly("API 地址", self.plan.url))
                 .child(readonly("API 协议", "openai-chat")))
             .child(note("保存时自动验证连接并获取实时模型目录。获取失败时仍保存内置模型清单。Coding Plan 通常有额度窗口限制。"))
-            .when(!self.error.is_empty(), |d| d.child(note(tr(&self.error).to_owned()).text_color(rgb(0xb33d31))))
+            .when(!self.error.is_empty(), |d| d.child(note(platform_win::locale::tr_error(&self.error)).text_color(rgb(0xb33d31))))
             .child(line().justify_end()
                 .child(control("plan-back", "返回", false)
                     .when(self.pending, |d| d.opacity(0.5))
@@ -290,7 +290,7 @@ impl Models {
                 this.saved = saved;
                 this.notice = match warning {
                     Some(reason) => {
-                        let reason = tr(&reason);
+                        let reason = platform_win::locale::tr_error(&reason);
                         platform_win::tr_format!(
                             "已添加 {name}，使用内置模型清单。{reason}",
                             "Added {name} with the built-in model list. {reason}",

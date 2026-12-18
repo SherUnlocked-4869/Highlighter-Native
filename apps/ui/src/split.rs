@@ -112,7 +112,7 @@ impl Status {
             Self::Interrupted(reason, written, remaining) => tr_format!(
                 "{}，已写 {written} 张，待补 {remaining} 张",
                 "{} · {written} written, {remaining} remaining",
-                "{}，已寫入 {written} 張，待補 {remaining} 張", tr(reason)
+                "{}，已寫入 {written} 張，待補 {remaining} 張", platform_win::locale::tr_error(reason)
             ),
         }
     }

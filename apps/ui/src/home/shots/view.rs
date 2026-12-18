@@ -406,7 +406,7 @@ impl Gallery {
                                 }
                             )
                         } else {
-                            tr(&self.message).to_owned()
+                            platform_win::locale::tr_error(&self.message)
                         })),
                 );
         gpui::deferred(
@@ -611,7 +611,7 @@ impl Render for Gallery {
                 )
             })
             .when(!self.message.is_empty(), |v| {
-                v.child(note(tr(&self.message).to_owned()))
+                v.child(note(platform_win::locale::tr_error(&self.message)))
             });
         div()
             .relative()

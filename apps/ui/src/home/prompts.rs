@@ -95,7 +95,7 @@ impl Home {
         let s = match &p.settings {
             Ok(s) => s,
             Err(e) => {
-                return page.child(row().child(note(e.clone()).flex_1()).child(
+                return page.child(row().child(note(platform_win::locale::tr_error(e)).flex_1()).child(
                     control("reload-prompts", "重新加载", false).on_click(cx.listener(
                         |this, _, w, cx| {
                             this.prompts = Some(Prompts::new(w, cx));
@@ -302,7 +302,7 @@ impl Home {
             )
             .children(p.notice.iter().map(|message| match message {
                 Ok(text) => note(*text),
-                Err(error) => note(tr(error).to_owned()).text_color(rgb(0xad342f)),
+                Err(error) => note(platform_win::locale::tr_error(error)).text_color(rgb(0xad342f)),
             }))
             .child(
                 control("save-selection", "保存划词工具设置", true).on_click(cx.listener(

@@ -356,7 +356,7 @@ impl Page {
 
     fn refresh_monitors(&mut self, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
@@ -376,9 +376,9 @@ impl Page {
             if let Some(saved) = self.settings.save_changes(updated) {
                 self.settings = saved;
                 self.message = (!previous.is_empty() && !self.selected.is_empty())
-                    .then(|| tr("显示器不可用，已选择主显示器").to_owned());
+                    .then(|| "显示器不可用，已选择主显示器".to_owned());
             } else {
-                self.message = Some(tr("无法保存录屏设置").to_owned());
+                self.message = Some("无法保存录屏设置".to_owned());
             }
         } else {
             self.message = None;
@@ -392,14 +392,14 @@ impl Page {
                 self.settings = saved;
                 self.message = None;
             }
-            None => self.message = Some(tr("无法保存录屏设置").to_owned()),
+            None => self.message = Some("无法保存录屏设置".to_owned()),
         }
         cx.notify();
     }
 
     fn select_display(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
@@ -411,14 +411,14 @@ impl Page {
             self.settings.last_display_id = self.selected.clone();
             self.message = None;
         } else {
-            self.message = Some(tr("无法保存录屏设置").to_owned());
+            self.message = Some("无法保存录屏设置".to_owned());
         }
         cx.notify();
     }
 
     fn refresh_windows(&mut self, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
@@ -432,7 +432,7 @@ impl Page {
 
     fn select_target(&mut self, window: bool, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
@@ -447,7 +447,7 @@ impl Page {
 
     fn select_window(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
@@ -517,7 +517,7 @@ impl Page {
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("已有录制正在进行").to_owned());
+            self.message = Some("已有录制正在进行".to_owned());
             cx.notify();
             return;
         }
@@ -528,21 +528,21 @@ impl Page {
             if self.selected_window == 0
                 || !self.windows.iter().any(|window| window.handle == self.selected_window)
             {
-                self.message = Some(tr("请先选择要录制的窗口").to_owned());
+                self.message = Some("请先选择要录制的窗口".to_owned());
                 cx.notify();
                 return;
             }
             RECORD_START_WINDOW | ((self.selected_window as usize) << 8)
         } else {
             if self.monitors.is_empty() || self.selected.is_empty() {
-                self.message = Some(tr("显示器列表暂不可用").to_owned());
+                self.message = Some("显示器列表暂不可用".to_owned());
                 cx.notify();
                 return;
             }
             let mut next = self.settings.clone();
             next.last_display_id = self.selected.clone();
             if self.settings.save_changes(next.clone()).is_none() {
-                self.message = Some(tr("无法保存录屏设置").to_owned());
+                self.message = Some("无法保存录屏设置".to_owned());
                 cx.notify();
                 return;
             }
@@ -553,13 +553,13 @@ impl Page {
         if answer == 0 {
             self.refresh_status(cx);
             self.message = Some(if self.status.active() {
-                tr("已有录制正在进行").to_owned()
+                "已有录制正在进行".to_owned()
             } else if self.status.phase == host_recording::PHASE_ERROR
                 && self.status.error_code != 0
             {
-                tr(host_recording::error_key(self.status.error_code)).to_owned()
+                host_recording::error_key(self.status.error_code).to_owned()
             } else {
-                tr("录制状态不可用").to_owned()
+                "录制状态不可用".to_owned()
             });
         } else {
             self.message = None;
@@ -581,7 +581,7 @@ impl Page {
         }
         let answer = Home::request_from(self.owner as HWND, RECORD_STOP);
         if answer == 0 {
-            self.message = Some(tr("录制状态不可用").to_owned());
+            self.message = Some("录制状态不可用".to_owned());
         } else {
             self.status.phase = host_recording::PHASE_STOPPING;
             self.message = None;
@@ -598,7 +598,7 @@ impl Page {
         }
         let answer = Home::request_from(self.owner as HWND, RECORD_TOGGLE_PAUSE);
         if answer == 0 {
-            self.message = Some(tr("录制状态不可用").to_owned());
+            self.message = Some("录制状态不可用".to_owned());
         } else {
             self.status = host_recording::unpack(answer);
             self.status_known = true;
@@ -609,20 +609,20 @@ impl Page {
 
     fn recover_recordings(&mut self, cx: &mut Context<Self>) {
         if self.status.active() {
-            self.message = Some(tr("正在录制，请先点击停止").to_owned());
+            self.message = Some("正在录制，请先点击停止".to_owned());
             cx.notify();
             return;
         }
         let answer = Home::request_from(self.owner as HWND, RECORD_RECOVER);
         if answer == 0 {
             self.recovery_message = None;
-            self.message = Some(tr("无法恢复中断录制（请确认未在录制且已安装 FFmpeg）").to_owned());
+            self.message = Some("无法恢复中断录制（请确认未在录制且已安装 FFmpeg）".to_owned());
         } else {
             let recovered = (answer >> 8) & 0xff;
             let failed = (answer >> 16) & 0xff;
             self.message = None;
             self.recovery_message = Some(if recovered == 0 && failed == 0 {
-                tr("没有待恢复的中断录制").to_owned()
+                "没有待恢复的中断录制".to_owned()
             } else if failed == 0 {
                 platform_win::tr_format!(
                     "已恢复 {n} 个中断录制",
@@ -728,7 +728,7 @@ impl Page {
             Err(message) => {
                 player.loading = false;
                 player.playing = false;
-                player.error = Some(tr(message).to_owned());
+                player.error = Some(message.to_owned());
             }
         }
         cx.notify();
@@ -737,7 +737,7 @@ impl Page {
     fn player_open(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.projects.get(index).cloned() else { return };
         if project.missing || project.removed {
-            self.message = Some(tr("录制文件已缺失").to_owned());
+            self.message = Some("录制文件已缺失".to_owned());
             cx.notify();
             return;
         }
@@ -939,9 +939,9 @@ impl Page {
                 if let Some(project) = self.projects.iter_mut().find(|project| project.id == player.project_id) {
                     project.edits.push(edit);
                 }
-                tr("编辑记录已保存（原片未修改）").to_owned()
+                "编辑记录已保存（原片未修改）".to_owned()
             }
-            Err(message) => tr(message).to_owned(),
+            Err(message) => message.to_owned(),
         };
         if let Some(player) = self.player.as_mut() {
             player.export_note = Some(saved);
@@ -959,7 +959,7 @@ impl Page {
             return;
         }
         if player.duration_ms == 0 || player.trim_end_ms <= player.trim_start_ms {
-            player.export_note = Some(tr("裁剪范围无效").to_owned());
+            player.export_note = Some("裁剪范围无效".to_owned());
             cx.notify();
             return;
         }
@@ -992,7 +992,7 @@ impl Page {
                         Ok(output) => {
                             format!("{}: {}", tr("已导出"), output.display())
                         }
-                        Err(message) => tr(message).to_owned(),
+                        Err(message) => message.to_owned(),
                     });
                 }
                 cx.notify();
@@ -1086,7 +1086,7 @@ impl Page {
         let Some(project) = self.projects.get(index) else { return };
         self.message = host_recording::locate_project(&project.id)
             .err()
-            .map(|message| tr(message).to_owned());
+            .map(str::to_owned);
         cx.notify();
     }
     fn remove_project(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1097,7 +1097,7 @@ impl Page {
                 self.confirm_delete = None;
                 self.refresh_projects(cx);
             }
-            Err(message) => self.message = Some(tr(message).to_owned()),
+            Err(message) => self.message = Some(message.to_owned()),
         }
         cx.notify();
     }
@@ -1109,7 +1109,7 @@ impl Page {
                 self.confirm_delete = None;
                 self.refresh_projects(cx);
             }
-            Err(message) => self.message = Some(tr(message).to_owned()),
+            Err(message) => self.message = Some(message.to_owned()),
         }
         cx.notify();
     }
@@ -1125,7 +1125,7 @@ impl Page {
         match host_recording::delete_project_media(&id) {
             Ok(()) => {
                 self.message = None;
-                self.recovery_message = Some(tr("已删除录制素材").to_owned());
+                self.recovery_message = Some("已删除录制素材".to_owned());
                 if self.player.as_ref().is_some_and(|player| player.project_id == id) {
                     self.player = None;
                     self.player_tick = None;
@@ -1134,7 +1134,7 @@ impl Page {
                 self.pending_recovery = host_recording::recovery_pending(&self.settings);
                 self.refresh_projects(cx);
             }
-            Err(message) => self.message = Some(tr(message).to_owned()),
+            Err(message) => self.message = Some(message.to_owned()),
         }
         cx.notify();
     }
@@ -1144,14 +1144,14 @@ impl Page {
             return;
         }
         let answer = Home::request_from(self.owner as HWND, RECORD_SHOW_BAR);
-        self.message = (answer == 0).then(|| tr("录制状态不可用").to_owned());
+        self.message = (answer == 0).then(|| "录制状态不可用".to_owned());
         cx.notify();
     }
 
     fn open_directory(&mut self, cx: &mut Context<Self>) {
         match host_recording::open_output_dir(&self.settings) {
             Ok(()) => self.message = None,
-            Err(message) => self.message = Some(tr(message).to_owned()),
+            Err(message) => self.message = Some(message.to_owned()),
         }
         cx.notify();
     }
@@ -1161,7 +1161,7 @@ impl Page {
         let path = file.path.to_string_lossy().into_owned();
         self.message = highlighter_host::local_search::open_path(&path)
             .err()
-            .map(|message| tr(message).to_owned());
+            .map(str::to_owned);
         cx.notify();
     }
 
@@ -1999,7 +1999,7 @@ impl Render for Page {
                                     )))
                                 })
                                 .when_some(player.export_note.clone(), |panel, message| {
-                                    panel.child(note(message))
+                                    panel.child(note(platform_win::locale::tr_error(&message)))
                                 })
                                 .child(note("播放器快捷键：空格 播放/暂停 · ←/→ 后退/前进 5 秒 · Esc 关闭播放器。仅响应上述允许动作，不采集输入内容。"))
                                 .child(
@@ -2038,7 +2038,7 @@ impl Render for Page {
                                         ),
                                 )
                                 .when_some(player.error.clone(), |panel, error| {
-                                    panel.child(note(error).text_color(rgb(0xb42318)))
+                                    panel.child(note(platform_win::locale::tr_error(&error)).text_color(rgb(0xb42318)))
                                 }),
                         ),
                     ),
@@ -2270,10 +2270,10 @@ impl Render for Page {
             .track_focus(&self.focus)
             .child(note("先选择显示器或窗口、帧率、画质、声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音与麦克风可选，支持混音。"))
             .when_some(self.message.clone(), |page, message| {
-                page.child(div().px(px(4.)).child(note(message).text_color(rgb(0xb42318))))
+                page.child(div().px(px(4.)).child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0xb42318))))
             })
             .when_some(self.recovery_message.clone(), |page, message| {
-                page.child(div().px(px(4.)).child(note(message).text_color(rgb(0x2e7d51))))
+                page.child(div().px(px(4.)).child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0x2e7d51))))
             })
             .child(toolbar::heading("当前状态"))
             .child(status_group)

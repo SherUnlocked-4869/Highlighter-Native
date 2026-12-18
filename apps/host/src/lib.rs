@@ -485,16 +485,15 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     unsafe {
         match msg {
             locale::CHANGED => {
-                if locale::reload() {
-                    let icon = STATE.with_borrow_mut(|state| {
-                        set_tip(&mut state.icon, state.hotkey, false);
-                        state.show_tray.then_some(state.icon)
-                    });
-                    if let Some(icon) = icon {
-                        Shell_NotifyIconW(NIM_MODIFY, &icon);
-                    }
-                    surface::refresh_language();
+                locale::reload();
+                let icon = STATE.with_borrow_mut(|state| {
+                    set_tip(&mut state.icon, state.hotkey, false);
+                    state.show_tray.then_some(state.icon)
+                });
+                if let Some(icon) = icon {
+                    Shell_NotifyIconW(NIM_MODIFY, &icon);
                 }
+                surface::refresh_language();
             }
             PROBE => return menu(hwnd, None),
             image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),

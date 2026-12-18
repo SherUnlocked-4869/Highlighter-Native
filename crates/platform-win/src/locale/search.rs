@@ -123,6 +123,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "未检测到运行中的 Everything，当前为外接模式，请先安装并启动 Everything" => ("No running Everything detected; currently in external mode, install and start Everything first", "未偵測到執行中的 Everything，目前為外接模式，請先安裝並啟動 Everything"),
         "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。" => ("A bundled Everything component was found; existing instances are preferred and the bundled one starts on demand only when none is running and this switch is on.", "已偵測到隨附 Everything 元件；優先連線現有執行個體，未執行且開啟此開關時依需求啟動。"),
         "当前版本未随包提供 Everything 或缺少许可文件，仅连接系统已有实例（外接模式）；内置启动不可用。" => ("This build does not include Everything or is missing its license file; only existing system instances are used (external mode) and bundled startup is unavailable.", "目前版本未隨附 Everything 或缺少授權檔案，僅連線系統現有執行個體（外接模式）；內建啟動無法使用。"),
+        "搜索本地文件" => ("Search local files", "搜尋本機檔案"),
+        "路径" => ("Path", "路徑"),
         _ => return None,
     })
 }

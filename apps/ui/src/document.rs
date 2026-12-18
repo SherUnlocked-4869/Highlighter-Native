@@ -623,7 +623,7 @@ impl Document {
                                 "Region {} · Recognition failed  {}",
                                 "選區 {} · 該選區辨識失敗  {}",
                                 index + 1,
-                                tr(reason)
+                                platform_win::locale::tr_error(reason)
                             )),
                     )
                     .when(self.destination.is_none(), |row| {
@@ -675,7 +675,7 @@ impl Render for Document {
         let narrow = narrow_layout(w);
         let height = f32::from(area.height) - 122.;
         let summary = if !self.status.is_empty() {
-            tr(&self.status).to_owned()
+            platform_win::locale::tr_error(&self.status)
         } else if let Some(index) = self.active {
             tr_format!(
                 "正在分析版面… 选区 {} / {}",

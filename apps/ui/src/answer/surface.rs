@@ -301,8 +301,8 @@ impl Answer {
                 );
             }
             let note = match &turn.status {
-                Status::Failed(reason) => Some((tr(reason).to_owned(), p.danger)),
-                Status::Stopped(reason) => Some((tr(reason).to_owned(), p.muted)),
+                Status::Failed(reason) => Some((platform_win::locale::tr_error(reason), p.danger)),
+                Status::Stopped(reason) => Some((platform_win::locale::tr_error(reason), p.muted)),
                 _ => None,
             };
             if let Some((note, hue)) = note {

@@ -579,7 +579,7 @@ impl Editor {
         )
         .when(!self.feedback.is_empty(), |v| {
             v.child(
-                note(tr(&self.feedback).to_owned())
+                note(platform_win::locale::tr_error(&self.feedback))
                     .bg(rgb(0xeaf3ff))
                     .p_2()
                     .rounded_md(),
