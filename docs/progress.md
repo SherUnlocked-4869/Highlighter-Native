@@ -1,5 +1,19 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-8 用量页面与备份（源码，未入包）
+
+按开发清单从 P1-8 继续补齐价格行内编辑与校验、来源大小/时区、键盘提示、导入边界与可选用量备份模块，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机操作用量页/备份，未打包或推送。**
+
+- `31f7df2`　[价格行内编辑](../apps/ui/src/home/usage/view.rs)与[页面状态](../apps/ui/src/home/usage.rs)：单价表行内就地编辑与新增版本，保留草稿并按原模型+生效日期在重载时恢复编辑行；逐字段校验模型、生效日期和单价范围，重复/超过 100 条时高亮字段并提示，输入时清除错误，保存后重新查询重估；[pricing.rs](../apps/host/src/usage/pricing.rs) 新增生效日按日计价与校验拒绝单测。
+- `31f7df2`　**来源与时区**：[SourceStatus](../apps/host/src/usage/types.rs) 增加发现日志总大小，[扫描](../apps/host/src/usage/scan.rs) 汇总文件字节数；[Store::data_size_bytes](../apps/host/src/usage/store.rs) 统计 Native 账本/回退副本/导入快照大小；[time::local_time_zone_label](../apps/host/src/usage/time.rs) 显示 Windows 时区名与 UTC 偏移；覆盖状态新增来源日志大小、数据库大小、时区与相对扫描时间。
+- `31f7df2`　**键盘提示与导入边界**：工具栏下显示键盘操作提示，小时热力图支持焦点与方向键/Home/End 导航及提示；导入预检按 8 MiB UTF-16 上限最坏字节数（3 倍）拦截，报告解析/区间/行数/身份/重叠/上限及存储错误使用三语翻译显示；保留既有悬浮筛选、小时/天/月详情与导入不累计逻辑。
+- `31f7df2`　**用量备份范围**：[backup::Module](../apps/host/src/settings/data/backup.rs) 新增可选「用量统计」模块，白名单仅包含 `usage.json`、`usage.json.bak`、`snapshots.json`（[data.rs](../apps/host/src/settings/data.rs)），不读取/复制原始 CLI 日志；目录/单文件备份、预览、未完成备份清理与 UI 勾选同步（默认勾选）；恢复按文件替换、不合并账本或快照，未选择时迁移/恢复继续保留当前用量文件；[三语文案](../crates/platform-win/src/locale/backups.rs) 与预览/恢复确认说明账本+快照范围并排除原始日志。
+- `31f7df2`　**定向单测**：价格生效日重估与部分/非法/重复/超限校验；备份用量白名单允许账本/快照并拒绝原始日志与临时文件。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-host --bins --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 既有未使用代码警告降至 30 条）；`cargo test -p highlighter-host --lib usage:: --offline`：**25 passed / 0 failed**；`cargo test -p highlighter-host --lib settings::data::backup --offline`：**1 passed / 0 failed**。未运行 UI 单测、实机价格编辑/导入导出或备份恢复。
+
+**未完成 / 待确认**　行内编辑布局与焦点、草稿跨筛选/重载保留、字段错误与三语提示、改价重估显示、来源日志大小/数据库大小/时区名/相对时间、键盘提示与热力图导航、导入错误本地化、用量备份模块创建/预览/恢复替换及未选择时迁移保留均待实机确认；备份恢复不做账本或快照合并。**下一项 P2-1 原版数据迁移与备份兼容。**
+
 ## 2026-12-18 · P1-7 用量增量与统计口径（源码，未入包）
 
 按开发清单从 P1-7 继续补齐用量日志增量游标与继承记录口径，版本号仍为 0.9.3。**仅用合成数据做离线编译与宿主定向单测，未读取真实 CLI 日志，未运行 UI/全仓测试、CI、自动化，未启动应用或实机用量页，未打包或推送。**
