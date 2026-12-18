@@ -1,6 +1,6 @@
 # Highlighter Native 菜单、设置与视觉改造方案
 
-面向 Windows 11 x64 · 依据 0.9.3 源码 `ad4f142` · 2026-12-18 · **导航与视觉改造已写入源码，尚未制包或实机确认**
+面向 Windows 11 x64 · 依据 0.9.3 源码 `ad4f142` · 2026-12-18 · **导航与视觉改造已随 [22:15 的 Setup](../handoff.md#最近交付和安装说明) 交付，界面待实机确认**
 
 本目录保留改造前的审计与目标样式图。原文件行号对应 `ad4f142`，图片是设计预期。实际进展见[首批导航开发](../progress.md#navigation-implementation)、[续批实现与设计差异](../progress.md#navigation-followup)、[主窗与设置目录](../../apps/ui/src/home/navigation.rs)和[搜索定位](../../apps/ui/src/home/search.rs)。后续验收继续使用原迁移表编号。
 
