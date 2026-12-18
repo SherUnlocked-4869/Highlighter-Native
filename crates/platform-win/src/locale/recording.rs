@@ -106,6 +106,13 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "音频合并失败，已保留无声视频" => ("Audio muxing failed; a silent video was kept", "音訊合併失敗，已保留無聲影片"),
         "当前可录制所选显示器、选中的可见窗口，也可从截图工具栏框选区域录制（沿用当前帧率、画质、倒计时与声音设置）。窗口录制跟随原窗口移动；窗口最小化会自动暂停，关闭、隐藏或改变尺寸会结束并保存已录内容，不会改录其他窗口。系统声音通过 WASAPI 回环录制默认播放设备，可能包含选区外应用的声音（默认开启）；麦克风默认关闭，开启后仅在开始录制时采集默认输入设备。两路声音各自增益并在合并时重采样与限幅，可单独或混合使用；权限拒绝、设备断开或合并失败时会保留可用视频并显示实际保留的音轨。录制项目、剪辑导出与音频轨道编辑暂未接入。" => ("This slice can record the selected display, a selected visible window, or a region chosen from the screenshot toolbar (reusing the current frame rate, quality, countdown and audio settings). Window capture follows the original window when it moves; minimizing pauses automatically, while closing, hiding or resizing ends the recording and saves what was captured without switching to another window. System audio is captured from the default playback device via WASAPI loopback and may include apps outside the selection (on by default). The microphone is off by default and, when enabled, captures the default input device only while recording. Each track has its own gain and is resampled and limited when mixed; tracks can be used alone or mixed. When permission is denied, a device disconnects or muxing fails, the usable video is kept and the retained audio tracks are shown. Recording projects, editing/export and audio-track editing are not available yet.", "目前可錄製所選顯示器、選取的可見視窗，也可從截圖工具列框選區域錄製（沿用目前影格率、畫質、倒數與聲音設定）。視窗錄製會跟隨原視窗移動；視窗最小化會自動暫停，關閉、隱藏或變更尺寸會結束並儲存已錄內容，不會改成錄製其他視窗。系統聲音透過 WASAPI 回環錄製預設播放裝置，可能包含選取範圍外應用程式的聲音（預設開啟）；麥克風預設關閉，開啟後僅在開始錄製時擷取預設輸入裝置。兩路聲音各自增益並在合併時重新取樣與限幅，可單獨或混合使用；權限被拒、裝置中斷或合併失敗時會保留可用影片並顯示實際保留的音軌。錄製專案、剪輯匯出與音訊軌編輯尚未提供。"),
         "先选择显示器或窗口、帧率、画质、声音与倒计时，再开始录制。画面经 WGC 采集，本机 FFmpeg 编码 WebM；系统声音与麦克风可选，支持混音。" => ("Choose a display or window, frame rate, quality, audio and countdown, then start. Video is captured with WGC and encoded to WebM by local FFmpeg; system audio and microphone are optional and can be mixed.", "先選擇顯示器或視窗、影格率、畫質、聲音與倒數，再開始錄製。畫面經 WGC 擷取，本機 FFmpeg 編碼 WebM；系統聲音與麥克風可選，支援混音。"),
+        "取消录制" => ("Cancel recording", "取消錄製"),
+        "显示控制条" => ("Show control bar", "顯示控制列"),
+        "显示录屏控制条" => ("Show recording control bar", "顯示錄影控制列"),
+        "开始/停止录制" => ("Start/stop recording", "開始/停止錄製"),
+        "暂停/继续录制" => ("Pause/resume recording", "暫停/繼續錄製"),
+        "切换全屏录制：空闲时开始，录制中停止" => ("Toggle full-screen recording: starts when idle and stops while recording", "切換全螢幕錄製：閒置時開始，錄製中停止"),
+        "暂停或继续当前录制；未录制时无效" => ("Pause or resume the current recording; does nothing when not recording", "暫停或繼續目前錄製；未錄製時無效"),
         _ => return None,
     })
 }

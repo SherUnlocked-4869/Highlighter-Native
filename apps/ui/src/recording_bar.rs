@@ -452,8 +452,13 @@ impl Bar {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
             );
         }
+        let stop_label = if self.phase == host_recording::PHASE_STARTING {
+            "取消录制"
+        } else {
+            "停止录制"
+        };
         row = row.child(
-            self.button("record-bar-stop", "停止录制", false, active && !stopping)
+            self.button("record-bar-stop", stop_label, false, active && !stopping)
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
         );
         row

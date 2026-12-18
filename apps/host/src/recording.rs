@@ -275,6 +275,7 @@ struct Recorder {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
+    bar_region: Mutex<Option<[i32; 4]>>,
 }
 fn recorder() -> &'static Recorder {
     static RECORDER: OnceLock<Recorder> = OnceLock::new();
@@ -283,6 +284,7 @@ fn recorder() -> &'static Recorder {
         stop: Arc::new(AtomicBool::new(false)),
         paused: Arc::new(AtomicBool::new(false)),
         worker: Mutex::new(None),
+        bar_region: Mutex::new(None),
     })
 }
 
@@ -829,6 +831,7 @@ pub fn start() -> Result<(), &'static str> {
     }
     let output = output_file_path(&dir);
     reset_for_start(rec);
+    set_bar_region(rec, None);
     spawn_worker(rec, RunTarget::Display(monitor as usize), settings, None, output)?;
     launch_bar(None);
     Ok(())
@@ -855,6 +858,7 @@ pub fn start_window(handle: isize) -> Result<(), &'static str> {
     }
     let output = output_file_path(&dir);
     reset_for_start(rec);
+    set_bar_region(rec, None);
     spawn_worker(rec, RunTarget::Window { target }, settings, None, output)?;
     launch_bar(None);
     Ok(())
@@ -893,6 +897,7 @@ pub(crate) fn start_region(prepared: RegionStart) -> Result<(), &'static str> {
         _ => return Err(REGION_EXPIRED),
     }
     reset_for_start(rec);
+    set_bar_region(rec, Some(bar_region));
     spawn_worker(
         rec,
         RunTarget::Region { target, plan, host, token },
@@ -937,6 +942,31 @@ pub fn toggle_pause() {
         PHASE_PAUSED => resume(),
         _ => {}
     }
+}
+/// Global shortcut toggle: start full-screen recording when idle, stop or
+/// cancel while active, and ignore repeated presses during stopping.
+pub fn toggle() {
+    match status().phase {
+        PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED => stop(),
+        PHASE_STOPPING => {}
+        _ => {
+            let _ = start();
+        }
+    }
+}
+fn set_bar_region(rec: &Recorder, region: Option<[i32; 4]>) {
+    if let Ok(mut slot) = rec.bar_region.lock() {
+        *slot = region;
+    }
+}
+/// Reopen the floating control bar if it was closed while a session is active.
+pub fn show_bar() -> bool {
+    if !matches!(status().phase, PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED) {
+        return false;
+    }
+    let region = recorder().bar_region.lock().ok().and_then(|slot| *slot);
+    launch_bar(region);
+    true
 }
 fn launch_bar(region: Option<[i32; 4]>) {
     let alive = STATE.with_borrow_mut(|state| {

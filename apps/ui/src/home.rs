@@ -220,6 +220,18 @@ const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
             "\u{e718}",
         ),
         (
+            RECORD_TOGGLE,
+            "开始/停止录制",
+            "切换全屏录制：空闲时开始，录制中停止",
+            "\u{e714}",
+        ),
+        (
+            RECORD_TOGGLE_PAUSE,
+            "暂停/继续录制",
+            "暂停或继续当前录制；未录制时无效",
+            "\u{e769}",
+        ),
+        (
             TOGGLE_PROXY,
             "翻译代理开关",
             "启动或停止 Index-Translate 本地代理（沉浸式翻译用）",
@@ -895,7 +907,9 @@ impl Home {
             let answer = Self::request(w, cmd);
             if answer == 0 {
                 self.message = Some("托盘暂时无响应");
-            } else if answer > 1 {
+            } else if answer > 1
+                && !matches!(cmd, RECORD_TOGGLE | RECORD_TOGGLE_PAUSE | RECORD_SHOW_BAR)
+            {
                 self.states = answer;
             }
         }

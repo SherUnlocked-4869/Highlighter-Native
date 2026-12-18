@@ -28,6 +28,8 @@ const IDS: [i32; N] = [
     83,
     84,
     85,
+    86,
+    87,
 ];
 const LOCAL_SEARCH_CHORD: u32 = ((VK_F as u32) << 16) | MOD_ALT;
 fn default_chord(i: usize) -> u32 {
@@ -217,6 +219,11 @@ pub(crate) fn recording(hwnd: HWND, enabled: bool) {
     });
 }
 
+fn pressed(lp: isize) -> bool {
+    let key = ((lp as u32) >> 16) as i32;
+    unsafe { GetAsyncKeyState(key) < 0 }
+}
+
 pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
     let command = STATE.with_borrow(|state| {
         let keys = &state.tools.as_ref()?.keys;
@@ -235,9 +242,18 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
             crate::local_search::open(hwnd);
         }
         Some(home::TOGGLE_PROXY) => {
-            let key = ((lp as u32) >> 16) as i32;
-            if unsafe { GetAsyncKeyState(key) } < 0 {
+            if pressed(lp) {
                 crate::proxy::from_host(crate::proxy::Action::Toggle);
+            }
+        }
+        Some(home::RECORD_TOGGLE) => {
+            if pressed(lp) {
+                crate::recording::toggle();
+            }
+        }
+        Some(home::RECORD_TOGGLE_PAUSE) => {
+            if pressed(lp) {
+                crate::recording::toggle_pause();
             }
         }
         Some(

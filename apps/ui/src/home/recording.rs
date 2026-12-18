@@ -2,7 +2,7 @@
 //! display, frame-rate/quality/countdown preferences, start/stop and status.
 use super::*;
 use highlighter_host::{
-    home::{RECORD_START, RECORD_START_WINDOW, RECORD_STATUS, RECORD_STOP},
+    home::{RECORD_SHOW_BAR, RECORD_START, RECORD_START_WINDOW, RECORD_STATUS, RECORD_STOP},
     home::RECORD_TOGGLE_PAUSE,
     recording as host_recording,
     settings::recording::{
@@ -444,6 +444,15 @@ impl Page {
         cx.notify();
     }
 
+    fn show_bar(&mut self, cx: &mut Context<Self>) {
+        if !self.status.active() {
+            return;
+        }
+        let answer = Home::request_from(self.owner as HWND, RECORD_SHOW_BAR);
+        self.message = (answer == 0).then(|| tr("录制状态不可用").to_owned());
+        cx.notify();
+    }
+
     fn open_directory(&mut self, cx: &mut Context<Self>) {
         match host_recording::open_output_dir(&self.settings) {
             Ok(()) => self.message = None,
@@ -551,8 +560,13 @@ impl Render for Page {
         } else {
             !self.monitors.is_empty() && !self.selected.is_empty()
         };
+        let stop_label = if self.status.phase == host_recording::PHASE_STARTING {
+            "取消录制"
+        } else {
+            "停止录制"
+        };
         let action = if stoppable {
-            control("record-stop", "停止录制", true)
+            control("record-stop", stop_label, true)
                 .tab_index(0)
                 .w(px(92.))
                 .on_click(cx.listener(|this, _, _, cx| this.stop_recording(cx)))
@@ -631,6 +645,13 @@ impl Render for Page {
                                 |row| row.child(note(timer.clone())),
                             )
                             .when_some(pause_action, |row, button| row.child(button))
+                            .when(stoppable, |row| {
+                                row.child(
+                                    control("record-show-bar", "显示控制条", false)
+                                        .tab_index(0)
+                                        .on_click(cx.listener(|this, _, _, cx| this.show_bar(cx))),
+                                )
+                            })
                             .child(action),
                     ),
             )

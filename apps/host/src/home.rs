@@ -276,6 +276,10 @@ pub const RECORD_TOGGLE_PAUSE: usize = 63;
 /// Low byte for `recording::start_window`; the selected HWND is shifted into
 /// the upper bits by the workbench request (`RECORD_START_WINDOW | hwnd << 8`).
 pub const RECORD_START_WINDOW: usize = 64;
+/// Global recording shortcut: start when idle, stop or cancel while active.
+pub const RECORD_TOGGLE: usize = 65;
+/// Reopen the floating recording bar for the active session.
+pub const RECORD_SHOW_BAR: usize = 66;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -291,7 +295,7 @@ pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 24] = [
+pub const KEY_COMMANDS: [usize; 26] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -316,6 +320,8 @@ pub const KEY_COMMANDS: [usize; 24] = [
     FULL_SCREEN_DRAW,
     TOGGLE_PROXY,
     LOCAL_SEARCH,
+    RECORD_TOGGLE,
+    RECORD_TOGGLE_PAUSE,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -575,6 +581,13 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         RECORD_START => {
             return crate::recording::start().is_ok() as isize;
+        }
+        RECORD_TOGGLE => {
+            crate::recording::toggle();
+            return 1;
+        }
+        RECORD_SHOW_BAR => {
+            return crate::recording::show_bar() as isize;
         }
         RECORD_STOP => {
             crate::recording::stop();

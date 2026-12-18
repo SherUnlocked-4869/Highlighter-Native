@@ -60,6 +60,7 @@ const STOP_PROXY: usize = 102;
 const RECORDING_MENU: usize = 201;
 const RECORDING_PAGE_MENU: usize = 202;
 const RECORDING_PAUSE_MENU: usize = 203;
+const RECORDING_SHOW_BAR_MENU: usize = 204;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -334,9 +335,14 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             ) != 0
             && AppendMenuW(
                 m,
-                MF_STRING,
-                RECORDING_MENU,
-                caption(if recording.active() { "停止录屏" } else { "开始全屏录制" }).as_ptr(),
+                if recording.phase == crate::recording::PHASE_STOPPING { MF_GRAYED } else { MF_STRING },
+                if recording.phase == crate::recording::PHASE_STOPPING { 0 } else { RECORDING_MENU },
+                caption(match recording.phase {
+                    crate::recording::PHASE_STARTING => "取消录制",
+                    crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED => "停止录屏",
+                    crate::recording::PHASE_STOPPING => "正在停止录制...",
+                    _ => "开始全屏录制",
+                }).as_ptr(),
             ) != 0
             && (!matches!(recording.phase, crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED)
                 || AppendMenuW(
@@ -345,6 +351,17 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     RECORDING_PAUSE_MENU,
                     caption(if recording.phase == crate::recording::PHASE_PAUSED { "继续录制" } else { "暂停录制" }).as_ptr(),
                 ) != 0)
+            && (!matches!(
+                recording.phase,
+                crate::recording::PHASE_STARTING
+                    | crate::recording::PHASE_RECORDING
+                    | crate::recording::PHASE_PAUSED
+            ) || AppendMenuW(
+                m,
+                MF_STRING,
+                RECORDING_SHOW_BAR_MENU,
+                caption("显示录屏控制条").as_ptr(),
+            ) != 0)
             && AppendMenuW(
                 m,
                 MF_STRING,
@@ -419,15 +436,12 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             11 => preferences::capture_option(home::INCLUDE_HOME),
             13 => preferences::capture_option(home::FAST_SAVE),
             home::LOCAL_SEARCH if !game => crate::local_search::open(hwnd),
-            RECORDING_MENU => {
-                if crate::recording::status().active() {
-                    crate::recording::stop();
-                } else {
-                    let _ = crate::recording::start();
-                }
-            }
+            RECORDING_MENU => crate::recording::toggle(),
             RECORDING_PAGE_MENU => home::open_route(hwnd, home::OPEN_RECORDING),
             RECORDING_PAUSE_MENU => crate::recording::toggle_pause(),
+            RECORDING_SHOW_BAR_MENU => {
+                crate::recording::show_bar();
+            }
             image_pin::file::COMMAND if !game => image_pin::file::open(hwnd),
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
