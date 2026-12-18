@@ -103,7 +103,7 @@ impl Usage {
         let rows = self.daily.as_ref().map(|d| d.rows.as_slice()).unwrap_or_default();
         // The daily query emits local calendar days in ascending order.
         let start = rows.len().saturating_sub(TREND_PAGE_DAYS);
-        let metrics = self.trend_metrics(false, cx);
+        let metrics = self.hit_wrap(&["趋势指标"], self.trend_metrics(false, cx));
         let wide = Self::content_width(w) >= px(pick(632., 745., 682.));
         let more = div().id("usage-trend-expand").role(Role::Button)
             .aria_label(u("config.usage.trend.expand"))
@@ -136,10 +136,11 @@ impl Usage {
             let button = div().id((id, i)).role(Role::Button).aria_label(text.clone())
                 .aria_toggled(if active { Toggled::True } else { Toggled::False })
                 .tab_index(0).flex().items_center().justify_center().px(px(7.)).h(px(26.))
-                .rounded(px(6.)).cursor_pointer().text_size(px(12.)).text_color(muted())
+                .rounded(general::edge(6.)).cursor_pointer().text_size(px(12.)).text_color(muted())
+                .border_1().border_color(gpui::transparent_black())
                 .font_weight(FontWeight::MEDIUM)
                 .when(active, |d| d.bg(rgb(0xffffff)).text_color(primary()).shadow_sm())
-                .hover(|d| d.text_color(primary())).focus(|d| d.bg(rgb(0xe0ecfa)))
+                .hover(|d| d.bg(rgb(0xe8f1fb)).text_color(primary())).focus_visible(|d| d.border_color(ink()))
                 .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.trend_metric = metric;

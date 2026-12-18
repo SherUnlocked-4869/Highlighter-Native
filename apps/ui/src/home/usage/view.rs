@@ -123,15 +123,17 @@ impl Usage {
 
     fn refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let text = if self.scanning { u("config.usage.state.scanning-title") } else { u("config.usage.refresh") };
-        button("usage-refresh", text, false, !self.scanning).on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx)))
+        button("usage-refresh", text, false, !self.scanning)
+            .when(!self.scanning, |d| d.on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx))))
     }
 
     pub(super) fn consent_page(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut root = div().flex().flex_col().gap(px(12.)).w_full();
         root = root.child(div().flex().items_start().justify_between().gap(px(12.))
             .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(muted()).child(u("config.usage.subtitle")))
-            .child(self.consent_refresh_button(cx)));
-        root = root.child(self.coverage_card(cx, true));
+            .child(search::mark(self.hit.as_ref(), &["刷新"], self.consent_refresh_button(cx))));
+        let coverage = self.coverage_card(cx, true);
+        root = root.child(self.hit_wrap(&["覆盖状态"], coverage));
         let mut consent = card().p(px(20.)).flex().flex_col().gap(px(10.))
             .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.consent.title")))
             .child(div().text_size(px(13.)).text_color(muted()).child(u("config.usage.consent.body")));
@@ -249,7 +251,10 @@ impl Usage {
             meta = meta.child(uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]));
             meta = meta.child(uf("config.usage.coverage.timezone", &[("zone", husage::time::local_time_zone_label())]));
             if let Some(message) = &self.message && self.scanning { meta = meta.child(platform_win::locale::tr_error(message)); }
-            meta = meta.child(div().flex_1()).child(button("usage-clear", u("config.usage.clear"), false, !self.scanning).on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
+            let clear = button("usage-clear", u("config.usage.clear"), false, !self.scanning)
+                .when(!self.scanning, |d| d.text_color(rgb(0xac4240))
+                    .on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
+            meta = meta.child(div().flex_1()).child(search::mark(self.hit.as_ref(), &["清除数据"], clear));
             inner = inner.child(meta);
             if self.scanning {
                 let (scan_text, percent) = match &self.scan_progress {
@@ -322,7 +327,7 @@ impl Usage {
         let mut dashboard = div().flex().flex_col().gap(px(10.)).w_full().min_w_0();
         dashboard = dashboard.child(self.kpi_grid(w, cx));
         let trend = self.trend_card(w, cx);
-        dashboard = dashboard.child(self.hit_wrap(&["趋势指标", "每日趋势"], trend));
+        dashboard = dashboard.child(self.hit_wrap(&["每日趋势"], trend));
         dashboard = dashboard.child(self.rankings(w, cx));
         let drilldown = self.drilldown(w, cx);
         dashboard = dashboard.child(drilldown);

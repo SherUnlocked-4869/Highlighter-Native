@@ -108,6 +108,8 @@ impl Route {
             Route(3, 1) => "截图与录制 截圖與錄製 Capture & recording 文本识别 文字辨識 text recognition OCR",
             Route(3, _) => "截图与录制 截圖與錄製 截图与输出 截圖與輸出 螢幕擷取 Capture & recording Capture and output",
             Route(4, _) => "AI 与模型 AI 與模型 AI & models",
+            Route(10, _) => "Everything 本地搜索 文件搜索 檔案搜尋 file search",
+            Route(11, _) => "录制 录影 錄製 錄影 视频 影片 screen recording",
             Route(7 | STARTUP_PAGE, _) => "通用 一般 general",
             Route(DIAGNOSTICS_PAGE, _) => "通用 一般 general 系统与数据 系统数据 系統與資料 System & data",
             Route(8 | PROXY_PAGE, _) => "系统与数据 系统数据 系統與資料 System & data",

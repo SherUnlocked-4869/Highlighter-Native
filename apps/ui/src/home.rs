@@ -1121,17 +1121,27 @@ impl Render for Home {
             .children(self.results_trail.exit(results, 70., surface))
             .children(self.delay_trail.exit(self.delay.is_some(), 90., surface))
             .when(results, |v| {
+                    let width = (w.viewport_size().width - px(16.)).min(px(440.));
                     v.child(enter(
                         self.results_trail.track(div()
                             .absolute()
                             .id("search-results")
+                            .role(Role::List)
                             .occlude()
+                            .on_mouse_down_out(cx.listener(|this, event, w, cx| {
+                                // Keep the search input and window controls usable.
+                                if event.position.y < px(52.) { return; }
+                                w.prevent_default();
+                                cx.stop_propagation();
+                                w.focus(&this.focus, cx);
+                                cx.notify();
+                            }))
                             .max_h((w.viewport_size().height - px(68.)).min(px(420.)))
                             .overflow_y_scroll()
                             .track_scroll(&self.results_scroll)
                             .top(px(46.))
-                            .left((w.viewport_size().width - px(440.)) / 2.)
-                            .w(px(440.))
+                            .left((w.viewport_size().width - width) / 2.)
+                            .w(width)
                             .p(px(6.))
                             .rounded_md()
                             .shadow_lg()
@@ -1141,8 +1151,14 @@ impl Render for Home {
                             })
                             .children(self.hits.iter().take(self.result_limit).copied().enumerate().map(
                                 |(i, hit)| {
+                                    let path = hit.path();
                                     div()
                                         .id(("result", i))
+                                        .role(Role::ListItem)
+                                        .aria_label(format!("{} · {path}", tr(hit.caption)))
+                                        .aria_selected(i == self.active)
+                                        .aria_position_in_set(i + 1)
+                                        .aria_size_of_set(self.hits.len())
                                         .on_mouse_down(MouseButton::Left, |_, w, cx| {
                                             w.prevent_default();
                                             cx.stop_propagation();
@@ -1157,7 +1173,7 @@ impl Render for Home {
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                                         .when(i != self.active, |d| d.hover(|v| v.bg(rgb(0xe8f1fb))))
                                         .child(div().flex_1().min_w_0().text_ellipsis().child(tr(hit.caption)))
-                                        .child(note(hit.path()).max_w(px(208.)).text_ellipsis()
+                                        .child(note(path).max_w(px(208.)).text_ellipsis()
                                             .when(i == self.active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             this.open_hit(hit.route.0, hit.route.1, hit.target(), w, cx)

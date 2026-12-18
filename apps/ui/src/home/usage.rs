@@ -250,6 +250,7 @@ impl Usage {
         }
         // Revealing an unavailable section must never opt in.
         let name = match (self.enabled, name) {
+            (false, "刷新" | "覆盖状态") => name,
             (false, _) => "开启统计",
             (true, "开启统计") => "数据来源与统计设置",
             _ => name,
@@ -257,7 +258,7 @@ impl Usage {
         if matches!(name, "模型单价") {
             self.pricing_open = true;
         }
-        if matches!(name, "数据来源与统计设置" | "覆盖状态" | "开启统计") {
+        if matches!(name, "数据来源与统计设置" | "覆盖状态" | "开启统计" | "清除数据") {
             self.sources_open = true;
         }
         self.hit = Some(search::Highlight::new(name, Some(&self.scroll), cx));
@@ -637,7 +638,7 @@ impl Render for Usage {
         if state == ViewState::Loading { return self.loading_page().when(!show_wait, |d| d.opacity(0.)); }
         if state == ViewState::LoadError {
             let error = self.load_error_page(cx);
-            return if let Some(hit) = &self.hit {
+            return if let Some(hit) = &self.hit && hit.label() != "清除数据" {
                 self.hit_wrap(&[hit.label()], error)
             } else { error };
         }

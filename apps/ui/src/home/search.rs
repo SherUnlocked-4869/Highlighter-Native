@@ -342,20 +342,33 @@ impl Home {
                 "滚轮调透明度" => "贴图 Ctrl 鼠标 透明度 opacity",
                 "截图导出目录" => "保存目录 save directory",
                 "截图历史存储目录" => "历史目录 保存路径 history directory",
-                "运行状态" | "打开本地搜索" | "匹配路径" | "单次结果上限"
-                | "自动启动内置 Everything" | "搜索分类" => {
-                    "Everything 本地搜索 文件搜索 打开搜索窗口 快捷键 Alt+F 匹配路径 结果上限 分类 category"
-                }
-                "录屏" | "当前状态" | "录制目标" | "区域录制" | "录制显示器" | "录制窗口"
-                | "帧率" | "画质" | "系统声音" | "系统音量" | "麦克风" | "麦克风设备"
-                | "麦克风音量" | "鼠标高亮" | "倒计时" | "保存位置"
-                | "录制保存目录" | "选择录制保存目录" | "恢复默认目录" | "开始录制"
-                | "开始区域录制" | "停止录制" | "打开保存目录" | "中断录制恢复"
-                | "恢复中断录制" | "录制项目" | "内置播放器" | "剪辑与导出" | "系统音轨"
-                | "麦克风音轨" | "标注文字" | "添加标注" | "删除标注" | "分析空闲片段"
-                | "最近录制" => {
-                    "录屏 录制 录影 视频 screen recording MP4 WebM WGC FFmpeg 显示器 窗口 窗口录制 帧率 画质 倒计时 保存位置 开始 停止 系统声音 麦克风 音量 增益 混音 microphone mix audio 中断 恢复 素材 recovery 项目 播放 历史 project player 鼠标高亮 cursor highlight 标注 annotation 空闲 idle 分轨 track"
-                }
+                "运行状态" if page == 10 => "服务 连接 状态 服务状态 service status",
+                "打开本地搜索" => "打开搜索窗口 快捷键 Alt+F open search",
+                "匹配路径" => "文件路径 目录 路徑 path folder",
+                "单次结果上限" => "结果数量 限制 筆數 limit results",
+                "自动启动内置 Everything" => "自启 随应用启动 autostart",
+                "搜索分类" => "类别 分类规则 category categories",
+                "录制目标" => "屏幕 范围 WGC capture target",
+                "区域录制" => "选区 框选 region area",
+                "录制显示器" => "全屏录制 屏幕 多屏 monitor display full screen",
+                "录制窗口" => "窗口录制 应用程序 窗口选择 window",
+                "帧率" => "FPS frame rate",
+                "画质" => "质量 清晰度 码率 质量等级 quality bitrate",
+                "系统声音" => "系统音频 电脑声音 桌面音频 loopback desktop audio",
+                "系统音量" => "增益 混音 system volume gain mix",
+                "麦克风" => "麦克风开关 话筒 microphone mic",
+                "麦克风设备" => "话筒 输入设备 microphone input device",
+                "麦克风音量" => "话筒 增益 混音 microphone volume gain mix",
+                "鼠标高亮" => "指针 光标 cursor highlight",
+                "倒计时" => "延时 延迟 countdown delay",
+                "录制保存目录" | "保存位置" => "路径 输出目录 save folder path",
+                "中断录制恢复" | "恢复中断录制" => "恢复素材 异常退出 recovery interrupted",
+                "录制项目" | "最近录制" => "录制历史 素材 回放 project history",
+                "内置播放器" => "播放 预览 回放 player preview",
+                "剪辑与导出" => "裁剪 剪切 导出视频 MP4 WebM FFmpeg edit export",
+                "系统音轨" | "麦克风音轨" => "独立音轨 分轨 混音 audio track",
+                "标注文字" | "添加标注" | "删除标注" => "注释 文字标注 annotation",
+                "分析空闲片段" => "静止片段 idle",
                 _ => "",
             };
             add(Route(page, tab), Anchor::Field(name), keywords);
@@ -378,6 +391,7 @@ impl Home {
             ("导出 JSON", "export json"),
             ("导入 JSON", "import json 快照"),
             ("开启统计", "enable 授权 consent 用量"),
+            ("清除数据", "清除用量数据 清空统计 删除用量 清空用量 清除用量資料 clear usage delete usage"),
         ] {
             add(Route(9, 0), Anchor::Field(name), keywords);
         }
@@ -546,7 +560,7 @@ impl Home {
         }
         if page == 9 {
             if let Some(usage) = &self.usage {
-                if !usage.read(cx).enabled() && !matches!(name, "开启统计" | "用量统计" | "数据来源与统计设置") {
+                if !usage.read(cx).enabled() && !matches!(name, "开启统计" | "用量统计" | "数据来源与统计设置" | "刷新" | "覆盖状态") {
                     self.message = Some("统计未开启，开启后可使用此功能。");
                 }
                 usage.update(cx, |usage, cx| usage.focus_hit(name, w, cx));

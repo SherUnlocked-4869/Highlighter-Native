@@ -186,7 +186,7 @@ impl Models {
                 target = "模型提示";
             }
         } else if self.cards.is_empty() {
-            hint = Some("请先添加供应商和模型。");
+            if name != "添加供应商" { hint = Some("请先添加供应商和模型。"); }
             target = "添加供应商";
         } else if name == "功能模型" {
             if self.features.is_none() { target = "模型提示"; }
@@ -478,11 +478,11 @@ impl Render for Models {
                     .on_click(cx.listener(|this, _, w, cx| this.show(0, w, cx))),
             )
             .child(
-                control("models-features", "功能模型", features)
+                search::mark(self.hit.as_ref(), &["功能模型"], control("models-features", "功能模型", features))
                     .on_click(cx.listener(|this, _, w, cx| this.show(1, w, cx))),
             )
             .child(
-                control("models-defaults", "默认参数", defaults)
+                search::mark(self.hit.as_ref(), &["默认参数"], control("models-defaults", "默认参数", defaults))
                     .on_click(cx.listener(|this, _, w, cx| this.show(2, w, cx))),
             );
         let content = if let Some(parameters) = &self.parameters {
@@ -507,8 +507,8 @@ impl Render for Models {
             .child(note(
                 "管理供应商，为图片理解、截图翻译和划词工具指定模型。",
             ))
-            .child(search::mark(self.hit.as_ref(), &["功能模型", "默认参数"], tabs))
-            .child(content)
+            .child(tabs)
+            .child(enter(content, ("model-tab", if defaults { 2usize } else { usize::from(features) }), Effect::Section))
             .when(self.notice.is_empty(), |d| d.children(self.receipt.view(w, cx)))
             .when(!self.notice.is_empty(), |v| {
                 v.child(
