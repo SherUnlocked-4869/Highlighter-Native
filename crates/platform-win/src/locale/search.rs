@@ -117,6 +117,12 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "剪贴板忙，请稍后再试" => ("The clipboard is busy; try again shortly", "剪貼簿忙碌，請稍後再試"),
         "无法清空剪贴板" => ("Could not clear the clipboard", "無法清空剪貼簿"),
         "无法复制文件" => ("Could not copy the file", "無法複製檔案"),
+        "未检测到运行中的 Everything，打开搜索窗口时将使用系统实例或按需启动内置组件" => ("No running Everything detected; opening the search window will use a system instance or start the bundled component on demand", "未偵測到執行中的 Everything，開啟搜尋視窗時將使用系統執行個體或依需求啟動內建元件"),
+        "未检测到运行中的 Everything，当前仅连接系统已安装的 Everything（外接模式）" => ("No running Everything detected; currently using only your installed Everything (external mode)", "未偵測到執行中的 Everything，目前僅連線系統已安裝的 Everything（外接模式）"),
+        "未检测到运行中的 Everything，打开搜索窗口时可使用系统实例或按需启动内置组件" => ("No running Everything detected; opening the search window can use a system instance or start the bundled component on demand", "未偵測到執行中的 Everything，開啟搜尋視窗時可使用系統執行個體或依需求啟動內建元件"),
+        "未检测到运行中的 Everything，当前为外接模式，请先安装并启动 Everything" => ("No running Everything detected; currently in external mode, install and start Everything first", "未偵測到執行中的 Everything，目前為外接模式，請先安裝並啟動 Everything"),
+        "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。" => ("A bundled Everything component was found; existing instances are preferred and the bundled one starts on demand only when none is running and this switch is on.", "已偵測到隨附 Everything 元件；優先連線現有執行個體，未執行且開啟此開關時依需求啟動。"),
+        "当前版本未随包提供 Everything 或缺少许可文件，仅连接系统已有实例（外接模式）；内置启动不可用。" => ("This build does not include Everything or is missing its license file; only existing system instances are used (external mode) and bundled startup is unavailable.", "目前版本未隨附 Everything 或缺少授權檔案，僅連線系統現有執行個體（外接模式）；內建啟動無法使用。"),
         _ => return None,
     })
 }

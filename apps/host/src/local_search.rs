@@ -1,15 +1,18 @@
 //! Read-only Everything IPC client and local file operations.
 //!
 //! Native speaks Everything's window-message protocol directly in this process.
-//! No bundled Everything is shipped; existing user instances are used read-only
-//! and the module never terminates or reconfigures an external instance.
+//! Existing user instances always come first and are never terminated or
+//! reconfigured. An optional bundled component is launched on demand only when
+//! no instance exists, the user enabled it and both the binary and its license
+//! notice are present; shutdown only closes the child this process started.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
     io::Read,
-    os::windows::ffi::OsStrExt,
-    path::PathBuf,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     ptr::null_mut,
     sync::{
         Mutex, OnceLock,
@@ -28,7 +31,7 @@ use windows_sys::Win32::{
     System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
-use crate::{STATE, ui_process::UiChild};
+use crate::{STATE, settings::search::SearchSettings, ui_process::UiChild};
 
 const EVERYTHING_WM_IPC: u32 = 0x0400;
 const IPC_CLASS_PREFIX: &str = "EVERYTHING_TASKBAR_NOTIFICATION";
@@ -80,6 +83,9 @@ const PROBE_TIMEOUT_MS: u32 = 1500;
 const PROBE_FLAGS: u32 = REQ_FILE_NAME;
 const QUERY_TIMEOUT_DEFAULT_MS: u64 = 5000;
 const MAX_PROBED_WINDOWS: usize = 6;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const BUNDLED_INSTANCE: &str = "HighlighterNative";
+const BUNDLED_LICENSE: &str = "Everything-LICENSE.txt";
 const QUERY_CACHE_LIMIT: usize = 24;
 const PREVIEW_TEXT_MAX: usize = 512 * 1024;
 const PREVIEW_IMAGE_MAX: u64 = 24 * 1024 * 1024;
@@ -88,6 +94,105 @@ const SHELL_ICON_CACHE_LIMIT: usize = 256;
 static SHELL_ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<u8>>>>> = OnceLock::new();
 const MAX_KEYWORD_UNITS: usize = 2048;
 static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Default)]
+struct BundledState {
+    attempted: bool,
+    failed: bool,
+    child: Option<Child>,
+}
+static BUNDLED: OnceLock<Mutex<BundledState>> = OnceLock::new();
+fn bundled_state() -> &'static Mutex<BundledState> {
+    BUNDLED.get_or_init(|| Mutex::new(BundledState::default()))
+}
+fn bundled_candidates(dir: &Path) -> [PathBuf; 4] {
+    [
+        dir.join("Everything.exe"),
+        dir.join("everything.exe"),
+        dir.join("tools").join("Everything.exe"),
+        dir.join("tools").join("everything.exe"),
+    ]
+}
+/// A bundled executable is usable only when its redistribution license notice
+/// sits beside it. Otherwise search stays in external mode.
+fn bundled_resource() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    for candidate in bundled_candidates(dir) {
+        if candidate.is_file()
+            && candidate
+                .parent()
+                .map(|parent| {
+                    parent
+                        .join(BUNDLED_LICENSE)
+                        .metadata()
+                        .map(|meta| meta.is_file() && meta.len() > 0)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+/// Whether the installation contains both the bundled binary and its license.
+pub fn bundled_available() -> bool {
+    bundled_resource().is_some()
+}
+fn existing_ipc_present() -> bool {
+    !enumerate_ipc_windows().is_empty()
+}
+/// Start the managed bundled instance on demand. Existing instances always
+/// win; a failed/previous launch or communication error is never retried.
+fn start_bundled_if_allowed() -> bool {
+    if std::env::args().any(|arg| arg == "--local-search-ui") {
+        return false;
+    }
+    if existing_ipc_present() {
+        return false;
+    }
+    if !SearchSettings::load().use_bundled_everything {
+        return false;
+    }
+    let Some(program) = bundled_resource() else {
+        return false;
+    };
+    let mut state = bundled_state().lock().unwrap_or_else(|e| e.into_inner());
+    if state.attempted || state.failed {
+        return false;
+    }
+    if existing_ipc_present() {
+        return false;
+    }
+    state.attempted = true;
+    let spawned = Command::new(program)
+        .args(["-instance", BUNDLED_INSTANCE, "-minimized"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match spawned {
+        Ok(child) => {
+            state.child = Some(child);
+            true
+        }
+        Err(_) => {
+            state.failed = true;
+            false
+        }
+    }
+}
+/// Stop only the instance this host started; external user instances are untouched.
+pub fn shutdown() {
+    if let Ok(mut state) = bundled_state().lock() {
+        if let Some(mut child) = state.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Status {
@@ -750,7 +855,7 @@ fn target_live(target: &TargetInfo) -> bool {
     let len = unsafe { GetClassNameW(target.hwnd as HWND, buffer.as_mut_ptr(), buffer.len() as i32) };
     len > 0 && String::from_utf16_lossy(&buffer[..len as usize]) == target.class_name
 }
-fn status_from_target(target: &TargetInfo) -> Status {
+fn status_from_target(target: &TargetInfo, bundled_available: bool) -> Status {
     let version = target.version.map(|(a, b, c, d)| format!("{a}.{b}.{c}.{d}"));
     let instance = target
         .class_name
@@ -766,16 +871,17 @@ fn status_from_target(target: &TargetInfo) -> Status {
         version,
         instance,
         probe_total: target.probe_total,
-        bundled_available: false,
+        bundled_available,
     }
 }
 /// Read-only status. Enumerates Everything IPC windows and probes the best
 /// candidate; never starts, stops or reconfigures Everything.
 pub fn status() -> Status {
+    let available = bundled_resource().is_some();
     match resolve_target() {
         Some(target) => {
             *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(target.clone());
-            status_from_target(&target)
+            status_from_target(&target, available)
         }
         None => {
             *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -787,7 +893,7 @@ pub fn status() -> Status {
                 version: None,
                 instance: None,
                 probe_total: 0,
-                bundled_available: false,
+                bundled_available: available,
             }
         }
     }
@@ -1475,6 +1581,7 @@ pub(crate) fn open(host: HWND) {
     if running {
         return;
     }
+    let _ = start_bundled_if_allowed();
     let spawned = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("highlighter-native.exe"))
@@ -1588,6 +1695,10 @@ mod tests {
     fn preview_decoding_and_classification_are_bounded() {
         assert_eq!(preview_kind("png", "photo.PNG"), "image");
         assert_eq!(preview_kind("avif", "photo.avif"), "image");
+        let candidates = bundled_candidates(Path::new("C:\\App"));
+        assert_eq!(candidates.len(), 4);
+        assert!(candidates[0].ends_with("Everything.exe"));
+        assert!(candidates[3].ends_with(Path::new("tools").join("everything.exe")));
         assert_eq!(preview_kind("rs", "main.rs"), "code");
         assert_eq!(preview_kind("", "README"), "text");
         assert_eq!(preview_kind("bin", "data.bin"), "info");

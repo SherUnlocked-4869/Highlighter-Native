@@ -574,6 +574,7 @@ impl Search {
         }
         self.status_busy = true;
         cx.notify();
+        let bundled_enabled = self.settings.use_bundled_everything;
         let task = cx.spawn(async move |this, cx| {
             let mut status = cx.background_spawn(async { search::status() }).await;
             let _ = this.update(cx, |this, cx| {
@@ -585,10 +586,18 @@ impl Search {
                 }
                 cx.notify();
             });
-            // While Everything is loading its index, poll briefly so the footer
-            // becomes usable without requiring the user to re-open the window.
+            // While Everything is loading its index (or a bundled instance is
+            // starting), poll briefly so the footer becomes usable without
+            // requiring the user to re-open the window.
             let deadline = Instant::now() + Duration::from_secs(30);
-            while status.running && !status.ready() && Instant::now() < deadline {
+            let bundled_deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline
+                && !status.ready()
+                && (status.running
+                    || (status.bundled_available
+                        && bundled_enabled
+                        && Instant::now() < bundled_deadline))
+            {
                 cx.background_spawn(async { std::thread::sleep(Duration::from_millis(800)); }).await;
                 status = cx.background_spawn(async { search::status() }).await;
                 let alive = this.update(cx, |this, cx| {
@@ -1014,7 +1023,17 @@ impl Search {
         if status.running {
             return (tr("Everything 尚未就绪，请稍候或重新检查").to_owned(), false);
         }
-        (tr("未检测到运行中的 Everything，请先安装并启动 Everything").to_owned(), true)
+        if status.bundled_available {
+            (
+                tr("未检测到运行中的 Everything，打开搜索窗口时可使用系统实例或按需启动内置组件").to_owned(),
+                false,
+            )
+        } else {
+            (
+                tr("未检测到运行中的 Everything，当前为外接模式，请先安装并启动 Everything").to_owned(),
+                true,
+            )
+        }
     }
 
     fn select_sort(&mut self, w: &mut Window, cx: &mut Context<Self>) {

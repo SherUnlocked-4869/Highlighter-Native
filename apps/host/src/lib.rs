@@ -873,6 +873,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             let _ = retiring.join();
         }
         recording::shutdown();
+        local_search::shutdown();
         surface::finish_export();
         gallery::finish();
         let restart = state.change.take().map(settings::data::finish);

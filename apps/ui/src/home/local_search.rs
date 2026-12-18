@@ -301,11 +301,12 @@ impl Page {
                 0xc17e21,
             )
         } else {
-            (
-                tr("未运行").to_owned(),
-                tr("未检测到运行中的 Everything，打开搜索窗口时将使用已安装的 Everything").to_owned(),
-                0x637486,
-            )
+            let detail = if status.bundled_available {
+                tr("未检测到运行中的 Everything，打开搜索窗口时将使用系统实例或按需启动内置组件")
+            } else {
+                tr("未检测到运行中的 Everything，当前仅连接系统已安装的 Everything（外接模式）")
+            };
+            (tr("未运行").to_owned(), detail.to_owned(), 0x637486)
         }
     }
 
@@ -451,18 +452,31 @@ impl Render for Page {
             ))
             .child(max_input);
         let bundled_on = self.settings.use_bundled_everything;
+        let bundled_available = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.bundled_available);
+        let bundled_detail = if bundled_available {
+            "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。"
+        } else {
+            "当前版本未随包提供 Everything 或缺少许可文件，仅连接系统已有实例（外接模式）；内置启动不可用。"
+        };
+        let bundled_switch = switch("search-bundled", "自动启动内置 Everything", bundled_on);
+        let bundled_switch = if bundled_available {
+            bundled_switch
+                .tab_index(0)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle("bundled", cx)))
+        } else {
+            bundled_switch.opacity(0.55)
+        };
         let bundled_row = self
             .spot("自动启动内置 Everything", toolbar::entry(true))
             .child(icon("\u{e7b8}"))
             .child(general::label(
                 "自动启动内置 Everything",
-                "此版本未随包提供 Everything，请在系统安装并启动 Everything；内置启动暂不可用。",
+                bundled_detail,
             ))
-            .child(
-                switch("search-bundled", "自动启动内置 Everything", bundled_on)
-                    .tab_index(0)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle("bundled", cx))),
-            );
+            .child(bundled_switch);
         let settings_group = toolbar::group()
             .child(status_row)
             .child(open_row)
