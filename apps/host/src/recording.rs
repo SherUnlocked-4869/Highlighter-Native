@@ -7,6 +7,7 @@ pub use media::*;
 mod projects;
 pub use projects::*;
 mod controls;
+mod ink;
 pub(crate) use controls::close as close_controls;
 use crate::settings::recording::{self, RecordingSettings};
 use std::{

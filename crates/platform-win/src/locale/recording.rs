@@ -1,6 +1,8 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "右键退出绘制" => ("Right-click to exit", "右鍵結束繪製"),
+        "无法打开标注层" => ("Cannot draw", "無法開啟標註層"),
         "贴出当前帧" => ("Pin current frame", "貼出目前影格"),
         "无法读取原片帧" => ("Cannot read the source frame", "無法讀取原片影格"),
         "当前帧超过贴图的 900 万像素限制" => ("Frame exceeds the 9 MP limit for pins", "目前影格超過貼圖的 900 萬像素限制"),
