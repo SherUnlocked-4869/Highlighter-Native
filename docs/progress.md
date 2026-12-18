@@ -1,5 +1,19 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-18 · P1-7 用量增量与统计口径（源码，未入包）
+
+按开发清单从 P1-7 继续补齐用量日志增量游标与继承记录口径，版本号仍为 0.9.3。**仅用合成数据做离线编译与宿主定向单测，未读取真实 CLI 日志，未运行 UI/全仓测试、CI、自动化，未启动应用或实机用量页，未打包或推送。**
+
+- `4096e08`　[缓存与游标](../apps/host/src/usage/store.rs)：`CachedFile` 新增 `cursor: Option<FileCursor>`，保存已消费字节偏移、前缀首/中/尾 4 KiB 指纹与来源检查点；旧缓存无游标时自动整文件解析并重建游标。
+- `4096e08`　[扫描调度](../apps/host/src/usage/scan.rs)：stamp 变化且为 Codex/DSH 纯换行日志时校验旧前缀指纹，通过则仅读取 `offset` 之后的新增字节与指纹窗口并续读；截断、替换、尾未换行、压缩文件、检查点失效或超限回退整文件重建并替换贡献。`ScanReport` 新增 `incremental` 与 `bytes_read`。重复刷新命中 stamp 缓存不重读、不重复计费。
+- `4096e08`　[Codex 增量](../apps/host/src/usage/codex.rs)：纯 JSONL 检查点包含桶扫描状态（模型/服务档位、累计差值基线、压缩记录、去重、fork 重放）与明细完整累加器（上下文、累计 token、fork 截止、会话/项目/模型桶与事件时间、工具/技能调用、去重、行号），追加续读结果与整文件一致；压缩日志仍整文件重建。
+- `4096e08`　[DSH 增量与继承口径](../apps/host/src/usage/dsh.rs)：纯 JSONL 保存上下文、请求模型、继承计数、`waiting_for_seed`、行号、最大 `seq` 与 Builder 累加器；追加时跳过 `seq <= 上次最大 seq` 的重复/回放行并保持 seed 等待状态；zstd 多帧仍整文件解码。DSH seed 区段、`data.inherited=true` 及低 `seq` 记录在总账与明细统一排除，总账=明细=seed 后新增用量，父会话日志各自计入；Codex 分叉重放前缀按原规则跳过。
+- `4096e08`　**定向单测**：Codex 追加只读新增字节（`incremental=1` 且 `bytes_read` 小于全文）、活跃时间/工具调用跨追加、重复尾行不重计、截断重建、更大替换重建；DSH 追加增量与重复 seq 跳过、60 s 活跃时间跨追加、截断重建；DSH seed 等待跨追加与继承记录排除后总账/明细均为 25 Token 且仅保留 seed 后工具。
+
+**有限检查**　`cargo check -p highlighter-host --lib --offline`、`cargo check -p highlighter-native --bin highlighter-native --offline` 通过（UI 仅既有 32 条未使用代码警告）；`cargo test -p highlighter-host --lib usage:: --offline`：**23 passed / 0 failed**。未运行 UI 单测、真实日志扫描、应用启动或打包。
+
+**未完成 / 待确认**　真实 Codex/DSH 日志追加、前缀指纹误判边界、压缩日志回退、超大日志检查点体积与 64 MiB 存储上限、跨追加累计差值/活跃时间/去重及真实 seed 继承表现均待实机确认；OpenCode SQLite 仍按 stamp 整库读取。**下一项 P1-8 用量页面与备份。**
+
 ## 2026-12-18 · P1-6 文档公式与长截图编辑（源码，未入包）
 
 按开发清单从 P1-6 继续补齐文档公式判定、源码复制、多图定位一致性并开放长截图历史编辑，版本号仍为 0.9.3。**仅做离线编译与宿主定向单测，未运行 UI/全仓测试、CI、自动化，未启动应用或实机编辑/导出，未打包或推送。**
