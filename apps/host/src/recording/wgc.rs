@@ -20,7 +20,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::HMODULE,
+        Foundation::{HMODULE, HWND},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
@@ -195,11 +195,16 @@ pub(super) struct Source {
     _runtime: Runtime,
 }
 
+enum CaptureTarget {
+    Monitor(windows_sys::Win32::Graphics::Gdi::HMONITOR),
+    Window(isize),
+}
+
 impl Source {
     /// Start capturing one physical monitor. Output dimensions are rounded
     /// down to even physical pixels so 4:2:0 encoders never receive an odd frame.
     pub(super) fn start_monitor(monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> io::Result<Self> {
-        Self::start(monitor, None)
+        Self::start(CaptureTarget::Monitor(monitor), None)
     }
 
     /// Capture one display but copy only the validated physical rectangle on
@@ -210,11 +215,17 @@ impl Source {
         crop: Crop,
         expected: (u32, u32),
     ) -> io::Result<Self> {
-        Self::start(monitor, Some((crop, expected)))
+        Self::start(CaptureTarget::Monitor(monitor), Some((crop, expected)))
+    }
+
+    /// Capture one top-level window. WGC follows the original HWND as it
+    /// moves; it never turns into a display or another window capture.
+    pub(super) fn start_window(window: isize) -> io::Result<Self> {
+        Self::start(CaptureTarget::Window(window), None)
     }
 
     fn start(
-        monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR,
+        target: CaptureTarget,
         region: Option<(Crop, (u32, u32))>,
     ) -> io::Result<Self> {
         let runtime = Runtime::start()?;
@@ -222,7 +233,14 @@ impl Source {
             return Err(io::Error::other("WGC not supported"));
         }
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(HMONITOR(monitor))? };
+        let item: GraphicsCaptureItem = match target {
+            CaptureTarget::Monitor(monitor) => {
+                unsafe { interop.CreateForMonitor(HMONITOR(monitor))? }
+            }
+            CaptureTarget::Window(window) => {
+                unsafe { interop.CreateForWindow(HWND(window as _))? }
+            }
+        };
         let size = item.Size()?;
         if size.Width < 2 || size.Height < 2 {
             return Err(io::Error::other("capture target too small"));

@@ -273,6 +273,9 @@ pub const RECORD_STOP: usize = 60;
 pub const RECORD_STATUS: usize = 61;
 pub const OPEN_RECORDING: usize = 62;
 pub const RECORD_TOGGLE_PAUSE: usize = 63;
+/// Low byte for `recording::start_window`; the selected HWND is shifted into
+/// the upper bits by the workbench request (`RECORD_START_WINDOW | hwnd << 8`).
+pub const RECORD_START_WINDOW: usize = 64;
 pub const HIDE_HOME_ON: usize = 54;
 pub const HIDE_HOME_OFF: usize = 55;
 pub const OCR_CHANGED: usize = 56;
@@ -498,6 +501,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         TAKE_ROUTE => {
             return STATE.with_borrow_mut(|s| std::mem::take(&mut s.home_route) as isize);
+        }
+        c if c & 0xff == RECORD_START_WINDOW && c >> 8 != 0 => {
+            return crate::recording::start_window((c >> 8) as isize).is_ok() as isize;
         }
         PIN_LOCAL | OPEN_PICTURES | EXIT_THROUGH | TOGGLE_PINS
             if !STATE.with_borrow(|s| s.game_mode) =>

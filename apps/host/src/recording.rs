@@ -25,9 +25,13 @@ use std::{
 };
 use windows_sys::Win32::{
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MonitorFromPoint},
-    Foundation::{HWND, SYSTEMTIME},
-    System::SystemInformation::GetLocalTime,
-    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{FindWindowW, MONITORINFOF_PRIMARY, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWNORMAL, SendMessageTimeoutW, WM_APP}},
+    Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+    Foundation::{CloseHandle, HWND, RECT, SYSTEMTIME},
+    System::{
+        SystemInformation::GetLocalTime,
+        Threading::{GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    },
+    UI::{Shell::ShellExecuteW, WindowsAndMessaging::{EnumWindows, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWNORMAL, SendMessageTimeoutW, WM_APP, WS_EX_TOOLWINDOW}},
 };
 
 pub const BAR_MESSAGE: u32 = WM_APP + 136;
@@ -48,6 +52,10 @@ pub const ERROR_OUTPUT: u8 = 3;
 pub const ERROR_CAPTURE: u8 = 4;
 pub const ERROR_ENCODER: u8 = 5;
 pub const ERROR_REGION: u8 = 6;
+pub const ERROR_WINDOW_CLOSED: u8 = 7;
+pub const ERROR_WINDOW_MINIMIZED: u8 = 8;
+pub const ERROR_WINDOW_RESIZED: u8 = 9;
+pub const ERROR_WINDOW_BLOCKED: u8 = 10;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) const REGION_EXPIRED: &str = "区域录制选区已失效，请重新框选";
 pub(crate) const REGION_TOO_SMALL: &str = "区域录制选区至少需要 2 × 2 像素，请重新框选";
@@ -58,6 +66,14 @@ pub struct MonitorInfo {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub handle: isize,
+    pub title: String,
+    pub app: String,
+    pub width: u32,
+    pub height: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedFile {
@@ -84,6 +100,10 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_CAPTURE => "屏幕捕获启动或读取失败",
         ERROR_ENCODER => "FFmpeg 编码进程异常退出，录制文件可能不完整",
         ERROR_REGION => "区域录制选区已失效，请重新框选",
+        ERROR_WINDOW_CLOSED => "录制窗口已关闭或不可见，录制已结束",
+        ERROR_WINDOW_MINIMIZED => "录制窗口已最小化；请还原窗口后继续录制或重新开始",
+        ERROR_WINDOW_RESIZED => "录制窗口尺寸已变化，录制已结束",
+        ERROR_WINDOW_BLOCKED => "所选窗口无法捕获（可能已禁止捕获或受保护）",
         _ => "录制失败",
     }
 }
@@ -144,6 +164,9 @@ enum RunTarget {
         host: usize,
         token: usize,
     },
+    Window {
+        target: WindowTarget,
+    },
 }
 impl RunTarget {
     fn notice(&self, kind: usize) {
@@ -162,7 +185,7 @@ struct Slot {
     width: usize,
     height: usize,
     ready: bool,
-    error: Option<&'static str>,
+    error: Option<u8>,
     closed: bool,
 }
 impl Default for Slot {
@@ -267,6 +290,225 @@ fn monitor_rect(id: &str) -> Option<[i32; 4]> {
     }
     let r = info.monitorInfo.rcMonitor;
     Some([r.left, r.top, r.right, r.bottom])
+}
+
+/// One-shot window target selected in the recording workbench. The process
+/// and window class keep a later HWND reuse from turning the same-numeric
+/// handle into a different capture target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WindowTarget {
+    hwnd: isize,
+    pid: u32,
+    class: String,
+}
+
+fn window_class(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buffer[..len as usize])
+    }
+}
+
+fn window_text(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; len as usize + 1];
+    let copied = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if copied <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..copied as usize])
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_owned()
+}
+
+fn window_app(pid: u32) -> String {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return String::new();
+        }
+        let mut buffer = [0u16; 512];
+        let mut len = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 || len == 0 {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buffer[..len as usize]);
+        let name = path.rsplit('\\').next().unwrap_or(path.as_str());
+        name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name).to_owned()
+    }
+}
+
+fn window_frame(hwnd: HWND) -> Option<[i32; 4]> {
+    let mut frame = RECT::default();
+    let extended = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut frame as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+    } >= 0;
+    if !extended || frame.right <= frame.left || frame.bottom <= frame.top {
+        if unsafe { GetWindowRect(hwnd, &mut frame) } == 0 {
+            return None;
+        }
+    }
+    if frame.right <= frame.left || frame.bottom <= frame.top {
+        return None;
+    }
+    Some([frame.left, frame.top, frame.right, frame.bottom])
+}
+
+fn window_size(hwnd: HWND) -> Option<(i32, i32)> {
+    let [left, top, right, bottom] = window_frame(hwnd)?;
+    Some((right - left, bottom - top))
+}
+
+fn cloaked_window(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+    cloaked != 0
+}
+
+struct WindowList {
+    out: Vec<WindowInfo>,
+    own_pid: u32,
+}
+
+unsafe extern "system" fn enum_window(hwnd: HWND, lp: isize) -> windows_sys::core::BOOL {
+    let list = unsafe { &mut *(lp as *mut WindowList) };
+    if list.out.len() >= 48 {
+        return 0;
+    }
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == list.own_pid {
+            return 1;
+        }
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
+            return 1;
+        }
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity) != 0 && affinity != 0 {
+            return 1;
+        }
+        if cloaked_window(hwnd) {
+            return 1;
+        }
+        let class = window_class(hwnd);
+        if matches!(
+            class.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) {
+            return 1;
+        }
+        let title = window_text(hwnd);
+        if title.is_empty() {
+            return 1;
+        }
+        let Some([left, top, right, bottom]) = window_frame(hwnd) else {
+            return 1;
+        };
+        let width = (right - left).max(0) as u32;
+        let height = (bottom - top).max(0) as u32;
+        if width < 2 || height < 2 {
+            return 1;
+        }
+        list.out.push(WindowInfo {
+            handle: hwnd as isize,
+            title,
+            app: window_app(pid),
+            width,
+            height,
+        });
+    }
+    1
+}
+
+/// Visible, titled top-level windows in z-order (the foreground candidate
+/// first after excluding this process). Never persists titles or handles.
+pub fn windows() -> Vec<WindowInfo> {
+    let mut list = WindowList { out: Vec::new(), own_pid: unsafe { GetCurrentProcessId() } };
+    unsafe {
+        EnumWindows(Some(enum_window), (&mut list as *mut WindowList) as isize);
+    }
+    list.out
+}
+
+fn window_target(handle: isize) -> Result<WindowTarget, u8> {
+    if handle == 0 {
+        return Err(ERROR_WINDOW_CLOSED);
+    }
+    let hwnd = handle as HWND;
+    let mut pid = 0u32;
+    if unsafe { IsWindow(hwnd) } == 0
+        || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+        || pid == unsafe { GetCurrentProcessId() }
+    {
+        return Err(ERROR_WINDOW_CLOSED);
+    }
+    let class = window_class(hwnd);
+    if class.is_empty() {
+        return Err(ERROR_WINDOW_CLOSED);
+    }
+    let target = WindowTarget { hwnd: handle, pid, class };
+    if let Some(code) = window_problem(&target, None) {
+        return Err(code);
+    }
+    Ok(target)
+}
+
+/// None means the exact original window is still capturable. `baseline` is
+/// the visible frame size captured after the countdown, before WGC starts.
+fn window_problem(target: &WindowTarget, baseline: Option<(i32, i32)>) -> Option<u8> {
+    let hwnd = target.hwnd as HWND;
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return Some(ERROR_WINDOW_CLOSED);
+        }
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0
+            || pid != target.pid
+            || window_class(hwnd) != target.class
+        {
+            return Some(ERROR_WINDOW_CLOSED);
+        }
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity) != 0 && affinity != 0 {
+            return Some(ERROR_WINDOW_BLOCKED);
+        }
+        if IsIconic(hwnd) != 0 {
+            return Some(ERROR_WINDOW_MINIMIZED);
+        }
+        if IsWindowVisible(hwnd) == 0 || cloaked_window(hwnd) {
+            return Some(ERROR_WINDOW_CLOSED);
+        }
+        if let Some(expected) = baseline
+            && window_size(hwnd) != Some(expected)
+        {
+            return Some(ERROR_WINDOW_RESIZED);
+        }
+    }
+    None
 }
 
 /// Check the original selection before rounding down, then keep the top-left
@@ -455,6 +697,12 @@ fn spawn_worker(
                         status.error_code = 0;
                         recording::set_last_output(&output);
                     }
+                    Ok(RecordOutcome::SavedWithError(elapsed, code)) => {
+                        status.phase = PHASE_ERROR;
+                        status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
+                        status.error_code = code;
+                        recording::set_last_output(&output);
+                    }
                     Ok(RecordOutcome::Cancelled) => {
                         status.phase = PHASE_IDLE;
                         status.elapsed_secs = 0;
@@ -501,6 +749,32 @@ pub fn start() -> Result<(), &'static str> {
     let output = output_file_path(&dir);
     reset_for_start(rec);
     spawn_worker(rec, RunTarget::Display(monitor as usize), settings, None, output)?;
+    launch_bar(None);
+    Ok(())
+}
+
+/// Start one selected top-level window. The HWND is only an ephemeral target:
+/// it is never persisted, and any later failure ends this session instead of
+/// falling back to a display or another window.
+pub fn start_window(handle: isize) -> Result<(), &'static str> {
+    let rec = recorder();
+    begin_recording(rec)?;
+    let target = match window_target(handle) {
+        Ok(target) => target,
+        Err(code) => {
+            set_error(code);
+            return Err(error_key(code));
+        }
+    };
+    let settings = RecordingSettings::load();
+    let dir = output_dir(&settings);
+    if fs::create_dir_all(&dir).is_err() {
+        set_error(ERROR_OUTPUT);
+        return Err("无法创建录制保存目录");
+    }
+    let output = output_file_path(&dir);
+    reset_for_start(rec);
+    spawn_worker(rec, RunTarget::Window { target }, settings, None, output)?;
     launch_bar(None);
     Ok(())
 }
@@ -572,6 +846,7 @@ pub fn resume() {
         if status.phase == PHASE_PAUSED {
             rec.paused.store(false, Ordering::Release);
             status.phase = PHASE_RECORDING;
+            status.error_code = 0;
         }
     }
 }
@@ -673,6 +948,7 @@ pub fn shutdown() {
 
 enum RecordOutcome {
     Saved(Duration),
+    SavedWithError(Duration, u8),
     Cancelled,
 }
 fn run_recording(
@@ -700,6 +976,19 @@ fn run_recording(
     if stop.load(Ordering::Acquire) {
         return Ok(RecordOutcome::Cancelled);
     }
+    let window_target = match target {
+        RunTarget::Window { target } => Some(target.clone()),
+        _ => None,
+    };
+    let window_baseline = match &window_target {
+        Some(target) => {
+            if let Some(code) = window_problem(target, None) {
+                return Err(code);
+            }
+            Some(window_size(target.hwnd as HWND).ok_or(ERROR_WINDOW_CLOSED)?)
+        }
+        None => None,
+    };
     let (monitor, region) = match target {
         RunTarget::Display(monitor) => (*monitor as HMONITOR, None),
         RunTarget::Region { target, plan, .. } => {
@@ -710,17 +999,22 @@ fn run_recording(
             let monitor = monitor_handle(&target.monitor_id).ok_or(ERROR_REGION)?;
             (monitor, Some(plan.clone()))
         }
+        RunTarget::Window { .. } => (null_mut(), None),
     };
     let monitor = monitor as usize;
     let slot: Arc<SlotSync> = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
     let capture_slot = slot.clone();
     let capture_stop = stop.clone();
+    let capture_window_target = window_target.clone();
     let capture = thread::Builder::new()
         .name("highlighter-wgc-capture".into())
         .spawn(move || {
             let monitor = monitor as HMONITOR;
-            let started = match region {
-                Some(plan) => wgc::Source::start_region(
+            let capture_window = capture_window_target;
+            let started = if let Some(window) = &capture_window {
+                wgc::Source::start_window(window.hwnd)
+            } else if let Some(plan) = region {
+                wgc::Source::start_region(
                     monitor,
                     wgc::Crop {
                         left: plan.left,
@@ -729,15 +1023,21 @@ fn run_recording(
                         height: plan.height,
                     },
                     (plan.display_width, plan.display_height),
-                ),
-                None => wgc::Source::start_monitor(monitor),
+                )
+            } else {
+                wgc::Source::start_monitor(monitor)
             };
             let mut source = match started {
                 Ok(source) => source,
                 Err(_) => {
+                    let code = match &capture_window {
+                        Some(target) => window_problem(target, window_baseline)
+                            .unwrap_or(ERROR_WINDOW_BLOCKED),
+                        None => ERROR_CAPTURE,
+                    };
                     let (lock, cv) = &*capture_slot;
                     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.error = Some(error_key(ERROR_CAPTURE));
+                    guard.error = Some(code);
                     guard.closed = true;
                     cv.notify_all();
                     return;
@@ -760,9 +1060,14 @@ fn run_recording(
                     }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
                     Err(_) => {
+                        let code = match &capture_window {
+                            Some(target) => window_problem(target, window_baseline)
+                                .unwrap_or(ERROR_CAPTURE),
+                            None => ERROR_CAPTURE,
+                        };
                         let (lock, cv) = &*capture_slot;
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.error = Some(error_key(ERROR_CAPTURE));
+                        guard.error = Some(code);
                         guard.closed = true;
                         cv.notify_all();
                         break;
@@ -788,14 +1093,20 @@ fn run_recording(
                 cv.notify_all();
                 break None;
             }
-            if guard.error.is_some() {
-                break Some(Err(ERROR_CAPTURE));
+            if let Some(target) = &window_target
+                && let Some(code) = window_problem(target, None)
+            {
+                stop.store(true, Ordering::Release);
+                break Some(Err(code));
+            }
+            if let Some(code) = guard.error {
+                break Some(Err(code));
             }
             if guard.ready {
                 break Some(Ok((guard.width, guard.height)));
             }
             if guard.closed {
-                break Some(Err(ERROR_CAPTURE));
+                break Some(Err(guard.error.unwrap_or(ERROR_CAPTURE)));
             }
             if Instant::now() >= first_deadline {
                 stop.store(true, Ordering::Release);
@@ -929,10 +1240,26 @@ fn run_recording(
     let mut next = Instant::now();
     let mut last_report = Instant::now();
     let mut failure = None;
+    let mut interrupt = None;
     let mut frames_written = 0u64;
     loop {
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        if let Some(target) = &window_target {
+            match window_problem(target, window_baseline) {
+                Some(ERROR_WINDOW_MINIMIZED) => {
+                    if !paused.load(Ordering::Acquire) {
+                        paused.store(true, Ordering::Release);
+                    }
+                }
+                Some(code) => {
+                    interrupt = Some(code);
+                    stop.store(true, Ordering::Release);
+                    break;
+                }
+                None => {}
+            }
         }
         if paused.load(Ordering::Acquire) {
             if paused_at.is_none() {
@@ -946,13 +1273,25 @@ fn run_recording(
                     if matches!(status.phase, PHASE_RECORDING | PHASE_PAUSED) {
                         status.phase = PHASE_PAUSED;
                         status.elapsed_secs = secs;
+                        status.error_code = if window_target.as_ref().is_some_and(|target| {
+                            window_problem(target, window_baseline) == Some(ERROR_WINDOW_MINIMIZED)
+                        }) {
+                            ERROR_WINDOW_MINIMIZED
+                        } else {
+                            0
+                        };
                     }
                 }
             }
             let (lock, _) = &*slot;
             let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.error.is_some() {
-                failure = Some(ERROR_CAPTURE);
+            if let Some(code) = guard.error {
+                match window_target.as_ref().and_then(|target| {
+                    window_problem(target, window_baseline)
+                }) {
+                    Some(state) => interrupt = Some(state),
+                    None => failure = Some(code),
+                }
                 drop(guard);
                 stop.store(true, Ordering::Release);
                 break;
@@ -968,6 +1307,7 @@ fn run_recording(
                 if status.phase == PHASE_PAUSED {
                     status.phase = PHASE_RECORDING;
                 }
+                status.error_code = 0;
             }
         }
         let now = Instant::now();
@@ -978,29 +1318,36 @@ fn run_recording(
         }
         let (lock, _) = &*slot;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.error.is_some() {
+        if let Some(code) = guard.error {
+            match window_target.as_ref().and_then(|target| {
+                window_problem(target, window_baseline)
+            }) {
+                Some(ERROR_WINDOW_MINIMIZED) => {
+                    paused.store(true, Ordering::Release);
+                    drop(guard);
+                    continue;
+                }
+                Some(state) => interrupt = Some(state),
+                None => failure = Some(code),
+            }
+        } else if guard.ready
+            && guard.width == width
+            && guard.height == height
+            && guard.frame.len() == frame_bytes
+        {
+            if stdin.write_all(&guard.frame).is_err() {
+                failure = Some(ERROR_ENCODER);
+            } else {
+                frames_written += 1;
+                if frames_written == 1 {
+                    target.notice(REGION_FIRST_FRAME);
+                }
+            }
+        } else {
             failure = Some(ERROR_CAPTURE);
         }
-        if failure.is_none() {
-            if guard.ready
-                && guard.width == width
-                && guard.height == height
-                && guard.frame.len() == frame_bytes
-            {
-                if stdin.write_all(&guard.frame).is_err() {
-                    failure = Some(ERROR_ENCODER);
-                } else {
-                    frames_written += 1;
-                    if frames_written == 1 {
-                        target.notice(REGION_FIRST_FRAME);
-                    }
-                }
-            } else {
-                failure = Some(ERROR_CAPTURE);
-            }
-        }
         drop(guard);
-        if failure.is_some() {
+        if failure.is_some() || interrupt.is_some() {
             stop.store(true, Ordering::Release);
             break;
         }
@@ -1062,7 +1409,10 @@ fn run_recording(
         if mux_audio(&ffmpeg, &video_path, &audio_wav, &output) {
             let _ = fs::remove_file(&video_path);
             let _ = fs::remove_file(&audio_wav);
-            return Ok(RecordOutcome::Saved(elapsed));
+            return Ok(match interrupt {
+                Some(code) => RecordOutcome::SavedWithError(elapsed, code),
+                None => RecordOutcome::Saved(elapsed),
+            });
         }
         let _ = fs::remove_file(&output);
     }
@@ -1075,7 +1425,10 @@ fn run_recording(
         }
     }
     let _ = fs::remove_file(&audio_wav);
-    Ok(RecordOutcome::Saved(elapsed))
+    Ok(match interrupt {
+        Some(code) => RecordOutcome::SavedWithError(elapsed, code),
+        None => RecordOutcome::Saved(elapsed),
+    })
 }
 
 fn mux_audio(ffmpeg: &Path, video: &Path, audio: &Path, output: &Path) -> bool {
