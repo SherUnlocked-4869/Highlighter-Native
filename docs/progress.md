@@ -1,5 +1,58 @@
 # 开发进度 · Windows 11 x64
 
+<a id="review-batch-d-20261219"></a>
+## 2026-12-19 · 0.9.3 评审优化第四批，源码已完成，未打包
+
+按[开发计划 D 批](review-optimization-plan.md#batch-d)从 `330b67a` 开始，程序与工具源码截至 `9278dd0`。本轮无新增用户实机反馈。工作区编译检查、98 项定向测试、两次模拟编号的调试版文件资源及 PowerShell 脚本检查通过。未运行产品、NSIS、安装或推送。[18:00 安装包](#capture-regressions-setup-20261219)仍为 `d6c7265`，不含 A 至 D 批。
+
+<a id="build-id-d1"></a>
+### D1 · 构建识别与下次交付核对
+
+- `4e80d9f`　[共用构建标识](../apps/host/src/build_id.rs)限制可用字符、字段、版本及修订范围。[宿主与主窗](../apps/windows-icon.rs)将同一标识写入 Windows 版本资源。[关于与更新](../apps/ui/src/home/about.rs#L366)显示构建号、短提交和源码状态。[诊断](../apps/host/src/settings/diagnostics.rs#L140)采用 schema 2，预览和导出共享 `version` 与 `build`，拒绝错配、额外字段和超过 16 KiB 的预览。新增字段不含本机路径、Git 用户或分支。未注入标识时构建号、提交、状态显示未知，JSON 修订号为 `null`。
+- `81d7e16`　[生成脚本](../tools/setup/build-info.ps1)在开始编译前读取产品版本、当前 HEAD 前 12 位及代码、构建脚本和随包说明的变更状态。源码状态为 `clean`、`dirty` 或 `unknown`，不把普通交接文档或已有附件算作源码修改。缺 Git 时标未知。构建号采用本地日期、时分和五位修订号。同版本从归档最大号加一，范围 1–65,535，跨分钟和时钟回拨也不复用，耗尽停止。保留原有产品版本、命令行输出、更新比较、安装文件名和手动目录页。
+- [交付脚本](../tools/setup/build.ps1)现在调用两个工作区的锁定离线 Release 编译，沿用 Cargo 增量产物。复制到临时载荷后复核宿主与主窗，再检查 [Setup 版本资源](../tools/setup/HighlighterNative.nsi#L24)和提交号、工作区状态。发布前在隔离目录生成安装包、对应的 `.sha256` 与外部 `build.json`，整组归档后再复制常规下载文件。归档与当前下载各占一份空间。构建号用于追踪，不替代签名或文件完整性校验。
+
+**仅在用户明确要求制包后执行**
+
+1. 保留 `dist/history`。核对 `dist` 的同名成品和校验文件，旧包先独立留存。脚本遇到现有同名下载文件会停止，不覆盖旧包。提前准备锁定依赖、NSIS、7-Zip 和 [OCR 六项输入](../apps/ocr/README.md)。FFmpeg 随包和 Everything 分发仍受各自现有条件约束。
+2. 运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload`。核对脚本输出、解包结果及 `dist/history/<产品版本>-<构建号>/build.json`，逐项确认文件名、大小、SHA-256、`payloadVerified`。同一构建的主窗、宿主、Setup 应有相同 `Comments` 和文件版本。首个真实新版交付还应核实 NSIS 实际写出的字段。
+3. 同版本再次交付前先核对上一份下载和归档，保留成品及清单。核对新旧修订号不同且原归档不变。编号依赖本机历史目录，不保证不同机器或缺失历史后的全局唯一性。收到诊断后按 `version`、`build.number` 找到同名目录，再匹配 `sourceCommit`、`sourceState` 和安装包校验值。用户自行安装，实机确认单列。
+
+### D2 · 离线性能回归判定
+
+`2df53bb`、`0767555`、`9278dd0`　[离线工具](../tools/bench/src/review.rs)在平台初始化前处理 `hl-bench review 当前.json [基线.json]`。可复用诊断或归档的版本、构建字段。分别列出预热、正式次数、P50 / P95 / 最大值、错误与超时，条件不符或样本不完整时不计算差值。对 60 秒空闲 CPU、连续三轮关闭 60 秒后的资源增长和未结束任务分别判定。只分析提供的数据，无常驻采集。
+
+已核对[第二、三批数据及待测项](benchmarks/review-batch-d-20261219.md)。[脱敏示例](../tools/bench/examples/review.json)刻意设置页面 P95 为 81 ms、句柄低点 21 / 22 / 23，分别触发超限与排查提示。同一份示例作前后两组时 P95、最大值差均为 0。示例只验证判定逻辑。真实 Release 交互、冷启动与驻留、多轮进程树资源和设备操作均待实机授权。两小时录制诊断和八小时托盘核验继续搁置。
+
+<a id="modules-d3"></a>
+### D3 · 本次拆分与保留边界
+
+| 提交 | 代码职责 | 保留的行为 |
+|---|---|---|
+| `2d23790` | [宿主恢复](../apps/host/src/recording/recovery.rs) | 会话发现、补登记、四类结果的顺序和饱和计数 |
+| `8d51c27` | [编码器](../apps/host/src/recording/encoder.rs) | FFmpeg 查找与探测、4 秒和 512 KiB 边界、超时回收 |
+| `d6e9705` | [录制状态](../apps/host/src/recording/status.rs) | x64 消息位域、音轨和错误码 |
+| `7baefa6` | [会话控制](../apps/host/src/recording/session.rs) | 开始、暂停、继续、停止、丢弃和收尾，区分发布、索引与恢复标记失败 |
+| `3056319` | [工作台播放控制](../apps/ui/src/home/recording/playback.rs) | 项目与版本核对、跨片段播放、50 / 180 ms 轮询与 850 ms 草稿防抖 |
+| `a754810` | [查询调度](../apps/ui/src/local_search/query.rs) | 60 ms 防抖，一个在途请求和一个可替换的待处理请求，丢弃过期结果 |
+| `3e2b6b6` | [搜索结果行](../apps/ui/src/local_search/rows.rs) | 虚拟列表、滚动分页、拖动和可见图标，最多 3 个并发、256 项缓存 |
+| `086b97a` | [预览状态](../apps/ui/src/local_search/preview.rs)及[展示](../apps/ui/src/local_search/preview/view.rs) | 复用 B2 解码上限、取消及最新结果检查 |
+
+宿主采集循环继续留在主入口，沿用已有发布、分轨、工作台状态同步、项目操作与预览任务。按原计划，[用量界面](../apps/ui/src/home/usage/view.rs)的统计卡及会话列表、[截图画布](../apps/host/src/surface.rs)的消息分发和生命周期随对应功能再改。本轮未改这两处。
+
+### 验证记录
+
+| 范围 | 结果 |
+|---|---|
+| `cargo check --offline --locked --workspace` | 通过 |
+| 宿主库单测 | 53 通过。录屏 42、本地搜索 6、构建标识 3、诊断 1、版本比较 1。显式启用 FFmpeg 8.1.1 的两项合成样本 |
+| 主窗单测 | 36 通过。录屏工作台 23、本地搜索 13 |
+| `hl-bench review` | 9 项单测通过，另核对离线示例命令输出 |
+| 构建标识复查 | 使用同一模拟时间和提交分别编译两组 Debug 宿主、主窗，读取文件资源核实两组均为 0.9.3，修订号依次为 1、2。随后恢复无标识调试构建。注入与不注入标识时重复的 5 项测试只计一次 |
+| [脚本无制包检查](../tools/setup/test-build-info.ps1) | 编号、回拨、边界、来源未知、文件错配、清单序列化、脚本解析和 NSIS 静态声明通过。另核对实际 Git 干净与含改动两种状态及 5 个 Cargo 目标 |
+
+未执行会启动产品的命令行集成用例。未实际制作两个安装包，未验证安装更新、签名、可见窗口、真实录制与播放、Everything 索引和拖动。下一步按[交接优先级](handoff.md#后续优先级)处理用户最新反馈与授权。
+
 <a id="review-batch-c-20261219"></a>
 ## 2026-12-19 · 0.9.3 评审优化第三批，源码已完成，未打包
 
