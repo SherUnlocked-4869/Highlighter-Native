@@ -37,6 +37,8 @@ struct Record {
     label: String,
     provider_id: String,
     address: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    request_path: String,
     protocol: String,
     model: String,
     source: String,
@@ -87,6 +89,7 @@ pub fn encode(
         label: route.label.clone(),
         provider_id: route.provider_id.clone(),
         address: route.address.clone(),
+        request_path: route.request_path.clone(),
         protocol: route.protocol.clone(),
         model: route.model.clone(),
         source: source.into(),
@@ -118,6 +121,7 @@ fn decode(data: &[u8]) -> Option<Record> {
         || r.provider_id.len() > 512
         || r.protocol.len() > 128
         || r.address.len() > 2048
+        || r.request_path.len() > 512
         || r.model.len() > 1024
         || !answer(&r.first)
         || r.pairs.len() > 20
@@ -157,6 +161,7 @@ pub fn replay(data: &[u8]) -> Option<Replay> {
             c.feature == r.feature
                 && c.provider_id == r.provider_id
                 && c.address == r.address
+                && c.request_path == r.request_path
                 && c.protocol == r.protocol
                 && c.model == r.model
         })
@@ -168,6 +173,7 @@ pub fn replay(data: &[u8]) -> Option<Replay> {
             limit: 0,
             provider_id: r.provider_id,
             address: r.address,
+            request_path: r.request_path,
             model: r.model,
             protocol: r.protocol,
         });
