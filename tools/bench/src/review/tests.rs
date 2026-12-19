@@ -67,7 +67,7 @@ fn compare_only_equivalent_complete_workloads() {
     v["latency_us"]["page"] = json!(vec![80_000; 33]);
     let before = summarize(&v).unwrap();
     v["latency_us"]["page"] = json!(vec![80_001; 33]);
-    v["build"]["id"] = json!("next");
+    v["build"] = json!({"number":"20261219.1800.00002","revision":2,"sourceCommit":"330b67a","sourceState":"clean"});
     let after = summarize(&v).unwrap();
     let result = compare(&after, &before);
     assert_eq!(result["delta_us"]["page"]["p95"], 1);
@@ -86,6 +86,21 @@ fn compare_only_equivalent_complete_workloads() {
     v["latency_us"]["page"] = json!(vec![1; 34]);
     let unmatched = compare(&summarize(&v).unwrap(), &before);
     assert_eq!(unmatched["unpaired"], json!(["page"]));
+}
+
+#[test]
+fn accepts_only_matching_revision_and_does_not_echo_diagnostics() {
+    let mut v = example();
+    v["build"] = json!({"number":"20261219.1800.00001","revision":1,"sourceCommit":"330b67a","sourceState":"dirty"});
+    v["displays"] = json!([{"widthPx":1920}]);
+    let summary = summarize(&v).unwrap();
+    assert_eq!(summary["build"], v["build"]);
+    assert_eq!(summary["version"], v["version"]);
+    assert!(summary.get("displays").is_none());
+    for bad in [json!(null), json!(0), json!(2), json!(65536)] {
+        v["build"]["revision"] = bad;
+        assert!(summarize(&v).is_err());
+    }
 }
 
 #[test]

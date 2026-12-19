@@ -255,9 +255,21 @@ fn idle(data: &Value) -> io::Result<Value> {
 }
 
 fn summarize(v: &Value) -> io::Result<Value> {
-    let build = labels(&v["build"], &["version", "id", "commit", "state"])?;
+    // Accept the version and build fields verbatim from summary.json or the
+    // archive manifest. Never echo unrelated fields from the input file.
+    let version = label(&v["version"])?;
+    let mut build = labels(&v["build"], &["number", "sourceCommit", "sourceState"])?;
+    let number = build["number"].as_str().unwrap();
+    let revision = &v["build"]["revision"];
+    match revision.as_u64() {
+        Some(value @ 1..=65535) if number.ends_with(&format!(".{value:05}")) => {}
+        None if revision.is_null() && number == "unknown" => {}
+        _ => return Err(invalid("build number and revision disagree")),
+    }
+    build["revision"] = revision.clone();
     let conditions = labels(&v["conditions"], CONDITIONS)?;
-    let mut result = json!({"build":build,"conditions":conditions,"latency_us":{}});
+    let mut result =
+        json!({"version":version,"build":build,"conditions":conditions,"latency_us":{}});
     let mut missing = vec![];
     if !v["latency_us"].is_null() {
         let warm = v["warmup"]

@@ -1,5 +1,6 @@
 {
-  "build": {"version":"0.9.3", "id":"example", "commit":"unknown", "state":"unknown"},
+  "version": "0.9.3",
+  "build": {"number":"unknown", "revision":null, "sourceCommit":"unknown", "sourceState":"unknown"},
   "conditions": {
     "hardware":"fixture", "resolution":"1920x1080", "scale":"125", "power":"AC",
     "workload":"simulated-page-cycle", "dependencies":"fixture-1",
