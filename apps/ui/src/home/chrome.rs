@@ -71,14 +71,14 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
         .tab_index(0)
         .cursor_pointer()
         .flex_none()
-        .w(px(48.))
-        .h_full()
+        .size(px(32.))
+        .rounded(general::edge(7.))
         .flex()
         .items_center()
         .justify_center()
         .font_family("Segoe Fluent Icons")
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(16.))
+        .text_size(px(12.))
         .text_color(rgb(0x445972))
         .focus_visible(|d| d.border_2().border_color(rgb(INK)))
         .hover(move |d| {
@@ -161,8 +161,9 @@ impl Home {
             )
             .child(div().flex_1().flex().h_full()
                 .child(crate::window_frame::title_region().flex_1().h_full())
-                .child(caption_button(false, cx))
-                .child(caption_button(true, cx)))
+                .child(div().flex_none().flex().items_center().gap(px(2.)).pr(px(10.))
+                    .child(caption_button(false, cx))
+                    .child(caption_button(true, cx))))
     }
 
     // Read once when creating the home window. Subsequent renders can use
