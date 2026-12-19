@@ -1,13 +1,23 @@
 //! One background reader/decoder per search window. Cancelling a GPUI task
 //! does not stop a synchronous codec, so only its completion frees the slot.
 mod image;
+mod view;
 
-use super::{Context, Preview, PreviewState, Search, search};
+use super::{Context, Search, search};
+use highlighter_host::local_search::Preview;
 use gpui::{AppContext, RenderImage};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+pub(super) struct PreviewState {
+    name: String,
+    path: String,
+    loading: bool,
+    payload: Option<Preview>,
+    image: Option<Arc<RenderImage>>,
+}
 
 #[derive(Default)]
 pub(super) struct Jobs {
