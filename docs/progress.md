@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="selection-reasoning-setup"></a>
+## 2026-12-19 12:59 · 供应商与划词思考档位联动版已制包
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 12:59:12** · Windows x64，未签名，**34,853,410 字节**，SHA-256 `77c35f6d246de9f7e42a4a80eb41cd755d271129dedd57b4b55a107f18621e8b`。
+- 按用户要求构建，包含[思考档位配置及优先级变更](#selection-reasoning-levels)。首次编译发现导入目录调用模型标签时缺少供应商地址。`9c4017b` 补传编辑器中的地址，五个程序的锁定依赖离线 Release 构建随后成功。更新主程序、宿主、划词工具栏，沿用未变更的电量读取器和 OCR 程序。用量模块仍有 29 条警告。
+- `tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希。第三方声明覆盖 294 个 crate、214 份去重文本。成品 SHA-256 与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。12:16 版及校验文件已归档至 `dist/history/0.9.3-d39c9af/`，已复核原摘要。
+- 未运行测试或 CI，未安装、启动应用、调用模型或推送。待用户安装后确认模型档位多选、划词选项联动和真实接口表现。
+
 <a id="selection-reasoning-levels"></a>
 ## 2026-12-19 12:37 · 供应商声明思考档位，划词工具决定请求强度
 
@@ -11,7 +19,7 @@
 <a id="remove-model-defaults-setup"></a>
 ## 2026-12-19 12:16 · 移除默认参数页签的 0.9.3 x64 Setup 已制包
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 12:16:31** · 未签名，**34,834,547 字节**，SHA-256 `5ae26ea31def5e996c806ac7130c095e0a4b310a3d59c8545a0789a6c3904e78`。
+- [0.9.3 安装包](../dist/history/0.9.3-d39c9af/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-d39c9af/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 12:16:31** · 未签名，**34,834,547 字节**，SHA-256 `5ae26ea31def5e996c806ac7130c095e0a4b310a3d59c8545a0789a6c3904e78`。
 - 按用户要求基于 `2c1875b`（程序源码 `d39c9af`）构建，包含[默认参数移除](#remove-model-defaults)及[供应商品牌图标](#provider-logos-setup)。五个程序锁定依赖离线 Release 构建成功。更新主程序、宿主与划词工具栏，沿用未变更的电量读取器和 OCR 程序。主程序用量模块仍有 29 条警告。
 - `tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希。第三方声明覆盖 294 个 crate、214 份去重文本。成品摘要与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。12:07 版及校验文件已归档至 `dist/history/0.9.3-decb205/`，已复核原摘要。
 - 未运行测试或 CI，未安装、启动应用或推送，待用户自行安装实测。
