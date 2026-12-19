@@ -938,16 +938,18 @@ fn workflow_a_categories_count_query_matches_and_respect_existing_pins() {
     let expected = [
         vec![files, image, text],
         vec![text],
+        vec![], // The query has no matching links.
         vec![image],
-        vec![files],
         vec![files],
     ];
     for (index, expected) in expected.into_iter().enumerate() {
         let category = Category::shortcut(&(index + 1).to_string()).unwrap();
         let (rows, counts) = history.filter(" 图片 ", category);
         assert_eq!(rows, expected);
-        assert_eq!(counts, [3, 1, 1, 1, 1]);
+        assert_eq!(counts, [3, 1, 0, 1, 1]);
     }
+    let pinned = history.filter_view("图片", Category::All, true, |_| false);
+    assert_eq!(pinned, (vec![files], [1, 0, 0, 0, 1]));
     assert!(Category::shortcut("6").is_none());
     assert!(history.accepts(Category::Pinned, &file()));
     assert!(!history.accepts(Category::Image, &file()));
@@ -970,6 +972,8 @@ fn workflow_a_categories_count_query_matches_and_respect_existing_pins() {
     assert!(history.filter("图片", Category::Pinned).0.is_empty());
     assert_eq!(history.filter("a😀", Category::All).0, [text]);
     assert_eq!(history.len(), 3);
+    let link = history.add("https://example.org/图片".into()).unwrap();
+    assert_eq!(history.filter("图片", Category::Link), (vec![link], [3, 1, 1, 0, 1]));
 }
 
 #[test]
@@ -1051,7 +1055,9 @@ fn session_preserves_pins_ids_and_original_content() {
     for n in 0..MAX_ITEMS + 5 {
         data.add(n.to_string()).unwrap();
     }
-    assert_eq!(data.len(), MAX_ITEMS);
+    // Pinned records do not consume the ordinary history allowance.
+    assert_eq!(data.len(), MAX_ITEMS + 1);
+    assert_eq!(data.items.iter().filter(|item| !item.pinned).count(), MAX_ITEMS);
     assert_eq!(data.filtered("onE😀"), vec![id]);
     assert_eq!(data.add("  中文\r\nOne😀 ".into()).unwrap(), id);
     assert_eq!(data.filtered("")[0], id);

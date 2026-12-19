@@ -371,7 +371,7 @@ fn focused_a_listener_preserves_selection_scroll_and_filter() {
 }
 
 #[test]
-fn focused_a_remove_and_unpin_select_the_neighbor() {
+fn focused_a_remove_and_unpin_do_not_arm_the_neighbor() {
     let update = |action: Change, id, rows: &[usize]| {
         action.reconcile(
             &[4, 3, 2, 1],
@@ -382,10 +382,12 @@ fn focused_a_remove_and_unpin_select_the_neighbor() {
         )
     };
     let removed = update(Change::Remove(3), 3, &[4, 2, 1]);
-    assert_eq!((removed.selected, removed.recent), (Some(2), None));
-    assert_eq!(removed.anchor.item_ix, 1);
+    assert_eq!((removed.selected, removed.recent), (None, None));
+    assert_eq!(removed.anchor.item_ix, 0);
+    assert!(!removed.keep_preview);
+    assert_eq!(update(Change::Remove(3), 2, &[4, 2, 1]).selected, Some(2));
     let unpinned = update(Change::Pin(1), 1, &[4, 3, 2]);
-    assert_eq!(unpinned.selected, Some(2));
+    assert_eq!(unpinned.selected, None);
     assert!(!unpinned.keep_preview);
     let removed_last = update(Change::Remove(1), 1, &[]);
     assert_eq!(removed_last.selected, None);
