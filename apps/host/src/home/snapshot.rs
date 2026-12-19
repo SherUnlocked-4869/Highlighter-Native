@@ -188,8 +188,11 @@ fn resolve(revision: Revision, known: Option<Revision>) -> Option<Reply> {
 /// Background only. A timeout, disappearing host, or replaced section yields
 /// no update. Commands that consume state (notably TAKE_ROUTE) stay separate.
 pub fn fetch(owner: usize, known: Option<Revision>) -> Option<Reply> {
+    fetch_from(unsafe { FindWindowW(HOST, std::ptr::null()) }, owner, known)
+}
+
+fn fetch_from(host: HWND, owner: usize, known: Option<Revision>) -> Option<Reply> {
     unsafe {
-        let host = FindWindowW(HOST, std::ptr::null());
         let mut pid = 0;
         if host.is_null() || GetWindowThreadProcessId(host, &mut pid) == 0 {
             return None;
@@ -287,5 +290,79 @@ mod tests {
             .decode()
             .is_none()
         );
+    }
+
+    #[test]
+    fn unresponsive_message_only_host_recovers_without_per_key_requests() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn reply(
+            hwnd: HWND,
+            msg: u32,
+            wp: WPARAM,
+            lp: LPARAM,
+            _: usize,
+            _: usize,
+        ) -> LRESULT {
+            if msg == COMMAND {
+                CALLS.fetch_add(1, Ordering::Relaxed);
+                if wp == COMMAND_ID {
+                    return CURRENT
+                        .with_borrow_mut(|slot| update(slot, sample()))
+                        .map_or(0, |r| r.token as isize);
+                }
+                return 0;
+            }
+            unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+        }
+
+        // Never find or message an installed tray. Withhold the synthetic
+        // thread's message pump until the first request has timed out.
+        let (tx, rx) = mpsc::channel();
+        let (start, ready) = mpsc::channel();
+        let host = std::thread::spawn(move || unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null() && SetWindowSubclass(hwnd, Some(reply), 1, 0) != 0);
+            tx.send(hwnd as usize).unwrap();
+            if ready.recv().is_ok() {
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 && msg.message != WM_CLOSE {
+                    DispatchMessageW(&msg);
+                }
+            }
+            DestroyWindow(hwnd);
+        });
+        let hwnd = rx.recv().unwrap() as HWND;
+        assert!(fetch_from(hwnd, 1, None).is_none());
+        start.send(()).unwrap();
+        let Some(Reply::Changed(revision, _)) = fetch_from(hwnd, 1, None) else {
+            panic!()
+        };
+        let before = CALLS.load(Ordering::Relaxed);
+        for _ in 0..50 {
+            assert!(matches!(
+                fetch_from(hwnd, 1, Some(revision)),
+                Some(Reply::Unchanged)
+            ));
+        }
+        assert_eq!(CALLS.load(Ordering::Relaxed) - before, 50);
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        host.join().unwrap();
     }
 }
