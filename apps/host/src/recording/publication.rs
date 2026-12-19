@@ -1,6 +1,9 @@
 //! Durable receipt shared by normal finalization and recovery. Identity of the
 //! staged file survives a same-volume rename, including a crash before indexing.
 use super::*;
+use super::recovery::{
+    prepare_recoverable_wav, read_session_info, session_video, unique_recovered_path,
+};
 #[cfg(test)]
 mod tests;
 use serde::{Deserialize, Serialize};
