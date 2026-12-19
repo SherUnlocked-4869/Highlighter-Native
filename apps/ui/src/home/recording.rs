@@ -1037,7 +1037,8 @@ impl Page {
                                     fresh.edits.clone_from(&old.edits);
                                     fresh.modified_at = old.modified_at;
                                 }
-                                if fresh.duration_ms == 0 && old.duration_ms > 0 {
+                                if audio::needs_probe(fresh) && old.duration_ms > 0
+                                    && fresh.session_id == old.session_id {
                                     // Legacy metadata was probed only in this editor.
                                     fresh.duration_ms = old.duration_ms;
                                     audio::apply_probe(fresh, old.tracks.clone());
@@ -1201,7 +1202,7 @@ impl Page {
         self.message = None;
         self.confirm_delete = None;
         self.probe_task = None;
-        if project.duration_ms != 0 {
+        if !audio::needs_probe(&project) {
             self.load_project(project, play, w, cx);
             return;
         }

@@ -2,6 +2,15 @@
 use super::*;
 use host_recording::{AudioRoute, EditData, ExportAudio, Project};
 
+pub(super) fn needs_probe(project: &Project) -> bool {
+    // Older recoveries could inherit the interrupted take's duration and
+    // track list even when only a silent video was recovered.
+    project.duration_ms == 0
+        || (project.captured_tracks.is_none()
+            && (project.tracks.is_empty()
+                || matches!(project.status.as_str(), "recovered" | "interrupted")))
+}
+
 pub(super) fn apply_probe(project: &mut Project, streams: Vec<String>) {
     // A muxed stream only tells us whether audio is present. It cannot
     // distinguish a single source from two sources mixed into one stream.
@@ -328,6 +337,25 @@ mod tests {
             },
             None,
         )
+    }
+
+    #[test]
+    fn old_duration_does_not_prove_streams_exist() {
+        let mut old = Project {
+            duration_ms: 3000,
+            status: "saved".into(),
+            ..Default::default()
+        };
+        assert!(needs_probe(&old));
+        apply_probe(&mut old, vec!["audio".into()]);
+        assert!(!needs_probe(&old));
+        old.status = "recovered".into();
+        old.tracks = host_recording::tracks_from_mask(3);
+        assert!(needs_probe(&old));
+        apply_probe(&mut old, vec![]);
+        assert!(!old.has_mix());
+        old.captured_tracks = Some(3);
+        assert!(!needs_probe(&old));
     }
 
     #[test]
