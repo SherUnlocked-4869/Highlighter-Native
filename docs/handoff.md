@@ -1,8 +1,12 @@
 # Highlighter Native 新会话交接
 
-2026-12-17 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
+2026-12-19 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
 
 ## 新会话从这里接手
+
+**2026-12-19 · 用户要求先不要开发。** 本轮仅整理[评审优化开发计划](review-optimization-plan.md#batches)并更新交接。所有任务待开发，等用户明确要求继续开发后再执行。评审基线 `b37620f` 与下方 18:00 安装包基线 `d6c7265` 仅有文档差异。风险来自静态分析，[性能指标](review-optimization-plan.md#metrics)为建议目标。未改程序源码、未构建、未运行程序测试、未制包或启动应用，无新增实机结论。
+
+恢复开发时先处理用户新增的实机反馈。若用户未指定其他任务，按[后续优先级](#后续优先级)从 [A1 录屏分轨](review-optimization-plan.md#a1)开始。18:00 版的调色板、文字拖动、序号输入和小窗口布局仍待用户安装确认。
 
 **2026-12-19 18:00 · 调色板和标注修复已随 0.9.3 x64 Setup 制包。** 基于 `d6c7265`，包含截图调色板、文字拖动与序号输入修复，以及小窗口工具栏和历史开关布局调整。已核对 16 项包内文件和成品 SHA-256，16:46 旧包已归档。见[安装包和校验记录](progress.md#capture-regressions-setup-20261219)。未安装或启动，实机操作待用户确认。
 
@@ -476,7 +480,14 @@
 
 ## 后续优先级
 
-新会话收到继续开发指令后，先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。有新实机反馈时优先按用户安装的版本修复。没有新反馈时，按用户指定的顺序先对齐录屏功能、界面与交互，差异见[本轮记录](progress.md#recording-editor-alignment)。后续再处理 FFmpeg 和 Everything 分发资源、数据迁移及其余原版差异。测试、构建和交付按当前 [AGENTS.md](../AGENTS.md) 执行。
+**当前停在计划阶段。** 以下是收到明确开发指令后的建议顺序。接手时先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈，未指定方向时按[评审优化开发计划](review-optimization-plan.md)推进。
+
+1. [A 数据可靠性](review-optimization-plan.md#batch-a)　先验证双轨仅保留一轨时的导出行为，保护原始素材和主动静音选择。随后隔离剪贴板损坏记录，补齐录屏恢复重试与项目登记。
+2. [B 界面响应与内存](review-optimization-plan.md#batch-b)　合并主窗设置读取、约束图片预览解码、移出录屏工作台的同步等待。
+3. [C 长期使用](review-optimization-plan.md#batch-c)　增量维护截图历史、取消划词请求并回收资源、处理录屏项目容量和旧库兼容。
+4. [D 交付与维护](review-optimization-plan.md#batch-d)　对应改动前先留可取得的性能基线，随功能拆分职责，制包时区分同版本构建。各项分别记录实现、验证、交付和实机确认。
+
+原有[录屏功能、界面与交互差异](progress.md#recording-editor-alignment)、FFmpeg 和 Everything 分发资源、数据迁移及其余[功能缺口](development-roadmap.md)继续保留。评审任务编号仅在新计划中使用。测试、构建和交付按当前 [AGENTS.md](../AGENTS.md) 执行。
 
 ### 用量页已接入（待实机确认）
 
@@ -706,8 +717,8 @@
 
 ## 开发约定
 
-- 新会话收到继续开发指令后，按开头的优先级直接开发。只读相关代码即可，不再做阶段评估、测试计划、选型比较或人力排期。阶段 A 留作历史记录，未通过的项目照实保留，不阻塞产品开发。
-- **资源有限，不运行测试。** 不写或运行自动化用例、回归、探针、基准、压测、长测、故障注入或模拟点击。不执行历史检查命令，不通过后台任务或其他代理绕过。原来的“每项最多五分钟”“每项都要做最小验证”已撤销。不要重复构建、打包或安装。
+- 以[开头的当前指令](#新会话从这里接手)为准。用户要求先不要开发时仅保留计划，收到明确开发指令后再按[后续优先级](#后续优先级)推进。
+- 依当前 [AGENTS.md](../AGENTS.md)，开发时按改动范围和风险按需构建、测试，优先使用合成或脱敏样本。旧的全面停测、单次测试例外、五分钟上限和历史阶段 A 通过条件已撤销。两小时录制诊断和八小时托盘核验继续搁置。制包仅在需要交付时进行。
 - 以用户实际安装和操作反馈判断体验。未实机确认时分别写明代码是否已入包，以及哪些现象仍待用户确认。没有用户明确要求，不自行启动应用、抢焦点、操作系统剪贴板、访问其他应用选文或打开录屏设备。
 - 原版以 `F:\workspace\Highlighter` 当前工作区为只读参照。先看对应动作和状态如何变化，别只对照按钮名称。不得修改原版目录、安装、用户数据、自启动和快捷键。不要启动原版做对照。使用独立目录，按功能本地提交，不推送。
 
@@ -715,7 +726,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 14:18** · 未签名，**34,881,229 字节**，SHA-256 `66645a77df71c9ca8fecac04f0a867cd94b7ce50bddd38415b7fa415e80a2265`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 18:00** · 未签名，**34,687,368 字节**，SHA-256 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。
+- 基于 `d6c7265`，包含调色板、标注和小窗口布局修复。保留手动选择安装目录，由用户自行安装。详见[制包与校验记录](progress.md#capture-regressions-setup-20261219)。本次评审及计划未产生新安装包。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-f3348e7/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-f3348e7/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 14:18** · 未签名，**34,881,229 字节**，SHA-256 `66645a77df71c9ca8fecac04f0a867cd94b7ce50bddd38415b7fa415e80a2265`。
 - 程序源码 `ef8fd57`，包含[快门音按需预热](progress.md#capture-shutter-preroll-setup)。安装前保存工作并从托盘退出旧 Native，可手选原安装目录覆盖。上一版见[13:24 归档记录](progress.md#search-order-shutter-setup)。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-cfe0497/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-cfe0497/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 11:01** · 未签名，**34,810,190 字节**，SHA-256 `1e7ca73839451330609c834f40b1fa933b4cad60c002049459bfe32b3963a0d3`。
