@@ -211,7 +211,7 @@ fn call(
                 provider,
                 &mut body,
                 responses,
-                0,
+                None,
                 Some(AUTO_OUTPUT_TOKENS),
                 false,
             );

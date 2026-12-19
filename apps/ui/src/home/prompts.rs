@@ -1,8 +1,11 @@
-use platform_win::locale::tr;
 use super::*;
 use crate::ai;
+use platform_win::locale::tr;
+
+type Menus = std::collections::BTreeMap<String, Option<(String, ai::ThinkingOptions)>>;
 
 pub(super) struct Prompts {
+    efforts: Option<Menus>,
     pub(super) settings: Result<ai::Toolbar, String>,
     pub(super) custom: Vec<custom::Editor>,
     pub(super) scroll: gpui::ScrollHandle,
@@ -47,6 +50,7 @@ impl Prompts {
             })
             .unwrap_or_default();
         Self {
+            efforts: Self::load_efforts(),
             custom,
             scroll: gpui::ScrollHandle::new(),
             settings,
@@ -57,8 +61,134 @@ impl Prompts {
             notice: None,
         }
     }
+
+    // Keep only the assigned model labels and choices. No credential reads in render.
+    fn load_efforts() -> Option<Menus> {
+        let models = ai::models().ok()?;
+        Some(
+            models
+                .assignments
+                .iter()
+                .filter(|a| a.feature.starts_with("toolbar:") || a.feature.starts_with("custom:"))
+                .map(|a| {
+                    let entry = models
+                        .thinking_options(&a.feature)
+                        .map(|(name, options)| (name.to_owned(), options));
+                    (a.feature.clone(), entry)
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn refresh_efforts(&mut self) {
+        self.efforts = Self::load_efforts();
+    }
+
+    pub(super) fn effort_picker(
+        &self,
+        picker: &filter_popup::Picker,
+        feature: &str,
+        label: &'static str,
+        saved: usize,
+        cx: &mut Context<Home>,
+        apply: impl Fn(&mut Home, usize, &mut Context<Home>) + 'static,
+    ) -> (Stateful<Div>, String) {
+        let assigned = self.efforts.as_ref().and_then(|menus| {
+            // New custom actions inherit the explanation assignment until explicitly assigned.
+            menus
+                .get(feature)
+                .or_else(|| {
+                    if feature.starts_with("custom:") {
+                        menus.get("toolbar:explain")
+                    } else {
+                        None
+                    }
+                })
+                .and_then(Option::as_ref)
+        });
+        let mut choices = Vec::new();
+        let (current, caption, hint) = match assigned {
+            None => {
+                let caption = if self.efforts.is_none() {
+                    "读取失败"
+                } else {
+                    "无可用模型"
+                };
+                (
+                    None,
+                    caption,
+                    tr("请在「功能模型」中分配已启用的模型。").to_owned(),
+                )
+            }
+            Some((model, opts)) => match opts.resolve(saved) {
+                None => (
+                    None,
+                    "不支持思考",
+                    format!("{} · {}", model, tr("不支持思考")),
+                ),
+                Some(active) => {
+                    choices.extend(
+                        opts.levels
+                            .iter()
+                            .map(|&v| (v.index(), effort_name(opts.mode, v))),
+                    );
+                    let hint = if opts.mode == ai::ReasoningMode::Fixed {
+                        "始终开启思考，模型不支持调节强度。"
+                    } else if active.index() != saved {
+                        "原档位不可用，当前按显示的档位调用。"
+                    } else {
+                        "可选档位由供应商中的模型配置决定。"
+                    };
+                    (
+                        Some(active.index()),
+                        effort_name(opts.mode, active),
+                        format!("{} · {}", model, tr(hint)),
+                    )
+                }
+            },
+        };
+        let allowed: Vec<_> = choices.iter().map(|&(id, _)| id).collect();
+        let button = picker.button(
+            format!("selection-effort-{feature}"),
+            tr(label).to_owned(),
+            tr(caption).to_owned(),
+            platform_win::locale::pick(124., 176., 124.),
+            choices.len() > 1,
+            current.map(|id| id.to_string()),
+            move || {
+                choices
+                    .into_iter()
+                    .map(|(id, name)| (Some(id.to_string()), tr(name).to_owned()))
+                    .collect()
+            },
+            move |this, key, _, cx| {
+                if let Some(id) = key
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|v| allowed.contains(v) && *v != saved)
+                {
+                    apply(this, id, cx);
+                }
+            },
+            cx,
+        );
+        (button, hint)
+    }
 }
-pub(super) const THINKING: [&str; 4] = ["关", "低", "高", "最高"];
+
+pub(super) fn effort_name(mode: ai::ReasoningMode, effort: ai::Effort) -> &'static str {
+    use ai::Effort::*;
+    match effort {
+        Off => "关",
+        Auto if mode == ai::ReasoningMode::Toggle => "开",
+        Auto if mode == ai::ReasoningMode::Fixed => "始终开启",
+        Auto => "自动",
+        Low => "低",
+        Medium => "中",
+        High => "高",
+        XHigh => "极高",
+        Max => "最大",
+    }
+}
 const ENGINES: [&str; 3] = ["Bing", "百度", "Google"];
 const TURNS: [&str; 4] = ["3 轮", "5 轮", "10 轮", "20 轮"];
 
@@ -91,19 +221,22 @@ impl Home {
         let Some(p) = &self.prompts else {
             return page;
         };
-        let s = match &p.settings {
-            Ok(s) => s,
-            Err(e) => {
-                return page.child(row().child(note(platform_win::locale::tr_error(e)).flex_1()).child(
-                    control("reload-prompts", "重新加载", false).on_click(cx.listener(
-                        |this, _, w, cx| {
-                            this.prompts = Some(Prompts::new(w, cx));
-                            cx.notify();
-                        },
-                    )),
-                ));
-            }
-        };
+        let s =
+            match &p.settings {
+                Ok(s) => s,
+                Err(e) => {
+                    return page.child(
+                        row()
+                            .child(note(platform_win::locale::tr_error(e)).flex_1())
+                            .child(control("reload-prompts", "重新加载", false).on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.prompts = Some(Prompts::new(w, cx));
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+                }
+            };
         let mut group = toolbar::group();
         for (label, hint, field) in [
             ("翻译提示词", "用于划词工具栏的“翻译”功能", &p.translate),
@@ -144,16 +277,49 @@ impl Home {
                 ),
             );
         }
-        for (id, label, hint, names, current) in [
+        for (feature, label, saved, message) in [
             (
-                0usize,
+                "toolbar:translate",
                 "翻译思考强度",
-                "“翻译”功能请求 AI 时的思考深度，关闭时响应更快",
-                &THINKING[..],
                 s.translation_thinking,
+                "翻译思考强度已更新",
             ),
             (
-                1,
+                "toolbar:explain",
+                "解释思考强度",
+                s.explanation_thinking,
+                "解释思考强度已更新",
+            ),
+        ] {
+            let (button, hint) = p.effort_picker(
+                &self.picker,
+                feature,
+                label,
+                saved,
+                cx,
+                move |this, next, cx| {
+                    this.edit_prompts(
+                        cx,
+                        |v| {
+                            if feature == "toolbar:translate" {
+                                v.translation_thinking = next;
+                            } else {
+                                v.explanation_thinking = next;
+                            }
+                        },
+                        message,
+                    );
+                },
+            );
+            group = group.child(
+                self.spot(label, toolbar::entry(true))
+                    .child(div().flex_1().min_w_0().child(tr(label)).child(note(hint)))
+                    .child(button),
+            );
+        }
+        for (id, label, hint, names, current) in [
+            (
+                1usize,
                 "翻译原语言",
                 "“翻译”功能的源语言，自动识别适合大多数场景",
                 &ai::SOURCE[..],
@@ -165,13 +331,6 @@ impl Home {
                 "“翻译”功能的结果输出语言",
                 &ai::TARGET[..],
                 s.target,
-            ),
-            (
-                3,
-                "解释思考强度",
-                "“解释”功能请求 AI 时的思考深度，强度越高分析越深入",
-                &THINKING[..],
-                s.explanation_thinking,
             ),
             (
                 4,
@@ -245,17 +404,13 @@ impl Home {
                         this.edit_prompts(
                             cx,
                             |v| match id {
-                                0 => v.translation_thinking = next,
                                 1 => v.source = next,
                                 2 => v.target = next,
-                                3 => v.explanation_thinking = next,
                                 _ => v.limit = next,
                             },
                             match id {
-                                0 => "翻译思考强度已更新",
                                 1 => "翻译原语言已更新",
                                 2 => "翻译目标语言已更新",
-                                3 => "解释思考强度已更新",
                                 _ => "追问轮数已更新",
                             },
                         );

@@ -842,8 +842,12 @@ impl Home {
         if page == 0 && tab != SHORTCUTS_TAB {
             self.quick_tab = tab;
         }
-        if page == 1 && self.prompts.is_none() {
-            self.prompts = Some(prompts::Prompts::new(w, cx));
+        if page == 1 {
+            if let Some(p) = &mut self.prompts {
+                p.refresh_efforts();
+            } else {
+                self.prompts = Some(prompts::Prompts::new(w, cx));
+            }
         }
         if page == 4 && self.models.is_none() {
             let models = cx.new(|cx| models::Models::new(w, cx));

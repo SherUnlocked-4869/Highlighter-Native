@@ -145,17 +145,23 @@ pub(super) fn payload(
     } else {
         json!({"model":model.id,"messages":messages,"stream":stream})
     };
+    let reasoning = if ocr {
+        None
+    } else {
+        let options = model.capabilities.thinking_options(&p.base_url, &model.id);
+        options.resolve(level).map(|effort| (options.mode, effort))
+    };
     model.configure(
         p,
         &mut body,
         responses,
-        level,
+        reasoning,
         ocr.then_some(AUTO_OUTPUT_TOKENS),
         false,
     );
     if !responses
         && model.capabilities.thinking.is_none()
-        && level == 0
+        && matches!(reasoning, None | Some((_, Effort::Off)))
         && !model.id.starts_with("gpt-5")
         && !model.id.starts_with("o3")
         && !model.id.starts_with("o4-")

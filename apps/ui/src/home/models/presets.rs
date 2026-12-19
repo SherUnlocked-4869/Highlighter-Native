@@ -332,19 +332,7 @@ pub(super) fn recommended(url: &str, id: &str) -> ai::ModelCapabilities {
             | "gemini-2.5-flash"
             | "gemini-2.5-pro"
     ) || name.contains("-vl-");
-    let supported = ai::reasoning_mode(url, id).fixed()
-        || name.starts_with("deepseek-v4")
-        || name.starts_with("gemini-2.5")
-        || name.starts_with("qwen3")
-        || matches!(
-            name,
-            "qwen-plus" | "kimi-k2.6" | "mimo-v2.5" | "mimo-v2.5-pro" | "deepseek-v3.2"
-        );
-    let thinking = supported.then(|| ai::Thinking {
-        supported: true,
-        enabled: true,
-        ..Default::default()
-    });
+    let thinking = ai::Thinking::recommended(url, id);
     ai::ModelCapabilities {
         vision,
         context,

@@ -236,8 +236,7 @@ impl Models {
                     | "模型 ID"
                     | "上下文长度"
                     | "最大输出"
-                    | "启用思考"
-                    | "思考强度"
+                    | "支持的思考档位"
                     | "支持思考模型"
             );
             // Prefer an expanded provider with a matching row. The provider ID

@@ -12,16 +12,6 @@ const LENGTHS: &[(&str, u32)] = &[
     ("1M", 1048576),
     ("自定义", 0),
 ];
-fn effort(key: &str) -> &'static str {
-    match key {
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" => "极高",
-        "max" => "最大",
-        _ => "自动",
-    }
-}
 fn length(n: Option<u32>) -> String {
     match n {
         None => tr("自动").to_owned(),
@@ -42,7 +32,7 @@ fn chip(text: String, color: u32, bg: u32) -> Div {
         .py(px(2.))
         .bg(rgb(bg))
 }
-pub(super) fn tags(m: &Model) -> Div {
+pub(super) fn tags(m: &Model, url: &str) -> Div {
     let caps = &m.capabilities;
     let mut tags =
         line()
@@ -52,15 +42,8 @@ pub(super) fn tags(m: &Model) -> Div {
     if caps.vision {
         tags = tags.child(chip(tr("图片").to_owned(), 0x137952, 0xe3f6ed));
     }
-    if let Some(t) = caps.thinking.as_ref().filter(|t| t.supported) {
-        let label = if !t.enabled {
-            tr("思考关").to_owned()
-        } else if t.effort == "auto" {
-            tr("思考").to_owned()
-        } else {
-            format!("{} · {}", tr("思考"), tr(effort(&t.effort)))
-        };
-        tags = tags.child(chip(label, 0x7051b3, 0xf0ecff));
+    if caps.supports_thinking(url, &m.id) {
+        tags = tags.child(chip(tr("思考").to_owned(), 0x7051b3, 0xf0ecff));
     }
     tags
 }
@@ -155,15 +138,9 @@ impl Detail {
         cx: &mut Context<Models>,
     ) -> Div {
         let id = value(&self.id, cx);
-        let mode = ai::reasoning_mode(url, id);
-        let inherited = self.caps.thinking.is_none();
-        let t = self
-            .caps
-            .thinking
-            .clone()
-            .or_else(|| presets::recommended(url, id).thinking)
-            .unwrap_or_default();
-        let enabled = t.enabled || mode.fixed();
+        let options = self.caps.thinking_options(url, id);
+        let supported = !options.levels.is_empty();
+        let mode = options.mode;
         let mut context = line().flex_1().child(choose(
             picker,
             "context",
@@ -250,114 +227,120 @@ impl Detail {
                     ))
                     .child(search::mark(
                         hit,
-                        &["支持思考模型"],
+                        if supported {
+                            &["支持思考模型"][..]
+                        } else {
+                            &["支持思考模型", "支持的思考档位"][..]
+                        },
                         line()
                             .justify_between()
                             .flex_1()
                             .child(note("支持思考模型"))
-                            .child(switch("cap-think", "支持思考模型", t.supported).on_click(
-                                cx.listener({
-                                    let old = t.clone();
-                                    move |this, _, _, cx| {
-                                        let mut next = old.clone();
-                                        next.supported = !old.supported;
-                                        next.enabled = next.supported;
-                                        if let Some(d) = &mut this.editor(i).detail {
-                                            d.caps.thinking = Some(next);
+                            .child(switch("cap-think", "支持思考模型", supported).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let e = this.editor(i);
+                                    if let Some(d) = &mut e.detail {
+                                        let cap = d
+                                            .caps
+                                            .thinking
+                                            .get_or_insert_with(ai::Thinking::default);
+                                        cap.supported = !supported;
+                                        if cap.supported
+                                            && !cap.levels.iter().any(|v| {
+                                                *v != ai::Effort::Off && mode.levels().contains(v)
+                                            })
+                                        {
+                                            cap.levels = mode.levels().to_vec();
                                         }
-                                        cx.notify();
+                                        e.feedback.clear();
                                     }
+                                    cx.notify();
                                 }),
                             )),
                     )),
             );
-        if t.supported {
-            let mut controls = line()
-                .flex_wrap()
+        if supported {
+            let mut controls = stack()
+                .gap(px(6.))
                 .border_t_1()
                 .border_color(rgb(0xe0e6ee))
-                .pt_2()
-                .child(note("启用思考"));
-            if mode.fixed() {
-                controls = controls.child(note("始终开启").text_color(rgb(0x155fb0)));
+                .pt_2();
+            if mode == ai::ReasoningMode::Fixed {
+                controls = controls.child(note("始终开启思考，模型不支持调节强度。"));
             } else {
-                let old = t.clone();
-                controls = controls.child(switch("think", "启用思考", enabled).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let mut next = old.clone();
-                        next.enabled = !enabled;
-                        if let Some(d) = &mut this.editor(i).detail {
-                            d.caps.thinking = Some(next);
-                        }
-                        cx.notify();
-                    }),
-                ));
-            }
-            if enabled && !mode.levels().is_empty() {
-                let mut levels = line().flex_wrap().gap(px(3.)).child(note("思考强度"));
-                for (idx, &key) in mode.levels().iter().enumerate() {
-                    let selected =
-                        t.effort == key || (key == "auto" && !mode.levels().contains(&t.effort.as_str()));
+                let mut levels = line().flex_wrap().gap(px(5.)).child(note("支持的思考档位"));
+                for &level in mode.levels() {
+                    let checked = options.levels.contains(&level);
+                    let mut next = options.levels.clone();
+                    if checked {
+                        next.retain(|&v| v != level);
+                    } else {
+                        next.push(level);
+                    }
+                    let label = prompts::effort_name(mode, level);
+                    let caption = if checked {
+                        format!("✓ {}", tr(label))
+                    } else {
+                        tr(label).to_owned()
+                    };
                     levels = levels.child(
-                        control(("effort", idx), effort(key), selected && !inherited)
+                        action_button(("effort", level.index()), caption.into(), checked, true)
+                            .aria_label(tr(label))
+                            .aria_toggled(if checked {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
                             .px(px(8.))
                             .h(px(27.))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(d) = &mut this.editor(i).detail {
+                                let e = this.editor(i);
+                                if !next.iter().any(|&v| v != ai::Effort::Off) {
+                                    e.feedback =
+                                        "请至少保留一种开启档位，或关闭「支持思考模型」。".into();
+                                } else if let Some(d) = &mut e.detail {
                                     d.caps.thinking = Some(ai::Thinking {
                                         supported: true,
-                                        enabled: true,
-                                        effort: key.to_owned(),
+                                        levels: mode
+                                            .levels()
+                                            .iter()
+                                            .copied()
+                                            .filter(|v| next.contains(v))
+                                            .collect(),
                                     });
+                                    e.feedback.clear();
                                 }
                                 cx.notify();
                             })),
                     );
                 }
-                controls = controls.child(levels);
+                controls = controls
+                    .child(levels)
+                    .child(note("可多选。划词工具只会显示勾选的档位。").text_size(px(12.)));
             }
-            view = view.child(search::mark(hit, &["思考强度", "启用思考"], controls));
+            view = view.child(search::mark(hit, &["支持的思考档位"], controls));
         }
         view.child(
-            line()
-                .flex_wrap()
-                .when(inherited, |v| {
-                    v.child(note("沿用原有思考设置").text_size(px(12.)))
-                })
-                .when(!inherited, |v| {
-                    v.child(
-                        control("inherit-thinking", "沿用原有思考设置", false)
-                            .h(px(27.))
-                            .px_2()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(d) = &mut this.editor(i).detail {
-                                    d.caps.thinking = None;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(div().flex_1())
-                .child(
-                    control("restore-model", "恢复推荐配置", false)
-                        .h(px(27.))
-                        .px_2()
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let e = this.editor(i);
-                            if let Some(d) = &e.detail {
-                                let id = value(&d.id, cx).to_owned();
-                                let mut capabilities = presets::recommended(value(&e.url, cx), &id);
-                                capabilities.tasks.clone_from(&d.caps.tasks);
-                                let m = Model {
-                                    id,
-                                    name: value(&d.name, cx).to_owned(),
-                                    capabilities,
-                                };
-                                e.detail = Some(Detail::new(d.index, &m, w, cx));
-                            }
-                            cx.notify();
-                        })),
-                ),
+            line().justify_end().child(
+                control("restore-model", "恢复推荐配置", false)
+                    .h(px(27.))
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let e = this.editor(i);
+                        if let Some(d) = &e.detail {
+                            let id = value(&d.id, cx).to_owned();
+                            let mut capabilities = presets::recommended(value(&e.url, cx), &id);
+                            capabilities.tasks.clone_from(&d.caps.tasks);
+                            let m = Model {
+                                id,
+                                name: value(&d.name, cx).to_owned(),
+                                capabilities,
+                            };
+                            e.detail = Some(Detail::new(d.index, &m, w, cx));
+                        }
+                        cx.notify();
+                    })),
+            ),
         )
     }
 }

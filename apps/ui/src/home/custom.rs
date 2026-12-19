@@ -1,8 +1,7 @@
-use platform_win::locale::{pick, tr};
 use super::*;
 use crate::ai::{CUSTOM_LIMIT, CustomAction, Toolbar};
+use platform_win::locale::{pick, tr};
 use platform_win::selection::Tool;
-use prompts::THINKING;
 
 pub(super) struct Editor {
     id: String,
@@ -268,7 +267,9 @@ impl Home {
             p.scroll.scroll_to_bottom();
         }
         p.notice = None;
-        if self.message.is_none() { self.receipt.confirm(feedback, cx); }
+        if self.message.is_none() {
+            self.receipt.confirm(feedback, cx);
+        }
         cx.notify();
     }
     pub(super) fn custom_cards(&self, mut page: Div, cx: &mut Context<Self>) -> Div {
@@ -305,7 +306,24 @@ impl Home {
         }
         let mut list = toolbar::group();
         for (i, e) in p.custom.iter().enumerate() {
-            let thinking = e.thinking;
+            let action_id = e.id.clone();
+            let (thinking, hint) = p.effort_picker(
+                &self.picker,
+                &format!("custom:{action_id}"),
+                "思考强度",
+                e.thinking,
+                cx,
+                move |this, level, cx| {
+                    if let Some(p) = &mut this.prompts
+                        && let Some(editor) =
+                            p.custom.iter_mut().find(|editor| editor.id == action_id)
+                    {
+                        editor.thinking = level;
+                        p.notice = None;
+                        cx.notify();
+                    }
+                },
+            );
             let actions = div()
                 .flex()
                 .flex_wrap()
@@ -320,39 +338,9 @@ impl Home {
                         .child(Editor::field(&e.name)),
                 )
                 .child(
-                    div().child(field_title("思考强度").mb(px(7.))).child(self.picker.button(
-                        format!("custom-thinking-{i}"),
-                        tr("思考强度").to_owned(),
-                        tr(THINKING[thinking]).to_owned(),
-                        104.,
-                        true,
-                        Some(thinking.to_string()),
-                        move || {
-                            THINKING
-                                .iter()
-                                .enumerate()
-                                .map(|(index, label)| {
-                                    (Some(index.to_string()), tr(*label).to_owned())
-                                })
-                                .collect()
-                        },
-                        move |this, key, _w, cx| {
-                            let Some(level) = key
-                                .and_then(|key| key.parse::<usize>().ok())
-                                .filter(|level| *level < THINKING.len())
-                            else {
-                                return;
-                            };
-                            if let Some(p) = &mut this.prompts
-                                && let Some(editor) = p.custom.get_mut(i)
-                            {
-                                editor.thinking = level;
-                                p.notice = None;
-                                cx.notify();
-                            }
-                        },
-                        cx,
-                    )),
+                    div()
+                        .child(field_title("思考强度").mb(px(7.)))
+                        .child(thinking),
                 )
                 .child(
                     control(("custom-delete", i), "删除", false)
@@ -373,6 +361,7 @@ impl Home {
                         d.border_b_1().border_color(rgb(0xe0e6ee))
                     })
                     .child(actions)
+                    .child(note(hint).text_size(px(12.)))
                     .child(field_title("提示词"))
                     .child(Editor::field(&e.prompt))
                     .child(note(

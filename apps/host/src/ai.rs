@@ -2,7 +2,8 @@
 //! No selected passage or conversation is included in persisted settings.
 mod http;
 mod inference;
-pub use inference::{Connection, ReasoningMode, Thinking, reasoning_mode};
+use inference::LEVELS;
+pub use inference::{Connection, Effort, ReasoningMode, Thinking, ThinkingOptions};
 mod ocr;
 pub(crate) use ocr::translate_ocr;
 mod store;
@@ -121,7 +122,6 @@ const AUTO_OUTPUT_TOKENS: u32 = 4096;
 
 pub const SOURCE: [&str; 5] = ["自动识别", "中文", "日文", "英文", "韩文"];
 pub const TARGET: [&str; 3] = ["中文", "日文", "英文"];
-pub const LEVELS: [&str; 4] = ["off", "low", "high", "max"];
 pub const LIMITS: [usize; 4] = [3, 5, 10, 20];
 pub const DEFAULT_TRANSLATE_PROMPT: &str = "你是一个专业的翻译助手。请按照设置的语言方向翻译用户输入的文本，只输出翻译结果，不要添加任何额外说明或解释。";
 pub const DEFAULT_EXPLAIN_PROMPT: &str = "你是一个知识渊博的解说专家。请对用户提供的文本进行深入分析和解读：\n\n### 核心要点\n先用一句话概括核心内容。\n\n### 详细解释\n对文本中的关键概念、术语、背景进行详细解释，帮助用户全面理解。如果涉及专业知识，请进行通俗易懂的说明。\n\n### 延伸知识\n补充相关的背景信息、实际应用场景或有趣的引申知识点。\n\n请使用中文回答，内容充实但不冗长，层次分明。";
@@ -521,7 +521,7 @@ pub fn connect(p: &Provider) -> Result<(), String> {
         } else {
             json!({"model":model.id,"messages":[{"role":"user","content":"Reply OK."}]})
         };
-        model.configure(p, &mut body, responses, 0, Some(64), true);
+        model.configure(p, &mut body, responses, None, Some(64), true);
         Some(body)
     })?;
     if answer["choices"][0].is_object()
@@ -606,6 +606,18 @@ pub fn conversation(tool: Tool) -> Option<Conversation> {
 }
 
 impl ModelSettings {
+    pub fn thinking_options(&self, feature: &str) -> Option<(&str, ThinkingOptions)> {
+        let (provider, model) = self.selected(feature)?;
+        (provider.enabled && model.supports(feature)).then(|| {
+            (
+                model.name.as_str(),
+                model
+                    .capabilities
+                    .thinking_options(&provider.base_url, &model.id),
+            )
+        })
+    }
+
     // No separate vision route. A disabled or text-only chat assignment is
     // a deliberate choice, not permission to send an image to another model.
     fn vision_model(&self) -> Option<(&Provider, &Model)> {

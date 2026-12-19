@@ -699,6 +699,7 @@ impl Editor {
             .max_h(px(if narrow { 520. } else { 408. }))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
+        let url = value(&self.url, cx).to_owned();
         for (j, model) in self.models.iter().enumerate() {
             let detail = self.detail.as_ref().filter(|d| d.index == j);
             let draft = detail.and_then(|d| d.read(cx).ok());
@@ -728,7 +729,7 @@ impl Editor {
                 .p_2()
                 .when(open, |v| v.bg(rgb(0xf5f9ff)))
                 .child(name)
-                .when(!narrow, |v| v.child(detail::tags(m)))
+                .when(!narrow, |v| v.child(detail::tags(m, &url)))
                 .child(
                     control(
                         "test",
@@ -759,11 +760,11 @@ impl Editor {
                 .when(j > 0, |v| v.border_t_1().border_color(rgb(0xe0e6ee)))
                 .child(row);
             if narrow {
-                block = block.child(detail::tags(m).px_2().pb_2());
+                block = block.child(detail::tags(m, &url).px_2().pb_2());
             }
             if let Some(d) = detail {
                 block = block.child(enter(
-                    d.view(i, &value(&self.url, cx).to_owned(), hit, picker, narrow, cx),
+                    d.view(i, &url, hit, picker, narrow, cx),
                     ("model-detail", j),
                     Effect::Section,
                 ));
