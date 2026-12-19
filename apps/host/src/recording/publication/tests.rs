@@ -37,9 +37,7 @@ impl Fixture {
     }
 
     fn projects(&self) -> Vec<Project> {
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&self.index).unwrap()).unwrap();
-        serde_json::from_value(value["projects"].clone()).unwrap()
+        projects::read_test_projects(&self.index)
     }
 
     fn sealed(&self) -> Ticket {
@@ -307,4 +305,45 @@ fn ffmpeg_recovery_repairs_wav_without_changing_sources_and_resumes_legacy_webm(
         assert_eq!(fs::read(partial).unwrap(), b"interrupted before seal");
         assert_eq!(f.pending(), 0);
     }
+}
+
+#[test]
+fn project_limit_preserves_published_video_until_a_slot_is_available() {
+    let f = Fixture::new(false);
+    let ticket = f.sealed();
+    let mut projects: Vec<_> = (0..1000)
+        .map(|i| Project {
+            id: format!("old-{i}"),
+            name: format!("sample{i}"),
+            path: format!("sample{i}.mp4"),
+            ..Default::default()
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&serde_json::json!({"projects":projects})).unwrap();
+    fs::write(&f.index, &bytes).unwrap();
+    assert_eq!(f.retry(), Err(Issue::Pending));
+    assert_eq!(fs::read(&f.index).unwrap(), bytes);
+    let output = f.dir.join(&ticket.destination);
+    assert_eq!(published_output(&f.session, &f.dir), Some(output.clone()));
+    assert_eq!(stamp(&output).unwrap(), ticket.ready.unwrap());
+    assert_eq!(f.pending(), 1);
+    // Model an explicit archival freeing one slot.
+    projects.pop();
+    fs::write(
+        &f.index,
+        serde_json::to_vec(&serde_json::json!({"projects":projects})).unwrap(),
+    )
+    .unwrap();
+    f.retry().unwrap();
+    f.retry().unwrap();
+    assert_eq!(f.pending(), 0);
+    assert_eq!(f.projects().len(), 1000);
+    assert_eq!(
+        f.projects()
+            .iter()
+            .filter(|p| p.session_id == ticket.id)
+            .count(),
+        1
+    );
+    assert_eq!(stamp(&output).unwrap(), ticket.ready.unwrap());
 }

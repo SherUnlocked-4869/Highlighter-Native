@@ -10,7 +10,8 @@ mod archive;
 mod files;
 pub mod legacy;
 mod pending;
-use files::{Library, Stage, Stamp};
+pub(crate) use files::Stage;
+use files::{Library, Stamp};
 pub use pending::Interrupted;
 
 const MANIFEST: &str = "Highlighter-Native.backup";
@@ -499,6 +500,9 @@ fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'sta
     if log.try_exists().map_err(|_| BROKEN)? {
         stage.preserve(&log, "", "run.log")?;
     }
+    // Recordings are not a selectable backup module. Both a directory move
+    // and restore into a new root must keep the local recording library.
+    crate::recording::preserve_projects(&root, stage).map_err(|_| BROKEN)?;
     Ok(())
 }
 

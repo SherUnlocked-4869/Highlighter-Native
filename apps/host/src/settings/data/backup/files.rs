@@ -291,7 +291,7 @@ pub(super) fn stream_into(
 
 // Only remove files successfully created by this operation. Never recurse
 // into a chosen directory, even if another writer has added something to it.
-pub(super) struct Stage {
+pub(crate) struct Stage {
     pub root: PathBuf,
     created: Vec<(PathBuf, pending::Identity)>,
     dirs: Vec<(PathBuf, File)>,
@@ -316,7 +316,13 @@ impl Stage {
         })
     }
     pub fn folder(&mut self, module: Module) -> Result<(), &'static str> {
-        let path = self.root.join(module.folder());
+        self.managed_folder(module.folder())
+    }
+    pub(crate) fn managed_folder(&mut self, folder: &str) -> Result<(), &'static str> {
+        if Path::new(folder).components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+            return Err(COPY);
+        }
+        let path = self.root.join(folder);
         fs::create_dir(&path).map_err(|_| COPY)?;
         let guard = lock(&path).map_err(|_| COPY)?;
         self.dirs.push((path, guard));
@@ -331,6 +337,11 @@ impl Stage {
     }
     pub fn commit(mut self) {
         self.committed = true;
+    }
+    pub(crate) fn preserve_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+        let mut file = self.file("", name)?;
+        file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| COPY)?;
+        pending::keep_file(file)
     }
     pub fn preserve(&mut self, src: &Path, folder: &str, name: &str) -> Result<(), &'static str> {
         let mut input = open(src).map_err(|_| BROKEN)?;

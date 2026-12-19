@@ -186,6 +186,10 @@ impl Ticket {
             ticket.save(session, false)?;
             return Ok(ticket);
         }
+        Self::read(&path)
+    }
+
+    fn read(path: &Path) -> Result<Self, Issue> {
         let mut bytes = Vec::new();
         fs::File::open(path)?
             .take(MAX_RECEIPT + 1)
@@ -336,6 +340,17 @@ impl Waves {
         }
         Ok(())
     }
+}
+
+// Reading the workbench never starts recovery or creates a receipt.
+pub(super) fn pending_ticket(session: &Path, id: &str) -> bool {
+    Ticket::read(&session.join(RECEIPT)).is_ok_and(|t| t.id == id)
+}
+
+pub(super) fn published_output(session: &Path, dir: &Path) -> Option<PathBuf> {
+    let ticket = Ticket::read(&session.join(RECEIPT)).ok()?;
+    let dest = dir.join(&ticket.destination);
+    (stamp(&dest).ok()? == ticket.ready?).then_some(dest)
 }
 
 #[derive(Debug, PartialEq, Eq)]

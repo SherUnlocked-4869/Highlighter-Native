@@ -4,6 +4,15 @@ use super::*;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod storage_tests;
+mod store;
+mod archive;
+mod relocate;
+pub(crate) use relocate::preserve_projects;
+pub use store::{HistoryRef, ProjectCapacity, load_project_for_edit};
+pub use archive::{archive_removed_project, export_legacy_projects};
+use store::{read_store, write_store};
 mod deletion;
 pub use deletion::{Deletion, delete_project_media};
 use std::{
@@ -129,7 +138,9 @@ pub struct Project {
     pub track_errors: Option<[Option<String>; 2]>,
     #[serde(default)]
     pub pending_track_bytes: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<ProjectEdit>,
     #[serde(default)]
     pub removed: bool,
@@ -197,8 +208,19 @@ impl Project {
     fn push_edit(&mut self, edit: ProjectEdit) {
         self.modified_at = edit.created_at;
         self.edits.push(edit);
-        let excess = self.edits.len().saturating_sub(MAX_EDITS);
-        self.edits.drain(..excess);
+        // A long run of export/recovery events must not evict the only
+        // saved edit plan (including its mute choices).
+        while self.edits.len() > MAX_EDITS {
+            let keep_first = self.edits.iter().rposition(|e| e.kind == "trim-audio") == Some(0);
+            self.edits.remove(usize::from(keep_first));
+        }
+    }
+
+    fn check_baseline(&self, baseline: Option<&str>) -> Result<(), &'static str> {
+        if self.latest_plan().map(|edit| edit.id.as_str()) != baseline || self.removed {
+            return Err("项目已变更，请重新打开后编辑");
+        }
+        Ok(())
     }
 }
 
@@ -206,10 +228,12 @@ fn default_project_status() -> String {
     "saved".to_owned()
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProjectStore {
-    #[serde(default)]
     projects: Vec<Project>,
+    #[serde(skip)]
+    source: store::Source,
 }
 
 struct ProjectLock(windows_sys::Win32::Foundation::HANDLE);
@@ -254,34 +278,6 @@ fn projects_file() -> Result<PathBuf, &'static str> {
     let root = crate::settings::data_root().map_err(|_| "无法访问软件数据目录")?;
     fs::create_dir_all(&root).map_err(|_| "无法创建软件数据目录")?;
     Ok(root.join(STORE_FILE))
-}
-fn load_store() -> Result<ProjectStore, &'static str> {
-    read_store(&projects_file()?)
-}
-fn read_store(path: &Path) -> Result<ProjectStore, &'static str> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ProjectStore::default()),
-        Err(_) => return Err("无法读取录制项目记录"),
-    };
-    let mut bytes = Vec::new();
-    file.take(STORE_MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取录制项目记录")?;
-    if bytes.len() > STORE_MAX_BYTES {
-        return Err("录制项目记录过大，未保存");
-    }
-    serde_json::from_slice(&bytes).map_err(|_| "录制项目记录损坏，已保留原文件")
-}
-fn save_store(store: &ProjectStore) -> Result<(), &'static str> {
-    write_store(&projects_file()?, store)
-}
-fn write_store(path: &Path, store: &ProjectStore) -> Result<(), &'static str> {
-    let bytes = serde_json::to_vec(store).map_err(|_| "无法保存录制项目记录")?;
-    if bytes.len() > STORE_MAX_BYTES {
-        return Err("录制项目记录过大，未保存");
-    }
-    publication::atomic_write(path, &bytes, true).map_err(|_| "无法保存录制项目记录")
 }
 pub(super) fn unique_id(existing: &[Project]) -> String {
     loop {
@@ -410,12 +406,40 @@ fn visible_recording_files(settings: &RecordingSettings) -> Vec<(PathBuf, System
 /// output folder as stable legacy projects. Missing media is flagged at read
 /// time so a deleted or moved file is visible without losing the project id.
 pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'static str> {
+    list_projects_with_capacity(settings).map(|(items, _)| items)
+}
+
+#[cfg(test)]
+pub(super) fn read_test_projects(path: &Path) -> Vec<Project> {
+    let mut store = read_store(path).unwrap();
+    for project in &mut store.projects {
+        project.hydrate(path).unwrap();
+        project.history = None;
+    }
+    store.projects
+}
+
+pub fn pending_published_outputs(settings: &RecordingSettings) -> Vec<String> {
+    let dir = output_dir(settings);
+    [RECOVERY_DIR, RECORDING_TMP_DIR].into_iter()
+        .flat_map(|folder| pending_sessions_in(&dir.join(folder)))
+        .filter_map(|session| publication::published_output(&session, &dir))
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
+pub fn list_projects_with_capacity(settings: &RecordingSettings) -> Result<(Vec<Project>, ProjectCapacity), &'static str> {
     let candidates = visible_recording_files(settings);
+    let pending = recovery_pending(settings);
     let lock = lock_with_timeout(PROJECT_LOCK_MS)?;
-    let mut store = load_store()?;
-    let mut changed = false;
+    let index = projects_file()?;
+    let mut store = read_store(&index)?;
+    let original = store.projects.len();
+    let mut refused = false;
     for (path, modified) in candidates {
-        if store.projects.len() >= MAX_PROJECTS {
+        // A legacy discovery must not take the last slot needed for retry.
+        if store.projects.len().saturating_add(pending) >= MAX_PROJECTS
+            || (pending != 0 && store.capacity(false).warning) {
             break;
         }
         let full = path.to_string_lossy().into_owned();
@@ -426,6 +450,7 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
         {
             continue;
         }
+        if archive::archived(&index, &full)? { continue; }
         let mut id = legacy_id(&full);
         let mut suffix = 1u32;
         while store.projects.iter().any(|project| project.id == id) {
@@ -438,7 +463,7 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| full.clone());
-        store.projects.push(Project {
+        store.insert(Project {
             id,
             name,
             path: full.clone(),
@@ -447,18 +472,27 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             modified_at: modified_ms,
             status: "legacy".to_owned(),
             ..Default::default()
-        });
-        changed = true;
+        })?;
     }
-    if changed {
-        save_store(&store)?;
+    if store.projects.len() != original {
+        match write_store(&index, &store) {
+            Ok(()) => store = read_store(&index)?,
+            Err(store::FULL) => {
+                store.projects.truncate(original);
+                refused = true;
+            }
+            Err(e) => return Err(e),
+        }
     }
+    let capacity = store.capacity(refused);
     drop(lock);
     // Hide non-recordings imported by older versions without rewriting their metadata.
     store
         .projects
         .retain(|p| p.status != "legacy" || native_file(&p.path));
     for project in &mut store.projects {
+        project.describe_inline()?;
+        project.edits = Vec::new();
         let meta = fs::metadata(&project.path).ok().filter(|m| m.is_file());
         project.missing = meta.is_none();
         project.bytes = meta.map_or(0, |m| m.len());
@@ -469,7 +503,7 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             .then_with(|| b.created_at.cmp(&a.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
-    Ok(store.projects)
+    Ok((store.projects, capacity))
 }
 
 fn native_file(path: &str) -> bool {
@@ -484,13 +518,24 @@ fn native_file(path: &str) -> bool {
 fn update_project<T>(
     target: &ProjectTarget,
     timeout: u32,
+    edits: bool,
     change: impl FnOnce(&mut Project) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
     let _lock = lock_with_timeout(timeout)?;
-    let mut store = load_store()?;
+    update_at(&projects_file()?, target, edits, change)
+}
+
+fn update_at<T>(
+    path: &Path,
+    target: &ProjectTarget,
+    edits: bool,
+    change: impl FnOnce(&mut Project) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let mut store = read_store(path)?;
     let project = target.find_mut(&mut store)?;
+    if edits { project.hydrate(path)?; }
     let result = change(project)?;
-    save_store(&store)?;
+    write_store(path, &store)?;
     Ok(result)
 }
 
@@ -499,7 +544,7 @@ pub fn rename_project(target: &ProjectTarget, name: &str) -> Result<(), &'static
     if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
         return Err("项目名称应为 1 至 120 个字符");
     }
-    update_project(target, PROJECT_LOCK_MS, |project| {
+    update_project(target, PROJECT_LOCK_MS, false, |project| {
         project.name = name.to_owned();
         project.modified_at = now_ms();
         Ok(())
@@ -507,7 +552,7 @@ pub fn rename_project(target: &ProjectTarget, name: &str) -> Result<(), &'static
 }
 
 pub fn set_project_removed(target: &ProjectTarget, removed: bool) -> Result<(), &'static str> {
-    update_project(target, PROJECT_LOCK_MS, |project| {
+    update_project(target, PROJECT_LOCK_MS, false, |project| {
         project.removed = removed;
         project.modified_at = now_ms();
         Ok(())
@@ -522,7 +567,7 @@ pub fn append_project_edit(
     if kind.trim().is_empty() || kind.len() > 64 || note.len() > 512 {
         return Err("编辑记录无效");
     }
-    update_project(target, PROJECT_LOCK_MS, |project| {
+    update_project(target, PROJECT_LOCK_MS, true, |project| {
         let edit = ProjectEdit {
             id: unique_id(&[]),
             kind: kind.trim().to_owned(),
@@ -562,7 +607,7 @@ pub(super) fn register_at(
     // while its real project is still waiting for the store lock.
     if store.projects.iter().any(same_source) {
         store.projects.retain(|p| !same_path(p) || p.status != "legacy"
-            || !p.edits.is_empty() || p.removed || !p.last_export.is_empty());
+            || p.edit_count() != 0 || p.removed || !p.last_export.is_empty());
     }
     let index = store.projects.iter().position(|p| p.session_id == ticket.id)
         .or_else(|| store.projects.iter().position(same_source))
@@ -572,8 +617,7 @@ pub(super) fn register_at(
         &mut store.projects[index]
     } else {
         let id = unique_id(&store.projects);
-        store.projects.push(Project { id, created_at: now, ..Default::default() });
-        store.projects.last_mut().unwrap()
+        store.insert(Project { id, created_at: now, ..Default::default() })?
     };
     if project.session_id != ticket.id {
         project.session_id = ticket.id.clone();
@@ -581,13 +625,13 @@ pub(super) fn register_at(
         project.path = full.into_owned();
         project.source_path = source.into_owned();
         project.modified_at = now;
-        project.removed = false;
         if !ticket.mode.is_empty() { project.mode = ticket.mode.clone(); }
         if ticket.width > 0 && ticket.height > 0 {
             project.width = ticket.width;
             project.height = ticket.height;
         }
         if ticket.recovery {
+            project.hydrate(index_path)?;
             project.status = "recovered".to_owned();
             project.record_recovery(now);
         } else {
@@ -628,7 +672,8 @@ pub(super) fn record_interrupted_project(
 ) {
     let _ = (|| -> Result<(), &'static str> {
         let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
-        let mut store = load_store()?;
+        let index = projects_file()?;
+        let mut store = read_store(&index)?;
         let source = session_dir.to_string_lossy().into_owned();
         if store
             .projects
@@ -646,8 +691,8 @@ pub(super) fn record_interrupted_project(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| source.clone());
         let now = now_ms();
-        let id = unique_id(&[]);
-        store.projects.push(Project {
+        let id = unique_id(&store.projects);
+        store.insert(Project {
             id,
             name,
             path,
@@ -661,8 +706,8 @@ pub(super) fn record_interrupted_project(
             tracks,
             status: "interrupted".to_owned(),
             ..Default::default()
-        });
-        save_store(&store)
+        })?;
+        write_store(&index, &store)
     })();
 }
 
@@ -700,11 +745,8 @@ pub fn save_project_edit_plan(
         clips.iter().map(|c| c.duration()).sum::<u64>(),
         data.annotations.len()
     );
-    update_project(target, 30, |project| {
-        let latest = project.latest_plan();
-        if latest.map(|edit| edit.id.as_str()) != baseline || project.removed {
-            return Err("项目已变更，请重新打开后编辑");
-        }
+    update_project(target, 30, true, |project| {
+        project.check_baseline(baseline)?;
         let edit = ProjectEdit {
             id: unique_id(&[]),
             kind: "trim-audio".to_owned(),
@@ -718,7 +760,7 @@ pub fn save_project_edit_plan(
 }
 
 pub fn remember_export(target: &ProjectTarget, output: &Path) -> Result<(), &'static str> {
-    update_project(target, PROJECT_LOCK_MS, |project| {
+    update_project(target, PROJECT_LOCK_MS, false, |project| {
         project.last_export = output.to_string_lossy().into_owned();
         Ok(())
     })

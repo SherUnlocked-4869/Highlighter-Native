@@ -196,6 +196,7 @@ mod tests {
         project.session_id = "recovered".into();
         let mut store = ProjectStore {
             projects: vec![project.clone()],
+            ..Default::default()
         };
         assert!(target.find_mut(&mut store).is_err());
         project.pending_track_bytes = 100;
