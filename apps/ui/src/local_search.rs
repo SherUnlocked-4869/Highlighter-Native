@@ -29,6 +29,9 @@ use windows_sys::Win32::{
 };
 
 const RECLAIM_AFTER: Duration = Duration::from_secs(60);
+const ROW_HEIGHT: f32 = 54.;
+const ICON_JOBS: usize = 3;
+type Icons = HashMap<String, Option<Arc<gpui::Image>>>;
 
 fn sort_label(mode: &str) -> &'static str {
     match mode {
@@ -442,7 +445,7 @@ pub(super) struct Search {
     status: Option<Status>,
     status_busy: bool,
     status_task: Option<gpui::Task<()>>,
-    results: Vec<SearchItem>,
+    results: Rc<Vec<SearchItem>>,
     total: u32,
     visible: usize,
     changed: crate::motion::Pulse,
@@ -455,12 +458,12 @@ pub(super) struct Search {
     query_task: Option<gpui::Task<()>>,
     pending_query: Option<PendingQuery>,
     resume_query: bool,
-    scroll: gpui::ScrollHandle,
+    scroll: gpui::UniformListScrollHandle,
     preview: Option<PreviewState>,
     preview_seq: u64,
     preview_task: Option<gpui::Task<()>>,
     reclaim_task: Option<gpui::Task<()>>,
-    icons: HashMap<String, Option<Arc<gpui::Image>>>,
+    icons: Rc<Icons>,
     icon_tasks: HashMap<String, gpui::Task<()>>,
     press: Option<(usize, gpui::Point<gpui::Pixels>)>,
     suppress_click: bool,
@@ -582,7 +585,7 @@ impl Search {
             status: None,
             status_busy: false,
             status_task: None,
-            results: Vec::new(),
+            results: Rc::default(),
             total: 0,
             visible: 0,
             changed: Default::default(),
@@ -595,12 +598,12 @@ impl Search {
             query_task: None,
             pending_query: None,
             resume_query: false,
-            scroll: gpui::ScrollHandle::new(),
+            scroll: gpui::UniformListScrollHandle::new(),
             preview: None,
             preview_seq: 0,
             preview_task: None,
             reclaim_task: None,
-            icons: HashMap::new(),
+            icons: Rc::default(),
             icon_tasks: HashMap::new(),
             press: None,
             suppress_click: false,
@@ -673,7 +676,7 @@ impl Search {
         self.notice = None;
         self.press = None;
         self.suppress_click = false;
-        self.results.clear();
+        self.results = Rc::default();
         self.total = 0;
         self.visible = 0;
         self.searching = !self.keyword.trim().is_empty();
@@ -729,13 +732,13 @@ impl Search {
                         this.status = Some(status);
                     }
                     if let Some(merged) = merged {
-                        this.results = merged.items;
+                        this.results = Rc::new(merged.items);
                         this.total = merged.total;
                         this.visible = this.results.len().min(job.limit);
                         this.active = job.previous.as_ref().and_then(|path| {
                             this.results.iter().take(this.visible).position(|item| &item.full_path == path)
                         });
-                        this.scroll.scroll_to_item(this.active.unwrap_or(0));
+                        this.scroll.scroll_to_item(this.active.unwrap_or(0), gpui::ScrollStrategy::Nearest);
                         this.changed_from = this.active.unwrap_or(0);
                         this.changed.start(cx);
                         this.error = None;
@@ -752,7 +755,7 @@ impl Search {
     fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.active = index.filter(|index| *index < self.results.len());
         if let Some(index) = self.active {
-            self.scroll.scroll_to_item(index);
+            self.scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
             if self.preview.is_some() {
                 self.start_preview(index, cx);
                 return;
@@ -907,13 +910,11 @@ impl Search {
         std::mem::take(&mut self.suppress_click)
     }
 
-    fn ensure_icons(&mut self, count: usize, cx: &mut Context<Self>) {
-        if self.icons.len() > 1024 {
-            self.icons.clear();
-        }
+    fn ensure_icons(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if self.reclaim_task.is_some() || self.icon_tasks.len() >= ICON_JOBS { return; }
         let mut jobs: Vec<(String, String)> = Vec::new();
-        for index in 0..count.min(self.results.len()) {
-            let item = &self.results[index];
+        for index in range {
+            let Some(item) = self.results.get(index) else { break };
             let key = icon_key(item);
             if self.icons.contains_key(&key)
                 || self.icon_tasks.contains_key(&key)
@@ -922,6 +923,7 @@ impl Search {
                 continue;
             }
             jobs.push((key, item.full_path.clone()));
+            if self.icon_tasks.len() + jobs.len() >= ICON_JOBS { break; }
         }
         for (key, path) in jobs {
             let task_key = key.clone();
@@ -933,10 +935,9 @@ impl Search {
                 });
                 let _ = this.update(cx, |this, cx| {
                     this.icon_tasks.remove(&cleanup_key);
-                    if this.icons.len() > 1024 {
-                        this.icons.clear();
-                    }
-                    this.icons.insert(key, image);
+                    let icons = Rc::make_mut(&mut this.icons);
+                    if icons.len() >= 256 { icons.clear(); }
+                    icons.insert(key, image);
                     cx.notify();
                 });
             });
@@ -1013,7 +1014,7 @@ impl Search {
                     (Some(i), _) => i.saturating_sub(1),
                 };
                 if next >= self.visible {
-                    self.extend_results(cx);
+                    self.visible = (next + search_settings::PAGE_SIZE).min(len);
                 }
                 if self.active != Some(next) {
                     self.set_active(Some(next), cx);
@@ -1173,23 +1174,35 @@ impl Search {
             )
     }
 }
-fn render_row(search: &Search, weak: &gpui::WeakEntity<Search>, index: usize) -> AnyElement {
+// The virtual list can measure rows while GPUI still owns the Search borrow.
+// Use an immutable snapshot, never re-read the entity from a render callback.
+struct Rows {
+    results: Rc<Vec<SearchItem>>,
+    icons: Rc<Icons>,
+    palette: Palette,
+    keyword: String,
+    active: Option<usize>,
+    changed: crate::motion::Pulse,
+    changed_from: usize,
+}
+
+fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> AnyElement {
     let Some(item) = search.results.get(index) else {
         return div().into_any_element();
     };
     let p = search.palette;
     let selected = search.active == Some(index);
-    let keyword = search.keyword.clone();
+    let keyword = search.keyword.as_str();
     let name = highlighted_text(
         item.name.clone(),
         &item.highlighted_name,
-        &keyword,
+        keyword,
         p.danger,
     );
     let path = highlighted_text(
         item.path.clone(),
         &item.highlighted_path,
-        &keyword,
+        keyword,
         p.danger,
     );
     let ext = if item.extension.is_empty() {
@@ -1270,7 +1283,7 @@ fn render_row(search: &Search, weak: &gpui::WeakEntity<Search>, index: usize) ->
         .aria_position_in_set(index + 1)
         .aria_size_of_set(search.results.len())
         .w_full()
-        .h(px(54.))
+        .h(px(ROW_HEIGHT))
         .px(px(9.))
         .flex()
         .items_center()
@@ -2002,26 +2015,27 @@ impl Render for Search {
         let weak = cx.entity().downgrade();
         let n = self.results.len();
         let loaded = self.visible.min(n);
-        self.ensure_icons(loaded, cx);
-        let rows = (0..loaded)
-            .map(|index| render_row(self, &weak, index))
-            .collect::<Vec<_>>();
-        let scroll = self.scroll.clone();
-        let list = div()
-            .id("local-search-results")
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(move |this, _: &gpui::ScrollEvent, _, cx| {
-                let max = scroll.max_offset().y;
-                let offset = scroll.offset().y;
-                if max + offset <= px(120.) {
-                    this.extend_results(cx);
-                }
-            }))
-            .children(rows);
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let top = (-f32::from(scroll.offset().y) / ROW_HEIGHT).floor() as usize;
+        let span = (f32::from(w.viewport_size().height) / ROW_HEIGHT).ceil() as usize + 2;
+        let first = self.scroll.0.borrow().deferred_scroll_to_item
+            .map_or(top, |item| item.item_index.saturating_sub(span / 2));
+        self.ensure_icons(first..(first + span).min(loaded), cx);
+        let rows = Rows {
+            results: self.results.clone(), icons: self.icons.clone(), palette: p,
+            keyword: self.keyword.clone(), active: self.active,
+            changed: self.changed, changed_from: self.changed_from,
+        };
+        let list = gpui::uniform_list("local-search-results", loaded, move |range, _, _| {
+            range.map(|index| render_row(&rows, &weak, index)).collect()
+        })
+        .size_full()
+        .track_scroll(&self.scroll)
+        .on_scroll(cx.listener(move |this, _: &gpui::ScrollEvent, _, cx| {
+            if scroll.max_offset().y + scroll.offset().y <= px(120.) {
+                this.extend_results(cx);
+            }
+        }));
         let waiting = self.waiting.visible(self.searching, cx);
         let empty_text = if self.keyword.trim().is_empty() {
             Some(tr("输入关键字开始搜索").to_owned())
