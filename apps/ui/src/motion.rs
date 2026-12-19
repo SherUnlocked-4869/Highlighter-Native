@@ -50,6 +50,7 @@ pub(crate) enum Effect {
 struct FrameBatch {
     window: WindowId,
     requests: u8,
+    entry_y: f32,
     owners: Vec<EntityId>,
 }
 
@@ -72,7 +73,7 @@ pub(crate) fn frame(w: &Window) -> bool {
         }
         // A window may have closed between frames.
         if frames.len() >= 8 { frames.remove(0); }
-        frames.push(FrameBatch { window: id, requests: 1, owners: vec![owner] });
+        frames.push(FrameBatch { window: id, requests: 1, entry_y: 0., owners: vec![owner] });
         w.on_next_frame(move |_, cx| {
             let batch = FRAMES.with_borrow_mut(|frames| {
                 frames.iter().position(|batch| batch.window == id).map(|i| frames.swap_remove(i).owners)
@@ -83,6 +84,14 @@ pub(crate) fn frame(w: &Window) -> bool {
         });
         true
     })
+}
+
+// The current frame owns this offset. It disappears along with the frame
+// callback, including when the last frame settles or motion is disabled.
+pub(crate) fn entry_y(w: &Window) -> f32 {
+    let id = w.window_handle().window_id();
+    FRAMES.with_borrow(|frames| frames.iter()
+        .find(|batch| batch.window == id).map_or(0., |batch| batch.entry_y))
 }
 
 #[derive(gpui::IntoElement)]
@@ -127,8 +136,19 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
         let item = self.element.opacity(start + (1. - start) * progress);
         // Move layout and pointer targets together. Menus stay at the cursor.
         match self.effect {
-            Effect::Page => item.relative().top(px(13. * delta)),
-            Effect::Section => item.relative().top(px(7. * delta)),
+            Effect::Page | Effect::Section => {
+                let travel = if matches!(self.effect, Effect::Page) { 13. } else { 7. };
+                let y = travel * delta;
+                if y > 0. {
+                    let id = w.window_handle().window_id();
+                    FRAMES.with_borrow_mut(|frames| {
+                        if let Some(batch) = frames.iter_mut().find(|batch| batch.window == id) {
+                            batch.entry_y += y;
+                        }
+                    });
+                }
+                item.relative().top(px(y))
+            }
             Effect::Drawer => item.left(px(-38. * delta)),
             Effect::Search => item.top(px(46. - 10. * delta)),
             _ => item,

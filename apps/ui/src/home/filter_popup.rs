@@ -25,6 +25,7 @@ const SEARCH_AT: usize = 10;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Placement {
+    entry_y: f32,
     trigger: Bounds<Pixels>,
     page: Bounds<Pixels>,
 }
@@ -207,16 +208,25 @@ impl Picker {
             .on_children_prepainted(move |children, w, cx| {
                 let Some(bounds) = children.first() else { return };
                 let placement = Placement {
+                    entry_y: crate::motion::entry_y(w),
                     trigger: bounds.inset(px(-1.)),
                     page: w.content_mask().bounds,
                 };
                 measured.set(Some(placement));
-                // A page scroll, resize or toolbar reflow invalidates the anchor.
-                // Scrolling the list inside the popup leaves this rect unchanged.
-                if expanded && session.borrow().as_ref().is_some_and(|m| {
-                    m.id == prepaint_id && m.placement != placement
-                }) {
-                    session.borrow_mut().take();
+                if !expanded { return; }
+                // Allow the anchor to finish entering. A real page scroll,
+                // resize or toolbar reflow still invalidates the session.
+                let mut session = session.borrow_mut();
+                let Some(menu) = session.as_mut().filter(|m| m.id == prepaint_id) else { return };
+                let old = menu.placement;
+                menu.placement = placement;
+                if old.trigger == placement.trigger && old.page == placement.page { return; }
+                if old.follows_entry(placement) {
+                    // The deferred panel was sized before prepaint. Include
+                    // one final reposition on the settled frame.
+                    w.defer(cx, move |_, cx| cx.notify(owner));
+                } else {
+                    session.take();
                     let focus = button_focus.clone();
                     let panel = panel_focus.clone();
                     w.defer(cx, move |w, cx| {
@@ -542,6 +552,23 @@ impl Picker {
 }
 
 impl Placement {
+    fn follows_entry(self, next: Self) -> bool {
+        let shift = self.entry_y - next.entry_y;
+        // The clipping rect can be intersected with a stationary parent.
+        let follows = |a: Pixels, b: Pixels| {
+            let distance = f32::from(a - b);
+            distance >= 0. && distance <= shift + 1.
+        };
+        shift > 0.
+            && self.trigger.size == next.trigger.size
+            && self.trigger.left() == next.trigger.left()
+            && self.page.left() == next.page.left()
+            && self.page.right() == next.page.right()
+            && follows(self.page.top(), next.page.top())
+            && follows(self.page.bottom(), next.page.bottom())
+            && (f32::from(self.trigger.top() - next.trigger.top()) - shift).abs() <= 1.
+    }
+
     fn fit(self, width: f32, count: usize, searchable: bool) -> (gpui::Point<Pixels>, Pixels, Pixels) {
         let rect = self.trigger;
         let left = self.page.left() + px(8.);
