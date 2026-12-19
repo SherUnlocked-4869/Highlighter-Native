@@ -2,38 +2,23 @@
 //! Passive DeepSeek Harness session-log reader. It never modifies the source
 //! log. Buckets and detail rows are absolute per-file contributions for the
 //! full-file cache in scan.rs.
-use super::details::{stable_id, ActivityRow, SessionBucket};
+use super::aggregate::{
+    Context, DetailRows, MAX_SAFE_INT, RECORD_LIMIT, ROW_LIMIT, half_hour, js_truthy_string,
+    label, message_tokens, pairs, positive_safe_int, project_of,
+};
+use super::details::stable_id;
 use super::scan::{ParsedFile, ParsedSource};
 use super::types::{Bucket, Source, Totals};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 
 const MAX_LOG_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
-const ROW_LIMIT: usize = 12_000;
-const RECORD_LIMIT: usize = 60_000;
-const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
-
-fn label(raw: Option<&str>, limit: usize) -> String {
-    let mut out = String::new();
-    for ch in raw.unwrap_or("").chars() {
-        if ch.is_control() || is_format_char(ch) { continue; }
-        out.push(ch);
-    }
-    out.trim().chars().take(limit).collect()
-}
-
-fn is_format_char(ch: char) -> bool {
-    matches!(ch as u32,
-        0x00ad | 0x0600..=0x0605 | 0x061c | 0x06dd | 0x070f | 0x08e2 |
-        0x180e | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 |
-        0x2066..=0x206f | 0xfeff | 0xfff9..=0xfffb)
-}
 
 fn normalize_model(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
@@ -46,17 +31,6 @@ fn first_string<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> Option
     values.into_iter().flatten().find(|s| !s.is_empty())
 }
 
-fn project_of(directory: Option<&str>) -> (String, String) {
-    let Some(raw) = directory.map(str::trim).filter(|s| !s.is_empty()) else {
-        return (String::new(), String::new());
-    };
-    let mut normalized = raw.replace('\\', "/");
-    while normalized.ends_with('/') { normalized.pop(); }
-    let name = label(normalized.rsplit('/').next(), 120);
-    if name.is_empty() { return (String::new(), String::new()); }
-    (stable_id("project", &normalized.to_lowercase()), name)
-}
-
 fn normalize_epoch_ms(value: f64) -> Option<i64> {
     if !value.is_finite() || value <= 0.0 { return None; }
     // DSH detail isoTime treats values below 1e11 as seconds; normal logs carry
@@ -66,8 +40,6 @@ fn normalize_epoch_ms(value: f64) -> Option<i64> {
     if !ms.is_finite() || ms < 0.0 || ms >= 253_402_300_800_000.0 { return None; }
     Some(ms.trunc() as i64)
 }
-
-fn half_hour(secs: i64) -> i64 { secs - secs.rem_euclid(1800) }
 
 fn strict_number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite())
@@ -84,54 +56,21 @@ fn safe_count(value: u64) -> u64 {
     if value > 0 && value <= MAX_SAFE_INT { value } else { 0 }
 }
 
-fn positive_safe_int(value: Option<&Value>) -> u64 {
-    let Some(n) = value.and_then(Value::as_f64) else { return 0; };
-    if n.is_finite() && n > 0.0 && n.fract() == 0.0 && n <= MAX_SAFE_INT as f64 {
-        n as u64
-    } else { 0 }
-}
-
 fn integer_seq(value: Option<&Value>) -> Option<i64> {
     let n = value?.as_f64()?;
     (n.is_finite() && n.fract() == 0.0 && n.abs() <= MAX_SAFE_INT as f64).then(|| n as i64)
 }
 
-fn js_truthy_string(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::Null => None,
-        Value::Bool(b) => b.then(|| "true".to_owned()),
-        Value::Number(n) => {
-            let v = n.as_f64()?;
-            if v == 0.0 { None } else { Some(n.to_string()) }
-        }
-        Value::String(s) => (!s.is_empty()).then(|| s.clone()),
-        other => Some(other.to_string()),
-    }
-}
-
 fn dsh_usage(data: Option<&Map<String, Value>>, line: &Map<String, Value>) -> Option<Totals> {
     let usage = data.and_then(|d| d.get("usage")).or_else(|| line.get("usage"));
     let usage = usage.and_then(Value::as_object)?;
-    let input = nonnegative_u64(usage.get("inputTokens"));
-    let output = nonnegative_u64(usage.get("outputTokens"));
-    let cached = nonnegative_u64(usage.get("cacheReadTokens"));
-    let cache_write = nonnegative_u64(usage.get("cacheWriteTokens"));
-    let reasoning = nonnegative_u64(usage.get("reasoningTokens"));
-    if input == 0 && output == 0 && cached == 0 && cache_write == 0 && reasoning == 0 {
-        return None;
-    }
-    let total = input.saturating_add(output).saturating_add(cached)
-        .saturating_add(cache_write).saturating_add(reasoning);
-    Some(Totals {
-        input_tokens: input,
-        cached_input_tokens: cached,
-        cache_creation_input_tokens: cache_write,
-        output_tokens: output,
-        reasoning_output_tokens: reasoning,
-        total_tokens: total,
-        billable_total_tokens: total,
-        conversation_count: 1,
-    })
+    message_tokens([
+        nonnegative_u64(usage.get("inputTokens")),
+        nonnegative_u64(usage.get("cacheReadTokens")),
+        nonnegative_u64(usage.get("cacheWriteTokens")),
+        nonnegative_u64(usage.get("outputTokens")),
+        nonnegative_u64(usage.get("reasoningTokens")),
+    ])
 }
 
 fn dsh_time_ms(line: &Map<String, Value>, data: Option<&Map<String, Value>>) -> Option<i64> {
@@ -217,56 +156,22 @@ fn decode_multiframe(data: &[u8], limit: usize, partial: &mut bool) -> Vec<u8> {
     out
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Context {
-    session_id: String,
-    current_title: String,
-    project: String,
-    project_name: String,
-    model: String,
-}
-
-type SessionKey = (String, String, String, i64);
-type ActivityKey = (String, String, String, i64, String, String);
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct SessionAcc {
-    title: String,
-    project_name: String,
-    first_ms: i64,
-    last_ms: i64,
-    totals: Totals,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ActivityAcc {
-    project_name: String,
-    calls: u64,
-    last_at: i64,
-}
-
 struct Builder {
     partial: bool,
+    #[serde(with = "pairs")]
     buckets: BTreeMap<(String, i64), Totals>,
-    sessions: BTreeMap<SessionKey, SessionAcc>,
-    activities: BTreeMap<ActivityKey, ActivityAcc>,
-    titles: BTreeMap<String, String>,
+    // Preserve the original flat checkpoint keys (sessions, activities,
+    // titles, detail_events) when reusing the OpenCode aggregation logic.
+    #[serde(flatten)]
+    rows: DetailRows,
     token_records: usize,
     token_ids: HashSet<(String, String)>,
     call_ids: HashSet<String>,
-    detail_events: Vec<(String, i64, SessionKey)>,
 }
 
 impl Builder {
-    fn new(partial: bool) -> Self {
-        Self {
-            partial, buckets: BTreeMap::new(), sessions: BTreeMap::new(), activities: BTreeMap::new(),
-            titles: BTreeMap::new(), token_records: 0, token_ids: HashSet::new(),
-            call_ids: HashSet::new(), detail_events: Vec::new(),
-        }
-    }
-
     fn add_bucket(&mut self, model: &str, time_ms: i64, delta: &Totals) {
         let hour = half_hour(time_ms.div_euclid(1000));
         self.buckets.entry((model.to_owned(), hour)).or_default().add(delta);
@@ -282,39 +187,8 @@ impl Builder {
             safe_count(source.cache_creation_input_tokens), safe_count(source.output_tokens),
             safe_count(source.reasoning_output_tokens),
         ];
-        let total = fields.iter().copied().fold(0u64, u64::saturating_add);
-        if total == 0 { return; }
-        if !ctx.current_title.is_empty() {
-            self.titles.insert(ctx.session_id.clone(), ctx.current_title.clone());
-        }
-        let sec = time_ms.div_euclid(1000);
-        let hour = half_hour(sec);
-        let key = (ctx.session_id.clone(), ctx.project.clone(), ctx.model.clone(), hour);
-        if !self.sessions.contains_key(&key) && self.sessions.len() >= ROW_LIMIT {
-            self.partial = true;
-            return;
-        }
-        let delta = Totals {
-            input_tokens: fields[0], cached_input_tokens: fields[1],
-            cache_creation_input_tokens: fields[2], output_tokens: fields[3],
-            reasoning_output_tokens: fields[4], total_tokens: total,
-            billable_total_tokens: total, conversation_count: 1,
-        };
-        let acc = self.sessions.entry(key.clone()).or_insert_with(|| SessionAcc {
-            title: ctx.current_title.clone(), project_name: ctx.project_name.clone(),
-            first_ms: time_ms, last_ms: time_ms, totals: Totals::default(),
-        });
-        acc.totals.add(&delta);
-        acc.first_ms = acc.first_ms.min(time_ms);
-        acc.last_ms = acc.last_ms.max(time_ms);
-        if acc.title.is_empty() { acc.title = ctx.current_title.clone(); }
-        if acc.project_name.is_empty() { acc.project_name = ctx.project_name.clone(); }
-        self.detail_events.push((ctx.session_id.clone(), time_ms, key));
-    }
-
-    fn remember(&mut self, ctx: &Context) {
-        if !ctx.current_title.is_empty() {
-            self.titles.insert(ctx.session_id.clone(), ctx.current_title.clone());
+        if let Some(delta) = message_tokens(fields) {
+            if !self.rows.token(ctx, time_ms, delta) { self.partial = true; }
         }
     }
 
@@ -323,59 +197,12 @@ impl Builder {
         let ident = stable_id("dsh-call", &format!("{}\0{}\0{}\0{}", ctx.session_id, kind, name, identity));
         if !self.call_ids.insert(ident) { return; }
         if self.call_ids.len() > ROW_LIMIT * 5 { self.partial = true; return; }
-        self.remember(ctx);
-        let sec = time_ms.div_euclid(1000);
-        let hour = half_hour(sec);
-        let key = (ctx.session_id.clone(), ctx.project.clone(), ctx.model.clone(), hour, kind.to_owned(), name.to_owned());
-        let acc = self.activities.entry(key).or_insert_with(|| ActivityAcc {
-            project_name: ctx.project_name.clone(), calls: 0, last_at: sec,
-        });
-        acc.calls = acc.calls.saturating_add(1);
-        acc.last_at = acc.last_at.max(sec);
-        if acc.project_name.is_empty() { acc.project_name = ctx.project_name.clone(); }
+        self.rows.call(ctx, time_ms, kind, name.to_owned());
     }
 
     fn finish(self, partial_io: bool) -> ParsedFile {
         let partial = partial_io || self.partial;
-        let mut active: BTreeMap<SessionKey, f64> = BTreeMap::new();
-        let mut events = self.detail_events;
-        events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let mut prev: Option<(String, i64)> = None;
-        for (session, time_ms, key) in &events {
-            if let Some((prev_session, prev_time)) = &prev {
-                if prev_session == session {
-                    let gap = time_ms.saturating_sub(*prev_time);
-                    if gap > 0 && gap < 300_000 {
-                        *active.entry(key.clone()).or_default() += gap as f64 / 1000.0;
-                    }
-                }
-            }
-            prev = Some((session.clone(), *time_ms));
-        }
-        let mut sessions: Vec<SessionBucket> = self.sessions.into_iter().map(|(key, acc)| {
-            let title = self.titles.get(&key.0).filter(|s| !s.is_empty()).cloned().unwrap_or(acc.title);
-            let active_seconds = active.get(&key).copied().unwrap_or(0.0);
-            SessionBucket {
-                source: Source::Dsh,
-                session: key.0,
-                title,
-                project: key.1,
-                project_name: acc.project_name,
-                model: key.2,
-                hour_start: key.3,
-                first_at: acc.first_ms.div_euclid(1000),
-                last_at: acc.last_ms.div_euclid(1000),
-                active_seconds,
-                totals: acc.totals,
-            }
-        }).collect();
-        sessions.sort_by(|a, b| a.first_at.cmp(&b.first_at).then_with(|| a.hour_start.cmp(&b.hour_start))
-            .then_with(|| a.session.cmp(&b.session)).then_with(|| a.model.cmp(&b.model)));
-        let activities: Vec<ActivityRow> = self.activities.into_iter().map(|(key, acc)| ActivityRow {
-            source: Source::Dsh, session: key.0, project: key.1, project_name: acc.project_name,
-            model: key.2, hour_start: key.3, kind: key.4, name: key.5, calls: acc.calls,
-            last_at: acc.last_at,
-        }).collect();
+        let (sessions, activities) = self.rows.finish(Source::Dsh);
         let buckets: Vec<Bucket> = self.buckets.into_iter().map(|((model, hour_start), totals)| Bucket {
             source: Source::Dsh, model, hour_start, totals, usage_precision: None,
         }).collect();
@@ -383,64 +210,8 @@ impl Builder {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct BuilderState {
-    partial: bool,
-    buckets: Vec<((String, i64), Totals)>,
-    sessions: Vec<(SessionKey, SessionAcc)>,
-    activities: Vec<(ActivityKey, ActivityAcc)>,
-    titles: BTreeMap<String, String>,
-    token_records: usize,
-    token_ids: Vec<(String, String)>,
-    call_ids: Vec<String>,
-    detail_events: Vec<(String, i64, SessionKey)>,
-}
-
-impl Builder {
-    fn checkpoint(&self) -> BuilderState {
-        BuilderState {
-            partial: self.partial,
-            buckets: self.buckets.iter().map(|(key, value)| (key.clone(), *value)).collect(),
-            sessions: self.sessions.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
-            activities: self.activities.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
-            titles: self.titles.clone(),
-            token_records: self.token_records,
-            token_ids: self.token_ids.iter().cloned().collect(),
-            call_ids: self.call_ids.iter().cloned().collect(),
-            detail_events: self.detail_events.clone(),
-        }
-    }
-
-    fn from_checkpoint(state: BuilderState) -> Self {
-        Self {
-            partial: state.partial,
-            buckets: state.buckets.into_iter().collect(),
-            sessions: state.sessions.into_iter().collect(),
-            activities: state.activities.into_iter().collect(),
-            titles: state.titles,
-            token_records: state.token_records,
-            token_ids: state.token_ids.into_iter().collect(),
-            call_ids: state.call_ids.into_iter().collect(),
-            detail_events: state.detail_events,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Checkpoint {
-    ctx: Context,
-    header_model: Option<String>,
-    inherited: u64,
-    waiting_for_seed: bool,
-    seen_header: bool,
-    lines: u64,
-    last_seq: Option<i64>,
-    io_partial: bool,
-    builder: BuilderState,
-}
-
 struct Parser {
     ctx: Context,
     header_model: Option<String>,
@@ -450,6 +221,7 @@ struct Parser {
     lines: u64,
     last_seq: Option<i64>,
     io_partial: bool,
+    #[serde(skip)]
     incremental: bool,
     builder: Builder,
 }
@@ -460,49 +232,11 @@ impl Parser {
         Self {
             ctx: Context {
                 session_id: fallback_session,
-                current_title: String::new(),
-                project: String::new(),
-                project_name: String::new(),
                 model: "unknown".to_owned(),
+                ..Default::default()
             },
-            header_model: None,
-            inherited: 0,
-            waiting_for_seed: false,
-            seen_header: false,
-            lines: 0,
-            last_seq: None,
             io_partial,
-            incremental: false,
-            builder: Builder::new(false),
-        }
-    }
-
-    fn from_checkpoint(state: Checkpoint) -> Self {
-        Self {
-            ctx: state.ctx,
-            header_model: state.header_model,
-            inherited: state.inherited,
-            waiting_for_seed: state.waiting_for_seed,
-            seen_header: state.seen_header,
-            lines: state.lines,
-            last_seq: state.last_seq,
-            io_partial: state.io_partial,
-            incremental: true,
-            builder: Builder::from_checkpoint(state.builder),
-        }
-    }
-
-    fn checkpoint(&self) -> Checkpoint {
-        Checkpoint {
-            ctx: self.ctx.clone(),
-            header_model: self.header_model.clone(),
-            inherited: self.inherited,
-            waiting_for_seed: self.waiting_for_seed,
-            seen_header: self.seen_header,
-            lines: self.lines,
-            last_seq: self.last_seq,
-            io_partial: self.io_partial,
-            builder: self.builder.checkpoint(),
+            ..Default::default()
         }
     }
 
@@ -593,9 +327,7 @@ impl Parser {
             if typ == "session/title" {
                 let title = label(data_obj.and_then(|d| d.get("title")).and_then(Value::as_str), 160);
                 self.ctx.current_title = title;
-                if !self.ctx.current_title.is_empty() {
-                    self.builder.titles.insert(self.ctx.session_id.clone(), self.ctx.current_title.clone());
-                }
+                self.builder.rows.remember(&self.ctx);
                 continue;
             }
 
@@ -687,7 +419,7 @@ pub(crate) fn parse_for_scan(path: &Path) -> Result<ParsedSource, String> {
     parser.feed(&bytes);
     let eligible = !zstd && !decoded_partial && !bytes.is_empty() && bytes.last() == Some(&b'\n');
     let state = eligible
-        .then(|| serde_json::to_value(parser.checkpoint()).ok())
+        .then(|| serde_json::to_value(&parser).ok())
         .flatten();
     let offset = eligible.then_some(bytes.len() as u64);
     let parsed = parser.finish();
@@ -697,25 +429,11 @@ pub(crate) fn parse_for_scan(path: &Path) -> Result<ParsedSource, String> {
 /// Continue a plain DSH JSONL log after the previously consumed prefix. The
 /// sequence cursor skips repeated seq records; None falls back to a full parse.
 pub(crate) fn continue_file(path: &Path, offset: u64, state: &Value) -> Option<(ParsedFile, Value, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() <= offset || meta.len() > MAX_LOG_BYTES as u64 {
-        return None;
-    }
-    let mut file = File::open(path).ok()?;
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    if tail.is_empty()
-        || tail.last() != Some(&b'\n')
-        || offset.checked_add(tail.len() as u64)? != meta.len()
-    {
-        return None;
-    }
-    let saved: Checkpoint = serde_json::from_value(state.clone()).ok()?;
-    let mut parser = Parser::from_checkpoint(saved);
+    let (tail, new_offset) = super::scan::read_tail(path, offset, MAX_LOG_BYTES)?;
+    let mut parser = Parser::deserialize(state).ok()?;
+    parser.incremental = true;
     parser.feed(&tail);
-    let new_offset = offset + tail.len() as u64;
-    let next = serde_json::to_value(parser.checkpoint()).ok()?;
+    let next = serde_json::to_value(&parser).ok()?;
     let parsed = parser.finish();
     Some((parsed, next, new_offset))
 }

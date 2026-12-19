@@ -32,6 +32,23 @@ pub(crate) struct ParsedSource {
     pub offset: Option<u64>,
 }
 
+/// Only resume a complete JSONL append. A short read, concurrent append or
+/// partial final line must fall back to the source's full-file parser.
+pub(super) fn read_tail(path: &Path, offset: u64, limit: usize) -> Option<(Vec<u8>, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() <= offset || meta.len() > limit as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    if bytes.last() != Some(&b'\n') || offset.checked_add(bytes.len() as u64)? != meta.len() {
+        return None;
+    }
+    Some((bytes, meta.len()))
+}
+
 #[derive(Clone, Debug)]
 pub struct ScanEnv {
     pub home: PathBuf,

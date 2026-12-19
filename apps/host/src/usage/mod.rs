@@ -1,6 +1,7 @@
 //! Local AI CLI usage accounting. This module is shared by the GPUI home view
 //! and the host library so the same code performs discovery, parsing, storage
 //! and querying. It never modifies CLI logs and never uploads data.
+mod aggregate;
 pub mod codex;
 pub mod details;
 pub mod dsh;
