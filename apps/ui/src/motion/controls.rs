@@ -138,14 +138,14 @@ impl RenderOnce for FoldBody {
         if !open {
             return shell.h(px(h));
         }
-        if !self.jump && !cx.reduce_motion() && (size.get() == 0. || h != height) {
+        // A settled frame also covers inactive windows and the frame budget fallback.
+        // Leave these unconstrained even before the first height measurement.
+        if h != height {
             shell = shell.h(px(h.max(1.))).opacity(0.4 + 0.6 * (h / height).min(1.));
         }
-        shell.on_children_prepainted(move |children, w, cx| {
+        shell.on_children_prepainted(move |children, _, _| {
             if let Some(bounds) = children.first() {
-                let measured = f32::from(bounds.size.height);
-                let old = size.replace(measured);
-                if old == 0. && measured > 0. && !cx.reduce_motion() && !frame(w) { w.refresh(); }
+                size.set(f32::from(bounds.size.height));
             }
         }).children(self.content.map(|body| body.flex_none()))
     }
