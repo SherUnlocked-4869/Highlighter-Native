@@ -1,5 +1,17 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-palette-20261219"></a>
+## 2026-12-19 17:14 · 截图标注调色板
+
+用户反馈「颜色」只有几个下拉选项。原工具栏用系统菜单列出七个颜色名和色值。`8ed8bbc` 已在 0.9.3 源码中改为[工具栏调色板](../apps/host/src/surface/editor/toolbar/palette.rs)，并更新[使用说明](tools-guide.txt)。参考 [Flameshot 的快捷选色](https://github.com/flameshot-org/flameshot/blob/b7919345ab5bc48651cbd5a5b6acc525f298ec5d/src/widgets/capture/colorpicker.cpp)与 [ShareX 编辑器的 HSV 调色和预览](https://github.com/ShareX/ShareX/blob/9a806cad31da045b8d474f406a2ddc20280a86df/ShareX.ImageEditor/Presentation/Controls/ColorPickerPanel.axaml)，沿用现有深色工具栏和左键入口。
+
+![截图工具栏局部，125% 缩放，合成底图离屏绘制](benchmarks/capture-palette.png)
+
+- 原七色都在两排共 16 个色块中。单击直接应用，方向键选择后按 Enter 确认。自定义色可拖动色相条和渐变区，或在色值框输入、粘贴六位 HEX。点「确定」或按 Enter 应用。Esc、右键、点外部或失焦取消。旁边的「取色」仍从原图读取像素。
+- 拖动只更新面板预览，确认后沿用原有工具偏好和标注撤销记录。渐变缓存与字体随面板释放。贴图和历史重标窗口将面板纳入可见区域，关闭后恢复。双击选色的第二次点击不会再传给画布复制。
+- `cargo check --locked --offline -p highlighter-host --all-targets` 通过。`cargo test --locked --offline -p highlighter-host --lib -- surface::editor::toolbar::palette surface::editor::brush_cursor surface::resize::` 通过 12 项，包含 7 项新测试。覆盖颜色通道、HEX 校验、边缘和窄屏布局、点击与取消、撤销重做、历史恢复、实际绘制色值和导出隔离。另用合成底图查看 100%、125%、150%、200% 离屏渲染。未读取真实剪贴板，未重跑截图全套测试，前次记录的 5 项基线失败未处理。
+- 未启动应用、安装、制包或推送。16:46 的 0.9.3 Setup 保持原样。待用户实机确认混合缩放下的定位、拖动手感、粘贴色值和贴图重标操作。
+
 <a id="brush-cursor-setup-20261219"></a>
 ## 2026-12-19 16:46 · 截图笔头预览版 0.9.3 Windows x64 Setup
 
