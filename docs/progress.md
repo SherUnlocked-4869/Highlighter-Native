@@ -1,5 +1,15 @@
 # 开发进度 · Windows 11 x64
 
+<a id="review-setup-20261219"></a>
+## 2026-12-19 20:45 · 评审优化 A 至 D 批合并交付 · Windows 11 x64 Setup
+
+- [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json)。成品时间 20:45:49，34,947,022 字节，未签名。SHA-256 为 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`。
+- 基于 `main` 的 `12ac079c172f`，源码状态 `clean`。产品版本 `0.9.3`，文件版本 `0.9.3.1`。首次用 D1 正式编号，构建号 `20261219.2044.00001` 中的 20:44 是开始构建时间。归档目录为 `dist/history/0.9.3-20261219.2044.00001/`，包含 Setup、校验文件和 `build.json`。已核对下载与归档两份成品、两份校验文件和清单一致，`payloadVerified` 为真。原 [18:00 版](#capture-regressions-setup-20261219)的程序和校验文件核验后移至 `dist/history/0.9.3-d6c7265/`，归档前后哈希未变。
+- 合并[第一批](#review-batch-a-20261219)分轨、剪贴板隔离和恢复重试，[第二批](#review-batch-b-20261219)主窗刷新、搜索预览和录屏工作台，[第三批](#review-batch-c-20261219)截图历史、划词取消和录屏项目存储，[第四批](#review-batch-d-20261219)构建识别和录屏、搜索模块调整。D2 性能工具仅在仓库中使用。随包保留本机 OCR、设备电量读取器和手动安装目录。FFmpeg 与 Everything 需另行提供。
+- 先运行 [D1 脚本检查](../tools/setup/test-build-info.ps1)，再以 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 锁定离线编译及制包。根工作区 Release 用时 44.88 秒，独立 OCR 0.19 秒。第三方声明包含 294 个 crate、214 份去重文本。7-Zip 解包核对 16 项载荷哈希通过。
+- 成品独立复核通过。五个包内程序均为 x64，与各自 Release 文件逐字节一致。宿主、主窗均与旧版不同，两者与 Setup 的版本资源及构建标识一致。另核对随包使用说明及设备电量读取器源码包的 142 项内容。
+- 本次只生成一份新构建。未重跑功能单测或 CI，未启动程序、安装或推送。用户自行安装，实际升级、交互与性能待确认。降级前注意[录屏记录导出及素材保全](#recording-rollback-c3)和[剪贴板隔离兼容性](#review-batch-a-20261219)。下方各开发批次保留当时状态。
+
 <a id="review-batch-d-20261219"></a>
 ## 2026-12-19 · 0.9.3 评审优化第四批，源码已完成，未打包
 
@@ -168,7 +178,7 @@ Rust 1.100.1，FFmpeg 8.1.1，使用仓库隔离目录、合成音视频和本�
 <a id="capture-regressions-setup-20261219"></a>
 ## 2026-12-19 18:00 · 截图调色板和标注修复版 0.9.3 Windows x64 Setup
 
-- [安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · 2026-12-19 18:00:46 · 34,687,368 字节，文件版本 0.9.3.0，未签名。校验值 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。
+- [归档安装包](../dist/history/0.9.3-d6c7265/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-d6c7265/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · 2026-12-19 18:00:46 · 34,687,368 字节，文件版本 0.9.3.0，未签名。校验值 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。
 - 基于 `d6c7265`，含[调色板](#capture-palette-20261219)和[标注修复](#capture-regressions-20261219)，保留三种笔头预览和手动选择安装目录。16:46 旧包和校验文件已核验并归档至 `dist/history/0.9.3-c5efaa5/`。
 - 锁定依赖离线构建 Release。宿主和主程序重新编译，划词工具栏、设备电量读取器和独立 OCR 沿用 Cargo 确认的最新产物。`pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希通过。再次解包确认 5 个 x64 程序与 Release 产物一致，宿主和主程序均与上一版不同，使用说明、电量读取器源码包 142 项内容及成品校验文件核对通过。
 - 本轮未重跑单测、安装、启动或推送。调色板、文字拖动、重做序号后输入和小窗口布局待实机确认。

@@ -4,11 +4,13 @@
 
 ## 新会话从这里接手
 
-**2026-12-19 · 评审优化第四批源码已完成，按用户要求暂不打包。** 0.9.3 程序与工具源码截至 `9278dd0`，本轮从 `330b67a` 开始。已接入 [D1 构建识别、D2 离线性能判定、D3 录屏与本地搜索模块拆分](review-optimization-plan.md#batch-d)。工作区编译检查、98 项定向测试、两组调试版文件资源核对和脚本无打包检查通过。见[提交及验证范围](progress.md#review-batch-d-20261219)和[第四批对照与缺口](benchmarks/review-batch-d-20261219.md)。未启动产品、安装、制包或推送。**18:00 的 0.9.3 x64 Setup 仍基于 `d6c7265`，不含 A 至 D 四批改动。**
+**2026-12-19 20:45 · A 至 D 四批产品改动已制成 [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json)。** 基于 `12ac079c172f`，构建号 **`20261219.2044.00001`**，文件版本 `0.9.3.1`，未签名。16 项载荷、五个 x64 程序、宿主和主窗及 Setup 的版本资源、下载与归档校验值均已核对。见[交付记录](progress.md#review-setup-20261219)。用户自行安装，未启动应用、安装或推送。下方各批“未打包”均为当时的开发记录。
 
-**下次交付**　仅在用户明确要求制包后执行。先保留原有安装包和校验文件，再用[交付脚本](../tools/setup/build.ps1)生成本次标识并离线编译五个程序。每版修订号从本地归档递增，勿清空历史。按[交付核对步骤](progress.md#build-id-d1)检查宿主、主窗、Setup 版本资源及 `dist/history/<版本>-<构建号>/build.json`。旧包、未注入标识的开发版不能凭 0.9.3 推定来源。当前未验证真正的 NSIS 产物和安装升级。
+**安装与反馈**　先保存工作并从托盘退出旧版 Highlighter Native。安装时仍可手动选择目录。安装后可在「关于与更新」查看构建号，或在本地诊断预览查看 `build.number`。排查时先核对具体构建和实机现象。18:00 旧包已归档，不含本轮四批改动。下一次明确要求制包时，按[归档步骤](progress.md#build-id-d1)核对同版本修订号递增。
 
-**验证边界**　[性能工具](benchmarks/review-batch-d-20261219.md)可离线比较同条件样本。没有新的 Release 实机数据。用量页与截图画布按计划留到各自功能改动时再拆。第三批录屏 V2 和第一批剪贴板隔离索引的旧版兼容限制仍有效。
+**范围与兼容性**　包括 [A 数据可靠性、B 界面响应与内存、C 长期使用、D 构建识别与模块调整](review-optimization-plan.md#batches)。[D2 离线性能工具](benchmarks/review-batch-d-20261219.md)留在仓库。FFmpeg 和 Everything 仍需另行提供。录屏 V2 与剪贴板隔离索引有旧版兼容限制，降级前先看[录屏导出与媒体保全步骤](progress.md#recording-rollback-c3)及下方第一批说明。实际升级、窗口交互和性能仍待确认。
+
+**2026-12-19 · 第四批开发记录**　0.9.3 源码从 `330b67a` 到 `9278dd0`。当时完成工作区检查、98 项定向测试、两组调试版资源核对和脚本无打包检查，未安装或启动。见[第四批范围及验证](progress.md#review-batch-d-20261219)。
 
 **2026-12-19 · 评审优化第三批源码已完成，按用户要求暂不打包。** 0.9.3 程序源码截至 `c367206`。已完成 [C1 截图历史增量维护、C2 划词请求取消与回收、C3 录屏项目容量与编辑历史分离](review-optimization-plan.md#batch-c)。工作区编译检查与 87 项定向测试通过，另有 1 项独立回环基准通过。详见[提交与验证](progress.md#review-batch-c-20261219)和[第三批合成对照](benchmarks/review-batch-c-20261219.md)。本轮未启动应用、安装、制包或推送。18:00 的 0.9.3 x64 Setup 基于 `d6c7265`，**不含 A、B、C 三批改动**。
 
@@ -24,7 +26,7 @@
 
 **接手注意**　有隔离条目的剪贴板历史使用加密 V2 索引，旧版无法读取。无隔离项时写回 V1。不要删除隔离原件或编辑索引。录屏分轨不全时，已单独静音或调整增益的项目须明确选择是否使用原混音。恢复冲突时保留源素材和现有目标。重试前不要手工移除会话记录。
 
-本次授权到第四批源码及文档为止。下次接手先核对[后续优先级](#后续优先级)及用户新增实机反馈。四批开发不等同于安装验证。18:00 版的调色板、文字拖动、序号输入和小窗口布局仍待用户确认。
+本次授权包括生成 Setup 与更新交接，安装由用户完成。后续按[优先级](#后续优先级)处理实际安装反馈。前版的调色板、文字拖动、序号输入和小窗口布局仍待确认。
 
 **2026-12-19 18:00 · 调色板和标注修复已随 0.9.3 x64 Setup 制包。** 基于 `d6c7265`，包含截图调色板、文字拖动与序号输入修复，以及小窗口工具栏和历史开关布局调整。已核对 16 项包内文件和成品 SHA-256，16:46 旧包已归档。见[安装包和校验记录](progress.md#capture-regressions-setup-20261219)。未安装或启动，实机操作待用户确认。
 
@@ -498,12 +500,12 @@
 
 ## 后续优先级
 
-**A 至 D 批本轮源码和定向验证已完成，均未入包。** 下次收到明确开发指令后先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。现有安装包不能用于验证 A 至 D 批源码。
+**A 至 D 四批的产品改动已随 `20261219.2044.00001` 入包，实机待确认。** 下次收到明确开发指令后先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。0.9.3 的旧包不含本次四批改动，先核对构建号。
 
 1. [A 数据可靠性](review-optimization-plan.md#batch-a)　已完成，保留[待实机确认项](progress.md#review-batch-a-20261219)。修复回归时注意分轨静音、旧库兼容和恢复重试去重。
 2. [B 界面响应与内存](review-optimization-plan.md#batch-b)　已完成。核对[合成数据与未测项](progress.md#review-batch-b-20261219)，实机仍需确认托盘唤起和快捷键录入、连续切图和关闭、录屏联动与草稿失败重试。
 3. [C 长期使用](review-optimization-plan.md#batch-c)　已完成。查看[合成测试及剩余风险](progress.md#review-batch-c-20261219)。录屏旧格式导出只含记录与编辑，检查媒体和分轨路径后再考虑回退。
-4. [D 交付与维护](review-optimization-plan.md#batch-d)　本轮已完成。明确要求交付后再验证同版本连续制包和归档。获实机授权后补测[交互和资源](benchmarks/review-batch-d-20261219.md)。下次用量页或截图画布改动时继续按职责独立提交。
+4. [D 交付与维护](review-optimization-plan.md#batch-d)　首次正式编号制包与归档已核验。下一次明确要求交付时核对同版本修订号和原归档。获实机授权后补测[交互和资源](benchmarks/review-batch-d-20261219.md)。下次用量页或截图画布改动时继续按职责独立提交。
 
 原有[录屏功能、界面与交互差异](progress.md#recording-editor-alignment)、FFmpeg 和 Everything 分发资源、数据迁移及其余[功能缺口](development-roadmap.md)继续保留。评审任务编号仅在新计划中使用。测试、构建和交付按当前 [AGENTS.md](../AGENTS.md) 执行。
 
@@ -744,8 +746,11 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 18:00** · 未签名，**34,687,368 字节**，SHA-256 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。
-- 基于 `d6c7265`，包含调色板、标注和小窗口布局修复。保留手动选择安装目录，由用户自行安装。详见[制包与校验记录](progress.md#capture-regressions-setup-20261219)。本次评审及计划未产生新安装包。
+- [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json) · **2026-12-19 20:45** · `20261219.2044.00001` · 未签名，**34,947,022 字节**，SHA-256 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`。
+- 基于 `12ac079c172f`，合并四批产品改动。手动选择安装目录，用户自行安装。见[包内核验和未测项](progress.md#review-setup-20261219)。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-d6c7265/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-d6c7265/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 18:00** · 未签名，**34,687,368 字节**，SHA-256 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。
+- 基于 `d6c7265`，包含调色板、标注和小窗口布局修复。保留手动选择安装目录，由用户自行安装。详见[制包与校验记录](progress.md#capture-regressions-setup-20261219)。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-f3348e7/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-f3348e7/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 14:18** · 未签名，**34,881,229 字节**，SHA-256 `66645a77df71c9ca8fecac04f0a867cd94b7ce50bddd38415b7fa415e80a2265`。
 - 程序源码 `ef8fd57`，包含[快门音按需预热](progress.md#capture-shutter-preroll-setup)。安装前保存工作并从托盘退出旧 Native，可手选原安装目录覆盖。上一版见[13:24 归档记录](progress.md#search-order-shutter-setup)。

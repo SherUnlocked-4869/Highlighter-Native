@@ -2,11 +2,11 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**最近交付为 0.9.3 Windows x64 安装包（2026-12-18 16:17 重制）。** 程序源码 `7bac605`，新增[外设电量页](docs/progress.md#peripheral-battery)。在「工具箱 → 设备电量」查看圆环读数、设备名称和类型。首次打开时分批显示，手动刷新可跳过 15 秒缓存。实际设备识别和加载速度待确认。
+**最近交付为 0.9.3 Windows x64 安装包（2026-12-19 20:45）。** 构建号 `20261219.2044.00001`，文件版本 `0.9.3.1`，基于 `12ac079c172f`。包含[四批评审优化](docs/progress.md#review-setup-20261219)，可在「关于与更新」核对构建号。
 
 0.9.3 安装包新增独立 `highlighter-ocr.exe`、三份模型和 ONNX Runtime 1.27.0，可在「截图与录制 → 文本识别」查看状态。详见[使用说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。
 
-安装包 **32,884,813 字节**，SHA-256 `c9bba04ed8acf9129db6ce4cf08a39688856e0bca9066ded1cd8d97120d078f2`，未签名。安装包和校验文件保存在本机 `dist/` 目录。同版本历史构建见[交付记录](docs/handoff.md#最近交付和安装说明)。
+安装包 **34,947,022 字节**，SHA-256 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`，未签名。安装包和校验文件保存在本机 `dist/` 目录。见[构建清单](dist/history/0.9.3-20261219.2044.00001/build.json)和[同版本交付记录](docs/handoff.md#最近交付和安装说明)。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
@@ -25,14 +25,15 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 | 贴图 | 新图默认可操作。右键打开菜单，明确选择后仅当前一张穿透。支持按图恢复 |
 | 截图工具栏 | 按原版补齐标注选择与编辑、颜色线宽、图形、马赛克、序号、水印、放大镜、识别和输出等真实动作 |
 | 划词与剪贴板 | 保留选文、焦点和现有条目。用户没有请求时不抢前台、不改系统剪贴板 |
-| 设备电量 | 在工具箱查看外设名称、类型和电量。现有[圆环版安装包](docs/progress.md#peripheral-battery)可读部分迈从、DJI Mic Mini 和蓝牙外设。新增的[多品牌 HID、键盘、耳机与手柄适配](docs/progress.md#peripheral-battery-multibrand)尚未打包。 |
+| 设备电量 | 在「工具箱 → 设备电量」按需查看名称、类型和电量。含[多品牌外设适配](docs/progress.md#peripheral-battery-multibrand)和[读取器修复](docs/progress.md#peripheral-battery-repair)，实际支持范围取决于设备和驱动。 |
 
 ## 现有版本
 
-- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。2026-12-18 16:17 重制，含外设电量圆环。先从托盘退出旧 Native，安装时可手动选择目录。安装包未签名，已核对 14 项包内文件。未启动、安装或做功能测试。
+- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。2026-12-19 20:45 制包，已核对 16 项包内文件，未签名。保存工作并从托盘退出旧版 Native 后自行安装，安装时可手动选择目录。实机效果待确认。
 - 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复或导入原版 ZIP。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
 - 本次安装包的主窗有 13 个一级入口，包含设备电量。独立 AI 对话页和独立翻译页继续排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
+- 新版录屏项目首次成功写入后使用 V2。降级前请先[导出旧版项目记录，另存视频和分轨](docs/progress.md#recording-rollback-c3)。含隔离条目的剪贴板历史也需要支持 V2 的版本读取。
 
 ### 历史版本
 
