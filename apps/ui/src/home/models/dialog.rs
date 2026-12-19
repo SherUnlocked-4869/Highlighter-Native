@@ -18,6 +18,7 @@ pub(super) enum Dialog {
 }
 pub(super) struct Catalog {
     provider: String,
+    base_url: String,
     name: String,
     filter: Field,
     available: Vec<Model>,
@@ -162,11 +163,13 @@ impl Models {
             .into();
             return;
         }
+        let base_url = value(&editor.url, cx).to_owned();
         let filter = field("搜索模型名称或 ID", "搜索模型名称或 ID", "", w, cx);
 
         w.focus(&filter.focus_handle(cx), cx);
         self.dialog = Some(Dialog::Import(Catalog {
             provider: provider.id,
+            base_url,
             name: provider.name,
             filter,
             remaining,
@@ -469,7 +472,7 @@ impl Catalog {
                             v.child(note(model.id.clone()).text_ellipsis())
                         }),
                 )
-                .child(detail::tags(model))
+                .child(detail::tags(model, &self.base_url))
                 .when(!disabled, |v| {
                     v.cursor_pointer()
                         .hover(|v| v.bg(rgb(0xf2f7ff)))
