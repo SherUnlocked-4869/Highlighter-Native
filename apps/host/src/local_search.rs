@@ -89,7 +89,6 @@ const BUNDLED_LICENSE: &str = "Everything-LICENSE.txt";
 const QUERY_CACHE_LIMIT: usize = 24;
 const PREVIEW_TEXT_MAX: usize = 512 * 1024;
 const PREVIEW_IMAGE_MAX: u64 = 24 * 1024 * 1024;
-const PREVIEW_IMAGE_PIXELS_MAX: u64 = 16_777_216;
 const SHELL_ICON_CACHE_LIMIT: usize = 256;
 static SHELL_ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<u8>>>>> = OnceLock::new();
 const MAX_KEYWORD_UNITS: usize = 2048;
@@ -1193,80 +1192,8 @@ pub fn shell_icon(target: &str) -> Option<Vec<u8>> {
     }
     icon
 }
-fn decode_avif_with_wic(path: &std::path::Path) -> Option<Vec<u8>> {
-    use windows::core::{Interface, PCWSTR};
-    use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource,
-        IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
-        WICDecodeMetadataCacheOnDemand,
-    };
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    };
-    use windows::Win32::Foundation::GENERIC_READ;
-    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let decoded = (|| {
-        let factory: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
-        let wide = wide_path(path);
-        let decoder = unsafe {
-            factory.CreateDecoderFromFilename(
-                PCWSTR(wide.as_ptr()),
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnDemand,
-            )
-        }
-        .ok()?;
-        let frame = unsafe { decoder.GetFrame(0) }.ok()?;
-        let mut width = 0u32;
-        let mut height = 0u32;
-        unsafe { frame.GetSize(&mut width, &mut height) }.ok()?;
-        if width == 0
-            || height == 0
-            || u64::from(width) * u64::from(height) > PREVIEW_IMAGE_PIXELS_MAX
-        {
-            return None;
-        }
-        let converter = unsafe { factory.CreateFormatConverter() }.ok()?;
-        let source: IWICBitmapSource = frame.cast().ok()?;
-        unsafe {
-            converter
-                .Initialize(
-                    &source,
-                    &GUID_WICPixelFormat32bppBGRA,
-                    WICBitmapDitherTypeNone,
-                    None::<&windows::Win32::Graphics::Imaging::IWICPalette>,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-        }
-        let stride = width.checked_mul(4)?;
-        let len = (stride as usize).checked_mul(height as usize)?;
-        let mut pixels = vec![0u8; len];
-        unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut pixels) }.ok()?;
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(&pixels).ok()?;
-        writer.finish().ok()?;
-        Some(out)
-    })();
-    if initialized {
-        unsafe { CoUninitialize() };
-    }
-    decoded
-}
-
 // ==================== File actions and Quick Look ====================
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Preview {
     pub ok: bool,
     pub kind: &'static str,
@@ -1281,7 +1208,6 @@ pub struct Preview {
     pub truncated: bool,
     pub limit_bytes: u64,
     pub image: Option<Vec<u8>>,
-    pub image_png: bool,
 }
 impl Preview {
     fn info(self, reason: &'static str) -> Self {
@@ -1289,7 +1215,7 @@ impl Preview {
     }
 
     fn unreadable(self) -> Self {
-        Self { ok: false, reason: Some("unreadable"), limit_bytes: PREVIEW_TEXT_MAX as u64, ..self }
+        Self { ok: false, reason: Some("unreadable"), ..self }
     }
 }
 
@@ -1427,9 +1353,24 @@ fn cap_chars(mut text: String, max: usize) -> (String, bool) {
         (text, false)
     }
 }
-/// Bounded read-only Quick Look payload. Never reads more than the preview
-/// allowance from an oversized file and never executes or parses untrusted
-/// markup; JSON is only pretty-printed.
+// The file may have grown or been replaced after metadata(). Never hand a
+// partial image to a codec. One sentinel byte detects growth even at the cap.
+fn read_image(file: impl Read, expected: u64) -> Result<Vec<u8>, &'static str> {
+    if expected > PREVIEW_IMAGE_MAX {
+        return Err("image-too-large");
+    }
+    let mut bytes = Vec::with_capacity(expected as usize + 1);
+    file.take(expected + 1).read_to_end(&mut bytes).map_err(|_| "unreadable")?;
+    match bytes.len() as u64 {
+        0 => Err("empty"),
+        n if n > PREVIEW_IMAGE_MAX => Err("image-too-large"),
+        n if n != expected => Err("unreadable"),
+        _ => Ok(bytes),
+    }
+}
+
+/// Bounded read-only Quick Look input. All image formats, including AVIF,
+/// are decoded from these bytes by the same background preview job.
 pub fn preview_file(target: &str) -> Preview {
     let fail = |reason| Preview {
         kind: "info",
@@ -1448,18 +1389,12 @@ pub fn preview_file(target: &str) -> Preview {
     if kind == "image" {
         preview.limit_bytes = PREVIEW_IMAGE_MAX;
         if preview.size > PREVIEW_IMAGE_MAX { return preview.info("image-too-large"); }
-        let Ok(bytes) = std::fs::read(&path) else { return preview.unreadable() };
-        if bytes.is_empty() { return preview.info("empty"); }
-        let image_png = preview.extension == "avif";
-        let image = if image_png {
-            let Some(png) = decode_avif_with_wic(&path) else {
-                return preview.info("image-decode-failed");
-            };
-            png
-        } else {
-            bytes
+        let Ok(file) = std::fs::File::open(&path) else { return preview.unreadable() };
+        return match read_image(file, preview.size) {
+            Ok(bytes) => Preview { kind, image: Some(bytes), ..preview },
+            Err("unreadable") => preview.unreadable(),
+            Err(reason) => preview.info(reason),
         };
-        return Preview { kind, image: Some(image), image_png, ..preview };
     }
 
     let mut bytes = Vec::with_capacity((preview.size as usize).min(PREVIEW_TEXT_MAX));
@@ -1629,6 +1564,20 @@ mod tests {
         assert_eq!(ranked, Some(1));
         let none = rank_candidates(&[CandidateSignals { probe: ProbeState::Timeout, ipc_available: false, db_loaded: false, has_version: false }]);
         assert_eq!(none, None);
+    }
+    #[test]
+    fn preview_image_read_rechecks_length_before_decode() {
+        assert_eq!(read_image(&b"abc"[..], 3).unwrap(), b"abc");
+        assert_eq!(read_image(&b""[..], 0), Err("empty"));
+        assert_eq!(read_image(&b"a"[..], 2), Err("unreadable"));
+        let mut source = std::io::Cursor::new(b"larger after stat");
+        assert_eq!(read_image(&mut source, PREVIEW_IMAGE_MAX + 1), Err("image-too-large"));
+        assert_eq!(source.position(), 0);
+        assert_eq!(read_image(&mut source, 4), Err("unreadable"));
+        assert_eq!(source.position(), 5);
+        let mut growing = std::io::repeat(0).take(PREVIEW_IMAGE_MAX + 2);
+        assert_eq!(read_image(&mut growing, PREVIEW_IMAGE_MAX), Err("image-too-large"));
+        assert_eq!(growing.limit(), 1);
     }
     #[test]
     fn preview_decoding_and_classification_are_bounded() {

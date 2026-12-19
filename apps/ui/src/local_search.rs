@@ -1,6 +1,8 @@
 //! Standalone local search panel. Queries Everything through the read-only host
 //! client on the background executor, keeps the query window warm while hidden,
 //! and releases its process after one minute out of view.
+mod preview;
+
 use super::*;
 use gpui::{
     AnyElement, Bounds, Context, Div, HighlightStyle, ImageFormat,
@@ -194,18 +196,6 @@ fn highlighted_text(text: String, highlighted: &str, keyword: &str, tone: gpui::
     styled.with_highlights(ranges.into_iter().map(|range| (range, style)))
 }
 
-fn image_format(extension: &str) -> Option<ImageFormat> {
-    match extension {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "webp" => Some(ImageFormat::Webp),
-        "gif" => Some(ImageFormat::Gif),
-        "svg" => Some(ImageFormat::Svg),
-        "bmp" => Some(ImageFormat::Bmp),
-        "ico" => Some(ImageFormat::Ico),
-        _ => None,
-    }
-}
 fn icon_key(item: &SearchItem) -> String {
     if item.is_folder {
         return "dir".to_owned();
@@ -423,7 +413,7 @@ struct PreviewState {
     path: String,
     loading: bool,
     payload: Option<Preview>,
-    image: Option<Arc<gpui::Image>>,
+    image: Option<Arc<gpui::RenderImage>>,
 }
 
 struct PendingQuery {
@@ -461,8 +451,7 @@ pub(super) struct Search {
     retry_query: bool,
     scroll: gpui::UniformListScrollHandle,
     preview: Option<PreviewState>,
-    preview_seq: u64,
-    preview_task: Option<gpui::Task<()>>,
+    preview_jobs: preview::Jobs,
     reclaim_task: Option<gpui::Task<()>>,
     icons: Rc<Icons>,
     icon_tasks: HashMap<String, gpui::Task<()>>,
@@ -602,8 +591,7 @@ impl Search {
             retry_query: false,
             scroll: gpui::UniformListScrollHandle::new(),
             preview: None,
-            preview_seq: 0,
-            preview_task: None,
+            preview_jobs: Default::default(),
             reclaim_task: None,
             icons: Rc::default(),
             icon_tasks: HashMap::new(),
@@ -755,6 +743,8 @@ impl Search {
                         }
                         this.status = Some(status);
                     }
+                    // Space can reopen a previous result during an IPC query.
+                    this.close_preview(cx);
                     if let Some(merged) = merged {
                         this.results = Rc::new(merged.items);
                         this.result_keyword = Some(this.keyword.clone());
@@ -795,60 +785,6 @@ impl Search {
         self.visible = (self.visible + search_settings::PAGE_SIZE).min(self.results.len());
         cx.notify();
         true
-    }
-
-    fn close_preview(&mut self, cx: &mut Context<Self>) {
-        self.preview_seq = self.preview_seq.wrapping_add(1);
-        self.preview = None;
-        self.preview_task = None;
-        cx.notify();
-    }
-
-    fn start_preview(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.results.get(index).cloned() else {
-            self.close_preview(cx);
-            return;
-        };
-        self.preview_seq = self.preview_seq.wrapping_add(1);
-        let seq = self.preview_seq;
-        self.preview = Some(PreviewState {
-            name: item.name.clone(),
-            path: item.full_path.clone(),
-            loading: true,
-            payload: None,
-            image: None,
-        });
-        cx.notify();
-        let path = item.full_path.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let payload = cx.background_spawn(async move { search::preview_file(&path) }).await;
-            let image = if payload.ok && payload.kind == "image" {
-                payload.image.as_ref().and_then(|bytes| {
-                    let format = if payload.image_png {
-                        Some(ImageFormat::Png)
-                    } else {
-                        image_format(&payload.extension)
-                    };
-                    format.map(|format| {
-                        Arc::new(gpui::Image::from_bytes(format, bytes.clone()))
-                    })
-                })
-            } else {
-                None
-            };
-            let _ = this.update(cx, |this, cx| {
-                if seq != this.preview_seq {
-                    return;
-                }
-                if let Some(preview) = this.preview.as_mut() {
-                    preview.loading = false;
-                    preview.payload = Some(payload);
-                    preview.image = image;
-                    cx.notify();
-                }
-            });
-        });
-        self.preview_task = Some(task);
     }
 
     fn activate(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
@@ -1778,6 +1714,7 @@ impl Search {
                     .justify_center()
                     .child(
                         gpui::img(state.image.as_ref().unwrap().clone())
+                            .id("local-search-preview-image")
                             .max_w_full()
                             .max_h_full()
                             .object_fit(gpui::ObjectFit::Contain),
@@ -2038,6 +1975,12 @@ impl Render for Search {
         let width = window_frame::breakpoint_width(w);
         let rail = px(if width < px(740.) { 140. } else { 166. });
         let work_width = width - rail - px(6.);
+        let viewport = w.viewport_size();
+        self.preview_jobs.set_viewport(
+            f32::from(viewport.width - rail - px(6.)),
+            f32::from(viewport.height),
+            w.scale_factor(),
+        );
         let weak = RowTarget {
             owner: cx.entity().downgrade(),
             seq: (!self.searching).then_some(self.seq),
