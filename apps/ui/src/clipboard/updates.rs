@@ -156,7 +156,8 @@ impl Panel {
         // is no scroll or selection to disturb, and Refresh is unnecessary.
         if self.rows.is_empty()
             && self.query.trim().is_empty()
-            && self.category == Category::All
+            && (self.category == Category::All
+                || self.history.get(id).is_some_and(|item| item.kind() == self.category))
             && !self.pinned_only
             && !self.scan.busy()
         {
