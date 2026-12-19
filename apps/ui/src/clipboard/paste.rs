@@ -108,9 +108,8 @@ impl Panel {
                 self.query = String::new();
                 self.scan = search::Scan::default();
                 self.search.update(cx, |input, cx| {
-                    let end = input.query().encode_utf16().count();
-                    if end != 0 || input.composing() {
-                        input.replace_text_in_range(Some(0..end), "", w, cx);
+                    if !input.query().is_empty() || input.composing() {
+                        input.replace_all("", w, cx);
                     }
                 });
                 self.rows = Rc::default();

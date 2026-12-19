@@ -3,7 +3,7 @@
 //! and releases its process after one minute out of view.
 use super::*;
 use gpui::{
-    AnyElement, Bounds, Context, Div, EntityInputHandler, HighlightStyle, ImageFormat,
+    AnyElement, Bounds, Context, Div, HighlightStyle, ImageFormat,
     KeyDownEvent, MouseButton, Role, Stateful, StyledText, Window, WindowBounds, WindowOptions,
     div, point, prelude::*, px, size,
 };
@@ -1127,10 +1127,7 @@ impl Search {
         if self.input.read(cx).composing() {
             return;
         }
-        let len = self.input.read(cx).query().encode_utf16().count();
-        self.input.update(cx, |field, cx| {
-            field.replace_text_in_range(Some(0..len), "", w, cx);
-        });
+        self.input.update(cx, |field, cx| field.replace_all("", w, cx));
         w.focus(&self.input.focus_handle(cx), cx);
     }
 

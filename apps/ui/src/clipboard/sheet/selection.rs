@@ -1,37 +1,9 @@
 use super::*;
 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, TextLayout};
 use std::{ops::Range, time::Instant};
-use unicode_segmentation::UnicodeSegmentation;
+use crate::selection::{Unit, text_offset};
 
 type Position = Point<Pixels>;
-
-#[derive(Clone, Copy)]
-enum Unit {
-    Character,
-    Word,
-    Line,
-}
-
-impl Unit {
-    fn span(self, text: &str, at: usize) -> Range<usize> {
-        if matches!(self, Self::Character) {
-            return at..at;
-        }
-        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-        if matches!(self, Self::Line) || start == end {
-            return start..end;
-        }
-        let offset = at.min(end - 1) - start;
-        text[start..end]
-            .split_word_bound_indices()
-            .find(|(index, word)| index + word.len() > offset)
-            .map_or(at..at, |(index, word)| {
-                start + index..start + index + word.len()
-            })
-    }
-}
-
 pub(super) struct Drag {
     pub(super) layout: Cell<Option<TextLayout>>,
     pointer: Position,
@@ -40,35 +12,10 @@ pub(super) struct Drag {
     edge: Option<Instant>,
 }
 
-fn hit(layout: &TextLayout, text: &str, pos: Position) -> usize {
-    let mut local = pos - layout.bounds().origin;
-    if local.y < px(0.) {
-        return 0;
-    }
-    let height = layout.line_height();
-    let mut base = 0;
-    for line in layout.line_layouts() {
-        let h = line.size(height).height;
-        if local.y < h {
-            let index = line
-                .closest_index_for_position(local, height)
-                .unwrap_or_else(|i| i);
-            return text.floor_char_boundary((base + index).min(text.len()));
-        }
-        base += line.len() + 1;
-        local.y -= h;
-    }
-    text.len()
-}
-
 impl Sheet {
     pub(super) fn start_drag(&mut self, e: &MouseDownEvent, layout: TextLayout) {
-        let unit = match e.click_count {
-            2 => Unit::Word,
-            3.. => Unit::Line,
-            _ => Unit::Character,
-        };
-        let at = hit(&layout, &self.text, e.position);
+        let unit = Unit::from_click_count(e.click_count);
+        let at = text_offset(&layout, &self.text, e.position);
         let origin = if e.modifiers.shift && e.click_count == 1 {
             self.caret = at;
             self.anchor..self.anchor
@@ -105,7 +52,7 @@ impl Sheet {
         if bounds.size.height > px(1.) {
             position.y = y.clamp(bounds.top(), bounds.bottom() - px(1.));
         }
-        let index = hit(&layout, &self.text, position);
+        let index = text_offset(&layout, &self.text, position);
         drag.layout.set(Some(layout));
         let target = drag.unit.span(&self.text, index);
         let old = (self.anchor, self.caret);

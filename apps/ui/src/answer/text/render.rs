@@ -157,7 +157,7 @@ pub(super) fn hit(layout: &[Region], text: &str, pos: Point<Pixels>) -> Option<(
     let cell = closest?;
     // A streamed tail may have been replaced since the press.
     let slice = text.get(cell.range.clone())?;
-    let byte = offset(&cell.layout, slice, pos);
+    let byte = crate::selection::text_offset(&cell.layout, slice, pos);
     Some((cell.range.start + byte, cell.layout.bounds().contains(&pos)))
 }
 

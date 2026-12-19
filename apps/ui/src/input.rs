@@ -885,6 +885,15 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-space", ShowCharacterPalette, Some("TextInput")),
     ]);
 }
+/// Sync a saved value without moving the caret when the text is unchanged.
+pub(crate) fn sync_text(field: &Entity<TextInput>, text: &str, w: &mut Window, cx: &mut App) {
+    field.update(cx, |field, cx| {
+        if field.query() != text {
+            field.replace_all(text, w, cx);
+        }
+    });
+}
+
 pub fn field(
     cx: &mut App,
     window: &mut Window,
@@ -931,6 +940,12 @@ pub fn field(
     })
 }
 impl TextInput {
+    /// Explicit edits can reset selection even when the resulting text is identical.
+    pub(crate) fn replace_all(&mut self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let end = self.query().encode_utf16().count();
+        self.replace_text_in_range(Some(0..end), text, w, cx);
+    }
+
     pub(crate) fn set_rows(&mut self, n: usize) {
         if let Some(lines) = &mut self.lines {
             lines.rows = n.max(1);

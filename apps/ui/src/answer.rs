@@ -580,10 +580,7 @@ impl Answer {
 
     fn replace_input(&mut self, value: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.edits.reset(value);
-        self.input.update(cx, |field, cx| {
-            let n = field.query().encode_utf16().count();
-            field.replace_text_in_range(Some(0..n), value, w, cx);
-        });
+        self.input.update(cx, |field, cx| field.replace_all(value, w, cx));
     }
 
     fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {

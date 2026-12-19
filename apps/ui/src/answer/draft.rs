@@ -112,8 +112,7 @@ impl Edits {
             };
             self.redo.push(std::mem::replace(&mut self.current, prev));
         }
-        let end = field.query().encode_utf16().count();
-        field.replace_text_in_range(Some(0..end), &self.current.text, w, cx);
+        field.replace_all(&self.current.text, w, cx);
         field.set_selected_text_range(self.current.selection.clone(), w, cx);
     }
 }
