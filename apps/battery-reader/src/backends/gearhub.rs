@@ -1,7 +1,6 @@
 //! AJ179 PRO on the GearHub relay. Host VID/PID identifies transport, not model.
 use super::feature::FeatureChannel;
 use super::*;
-use crate::device::{DpiStage, PollingRate, StageContext};
 use std::time::{Duration, Instant};
 
 pub struct GearHub;
@@ -24,20 +23,7 @@ fn control(i: &HidInterface) -> bool {
     management(i) && i.feature_len == LENGTH
 }
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
     control(i)
@@ -54,15 +40,11 @@ fn candidate(i: &HidInterface) -> Target {
 fn checksum(p: &mut Block) {
     p[7] = 0xffu8.wrapping_sub(p[..7].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
 }
-fn request(command: u8, profile: u8) -> Option<Block> {
-    if !matches!(command, 0x8f | 0xd3 | 0xd4) || profile >= 8 || command != 0xd4 && profile != 0 {
-        return None;
-    }
+fn identity_request() -> Block {
     let mut p = [0; 64];
-    p[0] = command;
-    p[1] = profile;
+    p[0] = 0x8f;
     checksum(&mut p);
-    Some(p)
+    p
 }
 fn wire(block: &Block) -> [u8; 65] {
     let mut p = [0; 65];
@@ -112,108 +94,7 @@ impl Status {
         })
     }
     fn battery(self) -> Option<Battery> {
-        self.percent.map(|percent| Battery {
-            percent: Some(percent),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        })
-    }
-}
-
-fn profile(options: &Block) -> Option<u8> {
-    (options[0] == 0xd3 && options[8] < 8).then_some(options[8])
-}
-fn stages(raw: &Block, id: u32, bank: u8) -> Option<Dpi> {
-    if id != AJ179_PRO
-        || bank >= 8
-        || raw[0] != 0xd4
-        || raw[1] != bank
-        || !(1..=8).contains(&raw[3])
-        || raw[2] >= raw[3]
-    {
-        return None;
-    }
-    let mut d = Dpi {
-        profile: Some(u16::from(bank)),
-        active_stage: Some(raw[2]),
-        ..Default::default()
-    };
-    for n in 0..raw[3] {
-        let offset = usize::from(n) * 2;
-        let x = u16::from_le_bytes([raw[8 + offset], raw[9 + offset]]);
-        let y = u16::from_le_bytes([raw[24 + offset], raw[25 + offset]]);
-        // The official layout marks each all-zero pair disabled independently.
-        if x == 0 && y == 0 {
-            continue;
-        }
-        if [x, y]
-            .iter()
-            .any(|v| !(50..=32000).contains(v) || v % 50 != 0)
-        {
-            return None;
-        }
-        d.stages.push(DpiStage { index: n, value: x });
-        d.stage_y.insert(n, y);
-        if n == raw[2] {
-            d.current = Some(x);
-            d.current_y = Some(y);
-        }
-    }
-    d.current.map(|_| d)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Config {
-    id: u32,
-    options: Block,
-    raw: Block,
-}
-impl Config {
-    fn new(id: u32, options: Block, raw: Block) -> Option<Self> {
-        stages(&raw, id, profile(&options)?)?;
-        Some(Self { id, options, raw })
-    }
-    fn token(&self) -> u64 {
-        let mut h = 0xcbf29ce484222325u64;
-        for b in self
-            .id
-            .to_le_bytes()
-            .iter()
-            .chain(&self.options)
-            .chain(&self.raw)
-        {
-            h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
-        }
-        h
-    }
-    fn dpi(&self) -> Dpi {
-        let mut d = stages(&self.raw, self.id, self.options[8]).unwrap_or_default();
-        d.configuration_token = Some(self.token());
-        // Current vendor catalog extends to 32000; published hardware write
-        // evidence only covers 26000. Preserve higher valid readings as read-only.
-        d.stage_writable = self.id == AJ179_PRO
-            && d.stages.iter().all(|s| s.value <= 26000)
-            && d.stage_y.values().all(|v| *v <= 26000);
-        d
-    }
-    fn rate(&self) -> PollingRate {
-        let current = match self.options[9] {
-            1 => Some(1000),
-            2 => Some(500),
-            4 => Some(250),
-            8 => Some(125),
-            129 => Some(8000),
-            130 => Some(4000),
-            132 => Some(2000),
-            _ => None,
-        };
-        PollingRate {
-            current,
-            ..Default::default()
-        }
+        self.percent.map(Battery::reported)
     }
 }
 
@@ -250,31 +131,10 @@ impl<C: Channel> Session<C> {
         if !wireless(&self.interface) {
             return None;
         }
-        let started = Instant::now();
-        let mut bytes = 0;
-        let result = (|| {
-            self.raw(0xf7, 0).ok()?;
-            self.channel.pause(10);
-            let r = self.channel.receive().ok()?;
-            bytes = r.len();
-            Status::decode(&payload(&r)?)
-        })();
-        trace::record(
-            &self.interface,
-            BackendId::GearHub,
-            "status",
-            0,
-            0xf7,
-            65,
-            bytes,
-            started,
-            if result.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        result
+        self.raw(0xf7, 0).ok()?;
+        self.channel.pause(10);
+        let r = self.channel.receive().ok()?;
+        Status::decode(&payload(&r)?)
     }
     fn select(&mut self) -> Option<()> {
         if wireless(&self.interface) && !self.selected {
@@ -308,54 +168,18 @@ impl<C: Channel> Session<C> {
         }
         None
     }
-    fn query(&mut self, command: u8, bank: u8) -> Option<Block> {
-        let p = request(command, bank)?;
-        let started = Instant::now();
-        let mut bytes = 0;
-        let result = (|| {
-            self.select()?;
-            self.ready(false)?;
-            self.channel.send(&wire(&p)).ok()?;
-            self.ready(true)?;
-            if wireless(&self.interface) {
-                self.raw(0xfc, 0).ok()?;
-            }
-            self.channel.pause(10);
-            let r = self.channel.receive().ok()?;
-            bytes = r.len();
-            reply(payload(&r)?, &p)
-        })();
-        trace::record(
-            &self.interface,
-            BackendId::GearHub,
-            "query",
-            0,
-            command,
-            65,
-            bytes,
-            started,
-            if result.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        result
-    }
     fn id(&mut self) -> Option<u32> {
-        identity(&self.query(0x8f, 0)?)
-    }
-    fn config(&mut self, id: u32) -> Option<Config> {
-        if id != AJ179_PRO {
-            return None;
+        let p = identity_request();
+        self.select()?;
+        self.ready(false)?;
+        self.channel.send(&wire(&p)).ok()?;
+        self.ready(true)?;
+        if wireless(&self.interface) {
+            self.raw(0xfc, 0).ok()?;
         }
-        let options = self.query(0xd3, 0)?;
-        let bank = profile(&options)?;
-        let config = Config::new(id, options, self.query(0xd4, bank)?)?;
-        if self.query(0xd4, bank)? != config.raw || self.query(0xd3, 0)? != options {
-            return None;
-        }
-        Some(config)
+        self.channel.pause(10);
+        let r = self.channel.receive().ok()?;
+        identity(&reply(payload(&r)?, &p)?)
     }
     fn target(&self, id: Option<u32>) -> Target {
         let mut t = candidate(&self.interface);
@@ -375,19 +199,15 @@ impl<C: Channel> Session<C> {
             battery: None,
             battery_at: None,
             battery_unavailable: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
         }
     }
 
-    fn snapshot_with_detail(&mut self, detail: bool) -> Result<Snapshot, String> {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
         let is_wireless = wireless(&self.interface);
         if is_wireless && !self.status().ok_or(UNAVAILABLE)?.online {
             return Ok(self.offline(None));
         }
         let id = self.id().ok_or(UNAVAILABLE)?;
-        let config = detail.then(|| self.config(id)).flatten();
         if self.id() != Some(id) {
             return Err(CHANGED.into());
         }
@@ -406,11 +226,6 @@ impl<C: Channel> Session<C> {
             battery,
             battery_at,
             battery_unavailable: !is_wireless,
-            dpi: config.as_ref().map_or_else(Dpi::default, Config::dpi),
-            polling_rate: config
-                .as_ref()
-                .map_or_else(PollingRate::default, Config::rate),
-            sensor_mode: Default::default(),
         })
     }
 }
@@ -420,7 +235,7 @@ fn with_session<T>(
     target: &Target,
     f: impl FnOnce(&mut Session<Transport>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let i = target.hid()?;
+    let i = &target.interface;
     if target.backend != BackendId::GearHub || !proven(api, i) {
         return Err(UNAVAILABLE.into());
     }
@@ -434,13 +249,14 @@ fn with_session<T>(
 }
 impl DeviceBackend for GearHub {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(candidate)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            candidate,
+        ))
     }
-    fn read(&self, api: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        with_session(api, target, |s| s.snapshot_with_detail(detail))
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        with_session(api, target, Session::snapshot)
     }
 }

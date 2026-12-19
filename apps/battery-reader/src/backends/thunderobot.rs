@@ -2,7 +2,7 @@
 //! Protocol and fixture: VigilWatt c97adc389b60b0e945a62cddacbaaace39887723, KNA7022 (MIT).
 use super::*;
 use crate::hid::HidDevice;
-use std::{sync::TryLockError, time::Instant};
+use std::sync::TryLockError;
 
 pub struct Thunderobot;
 
@@ -81,17 +81,6 @@ fn target(interface: &HidInterface) -> Target {
     target
 }
 
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
-}
-
 fn request() -> [u8; LENGTH as usize] {
     let mut frame = [0; LENGTH as usize];
     frame[..2].copy_from_slice(&[OUTPUT_REPORT, 2]);
@@ -130,14 +119,7 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     if frame[offset..].iter().any(|byte| *byte != 0) {
         return None;
     }
-    Some(Battery {
-        percent: Some(percent?),
-        estimated_percent: None,
-        charging: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(percent?))
 }
 
 fn read_with(
@@ -150,7 +132,7 @@ fn read_with(
         &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Snapshot, String> {
-    let interface = original.hid()?;
+    let interface = &original.interface;
     if original.backend != BackendId::Thunderobot || original.address != 0 || !control(interface) {
         return Err(UNAVAILABLE.into());
     }
@@ -163,52 +145,30 @@ fn read_with(
     if !prove(interface) {
         return Err(UNAVAILABLE.into());
     }
-    let started = Instant::now();
     let mut frames = 0;
     let response = exchange(interface, &request(), TIMEOUT_MS, &mut |frame| {
         frames += 1;
         frame.first() == Some(&INPUT_REPORT) || frames >= MAX_FRAMES
     })?;
     let battery = response.as_deref().and_then(battery);
-    trace::record(
-        interface,
-        BackendId::Thunderobot,
-        "query-battery",
-        0x0225,
-        2,
-        usize::from(LENGTH),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        match (&response, &battery) {
-            (_, Some(_)) => trace::Outcome::Ok,
-            (Some(_), None) => trace::Outcome::InvalidData,
-            (None, None) => trace::Outcome::NoReply,
-        },
-    );
     let battery = battery.ok_or(UNAVAILABLE)?;
     let mut target = target(interface);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 impl DeviceBackend for Thunderobot {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = original.hid()?;
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
+        let interface = &original.interface;
         if original.backend != BackendId::Thunderobot
             || original.address != 0
             || !control(interface)

@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct EweadnS9;
 
@@ -64,14 +63,7 @@ fn battery(reply: &[u8]) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(reply[13]),
-        estimated_percent: None,
-        charging: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(reply[13]))
 }
 
 fn target(interface: &HidInterface) -> Target {
@@ -91,16 +83,7 @@ fn read_with(
     let battery = battery(&reply).ok_or_else(|| {
         crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string()
     })?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for EweadnS9 {
@@ -111,8 +94,8 @@ impl DeviceBackend for EweadnS9 {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::EweadnS9 || !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -120,25 +103,7 @@ impl DeviceBackend for EweadnS9 {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut device = HidDevice::open(interface)?;
         read_with(target, |request, timeout| {
-            let started = Instant::now();
-            let response = device
-                .transact_with_input_report(request, 0, timeout, |reply| battery(reply).is_some());
-            trace::record(
-                interface,
-                BackendId::EweadnS9,
-                "query-battery",
-                0,
-                0x30,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            device.transact_with_input_report(request, 0, timeout, |reply| battery(reply).is_some())
         })
     }
 }

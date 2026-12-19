@@ -86,29 +86,9 @@ fn reply(frame: &[u8], query: Query) -> Option<Reply> {
     }
 }
 
-fn query(device: &mut HidDevice, interface: &HidInterface, command: Query) -> Option<Reply> {
-    let started = Instant::now();
+fn query(device: &mut HidDevice, command: Query) -> Option<Reply> {
     let response = device.transact(&command.packet(), 800, |r| reply(r, command).is_some());
-    let parsed = response.as_deref().and_then(|r| reply(r, command));
-    trace::record(
-        interface,
-        BackendId::HyperX,
-        match command {
-            Query::Connection => "query-connection",
-            Query::Battery => "query-battery",
-        },
-        u16::from(command.command().0),
-        command.command().1,
-        64,
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        match &parsed {
-            Some(Reply::Rejected) => trace::Outcome::Rejected(2),
-            Some(_) => trace::Outcome::Ok,
-            None => trace::Outcome::NoReply,
-        },
-    );
-    parsed
+    response.as_deref().and_then(|r| reply(r, command))
 }
 
 struct Sample {
@@ -154,9 +134,6 @@ fn snapshot(target: &Target, sample: Sample) -> Snapshot {
         battery_unavailable: !sample.connected,
         battery: sample.battery,
         battery_at: sample.measured,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -179,8 +156,8 @@ impl DeviceBackend for HyperX {
         Ok(targets)
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if alpha_wireless::control_group(interface).is_some() {
             return alpha_wireless::read(api, target);
         }
@@ -193,7 +170,7 @@ impl DeviceBackend for HyperX {
         let lock = channel::lock(&interface.path);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(interface)?;
-        let sample = sample(|command| query(&mut device, interface, command))
+        let sample = sample(|command| query(&mut device, command))
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
         Ok(snapshot(target, sample))
     }
@@ -371,33 +348,13 @@ mod cloud_ii {
     }
 
     fn query(device: &mut HidDevice, interface: &HidInterface, command: Query) -> Option<Reply> {
-        let started = Instant::now();
         let response = device.transact_with_input_report(
             &command.packet(interface.output_len),
             REPORT_ID,
             1000,
             |frame| reply(frame, command).is_some(),
         );
-        let parsed = response.as_deref().and_then(|frame| reply(frame, command));
-        trace::record(
-            interface,
-            BackendId::HyperX,
-            match command {
-                Query::Battery => "cloud-ii-battery",
-                Query::Charging => "cloud-ii-charging",
-            },
-            0xffbb,
-            command.command(),
-            usize::from(interface.output_len),
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            match &parsed {
-                Some(Reply::Battery(Some(_)) | Reply::Charging(Some(_))) => trace::Outcome::Ok,
-                Some(_) => trace::Outcome::InvalidData,
-                None => trace::Outcome::NoReply,
-            },
-        );
-        parsed
+        response.as_deref().and_then(|frame| reply(frame, command))
     }
 
     fn sample(mut query: impl FnMut(Query) -> Option<Reply>) -> Option<(Battery, Instant)> {
@@ -413,14 +370,7 @@ mod cloud_ii {
         if let Some(battery) = &mut battery {
             battery.charging = charging;
         } else if charging == Some(true) {
-            battery = Some(Battery {
-                percent: None,
-                estimated_percent: None,
-                charging,
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            });
+            battery = Some(Battery::reading(None, charging));
             measured = Instant::now();
         }
         battery.map(|battery| (battery, measured))
@@ -433,20 +383,11 @@ mod cloud_ii {
         let (battery, measured) = sample(query).ok_or_else(|| {
             crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string()
         })?;
-        Ok(Snapshot {
-            target: target.clone(),
-            connected: true,
-            battery_unavailable: false,
-            battery: Some(battery),
-            battery_at: Some(measured),
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        })
+        Ok(Snapshot::measured(target.clone(), battery, measured))
     }
 
     pub(super) fn read(api: &HidApi, target: &Target) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+        let interface = &target.interface;
         if !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }

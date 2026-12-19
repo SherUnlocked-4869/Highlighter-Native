@@ -64,21 +64,17 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(frame[6]),
-        charging: Some(frame[5] == 2),
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(frame[6]), Some(frame[5] == 2)))
 }
 
 fn read_with(
     target: &Target,
     mut receive: impl FnMut(u32) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    if target.backend != BackendId::RapooVt3Pro || target.address != 0 || !control(target.hid()?) {
+    if target.backend != BackendId::RapooVt3Pro
+        || target.address != 0
+        || !control(&target.interface)
+    {
         return Err(UNAVAILABLE.into());
     }
     let deadline = Instant::now() + Duration::from_millis(3500);
@@ -90,16 +86,7 @@ fn read_with(
             break;
         };
         if let Some(battery) = battery(&frame) {
-            return Ok(Snapshot {
-                target: target.clone(),
-                battery: Some(battery),
-                battery_at: Some(Instant::now()),
-                connected: true,
-                battery_unavailable: false,
-                dpi: Dpi::default(),
-                polling_rate: Default::default(),
-                sensor_mode: Default::default(),
-            });
+            return Ok(Snapshot::fresh(target.clone(), battery));
         }
     }
     Err(UNAVAILABLE.into())
@@ -110,33 +97,12 @@ impl DeviceBackend for RapooVt3Pro {
         Ok(discover_with(interfaces, |i| proven(api, i)))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let i = &target.interface;
         if target.backend != BackendId::RapooVt3Pro || target.address != 0 || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
         let mut device = HidDevice::open_read_only(i)?;
-        let started = Instant::now();
-        let result = read_with(target, |timeout| device.read_report(timeout));
-        trace::record(
-            i,
-            target.backend,
-            "receive-status",
-            0,
-            REPORT,
-            0,
-            if result.is_ok() {
-                usize::from(LENGTH)
-            } else {
-                0
-            },
-            started,
-            if result.is_ok() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        result
+        read_with(target, |timeout| device.read_report(timeout))
     }
 }

@@ -2,7 +2,6 @@
 //! The shared USB ID is gated by product name, report proof and firmware ID.
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct AulaF99;
 
@@ -35,20 +34,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -94,7 +80,7 @@ fn read_with(
     t: &Target,
     mut exchange: impl FnMut(&[u8], u8) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::AulaF99 || !control(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -108,36 +94,21 @@ fn read_with(
     let mut target = target(i);
     target.name = "AULA F99 MAX".into();
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(Battery {
-            percent: Some(value),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, Battery::reported(value)))
 }
 
 impl DeviceBackend for AulaF99 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::AulaF99 || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
@@ -145,39 +116,13 @@ impl DeviceBackend for AulaF99 {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(i)?;
         read_with(t, |request, page| {
-            let started = Instant::now();
             let mut remaining = 32;
-            let response = device.transact_with_input_report(request, 0, TIMEOUT_MS, |r| {
+            device.transact_with_input_report(request, 0, TIMEOUT_MS, |r| {
                 remaining -= 1;
                 // Stop on the requested info page, even if it reports another
                 // model. read_with will reject it without sending the next page.
                 (r.len() >= 5 && r[..2] == [0x55, 0x10] && r[3..5] == [page, 0]) || remaining == 0
-            });
-            let valid = response.as_deref().is_some_and(|r| {
-                if page == 0 {
-                    first_percent(r).is_some()
-                } else {
-                    page_reply(r, page)
-                }
-            });
-            trace::record(
-                i,
-                BackendId::AulaF99,
-                "query-battery",
-                u16::from(page),
-                0x10,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if valid {
-                    trace::Outcome::Ok
-                } else if response.is_some() {
-                    trace::Outcome::InvalidData
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            })
         })
     }
 }

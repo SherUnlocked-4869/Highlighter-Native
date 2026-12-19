@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct GameSir;
 
@@ -89,22 +88,8 @@ fn nova_battery(reply: &[u8]) -> Option<Battery> {
         return None;
     }
     match reply[18] {
-        0..=100 => Some(Battery {
-            percent: Some(reply[18]),
-            estimated_percent: None,
-            charging: Some(false),
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        0xff => Some(Battery {
-            percent: None,
-            estimated_percent: None,
-            charging: Some(true),
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        0..=100 => Some(Battery::reading(Some(reply[18]), Some(false))),
+        0xff => Some(Battery::reading(None, Some(true))),
         _ => None,
     }
 }
@@ -113,14 +98,7 @@ fn cyclone_battery(reply: &[u8]) -> Option<Battery> {
     if reply.len() != 64 || reply[0] != 0x12 || reply[35] > 1 || reply[36] > 100 {
         return None;
     }
-    Some(Battery {
-        percent: Some(reply[36]),
-        estimated_percent: None,
-        charging: Some(reply[35] == 1),
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(reply[36]), Some(reply[35] == 1)))
 }
 
 fn target(interface: &HidInterface) -> Target {
@@ -140,7 +118,7 @@ fn read_with(
     target: &Target,
     mut exchange: impl FnMut(Model, &[u8], u8, u32) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let selected = model(target.hid()?).ok_or_else(|| {
+    let selected = model(&target.interface).ok_or_else(|| {
         crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string()
     })?;
     let (request, input_id): (&[u8], u8) = match selected {
@@ -155,16 +133,7 @@ fn read_with(
         Model::Cyclone2 => cyclone_battery(&reply),
     }
     .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string())?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for GameSir {
@@ -175,8 +144,8 @@ impl DeviceBackend for GameSir {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::GameSir || !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -184,7 +153,6 @@ impl DeviceBackend for GameSir {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut device = HidDevice::open(interface)?;
         read_with(target, |selected, request, input_id, timeout| {
-            let started = Instant::now();
             let response =
                 device.transact_with_input_report(
                     request,
@@ -195,21 +163,6 @@ impl DeviceBackend for GameSir {
                         Model::Cyclone2 => cyclone_battery(reply).is_some(),
                     },
                 );
-            trace::record(
-                interface,
-                BackendId::GameSir,
-                "query-battery",
-                u16::from(input_id),
-                request[0],
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
             response
         })
     }

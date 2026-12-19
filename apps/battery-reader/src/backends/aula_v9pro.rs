@@ -4,9 +4,8 @@
 //! 2026-11-18 captures cover 80/82 percent and unplugged/charging/unplugged.
 //! Only the battery GET is implemented; no DPI, settings or firmware writes.
 use super::*;
-use crate::{hid::HidDevice, win32::to_wide};
-use std::{collections::BTreeMap, time::Instant};
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
+use crate::hid::HidDevice;
+use std::collections::BTreeMap;
 
 pub struct AulaV9Pro;
 
@@ -102,30 +101,7 @@ fn physical_parent_name(value: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent_name(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent_name)
 }
 
 fn report_proof(api: &HidApi, i: &HidInterface) -> bool {
@@ -191,37 +167,21 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     }
     // Bytes 4..7 are not a transaction identifier. In the captures the device
     // does not echo the parameter byte; no guessed checksum is imposed.
-    Some(Battery {
-        percent: Some(frame[8]),
-        charging: Some(frame[9] == 1),
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(frame[8]), Some(frame[9] == 1)))
 }
 
 fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    if t.backend != BackendId::AulaV9Pro || !eligible(t.hid()?) {
+    if t.backend != BackendId::AulaV9Pro || !eligible(&t.interface) {
         return Err(UNAVAILABLE.into());
     }
     let response = exchange(&request()).ok_or(UNAVAILABLE)?;
     let battery = battery(&response).ok_or(UNAVAILABLE)?;
     let mut target = t.clone();
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 impl DeviceBackend for AulaV9Pro {
@@ -234,11 +194,11 @@ impl DeviceBackend for AulaV9Pro {
         )
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
         if t.backend != BackendId::AulaV9Pro {
             return Err(UNAVAILABLE.into());
         }
-        let original = t.hid()?;
+        let original = &t.interface;
         if !eligible(original) {
             return Err(UNAVAILABLE.into());
         }
@@ -254,10 +214,7 @@ impl DeviceBackend for AulaV9Pro {
         let selected = select_with(&inventory.interfaces, usb_parent, |i| report_proof(api, i));
         let (i, parent) = selected
             .into_iter()
-            .find(|(i, _)| {
-                t.hid()
-                    .is_ok_and(|original| original.path.eq_ignore_ascii_case(&i.path))
-            })
+            .find(|(i, _)| t.interface.path.eq_ignore_ascii_case(&i.path))
             .ok_or(UNAVAILABLE)?;
         let current = target(i, &parent);
         if parent != locked_parent || current.key != t.key {
@@ -265,30 +222,13 @@ impl DeviceBackend for AulaV9Pro {
         }
         let mut device = HidDevice::open(i)?;
         read_with(&current, |packet| {
-            let started = Instant::now();
             let mut remaining = MAX_REPLIES;
             // HidDevice drains queued input before the one battery query. A
             // silent/invalid reply waits for the next poll, never another path.
-            let response = device.transact_with_input_report(packet, REPORT, TIMEOUT_MS, |frame| {
+            device.transact_with_input_report(packet, REPORT, TIMEOUT_MS, |frame| {
                 remaining -= 1;
                 battery(frame).is_some() || remaining == 0
-            });
-            trace::record(
-                i,
-                BackendId::AulaV9Pro,
-                "query-battery",
-                COMMAND.into(),
-                REPORT,
-                packet.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                match response.as_deref() {
-                    Some(frame) if battery(frame).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            response
+            })
         })
     }
 }

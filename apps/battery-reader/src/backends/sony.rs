@@ -105,7 +105,6 @@ fn status(frame: &[u8], transport: Transport) -> Option<Report> {
 #[derive(Default)]
 struct InputBatch {
     report: Option<Report>,
-    bytes: usize,
     minimal: bool,
 }
 
@@ -125,7 +124,6 @@ fn receive_status(
         let Some(frame) = receive(left.as_millis().max(1) as u32) else {
             break;
         };
-        batch.bytes = frame.len();
         if transport == Transport::Bluetooth && frame.first() == Some(&1) {
             // Windows can pad the short Bluetooth control report to the descriptor size.
             // It has no battery field, even when the padded length is 78 bytes.
@@ -143,10 +141,6 @@ fn receive_status(
     batch
 }
 
-fn calibration_valid(frame: &[u8]) -> bool {
-    frame.len() == 41 && frame[0] == 5 && valid_crc(0xa3, frame)
-}
-
 fn snapshot(target: &Target, report: Report, received: Instant) -> Snapshot {
     Snapshot {
         target: target.clone(),
@@ -154,9 +148,6 @@ fn snapshot(target: &Target, report: Report, received: Instant) -> Snapshot {
         battery_unavailable: false,
         battery_at: report.battery.as_ref().map(|_| received),
         battery: report.battery,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -174,56 +165,22 @@ impl DeviceBackend for DualSense {
             .collect())
     }
 
-    fn read(&self, _: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let (_, transport) = control(target.hid()?)
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let (_, transport) = control(&target.interface)
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-        let lock = channel::lock(&target.hid()?.path);
+        let lock = channel::lock(&target.interface.path);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut device = HidDevice::open_read_only(target.hid()?)?;
-        let started = Instant::now();
+        let mut device = HidDevice::open_read_only(&target.interface)?;
         let mut batch = receive_status(transport, 300, true, |timeout| device.read_report(timeout));
         if batch.minimal {
             // A GET of calibration data requests extended Bluetooth reports. Do this
             // only after observing minimal mode; never send rumble, LED or setup output.
-            let feature_started = Instant::now();
-            let calibration = feature::FeatureChannel::open_with_length(target.hid()?, 41)
+            let _ = feature::FeatureChannel::open_with_length(&target.interface, 41)
                 .and_then(|mut channel| channel.receive(5, 250));
-            trace::record(
-                target.hid()?,
-                BackendId::DualSense,
-                "get-calibration",
-                0,
-                5,
-                41,
-                calibration.as_ref().map_or(0, Vec::len),
-                feature_started,
-                match &calibration {
-                    Ok(frame) if calibration_valid(frame) => trace::Outcome::Ok,
-                    Ok(_) => trace::Outcome::InvalidData,
-                    Err(_) => trace::Outcome::NoReply,
-                },
-            );
             // Input reports are independently checked even if the feature read fails.
             // Skip queued minimal frames while waiting for the first extended report.
             batch = receive_status(transport, 300, false, |timeout| device.read_report(timeout));
         }
-        let outcome = match &batch.report {
-            Some(Report { battery: Some(_) }) => trace::Outcome::Ok,
-            Some(_) => trace::Outcome::InvalidData,
-            None if batch.bytes > 0 => trace::Outcome::InvalidData,
-            None => trace::Outcome::NoReply,
-        };
-        trace::record(
-            target.hid()?,
-            BackendId::DualSense,
-            "input-battery",
-            0,
-            transport.report_id(),
-            0,
-            batch.bytes,
-            started,
-            outcome,
-        );
         let report = batch
             .report
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;

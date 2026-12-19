@@ -30,21 +30,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(interface)
-                                == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -65,20 +51,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::MchoseA5
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 fn request() -> [u8; LENGTH as usize] {
@@ -99,19 +73,15 @@ fn battery(frame: &[u8]) -> Option<Battery> {
         return None;
     }
     let percent = !frame[11];
-    Some(Battery {
-        percent: Some(percent),
-        estimated_percent: None,
-        approximate: false,
-        charging: match !frame[12] {
+    Some(Battery::reading(
+        Some(percent),
+        match !frame[12] {
             0 => Some(false),
             1 => Some(true),
             2 if percent == 100 => Some(false),
             _ => None,
         },
-        voltage_mv: None,
-        level: None,
-    })
+    ))
 }
 
 trait Transport {
@@ -183,23 +153,7 @@ fn query_with(
 ) -> Result<Snapshot, String> {
     let start = io.now();
     let timeout = remaining(deadline, start, 400)?;
-    let sent = io.send(&request(), timeout);
-    trace::record(
-        interface,
-        BackendId::MchoseA5,
-        "query-battery",
-        u16::from(REPORT_ID),
-        6,
-        usize::from(LENGTH),
-        0,
-        start,
-        if sent.is_ok() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
-    sent?;
+    io.send(&request(), timeout)?;
     let response_deadline = deadline.min(io.now() + Duration::from_millis(600));
     for _ in 0..32 {
         let timeout = remaining(response_deadline, io.now(), 100)?;
@@ -214,7 +168,6 @@ fn query_with(
             continue;
         }
         let timeout = remaining(response_deadline, io.now(), 400)?;
-        let started = io.now();
         let response = io.feature(timeout);
         let measured = io.now();
         let sample = response
@@ -222,33 +175,11 @@ fn query_with(
             .ok()
             .and_then(|frame| battery(frame))
             .filter(|_| measured < response_deadline);
-        trace::record(
-            interface,
-            BackendId::MchoseA5,
-            "read-battery",
-            u16::from(REPORT_ID),
-            6,
-            0,
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if sample.is_some() {
-                trace::Outcome::Ok
-            } else if response.is_ok() {
-                trace::Outcome::InvalidData
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        return Ok(Snapshot {
-            target: target(interface),
-            battery: Some(sample.ok_or(UNAVAILABLE)?),
-            battery_at: Some(measured),
-            connected: true,
-            battery_unavailable: false,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        });
+        return Ok(Snapshot::measured(
+            target(interface),
+            sample.ok_or(UNAVAILABLE)?,
+            measured,
+        ));
     }
     Err(UNAVAILABLE.into())
 }
@@ -300,7 +231,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|interface| {
@@ -360,12 +291,15 @@ impl DeviceBackend for MchoseA5 {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain_present(interfaces);
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         let deadline = Instant::now() + ROUND_BUDGET;
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());

@@ -84,18 +84,14 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(frame[6]),
-        charging: match frame[9] {
+    Some(Battery::reading(
+        Some(frame[6]),
+        match frame[9] {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    ))
 }
 
 fn target(i: &HidInterface) -> Target {
@@ -106,7 +102,6 @@ fn target(i: &HidInterface) -> Target {
 }
 
 fn exchange(i: &HidInterface, keyboard: bool) -> Option<Vec<u8>> {
-    let started = Instant::now();
     let result = HidDevice::open(i).ok().and_then(|mut device| {
         device.transact_with_input_report(
             &request(keyboard),
@@ -121,25 +116,6 @@ fn exchange(i: &HidInterface, keyboard: bool) -> Option<Vec<u8>> {
             },
         )
     });
-    trace::record(
-        i,
-        BackendId::RogKeyboard,
-        if keyboard {
-            "query-battery"
-        } else {
-            "query-pairing-table"
-        },
-        if keyboard { 0x12 } else { 0xa0 },
-        u8::from(keyboard),
-        usize::from(LENGTH),
-        result.as_ref().map_or(0, Vec::len),
-        started,
-        if result.is_some() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     result
 }
 
@@ -149,7 +125,7 @@ fn read_with(
 ) -> Result<Snapshot, String> {
     if target.backend != BackendId::RogKeyboard
         || target.address != KEYBOARD_REPORT
-        || !control(target.hid()?, true)
+        || !control(&target.interface, true)
     {
         return Err(UNAVAILABLE.into());
     }
@@ -162,16 +138,7 @@ fn read_with(
     if !ask(false).as_deref().is_some_and(paired) {
         return Err(UNAVAILABLE.into());
     }
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(measured),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::measured(target.clone(), battery, measured))
 }
 
 impl DeviceBackend for RogKeyboard {
@@ -190,8 +157,8 @@ impl DeviceBackend for RogKeyboard {
         Ok(targets)
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let original = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let original = &target.interface;
         let interfaces = enumeration::scan(api)?.interfaces;
         let (keyboard, management) = pairs(&interfaces)
             .into_iter()

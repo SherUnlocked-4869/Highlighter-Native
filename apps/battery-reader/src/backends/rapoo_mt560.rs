@@ -5,15 +5,12 @@ use crate::{hid::HidDevice, win32::*};
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
-use winapi::{
-    shared::hidpi::HIDP_VALUE_CAPS,
-    um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW},
-};
+use winapi::shared::hidpi::HIDP_VALUE_CAPS;
 
 pub struct RapooMt560;
 const REPORT: u8 = 0xbb;
@@ -89,30 +86,7 @@ fn physical_parent(name: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +252,6 @@ fn percent(frame: &[u8], layout: InputLayout) -> Option<u8> {
 struct Sample {
     received: Instant,
     percent: u8,
-    bytes: usize,
 }
 
 #[derive(Default)]
@@ -307,11 +280,7 @@ struct Queue {
 impl Queue {
     fn observed(&mut self, frame: &[u8], layout: InputLayout, received: Instant) {
         if let Some(percent) = percent(frame, layout) {
-            self.newest = Some(Sample {
-                received,
-                percent,
-                bytes: frame.len(),
-            });
+            self.newest = Some(Sample { received, percent });
         }
     }
 
@@ -455,7 +424,6 @@ fn reader(
                     }
                 }
                 attempted = true;
-                let started = Instant::now();
                 // Every open, including recovery opens, must still refer to the
                 // unique, descriptor-proven management collection of this parent.
                 let interfaces = match crate::hid::enumerate_all_report(&api) {
@@ -480,17 +448,6 @@ fn reader(
                 let mut input = match HidDevice::open_read_only(current) {
                     Ok(input) => input,
                     Err(_) => {
-                        trace::record(
-                            &i,
-                            BackendId::RapooMt560,
-                            "open-input",
-                            0,
-                            REPORT,
-                            0,
-                            0,
-                            started,
-                            trace::Outcome::NoReply,
-                        );
                         continue;
                     }
                 };
@@ -507,7 +464,7 @@ fn reader(
                         // failure. A normal idle wait confirms the queue drained.
                         if started.elapsed() >= Duration::from_millis(100) {
                             if let Some(sample) = queue.empty() {
-                                publish(&worker, &i, sample, started);
+                                worker.publish(sample);
                             }
                         }
                         if reopen_due(last_input, Instant::now(), started.elapsed()) {
@@ -524,7 +481,7 @@ fn reader(
                         }
                     }) {
                         Batch::Empty(Some(sample)) => {
-                            publish(&worker, &i, sample, started);
+                            worker.publish(sample);
                         }
                         Batch::Saturated => worker.pause(Duration::from_millis(2)),
                         Batch::Empty(None) => (),
@@ -545,42 +502,10 @@ fn reader(
     (session, true)
 }
 
-fn publish(worker: &Reader, i: &HidInterface, sample: Sample, started: Instant) {
-    if worker.publish(sample) {
-        trace::record(
-            i,
-            BackendId::RapooMt560,
-            "receive-battery",
-            0,
-            REPORT,
-            0,
-            sample.bytes,
-            started,
-            trace::Outcome::Ok,
-        );
-    }
-}
-
 fn snapshot(t: &Target, sample: Sample) -> Snapshot {
     let mut target = t.clone();
     target.verified_identity = true;
-    Snapshot {
-        target,
-        battery: Some(Battery {
-            percent: Some(sample.percent),
-            charging: None,
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        battery_at: Some(sample.received),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    }
+    Snapshot::measured(target, Battery::reported(sample.percent), sample.received)
 }
 
 impl DeviceBackend for RapooMt560 {
@@ -593,7 +518,7 @@ impl DeviceBackend for RapooMt560 {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
         if t.backend != BackendId::RapooMt560 {
             return Err(UNAVAILABLE.into());
         }
@@ -602,10 +527,7 @@ impl DeviceBackend for RapooMt560 {
         retain_proven(&candidates);
         let (i, parent, layout) = candidates
             .into_iter()
-            .find(|(i, _, _)| {
-                t.hid()
-                    .is_ok_and(|original| i.path.eq_ignore_ascii_case(&original.path))
-            })
+            .find(|(i, _, _)| i.path.eq_ignore_ascii_case(&t.interface.path))
             .ok_or(UNAVAILABLE)?;
         let current = target(i, &parent);
         if current.key != t.key {

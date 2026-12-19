@@ -188,9 +188,6 @@ fn snapshot(target: &Target, status: Status) -> Snapshot {
         battery_at: battery.as_ref().map(|_| Instant::now()),
         battery,
         connected,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -209,29 +206,13 @@ impl DeviceBackend for Nova {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(candidates(interfaces, |i| unnumbered_reports(api, i)))
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let (_, layout) = confirmed(target.hid()?, |i| unnumbered_reports(api, i))
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let (_, layout) = confirmed(&target.interface, |i| unnumbered_reports(api, i))
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-        let lock = channel::lock(&target.hid()?.path);
+        let lock = channel::lock(&target.interface.path);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut device = HidDevice::open(target.hid()?)?;
-        let started = Instant::now();
+        let mut device = HidDevice::open(&target.interface)?;
         let response = device.transact(&BATTERY_QUERY, 800, |r| status(r, layout).is_some());
-        trace::record(
-            target.hid()?,
-            BackendId::Nova,
-            "query-battery",
-            0,
-            0xb0,
-            usize::from(target.hid()?.output_len),
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if response.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         response_snapshot(target, response.as_deref(), layout)
     }
 }

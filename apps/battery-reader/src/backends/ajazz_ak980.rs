@@ -99,12 +99,7 @@ fn read_value(api: &HidApi, original: &Target) -> Result<Snapshot, String> {
     let interfaces = crate::hid::enumerate_all_report(api)?.interfaces;
     let interface = interfaces
         .iter()
-        .find(|i| {
-            eligible(api, i)
-                && original
-                    .hid()
-                    .is_ok_and(|target| i.path.eq_ignore_ascii_case(&target.path))
-        })
+        .find(|i| eligible(api, i) && i.path.eq_ignore_ascii_case(&original.interface.path))
         .ok_or_else(|| "AK980 PRO 命令通道未确认".to_string())?;
     let (_, expected_mode) = link(interface).ok_or_else(|| "AK980 PRO 连接类型无效".to_string())?;
     let mut device =
@@ -119,23 +114,7 @@ fn read_value(api: &HidApi, original: &Target) -> Result<Snapshot, String> {
     if target.key != original.key {
         return Err("AK980 PRO 身份已变化".into());
     }
-    Ok(Snapshot {
-        target,
-        battery: Some(Battery {
-            percent: Some(level),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-        connected: true,
-        battery_at: Some(std::time::Instant::now()),
-        battery_unavailable: false,
-    })
+    Ok(Snapshot::fresh(target, Battery::reported(level)))
 }
 
 impl DeviceBackend for AjazzAk980 {
@@ -143,7 +122,7 @@ impl DeviceBackend for AjazzAk980 {
         Ok(candidates(api, interfaces))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         if target.backend != BackendId::AjazzAk980 {
             return Err("AK980 PRO 目标无效".into());
         }

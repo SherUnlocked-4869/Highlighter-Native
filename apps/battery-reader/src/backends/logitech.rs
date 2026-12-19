@@ -8,11 +8,6 @@ const BATTERY_STATUS: u16 = 0x1000;
 const UNIFIED_BATTERY: u16 = 0x1004;
 const BATTERY_VOLTAGE: u16 = 0x1001;
 const ADC_MEASUREMENT: u16 = 0x1f20;
-const ADJUSTABLE_DPI: u16 = 0x2201;
-const EXTENDED_DPI: u16 = 0x2202;
-const ONBOARD_PROFILES: u16 = 0x8100;
-const REPORT_RATE: u16 = 0x8060;
-const EXTENDED_REPORT_RATE: u16 = 0x8061;
 const REQUEST_TIMEOUT_MS: u32 = 600;
 const PING_TIMEOUT_MS: u32 = 1500;
 
@@ -50,137 +45,13 @@ struct Session<C = HidDevice> {
     features: std::collections::BTreeMap<u8, u16>,
 }
 
-struct RateInfo {
-    rate: crate::device::PollingRate,
-    feature: u8,
-    connection: Option<u8>,
-    raw: u8,
-    choices: Vec<(u8, u16)>,
-    mode_feature: Option<u8>,
-}
-
 impl Session<HidDevice> {
     fn open(target: &Target) -> Result<Self, String> {
-        Self::from_channel(HidDevice::open(target.hid()?)?, target)
+        Self::from_channel(HidDevice::open(&target.interface)?, target)
     }
 }
 
 impl<C: Channel> Session<C> {
-    fn rate_connection(&mut self) -> Result<Option<u8>, String> {
-        if self.address != 0xff && (0xc500..=0xc5ff).contains(&self.interface.product_id) {
-            return Ok(Some(1));
-        }
-        let Some(feature) = self.feature(0x0003)? else {
-            return Ok(None);
-        };
-        let info = self.request(feature, 0, &[])?;
-        if info.len() < 13 {
-            return Ok(None);
-        }
-        let mut offset = 7;
-        for flag in [1, 2, 4, 8] {
-            if info[6] & flag == 0 {
-                continue;
-            }
-            let Some(bytes) = info.get(offset..offset + 2) else {
-                return Ok(None);
-            };
-            offset += 2;
-            if u16::from_be_bytes([bytes[0], bytes[1]]) == self.interface.product_id {
-                return Ok(match flag {
-                    8 => Some(0),
-                    4 => Some(1),
-                    _ => None,
-                });
-            }
-        }
-        Ok(None)
-    }
-    fn rate_info(&mut self, target: &Target) -> Result<Option<RateInfo>, String> {
-        if self.legacy {
-            return Ok(None);
-        }
-        let extended = self.feature(EXTENDED_REPORT_RATE)?;
-        let (feature, connection, choices, raw) = if let Some(feature) = extended {
-            let Some(connection) = self.rate_connection()? else {
-                return Ok(None);
-            };
-            let list = self.request(feature, 1, &[connection])?;
-            if list.len() < 2 {
-                return Err("设备返回的回报率列表无效".into());
-            }
-            let mask = u16::from_be_bytes([list[0], list[1]]);
-            let choices = [125, 250, 500, 1000, 2000, 4000, 8000]
-                .into_iter()
-                .enumerate()
-                .filter_map(|(raw, hz)| (mask & (1 << raw) != 0).then_some((raw as u8, hz)))
-                .collect::<Vec<_>>();
-            let current = self.request(feature, 2, &[connection])?;
-            let raw = *current.first().ok_or("无法读取当前回报率")?;
-            (feature, Some(connection), choices, raw)
-        } else if let Some(feature) = self.feature(REPORT_RATE)? {
-            let list = self.request(feature, 0, &[])?;
-            let mask = *list.first().ok_or("设备返回的回报率列表无效")?;
-            let choices = (1..=8u8)
-                .filter_map(|ms| {
-                    (mask & (1 << (ms - 1)) != 0)
-                        .then_some((ms, (1000 + u16::from(ms) / 2) / u16::from(ms)))
-                })
-                .collect::<Vec<_>>();
-            let current = self.request(feature, 1, &[])?;
-            let raw = current
-                .first()
-                .copied()
-                .filter(|ms| (1..=8).contains(ms))
-                .ok_or("无法读取当前回报率")?;
-            (feature, None, choices, raw)
-        } else {
-            return Ok(None);
-        };
-        let current = if connection.is_some() {
-            [125, 250, 500, 1000, 2000, 4000, 8000]
-                .get(usize::from(raw))
-                .copied()
-        } else {
-            Some((1000 + u16::from(raw) / 2) / u16::from(raw))
-        };
-        let (mode_feature, host_control, onboard_mode) = match self.feature(ONBOARD_PROFILES) {
-            Ok(Some(feature)) => {
-                let mode = self
-                    .request(feature, 2, &[])
-                    .ok()
-                    .and_then(|reply| reply.first().copied());
-                (Some(feature), mode == Some(2), mode == Some(1))
-            }
-            Ok(None) => (None, true, false),
-            Err(_) => (None, false, false),
-        };
-        let identity =
-            !((0xc500..=0xc5ff).contains(&target.hid()?.product_id) && !target.verified_identity);
-        let rate = crate::device::PollingRate {
-            current,
-            values: choices.iter().map(|(_, hz)| *hz).collect(),
-            writable: identity
-                && host_control
-                && current.is_some()
-                && choices.iter().any(|(v, _)| *v == raw),
-            connection: match connection {
-                Some(0) => Some(crate::device::PollingRateConnection::Wired),
-                Some(1) => Some(crate::device::PollingRateConnection::Wireless),
-                _ => None,
-            },
-            onboard_mode,
-        };
-        Ok(Some(RateInfo {
-            rate,
-            feature,
-            connection,
-            raw,
-            choices,
-            mode_feature,
-        }))
-    }
-
     fn from_channel(device: C, target: &Target) -> Result<Self, String> {
         let mut session = Self {
             device,
@@ -188,7 +59,7 @@ impl<C: Channel> Session<C> {
             software: 0,
             legacy: false,
             last_protocol_error: None,
-            interface: target.hid()?.clone(),
+            interface: target.interface.clone(),
             features: Default::default(),
         };
         match session.request(0, 1, &[0, 0, 0x5a]) {
@@ -200,7 +71,6 @@ impl<C: Channel> Session<C> {
     }
 
     fn request(&mut self, feature: u8, function: u8, parameters: &[u8]) -> Result<Vec<u8>, String> {
-        let started = std::time::Instant::now();
         static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
         self.software = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 15 + 1;
         let fn_sw = (function << 4) | self.software;
@@ -222,11 +92,6 @@ impl<C: Channel> Session<C> {
         frame[4..4 + parameters.len()].copy_from_slice(parameters);
         let address = self.address;
         self.last_protocol_error = None;
-        let logical_feature = if feature == 0 && function == 0 && parameters.len() >= 2 {
-            u16::from_be_bytes([parameters[0], parameters[1]])
-        } else {
-            self.features.get(&feature).copied().unwrap_or(0)
-        };
         let timeout = if feature == 0 && function == 1 {
             PING_TIMEOUT_MS
         } else {
@@ -236,66 +101,18 @@ impl<C: Channel> Session<C> {
             reply_matches(reply, address, feature, fn_sw)
         });
         let Some(reply) = reply else {
-            trace::record_address(
-                &self.interface,
-                BackendId::Logitech,
-                address,
-                "query",
-                logical_feature,
-                function,
-                total,
-                0,
-                started,
-                trace::Outcome::NoReply,
-            );
             return Err("设备暂未响应，请唤醒设备或检查连接后重试".into());
         };
         let Some(payload) = hidpp_payload(&reply) else {
-            trace::record_address(
-                &self.interface,
-                BackendId::Logitech,
-                address,
-                "query",
-                logical_feature,
-                function,
-                total,
-                reply.len(),
-                started,
-                trace::Outcome::InvalidData,
-            );
             return Err("设备返回的数据长度异常，请刷新重试".into());
         };
         if reply[2] == 0xff || reply[2] == 0x8f {
             self.last_protocol_error = Some((reply[2], reply.get(5).copied().unwrap_or(0)));
-            trace::record_address(
-                &self.interface,
-                BackendId::Logitech,
-                address,
-                "query",
-                logical_feature,
-                function,
-                total,
-                reply.len(),
-                started,
-                trace::Outcome::Rejected(u32::from(reply.get(5).copied().unwrap_or(0))),
-            );
             return Err(crate::trf!(
                 "设备未接受该项查询（错误码 {code:02x}）",
                 code = reply.get(5).copied().unwrap_or(0)
             ));
         }
-        trace::record_address(
-            &self.interface,
-            BackendId::Logitech,
-            address,
-            "query",
-            logical_feature,
-            function,
-            total,
-            reply.len(),
-            started,
-            trace::Outcome::Ok,
-        );
         Ok(payload.to_vec())
     }
 
@@ -375,198 +192,6 @@ impl<C: Channel> Session<C> {
         Ok(partial)
     }
 
-    fn dpi(&mut self) -> Result<Dpi, String> {
-        if self.legacy {
-            return Ok(Dpi::default());
-        }
-        let Some(index) = self.feature(ADJUSTABLE_DPI)? else {
-            return self.extended_dpi();
-        };
-        let sensors = self.request(index, 0, &[])?;
-        if sensors.first() != Some(&1) {
-            return Ok(Dpi::default());
-        }
-        let values = self.dpi_list(index)?;
-        let payload = self.request(index, 2, &[0])?;
-        let current = decode_current_dpi(&payload);
-        Ok(Dpi {
-            current,
-            writable: current.is_some() && !values.is_empty(),
-            write_effect: Some(crate::device::DpiWriteEffect::Current),
-            values,
-            ..Default::default()
-        })
-    }
-
-    fn extended_dpi(&mut self) -> Result<Dpi, String> {
-        let Some(index) = self.feature(EXTENDED_DPI)? else {
-            return Ok(Dpi::default());
-        };
-        let count = self.request(index, 0, &[])?;
-        if count.first() != Some(&1) {
-            return Ok(Dpi::default());
-        }
-        let info = self.request(index, 1, &[0])?;
-        if info.len() < 3 || info[0] != 0 {
-            return Err("设备返回的 DPI 列表无效".into());
-        }
-        let separate_axes = info[2] & 1 != 0;
-        let values = (|| {
-            let mut values = self.extended_dpi_list(index, 0)?;
-            if separate_axes {
-                let y_values = self.extended_dpi_list(index, 1)?;
-                values.retain(|value| y_values.binary_search(value).is_ok());
-            }
-            Ok::<_, String>(values)
-        })()
-        .unwrap_or_default();
-        let payload = self.request(index, 5, &[0])?;
-        let (x, y) = decode_extended_dpi(&payload, separate_axes).ok_or("无法读取当前 DPI")?;
-        let writable = values.contains(&x) && y.is_none_or(|y| y == x);
-        Ok(Dpi {
-            current: Some(x),
-            current_y: y,
-            values,
-            write_effect: Some(crate::device::DpiWriteEffect::Current),
-            // 当前界面提供单值 DPI；不同轴值保持只读，防止无意覆盖 Y 轴。
-            writable,
-            ..Default::default()
-        })
-    }
-
-    fn extended_dpi_list(&mut self, index: u8, axis: u8) -> Result<Vec<u16>, String> {
-        let mut bytes = Vec::new();
-        for page in 0..=u8::MAX {
-            let payload = self.request(index, 2, &[0, axis, page])?;
-            if payload.len() < 5 || payload[..3] != [0, axis, page] {
-                return Err("设备返回的 DPI 列表无效".into());
-            }
-            // 列表按大端 16 位字流分页拆包；13 字节长回报会在页尾把单个 DPI 值拆成高/低半字。
-            bytes.extend_from_slice(&payload[3..]);
-            match decode_dpi_list(&bytes) {
-                Ok(values) => return Ok(values),
-                Err(DpiListError::Incomplete) => (),
-                Err(error) => return Err(error.message().into()),
-            }
-        }
-        Err(DpiListError::Incomplete.message().into())
-    }
-
-    fn onboard_dpi(&mut self) -> Result<Option<Dpi>, String> {
-        if self.legacy {
-            return Ok(None);
-        }
-        let Some(feature) = self.feature(ONBOARD_PROFILES)? else {
-            return Ok(None);
-        };
-        let mode = self.request(feature, 2, &[])?;
-        match mode.first() {
-            Some(2) => return Ok(None),
-            Some(1) => (),
-            _ => return Err("板载 DPI 配置无效".into()),
-        }
-        let descriptor = self.request(feature, 0, &[])?;
-        if descriptor.len() < 10
-            || descriptor[0] != 1
-            || !(1..=5).contains(&descriptor[1])
-            || !(1..=16).contains(&descriptor[3])
-            || descriptor[4] > 16
-        {
-            return Err("此板载配置格式尚未适配".into());
-        }
-        // 已知 1–5 格式的 DPI 区域固定位于 [3..13]，CRC-16 位于扇区末尾两字节；
-        // 不同代际鼠标扇区大小可为 256（如 G402/G305）或 512（如 G Pro Wireless/G903/GPX）。
-        let size = usize::from(u16::from_be_bytes([descriptor[7], descriptor[8]]));
-        if !(256..=2048).contains(&size) || !size.is_multiple_of(16) {
-            return Err("此板载配置格式尚未适配".into());
-        }
-        let profile = self.onboard_profile(feature)?;
-        let slot = profile as u8;
-        let count = if profile >> 8 == 1 {
-            descriptor[4]
-        } else {
-            descriptor[3]
-        };
-        if profile >> 8 > 1 || slot == 0 || slot > count {
-            return Err("板载 DPI 配置无效".into());
-        }
-        let mut bytes = Vec::with_capacity(size);
-        for offset in (0..size).step_by(16) {
-            let address = (offset as u16).to_be_bytes();
-            let sector = profile.to_be_bytes();
-            let chunk =
-                self.request(feature, 5, &[sector[0], sector[1], address[0], address[1]])?;
-            if chunk.len() != 16 {
-                return Err("板载 DPI 配置无效".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        if self.onboard_profile(feature)? != profile {
-            return Err("板载配置已变化，请刷新后重试".into());
-        }
-        let active = self
-            .request(feature, 11, &[])?
-            .first()
-            .copied()
-            .ok_or("板载 DPI 配置无效")?;
-        if self.request(feature, 2, &[])?.first() != Some(&1) {
-            return Err("板载配置已变化，请刷新后重试".into());
-        }
-        let stages = decode_onboard_stages(&bytes, active)?;
-        let current = stages
-            .iter()
-            .find(|stage| stage.index == active)
-            .map(|stage| stage.value);
-        Ok(Some(Dpi {
-            current,
-            stages,
-            active_stage: Some(active),
-            profile: Some(profile),
-            stage_writable: current.is_some(),
-            ..Default::default()
-        }))
-    }
-
-    fn onboard_profile(&mut self, feature: u8) -> Result<u16, String> {
-        let response = self.request(feature, 4, &[])?;
-        let bytes: [u8; 2] = response
-            .get(..2)
-            .ok_or("板载 DPI 配置无效")?
-            .try_into()
-            .unwrap();
-        Ok(u16::from_be_bytes(bytes))
-    }
-
-    fn dpi_with_stages(&mut self) -> Dpi {
-        match self.onboard_dpi() {
-            Ok(Some(dpi)) => dpi,
-            Ok(None) => self.dpi().unwrap_or_default(),
-            Err(_) => {
-                let mut dpi = self.dpi().unwrap_or_default();
-                // 板载模式/配置查询失败不能授权数值写入。
-                dpi.writable = false;
-                dpi
-            }
-        }
-    }
-
-    fn dpi_list(&mut self, index: u8) -> Result<Vec<u16>, String> {
-        let mut bytes = Vec::new();
-        for page in 0..=u8::MAX {
-            let payload = self.request(index, 1, &[0, 0, page])?;
-            if payload.first() != Some(&0) || payload.len() < 3 {
-                return Err("设备返回的 DPI 列表无效".into());
-            }
-            bytes.extend_from_slice(&payload[1..]);
-            match decode_dpi_list(&bytes) {
-                Ok(values) => return Ok(values),
-                Err(DpiListError::Incomplete) => (),
-                Err(error) => return Err(error.message().into()),
-            }
-        }
-        Err(DpiListError::Incomplete.message().into())
-    }
-
     fn identify(&mut self, target: &mut Target) {
         if self.legacy {
             self.identify_legacy(target, true);
@@ -628,30 +253,11 @@ impl<C: Channel> Session<C> {
         } else {
             None
         };
-        let started = std::time::Instant::now();
         let reply = self
             .device
             .transact(&request, REQUEST_TIMEOUT_MS, &mut |reply| {
                 register_reply_matches(reply, address, sub_id, low_register, echo)
             });
-        let outcome = match reply.as_ref() {
-            Some(reply) if hidpp_payload(reply).is_none() => trace::Outcome::InvalidData,
-            Some(reply) if reply[2] == sub_id => trace::Outcome::Ok,
-            Some(reply) => trace::Outcome::Rejected(u32::from(reply[5])),
-            None => trace::Outcome::NoReply,
-        };
-        trace::record_address(
-            &self.interface,
-            BackendId::Logitech,
-            address,
-            "read-register",
-            register,
-            sub_id,
-            request.len(),
-            reply.as_ref().map_or(0, Vec::len),
-            started,
-            outcome,
-        );
         match reply {
             Some(reply) if hidpp_payload(&reply).is_none() => {
                 Err("设备返回的数据长度异常，请刷新重试".into())
@@ -713,12 +319,12 @@ impl<C: Channel> Session<C> {
         }
     }
 
-    fn read_snapshot(&mut self, target: &Target, detail: bool) -> Result<Snapshot, String> {
+    fn read_snapshot(&mut self, target: &Target) -> Result<Snapshot, String> {
         let mut target = target.clone();
         target.key = target.unverified_key();
         target.verified_identity = false;
         if self.legacy {
-            let query_name = detail || target.family == DeviceFamily::Unknown;
+            let query_name = target.family == DeviceFamily::Unknown;
             self.identify_legacy(&mut target, query_name);
         } else if let Ok(Some(key)) = self.identity_key() {
             target.key = key;
@@ -726,27 +332,9 @@ impl<C: Channel> Session<C> {
         }
         let battery = self.battery()?;
         let battery_at = battery.as_ref().map(|_| std::time::Instant::now());
-        if !self.legacy && (detail || target.family == DeviceFamily::Unknown) {
+        if !self.legacy && target.family == DeviceFamily::Unknown {
             self.identify(&mut target);
         }
-        let mut dpi = if detail && target.family == DeviceFamily::Mouse {
-            self.dpi_with_stages()
-        } else {
-            Dpi::default()
-        };
-        if (0xc500..=0xc5ff).contains(&target.hid()?.product_id) && !target.verified_identity {
-            dpi.writable = false;
-            dpi.stage_writable = false;
-        }
-        let polling_rate = if detail && target.family == DeviceFamily::Mouse {
-            self.rate_info(&target)
-                .ok()
-                .flatten()
-                .map(|info| info.rate)
-                .unwrap_or_default()
-        } else {
-            Default::default()
-        };
         if target.verified_identity {
             let current = if self.legacy {
                 self.read_legacy_identity().0
@@ -762,54 +350,9 @@ impl<C: Channel> Session<C> {
             battery,
             battery_unavailable: false,
             battery_at,
-            polling_rate,
-            sensor_mode: Default::default(),
-            dpi,
             connected: true,
         })
     }
-}
-
-fn crc16(bytes: &[u8]) -> u16 {
-    bytes.iter().fold(0xffff, |mut crc, byte| {
-        crc ^= u16::from(*byte) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
-        crc
-    })
-}
-
-fn decode_onboard_stages(bytes: &[u8], active: u8) -> Result<Vec<crate::device::DpiStage>, String> {
-    let len = bytes.len();
-    if !(256..=2048).contains(&len)
-        || !len.is_multiple_of(16)
-        || crc16(&bytes[..len - 2]) != u16::from_be_bytes([bytes[len - 2], bytes[len - 1]])
-    {
-        return Err("板载 DPI 配置校验失败".into());
-    }
-    let mut stages = Vec::new();
-    for index in 0..5u8 {
-        let offset = 3 + usize::from(index) * 2;
-        let value = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
-        if value == 0 || value == u16::MAX {
-            continue;
-        }
-        if value < 50 {
-            return Err("板载 DPI 配置无效".into());
-        }
-        stages.push(crate::device::DpiStage { index, value });
-    }
-    if !stages.iter().any(|stage| stage.index == active)
-        || !stages.iter().any(|stage| stage.index == bytes[1])
-    {
-        return Err("板载 DPI 配置无效".into());
-    }
-    Ok(stages)
 }
 
 fn reply_matches(reply: &[u8], address: u8, feature: u8, function: u8) -> bool {
@@ -986,50 +529,19 @@ fn decode_battery(feature: u16, data: &[u8]) -> Option<Battery> {
     }
 }
 
-fn decode_current_dpi(data: &[u8]) -> Option<u16> {
-    if data.len() < 5 || data[0] != 0 {
-        return None;
-    }
-    let current = u16::from_be_bytes([data[1], data[2]]);
-    let fallback = u16::from_be_bytes([data[3], data[4]]);
-    Some(if current == 0 { fallback } else { current }).filter(|value| *value > 0)
-}
-
-fn decode_extended_dpi(data: &[u8], separate_axes: bool) -> Option<(u16, Option<u16>)> {
-    if data.len() < 10 || data[0] != 0 {
-        return None;
-    }
-    let value = |start: usize| {
-        let current = u16::from_be_bytes([data[start], data[start + 1]]);
-        let fallback = u16::from_be_bytes([data[start + 2], data[start + 3]]);
-        if current == 0 {
-            fallback
-        } else {
-            current
-        }
-    };
-    let x = value(1);
-    let y = separate_axes.then(|| value(5));
-    (x >= 50 && y.is_none_or(|y| y >= 50)).then_some((x, y))
-}
-
 fn decode_legacy_battery(register: u8, data: &[u8]) -> Option<Battery> {
     if data.len() < 3 {
         return None;
     }
     match register {
-        0x0d if data[0] <= 100 => Some(Battery {
-            percent: Some(data[0]),
-            estimated_percent: None,
-            level: None,
-            voltage_mv: None,
-            approximate: false,
-            charging: match data[2] & 0xf0 {
+        0x0d if data[0] <= 100 => Some(Battery::reading(
+            Some(data[0]),
+            match data[2] & 0xf0 {
                 0x50 => Some(true),
                 0x30 | 0x90 => Some(false),
                 _ => None,
             },
-        }),
+        )),
         0x07 => Some(Battery {
             percent: None,
             estimated_percent: match data[0] {
@@ -1070,66 +582,6 @@ fn level_estimate(level: BatteryLevel) -> u8 {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum DpiListError {
-    Incomplete,
-    Invalid(&'static str),
-}
-
-impl DpiListError {
-    fn message(&self) -> &'static str {
-        match self {
-            Self::Incomplete => "DPI 列表不完整",
-            Self::Invalid(message) => message,
-        }
-    }
-}
-
-fn decode_dpi_list(data: &[u8]) -> Result<Vec<u16>, DpiListError> {
-    let mut words = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|word| u16::from_be_bytes([word[0], word[1]]));
-    let mut values: Vec<u16> = Vec::new();
-    let mut terminated = false;
-    while let Some(word) = words.next() {
-        if word == 0 {
-            terminated = true;
-            break;
-        }
-        if word & 0xe000 == 0xe000 {
-            let step = word & 0x1fff;
-            let previous = *values
-                .last()
-                .ok_or(DpiListError::Invalid("DPI 范围缺少起始值"))?;
-            let end = words.next().ok_or(DpiListError::Incomplete)?;
-            if step == 0 || end <= previous || (end - previous) % step != 0 {
-                return Err(DpiListError::Invalid("DPI 范围无效"));
-            }
-            if values.len() + usize::from((end - previous) / step) > usize::from(u16::MAX) {
-                return Err(DpiListError::Invalid("DPI 范围过长"));
-            }
-            for value in
-                (u32::from(previous) + u32::from(step)..=u32::from(end)).step_by(step as usize)
-            {
-                values.push(value as u16);
-            }
-        } else {
-            values.push(word);
-        }
-        if values.len() > usize::from(u16::MAX) {
-            return Err(DpiListError::Invalid("DPI 范围过长"));
-        }
-    }
-    if !terminated {
-        return Err(DpiListError::Incomplete);
-    }
-    values.sort_unstable();
-    values.dedup();
-    Ok(values)
-}
-
 impl DeviceBackend for Logitech {
     fn discover(&self, _: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         let mut targets = Vec::new();
@@ -1158,11 +610,11 @@ impl DeviceBackend for Logitech {
         Ok(targets)
     }
 
-    fn read(&self, _: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        let lock = super::channel::lock(&collection_group(target.hid()?));
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let lock = super::channel::lock(&collection_group(&target.interface));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut session = Session::open(target)?;
-        session.read_snapshot(target, detail)
+        session.read_snapshot(target)
     }
 }
 

@@ -16,16 +16,11 @@ pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 
 // ---- SetupDi 标志 ----
 pub const DIGCF_PRESENT: u32 = 0x0000_0002;
-pub const DIGCF_DEVICEINTERFACE: u32 = 0x0000_0010;
 
 // ---- 错误码 ----
-pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_IO_PENDING: u32 = 997;
 
 pub const WAIT_OBJECT_0: u32 = 0;
-/// 上一个持有者崩溃了，内核把互斥体交给我们。**要当成拿到锁继续干活**，
-/// 不是失败 —— 不处理会导致崩溃后整个功能永久卡死。
-pub const WAIT_ABANDONED: u32 = 0x80;
 /// 超时。等不到就放弃本次操作，不要阻塞。
 pub const WAIT_TIMEOUT: u32 = 0x102;
 
@@ -174,10 +169,6 @@ extern "system" {
     pub fn LoadLibraryW(name: *const u16) -> Handle;
 
     pub fn GetProcAddress(module: Handle, name: *const u8) -> *mut c_void;
-    pub fn CreateMutexW(sec: *mut c_void, initial_owner: i32, name: *const u16) -> Handle;
-
-    /// 释放互斥体。返回 0 表示成功。
-    pub fn ReleaseMutex(h: Handle) -> i32;
     pub fn GetModuleHandleW(name: *const u16) -> Handle;
     pub fn FreeLibrary(module: Handle) -> i32;
     // 虚拟串口控制（Sony INZONE H9 一代 USB CDC 电量查询）
@@ -233,14 +224,6 @@ extern "system" {
         required_size: *mut u32,
     ) -> i32;
 
-    pub fn SetupDiEnumDeviceInterfaces(
-        dev_info: Handle,
-        dev_info_data: *mut c_void,
-        class_guid: *const Guid,
-        index: u32,
-        data: *mut SpDeviceInterfaceData,
-    ) -> i32;
-
     pub fn SetupDiGetDeviceInterfaceDetailW(
         dev_info: Handle,
         data: *mut SpDeviceInterfaceData,
@@ -291,14 +274,15 @@ pub type FnHidPInitializeReportForID =
 #[derive(Clone, Copy)]
 pub struct HidApi {
     _module: Handle,
-    pub get_hid_guid: FnHidDGetHidGuid,
+    // Validate these exports at load time even though the shared catalog now enumerates HID.
+    _get_hid_guid: FnHidDGetHidGuid,
     pub get_attributes: FnHidDGetAttributes,
     pub get_preparsed_data: FnHidDGetPreparsedData,
     pub free_preparsed_data: FnHidDFreePreparsedData,
     pub get_caps: FnHidPGetCaps,
-    pub get_product_string: FnHidDGetProductString,
-    pub get_serial_number_string: FnHidDGetSerialNumberString,
-    pub get_feature: FnHidDGetFeature,
+    _get_product_string: FnHidDGetProductString,
+    _get_serial_number_string: FnHidDGetSerialNumberString,
+    _get_feature: FnHidDGetFeature,
     pub get_value_caps: FnHidPGetValueCaps,
     pub get_button_caps: FnHidPGetButtonCaps,
     pub get_usage_value: FnHidPGetUsageValue,
@@ -381,17 +365,17 @@ impl HidApi {
 
             let api = HidApi {
                 _module: module,
-                get_hid_guid: take!("HidD_GetHidGuid", FnHidDGetHidGuid),
+                _get_hid_guid: take!("HidD_GetHidGuid", FnHidDGetHidGuid),
                 get_attributes: take!("HidD_GetAttributes", FnHidDGetAttributes),
                 get_preparsed_data: take!("HidD_GetPreparsedData", FnHidDGetPreparsedData),
                 free_preparsed_data: take!("HidD_FreePreparsedData", FnHidDFreePreparsedData),
                 get_caps: take!("HidP_GetCaps", FnHidPGetCaps),
-                get_product_string: take!("HidD_GetProductString", FnHidDGetProductString),
-                get_serial_number_string: take!(
+                _get_product_string: take!("HidD_GetProductString", FnHidDGetProductString),
+                _get_serial_number_string: take!(
                     "HidD_GetSerialNumberString",
                     FnHidDGetSerialNumberString
                 ),
-                get_feature: take!("HidD_GetFeature", FnHidDGetFeature),
+                _get_feature: take!("HidD_GetFeature", FnHidDGetFeature),
                 get_value_caps: take!("HidP_GetValueCaps", FnHidPGetValueCaps),
                 get_button_caps: take!("HidP_GetButtonCaps", FnHidPGetButtonCaps),
                 get_usage_value: take!("HidP_GetUsageValue", FnHidPGetUsageValue),

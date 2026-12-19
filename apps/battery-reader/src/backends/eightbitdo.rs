@@ -81,55 +81,31 @@ fn receive(mut read: impl FnMut(u32) -> Option<Vec<u8>>) -> Option<(Battery, usi
 
 impl DeviceBackend for EightBitDo {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(candidate)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            candidate,
+        ))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::EightBitDo || !proven(api, interface) {
             return Err(UNAVAILABLE.into());
         }
         let lock = channel::lock(&channel::collection_group(interface));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open_read_only(interface)?;
-        let started = Instant::now();
         let expected = usize::from(interface.input_len);
         let sample = receive(|timeout| {
             device
                 .read_report(timeout)
                 .filter(|frame| frame.len() == expected)
         });
-        trace::record(
-            interface,
-            BackendId::EightBitDo,
-            "read-input",
-            u16::from(REPORT_ID),
-            BATTERY_OFFSET as u8,
-            usize::from(interface.input_len),
-            sample.as_ref().map_or(0, |(_, bytes)| *bytes),
-            started,
-            if sample.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         let (battery, _) = sample.ok_or(UNAVAILABLE)?;
         let mut target = candidate(interface);
         target.verified_identity = true;
-        Ok(Snapshot {
-            target,
-            battery: Some(battery),
-            battery_at: Some(Instant::now()),
-            battery_unavailable: false,
-            connected: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        })
+        Ok(Snapshot::fresh(target, battery))
     }
 }

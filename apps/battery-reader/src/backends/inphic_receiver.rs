@@ -1,7 +1,6 @@
 //! 1EA7:0064 的 B5 控制端点电量查询；协议依据见 docs/PROTOCOLS.md。
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct InphicReceiver;
 const REPORT: u8 = 0xb5;
@@ -61,36 +60,22 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     if frame.len() != usize::from(LENGTH) || frame[..3] != [REPORT, 1, 1] || frame[3] > 100 {
         return None;
     }
-    Some(Battery {
-        percent: Some(frame[3]),
-        charging: None,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(frame[3]))
 }
 
 fn read_with(
     target: &Target,
     mut exchange: impl FnMut(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    if target.backend != BackendId::InphicReceiver || target.address != 0 || !control(target.hid()?)
+    if target.backend != BackendId::InphicReceiver
+        || target.address != 0
+        || !control(&target.interface)
     {
         return Err(UNAVAILABLE.into());
     }
     let response = exchange(&REQUEST).ok_or(UNAVAILABLE)?;
     let battery = battery(&response).ok_or(UNAVAILABLE)?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for InphicReceiver {
@@ -98,8 +83,8 @@ impl DeviceBackend for InphicReceiver {
         Ok(discover_with(interfaces, |i| proven(api, i)))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let i = &target.interface;
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         if target.backend != BackendId::InphicReceiver || target.address != 0 || !proven(api, i) {
@@ -107,25 +92,7 @@ impl DeviceBackend for InphicReceiver {
         }
         let mut device = HidDevice::open(i)?;
         read_with(target, |packet| {
-            let started = Instant::now();
-            let response = device
-                .transact_control_output_armed(packet, 2500, |frame| battery(frame).is_some());
-            trace::record(
-                i,
-                target.backend,
-                "query-battery",
-                0,
-                REPORT,
-                packet.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            device.transact_control_output_armed(packet, 2500, |frame| battery(frame).is_some())
         })
     }
 }

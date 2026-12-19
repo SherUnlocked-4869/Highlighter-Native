@@ -173,7 +173,7 @@ fn status_only_receiver_model(frame: &[u8]) -> Option<&'static str> {
 }
 
 fn status_only_receiver(target: &Target, frame: &[u8]) -> Option<Snapshot> {
-    let i = target.hid().ok()?;
+    let i = &target.interface;
     let model_name = status_only_receiver_model(frame)?;
     if target.backend != BackendId::Keyboard20
         || target.address != 0
@@ -200,9 +200,6 @@ fn status_only_receiver(target: &Target, frame: &[u8]) -> Option<Snapshot> {
         battery_at: None,
         battery_unavailable: true,
         connected: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
@@ -269,18 +266,14 @@ pub(super) fn battery(frame: &[u8]) -> Option<Battery> {
     if !reply(frame, 0x4a, 2) || frame[5] > 100 {
         return None;
     }
-    Some(Battery {
-        estimated_percent: None,
-        percent: Some(frame[5]),
-        charging: match frame[6] >> 4 {
+    Some(Battery::reading(
+        Some(frame[5]),
+        match frame[6] >> 4 {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    ))
 }
 
 fn by_battery(frame: &[u8], identified: bool) -> Option<Battery> {
@@ -304,14 +297,7 @@ fn by_battery(frame: &[u8], identified: bool) -> Option<Battery> {
     } else {
         None
     };
-    Some(Battery {
-        percent: Some(percent),
-        estimated_percent: None,
-        charging,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(percent), charging))
 }
 
 fn aula_battery(frame: &[u8]) -> Option<Battery> {
@@ -324,14 +310,7 @@ fn aula_battery(frame: &[u8]) -> Option<Battery> {
     if !(1..=100).contains(&percent) || charging > 1 || full > 1 {
         return None;
     }
-    Some(Battery {
-        percent: Some(percent),
-        estimated_percent: None,
-        charging: Some(charging == 1),
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(percent), Some(charging == 1)))
 }
 
 fn keyboard_battery(frame: &[u8], selected: Model, identified: bool) -> Option<Battery> {
@@ -347,11 +326,11 @@ fn read_with(
     mut exchange: impl FnMut(u8, bool) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     let fail = || crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
-    let selected = model(target.hid()?).ok_or_else(fail)?;
+    let selected = model(&target.interface).ok_or_else(fail)?;
     let mut target = target.clone();
     let identify = selected != Model::SharedReceiver
-        || generic_receiver(&target.hid()?.product)
-        || target.hid()?.product.starts_with("MCHOSE ");
+        || generic_receiver(&target.interface.product)
+        || target.interface.product.starts_with("MCHOSE ");
     let identified = if identify {
         exchange(5, false)
             .as_deref()
@@ -363,7 +342,7 @@ fn read_with(
     match selected {
         Model::Z75sCandidate if identified != Some("MCHOSE Z75S") => return Err(fail()),
         Model::G98Receiver if !matches!(identified, Some("MCHOSE G98 V2" | "MCHOSE G98 Pro")) => {
-            return Err(fail())
+            return Err(fail());
         }
         Model::IdentifiedReceiver if identified.is_none() => return Err(fail()),
         _ => (),
@@ -373,7 +352,7 @@ fn read_with(
         target.name = name.into();
         target.verified_identity = true;
     } else {
-        target.name = name(target.hid()?);
+        target.name = name(&target.interface);
     }
     let response = exchange(0x4a, identified.is_some()).ok_or_else(fail)?;
     let battery = keyboard_battery(&response, selected, identified.is_some()).ok_or_else(fail)?;
@@ -387,16 +366,7 @@ fn read_with(
     // Some live receivers return zero for an asleep keyboard. This wireless
     // path has no independent zero-battery confirmation. VGN's separate reader
     // keeps its own policy and still uses the shared frame decoder above.
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_unavailable: false,
-        battery_at: Some(measured),
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-        connected: true,
-    })
+    Ok(Snapshot::measured(target, battery, measured))
 }
 
 fn read_aula_with(
@@ -416,43 +386,15 @@ fn read_aula_with(
     let mut target = target.clone();
     target.name = name.into();
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 fn control_query(
     device: &mut HidDevice,
-    target: &Target,
     packet: &[u8],
-    label: &'static str,
     matches: impl FnMut(&[u8]) -> bool,
 ) -> Option<Vec<u8>> {
-    let started = Instant::now();
-    let response = device.transact_control_output(packet, 2200, matches);
-    trace::record(
-        target.hid().ok()?,
-        BackendId::Keyboard20,
-        label,
-        0x13,
-        packet[1],
-        20,
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if response.is_some() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
-    response
+    device.transact_control_output(packet, 2200, matches)
 }
 
 fn read_mchose(
@@ -461,7 +403,6 @@ fn read_mchose(
     selected: Model,
 ) -> Result<Snapshot, String> {
     read_with(target, |command, identified| {
-        let started = Instant::now();
         let matches = |r: &[u8]| {
             if command == 5 {
                 if selected == Model::Z75sCandidate {
@@ -482,21 +423,6 @@ fn read_mchose(
                 device.transact(&query(command), 2200, matches)
             }
         };
-        trace::record(
-            target.hid().ok()?,
-            BackendId::Keyboard20,
-            "query-keyboard",
-            0x13,
-            command,
-            20,
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if response.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         response
     })
 }
@@ -515,39 +441,23 @@ impl DeviceBackend for Keyboard20 {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        if !proven(api, target.hid()?) {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        if !proven(api, &target.interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
-        let selected = model(target.hid()?)
+        let selected = model(&target.interface)
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-        let lock = channel::lock(&channel::collection_group(target.hid()?));
+        let lock = channel::lock(&channel::collection_group(&target.interface));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut device = HidDevice::open(target.hid()?)?;
+        let mut device = HidDevice::open(&target.interface)?;
         if selected != Model::SharedReceiver {
             return read_mchose(&mut device, target, selected);
         }
 
         let packet = kzzi_query();
-        let started = Instant::now();
         let identity = device.transact_control_output(&packet, 400, |frame| {
             status_only_receiver_model(frame).is_some()
         });
-        trace::record(
-            target.hid()?,
-            BackendId::Keyboard20,
-            "query-kzzi-identity",
-            0x13,
-            5,
-            packet.len(),
-            identity.as_ref().map_or(0, Vec::len),
-            started,
-            if identity.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         if let Some(snapshot) = identity
             .as_deref()
             .and_then(|frame| status_only_receiver(target, frame))
@@ -555,7 +465,7 @@ impl DeviceBackend for Keyboard20 {
             return Ok(snapshot);
         }
 
-        let hint = wire_hint(target.hid()?);
+        let hint = wire_hint(&target.interface);
         let mut order = [Wire::Aula, Wire::Mchose];
         if hint == Some(Wire::Mchose) {
             order.swap(0, 1);
@@ -566,7 +476,7 @@ impl DeviceBackend for Keyboard20 {
             if wire == Wire::Mchose {
                 match read_mchose(&mut device, target, selected) {
                     Ok(reading) => {
-                        remember_wire(target.hid()?, Wire::Mchose);
+                        remember_wire(&target.interface, Wire::Mchose);
                         return Ok(reading);
                     }
                     Err(error) => last_error = error,
@@ -574,13 +484,7 @@ impl DeviceBackend for Keyboard20 {
                 continue;
             }
 
-            let identity = control_query(
-                &mut device,
-                target,
-                &aula_query(5),
-                "query-aula-identity",
-                |r| by_reply(r, 5),
-            );
+            let identity = control_query(&mut device, &aula_query(5), |r| by_reply(r, 5));
             let Some(identity) = identity.filter(|r| aula_model_name(r).is_some()) else {
                 let error =
                     crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
@@ -595,10 +499,10 @@ impl DeviceBackend for Keyboard20 {
             // A valid six-byte model makes this protocol definitive. If the
             // battery or wake-up read then fails, do not reinterpret it as
             // another brand merely to obtain a number.
-            remember_wire(target.hid()?, Wire::Aula);
+            remember_wire(&target.interface, Wire::Aula);
             return read_aula_with(target, &identity, |command| {
                 let packet = aula_query(command);
-                control_query(&mut device, target, &packet, "query-aula", |r| {
+                control_query(&mut device, &packet, |r| {
                     if command == 5 {
                         by_reply(r, 5)
                     } else {

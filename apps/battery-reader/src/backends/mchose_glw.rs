@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct MchoseGlw;
 
@@ -139,14 +138,14 @@ fn read_with(
     let fail = || crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
     if target.backend != BackendId::MchoseGlw
         || target.address != 0
-        || !identity(target.hid()?)
-        || target.key != self::target(target.hid()?).key
+        || !identity(&target.interface)
+        || target.key != self::target(&target.interface).key
     {
         return Err(fail());
     }
     // G75 V2 uses the single offset-zero function-config query documented by
     // M HUB / BatteryHub, not the G87 active-profile traversal.
-    let g75 = target.hid()?.product == G75_PRODUCT;
+    let g75 = target.interface.product == G75_PRODUCT;
     let config = if g75 {
         exchange(&request(5, 0, 56), 5, 0, 56).ok_or_else(fail)?
     } else {
@@ -167,59 +166,24 @@ fn read_with(
     if level > 100 {
         return Err(fail());
     }
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(Battery {
-            percent: Some(level),
-            estimated_percent: None,
-            charging: Some(raw & 0x80 != 0),
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(
+        target.clone(),
+        Battery::reading(Some(level), Some(raw & 0x80 != 0)),
+    ))
 }
 
 fn query(
     device: &mut HidDevice,
-    interface: &HidInterface,
     input_id: u8,
     packet: [u8; REPORT_BYTES as usize],
     command: u8,
     offset: u16,
     length: u8,
 ) -> Option<Vec<u8>> {
-    let started = Instant::now();
     let frame = device.transact_with_input_report(&packet, input_id, READ_TIMEOUT_MS, |frame| {
         response(frame, input_id, command, offset, length).is_some()
     })?;
-    let data = response(&frame, input_id, command, offset, length);
-    trace::record(
-        interface,
-        BackendId::MchoseGlw,
-        if command == 4 {
-            "query-base"
-        } else {
-            "query-profile"
-        },
-        u16::from(input_id),
-        command,
-        REPORT_BYTES as usize,
-        frame.len(),
-        started,
-        if data.is_some() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::InvalidData
-        },
-    );
-    data
+    response(&frame, input_id, command, offset, length)
 }
 
 impl DeviceBackend for MchoseGlw {
@@ -230,8 +194,8 @@ impl DeviceBackend for MchoseGlw {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::MchoseGlw {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -244,7 +208,6 @@ impl DeviceBackend for MchoseGlw {
         read_with(target, |packet, command, offset, length| {
             query(
                 &mut device,
-                interface,
                 input_id,
                 packet.try_into().ok()?,
                 command,

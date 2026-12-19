@@ -1,11 +1,11 @@
 //! nRF54L 鼠标持续状态报告；配置访问使用独立的兄弟集合。
 use super::*;
-use crate::{device::PollingRate, hid::HidDevice};
+use crate::hid::HidDevice;
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -14,18 +14,15 @@ pub struct Rapoo;
 const VID: u16 = 0x24ae;
 const STATUS_REPORT: u8 = 7;
 // VT1 实机活动时约每三秒上报一次；静置停手时会暂停推送，需与其它被动协议一致保留 120 秒有效期。
-const FIRST_REPORT_WAIT: Duration = Duration::from_secs(4);
 const SAMPLE_LIFETIME: Duration = Duration::from_secs(120);
 const SILENT_REOPEN: Duration = Duration::from_secs(30);
 const DRAIN_BATCH_LIMIT: usize = 32;
 
-type RawSample = (Instant, Option<(Battery, Dpi)>, usize);
+type RawSample = (Instant, Option<Battery>);
 
 #[derive(Default)]
 struct StatusState {
     sample: Option<RawSample>,
-    generation: u64,
-    awaiting_report: bool,
     failed: bool,
 }
 
@@ -33,14 +30,10 @@ impl StatusState {
     fn receive(&mut self, frame: &[u8], now: Instant) {
         if frame.first() == Some(&STATUS_REPORT) {
             if let Some(parsed) = parse_status(frame) {
-                self.sample = Some((now, Some(parsed), frame.len()));
-                self.generation = self.generation.wrapping_add(1);
-                self.awaiting_report = false;
+                self.sample = Some((now, Some(parsed)));
             } else if frame.len() >= 9 && frame[7] == 0 && frame[2] <= 6 {
                 // 完整的离线状态保留为状态证据；损坏报文不覆盖最后有效电量。
-                self.sample = Some((now, None, frame.len()));
-                self.generation = self.generation.wrapping_add(1);
-                self.awaiting_report = false;
+                self.sample = Some((now, None));
             }
         }
     }
@@ -51,16 +44,6 @@ impl StatusState {
             .flatten()
             .filter(|sample| now.saturating_duration_since(sample.0) < SAMPLE_LIFETIME)
     }
-
-    fn confirmed_after(&self, now: Instant, after: Option<Instant>) -> Option<&RawSample> {
-        self.recent(now)
-            .filter(|s| after.is_none_or(|after| s.0 > after))
-    }
-
-    fn invalidate_sync(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.awaiting_report = true;
-    }
 }
 
 #[derive(Default)]
@@ -70,44 +53,10 @@ struct StatusReader {
     stop: AtomicBool,
 }
 
-/// 与一次状态预读原子取得的缓存栅栏；仅用于该次写入的完整回读校验成功后。
-pub(super) struct StatusFence {
-    session: Arc<StatusReader>,
-    generation: u64,
-}
-
 static READERS: OnceLock<Mutex<BTreeMap<String, Arc<StatusReader>>>> = OnceLock::new();
 
 fn readers() -> &'static Mutex<BTreeMap<String, Arc<StatusReader>>> {
     READERS.get_or_init(Default::default)
-}
-
-fn record_status_frame(
-    interface: &HidInterface,
-    state: &mut StatusState,
-    read_started: Instant,
-    frame: &[u8],
-) {
-    if frame.first() == Some(&STATUS_REPORT) {
-        trace::record(
-            interface,
-            BackendId::Rapoo,
-            "receive-status",
-            0,
-            STATUS_REPORT,
-            0,
-            frame.len(),
-            read_started,
-            if parse_status(frame).is_some() {
-                trace::Outcome::Ok
-            } else if frame.len() >= 9 && frame[7] == 0 && frame[2] <= 6 {
-                trace::Outcome::Offline
-            } else {
-                trace::Outcome::InvalidData
-            },
-        );
-    }
-    state.receive(frame, Instant::now());
 }
 
 fn status_reader(interface: &HidInterface) -> Arc<StatusReader> {
@@ -141,31 +90,9 @@ fn status_reader(interface: &HidInterface) -> Arc<StatusReader> {
                         .unwrap_or_else(|error| error.into_inner())
                         .failed = true;
                     worker.changed.notify_all();
-                    trace::record(
-                        &interface,
-                        BackendId::Rapoo,
-                        "open-status",
-                        0,
-                        STATUS_REPORT,
-                        0,
-                        0,
-                        started,
-                        trace::Outcome::NoReply,
-                    );
                     return;
                 }
             };
-            trace::record(
-                &interface,
-                BackendId::Rapoo,
-                "listener-open",
-                0,
-                STATUS_REPORT,
-                0,
-                0,
-                started,
-                trace::Outcome::Ok,
-            );
             let mut last_input = started;
             while !worker.stop.load(Ordering::Acquire) {
                 // 无回帧时继续等下一帧，超时不重置仍在有效期内的采样；静默超过阈值时无闪烁重开只读句柄。
@@ -185,21 +112,10 @@ fn status_reader(interface: &HidInterface) -> Arc<StatusReader> {
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
                     for frame in &frames {
-                        record_status_frame(&interface, &mut state, read_started, frame);
+                        state.receive(frame, Instant::now());
                     }
                     worker.changed.notify_all();
                 } else if read_started.elapsed() < Duration::from_millis(100) {
-                    trace::record(
-                        &interface,
-                        BackendId::Rapoo,
-                        "listener-immediate-failure",
-                        0,
-                        STATUS_REPORT,
-                        0,
-                        0,
-                        read_started,
-                        trace::Outcome::NoReply,
-                    );
                     // 拔出设备等立即失败不能形成忙循环；下一轮枚举会重建监听。
                     worker
                         .state
@@ -209,41 +125,13 @@ fn status_reader(interface: &HidInterface) -> Arc<StatusReader> {
                     worker.changed.notify_all();
                     break;
                 } else if last_input.elapsed() >= SILENT_REOPEN {
-                    worker
-                        .state
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .invalidate_sync();
                     drop(device);
-                    let reopen_started = Instant::now();
                     match HidDevice::open_read_only(&interface) {
                         Ok(reopened) => {
                             device = reopened;
                             last_input = Instant::now();
-                            trace::record(
-                                &interface,
-                                BackendId::Rapoo,
-                                "listener-reopen",
-                                0,
-                                STATUS_REPORT,
-                                0,
-                                0,
-                                reopen_started,
-                                trace::Outcome::Ok,
-                            );
                         }
                         Err(_) => {
-                            trace::record(
-                                &interface,
-                                BackendId::Rapoo,
-                                "listener-reopen",
-                                0,
-                                STATUS_REPORT,
-                                0,
-                                0,
-                                reopen_started,
-                                trace::Outcome::NoReply,
-                            );
                             worker
                                 .state
                                 .lock()
@@ -254,19 +142,6 @@ fn status_reader(interface: &HidInterface) -> Arc<StatusReader> {
                         }
                     }
                 }
-            }
-            if worker.stop.load(Ordering::Acquire) {
-                trace::record(
-                    &interface,
-                    BackendId::Rapoo,
-                    "listener-stopped",
-                    0,
-                    STATUS_REPORT,
-                    0,
-                    0,
-                    Instant::now(),
-                    trace::Outcome::Ok,
-                );
             }
         });
     if spawned.is_err() {
@@ -280,23 +155,8 @@ fn status_reader(interface: &HidInterface) -> Arc<StatusReader> {
     session
 }
 
-/// 雷柏 nRF54L 设备的通道角色与归并指纹。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LinkRole {
-    Receiver,
-    Wired,
-}
-
-/// 用于识别同一实体雷柏鼠标的有线 (`0x4xxx`) 与 2.4G 接收器 (`< 0x4000`) 双通道签名。
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct DeviceSignature {
-    pub model: &'static str,
-    pub serial: String,
-    pub role: LinkRole,
-}
-
 // 型号与协议归属：Rapoo AHUB 官方 VT_nrf54L 清单。
-pub(super) fn model(pid: u16) -> Option<&'static str> {
+fn model(pid: u16) -> Option<&'static str> {
     match pid {
         0x464d => Some("Rapoo ESM612ACE"),
         0x4681 => Some("Rapoo ESM612MAX"),
@@ -379,13 +239,6 @@ pub(super) fn model(pid: u16) -> Option<&'static str> {
     }
 }
 
-pub(super) fn is_cybercafe(pid: u16) -> bool {
-    matches!(
-        pid,
-        0x4631 | 0x4632 | 0x4633 | 0x4635 | 0x4637 | 0x4640 | 0x464d | 0x4681
-    )
-}
-
 fn is_control(interface: &HidInterface) -> bool {
     interface.vendor_id == VID
         && model(interface.product_id).is_some()
@@ -394,7 +247,7 @@ fn is_control(interface: &HidInterface) -> bool {
         && (9..=65).contains(&interface.input_len)
 }
 
-fn parse_status(frame: &[u8]) -> Option<(Battery, Dpi)> {
+fn parse_status(frame: &[u8]) -> Option<Battery> {
     // 电量和 X/Y DPI 需要完整的前八个数据字节；配置索引属于可选扩展。
     if frame.len() < 9 || frame[0] != STATUS_REPORT {
         return None;
@@ -408,100 +261,17 @@ fn parse_status(frame: &[u8]) -> Option<(Battery, Dpi)> {
     if data[7] > 100 || data[1] > 6 || data.get(11).is_some_and(|index| *index > 7) {
         return None;
     }
-    let x = u16::from_le_bytes([data[2], data[3]]);
-    let y = u16::from_le_bytes([data[4], data[5]]);
-    let valid = (50..u16::MAX).contains(&x) && (50..u16::MAX).contains(&y);
-    Some((
-        Battery {
-            estimated_percent: None,
-            percent: Some(data[7]),
-            charging: Some(charging),
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        },
-        Dpi {
-            current: valid.then_some(x),
-            current_y: valid.then_some(y),
-            active_stage: valid.then_some(data[1]),
-            profile: data.get(11).copied().map(u16::from),
-            values: Vec::new(),
-            writable: false,
-            ..Default::default()
-        },
-    ))
+    Some(Battery::reading(Some(data[7]), Some(charging)))
 }
 
 fn offline_snapshot(target: &Target) -> Snapshot {
     Snapshot {
         target: target.clone(),
         battery: None,
-        dpi: Dpi::default(),
         connected: false,
         battery_unavailable: true,
         battery_at: None,
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
-}
-
-fn read_with_detail(
-    target: &Target,
-    detail: bool,
-    mut read_status: impl FnMut(Duration) -> Result<Option<(Instant, Battery, Dpi)>, String>,
-    read_config: impl FnOnce(&Dpi) -> Result<(Dpi, PollingRate), String>,
-) -> Result<Snapshot, String> {
-    let wait = if detail {
-        FIRST_REPORT_WAIT
-    } else {
-        Duration::ZERO
-    };
-    let Some((mut taken, mut battery, status)) = read_status(wait)? else {
-        return Ok(offline_snapshot(target));
-    };
-    if !detail {
-        return Ok(Snapshot {
-            target: target.clone(),
-            battery: Some(battery),
-            dpi: status,
-            connected: true,
-            battery_unavailable: false,
-            battery_at: Some(taken),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        });
-    }
-    let (mut dpi, mut polling_rate) =
-        read_config(&status).unwrap_or_else(|_| (status.clone(), Default::default()));
-    match read_status(Duration::ZERO) {
-        Ok(Some((new_taken, new_battery, new_status))) => {
-            taken = new_taken;
-            battery = new_battery;
-            if status.profile != new_status.profile
-                || status.active_stage != new_status.active_stage
-                || status.current != new_status.current
-                || status.current_y != new_status.current_y
-            {
-                dpi = new_status;
-                polling_rate = Default::default();
-            }
-        }
-        Ok(None) => return Ok(offline_snapshot(target)),
-        Err(_) => {
-            dpi.disable_writes();
-            polling_rate.writable = false;
-        }
-    }
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        dpi,
-        connected: true,
-        battery_unavailable: false,
-        battery_at: Some(taken),
-        polling_rate,
-        sensor_mode: Default::default(),
-    })
 }
 
 impl DeviceBackend for Rapoo {
@@ -531,80 +301,30 @@ impl DeviceBackend for Rapoo {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        if !is_control(target.hid()?) {
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
+        if !is_control(interface) {
             return Err(crate::tr!("此雷柏型号尚未适配").into());
         }
-        // Configuration failure never clears independently received battery data.
-        read_with_detail(
-            target,
-            detail,
-            |wait| latest_sample(target, None, wait),
-            |status| super::rapoo_config::read(api, target, status),
-        )
+        let session = status_reader(interface);
+        let state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, _) = session
+            .changed
+            .wait_timeout_while(state, Duration::ZERO, |s| {
+                !s.failed
+                    && !session.stop.load(Ordering::Acquire)
+                    && s.recent(Instant::now()).is_none()
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        match state
+            .recent(Instant::now())
+            .filter(|_| !session.stop.load(Ordering::Acquire))
+        {
+            Some((taken, Some(battery))) => {
+                Ok(Snapshot::measured(target.clone(), battery.clone(), *taken))
+            }
+            Some((_, None)) => Ok(offline_snapshot(target)),
+            None => Err(crate::tr!("暂未收到设备状态更新，请轻动鼠标唤醒后再试").into()),
+        }
     }
-}
-
-fn latest_sample(
-    target: &Target,
-    after: Option<Instant>,
-    wait: Duration,
-) -> Result<Option<(Instant, Battery, Dpi)>, String> {
-    let session = status_reader(target.hid()?);
-    status_from_session(target, &session, after, wait)
-}
-
-fn status_from_session(
-    target: &Target,
-    session: &StatusReader,
-    after: Option<Instant>,
-    wait: Duration,
-) -> Result<Option<(Instant, Battery, Dpi)>, String> {
-    sample_from_session(target, session, after, wait, false)
-        .map(|sample| sample.map(|(taken, battery, dpi, _)| (taken, battery, dpi)))
-}
-
-fn sample_from_session(
-    target: &Target,
-    session: &StatusReader,
-    after: Option<Instant>,
-    wait: Duration,
-    require_fence: bool,
-) -> Result<Option<(Instant, Battery, Dpi, u64)>, String> {
-    let started = Instant::now();
-    let state = session.state.lock().unwrap_or_else(|e| e.into_inner());
-    let (state, _) = session
-        .changed
-        .wait_timeout_while(state, wait, |s| {
-            !s.failed
-                && !session.stop.load(Ordering::Acquire)
-                && (s.confirmed_after(Instant::now(), after).is_none()
-                    || (require_fence && s.awaiting_report))
-        })
-        .unwrap_or_else(|e| e.into_inner());
-    let sample = state.confirmed_after(Instant::now(), after).filter(|_| {
-        !session.stop.load(Ordering::Acquire) && !(require_fence && state.awaiting_report)
-    });
-    let result = sample.map(|s| {
-        s.1.clone()
-            .map(|(battery, dpi)| (s.0, battery, dpi, state.generation))
-    });
-    let outcome = match &result {
-        Some(Some(_)) => trace::Outcome::Ok,
-        Some(None) => trace::Outcome::Offline,
-        None => trace::Outcome::NoReply,
-    };
-    trace::record_sample(
-        target.hid()?,
-        BackendId::Rapoo,
-        "read-cached-status",
-        0,
-        STATUS_REPORT,
-        0,
-        sample.map(|sample| sample.2).unwrap_or(0),
-        started,
-        outcome,
-        state.sample.as_ref().map(|sample| sample.0),
-    );
-    result.ok_or_else(|| crate::tr!("暂未收到设备状态更新，请轻动鼠标唤醒后再试").into())
 }

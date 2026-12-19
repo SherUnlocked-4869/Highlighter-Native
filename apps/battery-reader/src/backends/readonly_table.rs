@@ -1772,12 +1772,6 @@ fn path_has_mi(path: &str, expected: u8) -> bool {
         .is_some_and(|hw| hw.split('&').any(|part| part == needle))
 }
 
-fn reserved_by_rog(i: &HidInterface) -> bool {
-    i.vendor_id == crate::hid::VID_ASUS
-        && (crate::devices::find(i.product_id).is_some()
-            || crate::devices::find_dongle(i.product_id).is_some())
-}
-
 fn capacities_match(proto: ProtoKind, i: &HidInterface) -> bool {
     match proto {
         ProtoKind::CorsairBragi { .. } => i.output_len >= 64 && i.input_len >= 5,
@@ -2046,7 +2040,7 @@ fn capacities_match(proto: ProtoKind, i: &HidInterface) -> bool {
 }
 
 fn match_entry(i: &HidInterface) -> Option<&'static ProtoEntry> {
-    if reserved_by_rog(i) {
+    if crate::devices::reserved_by_rog(i) {
         return None;
     }
     let matches_usage = |entry: &ProtoEntry| {
@@ -7532,54 +7526,25 @@ impl DeviceBackend for ReadonlyTable {
         Ok(out)
     }
 
-    fn read(&self, _: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, _: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::ReadonlyTable || t.address != 0 {
             return Err(UNAVAILABLE.into());
         }
         let entry = match_entry(i).ok_or(UNAVAILABLE)?;
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let started = Instant::now();
-        let result = query_entry(i, entry);
-        trace::record(
-            i,
-            BackendId::ReadonlyTable,
-            "query-battery",
-            0,
-            0,
-            0,
-            0,
-            started,
-            match &result {
-                Ok(Parsed::Battery(_)) => trace::Outcome::Ok,
-                Ok(Parsed::Offline) => trace::Outcome::NoReply,
-                Err(_) => trace::Outcome::InvalidData,
-            },
-        );
-        let parsed = result?;
+        let parsed = query_entry(i, entry)?;
         let mut out_target = target(i, entry);
         out_target.verified_identity = true;
         match parsed {
-            Parsed::Battery(battery) => Ok(Snapshot {
-                target: out_target,
-                battery: Some(battery),
-                battery_at: Some(Instant::now()),
-                battery_unavailable: false,
-                connected: true,
-                dpi: Dpi::default(),
-                polling_rate: Default::default(),
-                sensor_mode: Default::default(),
-            }),
+            Parsed::Battery(battery) => Ok(Snapshot::fresh(out_target, battery)),
             Parsed::Offline => Ok(Snapshot {
                 target: out_target,
                 battery: None,
                 battery_at: None,
                 battery_unavailable: false,
                 connected: false,
-                dpi: Dpi::default(),
-                polling_rate: Default::default(),
-                sensor_mode: Default::default(),
             }),
         }
     }

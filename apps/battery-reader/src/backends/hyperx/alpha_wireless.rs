@@ -164,12 +164,7 @@ fn reply(frame: &[u8], query: Query) -> Option<Reply> {
     }
 }
 
-fn query(
-    device: &mut HidDevice,
-    interface: &HidInterface,
-    command: Query,
-    deadline: Instant,
-) -> Option<Reply> {
+fn query(device: &mut HidDevice, command: Query, deadline: Instant) -> Option<Reply> {
     let started = Instant::now();
     let remaining = deadline.checked_duration_since(started)?;
     let timeout = remaining.as_millis().min(2000) as u32;
@@ -180,28 +175,7 @@ fn query(
         device.transact_with_input_report(&command.packet(), REPORT_ID, timeout, |frame| {
             reply(frame, command).is_some()
         });
-    let parsed = response.as_deref().and_then(|frame| reply(frame, command));
-    trace::record(
-        interface,
-        BackendId::HyperX,
-        match command {
-            Query::Connection => "alpha-wireless-connection",
-            Query::Battery => "alpha-wireless-battery",
-            Query::Charging => "alpha-wireless-charging",
-        },
-        0x21bb,
-        command.command(),
-        usize::from(REPORT_LENGTH),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        match parsed {
-            Some(Reply::Connection(false)) => trace::Outcome::Offline,
-            Some(Reply::Battery(None) | Reply::Charging(None)) => trace::Outcome::InvalidData,
-            Some(_) => trace::Outcome::Ok,
-            None => trace::Outcome::NoReply,
-        },
-    );
-    parsed
+    response.as_deref().and_then(|frame| reply(frame, command))
 }
 
 fn sample(mut query: impl FnMut(Query) -> Option<Reply>) -> Option<Sample> {
@@ -235,14 +209,10 @@ fn sample(mut query: impl FnMut(Query) -> Option<Reply>) -> Option<Sample> {
     }
     match query(Query::Connection) {
         Some(Reply::Connection(true)) => {
-            result.battery = Some(Battery {
-                percent: percent.map(|(percent, _)| percent),
-                estimated_percent: None,
-                charging: charging.map(|(charging, _)| charging),
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            });
+            result.battery = Some(Battery::reading(
+                percent.map(|(percent, _)| percent),
+                charging.map(|(charging, _)| charging),
+            ));
             result.measured = measured;
         }
         Some(Reply::Connection(false)) => result.connected = false,
@@ -261,7 +231,7 @@ fn read_with(
 }
 
 pub(super) fn read(api: &HidApi, target: &Target) -> Result<Snapshot, String> {
-    let interface = target.hid()?;
+    let interface = &target.interface;
     if !proven_with(interface, |interface| report_ids(api, interface)) {
         return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
     }
@@ -269,7 +239,5 @@ pub(super) fn read(api: &HidApi, target: &Target) -> Result<Snapshot, String> {
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut device = HidDevice::open(interface)?;
     let deadline = Instant::now() + Duration::from_secs(3);
-    read_with(target, |command| {
-        query(&mut device, interface, command, deadline)
-    })
+    read_with(target, |command| query(&mut device, command, deadline))
 }

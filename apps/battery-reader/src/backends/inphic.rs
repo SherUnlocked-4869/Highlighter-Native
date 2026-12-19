@@ -79,19 +79,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other) && receiver_group(other) == receiver_group(interface)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, receiver_group)
 }
 
 fn descriptor_gate(interface: &HidInterface, proof: impl FnOnce(u16, &[u8]) -> bool) -> bool {
@@ -115,20 +103,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::Inphic
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 /// 依据英菲克网页驱动公开表（BrimDeck `ab230702`）映射 `1D57:FA65 / FF00:0001` 推送帧的型号字节。
@@ -154,18 +130,14 @@ fn parse_frame(frame: &[u8]) -> Option<(&'static str, Battery)> {
     let name = model_name(frame[1])?;
     Some((
         name,
-        Battery {
-            percent: Some(frame[4]),
-            estimated_percent: None,
-            approximate: false,
-            charging: match frame[3] {
+        Battery::reading(
+            Some(frame[4]),
+            match frame[3] {
                 1 => Some(false),
                 3 => Some(true),
                 _ => None,
             },
-            voltage_mv: None,
-            level: None,
-        },
+        ),
     ))
 }
 
@@ -225,7 +197,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|candidate| {
@@ -244,27 +216,10 @@ fn read_with(
     if !prove(interface) {
         return Err(UNAVAILABLE.into());
     }
-    let started = Instant::now();
     let response = receive(interface);
     let received = Instant::now();
     let frame = response.as_ref().ok().and_then(|frame| frame.as_deref());
     let parsed = frame.and_then(parse_frame);
-    trace::record_sample(
-        interface,
-        BackendId::Inphic,
-        "passive-battery",
-        u16::from(REPORT_ID),
-        0,
-        0,
-        frame.map_or(0, <[u8]>::len),
-        started,
-        match (frame, &parsed) {
-            (_, Some(_)) => trace::Outcome::Ok,
-            (Some(_), None) => trace::Outcome::InvalidData,
-            (None, None) => trace::Outcome::NoReply,
-        },
-        parsed.as_ref().map(|_| received),
-    );
     let _ = response?;
     let (name, battery) = parsed.ok_or(UNAVAILABLE)?;
     if !prove(interface) {
@@ -272,26 +227,20 @@ fn read_with(
     }
     let mut resolved = target(interface);
     resolved.name = name.into();
-    Ok(Snapshot {
-        target: resolved,
-        battery: Some(battery),
-        battery_at: Some(received),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::measured(resolved, battery, received))
 }
 
 impl DeviceBackend for Inphic {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
         }

@@ -7,7 +7,6 @@ use crate::win32::{
 use std::{
     collections::{BTreeSet, HashMap},
     ffi::c_void,
-    fmt::Write as _,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -17,7 +16,6 @@ const ERROR_NO_MORE_ITEMS: u32 = 259;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const DIGCF_PRESENT: u32 = 0x0000_0002;
 const DIGCF_ALLCLASSES: u32 = 0x0000_0004;
-const DIGCF_DEVICEINTERFACE: u32 = 0x0000_0010;
 const DEVPROP_TYPE_BYTE: u32 = 3;
 const DEVPROP_TYPE_UINT32: u32 = 7;
 const DEVPROP_TYPE_GUID: u32 = 13;
@@ -124,13 +122,6 @@ const IID_IBLUETOOTH_LE_DEVICE_STATICS: GUID = GUID {
     Data2: 0xf0b6,
     Data3: 0x4bf0,
     Data4: [0x86, 0x89, 0x41, 0x30, 0x3d, 0xe2, 0xd9, 0xf4],
-};
-
-const HID_DEVICE_INTERFACE: crate::win32::Guid = crate::win32::Guid {
-    data1: 0x4d1e_55b2,
-    data2: 0xf16f,
-    data3: 0x11cf,
-    data4: [0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30],
 };
 
 #[repr(C)]
@@ -734,133 +725,6 @@ fn instance_id(set: Handle, device: &SpDevInfoData) -> Option<String> {
     Some(String::from_utf16_lossy(&value))
 }
 
-pub(crate) fn bluetooth_container(address: &str) -> Option<String> {
-    let set = unsafe {
-        crate::win32::SetupDiGetClassDevsW(
-            core::ptr::null(),
-            core::ptr::null(),
-            core::ptr::null_mut(),
-            DIGCF_PRESENT | DIGCF_ALLCLASSES,
-        )
-    };
-    if set.is_null() || set == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let set = DeviceSet(set);
-    let mut containers = BTreeSet::new();
-    for index in 0..u32::MAX {
-        let mut device: SpDevInfoData = unsafe { core::mem::zeroed() };
-        device.cb_size = core::mem::size_of::<SpDevInfoData>() as u32;
-        if unsafe { SetupDiEnumDeviceInfo(set.0, index, &mut device) } == 0 {
-            break;
-        }
-        let Some(id) = instance_id(set.0, &device) else {
-            continue;
-        };
-        let id = id.to_ascii_uppercase();
-        if !is_bluetooth_instance_id(&id) {
-            continue;
-        }
-        let Some(candidate) = property_address(set.0, &device).or_else(|| address_from_id(&id))
-        else {
-            continue;
-        };
-        if candidate != address {
-            continue;
-        }
-        if let Some(container) = container_property(set.0, &device) {
-            containers.insert(container);
-        }
-    }
-    (containers.len() == 1).then(|| containers.into_iter().next().unwrap())
-}
-
-fn hid_interface_container(path: &str) -> Option<String> {
-    let set = unsafe {
-        crate::win32::SetupDiGetClassDevsW(
-            &HID_DEVICE_INTERFACE,
-            core::ptr::null(),
-            core::ptr::null_mut(),
-            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-        )
-    };
-    if set.is_null() || set == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let set = DeviceSet(set);
-    for index in 0..u32::MAX {
-        let mut interface = crate::win32::SpDeviceInterfaceData {
-            cb_size: core::mem::size_of::<crate::win32::SpDeviceInterfaceData>() as u32,
-            ..Default::default()
-        };
-        if unsafe {
-            crate::win32::SetupDiEnumDeviceInterfaces(
-                set.0,
-                core::ptr::null_mut(),
-                &HID_DEVICE_INTERFACE,
-                index,
-                &mut interface,
-            )
-        } == 0
-        {
-            break;
-        }
-        let mut required = 0u32;
-        unsafe {
-            let _ = crate::win32::SetupDiGetDeviceInterfaceDetailW(
-                set.0,
-                &mut interface,
-                core::ptr::null_mut(),
-                0,
-                &mut required,
-                core::ptr::null_mut(),
-            );
-        }
-        if crate::win32::last_error() != ERROR_INSUFFICIENT_BUFFER || required == 0 {
-            continue;
-        }
-        let cb_size = if core::mem::size_of::<usize>() == 8 {
-            8
-        } else {
-            6
-        };
-        let mut buffer = vec![0u8; required as usize];
-        unsafe {
-            core::ptr::write_unaligned(buffer.as_mut_ptr() as *mut u32, cb_size);
-        }
-        let mut info: SpDevInfoData = unsafe { core::mem::zeroed() };
-        info.cb_size = core::mem::size_of::<SpDevInfoData>() as u32;
-        if unsafe {
-            crate::win32::SetupDiGetDeviceInterfaceDetailW(
-                set.0,
-                &mut interface,
-                buffer.as_mut_ptr() as *mut c_void,
-                required,
-                core::ptr::null_mut(),
-                &mut info as *mut SpDevInfoData as *mut c_void,
-            )
-        } == 0
-        {
-            continue;
-        }
-        let wide: Vec<u16> = buffer[4..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
-            .collect();
-        let end = wide
-            .iter()
-            .position(|value| *value == 0)
-            .unwrap_or(wide.len());
-        let candidate = String::from_utf16_lossy(&wide[..end]);
-        if candidate.eq_ignore_ascii_case(path) {
-            return container_property(set.0, &info);
-        }
-    }
-    None
-}
-
 fn property_address(set: Handle, device: &SpDevInfoData) -> Option<String> {
     let (kind, bytes) = property(set, device, &ADDRESS)?;
     if kind != DEVPROP_TYPE_STRING || bytes.len() < 2 || bytes.len() % 2 != 0 {
@@ -946,65 +810,6 @@ fn unambiguous_batteries(levels: HashMap<String, BTreeSet<u8>>) -> HashMap<Strin
             (levels.len() == 1).then(|| (address, *levels.first().unwrap()))
         })
         .collect()
-}
-
-fn bluetooth_address(target: &Target) -> Option<String> {
-    if target.backend != BackendId::Bluetooth {
-        return None;
-    }
-    let interface = target.hid().ok()?;
-    normalize_address(&interface.serial).or_else(|| {
-        interface
-            .path
-            .strip_prefix("bluetooth:")
-            .and_then(normalize_address)
-    })
-}
-
-fn compact_hex(value: &str) -> String {
-    value
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .map(|character| character.to_ascii_uppercase())
-        .collect()
-}
-
-fn standard_hid_matches_address(interface: &HidInterface, address: &str) -> bool {
-    normalize_address(&interface.serial).as_deref() == Some(address)
-        || compact_hex(&interface.path).contains(address)
-}
-
-/// Windows can expose one Bluetooth peripheral through several HID and system
-/// battery routes. Prefer the PnP container ID; retain the address/name check
-/// as a conservative fallback for older drivers that do not expose it.
-pub(crate) fn same_physical_device(first: &Target, second: &Target) -> bool {
-    let (bluetooth, standard) = match (first.backend, second.backend) {
-        (BackendId::Bluetooth, BackendId::StandardHid) => (first, second),
-        (BackendId::StandardHid, BackendId::Bluetooth) => (second, first),
-        _ => return false,
-    };
-    let same_name = bluetooth
-        .name
-        .trim()
-        .eq_ignore_ascii_case(standard.name.trim());
-    let Some(address) = bluetooth_address(bluetooth) else {
-        return false;
-    };
-    if let (Some(bluetooth_container), Ok(interface)) =
-        (bluetooth_container(&address), standard.hid())
-    {
-        if hid_interface_container(&interface.path)
-            .is_some_and(|container| container == bluetooth_container)
-        {
-            return true;
-        }
-    }
-    if !same_name || standard.backend != BackendId::StandardHid {
-        return false;
-    }
-    standard
-        .hid()
-        .is_ok_and(|interface| standard_hid_matches_address(interface, &address))
 }
 
 fn property_connected(set: Handle, device: &SpDevInfoData) -> Option<bool> {
@@ -1485,7 +1290,6 @@ fn target(candidate: &Candidate) -> Target {
         candidate.audio_hint,
     );
     target.verified_identity = true;
-    target.battery_source = BatterySource::Windows;
     target
 }
 
@@ -1512,7 +1316,7 @@ fn query_ble_live_status(address: &str, group: &PnpGroup) -> Option<bool> {
     }
 }
 
-pub fn poll() -> Result<Poll, String> {
+pub fn poll() -> Result<Vec<Snapshot>, String> {
     poll_with_all_protocols(
         connected_devices(),
         scan_pnp_groups(),
@@ -1527,10 +1331,10 @@ fn poll_with_all_protocols(
     classic_result: Result<Vec<Candidate>, String>,
     pnp_result: Result<PnpScan, String>,
     mut live_status: impl FnMut(&str, &PnpGroup) -> Option<bool>,
-    mut mdr_poll: impl FnMut(&[sony_mdr::Request]) -> HashMap<u64, sony_mdr::Outcome>,
-    mut soundcore_poll: impl FnMut(&[soundcore::Request]) -> HashMap<u64, soundcore::Outcome>,
-    mut airpods_poll: impl FnMut(&[airpods::Request]) -> HashMap<u64, airpods::Outcome>,
-) -> Result<Poll, String> {
+    mut mdr_poll: impl FnMut(&[sony_mdr::Request]) -> HashMap<u64, sample::BluetoothSample>,
+    mut soundcore_poll: impl FnMut(&[soundcore::Request]) -> HashMap<u64, sample::BluetoothSample>,
+    mut airpods_poll: impl FnMut(&[airpods::Request]) -> HashMap<u64, sample::BluetoothSample>,
+) -> Result<Vec<Snapshot>, String> {
     let (mut connected, scan) = match (classic_result, pnp_result) {
         (Ok(classic), Ok(pnp)) => (classic, pnp),
         (Err(_), Ok(pnp)) => (Vec::new(), pnp),
@@ -1636,17 +1440,13 @@ fn poll_with_all_protocols(
     // Reuse this address set without scanning PnP again. No requests means no wait.
     let until = Instant::now() + Duration::from_millis(720);
     while Instant::now() < until
-        && (requests
-            .iter()
-            .any(|r| !mdr.get(&r.address).is_some_and(|o| o.sample.is_some()))
-            || soundcore_requests.iter().any(|r| {
-                !soundcore
-                    .get(&r.address)
-                    .is_some_and(|o| o.sample.is_some())
-            })
+        && (requests.iter().any(|r| !mdr.contains_key(&r.address))
+            || soundcore_requests
+                .iter()
+                .any(|r| !soundcore.contains_key(&r.address))
             || airpods_requests
                 .iter()
-                .any(|r| !airpods.get(&r.address).is_some_and(|o| o.sample.is_some())))
+                .any(|r| !airpods.contains_key(&r.address)))
     {
         std::thread::sleep(Duration::from_millis(45));
         if !requests.is_empty() {
@@ -1669,63 +1469,28 @@ fn poll_with_all_protocols(
         .map(|device| device.address.clone())
         .collect();
     let battery_times = cached_battery_times(&connected_addresses, &batteries, now);
-    let mut present = BTreeSet::new();
     let mut snapshots = Vec::new();
     for device in connected {
         let mut target = target(&device);
-        if let Some(group) = pnp_groups
+        target.interface.serial = pnp_groups
             .get(&device.address)
-            .filter(|g| g.containers.len() == 1)
-        {
-            if let Endpoint::Hid(interface) = &mut target.endpoint {
-                interface.serial = group.containers.first().cloned().unwrap_or_default();
-            }
-        } else if let Endpoint::Hid(interface) = &mut target.endpoint {
-            interface.serial.clear();
-        }
-        present.insert(target.channel_key());
-        let fresh_mdr = parse_address_u64(&device.address)
-            .and_then(|address| mdr.get(&address))
-            .and_then(|outcome| outcome.sample.as_ref())
-            .filter(|sample| {
-                now.saturating_duration_since(sample.measured_at) < sony_mdr::SAMPLE_LIFETIME
-            });
-        let fresh_soundcore = parse_address_u64(&device.address)
-            .and_then(|address| soundcore.get(&address))
-            .and_then(|outcome| outcome.sample.as_ref())
-            .filter(|sample| {
-                now.saturating_duration_since(sample.measured_at) < soundcore::SAMPLE_LIFETIME
-            });
-        let fresh_airpods = parse_address_u64(&device.address)
-            .and_then(|address| airpods.get(&address))
-            .and_then(|outcome| outcome.sample.as_ref())
-            .filter(|sample| {
-                now.saturating_duration_since(sample.measured_at) < airpods::SAMPLE_LIFETIME
-            })
-            .and_then(|sample| {
-                sample
-                    .battery()
-                    .map(|battery| (battery, sample.measured_at))
-            });
-        let (battery, battery_at) = if let Some(sample) = fresh_soundcore {
-            target.battery_source = BatterySource::Soundcore;
-            (Some(sample.battery()), Some(sample.measured_at))
-        } else if let Some(sample) = fresh_mdr {
-            target.battery_source = BatterySource::SonyMdr;
-            (Some(sample.battery()), Some(sample.measured_at))
-        } else if let Some((battery, measured_at)) = fresh_airpods {
-            target.battery_source = BatterySource::AirPods;
+            .filter(|group| group.containers.len() == 1)
+            .and_then(|group| group.containers.first().cloned())
+            .unwrap_or_default();
+        let address = parse_address_u64(&device.address);
+        let fresh = |map: &HashMap<u64, sample::BluetoothSample>, ttl| {
+            let sample = map.get(&address?)?;
+            (now.saturating_duration_since(sample.measured_at) < ttl)
+                .then(|| (sample.battery.clone(), sample.measured_at))
+        };
+        let reading = fresh(&soundcore, rfcomm::SAMPLE_LIFETIME)
+            .or_else(|| fresh(&mdr, rfcomm::SAMPLE_LIFETIME))
+            .or_else(|| fresh(&airpods, airpods::SAMPLE_LIFETIME));
+        let (battery, battery_at) = if let Some((battery, measured_at)) = reading {
             (Some(battery), Some(measured_at))
         } else if let Some(level) = batteries.get(&device.address).copied() {
             (
-                Some(Battery {
-                    percent: Some(level),
-                    estimated_percent: None,
-                    charging: None,
-                    voltage_mv: None,
-                    approximate: false,
-                    level: None,
-                }),
+                Some(Battery::reported(level)),
                 battery_times.get(&device.address).copied(),
             )
         } else if target.family == DeviceFamily::Headset {
@@ -1737,17 +1502,10 @@ fn poll_with_all_protocols(
         snapshots.push(Snapshot {
             target,
             battery,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
             connected: true,
             battery_at,
             battery_unavailable,
         });
     }
-    Ok(Poll {
-        snapshots,
-        present_channels: Some(present),
-        ..Default::default()
-    })
+    Ok(snapshots)
 }

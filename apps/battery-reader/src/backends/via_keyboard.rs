@@ -164,7 +164,7 @@ fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::ViaKeyboard || t.address != 0 || !raw_hid_endpoint(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -172,23 +172,7 @@ fn read_with(
     let pct = parse_percent(&response).ok_or(UNAVAILABLE)?;
     let mut out = target(i);
     out.verified_identity = true;
-    Ok(Snapshot {
-        target: out,
-        battery: Some(Battery {
-            percent: Some(pct),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(out, Battery::reported(pct)))
 }
 
 impl DeviceBackend for ViaKeyboard {
@@ -202,8 +186,8 @@ impl DeviceBackend for ViaKeyboard {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::ViaKeyboard || t.address != 0 || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
@@ -215,9 +199,8 @@ impl DeviceBackend for ViaKeyboard {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(i)?;
         let result = read_with(t, |req| {
-            let started = Instant::now();
             let mut remaining = 16usize;
-            let response = device.transact_with_input_report(req, 0, TIMEOUT_MS, |r| {
+            device.transact_with_input_report(req, 0, TIMEOUT_MS, |r| {
                 remaining -= 1;
                 let matched = (r.len() >= 3
                     && r[0] == CMD_CUSTOM_GET
@@ -225,23 +208,7 @@ impl DeviceBackend for ViaKeyboard {
                     && r[2] == VALUE_BATTERY)
                     || r.first().copied() == Some(CMD_UNHANDLED);
                 matched || remaining == 0
-            });
-            trace::record(
-                i,
-                BackendId::ViaKeyboard,
-                "query-battery",
-                0,
-                CMD_CUSTOM_GET,
-                req.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                match response.as_deref() {
-                    Some(r) if parse_percent(r).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            response
+            })
         });
         if result.is_ok() {
             clear_negative(&i.path);

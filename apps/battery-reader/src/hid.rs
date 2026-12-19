@@ -70,90 +70,9 @@ pub struct EnumerateReport {
     pub skipped: Vec<Skipped>,
 }
 
-pub struct GroupedEnumerateReport {
-    pub report: EnumerateReport,
-    pub physical_groups: std::collections::BTreeMap<String, String>,
-}
-
-pub fn enumerate(hid: &HidApi) -> Result<Vec<HidInterface>, String> {
-    Ok(enumerate_report(hid)?.interfaces)
-}
-
-pub fn enumerate_report(hid: &HidApi) -> Result<EnumerateReport, String> {
-    let mut report = enumerate_all_report(hid)?;
-    report
-        .interfaces
-        .retain(|iface| iface.vendor_id == VID_ASUS);
-    Ok(report)
-}
-
 /// 只读描述符枚举，品牌协议决定后续可用的控制接口。
-pub fn enumerate_all_report(hid: &HidApi) -> Result<EnumerateReport, String> {
-    enumerate_all_report_with(hid, |_, _| {})
-}
-
-pub fn enumerate_all_grouped_report(hid: &HidApi) -> Result<GroupedEnumerateReport, String> {
-    let mut instances = std::collections::BTreeMap::new();
-    let report = enumerate_all_report_with(hid, |path, instance| {
-        instances.insert(path.to_ascii_lowercase(), instance);
-    })?;
-    Ok(group_report_with(
-        report,
-        &instances,
-        |instance, vendor_id, product_id| {
-            usb_physical_group_with(
-                instance,
-                vendor_id,
-                product_id,
-                |node| {
-                    let identity = device_instance_id(node)?;
-                    usb_ancestor_matches(&identity, vendor_id, product_id).then_some(identity)
-                },
-                parent_instance,
-            )
-        },
-    ))
-}
-
-fn group_report_with(
-    report: EnumerateReport,
-    instances: &std::collections::BTreeMap<String, u32>,
-    mut physical_group: impl FnMut(u32, u16, u16) -> Option<String>,
-) -> GroupedEnumerateReport {
-    let mut physical_groups = std::collections::BTreeMap::new();
-    let paths = report
-        .interfaces
-        .iter()
-        .map(|interface| {
-            (
-                &interface.path,
-                (Some(interface.vendor_id), Some(interface.product_id)),
-            )
-        })
-        .chain(
-            report
-                .skipped
-                .iter()
-                .map(|skipped| (&skipped.path, path_ids(&skipped.path))),
-        );
-    for (path, (vendor_id, product_id)) in paths {
-        let path = path.to_ascii_lowercase();
-        let Some(&instance) = instances.get(&path) else {
-            continue;
-        };
-        let (Some(vendor_id), Some(product_id)) = (vendor_id, product_id) else {
-            continue;
-        };
-        if let Some(group) =
-            physical_group(instance, vendor_id, product_id).filter(|group| !group.is_empty())
-        {
-            physical_groups.insert(path, group.to_ascii_lowercase());
-        }
-    }
-    GroupedEnumerateReport {
-        report,
-        physical_groups,
-    }
+pub fn enumerate_all_report(_: &HidApi) -> Result<EnumerateReport, String> {
+    crate::catalog::report(|_, _| {})
 }
 
 pub(crate) fn path_ids(value: &str) -> (Option<u16>, Option<u16>) {
@@ -178,13 +97,6 @@ pub(crate) fn path_ids(value: &str) -> (Option<u16>, Option<u16>) {
         u16::from_str_radix(value, 16).ok()
     };
     (field("vid_"), field("pid_"))
-}
-
-fn enumerate_all_report_with(
-    hid: &HidApi,
-    mut devnode: impl FnMut(&str, u32),
-) -> Result<EnumerateReport, String> {
-    crate::catalog::report(devnode)
 }
 
 fn usb_physical_group(instance: u32, interface: &HidInterface) -> Option<String> {
@@ -213,25 +125,6 @@ fn parent_instance(instance: u32) -> Option<u32> {
     use winapi::um::cfgmgr32::{CM_Get_Parent, CR_SUCCESS};
     let mut parent = 0;
     (unsafe { CM_Get_Parent(&mut parent, instance, 0) } == CR_SUCCESS).then_some(parent)
-}
-
-fn usb_ancestor_matches(identity: &str, vendor_id: u16, product_id: u16) -> bool {
-    let identity = identity.to_ascii_lowercase();
-    let parts: Vec<_> = identity.split('\\').collect();
-    if parts.len() != 3 || parts[2].is_empty() || identity.contains('\0') {
-        return false;
-    }
-    let expected = format!("vid_{vendor_id:04x}&pid_{product_id:04x}");
-    match parts[0] {
-        "hid" => true,
-        "usb" if parts[1] == expected => true,
-        "usb" => parts[1]
-            .strip_prefix(&format!("{expected}&mi_"))
-            .is_some_and(|suffix| {
-                suffix.len() == 2 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-            }),
-        _ => false,
-    }
 }
 
 fn usb_physical_group_with(
@@ -296,9 +189,7 @@ pub fn query_report(
         }
         return None;
     }
-    let result = query_report_captured(iface, report_id, feature, |report| {
-        query_report_transfer(handle, event, report, feature, timeout_ms)
-    });
+    let result = query_report_with_handles(handle, event, length, report_id, feature, timeout_ms);
     unsafe {
         CloseHandle(event);
         CloseHandle(handle);
@@ -322,50 +213,9 @@ pub(crate) fn query_report_with_handles(
     {
         return None;
     }
-    query_report_with(
-        length,
-        report_id,
-        |report| query_report_transfer(handle, event, report, feature, timeout_ms),
-        |_, _| {},
-    )
-}
-
-fn query_report_captured(
-    iface: &HidInterface,
-    report_id: u8,
-    feature: bool,
-    transfer: impl FnOnce(&mut [u8]) -> Option<usize>,
-) -> Option<Vec<u8>> {
-    let length = usize::from(if feature {
-        iface.feature_len
-    } else {
-        iface.input_len
-    });
-    query_report_with(length, report_id, transfer, |report, returned| {
-        capture_control_result(
-            &iface.path,
-            if feature { "get-feature" } else { "get-input" },
-            report,
-            returned,
-            report_id == 0,
-        );
-    })
-}
-
-fn query_report_with(
-    length: usize,
-    report_id: u8,
-    transfer: impl FnOnce(&mut [u8]) -> Option<usize>,
-    observe: impl FnOnce(&[u8], Option<usize>),
-) -> Option<Vec<u8>> {
-    if length == 0 {
-        return None;
-    }
     let mut report = vec![0u8; length];
     report[0] = report_id;
-    let result = transfer(&mut report);
-    observe(&report, result);
-    let returned = result?;
+    let returned = query_report_transfer(handle, event, &mut report, feature, timeout_ms)?;
     if returned == 0 || returned > length || report[0] != report_id {
         return None;
     }
@@ -374,21 +224,6 @@ fn query_report_with(
         .min(length);
     report.truncate(actual);
     Some(report)
-}
-
-pub(crate) fn capture_control_result(
-    path: &str,
-    api: &'static str,
-    report: &[u8],
-    returned: Option<usize>,
-    unnumbered: bool,
-) {
-    let actual = returned.filter(|count| *count > 0).map_or(0, |count| {
-        count
-            .saturating_add(usize::from(unnumbered))
-            .min(report.len())
-    });
-    crate::capture::record(path, api, &report[..actual], returned.is_some());
 }
 
 fn query_report_transfer(
@@ -441,7 +276,6 @@ fn query_report_transfer(
 
 /// 一个已打开的命令通道。读写分别使用可取消的 overlapped 句柄。
 pub struct HidDevice {
-    capture_path: String,
     usb_id: (u16, u16),
     /// 写句柄，用于 WriteFile 或 HID Output Report 控制传输。
     write_handle: Handle,
@@ -463,8 +297,6 @@ pub struct HidDevice {
     out_len: u16,
     /// 只有带 GENERIC_WRITE 打开成功时才允许写
     pub writable: bool,
-    pub product: String,
-    pub serial: String,
 }
 
 impl HidDevice {
@@ -544,41 +376,7 @@ impl HidDevice {
         if armed && (self.in_len == 0 || !self.start_read(self.in_len as usize)) {
             return None;
         }
-        self.write_ov = Overlapped {
-            h_event: self.write_event,
-            ..Default::default()
-        };
-        let mut written = 0;
-        let ok = unsafe {
-            if control {
-                DeviceIoControl(
-                    self.write_handle,
-                    winapi::shared::hidclass::IOCTL_HID_SET_OUTPUT_REPORT,
-                    padded.as_mut_ptr().cast(),
-                    padded.len() as u32,
-                    core::ptr::null_mut(),
-                    0,
-                    &mut written,
-                    &mut self.write_ov,
-                )
-            } else {
-                WriteFile(
-                    self.write_handle,
-                    padded.as_ptr().cast(),
-                    padded.len() as u32,
-                    &mut written,
-                    &mut self.write_ov,
-                )
-            }
-        };
-        // SET_OUTPUT_REPORT 成功可以返回零字节；WriteFile 仍要求实际写入。
-        let success = self.finish_output(ok, written, timeout_ms, control);
-        crate::capture::record(
-            &self.capture_path,
-            if control { "set-output" } else { "write" },
-            &padded,
-            success,
-        );
+        let success = self.send_padded(&mut padded, timeout_ms, control);
         if !success {
             if armed {
                 let _ = self.finish_read(0);
@@ -622,6 +420,10 @@ impl HidDevice {
         self.drain();
         let mut padded = vec![0; self.out_len as usize];
         padded[..packet.len()].copy_from_slice(packet);
+        self.send_padded(&mut padded, timeout_ms, control)
+    }
+
+    fn send_padded(&mut self, padded: &mut [u8], timeout_ms: u32, control: bool) -> bool {
         self.write_ov = Overlapped {
             h_event: self.write_event,
             ..Default::default()
@@ -649,14 +451,8 @@ impl HidDevice {
                 )
             }
         };
-        let success = self.finish_output(ok, written, timeout_ms, control);
-        crate::capture::record(
-            &self.capture_path,
-            if control { "set-output" } else { "write" },
-            &padded,
-            success,
-        );
-        success
+        // SET_OUTPUT_REPORT 成功可以返回零字节；WriteFile 仍要求实际写入。
+        self.finish_output(ok, written, timeout_ms, control)
     }
 
     /// 标准 Input report 的被动读取，不向键盘或鼠标发送私有命令。
@@ -777,7 +573,6 @@ impl HidDevice {
 
         Ok(HidDevice {
             usb_id: (iface.vendor_id, iface.product_id),
-            capture_path: iface.path.clone(),
             write_handle,
             write_event,
             write_ov: Overlapped {
@@ -804,8 +599,6 @@ impl HidDevice {
                 64
             },
             writable,
-            product: iface.product.clone(),
-            serial: iface.serial.clone(),
         })
     }
 
@@ -867,12 +660,6 @@ impl HidDevice {
     }
 
     fn finish_read_checked(&mut self, timeout_ms: u32) -> Result<Option<Vec<u8>>, ()> {
-        let result = self.finish_read_result(timeout_ms);
-        capture_input_result(&self.capture_path, timeout_ms, &result);
-        result
-    }
-
-    fn finish_read_result(&mut self, timeout_ms: u32) -> Result<Option<Vec<u8>>, ()> {
         if self.read_completed_sync {
             let n = self.sync_read_len as usize;
             if n == 0 || n > self.read_buf.len() {
@@ -914,10 +701,6 @@ impl HidDevice {
     ///
     /// 写句柄是 overlapped 打开的，所以驱动卡住时能把控制权抢回来——以前用同步
     /// 句柄写，`WriteFile` 没有超时，设备一挂就把整个刷新线程钉死。
-    fn finish_write(&mut self, ok: i32, written: u32, timeout_ms: u32) -> bool {
-        self.finish_output(ok, written, timeout_ms, false)
-    }
-
     fn finish_output(&mut self, ok: i32, written: u32, timeout_ms: u32, control: bool) -> bool {
         if ok != 0 {
             return control || written > 0;
@@ -981,23 +764,7 @@ impl HidDevice {
             }
         }
 
-        self.write_ov = Overlapped {
-            h_event: self.write_event,
-            ..Default::default()
-        };
-        let mut written: u32 = 0;
-        let ok = unsafe {
-            WriteFile(
-                self.write_handle,
-                pkt.as_ptr() as *const c_void,
-                pkt.len() as u32,
-                &mut written,
-                &mut self.write_ov,
-            )
-        };
-        let success = self.finish_write(ok, written, timeout_ms);
-        crate::capture::record(&self.capture_path, "write", &pkt, success);
-        if !success {
+        if !self.send_padded(&mut pkt, timeout_ms, false) {
             return Err(());
         }
 
@@ -1034,7 +801,7 @@ impl HidDevice {
 /// - `<cmd> <sub> ...` —— 省略 report id 的正常应答，补一个 rid
 ///
 /// 否定应答必须显式放行：它的第二字节是 `0xFF` 而不是 `cmd`，只比 cmd/sub 会把它
-/// 当「其它帧」丢掉，于是 proto/snapshot/ops/cli 里所有 `is_nak` 判定都不可达，
+/// 当「其它帧」丢掉，于是上层所有 `is_nak` 判定都不可达，
 /// 设备明确拒绝会被误报成「鼠标无应答」并白等满一次超时。
 fn align_reply(report_id: u8, cmd: u8, sub: u8, r: &[u8]) -> Option<Vec<u8>> {
     if r.len() >= 3 && r[0] == report_id && r[1] == cmd && r[2] == sub {
@@ -1052,15 +819,6 @@ fn align_reply(report_id: u8, cmd: u8, sub: u8, r: &[u8]) -> Option<Vec<u8>> {
         return Some(m);
     }
     None
-}
-
-fn capture_input_result(path: &str, timeout_ms: u32, result: &Result<Option<Vec<u8>>, ()>) {
-    match result {
-        Ok(Some(frame)) => crate::capture::record(path, "input", frame, true),
-        Err(()) => crate::capture::record(path, "input", &[], false),
-        Ok(None) if timeout_ms > 0 => crate::capture::record(path, "input-timeout", &[], false),
-        Ok(None) => (),
-    }
 }
 
 impl Drop for HidDevice {
@@ -1086,18 +844,8 @@ impl Drop for HidDevice {
 /// 已建立的命令通道连接。
 #[derive(Clone)]
 pub struct Link {
-    /// 人类可读的模式：Wired / Wireless24G
-    pub mode: String,
     pub report_id: u8,
-    pub read_only: bool,
     pub iface: HidInterface,
-    /// 同一物理设备的接口；无法确认分组时仅保留当前接口。
-    pub all_interfaces: Vec<HidInterface>,
-}
-
-pub struct LinkScan {
-    pub links: Vec<Link>,
-    pub present_channels: std::collections::BTreeSet<String>,
 }
 
 impl Link {
@@ -1141,31 +889,30 @@ fn is_command_page(page: u16) -> bool {
 ///
 /// 优先有线（PID != 接收器 && usage page == 0xFF01），
 /// 否则走接收器：用 `A0 00` 读配对表，从里面找出鼠标的 report id。
-pub fn open_links(hid: &HidApi) -> Result<Vec<Link>, String> {
+pub fn open_links(_: &HidApi) -> Result<Vec<Link>, String> {
     static LINKS: std::sync::OnceLock<Result<Vec<Link>, String>> = std::sync::OnceLock::new();
-    LINKS
-        .get_or_init(|| scan_links(hid).map(|s| s.links))
-        .clone()
+    LINKS.get_or_init(scan_links).clone()
 }
 
-pub fn scan_links(hid: &HidApi) -> Result<LinkScan, String> {
-    scan_links_with_discovery(hid, |_, _| {})
-}
-
-pub fn scan_links_with_discovery(
-    hid: &HidApi,
-    discovered: impl FnMut(&EnumerateReport, &std::collections::BTreeMap<String, String>),
-) -> Result<LinkScan, String> {
+fn scan_links() -> Result<Vec<Link>, String> {
     let mut instances = std::collections::BTreeMap::new();
-    let mut report = enumerate_all_report_with(hid, |path, instance| {
+    let mut report = crate::catalog::report(|path, instance| {
         instances.insert(path.to_string(), instance);
     })?;
     report
         .interfaces
         .retain(|interface| interface.vendor_id == VID_ASUS);
-    scan_links_observed_with(
+    let physical = report
+        .interfaces
+        .iter()
+        .filter_map(|interface| {
+            let group = usb_physical_group(*instances.get(&interface.path)?, interface)?;
+            Some((interface.path.to_ascii_lowercase(), group))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    discover_links_with(
         report,
-        |interface| usb_physical_group(*instances.get(&interface.path)?, interface),
+        |interface| physical.get(&interface.path.to_ascii_lowercase()).cloned(),
         |iface| {
             let mut device = HidDevice::open(iface).ok()?;
             [1, 0].into_iter().find(|&report_id| {
@@ -1180,53 +927,7 @@ pub fn scan_links_with_discovery(
             let mut device = HidDevice::open(iface).map_err(|_| ())?;
             device.xfer_checked(1, 0xA0, 0x00, &[], 2500)
         },
-        discovered,
     )
-}
-
-fn scan_links_observed_with(
-    report: EnumerateReport,
-    mut physical_group: impl FnMut(&HidInterface) -> Option<String>,
-    wired_report_id: impl FnMut(&HidInterface) -> Option<u8>,
-    pairing_table: impl FnMut(&HidInterface) -> Result<Option<Vec<u8>>, ()>,
-    mut discovered: impl FnMut(&EnumerateReport, &std::collections::BTreeMap<String, String>),
-) -> Result<LinkScan, String> {
-    let groups = report
-        .interfaces
-        .iter()
-        .filter_map(|interface| {
-            physical_group(interface)
-                .filter(|group| !group.is_empty())
-                .map(|group| {
-                    (
-                        interface.path.to_ascii_lowercase(),
-                        group.to_ascii_lowercase(),
-                    )
-                })
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    discovered(&report, &groups);
-    let present_channels = report
-        .interfaces
-        .iter()
-        .map(|interface| interface.path.to_ascii_lowercase())
-        .chain(
-            report
-                .skipped
-                .iter()
-                .map(|skipped| skipped.path.to_ascii_lowercase()),
-        )
-        .collect();
-    let links = discover_links_with(
-        report,
-        |interface| groups.get(&interface.path.to_ascii_lowercase()).cloned(),
-        wired_report_id,
-        pairing_table,
-    )?;
-    Ok(LinkScan {
-        links,
-        present_channels,
-    })
 }
 
 fn discover_links_with(
@@ -1264,11 +965,8 @@ fn discover_links_with(
             }
             if let Some(report_id) = wired_report_id(iface) {
                 links.push(Link {
-                    mode: "Wired".into(),
                     report_id,
-                    read_only: false,
                     iface: iface.clone(),
-                    all_interfaces: interfaces.clone(),
                 });
             }
         }
@@ -1298,14 +996,14 @@ fn discover_links_with(
             [mouse] => *mouse,
             _ => continue,
         };
-        let (report_id, read_only) = match pairing_table(control) {
+        let report_id = match pairing_table(control) {
             Ok(Some(scan)) => {
                 let Some(report_id) =
                     parse_pairing_table(&scan, &[PID_MOUSE_WIRELESS, PID_MOUSE_WIRED])
                 else {
                     continue;
                 };
-                (report_id, false)
+                report_id
             }
             Ok(None)
                 if group.2
@@ -1313,16 +1011,13 @@ fn discover_links_with(
                     && control.product_id == PID_DONGLE
                     && mice.len() == 1 =>
             {
-                (3, true)
+                3
             }
             _ => continue,
         };
         links.push(Link {
-            mode: "Wireless24G".into(),
             report_id,
-            read_only,
             iface: iface.clone(),
-            all_interfaces: interfaces.clone(),
         });
     }
     Ok(links)

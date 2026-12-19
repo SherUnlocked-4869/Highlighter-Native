@@ -1,6 +1,7 @@
 //! Apple AirPods / Beats 被动 BLE 邻近配对电量解析（0x004C / type 0x07）。
 //! 仅被动监听已连接 Apple 音频设备的 BLE 广播，不发送任何数据、不安装内核驱动。
 //! 协议依据见 docs/PROTOCOLS.md。
+use super::sample::BluetoothSample;
 use crate::device::Battery;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -79,55 +80,6 @@ impl Reading {
             approximate: true,
             level: None,
         })
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Sample {
-    reading: Reading,
-    pub measured_at: Instant,
-}
-
-impl Sample {
-    pub fn battery(&self) -> Option<Battery> {
-        self.reading.battery()
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Outcome {
-    pub sample: Option<Sample>,
-    pub status: &'static str,
-}
-
-impl Outcome {
-    pub fn detail(&self) -> String {
-        let Some(sample) = &self.sample else {
-            return format!("status={}", self.status);
-        };
-        let fmt = |v: Option<Level>| {
-            v.map_or_else(
-                || "unknown".into(),
-                |l| format!("{};charging={}", l.percent, l.charging),
-            )
-        };
-        if sample.reading.single {
-            format!(
-                "status={}; model={:04x}; main={}",
-                self.status,
-                sample.reading.model,
-                fmt(sample.reading.left)
-            )
-        } else {
-            format!(
-                "status={}; model={:04x}; left={}; right={}; case={}",
-                self.status,
-                sample.reading.model,
-                fmt(sample.reading.left),
-                fmt(sample.reading.right),
-                fmt(sample.reading.case)
-            )
-        }
     }
 }
 
@@ -246,7 +198,7 @@ fn insert_bounded(map: &mut HashMap<u64, Advert>, addr: u64, advert: Advert, now
 }
 
 /// 合并同一副耳机近期各侧（左耳/右耳/充电盒）广播，并用 RSSI 过滤较远的其它耳机。
-fn combine(adverts: &[Advert], now: Instant) -> Option<Sample> {
+fn combine(adverts: &[Advert], now: Instant) -> Option<BluetoothSample> {
     let valid: Vec<&Advert> = adverts
         .iter()
         .filter(|a| now.saturating_duration_since(a.at) < SAMPLE_LIFETIME && a.rssi >= MIN_RSSI_DBM)
@@ -278,8 +230,8 @@ fn combine(adverts: &[Advert], now: Instant) -> Option<Sample> {
             right: None,
             case: None,
         };
-        return reading.battery().is_some().then_some(Sample {
-            reading,
+        return Some(BluetoothSample {
+            battery: reading.battery()?,
             measured_at: best.at,
         });
     }
@@ -299,7 +251,7 @@ fn combine(adverts: &[Advert], now: Instant) -> Option<Sample> {
         right: right_adv.and_then(|a| a.right),
         case: case_adv.and_then(|a| a.case),
     };
-    reading.battery()?;
+    let battery = reading.battery()?;
     // 主电量取较弱一侧的真实观测时间，不因另一侧或充电盒续期旧电量。
     let measured_at = [
         left_adv.and_then(|a| a.left.map(|l| (l.percent, a.at))),
@@ -309,8 +261,8 @@ fn combine(adverts: &[Advert], now: Instant) -> Option<Sample> {
     .flatten()
     .min_by_key(|&(percent, _)| percent)
     .map(|(_, at)| at)?;
-    Some(Sample {
-        reading,
+    Some(BluetoothSample {
+        battery,
         measured_at,
     })
 }
@@ -327,17 +279,11 @@ fn evaluate(
     requests: &[Request],
     adverts: &HashMap<u64, Advert>,
     now: Instant,
-) -> HashMap<u64, Outcome> {
+) -> HashMap<u64, BluetoothSample> {
     let mut out = HashMap::new();
     for req in requests {
         if is_ambiguous(req, requests) {
-            out.insert(
-                req.address,
-                Outcome {
-                    sample: None,
-                    status: "ambiguous_pair",
-                },
-            );
+            out.remove(&req.address);
             continue;
         }
         let matched: Vec<Advert> = adverts
@@ -345,17 +291,11 @@ fn evaluate(
             .filter(|a| req.pid.is_none_or(|pid| a.model == pid))
             .copied()
             .collect();
-        let outcome = match combine(&matched, now) {
-            Some(sample) => Outcome {
-                sample: Some(sample),
-                status: "sample",
-            },
-            None => Outcome {
-                sample: None,
-                status: "listening",
-            },
-        };
-        out.insert(req.address, outcome);
+        if let Some(sample) = combine(&matched, now) {
+            out.insert(req.address, sample);
+        } else {
+            out.remove(&req.address);
+        }
     }
     out
 }
@@ -376,7 +316,7 @@ fn on_advert(addr: u64, rssi: i32, data: &[u8]) {
 }
 
 mod watcher {
-    use super::{on_advert, APPLE_COMPANY_ID};
+    use super::{APPLE_COMPANY_ID, on_advert};
     use std::sync::{Mutex, OnceLock};
     use windows::Devices::Bluetooth::Advertisement::{
         BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
@@ -479,7 +419,7 @@ mod watcher {
     }
 }
 
-pub(super) fn poll(requests: &[Request]) -> HashMap<u64, Outcome> {
+pub(super) fn poll(requests: &[Request]) -> HashMap<u64, BluetoothSample> {
     if requests.is_empty() {
         watcher::stop();
         if let Ok(mut cache) = adverts_cache().lock() {
@@ -488,18 +428,7 @@ pub(super) fn poll(requests: &[Request]) -> HashMap<u64, Outcome> {
         return HashMap::new();
     }
     if !watcher::ensure_started() {
-        return requests
-            .iter()
-            .map(|r| {
-                (
-                    r.address,
-                    Outcome {
-                        sample: None,
-                        status: "watcher_unavailable",
-                    },
-                )
-            })
-            .collect();
+        return HashMap::new();
     }
     let now = Instant::now();
     let Ok(mut cache) = adverts_cache().lock() else {

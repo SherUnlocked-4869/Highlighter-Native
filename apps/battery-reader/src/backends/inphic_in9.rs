@@ -76,9 +76,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::InphicIn9
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 #[derive(Default)]
@@ -172,14 +171,7 @@ fn battery(frame: &[u8]) -> Option<Battery> {
         (0, 1) => return None,
         _ => (None, None),
     };
-    Some(Battery {
-        percent,
-        charging,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(percent, charging))
 }
 
 trait Transport {
@@ -243,23 +235,6 @@ fn read_sample(
         .ok()
         .and_then(|frame| battery(frame))
         .filter(|_| measured < deadline);
-    trace::record(
-        interface,
-        BackendId::InphicIn9,
-        "query-battery",
-        u16::from(REPORT_ID),
-        1,
-        usize::from(LENGTH),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if sample.is_some() {
-            trace::Outcome::Ok
-        } else if response.is_ok() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     remaining(deadline, measured)?;
     Ok(sample.map(|battery| Snapshot {
         target: target(interface),
@@ -267,9 +242,6 @@ fn read_sample(
         battery: Some(battery),
         battery_at: Some(measured),
         connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }))
 }
 
@@ -285,24 +257,7 @@ fn query_with(
         }
         let timeout = remaining(deadline, transport.now())?;
         let packet = request(schedule.next_sequence()).ok_or(UNAVAILABLE)?;
-        let started = transport.now();
-        let sent = transport.send(&packet, timeout);
-        trace::record(
-            interface,
-            BackendId::InphicIn9,
-            "refresh-battery",
-            u16::from(REPORT_ID),
-            1,
-            packet.len(),
-            0,
-            started,
-            if sent.is_ok() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        sent?;
+        transport.send(&packet, timeout)?;
         settle(transport, deadline, 30)?;
         if let Some(sample) = read_sample(interface, transport, deadline)? {
             return Ok(sample);
@@ -317,17 +272,6 @@ fn query_with(
     Err(UNAVAILABLE.into())
 }
 
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
-}
-
 fn read_with(
     original: &Target,
     interfaces: &[HidInterface],
@@ -339,7 +283,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|interface| {
@@ -391,12 +335,15 @@ impl DeviceBackend for InphicIn9 {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retain_present(interfaces);
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         let deadline = Instant::now() + ROUND_BUDGET;
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());

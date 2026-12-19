@@ -2,7 +2,6 @@
 //! The shared USB ID does not identify a brand or a particular keyboard model.
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct VgnKeyboard;
 const QUERY_TIMEOUT_MS: u32 = 2_500;
@@ -20,20 +19,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -68,14 +54,7 @@ fn battery(reply: &[u8]) -> Option<Battery> {
     }
     // No established charging field or response checksum. An all-zero payload
     // is a query echo, not evidence of an empty battery.
-    Some(Battery {
-        percent: Some(reply[8]),
-        estimated_percent: None,
-        charging: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(reply[8]))
 }
 
 fn read_with(
@@ -83,34 +62,26 @@ fn read_with(
     mut exchange: impl FnMut(&[u8], u32) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     let fail = || crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
-    if !control(target.hid()?) {
+    if !control(&target.interface) {
         return Err(fail());
     }
     let reply = exchange(&request(), QUERY_TIMEOUT_MS).ok_or_else(fail)?;
     let battery = battery(&reply).ok_or_else(fail)?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for VgnKeyboard {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -118,29 +89,7 @@ impl DeviceBackend for VgnKeyboard {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(interface)?;
         read_with(target, |request, timeout| {
-            let started = Instant::now();
-            let response = device.transact(request, timeout, |r| battery(r).is_some() || asleep(r));
-            let sleep = response.as_deref().is_some_and(asleep);
-            trace::record(
-                interface,
-                BackendId::VgnKeyboard,
-                if sleep {
-                    "query-battery-asleep"
-                } else {
-                    "query-battery"
-                },
-                4,
-                0x1a,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() && !sleep {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            device.transact(request, timeout, |r| battery(r).is_some() || asleep(r))
         })
     }
 }

@@ -133,9 +133,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::Zowie
         && original.address == 0
-        && original.hid().is_ok_and(|iface| {
-            (dw_output(iface) || cw_control(iface)) && original.key == target(iface).key
-        })
+        && (dw_output(&original.interface) || cw_control(&original.interface))
+        && original.key == target(&original.interface).key
 }
 
 fn discover_with(
@@ -294,9 +293,6 @@ fn snapshot(
         battery_at: measured_at,
         battery_unavailable: !connected,
         connected,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -356,26 +352,8 @@ fn query_dw_with(
         return Err(UNAVAILABLE.into());
     }
     let packet = dw_request();
-    let started = Instant::now();
     let reply = write_and_read(&packet);
     let parsed = reply.as_deref().and_then(parse_dw_voltage_mv);
-    trace::record(
-        cmd_iface,
-        BackendId::Zowie,
-        "query",
-        0,
-        DW_OUT_REPORT,
-        packet.len(),
-        reply.as_ref().map_or(0, Vec::len),
-        started,
-        if parsed.is_some() {
-            trace::Outcome::Ok
-        } else if reply.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     let Some(mv) = parsed else {
         if reply.is_none() {
             state.backoff_until.insert(key, now + SILENT_BACKOFF);
@@ -393,26 +371,8 @@ fn query_cw_with(
     mut exchange: impl FnMut(&[u8], u32) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     let packet = cw_request();
-    let started = Instant::now();
     let reply = exchange(&packet, CW_TIMEOUT_MS);
     let parsed = reply.as_deref().and_then(|r| parse_cw_reply(&packet, r));
-    trace::record(
-        iface,
-        BackendId::Zowie,
-        "query",
-        0,
-        0xa5,
-        packet.len(),
-        reply.as_ref().map_or(0, Vec::len),
-        started,
-        if parsed.is_some() {
-            trace::Outcome::Ok
-        } else if reply.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     let Some((mv, exact)) = parsed else {
         return Err(UNAVAILABLE.into());
     };
@@ -430,12 +390,12 @@ impl DeviceBackend for Zowie {
         ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
         }
         let interfaces = enumeration::scan(api)?.interfaces;
-        let orig_path = &original.hid()?.path;
+        let orig_path = &original.interface.path;
         let iface = interfaces
             .iter()
             .find(|i| i.path.eq_ignore_ascii_case(orig_path))

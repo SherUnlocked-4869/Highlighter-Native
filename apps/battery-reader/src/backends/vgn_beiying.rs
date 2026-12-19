@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct VgnBeiying;
 
@@ -110,14 +109,10 @@ fn battery(reply: &[u8], selected: Model) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(reply[5]),
-        estimated_percent: None,
-        charging: selected.charging_known.then_some(reply[6] & 0x10 != 0),
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(
+        Some(reply[5]),
+        selected.charging_known.then_some(reply[6] & 0x10 != 0),
+    ))
 }
 
 fn target(interface: &HidInterface) -> Option<Target> {
@@ -133,19 +128,10 @@ fn read_with(
     mut exchange: impl FnMut(&[u8], u32) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     let fail = || crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
-    let selected = model(target.hid()?).ok_or_else(fail)?;
+    let selected = model(&target.interface).ok_or_else(fail)?;
     let reply = exchange(&request(), QUERY_TIMEOUT_MS).ok_or_else(fail)?;
     let battery = battery(&reply, selected).ok_or_else(fail)?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for VgnBeiying {
@@ -157,8 +143,8 @@ impl DeviceBackend for VgnBeiying {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::VgnBeiying || !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -166,25 +152,9 @@ impl DeviceBackend for VgnBeiying {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut device = HidDevice::open(interface)?;
         read_with(target, |request, timeout| {
-            let started = Instant::now();
             let selected = model(interface)?;
             let response =
                 device.transact(request, timeout, |reply| battery(reply, selected).is_some());
-            trace::record(
-                interface,
-                BackendId::VgnBeiying,
-                "query-battery",
-                0x13,
-                0x4a,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
             response
         })
     }

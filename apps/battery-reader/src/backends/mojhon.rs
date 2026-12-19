@@ -80,19 +80,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other) && receiver_group(other) == receiver_group(interface)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, receiver_group)
 }
 
 fn descriptor_gate(
@@ -125,20 +113,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::Mojhon
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
@@ -205,18 +181,14 @@ fn battery(response: &[u8]) -> Option<Battery> {
     if payload.len() != 2 || payload[0] > 100 {
         return None;
     }
-    Some(Battery {
-        percent: Some(payload[0]),
-        estimated_percent: None,
-        approximate: false,
-        charging: match payload[1] {
+    Some(Battery::reading(
+        Some(payload[0]),
+        match payload[1] {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        voltage_mv: None,
-        level: None,
-    })
+    ))
 }
 
 fn matches_reply(packet: &[u8], response: &[u8]) -> bool {
@@ -307,25 +279,6 @@ fn exchange_with(
     response.or(invalid)
 }
 
-fn outcome(register: u8, response: Option<&[u8]>, valid: bool) -> trace::Outcome {
-    if !valid {
-        return if response.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        };
-    }
-    if register == IDENTITY
-        && response
-            .and_then(identity)
-            .is_some_and(|identity| identity.mark == Mark::Dongle)
-    {
-        trace::Outcome::Offline
-    } else {
-        trace::Outcome::Ok
-    }
-}
-
 fn snapshot(interface: &HidInterface, sample: Option<(Battery, Instant)>) -> Snapshot {
     let mut target = target(interface);
     target.name = if crate::i18n::english() {
@@ -343,9 +296,6 @@ fn snapshot(interface: &HidInterface, sample: Option<(Battery, Instant)>) -> Sna
         battery_at,
         connected,
         battery_unavailable: !connected,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -367,18 +317,6 @@ fn query_with(
             && response
                 .as_deref()
                 .is_some_and(|response| matches_reply(&packet, response));
-        trace::record_sample(
-            interface,
-            BackendId::Mojhon,
-            "query",
-            0,
-            register,
-            packet.len(),
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            outcome(register, response.as_deref(), valid),
-            (valid && register == POWER).then_some(received),
-        );
         response
             .filter(|_| valid)
             .map(|response| (response, received))
@@ -414,7 +352,7 @@ fn read_with(
     if !valid_target(original) || remaining(deadline, now()).is_none() {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|interface| {
@@ -445,12 +383,15 @@ fn read_with(
 
 impl DeviceBackend for Mojhon {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         let deadline = Instant::now() + ROUND_BUDGET;
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());

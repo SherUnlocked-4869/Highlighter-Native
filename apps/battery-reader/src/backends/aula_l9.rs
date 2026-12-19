@@ -26,21 +26,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(interface)
-                                == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -66,20 +52,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::AulaL9
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 fn request(interface: &HidInterface) -> Vec<u8> {
@@ -96,18 +70,14 @@ fn battery(interface: &HidInterface, response: &[u8]) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(response[18]),
-        estimated_percent: None,
-        approximate: false,
-        charging: match response[17] {
+    Some(Battery::reading(
+        Some(response[18]),
+        match response[17] {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        voltage_mv: None,
-        level: None,
-    })
+    ))
 }
 
 fn exchange_with(
@@ -147,33 +117,11 @@ fn query_with(
         .as_deref()
         .and_then(|frame| battery(interface, frame))
         .filter(|_| measured < deadline);
-    trace::record(
-        interface,
-        BackendId::AulaL9,
-        "query-battery",
-        u16::from(REPORT_ID),
-        0x81,
-        packet.len(),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if sample.is_some() {
-            trace::Outcome::Ok
-        } else if response.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
-    Ok(Snapshot {
-        target: target(interface),
-        battery: Some(sample.ok_or(UNAVAILABLE)?),
-        battery_at: Some(measured),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::measured(
+        target(interface),
+        sample.ok_or(UNAVAILABLE)?,
+        measured,
+    ))
 }
 
 #[derive(Default)]
@@ -223,7 +171,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|interface| {
@@ -283,12 +231,15 @@ impl DeviceBackend for AulaL9 {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain_present(interfaces);
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         let deadline = Instant::now() + ROUND_BUDGET;
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());

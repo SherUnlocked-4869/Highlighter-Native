@@ -84,19 +84,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other) && receiver_group(other) == receiver_group(interface)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, receiver_group)
 }
 
 fn descriptor_gate(interface: &HidInterface, proof: impl FnOnce(u16, &[u8]) -> bool) -> bool {
@@ -120,20 +108,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::Delux
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,14 +167,7 @@ impl ChargeFilter {
                 (settled.then_some(value), Some(false))
             }
         };
-        Battery {
-            percent,
-            charging,
-            estimated_percent: None,
-            approximate: false,
-            voltage_mv: None,
-            level: None,
-        }
+        Battery::reading(percent, charging)
     }
 }
 
@@ -285,7 +254,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|candidate| {
@@ -304,27 +273,10 @@ fn read_with(
     if !prove(interface) {
         return Err(UNAVAILABLE.into());
     }
-    let started = now();
     let response = receive(interface);
     let received = now();
     let frame = response.as_ref().ok().and_then(|frame| frame.as_deref());
     let sample = frame.and_then(status);
-    trace::record_sample(
-        interface,
-        BackendId::Delux,
-        "passive-battery",
-        u16::from(REPORT_ID),
-        0,
-        0,
-        frame.map_or(0, <[u8]>::len),
-        started,
-        match (frame, sample) {
-            (_, Some(_)) => trace::Outcome::Ok,
-            (Some(_), None) => trace::Outcome::InvalidData,
-            (None, None) => trace::Outcome::NoReply,
-        },
-        sample.map(|_| received),
-    );
     let _ = response?;
     let sample = sample.ok_or(UNAVAILABLE)?;
     if !prove(interface) {
@@ -337,9 +289,6 @@ fn read_with(
         connected: true,
         battery_unavailable: battery.percent.is_none() && battery.charging.is_none(),
         battery: Some(battery),
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
@@ -349,18 +298,21 @@ impl DeviceBackend for Delux {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retain_present(interfaces);
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
         }
         let interfaces = enumeration::scan(api)?.interfaces;
         let mut states = filters().lock().unwrap_or_else(|error| error.into_inner());
         states.retain_present(&interfaces);
-        let filter = states.for_interface(original.hid()?);
+        let filter = states.for_interface(&original.interface);
         let result = read_with(
             original,
             &interfaces,

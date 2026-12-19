@@ -235,28 +235,12 @@ fn exchange_battery(
     timeout: u32,
 ) -> Result<Option<Vec<u8>>, String> {
     let mut device = HidDevice::open(interface)?;
-    let started = Instant::now();
     let mut response = device.transact(request, timeout, |r| reading(selected, r).is_some());
     // 部分 C-Media V9 PRO 接收器在 Windows 上仅响应控制端点 SET_REPORT，中断 OUT 无回包时补充一次只读回退。
     if response.is_none() && selected == Model::MchoseV9Pro {
         response =
             device.transact_control_output(request, timeout, |r| reading(selected, r).is_some());
     }
-    trace::record(
-        interface,
-        BackendId::Headset,
-        "query-battery",
-        0x55,
-        0x65,
-        request.len(),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if response.is_some() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     Ok(response)
 }
 
@@ -367,28 +351,10 @@ fn reading(model: Model, r: &[u8]) -> Option<Reading> {
 
 fn battery(reading: Reading) -> (Option<Battery>, bool) {
     match reading {
-        Reading::Level { percent, charging } => (
-            Some(Battery {
-                estimated_percent: None,
-                percent: Some(percent),
-                charging: Some(charging),
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            }),
-            true,
-        ),
-        Reading::ExternalPower => (
-            Some(Battery {
-                estimated_percent: None,
-                percent: None,
-                charging: Some(true),
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            }),
-            true,
-        ),
+        Reading::Level { percent, charging } => {
+            (Some(Battery::reading(Some(percent), Some(charging))), true)
+        }
+        Reading::ExternalPower => (Some(Battery::reading(None, Some(true))), true),
         Reading::Offline => (None, false),
     }
 }
@@ -402,9 +368,6 @@ fn snapshot(target: &Target, selected: Model, parsed: Reading) -> Snapshot {
             && parsed == Reading::Offline,
         // Charge-only samples carry their own time and no old percentage.
         battery_at: connected.then(Instant::now),
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
         connected,
     }
 }
@@ -528,27 +491,11 @@ fn pro_version_with(
         *cached = Some(None);
         return Ok(None);
     };
-    let started = Instant::now();
     let result = query(&firmware, &firmware_request());
     let version = result
         .as_ref()
         .ok()
         .and_then(|reply| receiver_version(reply));
-    trace::record(
-        &firmware,
-        BackendId::Headset,
-        "query-receiver-version",
-        0xaa,
-        1,
-        64,
-        result.as_ref().map_or(0, Vec::len),
-        started,
-        if result.is_ok() && version.is_some() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::InvalidData
-        },
-    );
     let cache = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -578,16 +525,16 @@ impl DeviceBackend for Headset {
             })
             .collect())
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let selected = model(target.hid()?)
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let selected = model(&target.interface)
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-        if target.backend != BackendId::Headset || !proven(api, target.hid()?) {
+        if target.backend != BackendId::Headset || !proven(api, &target.interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
-        let lock = channel::lock(&channel::collection_group(target.hid()?));
+        let lock = channel::lock(&channel::collection_group(&target.interface));
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if selected == Model::MchoseV9Pro {
-            let primary = target.hid()?;
+            let primary = &target.interface;
             let parsed = read_pro_with(
                 primary,
                 pro_version(primary)?,
@@ -608,7 +555,7 @@ impl DeviceBackend for Headset {
             )?;
             return Ok(snapshot(target, selected, parsed));
         }
-        let response = exchange_battery(target.hid()?, selected, &query(), 1200)?;
+        let response = exchange_battery(&target.interface, selected, &query(), 1200)?;
         let parsed = response
             .as_deref()
             .and_then(|r| reading(selected, r))

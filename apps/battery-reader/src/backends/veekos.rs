@@ -186,23 +186,7 @@ fn decode(frame: &[u8], id: u8) -> Option<u8> {
 }
 
 fn snapshot(target: &Target, level: u8) -> Snapshot {
-    Snapshot {
-        target: target.clone(),
-        battery: Some(Battery {
-            percent: Some(level),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-        connected: true,
-        battery_at: Some(std::time::Instant::now()),
-        battery_unavailable: false,
-    }
+    Snapshot::fresh(target.clone(), Battery::reported(level))
 }
 
 fn read_value(api: &HidApi, original: &Target) -> Result<Snapshot, String> {
@@ -210,19 +194,16 @@ fn read_value(api: &HidApi, original: &Target) -> Result<Snapshot, String> {
     let (target, id) = candidates(api, &interfaces)
         .into_iter()
         .find(|(target, _)| {
-            original.hid().is_ok_and(|source| {
-                target
-                    .hid()
-                    .is_ok_and(|candidate| source.path.eq_ignore_ascii_case(&candidate.path))
-            })
+            original
+                .interface
+                .path
+                .eq_ignore_ascii_case(&target.interface.path)
         })
         .ok_or_else(|| "Shine 60 状态通道未确认".to_string())?;
     if target.key != original.key {
         return Err("Shine 60 身份已变化".into());
     }
-    let interface = target
-        .hid()
-        .map_err(|_| "Shine 60 状态通道无效".to_string())?;
+    let interface = &target.interface;
     let frame = crate::hid::query_report(interface, id, true, 800)
         .ok_or_else(|| "Shine 60 无有效 Feature 回复".to_string())?;
     let level = decode(&frame, id).ok_or_else(|| "Shine 60 状态回复无效".to_string())?;
@@ -237,7 +218,7 @@ impl DeviceBackend for VeekosShine60 {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         if target.backend != BackendId::VeekosShine60 {
             return Err("Shine 60 目标无效".into());
         }

@@ -33,20 +33,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -81,14 +68,10 @@ fn battery(r: &[u8]) -> Option<Battery> {
     let external_power = r[40] & 0x80 != 0;
     // K99 freezes the lower bits on external power. The high bit does not prove
     // active charging or completion, so publish neither a stale number nor a guessed charge state.
-    Some(Battery {
-        percent: (!external_power).then_some(r[40] & 0x7f),
-        estimated_percent: None,
-        charging: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(
+        (!external_power).then_some(r[40] & 0x7f),
+        None,
+    ))
 }
 
 fn read_with(
@@ -97,14 +80,14 @@ fn read_with(
 ) -> Result<Snapshot, String> {
     if t.backend != BackendId::MchoseK99
         || t.address != 0
-        || !control(t.hid()?)
-        || t.key != target(t.hid()?).key
+        || !control(&t.interface)
+        || t.key != target(&t.interface).key
     {
         return Err(UNAVAILABLE.into());
     }
     let response = exchange(&request()).ok_or(UNAVAILABLE)?;
     let battery = battery(&response).ok_or(UNAVAILABLE)?;
-    let mut target = target(t.hid()?);
+    let mut target = target(&t.interface);
     target.verified_identity = true;
     Ok(Snapshot {
         target,
@@ -112,23 +95,21 @@ fn read_with(
         battery: Some(battery),
         battery_at: Some(Instant::now()),
         connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
 impl DeviceBackend for MchoseK99 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::MchoseK99 || !control(i) {
             return Err(UNAVAILABLE.into());
         }
@@ -145,28 +126,11 @@ impl DeviceBackend for MchoseK99 {
             .ok_or(UNAVAILABLE)?;
         let mut device = HidDevice::open(current)?;
         read_with(t, |request| {
-            let started = Instant::now();
             let mut remaining = 32;
-            let response = device.transact_with_input_report(request, 0, TIMEOUT_MS, |r| {
+            device.transact_with_input_report(request, 0, TIMEOUT_MS, |r| {
                 remaining -= 1;
                 battery(r).is_some() || remaining == 0
-            });
-            trace::record(
-                current,
-                BackendId::MchoseK99,
-                "query-battery",
-                0,
-                5,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                match response.as_deref() {
-                    Some(r) if battery(r).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            response
+            })
         })
     }
 }

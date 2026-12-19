@@ -1,5 +1,10 @@
 //! Nonblocking Winsock RFCOMM with explicit connect/read/write deadlines.
-use std::{sync::OnceLock, time::Instant};
+use super::{Battery, sample::BluetoothSample};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use winapi::um::winsock2::*;
 use winapi::um::ws2bth::{AF_BTH, BTHPROTO_RFCOMM, SOCKADDR_BTH};
 use windows::core::GUID;
@@ -162,4 +167,146 @@ impl Link for Socket {
             }
         }
     }
+}
+
+pub(super) const SAMPLE_LIFETIME: Duration = Duration::from_secs(660);
+
+#[derive(Default)]
+struct Slot {
+    token: u64,
+    running: bool,
+    attempted: Option<Instant>,
+    failures: u32,
+    last: Option<BluetoothSample>,
+}
+#[derive(Default)]
+pub(super) struct Cache {
+    slots: HashMap<u64, Slot>,
+    active: HashMap<u64, u64>,
+    next_token: u64,
+}
+
+fn delay(failures: u32) -> Duration {
+    Duration::from_secs((300u64 << failures.saturating_sub(1).min(3)).min(1800))
+}
+
+impl Cache {
+    fn prepare<R: Clone>(
+        &mut self,
+        requests: &[R],
+        now: Instant,
+        address: fn(&R) -> u64,
+        max_devices: usize,
+        max_workers: usize,
+    ) -> Vec<(R, u64)> {
+        self.slots.retain(|key, _| {
+            requests
+                .iter()
+                .take(max_devices)
+                .any(|r| address(r) == *key)
+        });
+        let mut jobs = Vec::new();
+        for request in requests.iter().take(max_devices) {
+            let slot = self.slots.entry(address(request)).or_default();
+            if slot.running
+                || self.active.len() >= max_workers
+                || self.active.contains_key(&address(request))
+                || slot
+                    .attempted
+                    .is_some_and(|at| now.saturating_duration_since(at) < delay(slot.failures))
+            {
+                continue;
+            }
+            self.next_token = self.next_token.wrapping_add(1);
+            slot.token = self.next_token;
+            slot.running = true;
+            slot.attempted = Some(now);
+            self.active.insert(address(request), slot.token);
+            jobs.push((request.clone(), slot.token));
+        }
+        jobs
+    }
+
+    fn complete(&mut self, address: u64, token: u64, battery: Option<Battery>, now: Instant) {
+        if self.active.get(&address) != Some(&token) {
+            return;
+        }
+        self.active.remove(&address);
+        let Some(slot) = self
+            .slots
+            .get_mut(&address)
+            .filter(|s| s.token == token && s.running)
+        else {
+            return;
+        };
+        slot.running = false;
+        if let Some(battery) = battery {
+            slot.last = Some(BluetoothSample {
+                battery,
+                measured_at: now,
+            });
+            slot.failures = 0;
+        } else {
+            slot.failures = slot.failures.saturating_add(1);
+        }
+    }
+
+    fn samples(&self, now: Instant) -> HashMap<u64, BluetoothSample> {
+        self.slots
+            .iter()
+            .filter_map(|(&address, slot)| {
+                let sample = slot.last.as_ref()?;
+                (now.saturating_duration_since(sample.measured_at) < SAMPLE_LIFETIME)
+                    .then(|| (address, sample.clone()))
+            })
+            .collect()
+    }
+}
+
+/// Per-protocol cache, worker limit and device limit. A delayed response cannot
+/// resurrect a disconnected slot or overwrite a later connection generation.
+pub(super) fn poll<R: Clone + Send + 'static>(
+    storage: &'static OnceLock<Mutex<Cache>>,
+    requests: &[R],
+    max_devices: usize,
+    max_workers: usize,
+    thread_name: &'static str,
+    address: fn(&R) -> u64,
+    read: fn(&R) -> Option<Battery>,
+) -> HashMap<u64, BluetoothSample> {
+    let cache = storage.get_or_init(Default::default);
+    let jobs = cache.lock().unwrap_or_else(|p| p.into_inner()).prepare(
+        requests,
+        Instant::now(),
+        address,
+        max_devices,
+        max_workers,
+    );
+    for (request, token) in jobs {
+        let key = address(&request);
+        if std::thread::Builder::new()
+            .name(thread_name.into())
+            .spawn(move || {
+                let result = read(&request);
+                cache.lock().unwrap_or_else(|p| p.into_inner()).complete(
+                    key,
+                    token,
+                    result,
+                    Instant::now(),
+                );
+            })
+            .is_err()
+        {
+            cache.lock().unwrap_or_else(|p| p.into_inner()).complete(
+                key,
+                token,
+                None,
+                Instant::now(),
+            );
+        }
+    }
+    cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .samples(Instant::now())
 }

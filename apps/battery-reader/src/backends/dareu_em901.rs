@@ -7,10 +7,7 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-use winapi::{
-    shared::hidpi::HIDP_VALUE_CAPS,
-    um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW},
-};
+use winapi::shared::hidpi::HIDP_VALUE_CAPS;
 
 pub struct DareuEm901;
 const PRODUCT: &str = "2.4G Wireless Receiver";
@@ -100,30 +97,7 @@ fn physical_parent_name(value: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent_name(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent_name)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -417,14 +391,7 @@ fn battery(frame: &[u8], split: bool) -> Option<Battery> {
     if split && frame.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) != 0x55 {
         return None;
     }
-    Some(Battery {
-        percent: Some(frame[6]),
-        charging: Some(frame[7] != 0),
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(frame[6]), Some(frame[7] != 0)))
 }
 
 trait Transport {
@@ -455,7 +422,7 @@ impl Transport for NativeTransport {
 }
 
 fn read_with(t: &Target, split: bool, transport: &mut impl Transport) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::DareuEm901
         || !command_collection(i)
         || i.product != PRODUCT
@@ -474,23 +441,10 @@ fn read_with(t: &Target, split: bool, transport: &mut impl Transport) -> Result<
     if !drained {
         return Err(UNAVAILABLE.into());
     }
-    let started = Instant::now();
     if let Err(error) = transport.send(&request()) {
-        trace::record(
-            i,
-            BackendId::DareuEm901,
-            "query-battery",
-            COMMAND.into(),
-            FEATURE,
-            usize::from(LENGTH),
-            0,
-            started,
-            trace::Outcome::NoReply,
-        );
         return Err(error);
     }
     let deadline = Instant::now() + Duration::from_millis(1_000);
-    let mut received = 0;
     for _ in 0..MAX_READS {
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             break;
@@ -498,49 +452,13 @@ fn read_with(t: &Target, split: bool, transport: &mut impl Transport) -> Result<
         let Some(frame) = transport.receive(left.as_millis().max(1) as u32) else {
             break;
         };
-        received = frame.len();
         let Some(battery) = battery(&frame, split) else {
             continue;
         };
-        trace::record(
-            i,
-            BackendId::DareuEm901,
-            "query-battery",
-            COMMAND.into(),
-            FEATURE,
-            usize::from(LENGTH),
-            received,
-            started,
-            trace::Outcome::Ok,
-        );
         let mut target = t.clone();
         target.verified_identity = true;
-        return Ok(Snapshot {
-            target,
-            battery: Some(battery),
-            battery_at: Some(Instant::now()),
-            battery_unavailable: false,
-            connected: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        });
+        return Ok(Snapshot::fresh(target, battery));
     }
-    trace::record(
-        i,
-        BackendId::DareuEm901,
-        "query-battery",
-        COMMAND.into(),
-        FEATURE,
-        usize::from(LENGTH),
-        received,
-        started,
-        if received == 0 {
-            trace::Outcome::NoReply
-        } else {
-            trace::Outcome::InvalidData
-        },
-    );
     Err(UNAVAILABLE.into())
 }
 
@@ -557,11 +475,11 @@ impl DeviceBackend for DareuEm901 {
         .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
         if t.backend != BackendId::DareuEm901 {
             return Err(UNAVAILABLE.into());
         }
-        let original = t.hid()?;
+        let original = &t.interface;
         if !command_collection(original)
             || original.product != PRODUCT
             || original.feature_len != LENGTH
@@ -583,10 +501,7 @@ impl DeviceBackend for DareuEm901 {
         );
         let route = routes
             .iter()
-            .find(|route| {
-                t.hid()
-                    .is_ok_and(|i| i.path.eq_ignore_ascii_case(&route.tx.path))
-            })
+            .find(|route| t.interface.path.eq_ignore_ascii_case(&route.tx.path))
             .ok_or(UNAVAILABLE)?;
         let current = target(route);
         if route.parent != locked_parent || current.key != t.key {

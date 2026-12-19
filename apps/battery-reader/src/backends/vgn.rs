@@ -32,14 +32,7 @@ fn parse_battery(frame: &[u8]) -> Option<Battery> {
         1 => Some(true),
         _ => None,
     };
-    Some(Battery {
-        estimated_percent: None,
-        percent: Some(percent),
-        charging,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(percent), charging))
 }
 
 impl DeviceBackend for Vgn {
@@ -56,40 +49,15 @@ impl DeviceBackend for Vgn {
             .collect())
     }
 
-    fn read(&self, _: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        if target.backend != BackendId::Vgn || !is_control(target.hid()?) {
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        if target.backend != BackendId::Vgn || !is_control(&target.interface) {
             return Err(crate::tr!("此 VGN 型号尚未适配").into());
         }
-        let started = std::time::Instant::now();
-        let reply = feature::FeatureChannel::open(target.hid()?)
+        let reply = feature::FeatureChannel::open(&target.interface)
             .and_then(|mut channel| channel.query(&WIRED_QUERY, 350));
         let battery = reply.as_ref().ok().and_then(|frame| parse_battery(frame));
-        trace::record(
-            target.hid()?,
-            BackendId::Vgn,
-            "query-battery",
-            0x87,
-            WIRED_REPORT,
-            usize::from(target.hid()?.feature_len),
-            reply.as_ref().map(Vec::len).unwrap_or(0),
-            started,
-            match (&reply, &battery) {
-                (Err(_), _) => trace::Outcome::NoReply,
-                (_, None) => trace::Outcome::InvalidData,
-                _ => trace::Outcome::Ok,
-            },
-        );
         reply?;
         let battery = battery.ok_or_else(|| crate::tr!("VGN 电量响应无效"))?;
-        Ok(Snapshot {
-            target: target.clone(),
-            battery: Some(battery),
-            dpi: Dpi::default(),
-            connected: true,
-            battery_unavailable: false,
-            battery_at: Some(std::time::Instant::now()),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        })
+        Ok(Snapshot::fresh(target.clone(), battery))
     }
 }

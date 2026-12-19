@@ -2,7 +2,6 @@
 //! Its Settings sample reads Input 90 on 05AC:0265 / FF00:0014, three bytes.
 //! No touch, actuator or PTP configuration interface is opened.
 use super::*;
-use std::time::Instant;
 
 pub struct AppleTrackpad;
 const REPORT: u8 = 0x90;
@@ -59,14 +58,7 @@ fn battery(r: &[u8]) -> Option<Battery> {
         return None;
     }
     // The upstream sample exposes BatteryFlags but does not document their meaning.
-    Some(Battery {
-        percent: Some(r[2]),
-        charging: None,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(r[2]))
 }
 
 fn read_with(
@@ -75,25 +67,16 @@ fn read_with(
 ) -> Result<Snapshot, String> {
     if t.backend != BackendId::AppleTrackpad
         || t.address != 0
-        || !control(t.hid()?)
-        || t.key != target(t.hid()?).key
+        || !control(&t.interface)
+        || t.key != target(&t.interface).key
     {
         return Err(UNAVAILABLE.into());
     }
     let response = read(REPORT, 500)?;
     let battery = battery(&response).ok_or(UNAVAILABLE)?;
-    let mut verified = target(t.hid()?);
+    let mut verified = target(&t.interface);
     verified.verified_identity = true;
-    Ok(Snapshot {
-        target: verified,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(verified, battery))
 }
 
 impl DeviceBackend for AppleTrackpad {
@@ -101,35 +84,14 @@ impl DeviceBackend for AppleTrackpad {
         Ok(discover_with(interfaces, |i| proven(api, i)))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::AppleTrackpad || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut input = feature::FeatureChannel::open_input_control(i)?;
-        let started = Instant::now();
-        let result = read_with(t, |report, timeout| input.receive_input(report, timeout));
-        trace::record(
-            i,
-            BackendId::AppleTrackpad,
-            "query-battery",
-            u16::from(REPORT),
-            REPORT,
-            0,
-            if result.is_ok() {
-                usize::from(LENGTH)
-            } else {
-                0
-            },
-            started,
-            if result.is_ok() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        result
+        read_with(t, |report, timeout| input.receive_input(report, timeout))
     }
 }

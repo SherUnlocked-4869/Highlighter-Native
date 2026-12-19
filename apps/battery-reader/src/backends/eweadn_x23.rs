@@ -3,7 +3,6 @@ use super::*;
 use crate::{hid::HidDevice, win32::*};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
 
 pub struct EweadnX23;
 
@@ -82,30 +81,7 @@ fn physical_parent(name: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,23 +147,7 @@ fn percent(frame: &[u8], layout: Layout) -> Option<u8> {
 }
 
 fn snapshot(target: &Target, level: u8, measured_at: Instant) -> Snapshot {
-    Snapshot {
-        target: target.clone(),
-        battery: Some(Battery {
-            percent: Some(level),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-        connected: true,
-        battery_at: Some(measured_at),
-        battery_unavailable: false,
-    }
+    Snapshot::measured(target.clone(), Battery::reported(level), measured_at)
 }
 
 fn current(api: &HidApi, original: &Target) -> Result<(HidInterface, String, Layout), String> {
@@ -195,11 +155,7 @@ fn current(api: &HidApi, original: &Target) -> Result<(HidInterface, String, Lay
     let candidates = select_with(&interfaces, usb_parent, |i| prove_input(api, i));
     candidates
         .into_iter()
-        .find(|(i, _, _)| {
-            original
-                .hid()
-                .is_ok_and(|target| i.path.eq_ignore_ascii_case(&target.path))
-        })
+        .find(|(i, _, _)| i.path.eq_ignore_ascii_case(&original.interface.path))
         .map(|(i, parent, layout)| (i.clone(), parent, layout))
         .ok_or_else(|| UNAVAILABLE.into())
 }
@@ -212,7 +168,7 @@ impl DeviceBackend for EweadnX23 {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if original.backend != BackendId::EweadnX23 {
             return Err(UNAVAILABLE.into());
         }

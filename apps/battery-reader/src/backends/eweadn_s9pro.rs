@@ -6,7 +6,7 @@
 //! reachable from this backend.
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct EweadnS9Pro;
 
@@ -78,14 +78,7 @@ fn battery(reply: &[u8]) -> Option<Battery> {
     } else {
         return None;
     };
-    Some(Battery {
-        percent: Some(level),
-        estimated_percent: None,
-        charging: Some(charging),
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(level), Some(charging)))
 }
 
 fn target(interface: &HidInterface) -> Target {
@@ -99,23 +92,14 @@ fn read_with(
     target: &Target,
     mut exchange: impl FnMut(&[u8], u8, u32) -> Result<Vec<u8>, String>,
 ) -> Result<Snapshot, String> {
-    if !supported(target.hid()?) {
+    if !supported(&target.interface) {
         return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
     }
     let reply = exchange(&request(), REPORT_ID, TRANSFER_TIMEOUT_MS)?;
     let battery = battery(&reply).ok_or_else(|| {
         crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string()
     })?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for EweadnS9Pro {
@@ -126,15 +110,14 @@ impl DeviceBackend for EweadnS9Pro {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::EweadnS9Pro || !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
         let lock = channel::lock(&channel::collection_group(interface));
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         read_with(target, |request, report_id, timeout| {
-            let started = Instant::now();
             let result = (|| {
                 let mut channel =
                     feature::FeatureChannel::open_with_length(interface, REPORT_BYTES)?;
@@ -142,21 +125,6 @@ impl DeviceBackend for EweadnS9Pro {
                 std::thread::sleep(Duration::from_millis(RECEIVE_DELAY_MS));
                 channel.receive(report_id, timeout)
             })();
-            trace::record(
-                interface,
-                BackendId::EweadnS9Pro,
-                "query-battery",
-                u16::from(REPORT_ID),
-                0x4f,
-                REPORT_BYTES,
-                result.as_ref().map_or(0, Vec::len),
-                started,
-                match result.as_deref() {
-                    Ok(reply) if battery(reply).is_some() => trace::Outcome::Ok,
-                    Ok(_) => trace::Outcome::InvalidData,
-                    Err(_) => trace::Outcome::NoReply,
-                },
-            );
             result
         })
     }

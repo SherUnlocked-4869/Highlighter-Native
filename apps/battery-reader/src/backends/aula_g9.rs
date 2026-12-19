@@ -26,21 +26,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(interface)
-                                == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -59,20 +45,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::AulaG9
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 fn battery(frame: &[u8]) -> Option<Battery> {
@@ -83,14 +57,10 @@ fn battery(frame: &[u8]) -> Option<Battery> {
         return None;
     }
     let unavailable = frame[6] == 0 && frame[7] == 0;
-    Some(Battery {
-        percent: (!unavailable).then_some(frame[6]),
-        estimated_percent: None,
-        approximate: false,
-        charging: (frame[7] == 2).then_some(true),
-        voltage_mv: None,
-        level: None,
-    })
+    Some(Battery::reading(
+        (!unavailable).then_some(frame[6]),
+        (frame[7] == 2).then_some(true),
+    ))
 }
 
 fn receive_with(
@@ -146,7 +116,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|interface| {
@@ -172,24 +142,6 @@ fn read_with(
     let sample = frame
         .and_then(battery)
         .filter(|_| measured.saturating_duration_since(started) < READ_WINDOW);
-    trace::record_sample(
-        interface,
-        BackendId::AulaG9,
-        "passive-battery",
-        u16::from(REPORT_ID),
-        0x86,
-        0,
-        frame.map_or(0, <[u8]>::len),
-        started,
-        if sample.is_some() {
-            trace::Outcome::Ok
-        } else if frame.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-        sample.as_ref().map(|_| measured),
-    );
     let _ = response?;
     let battery = sample.ok_or(UNAVAILABLE)?;
     if !prove(interface) || now().saturating_duration_since(measured) >= SAMPLE_LIFETIME {
@@ -201,20 +153,20 @@ fn read_with(
         battery: Some(battery),
         battery_at: Some(measured),
         connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
 impl DeviceBackend for AulaG9 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
         }

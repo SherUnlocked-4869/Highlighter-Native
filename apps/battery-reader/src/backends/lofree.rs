@@ -80,37 +80,15 @@ trait Channel {
     fn exchange(&mut self, phase: Phase, timeout: u32) -> Option<u8>;
 }
 
-struct Session<'a> {
+struct Session {
     device: HidDevice,
-    interface: &'a HidInterface,
 }
 
-impl Channel for Session<'_> {
+impl Channel for Session {
     fn exchange(&mut self, phase: Phase, timeout: u32) -> Option<u8> {
-        let started = Instant::now();
         let response = self
             .device
             .transact(&phase.packet(), timeout, |r| reply(r, phase).is_some());
-        trace::record(
-            self.interface,
-            BackendId::Lofree,
-            match phase {
-                Phase::Start => "start-query",
-                Phase::Data(0xaa) => "query-connection",
-                Phase::Data(_) => "query-battery",
-                Phase::End => "end-query",
-            },
-            4,
-            phase.command(),
-            32,
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if response.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         response.as_deref().and_then(|r| reply(r, phase))
     }
 }
@@ -180,8 +158,8 @@ impl DeviceBackend for Lofree {
             .collect())
     }
 
-    fn read(&self, _: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if !control(interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -189,27 +167,16 @@ impl DeviceBackend for Lofree {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut channel = Session {
             device: HidDevice::open(interface)?,
-            interface,
         };
         let sample = sample(&mut channel)
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-        let battery = sample.percent.map(|percent| Battery {
-            percent: Some(percent),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        });
+        let battery = sample.percent.map(|percent| Battery::reported(percent));
         Ok(Snapshot {
             target: target.clone(),
             battery,
             battery_at: sample.measured,
             battery_unavailable: !sample.connected,
             connected: sample.connected,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
         })
     }
 }

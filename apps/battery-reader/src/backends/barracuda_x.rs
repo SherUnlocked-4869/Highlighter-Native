@@ -4,8 +4,8 @@ use crate::hid::HidDevice;
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU8, Ordering},
         Arc, Mutex, OnceLock,
+        atomic::{AtomicU8, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -63,7 +63,8 @@ fn discover_with(
 fn valid_target(t: &Target) -> bool {
     t.backend == BackendId::BarracudaX
         && t.address == 0
-        && t.hid().is_ok_and(|i| control(i) && t.key == target(i).key)
+        && control(&t.interface)
+        && t.key == target(&t.interface).key
 }
 
 fn command(group: u8, seq: u8, body: &[u8]) -> [u8; LENGTH] {
@@ -316,18 +317,9 @@ impl Gate {
         let reading = read(self.needs_restore);
         self.needs_restore = reading.needs_restore;
         if let Some((battery, measured)) = reading.sample.filter(|_| !reading.needs_restore) {
-            let mut verified = target(t.hid()?);
+            let mut verified = target(&t.interface);
             verified.verified_identity = true;
-            self.sample = Some(Snapshot {
-                target: verified,
-                battery: Some(battery),
-                battery_at: Some(measured),
-                connected: true,
-                battery_unavailable: false,
-                dpi: Dpi::default(),
-                polling_rate: Default::default(),
-                sensor_mode: Default::default(),
-            });
+            self.sample = Some(Snapshot::measured(verified, battery, measured));
             self.failures = 0;
         } else {
             self.failures = self.failures.saturating_add(1);
@@ -358,18 +350,17 @@ impl DeviceBackend for BarracudaX {
         Ok(discover_with(interfaces, |i| proven(api, i)))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        if !valid_target(t) || !proven(api, t.hid()?) {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        if !valid_target(t) || !proven(api, &t.interface) {
             return Err(UNAVAILABLE.into());
         }
-        let i = t.hid()?;
+        let i = &t.interface;
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let gate = gate(&i.path);
         let mut gate = gate.lock().unwrap_or_else(|p| p.into_inner());
         let started = Instant::now();
-        let queried = !gate.next.is_some_and(|next| started < next);
-        let result = gate.read_with(t, started, |restore| {
+        gate.read_with(t, started, |restore| {
             let Ok(device) = HidDevice::open(i) else {
                 return Reading {
                     sample: None,
@@ -381,31 +372,6 @@ impl DeviceBackend for BarracudaX {
                 frames: Frames::default(),
             }
             .read(restore)
-        });
-        if queried {
-            let measured = result.as_ref().ok().and_then(|s| s.battery_at);
-            let fresh = measured.is_some_and(|at| at >= started);
-            trace::record_sample(
-                i,
-                BackendId::BarracudaX,
-                if gate.needs_restore {
-                    "restore-unconfirmed"
-                } else {
-                    "query-battery"
-                },
-                1,
-                0x21,
-                LENGTH,
-                if fresh { LENGTH } else { 0 },
-                started,
-                if fresh {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-                measured,
-            );
-        }
-        result
+        })
     }
 }

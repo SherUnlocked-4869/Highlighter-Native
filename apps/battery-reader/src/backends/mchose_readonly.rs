@@ -198,18 +198,14 @@ fn battery(p: Protocol, report: u8, frame: &[u8]) -> Option<Battery> {
     if !(1..=100).contains(&level) {
         return None;
     }
-    Some(Battery {
-        percent: Some(level),
-        charging: match charge {
+    Some(Battery::reading(
+        Some(level),
+        match charge {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    ))
 }
 
 trait Transport {
@@ -271,7 +267,7 @@ fn read_with(
     available: &[(u8, u16)],
     mut query: impl FnMut(Protocol, u8, u16) -> Option<Battery>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::MchoseReadonly
         || t.address != 0
         || !control(i)
@@ -288,16 +284,7 @@ fn read_with(
         .ok_or(UNAVAILABLE)?;
     let mut target = target(i);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 impl DeviceBackend for MchoseReadonly {
@@ -309,8 +296,8 @@ impl DeviceBackend for MchoseReadonly {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::MchoseReadonly {
             return Err(UNAVAILABLE.into());
         }
@@ -328,25 +315,9 @@ impl DeviceBackend for MchoseReadonly {
         let available = reports(api, current);
         let deadline = Instant::now() + Duration::from_millis(1800);
         read_with(t, &available, |p, report, length| {
-            let started = Instant::now();
             let mut io =
                 Native(FeatureChannel::open_with_length(current, usize::from(length)).ok()?);
             let sample = query_with(p, report, length, deadline, &mut io);
-            trace::record(
-                current,
-                BackendId::MchoseReadonly,
-                "query-battery",
-                u16::from(report),
-                if p == Protocol::LegacyA5 { 0x83 } else { 6 },
-                usize::from(length),
-                0,
-                started,
-                if sample.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
             sample
         })
     }

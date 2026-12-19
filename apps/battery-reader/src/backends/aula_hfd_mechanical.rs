@@ -291,7 +291,7 @@ fn read_with(
     t: &Target,
     mut exchange: impl FnMut(Page, &[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::AulaHfdMechanical || !control(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -319,20 +319,10 @@ fn read_with(
     target.verified_identity = true;
     Ok(Snapshot {
         target,
-        battery: Some(Battery {
-            percent: Some(data[17]),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        battery: Some(Battery::reported(data[17])),
         battery_at: measured,
         battery_unavailable: false,
         connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
@@ -358,11 +348,11 @@ impl DeviceBackend for AulaHfdMechanical {
         Ok(targets)
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        if t.backend != BackendId::AulaHfdMechanical || !control(t.hid()?) {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        if t.backend != BackendId::AulaHfdMechanical || !control(&t.interface) {
             return Err(UNAVAILABLE.into());
         }
-        let original = t.hid()?;
+        let original = &t.interface;
         let parent = usb_parent(original).ok_or(UNAVAILABLE)?;
         let lock = channel::lock(&parent);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -373,7 +363,7 @@ impl DeviceBackend for AulaHfdMechanical {
             return Err(UNAVAILABLE.into());
         }
         let i = current(api, &report.interfaces, original, &parent).ok_or(UNAVAILABLE)?;
-        let model = model(i).ok_or(UNAVAILABLE)?;
+        model(i).ok_or(UNAVAILABLE)?;
         let mut device = HidDevice::open(i)?;
         let transaction = Instant::now();
         read_with(&target(i), |page, request| {
@@ -382,35 +372,12 @@ impl DeviceBackend for AulaHfdMechanical {
             if timeout == 0 {
                 return None;
             }
-            let started = Instant::now();
             let mut remaining = 32;
-            let frame = device.transact_with_input_report(request, 0, timeout, |frame| {
+            device.transact_with_input_report(request, 0, timeout, |frame| {
                 remaining -= 1;
                 (frame.len() >= 5 && frame[..2] == [0x55, 0x10] && frame[3..5] == [page.offset, 0])
                     || remaining == 0
-            });
-            let valid = frame
-                .as_deref()
-                .and_then(|r| response(r, i.input_len, page))
-                .is_some_and(|data| page.offset != 0 || identity(data, model));
-            trace::record(
-                i,
-                BackendId::AulaHfdMechanical,
-                "query-battery",
-                u16::from(page.offset),
-                0x10,
-                request.len(),
-                frame.as_ref().map_or(0, Vec::len),
-                started,
-                if valid {
-                    trace::Outcome::Ok
-                } else if frame.is_some() {
-                    trace::Outcome::InvalidData
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            frame
+            })
         })
     }
 }

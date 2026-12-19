@@ -36,20 +36,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -98,7 +85,7 @@ fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::VgnRy || !control(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -107,14 +94,7 @@ fn read_with(
     let mut target = target(i);
     target.verified_identity = true;
     let battery = match state {
-        Reply::Battery(percent) => Some(Battery {
-            percent: Some(percent),
-            charging: None,
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        Reply::Battery(percent) => Some(Battery::reported(percent)),
         Reply::Sleeping => None,
     };
     Ok(Snapshot {
@@ -123,51 +103,33 @@ fn read_with(
         battery,
         battery_unavailable: state == Reply::Sleeping,
         connected: state != Reply::Sleeping,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
 impl DeviceBackend for VgnRy {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::VgnRy || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         read_with(t, |request| {
-            let started = Instant::now();
             let response = (|| {
                 let mut channel = feature::FeatureChannel::open(i)?;
                 channel.send(request, 500)?;
                 std::thread::sleep(Duration::from_millis(60));
                 channel.receive(0, 500)
             })();
-            trace::record(
-                i,
-                BackendId::VgnRy,
-                "query-battery",
-                0xf7,
-                0,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                match response.as_deref() {
-                    Ok(r) if reply(r).is_some() => trace::Outcome::Ok,
-                    Ok(_) => trace::Outcome::InvalidData,
-                    Err(_) => trace::Outcome::NoReply,
-                },
-            );
             response
         })
     }

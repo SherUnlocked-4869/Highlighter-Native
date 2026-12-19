@@ -19,9 +19,7 @@
 //! OUT/IN 通道，因此身份证据是协议层的型号回显，而不是描述符。
 
 use super::*;
-use crate::device::{DpiStage, DpiWriteEffect, PollingRate, PollingRateConnection, StageContext};
 use crate::hid::HidDevice;
-use std::time::{Duration, Instant};
 
 pub struct ValkyrieM3;
 
@@ -38,32 +36,8 @@ const MODEL: &[u8] = b"M220";
 const CHARGING: usize = 13;
 /// payload 内 `11 01 00 [5B] 01` 的百分比位置（帧内下标）。
 const PERCENT: usize = 14;
-const RATE: u8 = 0x12;
-const DPI_TABLE: u8 = 0x13;
-const SET_RATE: u8 = 0x02;
-const SET_DPI: u8 = 0x03;
-/// 设备侧 DPI 以 50 为最小步进（raw × 50），本机实测 16..220（800..11000）。
-const DPI_STEP: u16 = 50;
-const DPI_MIN: u16 = 100;
-const DPI_MAX: u16 = 26_000;
-/// 官方 `0x434280` 给 DPI 写帧的 `[4]` 是常量 `0x25`（`1 + 4×9` 的最大记录长度），
-/// 不是 payload 长度，原样照抄。
-const DPI_WRITE_LEN: u8 = 0x25;
-/// 官方 `device\mouse_vk m3 lite.xml` 的 `report_max="4"`，库里 `report_count=4`；
-/// 实机只接受档位 1（250 Hz）与 2（500 Hz）：0 被接收器当成空值拒收，3（1000 Hz）也被拒。
-/// 帧里的档位号仍是 `125 × 2^index`，读回值按此换算，不因可选列表收窄而误读。
-const RATE_CODES: [(u8, u16); 2] = [(1, 250), (2, 500)];
 const TIMEOUT_MS: u32 = 1500;
-const WRITE_ATTEMPTS: usize = 4;
-const READ_ATTEMPTS: usize = 3;
-const RETRY_MS: u64 = 250;
 const UNAVAILABLE: &str = "设备暂未响应，请唤醒鼠标或重新插拔接收器后重试";
-const ASLEEP: &str = "鼠标处于休眠状态，设置未下发；请晃一下鼠标唤醒后重试";
-const REFUSED: &str = "设备拒绝了该设置值，请确认取值在设备支持范围内";
-const UNCONFIRMED: &str = "设备未确认新设置，请唤醒鼠标后刷新再试";
-const STALE: &str = "设备配置已变化，请刷新后重试";
-const DPI_RANGE: &str = "该设备 DPI 需为 50 的整数倍，且在 100 到 26000 之间";
-const RATE_RANGE: &str = "该设备仅支持 250 / 500 Hz 回报率";
 
 /// 校验和覆盖 `[5..=31]`，写入 `[32]`（官方 `0x44a240`/`0x44a340` 一致）。
 fn checksum(frame: &[u8]) -> u8 {
@@ -169,215 +143,7 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     // 充电态的 `[14]=100` 已被 91 → 100 → 94 的拔线对照证明是该状态下的固定读数，不是剩余容量。
     // 与英菲克 IN9 等路径一致：充电时只报充电，不发布这个占位百分比。
     let percent = (charging != Some(true)).then_some(frame[PERCENT]);
-    Some(Battery {
-        percent,
-        charging,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
-}
-
-/// `0x12` 回帧只有一字节档位号，`125 × 2^index`。
-fn rate(frame: &[u8]) -> Option<u16> {
-    if status(frame, RATE) != Some(Status::Data) {
-        return None;
-    }
-    let [index] = payload(frame)? else {
-        return None;
-    };
-    if *index > 7 {
-        return None;
-    }
-    125u16.checked_shl(*index as u32)
-}
-
-fn rate_values() -> Vec<u16> {
-    RATE_CODES.iter().map(|(_, rate)| *rate).collect()
-}
-
-/// `0x13` 回帧：`[4]=1+4×count`，`[5]=(active<<4)|count`，随后 count 组 `x,y`（小端 u16，单位 50 DPI）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Table {
-    active: u8,
-    count: u8,
-    stages: Vec<(u16, u16)>,
-}
-
-impl Table {
-    fn token(&self) -> u64 {
-        self.stages.iter().fold(
-            (self.active as u64) << 8 | self.count as u64,
-            |hash, (x, y)| (hash ^ ((*x as u64) << 16 | *y as u64)).wrapping_mul(0x100_0000_01b3),
-        )
-    }
-}
-
-fn dpi_table(frame: &[u8]) -> Option<Table> {
-    if status(frame, DPI_TABLE) != Some(Status::Data) {
-        return None;
-    }
-    let data = payload(frame)?;
-    let (&head, rest) = data.split_first()?;
-    let count = head & 0x0f;
-    let active = head >> 4;
-    if count == 0 || count > 9 || active >= count || rest.len() != count as usize * 4 {
-        return None;
-    }
-    let mut stages = Vec::with_capacity(count as usize);
-    for entry in rest.as_chunks::<4>().0 {
-        let x = u16::from_le_bytes([entry[0], entry[1]]).checked_mul(DPI_STEP)?;
-        let y = u16::from_le_bytes([entry[2], entry[3]]).checked_mul(DPI_STEP)?;
-        stages.push((x, y));
-    }
-    Some(Table {
-        active,
-        count,
-        stages,
-    })
-}
-
-fn dpi_of(table: &Table) -> Dpi {
-    let mut dpi = Dpi {
-        values: (DPI_MIN..=DPI_MAX).step_by(usize::from(DPI_STEP)).collect(),
-        writable: true,
-        write_effect: Some(DpiWriteEffect::Current),
-        active_stage: Some(table.active),
-        configuration_token: Some(table.token()),
-        stage_writable: true,
-        stage_editable: true,
-        // The table has a fixed stage count: allow value edits, not add/remove.
-        ..Default::default()
-    };
-    for (position, (x, y)) in table.stages.iter().enumerate() {
-        let index = position as u8;
-        dpi.stages.push(DpiStage { index, value: *x });
-        dpi.stage_y.insert(index, *y);
-        if index == table.active {
-            dpi.current = Some(*x);
-            dpi.current_y = Some(*y);
-        }
-    }
-    dpi
-}
-
-fn rate_of(hz: u16) -> PollingRate {
-    PollingRate {
-        current: Some(hz),
-        values: rate_values(),
-        writable: true,
-        connection: Some(PollingRateConnection::Wireless),
-        onboard_mode: false,
-    }
-}
-
-fn raw(dpi: u16) -> Option<u16> {
-    (dpi.is_multiple_of(DPI_STEP) && (DPI_MIN..=DPI_MAX).contains(&dpi)).then_some(dpi / DPI_STEP)
-}
-
-fn read_with(
-    target: &Target,
-    detail: bool,
-    mut exchange: impl FnMut(&[u8]) -> Option<Vec<u8>>,
-) -> Result<Snapshot, String> {
-    if target.backend != BackendId::ValkyrieM3 || target.address != 0 || !control(target.hid()?) {
-        return Err(UNAVAILABLE.into());
-    }
-    let info = exchange(&read_request(INFO)).ok_or(UNAVAILABLE)?;
-    let battery = battery(&info).ok_or(UNAVAILABLE)?;
-    let (dpi, polling_rate) = if detail {
-        let dpi = exchange(&read_request(DPI_TABLE))
-            .and_then(|frame| dpi_table(&frame))
-            .map(|table| dpi_of(&table))
-            .unwrap_or_default();
-        let polling_rate = exchange(&read_request(RATE))
-            .and_then(|frame| rate(&frame))
-            .map(rate_of)
-            .unwrap_or_default();
-        (dpi, polling_rate)
-    } else {
-        (Dpi::default(), PollingRate::default())
-    };
-    let mut target = target.clone();
-    target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi,
-        polling_rate,
-        sensor_mode: Default::default(),
-    })
-}
-
-fn talk(
-    device: &mut HidDevice,
-    interface: &HidInterface,
-    packet: &[u8],
-    operation: &'static str,
-) -> Option<Vec<u8>> {
-    let command = packet[1];
-    let started = Instant::now();
-    let response = device.transact(packet, TIMEOUT_MS, |frame| status(frame, command).is_some());
-    trace::record(
-        interface,
-        BackendId::ValkyrieM3,
-        operation,
-        0,
-        command,
-        packet.len(),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if response.is_some() {
-            trace::Outcome::Ok
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
-    response
-}
-
-/// 下发一个写帧并等待应答。
-///
-/// 实机语义：`00 01` 是接受（回帧原样带回写入的值，并且设备状态随即改变）、
-/// `03 01` 是拒收（同为回显，但状态不走）、`02 FF` 是休眠。
-/// 因此 `03 01` 不能当成成功，休眠也不能靠重发唤醒。
-fn send(
-    exchange: &mut impl FnMut(&[u8], &'static str) -> Option<Vec<u8>>,
-    packet: &[u8],
-    operation: &'static str,
-) -> Result<(), String> {
-    let command = packet[1];
-    for attempt in 0..WRITE_ATTEMPTS {
-        match exchange(packet, operation)
-            .as_deref()
-            .and_then(|frame| status(frame, command))
-        {
-            Some(Status::Data) => return Ok(()),
-            Some(Status::Ack) => return Err(REFUSED.into()),
-            Some(Status::Rejected) => return Err(ASLEEP.into()),
-            _ => {}
-        }
-        if attempt + 1 < WRITE_ATTEMPTS {
-            std::thread::sleep(Duration::from_millis(RETRY_MS));
-        }
-    }
-    Err(UNAVAILABLE.into())
-}
-
-fn read_rate(exchange: &mut impl FnMut(&[u8], &'static str) -> Option<Vec<u8>>) -> Option<u16> {
-    let frame = exchange(&read_request(RATE), "query-rate")?;
-    rate(&frame)
-}
-
-enum Change {
-    Dpi(u16),
-    Stage(DpiStage, StageContext),
-    Edit(DpiStage, StageContext, u16, u16, u16),
-    Rate(u16),
+    Some(Battery::reading(percent, charging))
 }
 
 impl DeviceBackend for ValkyrieM3 {
@@ -385,21 +151,22 @@ impl DeviceBackend for ValkyrieM3 {
         Ok(discover_with(interfaces))
     }
 
-    fn read(&self, _api: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        let i = target.hid()?;
+    fn read(&self, _api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let i = &target.interface;
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         if target.backend != BackendId::ValkyrieM3 || target.address != 0 || !control(i) {
             return Err(UNAVAILABLE.into());
         }
         let mut device = HidDevice::open(i)?;
-        read_with(target, detail, |packet| {
-            let operation = match packet[1] {
-                INFO => "query-battery",
-                DPI_TABLE => "query-dpi",
-                _ => "query-rate",
-            };
-            talk(&mut device, i, packet, operation)
-        })
+        let info = device
+            .transact(&read_request(INFO), TIMEOUT_MS, |frame| {
+                status(frame, INFO).is_some()
+            })
+            .ok_or(UNAVAILABLE)?;
+        let battery = battery(&info).ok_or(UNAVAILABLE)?;
+        let mut target = target.clone();
+        target.verified_identity = true;
+        Ok(Snapshot::fresh(target, battery))
     }
 }

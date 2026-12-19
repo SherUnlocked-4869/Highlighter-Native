@@ -1,9 +1,7 @@
 //! Lingbao M1 Pro 088D:052F receiver: one read-only Feature 0F query.
 //! Receiver replies do not prove that the paired mouse is awake or RF-online.
 use super::*;
-use crate::win32::to_wide;
 use std::{collections::BTreeMap, time::Instant};
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
 
 pub struct Lingbao;
 const REPORT_ID: u8 = 0x0f;
@@ -86,30 +84,7 @@ fn physical_parent_name(name: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent_name(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent_name)
 }
 
 fn report_proof(api: &HidApi, i: &HidInterface) -> bool {
@@ -182,7 +157,7 @@ fn read_with(
     t: &Target,
     get_feature: impl FnOnce(u8, u16) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid().map_err(|_| UNAVAILABLE)?;
+    let i = &t.interface;
     if t.backend != BackendId::Lingbao || !eligible(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -196,22 +171,12 @@ fn read_with(
     target.verified_identity = true;
     Ok(Snapshot {
         target,
-        battery: Some(Battery {
-            percent: Some(percent),
-            charging: None,
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        battery: Some(Battery::reported(percent)),
         battery_at: Some(Instant::now()),
         battery_unavailable: false,
         // The current snapshot schema has no unknown connection state. This
         // means an accepted receiver reply, not independent mouse RF evidence.
         connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
@@ -225,7 +190,7 @@ impl DeviceBackend for Lingbao {
         )
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
         if t.backend != BackendId::Lingbao {
             return Err(UNAVAILABLE.into());
         }
@@ -234,10 +199,7 @@ impl DeviceBackend for Lingbao {
         let candidates = select_with(&interfaces, usb_parent, |i| report_proof(api, i));
         let (i, parent) = candidates
             .into_iter()
-            .find(|(i, _)| {
-                t.hid()
-                    .is_ok_and(|original| i.path.eq_ignore_ascii_case(&original.path))
-            })
+            .find(|(i, _)| i.path.eq_ignore_ascii_case(&t.interface.path))
             .ok_or(UNAVAILABLE)?;
         let current = target(i, &parent);
         if current.key != t.key {
@@ -246,28 +208,7 @@ impl DeviceBackend for Lingbao {
         let lock = channel::lock(&parent);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         read_with(&current, |id, _length| {
-            let started = Instant::now();
-            let response = crate::hid::query_report(i, id, true, 1_000);
-            let outcome = match response.as_deref() {
-                Some(r) => match parse(r) {
-                    Some(Reply::Percent(_)) => trace::Outcome::Ok,
-                    Some(Reply::ChargingPlaceholder) => trace::Outcome::Rejected(1),
-                    None => trace::Outcome::InvalidData,
-                },
-                None => trace::Outcome::NoReply,
-            };
-            trace::record(
-                i,
-                BackendId::Lingbao,
-                "get-battery",
-                u16::from(id),
-                0,
-                0,
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                outcome,
-            );
-            response
+            crate::hid::query_report(i, id, true, 1_000)
         })
     }
 }

@@ -31,21 +31,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(interface)
-                                == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -69,20 +55,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::Pulsar
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 fn checksum(frame: &[u8]) -> u8 {
@@ -160,9 +134,6 @@ fn snapshot(interface: &HidInterface, sample: Option<(Battery, Instant)>) -> Sna
         battery_at,
         connected,
         battery_unavailable: !connected,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -187,23 +158,6 @@ fn query_with(
             .as_deref()
             .is_some_and(|response| matches_reply(&packet, response))
             && Instant::now() < deadline;
-        trace::record(
-            interface,
-            BackendId::Pulsar,
-            "query",
-            0,
-            command,
-            packet.len(),
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if valid {
-                trace::Outcome::Ok
-            } else if response.is_some() {
-                trace::Outcome::InvalidData
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         response.filter(|_| valid).ok_or_else(|| UNAVAILABLE.into())
     };
     if query(STATUS)?[6] == 0 {
@@ -231,7 +185,7 @@ fn read_with(
         .find(|interface| {
             interface
                 .path
-                .eq_ignore_ascii_case(&original.hid().unwrap().path)
+                .eq_ignore_ascii_case(&original.interface.path)
         })
         .ok_or(UNAVAILABLE)?;
     let lock = channel::lock(&channel::collection_group(interface));
@@ -252,12 +206,15 @@ fn read_with(
 
 impl DeviceBackend for Pulsar {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
         }

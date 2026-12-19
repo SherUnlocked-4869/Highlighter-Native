@@ -1,12 +1,8 @@
 //! ATK / VXE 0xFF05 V2（64 字节）协议后端。
 //! 覆盖 373B:1216 / 11DC 无线接收器及 373B:1264 / 124C 有线鼠标，
-//! 支持电量、电压、充电状态、设备身份识别，以及已验证传感器的 DPI 与回报率读写。
+//! 仅查询电量、电压、充电状态和设备身份。
 use super::*;
-use crate::{
-    device::{DpiStage, DpiWriteEffect, PollingRate, SensorMode, SensorSamplingMode, StageContext},
-    hid::HidDevice,
-    win32::to_wide,
-};
+use crate::{hid::HidDevice, win32::to_wide};
 use std::{collections::BTreeMap, time::Instant};
 use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
 
@@ -17,36 +13,16 @@ const OUTPUT_LENGTH: u16 = 64;
 const V2_MARKER: u8 = 0x72;
 const V2_TARGET_DONGLE: u8 = 0;
 const V2_TARGET_MOUSE: u8 = 1;
-const V2_CMD_SET_RATE: u8 = 0x01;
-const V2_CMD_SET_DPI: u8 = 0x02;
 const V2_CMD_BATTERY: u8 = 0x07;
-const V2_CMD_CONFIG: u8 = 0x09;
 const V2_CMD_CHARGE: u8 = 0x0f;
-const V2_CMD_READ_MEM: u8 = 0x17;
-const V2_CMD_SET_SENSOR_MODE: u8 = 0x1f;
 const V2_CMD_IDENTIFY: u8 = 0x4a;
 const V2_CMD_ONLINE: u8 = 0x81;
-const DPI_TABLE_ADDR: u16 = 1;
-const DPI_TABLE_LEN: usize = 66;
-const SENSOR_MODE_ADDR: u16 = 74;
-const READ_MEM_CHUNK: usize = 10;
 const TIMEOUT_MS: u32 = 1_000;
 const PROBE_TIMEOUT_MS: u32 = 300;
 const UNAVAILABLE: &str = "设备暂未响应，请唤醒或检查连接后重试";
 
 /// 已验证的 0xFF05 V2 协议 PID 列表（VID 固定 0x373B）。
 const SUPPORTED_PIDS: [u16; 4] = [0x1216, 0x11dc, 0x1264, 0x124c];
-
-/// V2 回报率枚举编码（与 atk-control V2_RATE_TO_CODE 对齐）。
-const V2_RATES: [(u8, u16); 7] = [
-    (3, 125),
-    (2, 250),
-    (1, 500),
-    (0, 1000),
-    (6, 2000),
-    (5, 4000),
-    (4, 8000),
-];
 
 fn is_wireless_pid(pid: u16) -> bool {
     matches!(pid, 0x1216 | 0x11dc)
@@ -57,13 +33,6 @@ fn mouse_target_for_pid(pid: u16) -> u8 {
         V2_TARGET_MOUSE
     } else {
         V2_TARGET_DONGLE
-    }
-}
-
-fn transport_max_rate(pid: u16) -> u16 {
-    match pid {
-        0x11dc | 0x1264 => 8000,
-        _ => 1000,
     }
 }
 
@@ -225,111 +194,12 @@ fn target(i: &HidInterface, parent: &str) -> Target {
     t
 }
 
-/// V2 传感器步进规格；未知传感器返回 `None`，保持只读不写入。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum V2Sensor {
-    Step50 { min: u16, max: u16 },
-    Ultra { min: u16, max: u16 },
-}
-
-impl V2Sensor {
-    fn valid(self, dpi: u16) -> bool {
-        match self {
-            Self::Step50 { min, max } => {
-                (min..=max).contains(&dpi)
-                    && dpi.is_multiple_of(if dpi <= 30000 { 50 } else { 100 })
-            }
-            Self::Ultra { min, max } => {
-                (min..=max).contains(&dpi)
-                    && dpi.is_multiple_of(if dpi <= 10000 {
-                        10
-                    } else if dpi <= 30000 {
-                        50
-                    } else {
-                        100
-                    })
-            }
-        }
-    }
-
-    fn options(self) -> Vec<u16> {
-        let (min, max) = match self {
-            Self::Step50 { min, max } | Self::Ultra { min, max } => (min, max),
-        };
-        (min..=max).filter(|dpi| self.valid(*dpi)).collect()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct V2Profile {
-    name: &'static str,
-    sensor: Option<V2Sensor>,
-    max_rate: u16,
-    sensor_mode: bool,
-}
-
-impl V2Profile {
-    fn for_identity(id: [u8; 2]) -> Option<Self> {
-        match id {
-            [2, 1] => Some(Self {
-                name: "ATK Dragonfly A9 Pro Max 2.0",
-                sensor: Some(V2Sensor::Step50 {
-                    min: 100,
-                    max: 30000,
-                }),
-                max_rate: 8000,
-                sensor_mode: true,
-            }),
-            [2, 14] => Some(Self {
-                name: "ATK Dragonfly A9 Pro Max 2.0",
-                sensor: Some(V2Sensor::Ultra {
-                    min: 10,
-                    max: 42000,
-                }),
-                max_rate: 8000,
-                sensor_mode: true,
-            }),
-            [2, 27] => Some(Self {
-                name: "ATK Dragonfly A9 Pro Max 2.0",
-                sensor: Some(V2Sensor::Step50 {
-                    min: 50,
-                    max: 36000,
-                }),
-                max_rate: 8000,
-                sensor_mode: true,
-            }),
-            [2, 8] => Some(Self {
-                name: "VXE R1 NK",
-                sensor: Some(V2Sensor::Step50 {
-                    min: 100,
-                    max: 18000,
-                }),
-                max_rate: 1000,
-                sensor_mode: false,
-            }),
-            // 以下型号传感器编码尚未确认，仅识别名称并禁止写入。
-            [2, 34] => Some(Self {
-                name: "ATK A9 Plus 3.0",
-                sensor: None,
-                max_rate: 1000,
-                sensor_mode: false,
-            }),
-            [2, 19] => Some(Self {
-                name: "VXE Dragonfly R2",
-                sensor: None,
-                max_rate: 1000,
-                sensor_mode: false,
-            }),
-            _ => None,
-        }
-    }
-}
-
-fn decode_v2_sensor_mode(code: u8) -> Option<SensorSamplingMode> {
-    match code {
-        0 => Some(SensorSamplingMode::Basic),
-        4 => Some(SensorSamplingMode::Competitive),
-        5 => Some(SensorSamplingMode::CompetitiveMax),
+fn model_name(id: [u8; 2]) -> Option<&'static str> {
+    match id {
+        [2, 1 | 14 | 27] => Some("ATK Dragonfly A9 Pro Max 2.0"),
+        [2, 8] => Some("VXE R1 NK"),
+        [2, 34] => Some("ATK A9 Plus 3.0"),
+        [2, 19] => Some("VXE Dragonfly R2"),
         _ => None,
     }
 }
@@ -426,85 +296,10 @@ fn parse_identity(r: &[u8], input: u8, capacity: u16) -> Option<[u8; 2]> {
     (id != [0, 0] && id != [0xff, 0xff]).then_some(id)
 }
 
-fn parse_polling_rate(r: &[u8], input: u8, capacity: u16) -> Option<u16> {
-    let payload = decode_v2_reply(r, input, capacity, V2_CMD_CONFIG)?;
-    if payload.len() < 3 {
-        return None;
-    }
-    V2_RATES
-        .iter()
-        .find(|(code, _)| *code == payload[2])
-        .map(|(_, hz)| *hz)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct V2DpiEntry {
-    x: u16,
-    y: u16,
-    bgr: [u8; 3],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct V2DpiTable {
-    active: u8,
-    entries: Vec<V2DpiEntry>,
-    token: u64,
-}
-
-fn dpi_table_token(id: Option<[u8; 2]>, raw: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    if let Some([cid, mid]) = id {
-        for b in [cid, mid] {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    for &b in raw {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn parse_v2_dpi_table(raw: &[u8], id: Option<[u8; 2]>) -> Option<V2DpiTable> {
-    if raw.len() < DPI_TABLE_LEN {
-        return None;
-    }
-    let active = raw[0];
-    let count = usize::from(raw[1].clamp(1, 8));
-    let mut entries = Vec::with_capacity(count);
-    for idx in 0..count {
-        let off = 2 + idx * 8;
-        let x = u16::from_le_bytes([raw[off], raw[off + 1]]);
-        let y = u16::from_le_bytes([raw[off + 2], raw[off + 3]]);
-        let bgr = [raw[off + 4], raw[off + 5], raw[off + 6]];
-        entries.push(V2DpiEntry { x, y, bgr });
-    }
-    // 裁剪当前激活档位之后的尾部空槽 (0, 0)。
-    while entries.len() > usize::from(active) + 1
-        && entries.last().is_some_and(|e| e.x == 0 && e.y == 0)
-    {
-        entries.pop();
-    }
-    if usize::from(active) >= entries.len()
-        || entries
-            .iter()
-            .any(|e| e.x == 0 || e.y == 0 || e.x > 50000 || e.y > 50000)
-    {
-        return None;
-    }
-    Some(V2DpiTable {
-        active,
-        entries,
-        token: dpi_table_token(id, &raw[..DPI_TABLE_LEN]),
-    })
-}
-
 trait V2Channel {
     fn exchange(
         &mut self,
         request: &[u8],
-        cmd: u8,
         timeout_ms: u32,
         matcher: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Option<Vec<u8>>;
@@ -512,7 +307,6 @@ trait V2Channel {
 
 struct DeviceChannel {
     device: HidDevice,
-    interface: HidInterface,
     input: u8,
 }
 
@@ -520,11 +314,9 @@ impl V2Channel for DeviceChannel {
     fn exchange(
         &mut self,
         request: &[u8],
-        cmd: u8,
         timeout_ms: u32,
         matcher: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Option<Vec<u8>> {
-        let started = Instant::now();
         let mut remaining = 32;
         let mut matched = false;
         let response =
@@ -538,23 +330,6 @@ impl V2Channel for DeviceChannel {
                         remaining == 0
                     }
                 });
-        trace::record(
-            &self.interface,
-            BackendId::AtkNano,
-            "v2-query",
-            u16::from(cmd),
-            OUTPUT_ID,
-            request.len(),
-            response
-                .as_ref()
-                .map_or(0, |r| r.len() + usize::from(self.input == 0)),
-            started,
-            match response.as_deref() {
-                Some(_) if matched => trace::Outcome::Ok,
-                Some(_) => trace::Outcome::InvalidData,
-                None => trace::Outcome::NoReply,
-            },
-        );
         matched.then_some(response).flatten()
     }
 }
@@ -564,7 +339,6 @@ struct Session<C> {
     interface: HidInterface,
     input: u8,
     id: Option<[u8; 2]>,
-    profile: Option<V2Profile>,
 }
 
 impl<C: V2Channel> Session<C> {
@@ -574,7 +348,6 @@ impl<C: V2Channel> Session<C> {
             interface: interface.clone(),
             input,
             id: None,
-            profile: None,
         }
     }
 
@@ -594,7 +367,7 @@ impl<C: V2Channel> Session<C> {
         let frame = build_v2_frame(target, cmd, param_len, cmd_len, data);
         let input = self.input;
         let cap = self.interface.input_len;
-        self.channel.exchange(&frame, cmd, timeout_ms, &mut |r| {
+        self.channel.exchange(&frame, timeout_ms, &mut |r| {
             decode_v2_reply(r, input, cap, cmd).is_some()
         })
     }
@@ -611,11 +384,9 @@ impl<C: V2Channel> Session<C> {
         let frame = build_v2_frame(self.mouse_target(), V2_CMD_BATTERY, 2, 1, &[]);
         let input = self.input;
         let cap = self.interface.input_len;
-        let reply = self
-            .channel
-            .exchange(&frame, V2_CMD_BATTERY, TIMEOUT_MS, &mut |r| {
-                battery(r, input, cap).is_some()
-            })?;
+        let reply = self.channel.exchange(&frame, TIMEOUT_MS, &mut |r| {
+            battery(r, input, cap).is_some()
+        })?;
         battery(&reply, input, cap)
     }
 
@@ -642,196 +413,25 @@ impl<C: V2Channel> Session<C> {
                 PROBE_TIMEOUT_MS,
             )
             .and_then(|r| parse_identity(&r, self.input, self.interface.input_len));
-        self.profile = self.id.and_then(V2Profile::for_identity);
     }
 
-    fn query_polling_rate(&mut self) -> Option<u16> {
-        let reply = self.query(
-            self.mouse_target(),
-            V2_CMD_CONFIG,
-            20,
-            18,
-            &[],
-            PROBE_TIMEOUT_MS,
-        )?;
-        parse_polling_rate(&reply, self.input, self.interface.input_len)
-    }
-
-    fn read_memory(&mut self, addr: u16, total: usize) -> Option<Vec<u8>> {
-        let mut out = Vec::with_capacity(total);
-        let mut offset = 0usize;
-        let target = self.mouse_target();
-        let input = self.input;
-        let cap = self.interface.input_len;
-        while offset < total {
-            let chunk = (total - offset).min(READ_MEM_CHUNK);
-            let cur_addr = addr.checked_add(offset as u16)?;
-            let [lo, hi] = cur_addr.to_le_bytes();
-            let data = [lo, hi, chunk as u8];
-            let frame = build_v2_frame(target, V2_CMD_READ_MEM, 10, 13, &data);
-            let reply = self
-                .channel
-                .exchange(&frame, V2_CMD_READ_MEM, TIMEOUT_MS, &mut |r| {
-                    decode_v2_reply(r, input, cap, V2_CMD_READ_MEM).is_some_and(|p| {
-                        p.len() >= 3 + chunk
-                            && p[0] == lo
-                            && p[1] == hi
-                            && usize::from(p[2]) >= chunk
-                    })
-                })?;
-            let payload = decode_v2_reply(&reply, input, cap, V2_CMD_READ_MEM)?;
-            out.extend_from_slice(&payload[3..3 + chunk]);
-            offset += chunk;
-        }
-        Some(out)
-    }
-
-    fn read_dpi_table(&mut self) -> Option<V2DpiTable> {
-        let raw = self.read_memory(DPI_TABLE_ADDR, DPI_TABLE_LEN)?;
-        parse_v2_dpi_table(&raw, self.id)
-    }
-
-    fn query_sensor_mode(&mut self) -> Option<SensorSamplingMode> {
-        let raw = self.read_memory(SENSOR_MODE_ADDR, 1)?;
-        decode_v2_sensor_mode(*raw.first()?)
-    }
-
-    fn build_sensor_mode(&self, current: Option<SensorSamplingMode>) -> SensorMode {
-        if !self.profile.is_some_and(|p| p.sensor_mode) {
-            return SensorMode::default();
-        }
-        let Some(current) = current else {
-            return SensorMode::default();
-        };
-        let writable = self.profile.is_some_and(|p| p.sensor.is_some());
-        SensorMode {
-            current: Some(current),
-            values: if writable {
-                vec![
-                    SensorSamplingMode::Basic,
-                    SensorSamplingMode::Competitive,
-                    SensorSamplingMode::CompetitiveMax,
-                ]
-            } else {
-                Vec::new()
-            },
-            writable,
-        }
-    }
-
-    fn build_dpi(&self, table: &V2DpiTable) -> Dpi {
-        let sensor = self.profile.and_then(|p| p.sensor);
-        let all_valid =
-            sensor.is_some_and(|s| table.entries.iter().all(|e| s.valid(e.x) && s.valid(e.y)));
-        let mut dpi = Dpi {
-            active_stage: Some(table.active),
-            configuration_token: all_valid.then_some(table.token),
-            values: if all_valid {
-                sensor.map(V2Sensor::options).unwrap_or_default()
-            } else {
-                Vec::new()
-            },
-            ..Default::default()
-        };
-        for (idx, entry) in table.entries.iter().enumerate() {
-            let index = idx as u8;
-            dpi.stages.push(DpiStage {
-                index,
-                value: entry.x,
-            });
-            dpi.stage_y.insert(index, entry.y);
-            if index == table.active {
-                dpi.current = Some(entry.x);
-                dpi.current_y = Some(entry.y);
-            }
-        }
-        if all_valid {
-            dpi.writable = dpi.current == dpi.current_y;
-            dpi.write_effect = Some(DpiWriteEffect::Stored);
-            dpi.stage_writable = true;
-            dpi.stage_editable = true;
-        }
-        dpi
-    }
-
-    fn build_polling_rate(&self, current: Option<u16>) -> PollingRate {
-        let Some(hz) = current else {
-            return PollingRate::default();
-        };
-        let Some(profile) = self.profile else {
-            return PollingRate {
-                current: Some(hz),
-                ..Default::default()
-            };
-        };
-        let ceiling = profile
-            .max_rate
-            .min(transport_max_rate(self.interface.product_id));
-        let writable = profile.sensor.is_some();
-        let values = if writable {
-            V2_RATES
-                .iter()
-                .filter_map(|(_, rate)| (*rate <= ceiling).then_some(*rate))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        PollingRate {
-            current: Some(hz),
-            values,
-            writable,
-            ..Default::default()
-        }
-    }
-
-    fn snapshot(&mut self, base: &Target, detail: bool) -> Result<Snapshot, String> {
+    fn snapshot(&mut self, base: &Target) -> Result<Snapshot, String> {
         if self.check_online() == Some(false) {
             return Err(UNAVAILABLE.into());
         }
         let mut bat = self.query_battery().ok_or(UNAVAILABLE)?;
-        let battery_at = Some(Instant::now());
+        let battery_at = Instant::now();
         if let Some(charging) = self.query_charging() {
             bat.charging = Some(charging);
         }
         self.identify();
         let mut target = base.clone();
-        if let Some(profile) = self.profile {
-            target.name = profile.name.into();
+        if let Some(name) = self.id.and_then(model_name) {
+            target.name = name.into();
         }
         target.verified_identity = true;
 
-        let (dpi, polling_rate, sensor_mode) = if detail {
-            let current_rate = self.query_polling_rate();
-            let rate = self.build_polling_rate(current_rate);
-            let dpi = self
-                .read_dpi_table()
-                .map(|table| self.build_dpi(&table))
-                .unwrap_or_default();
-            let sensor_mode = if self.profile.is_some_and(|p| p.sensor_mode) {
-                let current_mode = self.query_sensor_mode();
-                self.build_sensor_mode(current_mode)
-            } else {
-                SensorMode::default()
-            };
-            (dpi, rate, sensor_mode)
-        } else {
-            (
-                Dpi::default(),
-                PollingRate::default(),
-                SensorMode::default(),
-            )
-        };
-
-        Ok(Snapshot {
-            target,
-            battery: Some(bat),
-            battery_at,
-            battery_unavailable: false,
-            connected: true,
-            dpi,
-            polling_rate,
-            sensor_mode,
-        })
+        Ok(Snapshot::measured(target, bat, battery_at))
     }
 }
 
@@ -848,10 +448,7 @@ fn with_live_session<T>(
     let candidates = select_with(&interfaces, usb_parent, |i| report_id(api, i));
     let (i, parent, input) = candidates
         .into_iter()
-        .find(|(i, _, _)| {
-            t.hid()
-                .is_ok_and(|original| i.path.eq_ignore_ascii_case(&original.path))
-        })
+        .find(|(i, _, _)| i.path.eq_ignore_ascii_case(&t.interface.path))
         .ok_or(UNAVAILABLE)?;
     let lock = channel::lock(&parent);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -861,7 +458,6 @@ fn with_live_session<T>(
     }
     let channel = DeviceChannel {
         device: HidDevice::open(i)?,
-        interface: i.clone(),
         input,
     };
     let mut session = Session::open(channel, i, input);
@@ -876,7 +472,7 @@ impl DeviceBackend for AtkNano {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, detail: bool) -> Result<Snapshot, String> {
-        with_live_session(api, t, |session, current| session.snapshot(current, detail))
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        with_live_session(api, t, |session, current| session.snapshot(current))
     }
 }

@@ -2,7 +2,7 @@
 //! The read command has no charging field or device-setting side effects.
 use super::*;
 use crate::hid::HidDevice;
-use std::{collections::BTreeMap, time::Instant};
+use std::collections::BTreeMap;
 
 pub struct Moondrop;
 const REPORT: u8 = 0x4b;
@@ -153,21 +153,14 @@ fn battery(r: &[u8], input_len: u16) -> Option<Battery> {
     if !battery_frame(r, input_len) || r[8] == 0 || r[9] > 100 {
         return None;
     }
-    Some(Battery {
-        percent: Some(r[9]),
-        charging: None,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(r[9]))
 }
 
 fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::Moondrop || receiver_group(i).is_none() || !capacities(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -175,16 +168,7 @@ fn read_with(
     let battery = battery(&r, i.input_len).ok_or(UNAVAILABLE)?;
     let mut target = target(i);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 impl DeviceBackend for Moondrop {
@@ -195,8 +179,8 @@ impl DeviceBackend for Moondrop {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::Moondrop || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
@@ -204,29 +188,12 @@ impl DeviceBackend for Moondrop {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(i)?;
         read_with(t, |request| {
-            let started = Instant::now();
             let mut remaining = 32;
-            let response = device.transact(request, TIMEOUT_MS, |r| {
+            device.transact(request, TIMEOUT_MS, |r| {
                 remaining -= 1;
                 // A correlated validity-zero reply is unknown, not a fresh 0%.
                 battery_frame(r, i.input_len) || remaining == 0
-            });
-            trace::record(
-                i,
-                BackendId::Moondrop,
-                "query-battery",
-                0x27,
-                REPORT,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                match response.as_deref() {
-                    Some(r) if battery(r, i.input_len).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            response
+            })
         })
     }
 }

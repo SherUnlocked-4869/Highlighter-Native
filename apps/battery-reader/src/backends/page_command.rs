@@ -1,7 +1,6 @@
 //! Read-only CompX page/command Feature Report family (distinct from EEPROM16).
 //! Lamzu/WLMouse protocol evidence and exceptions are listed in docs/PROTOCOLS.md.
 use super::*;
-use crate::device::{DpiStage, PollingRate};
 use std::time::{Duration, Instant};
 
 pub struct PageCommand;
@@ -19,31 +18,6 @@ fn target_address(i: &HidInterface) -> u8 {
         0
     } else {
         2
-    }
-}
-fn standard_layout(i: &HidInterface, paired: Option<(u16, u16)>) -> Option<u8> {
-    // LunaFury uses a different DPI storage layout, despite sharing transport.
-    let (vid, pid) = paired.unwrap_or((i.vendor_id, i.product_id));
-    match (vid, pid) {
-        (0x37b0, 7 | 13 | 14 | 9 | 15 | 16) => Some(6),
-        (
-            0x373e,
-            0x001c..=0x001e
-            | 0x006a
-            | 0x006b
-            | 0x0046
-            | 0x0047
-            | 0x0021
-            | 0x0022
-            | 0x003a
-            | 0x003b
-            | 0x0098
-            | 0x0099,
-        ) => Some(6),
-        (0x373e, 0x0066 | 0x0067) => Some(5),
-        (0x36a7, 0xa887) => None,
-        (0x36a7, _) => Some(6),
-        _ => None,
     }
 }
 fn candidate(i: &HidInterface) -> Target {
@@ -122,11 +96,9 @@ impl<C: Channel> Session<C> {
         length: u8,
         args: &[u8],
         minimum: usize,
-        profile: Option<u8>,
     ) -> Option<Vec<u8>> {
         let started = Instant::now();
         let p = packet(target, page, command, length, args);
-        let mut outcome = trace::Outcome::NoReply;
         let mut result = None;
         if self.channel.send(&p) {
             for _ in 0..8 {
@@ -138,42 +110,21 @@ impl<C: Channel> Session<C> {
                     continue;
                 };
                 match parse(&r, &p, minimum) {
-                    Some(Reply::Data(data))
-                        if profile.is_none_or(|profile| data.first() == Some(&profile)) =>
-                    {
-                        outcome = trace::Outcome::Ok;
+                    Some(Reply::Data(data)) => {
                         result = Some(data);
                         break;
                     }
                     Some(Reply::Unsupported) => {
-                        outcome = trace::Outcome::Rejected(0xa2);
                         break;
                     }
                     _ => {}
                 }
             }
         }
-        trace::record(
-            &self.interface,
-            BackendId::PageCommand,
-            "query",
-            u16::from(page),
-            command,
-            65,
-            if result.is_some() { 65 } else { 0 },
-            started,
-            outcome,
-        );
         result
     }
-    fn profile(&mut self) -> Option<u8> {
-        self.query(self.address, 0, 0x85, 1, &[], 1, None)?
-            .first()
-            .copied()
-            .filter(|p| (1..=5).contains(p))
-    }
     fn pairing(&mut self) -> Option<(u16, u16)> {
-        let r = self.query(1, 0, 0x8b, 6, &[2], 6, None)?;
+        let r = self.query(1, 0, 0x8b, 6, &[2], 6)?;
         let (vid, pid) = (
             u16::from_be_bytes([r[2], r[3]]),
             u16::from_be_bytes([r[4], r[5]]),
@@ -181,53 +132,15 @@ impl<C: Channel> Session<C> {
         (matches!(vid, 0x373e | 0x37b0 | 0x36a7) && pid != 0 && pid != 65535).then_some((vid, pid))
     }
 
-    fn read_with_detail(&mut self, target: &Target, detail: bool) -> Option<Snapshot> {
+    fn read_snapshot(&mut self, target: &Target) -> Option<Snapshot> {
         let battery = self
-            .query(self.address, 0, 0x83, 2, &[], 2, None)
+            .query(self.address, 0, 0x83, 2, &[], 2)
             .and_then(|r| parse_battery(&r));
-        let battery_at = battery.as_ref().map(|_| Instant::now());
+        let battery_at = Instant::now();
         let shared =
             self.interface.vendor_id == 0x37b0 && matches!(self.interface.product_id, 1 | 3);
         let paired = if shared { self.pairing() } else { None };
-        let layout = if shared && paired.is_none() {
-            None
-        } else {
-            standard_layout(&self.interface, paired)
-        };
-        let mut dpi = Dpi::default();
-        let mut rate = PollingRate::default();
-        if let Some(max) = layout.filter(|_| detail) {
-            if let Some(profile) = self.profile() {
-                let stages = self
-                    .query(self.address, 1, 0x81, 10, &[profile, max], 2, Some(profile))
-                    .and_then(|r| parse_stages(&r, profile, max));
-                let active = self
-                    .query(self.address, 1, 0x82, 2, &[profile], 2, Some(profile))
-                    .map(|r| r[1]);
-                let current = self
-                    .query(self.address, 1, 0x80, 2, &[profile], 2, Some(profile))
-                    .and_then(|r| decode_rate(r[1]));
-                // A profile switch during polling invalidates the collected settings,
-                // while independent battery data remains valid.
-                if self.profile() == Some(profile) {
-                    rate.current = current;
-                    if let (Some((stages, ys)), Some(active)) = (stages, active) {
-                        if (1..=stages.len() as u8).contains(&active) {
-                            let index = active - 1;
-                            dpi.current = Some(stages[usize::from(index)].value);
-                            dpi.current_y = ys.get(&index).copied();
-                            dpi.stages = stages;
-                            dpi.stage_y = ys;
-                            dpi.active_stage = Some(index);
-                            dpi.profile = Some(u16::from(profile));
-                        }
-                    }
-                }
-            }
-        }
-        if battery.is_none() && dpi.current.is_none() && rate.current.is_none() {
-            return None;
-        }
+        let battery = battery?;
         let mut target = target.clone();
         target.key = target.unverified_key();
         target.verified_identity = false;
@@ -239,79 +152,21 @@ impl<C: Channel> Session<C> {
             target.verified_identity = true;
             // Confirms the paired model only, not a unique unit; this adapter has no writes.
         }
-        Some(Snapshot {
-            target,
-            battery,
-            battery_unavailable: false,
-            battery_at,
-            dpi,
-            polling_rate: rate,
-            sensor_mode: Default::default(),
-            connected: true,
-        })
+        Some(Snapshot::measured(target, battery, battery_at))
     }
 }
 fn parse_battery(r: &[u8]) -> Option<Battery> {
     if r.len() < 2 || r[1] > 100 {
         return None;
     }
-    Some(Battery {
-        estimated_percent: None,
-        percent: Some(r[1]),
-        charging: match r[0] {
+    Some(Battery::reading(
+        Some(r[1]),
+        match r[0] {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
-}
-fn parse_stages(
-    r: &[u8],
-    profile: u8,
-    max: u8,
-) -> Option<(Vec<DpiStage>, std::collections::BTreeMap<u8, u16>)> {
-    if r.len() < 2
-        || r[0] != profile
-        || !(1..=max).contains(&r[1])
-        || r.len() < 2 + usize::from(r[1]) * 4
-    {
-        return None;
-    }
-    let mut stages = Vec::new();
-    let mut ys = std::collections::BTreeMap::new();
-    for (index, row) in r[2..2 + usize::from(r[1]) * 4]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let x = u16::from_be_bytes([row[0], row[1]]);
-        let y = u16::from_be_bytes([row[2], row[3]]);
-        if x == 0 || y == 0 || x == 65535 || y == 65535 {
-            return None;
-        }
-        stages.push(DpiStage {
-            index: index as u8,
-            value: x,
-        });
-        ys.insert(index as u8, y);
-    }
-    Some((stages, ys))
-}
-fn decode_rate(raw: u8) -> Option<u16> {
-    match raw {
-        8 => Some(125),
-        4 => Some(250),
-        2 => Some(500),
-        1 | 16 => Some(1000),
-        32 => Some(2000),
-        64 => Some(4000),
-        128 => Some(8000),
-        _ => None,
-    }
+    ))
 }
 impl DeviceBackend for PageCommand {
     fn discover(&self, _: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
@@ -321,18 +176,18 @@ impl DeviceBackend for PageCommand {
             .map(candidate)
             .collect())
     }
-    fn read(&self, _: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        if !control(target.hid()?) {
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        if !control(&target.interface) {
             return Err(crate::tr!("设备通信数据格式异常").into());
         }
-        let lock = channel::lock(&target.hid()?.path);
+        let lock = channel::lock(&target.interface.path);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut s = Session {
-            channel: feature::FeatureChannel::open(target.hid()?)?,
-            interface: target.hid()?.clone(),
-            address: target_address(target.hid()?),
+            channel: feature::FeatureChannel::open(&target.interface)?,
+            interface: target.interface.clone(),
+            address: target_address(&target.interface),
         };
-        s.read_with_detail(target, detail)
+        s.read_snapshot(target)
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into())
     }
 }

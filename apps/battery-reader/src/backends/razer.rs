@@ -1,8 +1,5 @@
 //! Razer 90-byte protocol over Windows Feature Reports (report ID + payload).
-//! Capability data, live unit identity and complete readback gate settings writes.
-use super::razer_capabilities::{self, Capabilities, RateEncoding};
 use super::*;
-use crate::device::{DpiStage, PollingRate, StageContext};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -54,7 +51,7 @@ fn control(i: &HidInterface) -> bool {
                 && i.usage_page == 1
                 && i.usage == 2
                 && (!matches!(i.product_id, 0x00a6 | 0x00b7) || primary_interface(i))
-                && razer_capabilities::for_product(i.product_id).is_some())
+                && razer_capabilities::has_mouse_fallback(i.product_id))
 }
 
 // Keep the Windows instance and USB interface; only sibling collection suffixes are removed.
@@ -164,11 +161,7 @@ impl<C: Channel> Session<C> {
                 }
                 send = retry_battery;
                 self.channel.pause(if attempt == 0 {
-                    if retry_battery {
-                        15
-                    } else {
-                        60
-                    }
+                    if retry_battery { 15 } else { 60 }
                 } else {
                     40
                 });
@@ -192,21 +185,6 @@ impl<C: Channel> Session<C> {
             }
             Err(failure)
         })();
-        trace::record(
-            &self.interface,
-            BackendId::Razer,
-            if p[8] & 0x80 != 0 { "query" } else { "set" },
-            u16::from(p[7]),
-            p[8],
-            LENGTH,
-            if result.is_ok() { LENGTH } else { 0 },
-            started,
-            match &result {
-                Ok(_) => trace::Outcome::Ok,
-                Err(Failure::NoReply) => trace::Outcome::NoReply,
-                Err(Failure::Rejected(status)) => trace::Outcome::Rejected(u32::from(*status)),
-            },
-        );
         result
     }
     fn query(
@@ -251,17 +229,7 @@ impl<C: Channel> Session<C> {
                     _ => None,
                 })
         };
-        Some((
-            Battery {
-                estimated_percent: None,
-                percent: Some(percent(data[1])),
-                charging,
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            },
-            measured,
-        ))
+        Some((Battery::reading(Some(percent(data[1])), charging), measured))
     }
     fn battery_query(&mut self, command: u8) -> Result<Vec<u8>, Failure> {
         if let Some(profile) = razer_capabilities::battery_protocol(self.interface.product_id) {
@@ -269,65 +237,6 @@ impl<C: Channel> Session<C> {
         } else {
             self.query(7, command, 2, &[], 2)
         }
-    }
-    fn dpi(&mut self) -> Dpi {
-        let mut dpi = Dpi::default();
-        let caps = razer_capabilities::for_product(self.interface.product_id);
-        let storage = caps.map_or(0, |c| c.dpi_storage);
-        if let Some(r) = self.current_dpi(storage) {
-            if let Some((x, y)) = axes(&r[1..5]) {
-                dpi.current = Some(x);
-                dpi.current_y = Some(y);
-            }
-        }
-        // Only a confirmed mouse DPI reply authorizes a stage-table query.
-        if dpi.current.is_some() {
-            if let Some(table) = self.table(caps.map_or(1, |c| c.stage_storage)) {
-                table.populate(&mut dpi);
-            }
-        }
-        dpi
-    }
-    fn current_dpi(&mut self, storage: u8) -> Option<Vec<u8>> {
-        self.query(4, 0x85, 7, &[storage], 7)
-            .ok()
-            .filter(|r| r.len() == 7 && r[0] <= 1 && axes(&r[1..5]).is_some())
-            .map(|mut r| {
-                r[0] = storage;
-                r
-            })
-    }
-    fn table(&mut self, storage: u8) -> Option<StageTable> {
-        StageTable::decode(self.query(4, 0x86, 38, &[storage], 38).ok()?, storage)
-    }
-    fn rate(&mut self) -> PollingRate {
-        let known = razer_capabilities::for_product(self.interface.product_id);
-        let current = if let Some(caps) = known {
-            self.rate_value(caps.rate)
-        } else {
-            match self.query(0, 0xc0, 2, &[0], 2) {
-                Ok(r) => decode_rate(RateEncoding::Extended { commit: false }, &r),
-                Err(Failure::Rejected(5)) => self
-                    .query(0, 0x85, 1, &[], 1)
-                    .ok()
-                    .and_then(|r| decode_rate(RateEncoding::Legacy, &r)),
-                _ => None,
-            }
-        };
-        // A current-rate code is not a capability list; keep settings unavailable.
-        PollingRate {
-            current,
-            ..Default::default()
-        }
-    }
-    fn rate_value(&mut self, encoding: RateEncoding) -> Option<u16> {
-        let (cmd, len) = match encoding {
-            RateEncoding::Legacy => (0x85, 1),
-            _ => (0xc0, 2),
-        };
-        self.query(0, cmd, len, &[], usize::from(len))
-            .ok()
-            .and_then(|r| decode_rate(encoding, &r))
     }
     fn identity(&mut self) -> Option<String> {
         let data = self.query(0, 0x82, 22, &[], 22).ok()?;
@@ -359,15 +268,7 @@ impl<C: Channel> Session<C> {
             collection_group(&self.interface)
         )))
     }
-    fn normal_mode(&mut self) -> bool {
-        self.query(0, 0x84, 2, &[], 2).is_ok_and(|r| r == [0, 0])
-    }
-
-    fn read_snapshot_with_detail(
-        &mut self,
-        target: &Target,
-        detail: bool,
-    ) -> Result<Snapshot, String> {
+    fn read_snapshot(&mut self, target: &Target) -> Result<Snapshot, String> {
         let mut target = target.clone();
         target.key = target.unverified_key();
         target.verified_identity = false;
@@ -376,178 +277,24 @@ impl<C: Channel> Session<C> {
                 .battery()
                 .ok_or_else(|| crate::i18n::translate("Razer 设备无有效应答").to_owned())?;
             target.family = DeviceFamily::Mouse;
-            return Ok(Snapshot {
-                target,
-                battery: Some(battery),
-                battery_unavailable: false,
-                battery_at: Some(battery_at),
-                dpi: Dpi::default(),
-                polling_rate: PollingRate::default(),
-                sensor_mode: Default::default(),
-                connected: true,
-            });
+            return Ok(Snapshot::measured(target, battery, battery_at));
         }
         if let Some(key) = self.identity() {
             target.key = key;
             target.verified_identity = true;
         }
-        let (battery, battery_at) = match self.battery() {
-            Some((battery, at)) => (Some(battery), Some(at)),
-            None => (None, None),
-        };
-        let mut dpi = if detail { self.dpi() } else { Dpi::default() };
-        let mut polling_rate = if dpi.current.is_some() {
-            target.family = DeviceFamily::Mouse;
-            self.rate()
-        } else {
-            PollingRate::default()
-        };
-        if battery.is_none() && dpi.current.is_none() {
-            return Err(crate::i18n::translate("Razer 设备无有效应答").into());
+        let (battery, measured) = self
+            .battery()
+            .ok_or_else(|| crate::i18n::translate("Razer 设备无有效应答").to_owned())?;
+        if target.verified_identity && self.identity().as_ref() != Some(&target.key) {
+            return Err("设备身份已变化，请刷新后重试".into());
         }
-        if target.verified_identity {
-            if let Some(caps) = razer_capabilities::for_product(target.hid()?.product_id)
-                .filter(|_| detail && self.normal_mode())
-            {
-                dpi.values = (100..=caps.max_dpi).collect();
-                dpi.write_effect = Some(if caps.dpi_storage == 0 {
-                    crate::device::DpiWriteEffect::Current
-                } else {
-                    crate::device::DpiWriteEffect::Stored
-                });
-                dpi.writable = dpi.current.is_some() && dpi.current == dpi.current_y;
-                dpi.stage_editable = !dpi.stages.is_empty()
-                    && dpi.stages.iter().all(|stage| {
-                        (100..=caps.max_dpi).contains(&stage.value)
-                            && dpi
-                                .stage_y
-                                .get(&stage.index)
-                                .is_some_and(|y| (100..=caps.max_dpi).contains(y))
-                    });
-                dpi.stage_writable = dpi.stage_editable;
-                if polling_rate
-                    .current
-                    .is_some_and(|hz| caps.rates.contains(&hz))
-                {
-                    polling_rate.values = caps.rates.to_vec();
-                    polling_rate.writable = true;
-                }
-            }
-            if self.identity().as_ref() != Some(&target.key) {
-                return Err("设备身份已变化，请刷新后重试".into());
-            }
-        }
-        Ok(Snapshot {
-            target,
-            battery,
-            battery_unavailable: false,
-            battery_at,
-            dpi,
-            polling_rate,
-            sensor_mode: Default::default(),
-            connected: true,
-        })
+        Ok(Snapshot::measured(target, battery, measured))
     }
 }
 fn percent(raw: u8) -> u8 {
     ((u16::from(raw) * 100 + 127) / 255) as u8
 }
-fn axes(bytes: &[u8]) -> Option<(u16, u16)> {
-    if bytes.len() != 4 {
-        return None;
-    }
-    let x = u16::from_be_bytes([bytes[0], bytes[1]]);
-    let y = u16::from_be_bytes([bytes[2], bytes[3]]);
-    (x != 0 && y != 0 && x != u16::MAX && y != u16::MAX).then_some((x, y))
-}
-fn decode_rate(encoding: RateEncoding, r: &[u8]) -> Option<u16> {
-    match encoding {
-        RateEncoding::Legacy if r.len() == 1 => match r[0] {
-            1 => Some(1000),
-            2 => Some(500),
-            8 => Some(125),
-            _ => None,
-        },
-        RateEncoding::Extended { .. } if r.len() == 2 && r[0] <= 1 => match r[1] {
-            1 => Some(8000),
-            2 => Some(4000),
-            4 => Some(2000),
-            8 => Some(1000),
-            16 => Some(500),
-            32 => Some(250),
-            64 => Some(125),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct StageTable {
-    raw: Vec<u8>,
-    storage: u8,
-}
-impl StageTable {
-    fn decode(raw: Vec<u8>, storage: u8) -> Option<Self> {
-        // Real captures return 0 here even when the caller selected persistent storage.
-        // Keep the request selector separately; this field is not a profile identity.
-        if raw.len() != 38
-            || raw[0] > 1
-            || storage > 1
-            || !(1..=5).contains(&raw[2])
-            || !(1..=raw[2]).contains(&raw[1])
-        {
-            return None;
-        }
-        let base = raw[3];
-        if base > 1 {
-            return None;
-        }
-        for (index, row) in raw[3..3 + usize::from(raw[2]) * 7]
-            .as_chunks::<7>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            if row[0] != index as u8 + base || axes(&row[1..5]).is_none() {
-                return None;
-            }
-        }
-        Some(Self { raw, storage })
-    }
-    fn axes(&self, index: u8) -> Option<(u16, u16)> {
-        if index >= self.raw[2] {
-            return None;
-        }
-        let offset = 4 + usize::from(index) * 7;
-        axes(&self.raw[offset..offset + 4])
-    }
-    fn stages(&self) -> Vec<DpiStage> {
-        (0..self.raw[2])
-            .map(|index| DpiStage {
-                index,
-                value: self.axes(index).unwrap().0,
-            })
-            .collect()
-    }
-    fn token(&self) -> u64 {
-        std::iter::once(&self.storage)
-            .chain(self.raw.iter())
-            .fold(0xcbf29ce484222325u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-            })
-    }
-
-    fn populate(&self, dpi: &mut Dpi) {
-        dpi.stages = self.stages();
-        dpi.active_stage = Some(self.raw[1] - 1);
-        dpi.stage_y = (0..self.raw[2])
-            .map(|i| (i, self.axes(i).unwrap().1))
-            .collect();
-        dpi.configuration_token = Some(self.token());
-    }
-}
-
 fn discover_targets(interfaces: &[HidInterface]) -> Vec<Target> {
     discover_targets_with_parents(interfaces, super::standard::physical_usb_parent)
 }
@@ -602,7 +349,7 @@ fn discover_targets_with_parents(
         .collect();
     // A descriptor-backed channel wins over an unadvertised sibling. Existing
     // same_channel handling still retries a sibling if that channel fails.
-    targets.sort_by_key(|target| target.hid().map_or(true, |i| i.feature_len == 0));
+    targets.sort_by_key(|target| target.interface.feature_len == 0);
     targets
 }
 
@@ -610,31 +357,16 @@ impl DeviceBackend for Razer {
     fn discover(&self, _: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(discover_targets(interfaces))
     }
-    fn read(&self, _: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        if !control(target.hid()?) {
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        if !control(&target.interface) {
             return Err(crate::tr!("设备通信数据格式异常").into());
         }
-        let lock = channel::lock(&collection_group(target.hid()?));
+        let lock = channel::lock(&collection_group(&target.interface));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut s = Session::new(
-            feature::FeatureChannel::open_with_length(target.hid()?, LENGTH)?,
-            target.hid()?,
+            feature::FeatureChannel::open_with_length(&target.interface, LENGTH)?,
+            &target.interface,
         );
-        s.read_snapshot_with_detail(target, detail)
+        s.read_snapshot(target)
     }
-}
-
-fn with_session(
-    target: &Target,
-    f: impl FnOnce(&mut Session<feature::FeatureChannel>) -> Result<(), String>,
-) -> Result<(), String> {
-    if !control(target.hid()?) {
-        return Err(crate::tr!("设备通信数据格式异常").into());
-    }
-    let lock = channel::lock(&collection_group(target.hid()?));
-    let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    f(&mut Session::new(
-        feature::FeatureChannel::open_with_length(target.hid()?, LENGTH)?,
-        target.hid()?,
-    ))
 }

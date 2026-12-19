@@ -100,14 +100,7 @@ fn battery(frame: &[u8]) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(frame[6]),
-        charging: Some(frame[7] == 1),
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(frame[6]), Some(frame[7] == 1)))
 }
 
 trait Transport {
@@ -163,7 +156,7 @@ fn exchange(io: &mut impl Transport) -> Option<Battery> {
 }
 
 fn read_with(t: &Target, io: &mut impl Transport) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::EndgameWe
         || t.address != 0
         || !command_caps(i)
@@ -174,16 +167,7 @@ fn read_with(t: &Target, io: &mut impl Transport) -> Result<Snapshot, String> {
     let battery = exchange(io).ok_or(UNAVAILABLE)?;
     let mut target = target(i);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 impl DeviceBackend for EndgameWe {
@@ -195,8 +179,8 @@ impl DeviceBackend for EndgameWe {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::EndgameWe || !command_caps(i) {
             return Err(UNAVAILABLE.into());
         }
@@ -212,23 +196,6 @@ impl DeviceBackend for EndgameWe {
         }
         let input = HidDevice::open_read_only(rx)?;
         let output = feature::FeatureChannel::open(tx)?;
-        let started = Instant::now();
-        let result = read_with(t, &mut Native { input, output });
-        trace::record(
-            tx,
-            BackendId::EndgameWe,
-            "query-battery",
-            8,
-            4,
-            17,
-            if result.is_ok() { 17 } else { 0 },
-            started,
-            if result.is_ok() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        result
+        read_with(t, &mut Native { input, output })
     }
 }

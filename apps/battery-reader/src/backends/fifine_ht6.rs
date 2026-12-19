@@ -83,17 +83,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| management(other) && receiver_group(i) == receiver_group(other))
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, receiver_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -147,21 +137,16 @@ fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::FifineHt6 || !control(i) {
         return Err(UNAVAILABLE.into());
     }
     let r = exchange(&request()).ok_or(UNAVAILABLE)?;
     let reading = reading(&r).ok_or(UNAVAILABLE)?;
     let battery = match reading {
-        Reading::Battery { percent, charging } => Some(Battery {
-            percent: Some(percent),
-            charging: Some(charging),
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        Reading::Battery { percent, charging } => {
+            Some(Battery::reading(Some(percent), Some(charging)))
+        }
         Reading::Offline => None,
     };
     let mut target = target(i);
@@ -172,23 +157,21 @@ fn read_with(
         battery,
         battery_unavailable: reading == Reading::Offline,
         connected: reading != Reading::Offline,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
 impl DeviceBackend for FifineHt6 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let original = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let original = &t.interface;
         if t.backend != BackendId::FifineHt6 || !control(original) {
             return Err(UNAVAILABLE.into());
         }
@@ -203,28 +186,11 @@ impl DeviceBackend for FifineHt6 {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(i)?;
         read_with(&target(i), |request| {
-            let started = Instant::now();
             let mut remaining = 32;
-            let response = device.transact(request, 1_000, |r| {
+            device.transact(request, 1_000, |r| {
                 remaining -= 1;
                 reading(r).is_some() || remaining == 0
-            });
-            trace::record(
-                i,
-                BackendId::FifineHt6,
-                "query-battery",
-                0x65,
-                REPORT,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                match response.as_deref() {
-                    Some(r) if reading(r).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            response
+            })
         })
     }
 }

@@ -1,10 +1,7 @@
 //! MCHOSE G98 V3 battery-only QHW command. See docs/PROTOCOLS.md for evidence.
 use super::*;
 use crate::hid::HidDevice;
-use std::{
-    sync::atomic::{AtomicU8, Ordering},
-    time::Instant,
-};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 pub struct MchoseQhw;
 static SEQUENCE: AtomicU8 = AtomicU8::new(0);
@@ -21,20 +18,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -65,14 +49,7 @@ fn battery(reply: &[u8], sequence: u8, input_len: u16) -> Option<Battery> {
     };
     // The official parser extracts, but does not validate, the reply checkCode.
     // Do not assume the output XOR also describes incoming firmware reports.
-    Some(Battery {
-        percent: Some(reply[9]),
-        estimated_percent: None,
-        charging: Some(charging),
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(reply[9]), Some(charging)))
 }
 
 fn read_with(
@@ -80,23 +57,14 @@ fn read_with(
     sequence: u8,
     mut exchange: impl FnMut(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = target.hid()?;
+    let i = &target.interface;
     let fail = || crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
     if !control(i) {
         return Err(fail());
     }
     let reply = exchange(&request(sequence, i.output_len)).ok_or_else(fail)?;
     let battery = battery(&reply, sequence, i.input_len).ok_or_else(fail)?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for MchoseQhw {
@@ -113,8 +81,8 @@ impl DeviceBackend for MchoseQhw {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -123,26 +91,9 @@ impl DeviceBackend for MchoseQhw {
         let mut device = HidDevice::open(interface)?;
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         read_with(target, sequence, |request| {
-            let started = Instant::now();
-            let response = device.transact(request, 1_500, |r| {
+            device.transact(request, 1_500, |r| {
                 battery(r, sequence, interface.input_len).is_some()
-            });
-            trace::record(
-                interface,
-                BackendId::MchoseQhw,
-                "query-battery",
-                0x0904,
-                0x4d,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            })
         })
     }
 }

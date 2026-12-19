@@ -1,135 +1,91 @@
-//! ROG 深度适配沿用现有协议，独立于其他品牌的电量与 DPI 能力。
+//! ROG 单次读取。身份校验跨越电量查询，避免接收器切换设备时串读。
 use super::*;
+use crate::hid::{is_nak, HidDevice, DEFAULT_TIMEOUT_MS};
 
 pub struct Rog;
 
-pub(crate) fn identity_key(link: &crate::hid::Link, identity: &crate::proto::Identity) -> String {
-    identity
-        .device_id()
-        .map(|id| crate::device::stable_key(&format!("device:{id}")))
-        .unwrap_or_else(|| link.device_key())
+#[derive(Default)]
+struct Identity {
+    serial: Option<String>,
+    mac: Option<String>,
 }
 
-pub fn fetch(
-    link: &crate::hid::Link,
-    detail: bool,
-) -> Result<crate::snapshot::FetchOutcome, String> {
-    let started = std::time::Instant::now();
-    let mut device = crate::hid::HidDevice::open(&link.iface)?;
-    let mut identity_frames = 0;
-    let mut outcome = fetch_bound_with(
-        &mut device,
-        |device| {
-            read_live_identity_with(link.report_id, |rid, cmd, sub, tail| {
-                let frame = device.xfer(rid, cmd, sub, tail, crate::hid::DEFAULT_TIMEOUT_MS);
-                if frame
-                    .as_ref()
-                    .is_some_and(|frame| !crate::hid::is_nak(frame))
-                {
-                    identity_frames += 1;
-                }
-                frame
+impl Identity {
+    fn read(device: &mut HidDevice, report_id: u8) -> Self {
+        let mut ask = |cmd, sub, tail: &[u8]| {
+            device
+                .xfer(report_id, cmd, sub, tail, DEFAULT_TIMEOUT_MS)
+                .filter(|frame| frame.starts_with(&[report_id, cmd, sub]))
+        };
+        let serial = ask(0x12, 0x12, &[2, 0])
+            .and_then(|frame| {
+                let text: String = frame
+                    .get(5..)?
+                    .iter()
+                    .take_while(|&&b| (0x20..0x7f).contains(&b))
+                    .map(|&b| b as char)
+                    .collect();
+                Some(text.trim().to_owned())
             })
-        },
-        |device| crate::snapshot::fetch_light(device, link.report_id, &link.mode),
-    )?;
-    outcome.elapsed = started.elapsed();
-    outcome.frames_read += identity_frames;
-    trace::record(
-        &link.iface,
-        BackendId::Rog,
-        "read-state",
-        0x12,
-        u8::from(detail),
-        0,
-        outcome.snapshot.frames.values().map(Vec::len).sum(),
-        started,
-        if outcome.snapshot.battery().is_some() {
-            trace::Outcome::Ok
-        } else if outcome.snapshot.frames.contains_key("12:07:00") {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
-    Ok(outcome)
+            .filter(|s| !s.is_empty());
+        let mac = ask(0xfb, 0x02, &[0, 0]).and_then(|frame| {
+            let b = frame.get(6..12)?;
+            if b == [0; 6] || b == [0xff; 6] {
+                return None;
+            }
+            Some(format!(
+                "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                b[0], b[1], b[2], b[3], b[4], b[5]
+            ))
+        });
+        Self { serial, mac }
+    }
+
+    // A mismatch in either field invalidates the sample. A missing field is
+    // acceptable if another matches, or neither side has any identity.
+    fn verified_id(&self, after: &Self) -> Result<Option<&str>, String> {
+        let mut verified = None;
+        let mut identified = false;
+        for (before, after) in [(&self.serial, &after.serial), (&self.mac, &after.mac)] {
+            match (before, after) {
+                (Some(a), Some(b)) if a != b => {
+                    return Err("读取过程中设备连接状态发生变化，请稍候刷新".into());
+                }
+                (Some(value), Some(_)) if verified.is_none() => verified = Some(value.as_str()),
+                (None, None) => {}
+                _ => identified = true,
+            }
+        }
+        if verified.is_none() && identified {
+            return Err("无法确认读取前后是否为同一台设备，已放弃本次更新".into());
+        }
+        Ok(verified)
+    }
 }
 
-fn read_live_identity_with(
-    report_id: u8,
-    mut ask: impl FnMut(u8, u8, u8, &[u8]) -> Option<Vec<u8>>,
-) -> crate::proto::Identity {
-    let mut identity = crate::proto::Identity::default();
-    if let Some(frame) = ask(report_id, 0x12, 0x12, &[2, 0]) {
-        if frame.starts_with(&[report_id, 0x12, 0x12]) {
-            identity.mouse_sn = crate::proto::parse_sn(&frame);
-        }
+fn parse_energy(usb_id: (u16, u16), frame: &[u8]) -> Option<Battery> {
+    if is_nak(frame) || frame.len() < 13 || frame[5] > 100 {
+        return None;
     }
-    if let Some(frame) = ask(report_id, 0xFB, 0x02, &[0, 0]) {
-        if frame.starts_with(&[report_id, 0xFB, 0x02]) {
-            let mac = crate::proto::Identity {
-                mouse_mac: crate::proto::parse_mac(&frame),
-                ..Default::default()
-            };
-            identity.mouse_mac = mac.device_id().unwrap_or_default().to_string();
-        }
+    let power = frame[5];
+    let charging = frame[10] != 0;
+    let mut battery = Battery::reading(Some(power), Some(charging));
+    battery.voltage_mv = Some(u16::from_le_bytes([frame[8], frame[9]]));
+    // Impact II reports a coarse 0..4 gauge. Zero without charging is offline.
+    if matches!(usb_id, (0x0b05, 0x1949 | 0x1947)) {
+        battery.level = Some(match power {
+            0 if charging => BatteryLevel::Critical,
+            1 => BatteryLevel::Low,
+            2 => BatteryLevel::Medium,
+            3 => BatteryLevel::Good,
+            4 => BatteryLevel::Full,
+            _ => return None,
+        });
+        battery.percent = None;
+        battery.estimated_percent = Some(power * 25);
+        battery.approximate = true;
     }
-    identity
-}
-
-fn fetch_bound_with<Channel>(
-    channel: &mut Channel,
-    mut read_identity: impl FnMut(&mut Channel) -> crate::proto::Identity,
-    read_sample: impl FnOnce(&mut Channel) -> crate::snapshot::FetchOutcome,
-) -> Result<crate::snapshot::FetchOutcome, String> {
-    let before = read_identity(channel);
-    let mut outcome = read_sample(channel);
-    let after = read_identity(channel);
-    let middle = &outcome.snapshot.identity;
-    if before.conflicts_with(&after)
-        || before.conflicts_with(middle)
-        || middle.conflicts_with(&after)
-    {
-        return Err("读取过程中设备连接状态发生变化，请稍候刷新".into());
-    }
-    let mut verified = crate::proto::Identity::default();
-    if !before.mouse_sn.trim().is_empty() && before.mouse_sn.trim() == after.mouse_sn.trim() {
-        verified.mouse_sn = before.mouse_sn.trim().to_string();
-    }
-    if let (Some(before), Some(after)) = (valid_mac(&before), valid_mac(&after)) {
-        if before.eq_ignore_ascii_case(after) {
-            verified.mouse_mac = before.to_ascii_uppercase();
-        }
-    }
-    if verified.device_id().is_none()
-        && (before.device_id().is_some()
-            || after.device_id().is_some()
-            || middle.device_id().is_some())
-    {
-        return Err("无法确认读取前后是否为同一台设备，已放弃本次更新".into());
-    }
-    if verified.device_id().is_some() && !before.same_device(&after) {
-        return Err("前后两次识别到的设备信息不一致，请刷新重试".into());
-    }
-    let snapshot = std::sync::Arc::make_mut(&mut outcome.snapshot);
-    snapshot.identity.mouse_sn = verified.mouse_sn;
-    snapshot.identity.mouse_mac = verified.mouse_mac;
-    snapshot.cache_key = None;
-    if snapshot.identity.mouse_sn.is_empty() {
-        snapshot.frames.remove("12:12:02");
-    }
-    if snapshot.identity.mouse_mac.is_empty() {
-        snapshot.frames.remove("FB:02:00");
-    }
-    Ok(outcome)
-}
-
-fn valid_mac(identity: &crate::proto::Identity) -> Option<&str> {
-    let mac = crate::proto::Identity {
-        mouse_mac: identity.mouse_mac.clone(),
-        ..Default::default()
-    };
-    mac.device_id().map(|_| identity.mouse_mac.trim())
+    Some(battery)
 }
 
 impl DeviceBackend for Rog {
@@ -144,52 +100,72 @@ impl DeviceBackend for Rog {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         let link = crate::hid::open_links(api)?
             .into_iter()
             .find(|link| {
-                target.hid().is_ok_and(|i| link.iface.path == i.path)
+                link.iface.path == target.interface.path
                     && link.report_id == target.address
             })
             .ok_or("ROG 设备已断开")?;
-        let outcome = fetch(&link, detail)?;
-        let state = &outcome.snapshot.state;
-        let connected = outcome.snapshot.battery().is_some();
+        let mut device = HidDevice::open(&link.iface)?;
+        let before = Identity::read(&mut device, link.report_id);
+        let battery = device
+            .xfer(link.report_id, 0x12, 0x07, &[0, 0], DEFAULT_TIMEOUT_MS)
+            .and_then(|frame| parse_energy(device.usb_id(), &frame));
+        let after = Identity::read(&mut device, link.report_id);
+        let id = before.verified_id(&after)?;
         let mut target = target.clone();
-        let name = outcome.snapshot.identity.display_name();
-        if !name.trim().is_empty() {
-            target.name = name;
-            target.family = crate::device::family_of(&target.name);
-        }
-        target.key = identity_key(&link, &outcome.snapshot.identity);
-        target.verified_identity = outcome.snapshot.identity.device_id().is_some();
-        let dpi = if target.family == DeviceFamily::Mouse
-            && outcome.snapshot.parsed_frame("12:04:02")
-            && (1..=4).contains(&state.active_stage)
-        {
-            Dpi {
-                current: Some(
-                    state.dpi(state.active_stage.saturating_sub(1).min(3) as usize) as u16,
-                ),
-                values: (crate::proto::DPI_MIN..=crate::proto::DPI_MAX)
-                    .step_by(crate::proto::DPI_STEP as usize)
-                    .map(|dpi| dpi as u16)
-                    .collect(),
-                writable: !link.read_only && target.verified_identity,
-                ..Default::default()
-            }
-        } else {
-            Dpi::default()
-        };
+        target.key = id
+            .map(|value| crate::device::stable_key(&format!("device:{value}")))
+            .unwrap_or_else(|| link.device_key());
+        target.verified_identity = id.is_some();
         Ok(Snapshot {
             target,
-            connected,
+            connected: battery.is_some(),
+            battery,
             battery_unavailable: false,
             battery_at: Some(std::time::Instant::now()),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-            dpi,
-            battery: outcome.snapshot.battery(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_conflicting_or_one_sided_identity() {
+        let id = |sn: &str, mac: &str| Identity {
+            serial: (!sn.is_empty()).then(|| sn.into()),
+            mac: (!mac.is_empty()).then(|| mac.into()),
+        };
+        let before = id("one", "AA");
+        assert_eq!(before.verified_id(&id("one", "AA")).unwrap(), Some("one"));
+        assert_eq!(before.verified_id(&id("", "AA")).unwrap(), Some("AA"));
+        assert!(before.verified_id(&id("two", "AA")).is_err());
+        assert!(before.verified_id(&id("one", "BB")).is_err());
+        assert!(before.verified_id(&id("", "")).is_err());
+        assert_eq!(id("", "").verified_id(&id("", "")).unwrap(), None);
+    }
+
+    #[test]
+    fn distinguish_percent_from_impact_steps_and_reject_bad_frames() {
+        let mut frame = [0u8; 13];
+        let impact = (0x0b05, 0x1947);
+        assert!(parse_energy(impact, &frame).is_none());
+        frame[5] = 3;
+        let gauge = parse_energy(impact, &frame)
+            .unwrap()
+            .display_percent()
+            .unwrap();
+        assert_eq!((gauge.value, gauge.approximate), (75, true));
+        assert_eq!(
+            parse_energy((0x0b05, 0x1b65), &frame).unwrap().percent,
+            Some(3)
+        );
+        assert!(parse_energy(impact, &frame[..12]).is_none());
+        frame[1..3].copy_from_slice(&[0xff, 0xaa]);
+        assert!(parse_energy(impact, &frame).is_none());
     }
 }

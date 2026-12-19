@@ -14,21 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Private upstream modules retain some shared representations for non-battery fields.
-#[allow(dead_code, unused_imports, unused_variables)]
 mod backends;
 mod catalog;
-#[allow(dead_code, unused_imports)]
 mod device;
-#[allow(dead_code)]
 mod devices;
-#[allow(dead_code, unused_imports, unused_variables, unused_mut)]
 mod hid;
-#[allow(dead_code, unused_imports)]
-mod proto;
-#[allow(dead_code)]
-mod snapshot;
-#[allow(dead_code)]
 mod win32;
 
 // Upstream error strings never cross the pipe. No diagnostic captures or logs.
@@ -47,9 +37,6 @@ mod i18n {
     pub fn translate(s: &str) -> &str {
         s
     }
-}
-mod capture {
-    pub fn record(_: &str, _: &str, _: &[u8], _: bool) {}
 }
 type Id = [u8; 16];
 
@@ -126,19 +113,19 @@ fn bluetooth() {
     let Ok(poll) = backends::bluetooth::poll() else {
         return;
     };
-    for s in poll.snapshots {
+    for s in poll {
         let Some(d) = reading(&s) else {
             continue;
         };
-        let id = s.target.hid().ok().and_then(|i| {
-            let mut bytes = u128::from_str_radix(&i.serial.replace('-', ""), 16)
-                .ok()?
-                .to_be_bytes();
-            bytes[..4].reverse();
-            bytes[4..6].reverse();
-            bytes[6..8].reverse();
-            Some(bytes)
-        });
+        let id = u128::from_str_radix(&s.target.interface.serial.replace('-', ""), 16)
+            .ok()
+            .map(|value| {
+                let mut bytes = value.to_be_bytes();
+                bytes[..4].reverse();
+                bytes[4..6].reverse();
+                bytes[6..8].reverse();
+                bytes
+            });
         emit('b', id, 0, d);
     }
 }
@@ -189,11 +176,8 @@ fn discover() -> Result<VecDeque<Group>, String> {
             continue;
         };
         for t in targets {
-            let Ok(i) = t.hid() else {
-                continue;
-            };
             if let Some(group) = paths
-                .get(&i.path.to_ascii_lowercase())
+                .get(&t.interface.path.to_ascii_lowercase())
                 .and_then(|g| groups.get_mut(g))
             {
                 group.targets.push(t);
@@ -236,11 +220,9 @@ fn read_group(mut g: Group, deadline: Instant, hints: &str) {
             for b in [BackendId::RogKeyboard, BackendId::Rog] {
                 if let Ok(targets) = backends::provider(b).discover(&api, &local) {
                     g.targets.extend(targets.into_iter().filter(|t| {
-                        t.hid().is_ok_and(|i| {
-                            local
-                                .iter()
-                                .any(|other| other.path.eq_ignore_ascii_case(&i.path))
-                        })
+                        local
+                            .iter()
+                            .any(|other| other.path.eq_ignore_ascii_case(&t.interface.path))
                     }));
                 }
             }
@@ -319,7 +301,7 @@ fn read_group(mut g: Group, deadline: Instant, hints: &str) {
                     INCOMPLETE.store(true, Ordering::Relaxed);
                     continue;
                 }
-                let Ok(sample) = backends::read_target(t, false) else {
+                let Ok(sample) = backends::read_target(t) else {
                     continue;
                 };
                 let Some(d) = reading(&sample) else {

@@ -2,7 +2,6 @@
 //! Model/transport evidence and unverified hardware limits: docs/PROTOCOLS.md.
 use super::feature::FeatureChannel;
 use super::*;
-use crate::device::{DpiStage, PollingRate, StageContext};
 use std::time::{Duration, Instant};
 
 pub struct Aula;
@@ -19,20 +18,7 @@ fn control(i: &HidInterface) -> bool {
     management(i) && i.feature_len == LENGTH as u16
 }
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
     control(i)
@@ -53,7 +39,6 @@ fn request(command: u8) -> Option<Packet> {
         5 => (1, 6),
         7 => (0, 1),
         9 => (1, 1),
-        0x44 => (0, 400),
         _ => return None,
     };
     let mut p = [0; LENGTH];
@@ -70,101 +55,15 @@ fn reply<'a>(r: &'a [u8], p: &Packet) -> Option<&'a [u8]> {
     if r.len() != LENGTH || r[0] != 9 || r[2..8] != p[2..8] || r[..end] == p[..end] {
         return None;
     }
-    // Short replies retain the query's header checksum; only settings replies
-    // include the data in the sum. Unused trailing bytes prove neither freshness
-    // nor a real zero battery/offline response.
-    let checksum = if p[2] == 0x44 { sum(&r[2..end]) } else { p[1] };
-    (r[1] == checksum).then_some(&r[8..end])
+    // Short replies retain the header checksum. Unused trailing bytes are not
+    // evidence of freshness or an actual zero battery/offline response.
+    (r[1] == p[1]).then_some(&r[8..end])
 }
 fn battery(value: u8) -> Option<Battery> {
     // A zero payload cannot be distinguished from an echoed query on this path.
-    (1..=100).contains(&value).then_some(Battery {
-        percent: Some(value),
-        estimated_percent: None,
-        charging: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Config([u8; 400]);
-impl Config {
-    fn decode(data: &[u8]) -> Option<Self> {
-        let c = Self(data.try_into().ok()?);
-        let count = c.count();
-        let active = c.0[3] >> 4;
-        if c.0[0] != 0x64
-            || c.0[1] & 0x1f != 0x18
-            || !(1..=6).contains(&count)
-            || active == 0
-            || active > count
-            || c.rate().current.is_none()
-        {
-            return None;
-        }
-        for n in 0..count {
-            c.axes(n)?;
-        }
-        Some(c)
-    }
-    fn count(&self) -> u8 {
-        self.0[3] & 0xf
-    }
-    fn active(&self) -> u8 {
-        (self.0[3] >> 4) - 1
-    }
-    fn axes(&self, index: u8) -> Option<(u16, u16)> {
-        if index >= self.count() {
-            return None;
-        }
-        let read = |base: usize| {
-            let offset = base + usize::from(index) * 2;
-            let word = u16::from_le_bytes([self.0[offset], self.0[offset + 1]]);
-            (word < 120).then(|| (word + 1) * 100)
-        };
-        Some((read(7)?, read(27)?))
-    }
-    fn token(&self) -> u64 {
-        let mut h = 0xcbf29ce484222325u64;
-        for b in MODEL.iter().chain(&self.0) {
-            h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
-        }
-        h
-    }
-    fn dpi(&self) -> Dpi {
-        let mut d = Dpi {
-            active_stage: Some(self.active()),
-            stage_writable: true,
-            configuration_token: Some(self.token()),
-            ..Default::default()
-        };
-        for index in 0..self.count() {
-            if let Some((x, y)) = self.axes(index) {
-                d.stages.push(DpiStage { index, value: x });
-                d.stage_y.insert(index, y);
-                if index == self.active() {
-                    d.current = Some(x);
-                    d.current_y = Some(y);
-                }
-            }
-        }
-        d
-    }
-    fn rate(&self) -> PollingRate {
-        let current = match self.0[2] & 0xf {
-            1 => Some(125),
-            2 => Some(250),
-            3 => Some(500),
-            4 => Some(1000),
-            _ => None,
-        };
-        PollingRate {
-            current,
-            ..Default::default()
-        }
-    }
+    (1..=100)
+        .contains(&value)
+        .then_some(Battery::reported(value))
 }
 
 trait Channel {
@@ -197,49 +96,21 @@ impl<C: Channel> Session<C> {
             deadline: Instant::now() + Duration::from_millis(3500),
         }
     }
-    fn renew(&mut self) {
-        self.deadline = Instant::now() + Duration::from_millis(3500);
-    }
     fn query(&mut self, command: u8) -> Option<Vec<u8>> {
         let p = request(command)?;
-        let started = Instant::now();
-        let mut bytes = 0;
-        let result = (|| {
-            if started >= self.deadline {
-                return None;
-            }
-            self.channel.send(&p).ok()?;
-            self.channel.pause(30);
-            let r = self.channel.receive().ok()?;
-            bytes = r.len();
-            reply(&r, &p).map(<[u8]>::to_vec)
-        })();
-        trace::record(
-            &self.interface,
-            BackendId::Aula,
-            "query",
-            9,
-            command,
-            LENGTH,
-            bytes,
-            started,
-            if result.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
-        result
+        if Instant::now() >= self.deadline {
+            return None;
+        }
+        self.channel.send(&p).ok()?;
+        self.channel.pause(30);
+        let r = self.channel.receive().ok()?;
+        reply(&r, &p).map(<[u8]>::to_vec)
     }
     fn identify(&mut self) -> Option<()> {
         (self.query(5)? == MODEL).then_some(())
     }
     fn online(&mut self) -> Option<()> {
         (self.query(7)? == [1]).then_some(())
-    }
-    fn config(&mut self) -> Option<Config> {
-        let c = Config::decode(&self.query(0x44)?)?;
-        (self.query(0x44)? == c.0).then_some(c)
     }
     fn target(&self) -> Target {
         let mut t = candidate(&self.interface);
@@ -249,29 +120,18 @@ impl<C: Channel> Session<C> {
         t
     }
 
-    fn snapshot_with_detail(&mut self, detail: bool) -> Result<Snapshot, String> {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
         self.identify().ok_or(UNAVAILABLE)?;
         self.online().ok_or(UNAVAILABLE)?;
         let battery = self.query(9).and_then(|r| battery(r[0]));
-        let battery_at = battery.as_ref().map(|_| Instant::now());
-        let config = detail.then(|| self.config()).flatten();
+        let battery_at = Instant::now();
         self.identify().ok_or(CHANGED)?;
         self.online().ok_or(UNAVAILABLE)?;
-        if battery.is_none() && config.is_none() {
-            return Err(UNAVAILABLE.into());
-        }
-        Ok(Snapshot {
-            target: self.target(),
-            battery,
+        Ok(Snapshot::measured(
+            self.target(),
+            battery.ok_or(UNAVAILABLE)?,
             battery_at,
-            battery_unavailable: false,
-            connected: true,
-            dpi: config.as_ref().map_or_else(Dpi::default, Config::dpi),
-            polling_rate: config
-                .as_ref()
-                .map_or_else(PollingRate::default, Config::rate),
-            sensor_mode: Default::default(),
-        })
+        ))
     }
 }
 
@@ -280,7 +140,7 @@ fn with_session<T>(
     target: &Target,
     f: impl FnOnce(&mut Session<Transport>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let i = target.hid()?;
+    let i = &target.interface;
     if target.backend != BackendId::Aula || !proven(api, i) {
         return Err(UNAVAILABLE.into());
     }
@@ -290,13 +150,14 @@ fn with_session<T>(
 }
 impl DeviceBackend for Aula {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(candidate)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            candidate,
+        ))
     }
-    fn read(&self, api: &HidApi, target: &Target, detail: bool) -> Result<Snapshot, String> {
-        with_session(api, target, |s| s.snapshot_with_detail(detail))
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        with_session(api, target, Session::snapshot)
     }
 }

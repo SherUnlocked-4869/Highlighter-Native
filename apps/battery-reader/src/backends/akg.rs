@@ -104,9 +104,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(candidate: &Target) -> bool {
     candidate.backend == BackendId::Akg
         && candidate.address == 0
-        && candidate
-            .hid()
-            .is_ok_and(|interface| control(interface) && candidate.key == target(interface).key)
+        && control(&candidate.interface)
+        && candidate.key == target(&candidate.interface).key
 }
 
 fn current_interface<'a>(
@@ -116,7 +115,7 @@ fn current_interface<'a>(
     if !valid_target(original) {
         return None;
     }
-    let path = &original.hid().ok()?.path;
+    let path = &original.interface.path;
     candidates(interfaces)
         .into_iter()
         .find(|interface| interface.path.eq_ignore_ascii_case(path))
@@ -276,11 +275,8 @@ fn query_with(
 }
 
 struct ControlChannel {
-    interface: HidInterface,
     handle: Handle,
     event: Handle,
-    request_bytes: usize,
-    reply_bytes: usize,
 }
 
 impl ControlChannel {
@@ -309,13 +305,7 @@ impl ControlChannel {
             }
             return Err(UNAVAILABLE.into());
         }
-        Ok(Self {
-            interface: interface.clone(),
-            handle,
-            event,
-            request_bytes: 0,
-            reply_bytes: 0,
-        })
+        Ok(Self { handle, event })
     }
 
     fn finish(
@@ -346,25 +336,20 @@ impl ControlChannel {
 
 impl Transport for ControlChannel {
     fn read(&mut self, timeout_ms: u32) -> Option<Vec<u8>> {
-        let report = crate::hid::query_report_with_handles(
+        crate::hid::query_report_with_handles(
             self.handle,
             self.event,
             usize::from(LENGTH),
             INPUT_ID,
             false,
             timeout_ms,
-        );
-        let bytes = report.as_deref().unwrap_or_default();
-        self.reply_bytes += bytes.len();
-        crate::capture::record(&self.interface.path, "get-input", bytes, report.is_some());
-        report
+        )
     }
 
     fn write(&mut self, packet: &[u8], timeout_ms: u32) -> bool {
         if packet != request() {
             return false;
         }
-        self.request_bytes += packet.len();
         let mut overlapped = Overlapped {
             h_event: self.event,
             ..Default::default()
@@ -379,10 +364,7 @@ impl Transport for ControlChannel {
                 &mut overlapped,
             )
         };
-        let success =
-            self.finish(ok, transferred, &mut overlapped, timeout_ms) == Some(packet.len());
-        crate::capture::record(&self.interface.path, "write", packet, success);
-        success
+        self.finish(ok, transferred, &mut overlapped, timeout_ms) == Some(packet.len())
     }
 }
 
@@ -400,25 +382,9 @@ fn read_with(original: &Target, query: impl FnOnce() -> Option<u8>) -> Result<Sn
         return Err(UNAVAILABLE.into());
     }
     let percent = query().filter(|value| *value <= 100).ok_or(UNAVAILABLE)?;
-    let mut target = target(original.hid()?);
+    let mut target = target(&original.interface);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(Battery {
-            percent: Some(percent),
-            charging: None,
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, Battery::reported(percent)))
 }
 
 impl DeviceBackend for Akg {
@@ -430,11 +396,11 @@ impl DeviceBackend for Akg {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
         }
-        let lock = channel::lock(&receiver_group(original.hid()?).ok_or(UNAVAILABLE)?);
+        let lock = channel::lock(&receiver_group(&original.interface).ok_or(UNAVAILABLE)?);
         let _guard = match lock.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -447,23 +413,7 @@ impl DeviceBackend for Akg {
         let mut transport = ControlChannel::open(interface)?;
         read_with(&target(interface), || {
             let started = Instant::now();
-            let result = query_with(&mut transport, || started.elapsed(), std::thread::sleep);
-            trace::record(
-                interface,
-                BackendId::Akg,
-                "query-battery",
-                0x0cd6,
-                OUTPUT_ID,
-                transport.request_bytes,
-                transport.reply_bytes,
-                started,
-                if result.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            result
+            query_with(&mut transport, || started.elapsed(), std::thread::sleep)
         })
     }
 }

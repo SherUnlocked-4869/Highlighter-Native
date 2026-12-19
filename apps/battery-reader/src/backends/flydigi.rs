@@ -5,53 +5,11 @@
 
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct Flydigi;
 
 const READ_TIMEOUT_MS: u32 = 1_000;
 const VADER_5_PRO: &str = "Flydigi Vader 5 Pro";
-
-/// Only suppress a redundant, empty display row. Never merge slot-based
-/// history or settings with HID identities: Windows can reassign the slot.
-pub(crate) fn redundant_slot<'a>(
-    snapshots: impl IntoIterator<Item = &'a Snapshot>,
-    now: Instant,
-) -> Option<&'a str> {
-    let mut slot = None;
-    let mut controller = None;
-    for s in snapshots.into_iter().filter(|s| s.connected) {
-        match &s.target.endpoint {
-            Endpoint::XInput {
-                usb_id: Some((0x37d7, 0x2401)),
-                ..
-            } if s.target.backend == BackendId::XInput => {
-                if slot.is_some() || s.battery.is_some() || !s.battery_unavailable {
-                    return None;
-                }
-                slot = Some(s.target.key.as_str());
-            }
-            Endpoint::Hid(i)
-                if s.target.backend == BackendId::Flydigi
-                    && (i.vendor_id, i.product_id) == (0x37d7, 0x2401) =>
-            {
-                if controller.is_some() {
-                    return None;
-                }
-                controller = Some(s);
-            }
-            _ => {}
-        }
-    }
-    let sample = controller?;
-    if !sample.target.verified_identity
-        || sample.battery.as_ref()?.display_percent().is_none()
-        || now.saturating_duration_since(sample.battery_at?) >= sample.target.sample_lifetime()
-    {
-        return None;
-    }
-    slot
-}
 
 fn management(interface: &HidInterface) -> bool {
     interface.vendor_id == 0x37d7
@@ -90,21 +48,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(interface)
-                                == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -211,7 +155,7 @@ fn read_with(
     target: &Target,
     mut exchange: impl FnMut(&[u8], u32) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let interface = target.hid()?;
+    let interface = &target.interface;
     if target.backend != BackendId::Flydigi || target.address != 0 || !control(interface) {
         return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
     }
@@ -223,16 +167,7 @@ fn read_with(
     })?;
     let mut confirmed = target.clone();
     confirmed.verified_identity = true;
-    Ok(Snapshot {
-        target: confirmed,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(confirmed, battery))
 }
 
 impl DeviceBackend for Flydigi {
@@ -244,8 +179,8 @@ impl DeviceBackend for Flydigi {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::Flydigi || target.address != 0 || !control(interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -266,27 +201,10 @@ impl DeviceBackend for Flydigi {
             })?;
         let mut device = HidDevice::open(interface)?;
         read_with(target, |request, timeout| {
-            let started = Instant::now();
             // transact keeps the Windows ID slot for both protocols.
-            let response = device.transact(request, timeout, |reply| {
+            device.transact(request, timeout, |reply| {
                 battery(interface, reply).is_some()
-            });
-            trace::record(
-                interface,
-                BackendId::Flydigi,
-                "query-battery",
-                if interface.product_id == 0x2401 { 0 } else { 4 },
-                request[0],
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            })
         })
     }
 }

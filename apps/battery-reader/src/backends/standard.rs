@@ -158,12 +158,6 @@ fn battery(value: BatteryPercent) -> Battery {
     }
 }
 
-fn reserved_by_rog(interface: &HidInterface) -> bool {
-    interface.vendor_id == crate::hid::VID_ASUS
-        && (crate::devices::find(interface.product_id).is_some()
-            || crate::devices::find_dongle(interface.product_id).is_some())
-}
-
 #[link(name = "setupapi")]
 extern "system" {
     fn SetupDiCreateDeviceInfoList(class: *const Guid, parent: Handle) -> Handle;
@@ -350,7 +344,7 @@ impl Cache {
     }
 
     fn register(&mut self, target: &Target, presence: &Arc<()>) -> bool {
-        let path = target.channel_key().to_ascii_lowercase();
+        let path = target.interface.path.to_ascii_lowercase();
         if !self
             .presence
             .get(&path)
@@ -373,7 +367,7 @@ impl Cache {
     }
 
     fn lease(&self, target: &Target) -> Result<ReadLease, String> {
-        let path = target.channel_key().to_ascii_lowercase();
+        let path = target.interface.path.to_ascii_lowercase();
         let device = self
             .devices
             .get(&target.key)
@@ -443,16 +437,11 @@ fn complete_read(
     let (percent, measured) = cache
         .sample(lease, percent, now)?
         .ok_or("设备无有效电量回报")?;
-    Ok(Snapshot {
-        target: target.clone(),
-        connected: true,
-        battery_unavailable: false,
-        battery_at: Some(measured),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-        dpi: Dpi::default(),
-        battery: Some(battery(percent)),
-    })
+    Ok(Snapshot::measured(
+        target.clone(),
+        battery(percent),
+        measured,
+    ))
 }
 
 impl DeviceBackend for StandardHid {
@@ -460,7 +449,7 @@ impl DeviceBackend for StandardHid {
         let presence = observe_presence_with(cache(), || enumeration::scan(api))?;
         let mut targets = Vec::new();
         for interface in interfaces {
-            if reserved_by_rog(interface) {
+            if crate::devices::reserved_by_rog(interface) {
                 continue;
             }
             let Ok(descriptor) = Descriptor::open(api, interface) else {
@@ -483,97 +472,41 @@ impl DeviceBackend for StandardHid {
         Ok(targets)
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         let lease = cache()
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .lease(target)?;
-        let interface = target.hid()?;
+        let interface = &target.interface;
         if target_for(interface, usb_group(interface).as_deref()).key != target.key {
             return Err("HID 设备身份需要重新枚举".into());
         }
-        let descriptor = Descriptor::open(api, target.hid()?)?;
+        let descriptor = Descriptor::open(api, &target.interface)?;
         let mut percent = None;
         for cap in descriptor.battery_caps(2) {
-            let started = std::time::Instant::now();
             if let Some(mut report) =
-                crate::hid::query_report(target.hid()?, cap.ReportID, true, 160)
+                crate::hid::query_report(&target.interface, cap.ReportID, true, 160)
             {
                 percent = descriptor.percent(2, &cap, &mut report);
-                trace::record(
-                    target.hid()?,
-                    BackendId::StandardHid,
-                    "feature-report",
-                    0x0620,
-                    cap.ReportID,
-                    target.hid()?.feature_len as usize,
-                    report.len(),
-                    started,
-                    if percent.is_some() {
-                        trace::Outcome::Ok
-                    } else {
-                        trace::Outcome::InvalidData
-                    },
-                );
                 if percent.is_some() {
                     break;
                 }
-            } else {
-                trace::record(
-                    target.hid()?,
-                    BackendId::StandardHid,
-                    "feature-report",
-                    0x0620,
-                    cap.ReportID,
-                    target.hid()?.feature_len as usize,
-                    0,
-                    started,
-                    trace::Outcome::NoReply,
-                );
             }
         }
         if percent.is_none() {
             let caps = descriptor.battery_caps(0);
             for cap in &caps {
-                let started = std::time::Instant::now();
                 if let Some(mut report) =
-                    crate::hid::query_report(target.hid()?, cap.ReportID, false, 160)
+                    crate::hid::query_report(&target.interface, cap.ReportID, false, 160)
                 {
                     percent = descriptor.percent(0, cap, &mut report);
-                    trace::record(
-                        target.hid()?,
-                        BackendId::StandardHid,
-                        "input-report",
-                        0x0620,
-                        cap.ReportID,
-                        target.hid()?.input_len as usize,
-                        report.len(),
-                        started,
-                        if percent.is_some() {
-                            trace::Outcome::Ok
-                        } else {
-                            trace::Outcome::InvalidData
-                        },
-                    );
                     if percent.is_some() {
                         break;
                     }
-                } else {
-                    trace::record(
-                        target.hid()?,
-                        BackendId::StandardHid,
-                        "input-report",
-                        0x0620,
-                        cap.ReportID,
-                        target.hid()?.input_len as usize,
-                        0,
-                        started,
-                        trace::Outcome::NoReply,
-                    );
                 }
             }
             if percent.is_none() && !caps.is_empty() {
-                if let Ok(mut device) = crate::hid::HidDevice::open_read_only(target.hid()?) {
+                if let Ok(mut device) = crate::hid::HidDevice::open_read_only(&target.interface) {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(80);
                     while let Some(left) =
                         deadline.checked_duration_since(std::time::Instant::now())

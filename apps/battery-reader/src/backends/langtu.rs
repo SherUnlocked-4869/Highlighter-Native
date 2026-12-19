@@ -99,17 +99,6 @@ fn target(interface: &HidInterface) -> Target {
     target
 }
 
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
-}
-
 fn battery(frame: &[u8]) -> Option<Battery> {
     if frame.len() != usize::from(LENGTH)
         || frame[..6] != [0, 0xaa, 0x55, 0xcc, 0x33, 0x0e]
@@ -153,7 +142,7 @@ fn read_with(
     mut prove: impl FnMut(&HidInterface) -> bool,
     receive: impl FnOnce(&HidInterface) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Snapshot, String> {
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     if original.backend != BackendId::LangtuT98
         || original.address != 0
         || !control(original_interface)
@@ -177,52 +166,30 @@ fn read_with(
     if !prove(interface) {
         return Err(UNAVAILABLE.into());
     }
-    let started = Instant::now();
     let response = receive(interface)?;
     let battery = response.as_deref().and_then(battery);
     let received = Instant::now();
-    trace::record(
-        interface,
-        BackendId::LangtuT98,
-        "passive-battery",
-        0x0e,
-        0,
-        0,
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        match (&response, &battery) {
-            (_, Some(_)) => trace::Outcome::Ok,
-            (Some(_), None) => trace::Outcome::InvalidData,
-            (None, None) => trace::Outcome::NoReply,
-        },
-    );
     let battery = battery.ok_or(UNAVAILABLE)?;
     if !prove(interface) {
         return Err(UNAVAILABLE.into());
     }
-    Ok(Snapshot {
-        target: target(interface),
-        battery: Some(battery),
-        battery_at: Some(received),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::measured(target(interface), battery, received))
 }
 
 impl DeviceBackend for LangtuT98 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         if original.backend != BackendId::LangtuT98
             || original.address != 0
-            || !control(original.hid()?)
+            || !control(&original.interface)
         {
             return Err(UNAVAILABLE.into());
         }

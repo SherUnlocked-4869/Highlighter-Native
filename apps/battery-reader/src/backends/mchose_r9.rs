@@ -1,9 +1,8 @@
 //! MCHOSE R9 receiver battery using M HUB's MC report protocol.
 //! The HID interface number is resolved from the live USB tree, not audio IDs.
 use super::*;
-use crate::{hid::HidDevice, win32::to_wide};
+use crate::hid::HidDevice;
 use std::{collections::BTreeMap, time::Instant};
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
 
 pub struct MchoseR9;
 
@@ -81,30 +80,7 @@ fn physical_parent_name(name: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent_name(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent_name)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -232,7 +208,7 @@ impl Transport for HidDevice {
 }
 
 fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::MchoseR9 || !control(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -249,41 +225,18 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
         return Err(UNAVAILABLE.into());
     }
 
-    let started = Instant::now();
     let mut remaining = MAX_READS;
     let response = transport.query(&request(), TIMEOUT_MS, &mut |frame| {
         remaining = remaining.saturating_sub(1);
         reply(frame).is_some() || remaining == 0
     });
     let state = response.as_deref().and_then(reply);
-    trace::record(
-        i,
-        BackendId::MchoseR9,
-        "query-battery",
-        COMMAND.into(),
-        REPORT,
-        usize::from(LENGTH),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if state.is_some() {
-            trace::Outcome::Ok
-        } else if response.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     let state = state.ok_or(UNAVAILABLE)?;
     let sleeping = state == Reply::Sleeping;
     let battery = match state {
-        Reply::Battery { percent, charging } => Some(Battery {
-            percent: Some(percent),
-            charging: Some(charging),
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        Reply::Battery { percent, charging } => {
+            Some(Battery::reading(Some(percent), Some(charging)))
+        }
         Reply::Sleeping => None,
     };
     let mut target = t.clone();
@@ -294,9 +247,6 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
         battery,
         battery_unavailable: sleeping,
         connected: !sleeping,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
@@ -308,8 +258,8 @@ impl DeviceBackend for MchoseR9 {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let original = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let original = &t.interface;
         if t.backend != BackendId::MchoseR9 || !control(original) {
             return Err(UNAVAILABLE.into());
         }

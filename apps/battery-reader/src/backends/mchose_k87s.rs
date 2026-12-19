@@ -90,17 +90,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| management(other) && receiver_group(i) == receiver_group(other))
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, receiver_group)
 }
 
 fn input_id(api: &HidApi, i: &HidInterface) -> Option<u8> {
@@ -219,7 +209,7 @@ fn read_with(
     input_id: u8,
     mut exchange: impl FnMut(Page, &[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::MchoseK87s || !control(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -243,16 +233,7 @@ fn read_with(
     }
     let mut target = target(i);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(measured),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::measured(target, battery, measured))
 }
 
 impl DeviceBackend for MchoseK87s {
@@ -264,11 +245,11 @@ impl DeviceBackend for MchoseK87s {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
         if t.backend != BackendId::MchoseK87s {
             return Err(UNAVAILABLE.into());
         }
-        let i = t.hid()?;
+        let i = &t.interface;
         let input_id = input_id(api, i).ok_or(UNAVAILABLE)?;
         let lock = channel::lock(&receiver_group(i).ok_or(UNAVAILABLE)?);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -280,33 +261,12 @@ impl DeviceBackend for MchoseK87s {
             if timeout == 0 {
                 return None;
             }
-            let started = Instant::now();
-            let (command, offset, _) = page.fields()?;
+            page.fields()?;
             let mut frames = 32;
-            let result = device.transact_with_input_report(packet, input_id, timeout, |frame| {
+            device.transact_with_input_report(packet, input_id, timeout, |frame| {
                 frames -= 1;
                 response(frame, input_id, page).is_some() || frames == 0
-            });
-            trace::record(
-                i,
-                BackendId::MchoseK87s,
-                if page == Page::Base {
-                    "query-base"
-                } else {
-                    "query-profile"
-                },
-                offset,
-                command,
-                packet.len(),
-                result.as_ref().map_or(0, Vec::len),
-                started,
-                match result.as_deref() {
-                    Some(frame) if response(frame, input_id, page).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            result
+            })
         })
     }
 }

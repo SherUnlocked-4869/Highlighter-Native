@@ -75,9 +75,9 @@ fn device_instance_matches(instance_id: &str, vendor_id: u16, product_id: u16) -
 /// 枚举属于指定 VID/PID 的已连接 USB 虚拟串口（COM 口）。
 fn com_ports(vendor_id: u16, product_id: u16) -> Vec<String> {
     use crate::win32::{
-        Handle, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
-        SetupDiGetDeviceRegistryPropertyW, SpDevInfoData, DIGCF_PRESENT, INVALID_HANDLE_VALUE,
-        SPDRP_FRIENDLYNAME,
+        DIGCF_PRESENT, Handle, INVALID_HANDLE_VALUE, SPDRP_FRIENDLYNAME,
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceRegistryPropertyW, SpDevInfoData,
     };
     use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CR_SUCCESS, MAX_DEVICE_ID_LEN};
 
@@ -326,14 +326,7 @@ fn parse_serial_battery(frame: &[u8], transaction: u16) -> Option<Report> {
         1 => Some(true),
         _ => None,
     };
-    Some(Report::Online(Battery {
-        percent: Some(percent),
-        estimated_percent: None,
-        charging,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    }))
+    Some(Report::Online(Battery::reading(Some(percent), charging)))
 }
 
 struct SerialPort(crate::win32::Handle);
@@ -349,8 +342,8 @@ impl Drop for SerialPort {
 impl SerialPort {
     fn open(path: &str) -> Result<Self, String> {
         use crate::win32::{
-            to_wide, CreateFileW, GetCommState, PurgeComm, SetCommState, SetCommTimeouts,
-            GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, OPEN_EXISTING,
+            CreateFileW, GENERIC_READ, GENERIC_WRITE, GetCommState, INVALID_HANDLE_VALUE,
+            OPEN_EXISTING, PurgeComm, SetCommState, SetCommTimeouts, to_wide,
         };
         use winapi::um::winbase::{
             COMMTIMEOUTS, DCB, DTR_CONTROL_ENABLE, NOPARITY, ONESTOPBIT, PURGE_RXCLEAR,
@@ -439,11 +432,7 @@ impl SerialPort {
                 core::ptr::null_mut(),
             )
         };
-        if ok != 0 {
-            read as usize
-        } else {
-            0
-        }
+        if ok != 0 { read as usize } else { 0 }
     }
 }
 
@@ -565,14 +554,7 @@ fn battery_reply(frame: &[u8], transaction: u16) -> Option<Report> {
         1 => Some(true),
         _ => None,
     };
-    Some(Report::Online(Battery {
-        percent: Some(percent),
-        estimated_percent: None,
-        charging,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    }))
+    Some(Report::Online(Battery::reading(Some(percent), charging)))
 }
 
 fn snapshot(target: &Target, report: Report, received: Instant) -> Snapshot {
@@ -586,9 +568,6 @@ fn snapshot(target: &Target, report: Report, received: Instant) -> Snapshot {
         battery_unavailable: !connected,
         battery_at: battery.as_ref().map(|_| received),
         battery,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     }
 }
 
@@ -614,33 +593,17 @@ impl DeviceBackend for Inzone {
         Ok(targets)
     }
 
-    fn read(&self, _: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, _: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         static TRANSACTION: AtomicU16 = AtomicU16::new(1);
         if is_serial_target(interface) {
             let lock = channel::lock(&interface.path);
             let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-            let started = Instant::now();
             let port = SerialPort::open(&interface.path)?;
             let result = read_serial_with(
                 |req| port.write_all(req),
                 |buf| port.read_chunk(buf),
                 || next_transaction(&TRANSACTION),
-            );
-            trace::record(
-                interface,
-                BackendId::Inzone,
-                "serial-query-battery",
-                0,
-                4,
-                12,
-                result.as_ref().map_or(0, |(_, len)| *len),
-                started,
-                if result.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
             );
             let (report, _) = result
                 .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
@@ -653,23 +616,7 @@ impl DeviceBackend for Inzone {
         let mut device = HidDevice::open(interface)?;
         let transaction = next_transaction(&TRANSACTION);
         let query = battery_query(transaction);
-        let started = Instant::now();
         let response = device.transact(&query, 800, |r| battery_reply(r, transaction).is_some());
-        trace::record(
-            interface,
-            BackendId::Inzone,
-            "query-battery",
-            0,
-            4,
-            query.len(),
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if response.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         let report = response
             .as_deref()
             .and_then(|r| battery_reply(r, transaction))

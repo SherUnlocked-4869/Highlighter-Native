@@ -149,14 +149,7 @@ fn frame(kind: Kind, bytes: &[u8]) -> Vec<u8> {
 }
 
 fn reading(percent: u8) -> Battery {
-    Battery {
-        percent: Some(percent),
-        charging: None,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    }
+    Battery::reported(percent)
 }
 
 fn via_percent(payload: &[u8]) -> Option<u8> {
@@ -263,7 +256,7 @@ fn read_with(
     preferred: Option<EvoProtocol>,
     mut transfer: impl FnMut(&[u8], u8, bool) -> Option<Vec<u8>>,
 ) -> Result<(Snapshot, Option<EvoProtocol>), String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != kind.backend()
         || t.address != 0
         || !control(i, kind)
@@ -286,19 +279,7 @@ fn read_with(
     .ok_or(UNAVAILABLE)?;
     let mut target = target(i, kind);
     target.verified_identity = true;
-    Ok((
-        Snapshot {
-            target,
-            battery: Some(reading(percent)),
-            battery_at: Some(Instant::now()),
-            battery_unavailable: false,
-            connected: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        },
-        protocol,
-    ))
+    Ok((Snapshot::fresh(target, reading(percent)), protocol))
 }
 
 type CacheKey = (Kind, String, String);
@@ -379,7 +360,7 @@ fn reply_matches(kind: Kind, command: u8, reply: &[u8]) -> bool {
 }
 
 fn read(api: &HidApi, t: &Target, kind: Kind) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != kind.backend()
         || t.address != 0
         || !control(i, kind)
@@ -406,7 +387,6 @@ fn read(api: &HidApi, t: &Target, kind: Kind) -> Result<Snapshot, String> {
         .preferred(&key, Instant::now())?;
     let mut device = HidDevice::open(current)?;
     let result = read_with(t, kind, preferred, |packet, command, wait| {
-        let started = Instant::now();
         let reply = if wait {
             let mut remaining = 16u8;
             device.transact_with_input_report(packet, 0, QUERY_MS, |reply| {
@@ -417,33 +397,6 @@ fn read(api: &HidApi, t: &Target, kind: Kind) -> Result<Snapshot, String> {
         } else {
             device.write_output(packet, QUERY_MS).then(Vec::new)
         };
-        let valid = reply.as_deref().is_some_and(|reply| match (kind, command) {
-            (Kind::Semico, _) => semico_percent(reply).is_some(),
-            (Kind::Evo80, 8) => via_percent(reply).is_some(),
-            (Kind::Evo80, 0x30) => pmo_percent(reply).is_some(),
-            (Kind::Evo80, _) => pmo_ok(reply, command),
-        });
-        trace::record(
-            current,
-            kind.backend(),
-            if wait {
-                "query-battery"
-            } else {
-                "session-exit"
-            },
-            0,
-            command,
-            packet.len(),
-            reply.as_ref().map_or(0, Vec::len),
-            started,
-            if valid || (!wait && reply.is_some()) {
-                trace::Outcome::Ok
-            } else if reply.is_some() {
-                trace::Outcome::InvalidData
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         reply
     });
     cache().lock().unwrap_or_else(|p| p.into_inner()).finish(
@@ -458,7 +411,7 @@ impl DeviceBackend for Evo80 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(discover(api, interfaces, Kind::Evo80))
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         read(api, target, Kind::Evo80)
     }
 }
@@ -467,7 +420,7 @@ impl DeviceBackend for SemicoKeyboard {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(discover(api, interfaces, Kind::Semico))
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         read(api, target, Kind::Semico)
     }
 }

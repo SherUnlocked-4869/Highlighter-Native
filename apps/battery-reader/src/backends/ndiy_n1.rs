@@ -220,36 +220,13 @@ fn query_status(channel: &mut impl Channel) -> Option<Vec<u8>> {
     channel.receive()
 }
 
-fn online_status(
-    interface: &HidInterface,
-    channel: &mut impl Channel,
-    operation: &'static str,
-) -> Result<ReceiverStatus, ReadError> {
-    let started = Instant::now();
+fn online_status(channel: &mut impl Channel) -> Result<ReceiverStatus, ReadError> {
     let reply = query_status(channel);
     let state = reply.as_deref().and_then(status);
-    let outcome = match state {
-        Some(s) if !s.online => trace::Outcome::Offline,
-        Some(_) => trace::Outcome::Ok,
-        None if reply.is_some() => trace::Outcome::InvalidData,
-        None => trace::Outcome::NoReply,
-    };
-    trace::record(
-        interface,
-        BackendId::NdiyN1,
-        operation,
-        0,
-        0xf7,
-        REPORT_BYTES.into(),
-        reply.as_ref().map_or(0, Vec::len),
-        started,
-        outcome,
-    );
     state.filter(|s| s.online).ok_or(ReadError::Unavailable)
 }
 
 fn wait_ready(
-    interface: &HidInterface,
     channel: &mut impl Channel,
     ready: impl Fn(ReceiverStatus) -> bool,
 ) -> Result<(), ReadError> {
@@ -257,7 +234,7 @@ fn wait_ready(
         if attempt > 0 {
             channel.pause(100);
         }
-        if ready(online_status(interface, channel, "query-status")?) {
+        if ready(online_status(channel)?) {
             return Ok(());
         }
     }
@@ -267,18 +244,17 @@ fn wait_ready(
 fn read_with(interface: &HidInterface, channel: &mut impl Channel) -> Result<Snapshot, ReadError> {
     // F6 selects the mouse route; 8F asks only for its ID. Don't consume the
     // queued reply with FC until the receiver reports that it is readable.
-    wait_ready(interface, channel, |s| s.can_send)?;
+    wait_ready(channel, |s| s.can_send)?;
     channel.pause(10);
     if !channel.send(&[0, 0xf6, 5]) {
         return Err(ReadError::Unavailable);
     }
     channel.pause(20);
-    let started = Instant::now();
     if !channel.send(&identify_request()) {
         return Err(ReadError::Unavailable);
     }
     channel.pause(110);
-    wait_ready(interface, channel, |s| s.can_read)?;
+    wait_ready(channel, |s| s.can_read)?;
     channel.pause(10);
     if !channel.send(&[0, 0xfc]) {
         return Err(ReadError::Unavailable);
@@ -286,47 +262,15 @@ fn read_with(interface: &HidInterface, channel: &mut impl Channel) -> Result<Sna
     channel.pause(10);
     let identity = channel.receive();
     let id = identity.as_deref().and_then(mouse_id);
-    let outcome = match id {
-        Some(id) if N1_VARIANTS.contains(&id) => trace::Outcome::Ok,
-        _ if identity.is_some() => trace::Outcome::InvalidData,
-        _ => trace::Outcome::NoReply,
-    };
-    trace::record(
-        interface,
-        BackendId::NdiyN1,
-        "identify-mouse",
-        0,
-        0x8f,
-        REPORT_BYTES.into(),
-        identity.as_ref().map_or(0, Vec::len),
-        started,
-        outcome,
-    );
     if !N1_VARIANTS.contains(&id.ok_or(ReadError::Unavailable)?) {
         return Err(ReadError::OtherMouse);
     }
 
-    let current = online_status(interface, channel, "query-battery")?;
+    let current = online_status(channel)?;
     let mut target = target(interface);
     target.name = BackendId::NdiyN1.name().into();
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(Battery {
-            percent: Some(current.battery),
-            estimated_percent: None,
-            charging: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, Battery::reported(current.battery)))
 }
 
 impl DeviceBackend for NdiyN1 {
@@ -344,8 +288,8 @@ impl DeviceBackend for NdiyN1 {
         Ok(eligible.into_iter().map(target).collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let interface = &t.interface;
         if t.backend != BackendId::NdiyN1
             || t.address != 0
             || !management(interface)

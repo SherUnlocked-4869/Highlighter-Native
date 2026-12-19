@@ -81,25 +81,14 @@ fn candidates(api: &HidApi, interfaces: &[HidInterface]) -> Vec<Target> {
 
 fn snapshot(target: &Target, reading: Option<Reading>) -> Snapshot {
     let (battery, battery_unavailable) = match reading {
-        Some(Reading::Battery { level, charging }) => (
-            Some(Battery {
-                percent: Some(level),
-                estimated_percent: None,
-                charging: Some(charging),
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            }),
-            false,
-        ),
+        Some(Reading::Battery { level, charging }) => {
+            (Some(Battery::reading(Some(level), Some(charging))), false)
+        }
         Some(Reading::PoweredOff) | None => (None, true),
     };
     Snapshot {
         target: target.clone(),
         battery,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
         connected: true,
         battery_at: Some(std::time::Instant::now()),
         battery_unavailable,
@@ -110,12 +99,7 @@ fn read_value(api: &HidApi, original: &Target) -> Result<Snapshot, String> {
     let interfaces = crate::hid::enumerate_all_report(api)?.interfaces;
     let interface = interfaces
         .iter()
-        .find(|i| {
-            eligible(api, i)
-                && original
-                    .hid()
-                    .is_ok_and(|source| i.path.eq_ignore_ascii_case(&source.path))
-        })
+        .find(|i| eligible(api, i) && i.path.eq_ignore_ascii_case(&original.interface.path))
         .ok_or_else(|| "Logitech 耳机通道未确认".to_string())?;
     let current = target(interface).ok_or_else(|| "Logitech 耳机身份无效".to_string())?;
     if current.key != original.key {
@@ -137,7 +121,7 @@ impl DeviceBackend for LogitechHeadset {
         Ok(candidates(api, interfaces))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         if target.backend != BackendId::LogitechHeadset {
             return Err("Logitech 耳机目标无效".into());
         }

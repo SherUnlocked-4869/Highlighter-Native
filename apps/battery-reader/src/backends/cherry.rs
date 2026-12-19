@@ -1,7 +1,6 @@
 //! Fixed MX 2.0S WL Pro and PIXIU75 battery queries, without configuration writes.
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct Cherry;
 
@@ -139,14 +138,7 @@ fn battery(reply: &[u8]) -> Option<Battery> {
     }
     // A zero reply is indistinguishable from an echoed query. Its battery
     // meaning is unverified, so it cannot replace or renew a valid observation.
-    Some(Battery {
-        percent: Some(reply[8]),
-        estimated_percent: None,
-        charging: Some(reply[9] == 1),
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(reply[8]), Some(reply[9] == 1)))
 }
 
 fn pixiu_request() -> [u8; 64] {
@@ -164,29 +156,24 @@ fn pixiu_battery(reply: &[u8]) -> Option<Battery> {
         return None;
     }
     // Zero can echo the query. Reserved charging bits have no captured meaning.
-    Some(Battery {
-        percent: Some(reply[8]),
-        estimated_percent: None,
-        charging: match reply[9] {
+    Some(Battery::reading(
+        Some(reply[8]),
+        match reply[9] {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         },
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    ))
 }
 
 fn pixiu_read_with(
     target: &Target,
     exchange: impl FnOnce(&[u8], &mut dyn FnMut(&[u8]) -> bool) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let interface = target.hid()?;
+    let interface = &target.interface;
     if target.backend != BackendId::Cherry || !pixiu(interface) || !control(interface) {
         return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
     }
-    let started = Instant::now();
     let mut remaining = 32;
     let response = exchange(&pixiu_request(), &mut |frame| {
         remaining -= 1;
@@ -194,44 +181,16 @@ fn pixiu_read_with(
         pixiu_reply(frame) || remaining == 0
     });
     let battery = response.as_deref().and_then(pixiu_battery);
-    trace::record(
-        interface,
-        BackendId::Cherry,
-        "query-battery",
-        0,
-        0x1a,
-        64,
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        match (&response, &battery) {
-            (_, Some(_)) => trace::Outcome::Ok,
-            (Some(_), None) => trace::Outcome::InvalidData,
-            (None, None) => trace::Outcome::NoReply,
-        },
-    );
     let battery =
         battery.ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 fn read_pixiu(api: &HidApi, target: &Target) -> Result<Snapshot, String> {
     let interfaces = enumeration::scan(api)?.interfaces;
     let interface = candidates(&interfaces)
         .into_iter()
-        .find(|interface| {
-            target
-                .hid()
-                .is_ok_and(|original| interface.path.eq_ignore_ascii_case(&original.path))
-        })
+        .find(|interface| interface.path.eq_ignore_ascii_case(&target.interface.path))
         .filter(|interface| proven(api, interface))
         .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
     let lock = channel::lock(
@@ -265,8 +224,8 @@ impl DeviceBackend for Cherry {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if pixiu(interface) {
             return read_pixiu(api, target);
         }
@@ -276,36 +235,11 @@ impl DeviceBackend for Cherry {
         let lock = channel::lock(&channel::collection_group(interface));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(interface)?;
-        let started = Instant::now();
         let response = device.transact(&request(), 800, |r| battery(r).is_some());
-        trace::record(
-            interface,
-            BackendId::Cherry,
-            "query-battery",
-            0x20,
-            0x1a,
-            64,
-            response.as_ref().map_or(0, Vec::len),
-            started,
-            if response.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         let battery = response
             .as_deref()
             .and_then(battery)
             .ok_or_else(|| crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试"))?;
-        Ok(Snapshot {
-            target: target.clone(),
-            battery: Some(battery),
-            battery_at: Some(Instant::now()),
-            battery_unavailable: false,
-            connected: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        })
+        Ok(Snapshot::fresh(target.clone(), battery))
     }
 }

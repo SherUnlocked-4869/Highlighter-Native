@@ -1,6 +1,9 @@
 //! Liberty 4 NC (A3947), battery-only RFCOMM. Pinned evidence: docs/PROTOCOLS.md.
 //! Connection admission belongs to the Bluetooth poller; workers only cache samples.
-use super::rfcomm::{Link, Socket};
+use super::{
+    rfcomm::{self, Cache, Link, Socket},
+    sample::BluetoothSample,
+};
 use crate::device::Battery;
 use std::{
     collections::HashMap,
@@ -8,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SAMPLE_LIFETIME: Duration = Duration::from_secs(660);
 pub(super) const SPP: u128 = 0x00001101_0000_1000_8000_00805f9b34fb;
 const STATE: [u8; 2] = [1, 1];
 const MAX_FRAME: usize = 1024;
@@ -193,168 +195,15 @@ fn read(request: &Request) -> Option<Reading> {
     None
 }
 
-#[derive(Clone)]
-pub(super) struct Sample {
-    reading: Reading,
-    pub measured_at: Instant,
-}
-impl Sample {
-    pub fn battery(&self) -> Battery {
-        self.reading.battery()
-    }
-}
-#[derive(Clone, Default)]
-pub(super) struct Outcome {
-    pub sample: Option<Sample>,
-    pub status: &'static str,
-}
-impl Outcome {
-    pub fn detail(&self) -> String {
-        let Some(sample) = &self.sample else {
-            return self.status.into();
-        };
-        let level = |v: &Option<Level>| {
-            v.as_ref().map_or_else(
-                || "unknown".into(),
-                |v| format!("{};charging={:?}", v.percent, v.charging),
-            )
-        };
-        format!(
-            "{}; model=A3947; approximate=true; age_sec={}; left={}; right={}; case={:?}",
-            self.status,
-            sample.measured_at.elapsed().as_secs(),
-            level(&sample.reading.left),
-            level(&sample.reading.right),
-            sample.reading.case
-        )
-    }
-}
-
-#[derive(Default)]
-struct Slot {
-    token: u64,
-    running: bool,
-    attempted: Option<Instant>,
-    failures: u32,
-    last: Option<Sample>,
-}
-#[derive(Default)]
-struct Cache {
-    slots: HashMap<u64, Slot>,
-    active: HashMap<u64, u64>,
-    next_token: u64,
-}
-fn delay(failures: u32) -> Duration {
-    Duration::from_secs((300u64 << failures.saturating_sub(1).min(3)).min(1800))
-}
-impl Cache {
-    fn prepare(&mut self, requests: &[Request], now: Instant) -> Vec<(Request, u64)> {
-        self.slots.retain(|address, _| {
-            requests
-                .iter()
-                .take(MAX_DEVICES)
-                .any(|r| r.address == *address)
-        });
-        let mut jobs = Vec::new();
-        for request in requests.iter().take(MAX_DEVICES) {
-            let slot = self.slots.entry(request.address).or_default();
-            if slot.running
-                || self.active.len() >= MAX_WORKERS
-                || self.active.contains_key(&request.address)
-                || slot
-                    .attempted
-                    .is_some_and(|at| now.saturating_duration_since(at) < delay(slot.failures))
-            {
-                continue;
-            }
-            self.next_token = self.next_token.wrapping_add(1);
-            slot.token = self.next_token;
-            slot.running = true;
-            slot.attempted = Some(now);
-            self.active.insert(request.address, slot.token);
-            jobs.push((request.clone(), slot.token));
-        }
-        jobs
-    }
-    fn complete(&mut self, address: u64, token: u64, reading: Option<Reading>, now: Instant) {
-        if self.active.get(&address) != Some(&token) {
-            return;
-        }
-        self.active.remove(&address);
-        let Some(slot) = self
-            .slots
-            .get_mut(&address)
-            .filter(|s| s.token == token && s.running)
-        else {
-            return;
-        };
-        slot.running = false;
-        if let Some(reading) = reading {
-            slot.last = Some(Sample {
-                reading,
-                measured_at: now,
-            });
-            slot.failures = 0;
-        } else {
-            slot.failures = slot.failures.saturating_add(1);
-        }
-    }
-    fn outcomes(&self, now: Instant) -> HashMap<u64, Outcome> {
-        self.slots
-            .iter()
-            .map(|(&address, slot)| {
-                let sample = slot
-                    .last
-                    .clone()
-                    .filter(|s| now.saturating_duration_since(s.measured_at) < SAMPLE_LIFETIME);
-                let status = if slot.running {
-                    "querying"
-                } else if sample.is_some() {
-                    "sample"
-                } else if slot.failures > 0 {
-                    "no_valid_a3947_reply_backoff"
-                } else {
-                    "queued"
-                };
-                (address, Outcome { sample, status })
-            })
-            .collect()
-    }
-}
-fn cache() -> &'static Mutex<Cache> {
+pub(super) fn poll(requests: &[Request]) -> HashMap<u64, BluetoothSample> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
-}
-pub(super) fn poll(requests: &[Request]) -> HashMap<u64, Outcome> {
-    let jobs = cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .prepare(requests, Instant::now());
-    for (request, token) in jobs {
-        let address = request.address;
-        if std::thread::Builder::new()
-            .name("soundcore-battery".into())
-            .spawn(move || {
-                let result = read(&request);
-                cache().lock().unwrap_or_else(|p| p.into_inner()).complete(
-                    address,
-                    token,
-                    result,
-                    Instant::now(),
-                );
-            })
-            .is_err()
-        {
-            cache().lock().unwrap_or_else(|p| p.into_inner()).complete(
-                address,
-                token,
-                None,
-                Instant::now(),
-            );
-        }
-    }
-    cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .outcomes(Instant::now())
+    rfcomm::poll(
+        &CACHE,
+        requests,
+        MAX_DEVICES,
+        MAX_WORKERS,
+        "soundcore-battery",
+        |r| r.address,
+        |r| read(r).map(|reading| reading.battery()),
+    )
 }

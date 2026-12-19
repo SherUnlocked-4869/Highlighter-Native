@@ -1,12 +1,11 @@
 //! ATK 8K Nano 373B:1178 receiver: Holtek GetConfigData on FF10:0001.
 //! Feature report zero requests eight bytes; the reply arrives on Input zero.
 use super::*;
-use crate::{hid::HidDevice, win32::to_wide};
+use crate::hid::HidDevice;
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
 
 pub struct AtkHoltek;
 const INPUT_LENGTH: u16 = 65;
@@ -87,30 +86,7 @@ fn physical_parent_name(name: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent_name(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent_name)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -219,7 +195,7 @@ impl Transport for NativeTransport {
 }
 
 fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::AtkHoltek || !capacities(i) || device_instance(i).is_none() {
         return Err(UNAVAILABLE.into());
     }
@@ -235,23 +211,10 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
     if !drained {
         return Err(UNAVAILABLE.into());
     }
-    let started = Instant::now();
     if let Err(error) = transport.send(&request()) {
-        trace::record(
-            i,
-            BackendId::AtkHoltek,
-            "query-battery",
-            COMMAND.into(),
-            0,
-            usize::from(FEATURE_LENGTH),
-            0,
-            started,
-            trace::Outcome::NoReply,
-        );
         return Err(error);
     }
     let deadline = Instant::now() + Duration::from_millis(900);
-    let mut last_length = 0;
     for _ in 0..MAX_READS {
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             break;
@@ -259,32 +222,15 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
         let Some(frame) = transport.receive(left.as_millis().max(1) as u32) else {
             break;
         };
-        last_length = frame.len();
         let Some(state) = reply(&frame) else {
             continue;
         };
         let battery = match state {
-            Reply::Battery { percent, charging } => Some(Battery {
-                percent: Some(percent),
-                charging: Some(charging),
-                estimated_percent: None,
-                voltage_mv: None,
-                approximate: false,
-                level: None,
-            }),
+            Reply::Battery { percent, charging } => {
+                Some(Battery::reading(Some(percent), Some(charging)))
+            }
             Reply::NoLink => None,
         };
-        trace::record(
-            i,
-            BackendId::AtkHoltek,
-            "query-battery",
-            COMMAND.into(),
-            0,
-            usize::from(FEATURE_LENGTH),
-            last_length,
-            started,
-            trace::Outcome::Ok,
-        );
         let mut target = t.clone();
         target.verified_identity = true;
         return Ok(Snapshot {
@@ -293,26 +239,8 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
             battery,
             battery_unavailable: state == Reply::NoLink,
             connected: state != Reply::NoLink,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
         });
     }
-    trace::record(
-        i,
-        BackendId::AtkHoltek,
-        "query-battery",
-        COMMAND.into(),
-        0,
-        usize::from(FEATURE_LENGTH),
-        last_length,
-        started,
-        if last_length == 0 {
-            trace::Outcome::NoReply
-        } else {
-            trace::Outcome::InvalidData
-        },
-    );
     Err(UNAVAILABLE.into())
 }
 
@@ -324,7 +252,7 @@ impl DeviceBackend for AtkHoltek {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
         if t.backend != BackendId::AtkHoltek {
             return Err(UNAVAILABLE.into());
         }
@@ -332,10 +260,7 @@ impl DeviceBackend for AtkHoltek {
         let candidates = select_with(&interfaces, usb_parent, |i| proven(api, i));
         let (i, parent) = candidates
             .into_iter()
-            .find(|(i, _)| {
-                t.hid()
-                    .is_ok_and(|original| i.path.eq_ignore_ascii_case(&original.path))
-            })
+            .find(|(i, _)| i.path.eq_ignore_ascii_case(&t.interface.path))
             .ok_or(UNAVAILABLE)?;
         let lock = channel::lock(&parent);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());

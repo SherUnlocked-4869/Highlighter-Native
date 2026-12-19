@@ -294,13 +294,6 @@ impl Failure {
             Self::Unavailable => UNAVAILABLE,
         }
     }
-    fn outcome(self) -> trace::Outcome {
-        match self {
-            Self::Invalid => trace::Outcome::InvalidData,
-            Self::Busy => trace::Outcome::Rejected(0xff),
-            Self::Unavailable => trace::Outcome::Rejected(0),
-        }
-    }
 }
 
 fn receiver_reply(interface: &HidInterface, frame: &[u8]) -> Result<Reply, Failure> {
@@ -322,20 +315,13 @@ fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    if t.backend != BackendId::MchoseModern || !control(t.hid()?) {
+    if t.backend != BackendId::MchoseModern || !control(&t.interface) {
         return Err(UNAVAILABLE.into());
     }
     let response = exchange(&request()).ok_or(UNAVAILABLE)?;
-    let state = receiver_reply(t.hid()?, &response).map_err(Failure::message)?;
+    let state = receiver_reply(&t.interface, &response).map_err(Failure::message)?;
     let battery = match state {
-        Reply::Battery { percent, charging } => Some(Battery {
-            percent: Some(percent),
-            charging,
-            estimated_percent: None,
-            voltage_mv: None,
-            approximate: false,
-            level: None,
-        }),
+        Reply::Battery { percent, charging } => Some(Battery::reading(Some(percent), charging)),
         Reply::Offline => None,
     };
     let mut target = t.clone();
@@ -346,9 +332,6 @@ fn read_with(
         battery,
         battery_unavailable: state == Reply::Offline,
         connected: state != Reply::Offline,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
     })
 }
 
@@ -356,13 +339,10 @@ fn query_with(
     interface: &HidInterface,
     mut exchange: impl FnMut(&[u8], u32, &mut dyn FnMut(&[u8]) -> bool) -> Option<Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    let started = Instant::now();
     let mut remaining = 32usize;
     let mut last_failure = None;
-    let mut received = 0;
     let response = exchange(&request(), 1500, &mut |frame| {
         remaining = remaining.saturating_sub(1);
-        received = frame.len();
         match receiver_reply(interface, frame) {
             Ok(_) => true,
             Err(failure) => {
@@ -378,22 +358,6 @@ fn query_with(
         Some(Err(failure)) => Some(failure),
         _ => last_failure,
     };
-    let outcome = match result {
-        Some(Ok(Reply::Offline)) => trace::Outcome::Offline,
-        Some(Ok(_)) => trace::Outcome::Ok,
-        _ => failure.map_or(trace::Outcome::NoReply, Failure::outcome),
-    };
-    trace::record(
-        interface,
-        BackendId::MchoseModern,
-        "query-battery",
-        0x0900,
-        REPORT,
-        usize::from(LENGTH),
-        received,
-        started,
-        outcome,
-    );
     if matches!(result, Some(Ok(_))) {
         response.ok_or_else(|| UNAVAILABLE.into())
     } else {
@@ -430,8 +394,8 @@ impl DeviceBackend for MchoseModern {
         Ok(targets)
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::MchoseModern || !control(i) {
             return Err(UNAVAILABLE.into());
         }

@@ -25,20 +25,7 @@ fn proven(api: &HidApi, i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn candidate(i: &HidInterface) -> Target {
@@ -86,22 +73,22 @@ fn receiver_reply(frame: &[u8], pid: u16) -> Option<Reply> {
 
 impl DeviceBackend for VgnDragonfly3 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(candidate)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            candidate,
+        ))
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if target.backend != BackendId::VgnDragonfly3 || !proven(api, interface) {
             return Err(UNAVAILABLE.into());
         }
         let lock = channel::lock(&channel::collection_group(interface));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(interface)?;
-        let started = Instant::now();
         let mut remaining = 32;
         let response = device
             .transact_with_input_report(&request(), 0, 1000, |r| {
@@ -109,34 +96,12 @@ impl DeviceBackend for VgnDragonfly3 {
                 receiver_reply(r, interface.product_id).is_some() || remaining == 0
             })
             .and_then(|r| receiver_reply(&r, interface.product_id));
-        trace::record(
-            interface,
-            BackendId::VgnDragonfly3,
-            "query-battery",
-            0,
-            0x30,
-            usize::from(LENGTH),
-            if response.is_some() { 64 } else { 0 },
-            started,
-            if response.is_some() {
-                trace::Outcome::Ok
-            } else {
-                trace::Outcome::NoReply
-            },
-        );
         let response = response.ok_or(UNAVAILABLE)?;
         let mut target = candidate(interface);
         target.verified_identity = true;
         let (battery, battery_at, unavailable) = match response {
             Reply::Battery(percent) => (
-                Some(Battery {
-                    percent: Some(percent),
-                    estimated_percent: None,
-                    charging: None,
-                    voltage_mv: None,
-                    approximate: false,
-                    level: None,
-                }),
+                Some(Battery::reported(percent)),
                 Some(Instant::now()),
                 false,
             ),
@@ -148,9 +113,6 @@ impl DeviceBackend for VgnDragonfly3 {
             battery_at,
             battery_unavailable: unavailable,
             connected: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
         })
     }
 }

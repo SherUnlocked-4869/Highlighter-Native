@@ -20,20 +20,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -67,14 +54,7 @@ fn battery(bytes: &[u8]) -> Option<Battery> {
         (2, 0x7f) => None,
         _ => return None,
     };
-    Some(Battery {
-        percent,
-        charging: Some(bytes[1] == 2),
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(percent, Some(bytes[1] == 2)))
 }
 
 fn busy(bytes: &[u8]) -> bool {
@@ -89,9 +69,6 @@ trait Transport {
 
 struct NativeTransport {
     handle: Handle,
-    capture_path: String,
-    reply_bytes: Option<usize>,
-    status: Option<u8>,
 }
 
 impl NativeTransport {
@@ -110,12 +87,7 @@ impl NativeTransport {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return Err(crate::tr!("暂时无法连接设备，请确认未被其他软件占用").into());
         }
-        Ok(Self {
-            handle,
-            capture_path: i.path.clone(),
-            reply_bytes: None,
-            status: None,
-        })
+        Ok(Self { handle })
     }
 
     fn transfer(
@@ -188,9 +160,7 @@ impl NativeTransport {
         if packet != request() {
             return Err(UNAVAILABLE.into());
         }
-        let result = transfer(self, &mut packet.to_vec(), timeout_ms);
-        crate::capture::record(&self.capture_path, "set-output", packet, result.is_ok());
-        result?;
+        transfer(self, &mut packet.to_vec(), timeout_ms)?;
         Ok(())
     }
 
@@ -203,24 +173,12 @@ impl NativeTransport {
         if report_id != REPORT {
             return Err(UNAVAILABLE.into());
         }
-        self.reply_bytes = None;
-        self.status = None;
         let mut packet = vec![0; usize::from(LENGTH)];
         packet[0] = report_id;
-        let result = transfer(self, &mut packet, timeout_ms);
-        crate::hid::capture_control_result(
-            &self.capture_path,
-            "get-input",
-            &packet,
-            result.as_ref().ok().copied(),
-            false,
-        );
-        let received = result?;
-        self.reply_bytes = Some(received);
+        let received = transfer(self, &mut packet, timeout_ms)?;
         if received != usize::from(LENGTH) {
             return Err(UNAVAILABLE.into());
         }
-        self.status = packet.first().copied();
         Ok(packet)
     }
 }
@@ -253,7 +211,7 @@ impl Transport for NativeTransport {
 }
 
 fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::RapooOffice || !control(i) {
         return Err(UNAVAILABLE.into());
     }
@@ -276,16 +234,7 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
         let battery = battery(&response).ok_or(UNAVAILABLE)?;
         let mut target = target(i);
         target.verified_identity = true;
-        return Ok(Snapshot {
-            target,
-            battery: Some(battery),
-            battery_at: Some(Instant::now()),
-            battery_unavailable: false,
-            connected: true,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        });
+        return Ok(Snapshot::fresh(target, battery));
     }
     // No repeated query writes: this family has no transaction or opcode echo.
     Err(UNAVAILABLE.into())
@@ -293,59 +242,27 @@ fn read_with(t: &Target, transport: &mut impl Transport) -> Result<Snapshot, Str
 
 impl DeviceBackend for RapooOffice {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::RapooOffice || !proven(api, i) {
             return Err(UNAVAILABLE.into());
         }
         let lock = channel::lock(&channel::collection_group(i));
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let started = Instant::now();
         let mut transport = match NativeTransport::open(i) {
             Ok(transport) => transport,
             Err(error) => {
-                trace::record(
-                    i,
-                    BackendId::RapooOffice,
-                    "query-battery",
-                    0xaa,
-                    REPORT,
-                    0,
-                    0,
-                    started,
-                    trace::Outcome::NoReply,
-                );
                 return Err(error);
             }
         };
-        let result = read_with(t, &mut transport);
-        let outcome = if result.is_ok() {
-            trace::Outcome::Ok
-        } else if transport.status == Some(2) {
-            trace::Outcome::Rejected(2)
-        } else if transport.reply_bytes.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        };
-        trace::record(
-            i,
-            BackendId::RapooOffice,
-            "query-battery",
-            0xaa,
-            REPORT,
-            usize::from(LENGTH),
-            transport.reply_bytes.unwrap_or(0),
-            started,
-            outcome,
-        );
-        result
+        read_with(t, &mut transport)
     }
 }

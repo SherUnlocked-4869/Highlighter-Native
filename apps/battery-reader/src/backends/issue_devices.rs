@@ -14,11 +14,7 @@ pub struct HjsS1V2;
 const UNAVAILABLE: &str = "设备未返回有效电量，请唤醒设备或稍后重试";
 
 fn length(backend: BackendId) -> u16 {
-    if backend == BackendId::AtkHfd {
-        33
-    } else {
-        64
-    }
+    if backend == BackendId::AtkHfd { 33 } else { 64 }
 }
 
 fn report(backend: BackendId) -> u8 {
@@ -167,18 +163,11 @@ fn battery(frame: &[u8], backend: BackendId, input_report: u8) -> Option<Battery
         }
         _ => return None,
     };
-    Some(Battery {
-        percent: Some(percent),
-        charging,
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(percent), charging))
 }
 
 // 依据黑吉蛇官方网页驱动 getMouseConfigInfo (0xF0 0x0E 0x01 0x00 0x2E) 的只读配置回包。
-fn hjs_config(frame: &[u8], input_report: u8) -> Option<(Dpi, crate::device::PollingRate)> {
+fn hjs_config(frame: &[u8], input_report: u8) -> Option<()> {
     let payload = payload(frame, BackendId::HjsS1V2, input_report)?;
     if payload[0] != 0x0e {
         return None;
@@ -188,35 +177,14 @@ fn hjs_config(frame: &[u8], input_report: u8) -> Option<(Dpi, crate::device::Pol
     if !(1..=6).contains(&count) || !(1..=count).contains(&active_one_based) {
         return None;
     }
-    let mut stages = Vec::with_capacity(usize::from(count));
     for index in 0..count {
         let base = 12 + usize::from(index) * 2;
         let value = u16::from_le_bytes([payload[base], payload[base + 1]]);
         if !(50..=30_000).contains(&value) {
             return None;
         }
-        stages.push(crate::device::DpiStage { index, value });
     }
-    let active = active_one_based - 1;
-    let current = stages.get(usize::from(active)).map(|stage| stage.value);
-    let dpi = Dpi {
-        current,
-        stages,
-        active_stage: Some(active),
-        ..Dpi::default()
-    };
-    let rate_hz = match payload[9] {
-        1 => Some(125),
-        2 => Some(250),
-        3 => Some(500),
-        4 => Some(1000),
-        _ => None,
-    };
-    let polling_rate = crate::device::PollingRate {
-        current: rate_hz,
-        ..Default::default()
-    };
-    Some((dpi, polling_rate))
+    Some(())
 }
 
 type CacheKey = (BackendId, String, String);
@@ -260,7 +228,7 @@ fn read_with(
     input_report: u8,
     mut exchange: impl FnMut(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != backend
         || t.address != 0
         || !control(i, backend)
@@ -275,16 +243,7 @@ fn read_with(
         .ok_or(UNAVAILABLE)?;
     let mut target = target(i, backend);
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 fn discover(api: &HidApi, interfaces: &[HidInterface], backend: BackendId) -> Vec<Target> {
@@ -300,7 +259,7 @@ fn discover(api: &HidApi, interfaces: &[HidInterface], backend: BackendId) -> Ve
 }
 
 fn read(api: &HidApi, t: &Target, backend: BackendId) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != backend
         || t.address != 0
         || !control(i, backend)
@@ -331,55 +290,17 @@ fn read(api: &HidApi, t: &Target, backend: BackendId) -> Result<Snapshot, String
     }
     let result = (|| {
         let mut device = HidDevice::open(current)?;
-        let mut snapshot = read_with(t, backend, input_report, |packet| {
-            let started = Instant::now();
-            let reply = device.transact_with_input_report(packet, input_report, 600, |r| {
+        let snapshot = read_with(t, backend, input_report, |packet| {
+            device.transact_with_input_report(packet, input_report, 600, |r| {
                 battery(r, backend, input_report).is_some()
-            });
-            trace::record(
-                current,
-                backend,
-                "query-battery",
-                u16::from(report(backend)),
-                packet[1],
-                packet.len(),
-                reply.as_ref().map_or(0, Vec::len),
-                started,
-                if reply.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            reply
+            })
         })?;
         if backend == BackendId::HjsS1V2 {
             let packet = hjs_config_request();
-            let started = Instant::now();
-            let reply = device.transact_with_input_report(&packet, input_report, 600, |r| {
+            // Keep the receiver's existing follow-up exchange, including its frame filter.
+            let _ = device.transact_with_input_report(&packet, input_report, 600, |r| {
                 hjs_config(r, input_report).is_some()
             });
-            trace::record(
-                current,
-                backend,
-                "query-config",
-                u16::from(report(backend)),
-                packet[1],
-                packet.len(),
-                reply.as_ref().map_or(0, Vec::len),
-                started,
-                if reply.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            if let Some((dpi, polling_rate)) =
-                reply.as_deref().and_then(|r| hjs_config(r, input_report))
-            {
-                snapshot.dpi = dpi;
-                snapshot.polling_rate = polling_rate;
-            }
         }
         Ok(snapshot)
     })();
@@ -394,7 +315,7 @@ impl DeviceBackend for AtkHfd {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(discover(api, interfaces, BackendId::AtkHfd))
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         read(api, target, BackendId::AtkHfd)
     }
 }
@@ -402,7 +323,7 @@ impl DeviceBackend for RogSpeedNova {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(discover(api, interfaces, BackendId::RogSpeedNova))
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         read(api, target, BackendId::RogSpeedNova)
     }
 }
@@ -410,7 +331,7 @@ impl DeviceBackend for HjsS1V2 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
         Ok(discover(api, interfaces, BackendId::HjsS1V2))
     }
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
         read(api, target, BackendId::HjsS1V2)
     }
 }

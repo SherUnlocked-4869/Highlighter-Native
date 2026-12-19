@@ -28,21 +28,7 @@ fn control(interface: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|interface| {
-            control(interface)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(interface)
-                                == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
@@ -62,20 +48,8 @@ fn target(interface: &HidInterface) -> Target {
 fn valid_target(original: &Target) -> bool {
     original.backend == BackendId::RazerKraken
         && original.address == 0
-        && original
-            .hid()
-            .is_ok_and(|interface| control(interface) && original.key == target(interface).key)
-}
-
-fn discover_with(
-    interfaces: &[HidInterface],
-    mut prove: impl FnMut(&HidInterface) -> bool,
-) -> Vec<Target> {
-    candidates(interfaces)
-        .into_iter()
-        .filter(|interface| prove(interface))
-        .map(target)
-        .collect()
+        && control(&original.interface)
+        && original.key == target(&original.interface).key
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
@@ -126,7 +100,6 @@ fn exchange_with(
 }
 
 fn query_with(
-    interface: &HidInterface,
     command: u8,
     deadline: Instant,
     mut now: impl FnMut() -> Instant,
@@ -148,23 +121,6 @@ fn query_with(
         .as_deref()
         .and_then(|frame| reply(command, frame))
         .filter(|_| measured < deadline);
-    trace::record(
-        interface,
-        BackendId::RazerKraken,
-        "query",
-        u16::from(REPORT_ID),
-        command,
-        packet.len(),
-        response.as_ref().map_or(0, Vec::len),
-        started,
-        if sample.is_some() {
-            trace::Outcome::Ok
-        } else if response.is_some() {
-            trace::Outcome::InvalidData
-        } else {
-            trace::Outcome::NoReply
-        },
-    );
     Ok((sample.ok_or(UNAVAILABLE)?, measured))
 }
 
@@ -193,27 +149,18 @@ impl Schedule {
         {
             return Err(UNAVAILABLE.into());
         }
-        Ok(Snapshot {
-            target: target(interface),
-            battery: Some(Battery {
-                percent: Some(percent),
-                charging: match value {
+        Ok(Snapshot::measured(
+            target(interface),
+            Battery::reading(
+                Some(percent),
+                match value {
                     0 => Some(false),
                     1 => Some(true),
                     _ => None,
                 },
-                estimated_percent: None,
-                approximate: false,
-                voltage_mv: None,
-                level: None,
-            }),
-            battery_at: Some(measured),
-            connected: true,
-            battery_unavailable: false,
-            dpi: Dpi::default(),
-            polling_rate: Default::default(),
-            sensor_mode: Default::default(),
-        })
+            ),
+            measured,
+        ))
     }
 }
 
@@ -258,7 +205,7 @@ fn read_with(
     if !valid_target(original) {
         return Err(UNAVAILABLE.into());
     }
-    let original_interface = original.hid()?;
+    let original_interface = &original.interface;
     let interface = candidates(interfaces)
         .into_iter()
         .find(|interface| {
@@ -321,12 +268,15 @@ impl DeviceBackend for RazerKraken {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain_present(interfaces);
-        Ok(discover_with(interfaces, |interface| {
-            proven(api, interface)
-        }))
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, original: &Target, _: bool) -> Result<Snapshot, String> {
+    fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
         let deadline = Instant::now() + ROUND_BUDGET;
         if !valid_target(original) {
             return Err(UNAVAILABLE.into());
@@ -344,15 +294,9 @@ impl DeviceBackend for RazerKraken {
                 {
                     return Err(UNAVAILABLE.into());
                 }
-                query_with(
-                    interface,
-                    command,
-                    deadline,
-                    Instant::now,
-                    |packet, timeout| {
-                        exchange_with(command, |accept| device.transact(packet, timeout, accept))
-                    },
-                )
+                query_with(command, deadline, Instant::now, |packet, timeout| {
+                    exchange_with(command, |accept| device.transact(packet, timeout, accept))
+                })
             },
         )
     }

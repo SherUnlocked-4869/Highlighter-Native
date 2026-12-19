@@ -1,7 +1,6 @@
 //! AULA SC580 read-only device-info query. Protocol sources: docs/PROTOCOLS.md.
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct AulaSc580;
 const LENGTH: u16 = 33;
@@ -20,20 +19,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -68,21 +54,14 @@ fn battery(r: &[u8]) -> Option<Battery> {
     {
         return None;
     }
-    Some(Battery {
-        percent: Some(r[13]),
-        charging: Some(r[12] == 1),
-        estimated_percent: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reading(Some(r[13]), Some(r[12] == 1)))
 }
 
 fn read_with(
     t: &Target,
     exchange: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
-    let i = t.hid()?;
+    let i = &t.interface;
     if t.backend != BackendId::AulaSc580 || t.address != 0 || !control(i) || t.key != target(i).key
     {
         return Err(UNAVAILABLE.into());
@@ -92,29 +71,21 @@ fn read_with(
     let mut target = target(i);
     target.name = "AULA SC580".into();
     target.verified_identity = true;
-    Ok(Snapshot {
-        target,
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        connected: true,
-        battery_unavailable: false,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target, battery))
 }
 
 impl DeviceBackend for AulaSc580 {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        Ok(candidates(interfaces)
-            .into_iter()
-            .filter(|i| proven(api, i))
-            .map(target)
-            .collect())
+        Ok(channel::discover(
+            api,
+            candidates(interfaces),
+            proven,
+            target,
+        ))
     }
 
-    fn read(&self, api: &HidApi, t: &Target, _: bool) -> Result<Snapshot, String> {
-        let i = t.hid()?;
+    fn read(&self, api: &HidApi, t: &Target) -> Result<Snapshot, String> {
+        let i = &t.interface;
         if t.backend != BackendId::AulaSc580 || !control(i) {
             return Err(UNAVAILABLE.into());
         }
@@ -131,28 +102,11 @@ impl DeviceBackend for AulaSc580 {
             .ok_or(UNAVAILABLE)?;
         let mut device = HidDevice::open(current)?;
         read_with(t, |packet| {
-            let started = Instant::now();
             let mut remaining = 32u8;
-            let reply = device.transact_with_input_report(packet, 0, 600, |r| {
+            device.transact_with_input_report(packet, 0, 600, |r| {
                 remaining = remaining.saturating_sub(1);
                 battery(r).is_some() || remaining == 0
-            });
-            trace::record(
-                current,
-                BackendId::AulaSc580,
-                "query-battery",
-                0,
-                0x30,
-                packet.len(),
-                reply.as_ref().map_or(0, Vec::len),
-                started,
-                match reply.as_deref() {
-                    Some(r) if battery(r).is_some() => trace::Outcome::Ok,
-                    Some(_) => trace::Outcome::InvalidData,
-                    None => trace::Outcome::NoReply,
-                },
-            );
-            reply
+            })
         })
     }
 }

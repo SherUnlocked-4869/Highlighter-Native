@@ -6,7 +6,6 @@ const GET_FEATURE: u32 = 0x000b_0192;
 const SET_FEATURE: u32 = 0x000b_0191;
 
 pub(super) struct FeatureChannel {
-    capture_path: String,
     handle: Handle,
     event: Handle,
     length: usize,
@@ -23,18 +22,14 @@ impl FeatureChannel {
         interface: &HidInterface,
         length: usize,
     ) -> Result<Self, String> {
-        Self::open_access(interface, length, 0)
-    }
-
-    fn open_access(interface: &HidInterface, length: usize, access: u32) -> Result<Self, String> {
         if !(2..=4096).contains(&length) {
             return Err(crate::tr!("设备通信数据格式异常").into());
         }
-        // Feature queries need no input-stream access; Output Report uses write access.
+        // Feature and GET_REPORT(Input) queries need no input-stream access.
         let handle = unsafe {
             CreateFileW(
                 to_wide(&interface.path).as_ptr(),
-                access,
+                0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 core::ptr::null_mut(),
                 OPEN_EXISTING,
@@ -53,7 +48,6 @@ impl FeatureChannel {
             return Err(crate::tr!("暂时无法建立设备通信，请重试").into());
         }
         Ok(Self {
-            capture_path: interface.path.clone(),
             handle,
             event,
             length,
@@ -103,9 +97,7 @@ impl FeatureChannel {
         }
         let mut request = vec![0; self.length];
         request[..packet.len()].copy_from_slice(packet);
-        let result = self.transfer(SET_FEATURE, &mut request, timeout);
-        crate::capture::record(&self.capture_path, "set-feature", &request, result.is_ok());
-        result?;
+        self.transfer(SET_FEATURE, &mut request, timeout)?;
         Ok(())
     }
 
@@ -120,28 +112,9 @@ impl FeatureChannel {
     /// Rapoo acknowledges in the report-ID byte on some Windows transports.
     /// Its protocol parser validates the status and payload after this transfer.
     pub(super) fn receive_raw(&mut self, report_id: u8, timeout: u32) -> Result<Vec<u8>, String> {
-        self.receive_raw_with(report_id, timeout, |channel, response, timeout| {
-            channel.transfer(GET_FEATURE, response, timeout)
-        })
-    }
-
-    fn receive_raw_with(
-        &mut self,
-        report_id: u8,
-        timeout: u32,
-        transfer: impl FnOnce(&mut Self, &mut [u8], u32) -> Result<usize, String>,
-    ) -> Result<Vec<u8>, String> {
         let mut response = vec![0; self.length];
         response[0] = report_id;
-        let result = transfer(self, &mut response, timeout);
-        crate::hid::capture_control_result(
-            &self.capture_path,
-            "get-feature",
-            &response,
-            result.as_ref().ok().copied(),
-            report_id == 0,
-        );
-        let returned = result?;
+        let returned = self.transfer(GET_FEATURE, &mut response, timeout)?;
         let length = returned.saturating_add(usize::from(report_id == 0));
         if returned == 0 || length > self.length {
             return Err(crate::tr!("设备通信数据格式异常").into());
@@ -150,65 +123,27 @@ impl FeatureChannel {
         Ok(response)
     }
 
-    pub(super) fn open_output(interface: &HidInterface) -> Result<Self, String> {
-        Self::open_access(interface, usize::from(interface.output_len), GENERIC_WRITE)
-    }
-
     /// GET_REPORT(Input) is a control read, distinct from consuming the HID stream.
     pub(super) fn open_input_control(interface: &HidInterface) -> Result<Self, String> {
-        Self::open_access(interface, usize::from(interface.input_len), 0)
+        Self::open_with_length(interface, usize::from(interface.input_len))
     }
 
     pub(super) fn receive_input(&mut self, report_id: u8, timeout: u32) -> Result<Vec<u8>, String> {
-        self.receive_input_with(report_id, timeout, |channel, response, timeout| {
-            channel.transfer(
-                winapi::shared::hidclass::IOCTL_HID_GET_INPUT_REPORT,
-                response,
-                timeout,
-            )
-        })
-    }
-
-    fn receive_input_with(
-        &mut self,
-        report_id: u8,
-        timeout: u32,
-        transfer: impl FnOnce(&mut Self, &mut [u8], u32) -> Result<usize, String>,
-    ) -> Result<Vec<u8>, String> {
         // This path serves explicitly numbered input reports only.
         if report_id == 0 {
             return Err(crate::tr!("设备通信数据格式异常").into());
         }
         let mut response = vec![0; self.length];
         response[0] = report_id;
-        let result = transfer(self, &mut response, timeout);
-        crate::hid::capture_control_result(
-            &self.capture_path,
-            "get-input",
-            &response,
-            result.as_ref().ok().copied(),
-            false,
-        );
-        let returned = result?;
+        let returned = self.transfer(
+            winapi::shared::hidclass::IOCTL_HID_GET_INPUT_REPORT,
+            &mut response,
+            timeout,
+        )?;
         if returned != self.length || response[0] != report_id {
             return Err(crate::tr!("设备通信数据格式异常").into());
         }
         Ok(response)
-    }
-
-    pub(super) fn send_output(&mut self, packet: &[u8], timeout: u32) -> Result<(), String> {
-        if packet.is_empty() || packet.len() != self.length {
-            return Err(crate::tr!("设备通信数据格式异常").into());
-        }
-        let mut request = packet.to_vec();
-        let result = self.transfer(
-            winapi::shared::hidclass::IOCTL_HID_SET_OUTPUT_REPORT,
-            &mut request,
-            timeout,
-        );
-        crate::capture::record(&self.capture_path, "set-output", &request, result.is_ok());
-        result?;
-        Ok(())
     }
 
     pub fn query(&mut self, packet: &[u8], timeout: u32) -> Result<Vec<u8>, String> {

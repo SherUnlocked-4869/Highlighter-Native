@@ -1,7 +1,6 @@
 //! Halo Space EC battery query; no audio settings or device identity commands.
 use super::*;
 use crate::hid::HidDevice;
-use std::time::Instant;
 
 pub struct Edifier;
 
@@ -14,20 +13,7 @@ fn control(i: &HidInterface) -> bool {
 }
 
 fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    interfaces
-        .iter()
-        .filter(|i| {
-            control(i)
-                && interfaces
-                    .iter()
-                    .filter(|other| {
-                        management(other)
-                            && channel::collection_group(i) == channel::collection_group(other)
-                    })
-                    .count()
-                    == 1
-        })
-        .collect()
+    channel::unique_controls(interfaces, control, management, channel::collection_group)
 }
 
 fn proven(api: &HidApi, i: &HidInterface) -> bool {
@@ -56,14 +42,7 @@ fn battery(reply: &[u8]) -> Option<Battery> {
     }
     // Only the one-byte payload is defined. Device scratch data in the tail
     // must never become charging, identity or another battery component.
-    Some(Battery {
-        percent: Some(percent),
-        estimated_percent: None,
-        charging: None,
-        voltage_mv: None,
-        approximate: false,
-        level: None,
-    })
+    Some(Battery::reported(percent))
 }
 
 fn read_with(
@@ -71,21 +50,12 @@ fn read_with(
     mut exchange: impl FnMut(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     let fail = || crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").to_string();
-    if !control(target.hid()?) {
+    if !control(&target.interface) {
         return Err(fail());
     }
     let reply = exchange(&request()).ok_or_else(fail)?;
     let battery = battery(&reply).ok_or_else(fail)?;
-    Ok(Snapshot {
-        target: target.clone(),
-        battery: Some(battery),
-        battery_at: Some(Instant::now()),
-        battery_unavailable: false,
-        connected: true,
-        dpi: Dpi::default(),
-        polling_rate: Default::default(),
-        sensor_mode: Default::default(),
-    })
+    Ok(Snapshot::fresh(target.clone(), battery))
 }
 
 impl DeviceBackend for Edifier {
@@ -102,8 +72,8 @@ impl DeviceBackend for Edifier {
             .collect())
     }
 
-    fn read(&self, api: &HidApi, target: &Target, _: bool) -> Result<Snapshot, String> {
-        let interface = target.hid()?;
+    fn read(&self, api: &HidApi, target: &Target) -> Result<Snapshot, String> {
+        let interface = &target.interface;
         if !proven(api, interface) {
             return Err(crate::i18n::translate("设备暂未响应，请唤醒或检查连接后重试").into());
         }
@@ -111,24 +81,7 @@ impl DeviceBackend for Edifier {
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut device = HidDevice::open(interface)?;
         read_with(target, |request| {
-            let started = Instant::now();
-            let response = device.transact(request, 1_200, |r| battery(r).is_some());
-            trace::record(
-                interface,
-                BackendId::Edifier,
-                "query-battery",
-                0xec,
-                0xd0,
-                request.len(),
-                response.as_ref().map_or(0, Vec::len),
-                started,
-                if response.is_some() {
-                    trace::Outcome::Ok
-                } else {
-                    trace::Outcome::NoReply
-                },
-            );
-            response
+            device.transact(request, 1_200, |r| battery(r).is_some())
         })
     }
 }
