@@ -130,6 +130,19 @@ pub(crate) fn on_resized(w: &Window, f: fn(HWND)) {
         with_frame(hwnd, |frame| frame.saved = Some(f));
     }
 }
+
+pub(crate) fn logical_client_size(hwnd: HWND) -> Option<(u16, u16)> {
+    let mut client = RECT::default();
+    unsafe {
+        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 || GetClientRect(hwnd, &mut client) == 0 {
+            return None;
+        }
+        let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
+        let logical = |n: i32| ((n.saturating_mul(96) + dpi / 2) / dpi).clamp(0, 65535) as u16;
+        Some((logical(client.right), logical(client.bottom)))
+    }
+}
+
 pub(crate) fn resizing(w: &Window) -> bool {
     home::handle(w).is_some_and(|hwnd| {
         WINDOWS.with_borrow(|all| all.get(&hwnd).is_some_and(|frame| frame.drag.is_some()))

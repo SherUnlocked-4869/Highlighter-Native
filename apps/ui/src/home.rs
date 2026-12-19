@@ -39,6 +39,18 @@ pub(super) fn restore(window: &mut Window, cx: &mut App) {
     window.activate_window();
 }
 
+const MIN_HOME: (u16, u16) = (680, 450);
+
+fn valid_home_size(&(width, height): &(u16, u16)) -> bool {
+    (MIN_HOME.0..=16384).contains(&width) && (MIN_HOME.1..=16384).contains(&height)
+}
+
+fn remember_size(hwnd: HWND) {
+    if let Some((width, height)) = window_frame::logical_client_size(hwnd).filter(valid_home_size) {
+        save_home_window_size(width, height);
+    }
+}
+
 pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
     let Some(display) = display(cx) else {
         cx.quit();
@@ -46,16 +58,16 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
     };
     let area = display.visible_bounds().size;
     let display_id = Some(display.id());
-    let bounds = Bounds::centered(
-        display_id,
-        size(px(1024.).min(area.width), px(730.).min(area.height)),
-        cx,
-    );
+    let fit = |(width, height): (u16, u16)| {
+        size(px(f32::from(width)).min(area.width), px(f32::from(height)).min(area.height))
+    };
+    let preferred = home_window_size().filter(valid_home_size).unwrap_or((1024, 730));
+    let bounds = Bounds::centered(display_id, fit(preferred), cx);
     let opening = cx.open_window(
         WindowOptions {
             display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(680.).min(area.width), px(450.).min(area.height))),
+            window_min_size: Some(fit(MIN_HOME)),
             titlebar: window_frame::custom_titlebar(NAME),
             ..Default::default()
         },
@@ -441,6 +453,7 @@ pub(crate) fn title(text: &'static str) -> Div {
 impl Home {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::window_frame::install(w, cx, None);
+        crate::window_frame::on_resized(w, remember_size);
         if let Some(hwnd) = handle(w) {
             install_capture(hwnd as isize);
             let owner = hwnd as usize;

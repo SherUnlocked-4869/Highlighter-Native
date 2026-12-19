@@ -37,17 +37,10 @@ pub(super) fn opening(area: Bounds<Pixels>) -> (Bounds<Pixels>, Size<Pixels>) {
 }
 
 pub(super) fn remember(hwnd: HWND) {
-    let mut client = RECT::default();
-    unsafe {
-        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 || GetClientRect(hwnd, &mut client) == 0 {
-            return;
-        }
-        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-        let logical = |n: i32| ((n.saturating_mul(96) + dpi / 2) / dpi).clamp(0, 65535) as u16;
-        let value = (logical(client.right), logical(client.bottom));
-        if valid(value) && PREFERRED.replace(value) != value {
-            prefs::save_clipboard_panel_size(value.0, value.1);
-        }
+    if let Some(value) = crate::window_frame::logical_client_size(hwnd)
+        && valid(value) && PREFERRED.replace(value) != value
+    {
+        prefs::save_clipboard_panel_size(value.0, value.1);
     }
 }
 
