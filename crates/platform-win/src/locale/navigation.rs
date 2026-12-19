@@ -83,7 +83,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "翻译模型" => ("Translation model", "翻譯模型"),
         "未分配默认对话模型时，也是图片理解的候选模型" => ("Also considered for images when no default chat model is assigned.", "未指派預設對話模型時，也是圖片理解的候選模型"),
         "管理供应商，为图片理解、截图翻译和划词工具指定模型。" => ("Manage providers and assign models to image understanding, screenshot translation and selection tools.", "管理供應商，為圖片理解、截圖翻譯和劃詞工具指定模型。"),
-        "划词翻译/解释的提示词与思考强度在「设置 → 划词工具」中调整。" => ("Change prompts and reasoning effort in Settings → Selection tools.", "劃詞翻譯和解釋的提示詞與思考強度可在「設定 → 劃詞工具」中調整。"),
         "前往截图历史" => ("Go to capture history", "前往截圖歷史"),
         "前往截图历史查看文件，清空前需再次确认。" => ("Review captures in history. Clearing them requires confirmation.", "前往截圖歷史檢視檔案，清空前須再次確認。"),
         "清空截图历史" => ("Clear capture history", "清空截圖歷史"),

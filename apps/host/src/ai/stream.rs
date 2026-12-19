@@ -145,7 +145,14 @@ pub(super) fn payload(
     } else {
         json!({"model":model.id,"messages":messages,"stream":stream})
     };
-    model.configure(p, &mut body, responses, level, ocr.then_some(4096), false);
+    model.configure(
+        p,
+        &mut body,
+        responses,
+        level,
+        ocr.then_some(AUTO_OUTPUT_TOKENS),
+        false,
+    );
     if !responses
         && model.capabilities.thinking.is_none()
         && level == 0

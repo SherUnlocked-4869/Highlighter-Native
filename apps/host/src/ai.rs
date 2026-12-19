@@ -117,33 +117,7 @@ impl Default for ModelSettings {
     }
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Defaults {
-    pub max_tokens: u32,
-    pub temperature: f64,
-    pub target_language: String,
-}
-impl Default for Defaults {
-    fn default() -> Self {
-        Self {
-            max_tokens: 4096,
-            temperature: 0.7,
-            target_language: "中文".into(),
-        }
-    }
-}
-pub fn defaults() -> Result<Defaults, String> {
-    store::load(AiPreference::Defaults)
-}
-pub fn save_defaults(value: &Defaults) -> Result<(), String> {
-    if value.max_tokens == 0
-        || !(0.0..=2.0).contains(&value.temperature)
-        || !["中文", "英文", "日文", "韩文", "繁体中文"].contains(&value.target_language.as_str())
-    {
-        return Err("请填写有效的默认参数".into());
-    }
-    store::save(AiPreference::Defaults, value)
-}
+const AUTO_OUTPUT_TOKENS: u32 = 4096;
 
 pub const SOURCE: [&str; 5] = ["自动识别", "中文", "日文", "英文", "韩文"];
 pub const TARGET: [&str; 3] = ["中文", "日文", "英文"];

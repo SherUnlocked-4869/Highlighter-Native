@@ -237,7 +237,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "所选区域未识别到新文字" => ("No new text recognized in this area", "所選區域未辨識到新文字"),
         "翻译失败，已保留原文" => ("Translation failed. Original text kept.", "翻譯失敗，已保留原文"),
         "请先配置翻译模型，已保留原文" => ("Set up a translation model first. Original text kept.", "請先設定翻譯模型，已保留原文"),
-        "目标语言已更改，请重新翻译" => ("Target language changed. Translate again.", "目標語言已變更，請重新翻譯"),
         "正在翻译其他贴图，请稍后再试" => ("Translating another pin. Try again later.", "正在翻譯其他貼圖，請稍後再試"),
         "无法启动翻译，已保留原文" => ("Could not start translation. Original text kept.", "無法啟動翻譯，已保留原文"),
         "无法翻译此段" => ("Cannot translate this paragraph", "無法翻譯此段"),

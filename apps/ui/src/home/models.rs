@@ -4,7 +4,6 @@ use platform_win::locale::tr;
 use std::collections::{BTreeMap, HashSet};
 use zeroize::Zeroize;
 
-mod defaults;
 mod detail;
 mod dialog;
 mod editor;
@@ -30,16 +29,12 @@ pub(super) struct Models {
     cards: Vec<Card>,
     filter: Field,
     features: Option<features::Features>,
-    parameters: Option<defaults::Parameters>,
     assignments: Option<Vec<Assignment>>,
     dialog: Option<dialog::Dialog>,
     trail: motion::Trail,
     notice: String,
     load_error: Option<String>,
 }
-
-pub(super) struct OpenToolbar;
-impl gpui::EventEmitter<OpenToolbar> for Models {}
 
 struct Card {
     base: Provider,
@@ -225,15 +220,6 @@ impl Models {
             target = "重新加载";
         } else if self.dialog.is_some() {
             return Some("请先关闭当前对话框。");
-        } else if matches!(
-            name,
-            "默认参数" | "默认翻译目标语言" | "最大 Token" | "Temperature"
-        ) {
-            if let Some(params) = &self.parameters {
-                params.focus(name, w, cx);
-            } else {
-                target = "模型提示";
-            }
         } else if self.cards.is_empty() {
             if name != "添加供应商" {
                 hint = Some("请先添加供应商和模型。");
@@ -273,30 +259,18 @@ impl Models {
         hint
     }
 
-    pub(super) fn show(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.picker.close();
         self.clear_hit();
         self.receipt.clear();
         if self.load_error.is_some() {
             return;
         }
-        match tab {
-            1 => {
-                self.parameters = None;
-                if !self.cards.is_empty() {
-                    self.notice = self.open_features(cx).err().unwrap_or_default();
-                }
-            }
-            2 => {
-                if self.parameters.is_none() {
-                    self.notice = self.open_defaults(w, cx).err().unwrap_or_default();
-                }
-            }
-            _ => {
-                self.parameters = None;
-                self.features = None;
-                self.notice.clear();
-            }
+        if tab == 1 && !self.cards.is_empty() {
+            self.notice = self.open_features(cx).err().unwrap_or_default();
+        } else {
+            self.features = None;
+            self.notice.clear();
         }
         cx.notify();
     }
@@ -320,7 +294,6 @@ impl Models {
             saved,
             load_error,
             features: None,
-            parameters: None,
             assignments: None,
             dialog: None,
             trail: Default::default(),
@@ -756,13 +729,12 @@ impl Render for Models {
                 );
         }
         let features = self.features.is_some();
-        let defaults = self.parameters.is_some();
         let tabs = line()
             .flex_wrap()
             .my(px(8.))
             .child(
-                control("models-providers", "供应商", !features && !defaults)
-                    .on_click(cx.listener(|this, _, w, cx| this.show(0, w, cx))),
+                control("models-providers", "供应商", !features)
+                    .on_click(cx.listener(|this, _, _, cx| this.show(0, cx))),
             )
             .child(
                 search::mark(
@@ -770,19 +742,9 @@ impl Render for Models {
                     &["功能模型"],
                     control("models-features", "功能模型", features),
                 )
-                .on_click(cx.listener(|this, _, w, cx| this.show(1, w, cx))),
-            )
-            .child(
-                search::mark(
-                    self.hit.as_ref(),
-                    &["默认参数"],
-                    control("models-defaults", "默认参数", defaults),
-                )
-                .on_click(cx.listener(|this, _, w, cx| this.show(2, w, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.show(1, cx))),
             );
-        let content = if let Some(parameters) = &self.parameters {
-            parameters.view(self.hit.as_ref(), &self.picker, cx)
-        } else if self.cards.is_empty() {
+        let content = if self.cards.is_empty() {
             panel()
                 .p_4()
                 .items_center()
@@ -800,7 +762,7 @@ impl Render for Models {
         } else {
             self.provider_tab(w, cx)
         };
-        let tabs = tabs.when(!features && !defaults, |v| {
+        let tabs = tabs.when(!features, |v| {
             v.child(div().flex_1())
                 .child(div().w(px(188.)).child(textbox(&self.filter)))
         });
@@ -809,14 +771,7 @@ impl Render for Models {
             .child(tabs)
             .child(enter(
                 content,
-                (
-                    "model-tab",
-                    if defaults {
-                        2usize
-                    } else {
-                        usize::from(features)
-                    },
-                ),
+                ("model-tab", usize::from(features)),
                 Effect::Section,
             ))
             .when(self.notice.is_empty(), |d| {

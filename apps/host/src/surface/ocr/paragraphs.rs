@@ -24,7 +24,6 @@ pub(super) struct Translation {
     pub original: String,
     pub text: String,
     pub failed: usize,
-    pub target: String,
     pub active: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -324,7 +323,7 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub fn new(source: Vec<(Area, Vec<u16>)>, target: String) -> (Self, Translation) {
+    pub fn new(source: Vec<(Area, Vec<u16>)>) -> (Self, Translation) {
         let lines = source
             .into_iter()
             .map(|(area, text)| Line {
@@ -359,7 +358,6 @@ impl Plan {
             original,
             text: String::new(),
             failed: 0,
-            target,
             active: None,
         };
         result.rebuild();

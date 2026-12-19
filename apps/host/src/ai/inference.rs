@@ -140,7 +140,11 @@ impl Model {
     pub(super) fn output_limit(&self, fallback: Option<u32>) -> Option<u32> {
         let c = &self.capabilities;
         c.max_output.or_else(|| match c.context {
-            Some(context) => Some(fallback.unwrap_or(4096).min((context / 4).max(1))),
+            Some(context) => Some(
+                fallback
+                    .unwrap_or(AUTO_OUTPUT_TOKENS)
+                    .min((context / 4).max(1)),
+            ),
             None => fallback,
         })
     }

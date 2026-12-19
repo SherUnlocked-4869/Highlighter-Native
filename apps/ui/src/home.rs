@@ -848,16 +848,12 @@ impl Home {
         if page == 4 && self.models.is_none() {
             let models = cx.new(|cx| models::Models::new(w, cx));
             cx.observe(&models, |_, _, cx| cx.notify()).detach();
-            cx.subscribe_in(&models, w, |this, _, _: &models::OpenToolbar, w, cx| {
-                this.navigate(1, 0, w, cx)
-            })
-            .detach();
             self.models = Some(models);
         }
         if page == 4
             && let Some(models) = &self.models
         {
-            models.update(cx, |models, cx| models.show(tab, w, cx));
+            models.update(cx, |models, cx| models.show(tab, cx));
         }
         if page == 9 {
             if self.usage.is_none() {

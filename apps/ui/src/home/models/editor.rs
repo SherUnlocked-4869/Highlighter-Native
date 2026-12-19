@@ -860,7 +860,6 @@ impl Models {
                 cx.notify();
                 if !card.expanded
                     || this.features.is_some()
-                    || this.parameters.is_some()
                     || this.dialog.is_some()
                     || value(&e.key, cx) != key.as_str()
                     || e.read(&card.base, cx).as_ref() != Ok(&provider)

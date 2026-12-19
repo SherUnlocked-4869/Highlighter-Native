@@ -33,8 +33,6 @@ fn reason(message: String) -> Fault {
     }
     if message.contains("配置") || message.contains("禁用") {
         UNCONFIGURED
-    } else if message.contains("目标语言") {
-        "目标语言已更改，请重新翻译"
     } else {
         FAILED
     }
@@ -48,14 +46,13 @@ fn translate(
     if cancelled.load(Ordering::Acquire) {
         return Err(FAILED);
     }
-    let target = crate::ai::defaults().map_err(reason)?.target_language;
-    let (plan, initial) = paragraphs::Plan::new(source, target.clone());
+    let (plan, initial) = paragraphs::Plan::new(source);
     emit(Event::Begin(initial));
     if plan.segments.is_empty() {
         return Err(FAILED);
     }
     let mut next = 0;
-    crate::ai::translate_ocr(&plan.segments, &target, cancelled, |through, parts| {
+    crate::ai::translate_ocr(&plan.segments, cancelled, |through, parts| {
         let start = next;
         let mut changes = Vec::new();
         while let Some(range) = plan.ranges.get(next).filter(|r| r.end <= through) {
@@ -154,7 +151,7 @@ pub(super) fn start(hwnd: HWND, id: u64) {
 
 pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
     allowed(true)?;
-    let (text, target) = CANVASES
+    let text = CANVASES
         .with_borrow(|all| {
             let c = all.get(&hwnd)?;
             let view = &c.editor.recognition;
@@ -163,8 +160,7 @@ pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
             }
             let t = view.translated.as_ref()?;
             let p = t.paragraphs.get(index)?;
-            (!p.busy && (p.translated.is_empty() || p.edited))
-                .then(|| (p.source.clone(), t.target.clone()))
+            (!p.busy && (p.translated.is_empty() || p.edited)).then(|| p.source.clone())
         })
         .ok_or("无法翻译此段")?;
     let mut segments = Vec::new();
@@ -173,7 +169,7 @@ pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
     }
     submit(hwnd, id, Some(index), move |cancelled, _| {
         Event::Retry(
-            crate::ai::translate_ocr(&segments, &target, cancelled, |_, _| {})
+            crate::ai::translate_ocr(&segments, cancelled, |_, _| {})
                 .map_err(reason)
                 .and_then(|parts| paragraphs::joined(&parts).ok_or(FAILED)),
         )

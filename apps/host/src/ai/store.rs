@@ -8,14 +8,12 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy)]
 pub(super) enum AiPreference {
     Providers,
-    Defaults,
     Toolbar,
 }
 impl AiPreference {
     fn key(self) -> &'static str {
         match self {
             Self::Providers => "AIProvidersV1",
-            Self::Defaults => "AIDefaultsV1",
             Self::Toolbar => "AIToolbarV1",
         }
     }

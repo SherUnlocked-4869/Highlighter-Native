@@ -8,6 +8,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub(super) type Profile = BTreeMap<String, Option<Vec<u8>>>;
 const FAILED: &str = "无法更新 Native 设置，原设置与数据目录未切换。";
+const RETIRED_AI_DEFAULTS: &str = "AIDefaultsV1";
 
 // A limit of four denotes REG_DWORD. All other values are REG_BINARY.
 fn fields() -> impl Iterator<Item = (String, usize)> {
@@ -53,7 +54,6 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
             ("LocalSearchV1", crate::settings::search::MAX_BYTES),
             ("RecordingSettingsV1", crate::settings::recording::MAX_BYTES),
             ("AIToolbarV1", 2 * 1024 * 1024),
-            ("AIDefaultsV1", 2 * 1024 * 1024),
             ("UpdateSource", crate::update::SOURCE_LIMIT),
             ("SelectionMask", 96),
             ("ScreenshotWatermark", 2048),
@@ -93,7 +93,9 @@ pub(super) fn snapshot() -> Result<Profile, &'static str> {
 }
 
 pub(super) fn valid(values: &Profile) -> bool {
-    let allowed: BTreeMap<_, _> = fields().collect();
+    // Accept the retired key in older backups. Only fields() are exported or applied.
+    let mut allowed: BTreeMap<_, _> = fields().collect();
+    allowed.insert(RETIRED_AI_DEFAULTS.to_owned(), 2 * 1024 * 1024);
     !values.is_empty()
         && values.iter().all(|(name, data)| {
             allowed.get(name).is_some_and(|&limit| {
@@ -201,6 +203,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
                 REDUCE_MOTION.0,
                 "SaveSelectionConversations",
                 "AIProvidersV1",
+                RETIRED_AI_DEFAULTS,
                 "LocalSearchV1",
                 "RecordingSettingsV1",
                 "ScreenshotExportDirectory",
