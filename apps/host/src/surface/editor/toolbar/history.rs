@@ -1,6 +1,8 @@
 //! A capture-local switch lives outside the strip and never enters the bitmap.
 use super::*;
 
+pub(super) const SPACE: i32 = 30; // 25 DIP switch and its gap from the strip.
+
 fn rect(a: Area) -> RECT {
     RECT {
         left: a.x,
@@ -31,11 +33,12 @@ impl Canvas {
             return [None, None];
         }
         let bar = self.strip().outer;
-        let px = |n| (n * e.strip_dpi.max(96) + 48) / 96;
+        let dpi = self.toolbar_dpi();
+        let px = |n| (n * dpi + 48) / 96;
         let (width, height) = (px(112), px(25));
         let x = bar.x.clamp(4, (self.screen.w - width - 4).max(4));
-        let y = if bar.y >= px(30) + 4 {
-            bar.y - px(30)
+        let y = if bar.y >= px(SPACE) + 4 {
+            bar.y - px(SPACE)
         } else {
             bar.y + bar.h + 4
         };

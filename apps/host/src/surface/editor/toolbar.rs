@@ -46,6 +46,9 @@ const OUTPUT: &[(Action, &str)] = &[
 const EDGE: i32 = 7;
 const SIDE: i32 = 30;
 const GAP: i32 = 3;
+const DIVIDER: i32 = 10;
+const HORIZONTAL_INSET: i32 = 20 + 2 * EDGE;
+const VERTICAL_INSET: i32 = 12 + 2 * EDGE + history::SPACE;
 type Group = &'static [(Action, &'static str)];
 const FILL: Group = &[
     (Action::Param(Parameter::Fill(0)), "空心"),
@@ -110,9 +113,16 @@ struct Strip {
     dividers: Vec<RECT>,
 }
 
+// More and the output commands stay directly accessible. Only the row
+// containing Pin needs a divider between those two groups.
+fn output_width(rows: usize) -> i32 {
+    let columns = (OUTPUT.len() + 1).div_ceil(rows) as i32;
+    columns * (SIDE + GAP) - GAP + DIVIDER
+}
+
 fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
-    let available = (screen.w - 20 - EDGE * 2).max(SIDE);
-    let max_rows = ((screen.h - 12 - 2 * EDGE + GAP) / (SIDE + GAP)).max(1) as usize;
+    let available = (screen.w - HORIZONTAL_INSET).max(SIDE);
+    let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (SIDE + GAP)).max(1) as usize;
     let mut tools = TOOLS
         .iter()
         .copied()
@@ -163,7 +173,8 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
     } else {
         (y / (SIDE + GAP) + 1) as usize
     };
-    let show_options = option_rows > 0 && option_rows < max_rows;
+    let required_rows = if available >= output_width(1) { 1 } else { 2 };
+    let show_options = option_rows > 0 && option_rows + required_rows <= max_rows;
     let limit = max_rows - if show_options { option_rows } else { 0 };
     // Keep the same groups and three-pixel gaps, wrapping on a narrow
     // display. Only move tools into More when complete rows cannot fit.
@@ -179,7 +190,7 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
             .chain(OUTPUT)
         {
             let sep = left > 0 && (separator(action) || (!picker && action == Action::Palette));
-            if left + SIDE + if sep { 10 } else { 0 } > available {
+            if left + SIDE + if sep { DIVIDER } else { 0 } > available {
                 row += 1;
                 left = 0;
             }
@@ -191,7 +202,7 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
                     top: top + 4,
                     bottom: top + 26,
                 });
-                left += 10;
+                left += DIVIDER;
             }
             let r = RECT {
                 left,
@@ -229,6 +240,12 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
     } else {
         (area.y + area.h - h - 10).clamp(6, (screen.h - h - 6).max(6))
     };
+    // When the toggle cannot go above the strip, leave space below it.
+    let y = if y < history::SPACE + 6 {
+        y.min((screen.h - h - history::SPACE - 6).max(6))
+    } else {
+        y
+    };
     // Flip the second row along with the main strip as in capture.css.
     let dy = y + EDGE + if above { extra } else { 0 };
     for r in items.iter_mut().map(|(_, _, r)| r).chain(&mut dividers) {
@@ -262,10 +279,77 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
 
 #[cfg(test)]
 pub(in crate::surface) fn buttons(
-    a: Area,
-    screen: Area,
+    c: &Canvas,
 ) -> impl Iterator<Item = (Action, &'static str, RECT)> {
-    strip(a, screen, true, Tool::Select).items.into_iter()
+    c.strip().items.clone().into_iter()
+}
+
+#[test]
+fn wrapped_strip_and_history_fit_and_hit_at_fractional_dpi() {
+    for (w, h) in [(320, 100), (320, 160), (480, 250), (1280, 720)] {
+        let screen = Area {
+            w,
+            h,
+            ..Area::default()
+        };
+        let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(255)).unwrap();
+        c.editing = true;
+        c.selection = Area {
+            x: 23,
+            y: 19,
+            w: 250,
+            h: 120.min(h - 19),
+        };
+        for dpi in [96, 120, 144, 192] {
+            c.editor.strip_dpi = dpi;
+            for picker in [false, true] {
+                c.editor.show_picker = picker;
+                for tool in [
+                    Tool::Select,
+                    Tool::Arrow,
+                    Tool::Box,
+                    Tool::Text,
+                    Tool::Pen,
+                    Tool::Highlight,
+                    Tool::Mosaic,
+                ] {
+                    c.editor.tool = tool;
+                    let layout = c.strip();
+                    let bar = layout.outer;
+                    let toggle = c.history_bounds()[0].unwrap();
+                    for a in [bar, toggle] {
+                        assert!(
+                            a.x >= 0 && a.y >= 0 && a.x + a.w <= w && a.y + a.h <= h,
+                            "{a:?} outside {w}x{h} at {dpi} dpi"
+                        );
+                    }
+                    assert!(toggle.y + toggle.h <= bar.y || bar.y + bar.h <= toggle.y);
+                    let center = (toggle.x + toggle.w / 2, toggle.y + toggle.h / 2);
+                    assert!(c.button(center) == Some(Action::SkipHistory));
+                    for &(action, label, r) in &layout.items {
+                        assert!(r.left >= bar.x && r.right <= bar.x + bar.w);
+                        assert!(r.top >= bar.y && r.bottom <= bar.y + bar.h);
+                        let center = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                        assert!(c.button(center) == Some(action), "{label} at {center:?}");
+                    }
+                    let visible = |a| layout.items.iter().any(|item| item.0 == a);
+                    assert!(visible(Action::More) && OUTPUT.iter().all(|&(a, _)| visible(a)));
+                    for &(a, label) in TOOLS
+                        .iter()
+                        .chain(groups(tool).iter().flat_map(|g| g.iter()))
+                    {
+                        let reachable =
+                            visible(a) || layout.overflow.iter().any(|item| item.0 == a);
+                        assert_eq!(reachable, picker || a != Action::Sample, "{label}");
+                    }
+                    if w == 1280 {
+                        assert_eq!(c.toolbar_dpi(), dpi);
+                        assert!(visible(Action::Palette));
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
@@ -436,12 +520,23 @@ pub(in crate::surface) fn pin_menu(hwnd: HWND) {
 }
 
 impl Canvas {
+    fn toolbar_dpi(&self) -> i32 {
+        // On a very small work area cap only the controls' scale, never
+        // the image or stroke scale. Prefer the larger of the two fits.
+        let fit = |rows| {
+            let w = HORIZONTAL_INSET + output_width(rows);
+            let h = VERTICAL_INSET + rows as i32 * (SIDE + GAP) - GAP;
+            (self.screen.w * 96 / w).min(self.screen.h * 96 / h)
+        };
+        self.editor.strip_dpi.min(fit(1).max(fit(2))).max(96)
+    }
+
     fn strip(&self) -> Rc<Strip> {
         let tool = self
             .editor
             .current()
             .map_or(self.editor.tool, |item| item.tool);
-        let dpi = self.editor.strip_dpi.max(96);
+        let dpi = self.toolbar_dpi();
         let key = (
             self.image_view(),
             self.screen,
@@ -747,6 +842,7 @@ impl Canvas {
                 FillRect(dc, r, GetStockObject(DC_BRUSH));
             }
             let accent = self.editor.annotation_color();
+            let dpi = self.toolbar_dpi();
             let mut hint = None;
             for &(action, label, mut r) in &layout.items {
                 let hover = self.editor.hover_tool == Some(action);
@@ -777,7 +873,7 @@ impl Canvas {
                 } else {
                     0xe8e8e8
                 };
-                let drawn = icons::paint(dc, r, action, color, accent, self.editor.strip_dpi);
+                let drawn = icons::paint(dc, r, action, color, accent, dpi);
                 if !drawn {
                     SetTextColor(dc, color);
                     let mut short = wide(&tr(label).chars().take(2).collect::<String>());

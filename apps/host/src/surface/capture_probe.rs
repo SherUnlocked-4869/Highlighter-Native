@@ -216,9 +216,7 @@ impl Window {
 
     fn click(&self, action: Action) {
         let p = self.read(|c| {
-            let (_, _, r) = editor::buttons(c.selection, c.screen)
-                .find(|(a, _, _)| *a == action)
-                .unwrap();
+            let (_, _, r) = editor::buttons(c).find(|(a, _, _)| *a == action).unwrap();
             // Deliberately overlap the saved region so a leaked toolbar changes the PNG.
             assert!(r.left >= CROP.x && r.right <= CROP.x + CROP.w);
             assert!(r.top >= CROP.y && r.bottom <= CROP.y + CROP.h);

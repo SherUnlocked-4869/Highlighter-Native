@@ -252,6 +252,7 @@ fn editor_composite_undo_and_pin_pixels() {
             c.editor.revise(false, &mut c.caption);
             assert!(snapshot(&c) == layers[i]);
         }
+        c.editor.pick(Tool::Select);
         for layer in &layers[1..] {
             c.editor.revise(true, &mut c.caption);
             assert!(&snapshot(&c) == layer);
@@ -260,7 +261,9 @@ fn editor_composite_undo_and_pin_pixels() {
         pin.selection = Area { x: 0, y: 0, ..a };
         assert!(c.editor.paint(pin.dc, a, true, &c.caption));
         assert!(snapshot(&pin) == layers[3]);
-        for (action, _, r) in buttons(a, c.screen) {
+        assert!(c.editor.current().unwrap().tool == Tool::Arrow);
+        assert!(buttons(&c).any(|(a, _, _)| a == Action::Param(Parameter::EndHead)));
+        for (action, _, r) in buttons(&c) {
             assert!(r.left >= 0 && r.right <= c.screen.w && r.top >= 0 && r.bottom <= c.screen.h);
             assert!(c.button((r.left + 2, r.top + 2)) == Some(action));
         }
