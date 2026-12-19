@@ -1,7 +1,7 @@
 //! Lingbao M1 Pro 088D:052F receiver: one read-only Feature 0F query.
 //! Receiver replies do not prove that the paired mouse is awake or RF-online.
 use super::*;
-use std::{collections::BTreeMap, time::Instant};
+use std::time::Instant;
 
 pub struct Lingbao;
 const REPORT_ID: u8 = 0x0f;
@@ -13,54 +13,9 @@ fn management(i: &HidInterface) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !management(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    for required in ["vid_088d", "pid_052f"] {
-        if fields.iter().filter(|field| **field == required).count() != 1 {
-            return None;
-        }
-    }
-    if fields
-        .iter()
-        .filter(|field| field.starts_with("vid_"))
-        .count()
-        != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("pid_"))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    for prefix in ["mi_", "col"] {
-        let indices: Vec<_> = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect();
-        if indices.len() > 1
-            || indices.iter().any(|index| {
-                index.len() != 2 || !index.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        {
-            return None;
-        }
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, management, |fields| {
+        parent_control::standard_fields(fields, "vid_088d", "pid_052f")
+    })
 }
 
 fn eligible(i: &HidInterface) -> bool {
@@ -75,12 +30,7 @@ fn eligible(i: &HidInterface) -> bool {
 }
 
 fn physical_parent_name(name: &str) -> bool {
-    let parts: Vec<_> = name.split('\\').collect();
-    if parts.len() != 3 || parts[0] != "usb" || parts[2].is_empty() {
-        return false;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    fields.len() == 2 && fields.contains(&"vid_088d") && fields.contains(&"pid_052f")
+    parent_control::physical_parent(name, "vid_088d", "pid_052f")
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
@@ -99,27 +49,16 @@ fn report_proof(api: &HidApi, i: &HidInterface) -> bool {
 
 fn select_with(
     interfaces: &[HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut proof: impl FnMut(&HidInterface) -> bool,
 ) -> Vec<(&HidInterface, String)> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces.iter().filter(|i| management(i)) {
-        // Count all matching vendor collections before checking name, MI, or
-        // report shape. A malformed sibling must not manufacture uniqueness.
-        let Some(key) = parent(i).filter(|key| physical_parent_name(key)) else {
-            return Vec::new();
-        };
-        groups.entry(key).or_default().push(i);
-    }
-    groups
-        .into_iter()
-        .filter_map(|(parent, members)| {
-            let [i] = members.as_slice() else {
-                return None;
-            };
-            (eligible(i) && proof(i)).then_some((*i, parent))
-        })
-        .collect()
+    parent_control::select(
+        interfaces,
+        management,
+        parent,
+        physical_parent_name,
+        |i, parent| (eligible(i) && proof(i)).then_some((i, parent)),
+    )
 }
 
 fn target(i: &HidInterface, parent: &str) -> Target {

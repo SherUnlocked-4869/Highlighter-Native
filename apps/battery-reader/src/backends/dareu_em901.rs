@@ -37,63 +37,13 @@ fn has_unresolved_collection(skipped: &[crate::hid::Skipped]) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !identity(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    for required in ["vid_260d", "pid_1074"] {
-        if fields.iter().filter(|field| **field == required).count() != 1 {
-            return None;
-        }
-    }
-    if fields
-        .iter()
-        .filter(|field| field.starts_with("vid_"))
-        .count()
-        != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("pid_"))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    for prefix in ["mi_", "col"] {
-        let indices: Vec<_> = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect();
-        if indices.len() > 1
-            || indices.iter().any(|index| {
-                index.len() != 2 || !index.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        {
-            return None;
-        }
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, identity, |fields| {
+        parent_control::standard_fields(fields, "vid_260d", "pid_1074")
+    })
 }
 
 fn physical_parent_name(value: &str) -> bool {
-    let parts: Vec<_> = value.split('\\').collect();
-    if parts.len() != 3 || parts[0] != "usb" || parts[2].is_empty() {
-        return false;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    fields.len() == 2 && fields.contains(&"vid_260d") && fields.contains(&"pid_1074")
+    parent_control::physical_parent(value, "vid_260d", "pid_1074")
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
@@ -284,20 +234,16 @@ struct Route<'a> {
 
 fn select_with<'a>(
     interfaces: &'a [HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut inspect: impl FnMut(&HidInterface) -> Option<Reports>,
     mut manufacturer: impl FnMut(&HidInterface) -> Option<String>,
 ) -> Vec<Route<'a>> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces
-        .iter()
-        .filter(|i| command_collection(i) || receive_collection(i))
-    {
-        let Some(key) = parent(i).filter(|p| physical_parent_name(p)) else {
-            return Vec::new();
-        };
-        groups.entry(key).or_default().push(i);
-    }
+    let groups = parent_control::groups(
+        interfaces,
+        |i| command_collection(i) || receive_collection(i),
+        parent,
+        physical_parent_name,
+    );
     let mut result = Vec::new();
     for (parent, members) in groups {
         let txs: Vec<_> = members

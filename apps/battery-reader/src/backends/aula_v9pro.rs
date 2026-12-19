@@ -5,7 +5,6 @@
 //! Only the battery GET is implemented; no DPI, settings or firmware writes.
 use super::*;
 use crate::hid::HidDevice;
-use std::collections::BTreeMap;
 
 pub struct AulaV9Pro;
 
@@ -29,54 +28,9 @@ fn has_unresolved_collection(skipped: &[crate::hid::Skipped]) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !management(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    for required in ["vid_320f", "pid_22ba"] {
-        if fields.iter().filter(|field| **field == required).count() != 1 {
-            return None;
-        }
-    }
-    if fields
-        .iter()
-        .filter(|field| field.starts_with("vid_"))
-        .count()
-        != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("pid_"))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    for prefix in ["mi_", "col"] {
-        let indices: Vec<_> = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect();
-        if indices.len() > 1
-            || indices.iter().any(|index| {
-                index.len() != 2 || !index.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        {
-            return None;
-        }
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, management, |fields| {
+        parent_control::standard_fields(fields, "vid_320f", "pid_22ba")
+    })
 }
 
 fn eligible(i: &HidInterface) -> bool {
@@ -92,12 +46,7 @@ fn eligible(i: &HidInterface) -> bool {
 }
 
 fn physical_parent_name(value: &str) -> bool {
-    let parts: Vec<_> = value.split('\\').collect();
-    if parts.len() != 3 || parts[0] != "usb" || parts[2].is_empty() {
-        return false;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    fields.len() == 2 && fields.contains(&"vid_320f") && fields.contains(&"pid_22ba")
+    parent_control::physical_parent(value, "vid_320f", "pid_22ba")
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
@@ -114,27 +63,16 @@ fn report_proof(api: &HidApi, i: &HidInterface) -> bool {
 
 fn select_with(
     interfaces: &[HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut proof: impl FnMut(&HidInterface) -> bool,
 ) -> Vec<(&HidInterface, String)> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces.iter().filter(|i| management(i)) {
-        // A second management collection cannot disappear merely because its
-        // product string, MI or report size fails the model-specific filter.
-        let Some(parent) = parent(i).filter(|parent| physical_parent_name(parent)) else {
-            return Vec::new();
-        };
-        groups.entry(parent).or_default().push(i);
-    }
-    groups
-        .into_iter()
-        .filter_map(|(parent, members)| {
-            let [i] = members.as_slice() else {
-                return None;
-            };
-            (eligible(i) && proof(i)).then_some((*i, parent))
-        })
-        .collect()
+    parent_control::select(
+        interfaces,
+        management,
+        parent,
+        physical_parent_name,
+        |i, parent| (eligible(i) && proof(i)).then_some((i, parent)),
+    )
 }
 
 fn target(i: &HidInterface, parent: &str) -> Target {

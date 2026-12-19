@@ -69,6 +69,7 @@ pub mod moondrop;
 pub mod ndiy_n1;
 pub mod nuphy;
 pub mod page_command;
+mod parent_control;
 pub mod rainy75v2;
 pub mod rapoo;
 pub mod rapoo_legacy;

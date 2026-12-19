@@ -1,7 +1,6 @@
 //! EWEADN X23 Pro receiver: read-only sensor collection Input Report pushes.
 use super::*;
 use crate::{hid::HidDevice, win32::*};
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 pub struct EweadnX23;
@@ -24,60 +23,17 @@ fn management(i: &HidInterface) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !management(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    for required in ["vid_04f3", "pid_026f", "mi_01", "col04"] {
-        if fields.iter().filter(|field| **field == required).count() != 1 {
-            return None;
-        }
-    }
-    if fields
-        .iter()
-        .filter(|field| field.starts_with("vid_"))
-        .count()
-        != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("pid_"))
-            .count()
-            != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("mi_"))
-            .count()
-            != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("col"))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, management, |fields| {
+        parent_control::exact_fields(
+            fields,
+            &["vid_04f3", "pid_026f", "mi_01", "col04"],
+            &["vid_", "pid_", "mi_", "col"],
+        )
+    })
 }
 
 fn physical_parent(name: &str) -> bool {
-    let parts: Vec<_> = name.split('\\').collect();
-    if parts.len() != 3 || parts[0] != "usb" || parts[2].is_empty() {
-        return false;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    fields.len() == 2 && fields.contains(&"vid_04f3") && fields.contains(&"pid_026f")
+    parent_control::physical_parent(name, "vid_04f3", "pid_026f")
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
@@ -104,26 +60,16 @@ fn prove_input(api: &HidApi, i: &HidInterface) -> Option<Layout> {
 
 fn select_with(
     interfaces: &[HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut proof: impl FnMut(&HidInterface) -> Option<Layout>,
 ) -> Vec<(&HidInterface, String, Layout)> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces.iter().filter(|i| management(i)) {
-        let Some(key) = parent(i).filter(|key| physical_parent(key)) else {
-            return Vec::new();
-        };
-        groups.entry(key).or_default().push(i);
-    }
-    let mut out = Vec::new();
-    for (parent, members) in groups {
-        let [i] = members.as_slice() else {
-            continue;
-        };
-        if let Some(layout) = proof(i) {
-            out.push((*i, parent, layout));
-        }
-    }
-    out
+    parent_control::select(
+        interfaces,
+        management,
+        parent,
+        physical_parent,
+        |i, parent| Some((i, parent, proof(i)?)),
+    )
 }
 
 fn target(i: &HidInterface, parent: &str) -> Target {

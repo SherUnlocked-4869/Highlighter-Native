@@ -2,10 +2,7 @@
 //! Feature report zero requests eight bytes; the reply arrives on Input zero.
 use super::*;
 use crate::hid::HidDevice;
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 pub struct AtkHoltek;
 const INPUT_LENGTH: u16 = 65;
@@ -26,63 +23,13 @@ fn capacities(i: &HidInterface) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !management(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    for required in ["vid_373b", "pid_1178"] {
-        if fields.iter().filter(|field| **field == required).count() != 1 {
-            return None;
-        }
-    }
-    if fields
-        .iter()
-        .filter(|field| field.starts_with("vid_"))
-        .count()
-        != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("pid_"))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    for prefix in ["mi_", "col"] {
-        let indices: Vec<_> = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect();
-        if indices.len() > 1
-            || indices
-                .iter()
-                .any(|index| index.len() != 2 || !index.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return None;
-        }
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, management, |fields| {
+        parent_control::standard_fields(fields, "vid_373b", "pid_1178")
+    })
 }
 
 fn physical_parent_name(name: &str) -> bool {
-    let parts: Vec<_> = name.split('\\').collect();
-    if parts.len() != 3 || parts[0] != "usb" || parts[2].is_empty() {
-        return false;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    fields.len() == 2 && fields.contains(&"vid_373b") && fields.contains(&"pid_1178")
+    parent_control::physical_parent(name, "vid_373b", "pid_1178")
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
@@ -102,26 +49,18 @@ fn proven(api: &HidApi, i: &HidInterface) -> bool {
 
 fn select_with(
     interfaces: &[HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut proof: impl FnMut(&HidInterface) -> bool,
 ) -> Vec<(&HidInterface, String)> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces.iter().filter(|i| management(i)) {
-        let Some(key) = parent(i).filter(|key| physical_parent_name(key)) else {
-            return Vec::new();
-        };
-        groups.entry(key).or_default().push(i);
-    }
-    let mut result = Vec::new();
-    for (parent, members) in groups {
-        let [i] = members.as_slice() else {
-            continue;
-        };
-        if capacities(i) && device_instance(i).is_some() && proof(i) {
-            result.push((*i, parent));
-        }
-    }
-    result
+    parent_control::select(
+        interfaces,
+        management,
+        parent,
+        physical_parent_name,
+        |i, parent| {
+            (capacities(i) && device_instance(i).is_some() && proof(i)).then_some((i, parent))
+        },
+    )
 }
 
 fn target(i: &HidInterface, parent: &str) -> Target {

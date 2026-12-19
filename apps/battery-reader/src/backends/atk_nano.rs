@@ -2,9 +2,8 @@
 //! 覆盖 373B:1216 / 11DC 无线接收器及 373B:1264 / 124C 有线鼠标，
 //! 仅查询电量、电压、充电状态和设备身份。
 use super::*;
-use crate::{hid::HidDevice, win32::to_wide};
-use std::{collections::BTreeMap, time::Instant};
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
+use crate::hid::HidDevice;
+use std::time::Instant;
 
 pub struct AtkNano;
 
@@ -57,55 +56,10 @@ fn capacities(i: &HidInterface) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !management(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    let expected_pid = format!("pid_{:04x}", i.product_id);
-    for required in ["vid_373b", expected_pid.as_str()] {
-        if fields.iter().filter(|field| **field == required).count() != 1 {
-            return None;
-        }
-    }
-    if fields
-        .iter()
-        .filter(|field| field.starts_with("vid_"))
-        .count()
-        != 1
-        || fields
-            .iter()
-            .filter(|field| field.starts_with("pid_"))
-            .count()
-            != 1
-    {
-        return None;
-    }
-    for prefix in ["mi_", "col"] {
-        let indices: Vec<_> = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect();
-        if indices.len() > 1
-            || indices
-                .iter()
-                .any(|index| index.len() != 2 || !index.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return None;
-        }
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, management, |fields| {
+        let expected_pid = format!("pid_{:04x}", i.product_id);
+        parent_control::standard_fields(fields, "vid_373b", &expected_pid)
+    })
 }
 
 fn physical_parent_name(name: &str) -> bool {
@@ -122,31 +76,7 @@ fn physical_parent_name(name: &str) -> bool {
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    // 沿设备树向上追溯物理 USB 父节点，避免错合并不同接收器或多接口。
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let length = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..length])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent_name(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent_name)
 }
 
 fn report_id(api: &HidApi, i: &HidInterface) -> Option<u8> {
@@ -160,30 +90,21 @@ fn report_id(api: &HidApi, i: &HidInterface) -> Option<u8> {
 
 fn select_with(
     interfaces: &[HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut proof: impl FnMut(&HidInterface) -> Option<u8>,
 ) -> Vec<(&HidInterface, String, u8)> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces.iter().filter(|i| management(i)) {
-        // 拓扑未知时保守跳过，避免把同一物理设备的多个集合当成独立通道。
-        let Some(key) = parent(i).filter(|key| physical_parent_name(key)) else {
-            return Vec::new();
-        };
-        groups.entry(key).or_default().push(i);
-    }
-    let mut result = Vec::new();
-    for (parent, members) in groups {
-        let [i] = members.as_slice() else {
-            continue;
-        };
-        if !capacities(i) || device_instance(i).is_none() {
-            continue;
-        }
-        if let Some(input) = proof(i) {
-            result.push((*i, parent, input));
-        }
-    }
-    result
+    parent_control::select(
+        interfaces,
+        management,
+        parent,
+        physical_parent_name,
+        |i, parent| {
+            if !capacities(i) || device_instance(i).is_none() {
+                return None;
+            }
+            Some((i, parent, proof(i)?))
+        },
+    )
 }
 
 fn target(i: &HidInterface, parent: &str) -> Target {

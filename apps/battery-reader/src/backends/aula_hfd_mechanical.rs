@@ -1,12 +1,8 @@
 //! Exact AULA mechanical receivers using the official 56-byte HFD info reader.
 //! Other shared-ID models and auxiliary channels are not protocol fallbacks.
 use super::*;
-use crate::{hid::HidDevice, win32::*};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
-use winapi::um::cfgmgr32::{CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW};
+use crate::hid::HidDevice;
+use std::time::{Duration, Instant};
 
 pub struct AulaHfdMechanical;
 
@@ -75,82 +71,17 @@ fn hidden_management(skipped: &[crate::hid::Skipped]) -> bool {
 }
 
 fn device_instance(i: &HidInterface) -> Option<String> {
-    if !management(i) {
-        return None;
-    }
-    let path = i.path.to_ascii_lowercase();
-    let parts: Vec<_> = path.split('#').collect();
-    if parts.len() != 4
-        || parts[0] != r"\\?\hid"
-        || parts[2].is_empty()
-        || parts[3].is_empty()
-        || path.contains('\0')
-        || parts[1].contains('\\')
-        || parts[2].contains('\\')
-    {
-        return None;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    for (prefix, expected) in [("vid_", "0c45"), ("pid_", "fefc")] {
-        if fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect::<Vec<_>>()
-            != [expected]
-        {
-            return None;
-        }
-    }
-    for prefix in ["mi_", "col"] {
-        let indices: Vec<_> = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix(prefix))
-            .collect();
-        if indices.len() > 1
-            || indices
-                .iter()
-                .any(|index| index.len() != 2 || !index.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return None;
-        }
-    }
-    Some(format!("hid\\{}\\{}", parts[1], parts[2]))
+    parent_control::instance(i, management, |fields| {
+        parent_control::standard_fields(fields, "vid_0c45", "pid_fefc")
+    })
 }
 
 fn physical_parent(name: &str) -> bool {
-    let parts: Vec<_> = name.split('\\').collect();
-    if parts.len() != 3 || parts[0] != "usb" || parts[2].is_empty() {
-        return false;
-    }
-    let fields: Vec<_> = parts[1].split('&').collect();
-    fields.len() == 2 && fields.contains(&"vid_0c45") && fields.contains(&"pid_fefc")
+    parent_control::physical_parent(name, "vid_0c45", "pid_fefc")
 }
 
 fn usb_parent(i: &HidInterface) -> Option<String> {
-    let mut instance = to_wide(&device_instance(i)?);
-    let mut node = 0;
-    if unsafe { CM_Locate_DevNodeW(&mut node, instance.as_mut_ptr(), 0) } != 0 {
-        return None;
-    }
-    for _ in 0..8 {
-        let mut parent = 0;
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
-            return None;
-        }
-        let mut buffer = [0u16; 512];
-        if unsafe { CM_Get_Device_IDW(parent, buffer.as_mut_ptr(), buffer.len() as u32, 0) } != 0 {
-            return None;
-        }
-        let end = buffer.iter().position(|c| *c == 0)?;
-        let name = String::from_utf16(&buffer[..end])
-            .ok()?
-            .to_ascii_lowercase();
-        if physical_parent(&name) {
-            return Some(name);
-        }
-        node = parent;
-    }
-    None
+    channel::usb_parent(&device_instance(i)?, physical_parent)
 }
 
 fn control(i: &HidInterface) -> bool {
@@ -169,25 +100,16 @@ fn proven(api: &HidApi, i: &HidInterface) -> bool {
 
 fn select_with(
     interfaces: &[HidInterface],
-    mut parent: impl FnMut(&HidInterface) -> Option<String>,
+    parent: impl FnMut(&HidInterface) -> Option<String>,
     mut proof: impl FnMut(&HidInterface) -> bool,
 ) -> Vec<(&HidInterface, String)> {
-    let mut groups: BTreeMap<String, Vec<&HidInterface>> = BTreeMap::new();
-    for i in interfaces.iter().filter(|i| management(i)) {
-        let Some(key) = parent(i).filter(|key| physical_parent(key)) else {
-            return Vec::new();
-        };
-        groups.entry(key).or_default().push(i);
-    }
-    groups
-        .into_iter()
-        .filter_map(|(parent, members)| {
-            let [i] = members.as_slice() else {
-                return None;
-            };
-            (control(i) && proof(i)).then_some((*i, parent))
-        })
-        .collect()
+    parent_control::select(
+        interfaces,
+        management,
+        parent,
+        physical_parent,
+        |i, parent| (control(i) && proof(i)).then_some((i, parent)),
+    )
 }
 
 // Callers hold the actual USB parent lock while refreshing this selection and
