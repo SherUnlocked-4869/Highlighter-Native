@@ -425,6 +425,15 @@ fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> State
         .child(SwitchTrack(on))
 }
 
+fn size_label(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KB", n as f64 / 1024.),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", n as f64 / 1_048_576.),
+        _ => format!("{:.2} GB", n as f64 / 1_073_741_824.),
+    }
+}
+
 fn row() -> Div {
     div()
         .flex()
@@ -925,12 +934,7 @@ impl Home {
         }
         self.message = None;
         self.hits.clear();
-        self.search.update(cx, |field, cx| {
-            let n = field.query().encode_utf16().count();
-            if n > 0 {
-                field.replace_text_in_range(Some(0..n), "", w, cx);
-            }
-        });
+        input::sync_text(&self.search, "", w, cx);
         w.focus(&self.focus, cx);
         cx.notify();
     }

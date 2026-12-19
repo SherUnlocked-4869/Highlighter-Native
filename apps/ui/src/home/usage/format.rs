@@ -6,11 +6,10 @@
 //! Deliberately **std only**: no gpui, host, locale or serde dependency, so the
 //! module can be unit-tested on its own and called from `usage.rs` without cycles.
 //!
-//! Locale copy for the five cost states is intentionally left to the caller:
-//! `cost_state_kind` returns the state, `format_cost_amount` formats the number.
-//! `duration_text`, `relative_time` and `day_label` default to Simplified Chinese
-//! and have `_lang` variants for English / Traditional Chinese.
+//! Keep the standalone reference calculations used only by the comparison
+//! tests out of the UI build. The dashboard gets cost states from the host.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 /// The three interface languages the settings window supports.
@@ -22,6 +21,7 @@ pub enum UsageLang {
     ZhTw,
 }
 
+#[cfg(test)]
 impl UsageLang {
     /// Mirrors `usageIntlLocale()`: only `zh-TW` and `en-US` are special, everything
     /// else (including an unknown tag) is Simplified Chinese. The few aliases are
@@ -78,20 +78,10 @@ fn group_digits(digits: &str) -> String {
 /// `u64` input means the JS `Math.round(value)` fallback below 1 000 is just the
 /// integer itself; zero renders as "0".
 pub fn compact_tokens(value: u64) -> String {
-    if value == 0 {
-        return "0".to_owned();
-    }
-    let number = value as f64;
-    let mut chosen = None;
-    for (index, (scale, _)) in EN_SCALES.iter().enumerate() {
-        if value >= *scale {
-            chosen = Some(index);
-            break;
-        }
-    }
-    let Some(mut index) = chosen else {
+    let Some(mut index) = EN_SCALES.iter().position(|&(scale, _)| value >= scale) else {
         return value.to_string();
     };
+    let number = value as f64;
     let mut scaled = round_one_decimal(number / EN_SCALES[index].0 as f64);
     // 999.95K rounds to 1000K: promote to the next unit and re-round.
     while index > 0 {
@@ -102,11 +92,8 @@ pub fn compact_tokens(value: u64) -> String {
         index -= 1;
         scaled = round_one_decimal(number / EN_SCALES[index].0 as f64);
     }
-    let mut text = format!("{scaled:.1}");
-    if let Some(stripped) = text.strip_suffix(".0") {
-        text = stripped.to_owned();
-    }
-    format!("{text}{}", EN_SCALES[index].1)
+    let text = format!("{scaled:.1}");
+    format!("{}{}", text.trim_end_matches(".0"), EN_SCALES[index].1)
 }
 
 /// Full integer with comma grouping for tooltips / aria labels ("1,234,567").
@@ -129,14 +116,9 @@ pub fn share_pct_digits(value: f64, digits: u8) -> String {
     let precision = if digits <= 2 { digits as usize } else { 1 };
     let clamped = value.clamp(0.0, 100.0);
     let mut text = format!("{clamped:.precision$}");
-    if precision > 0 {
-        if let Some(dot) = text.find('.') {
-            // The reference only strips `.0+` at the end (so 50.0 -> 50, but
-            // 12.30 at precision 2 stays 12.30).
-            if text[dot + 1..].bytes().all(|byte| byte == b'0') {
-                text.truncate(dot);
-            }
-        }
+    // Strip only a completely zero fraction (keep 12.30 at precision 2).
+    if let Some(dot) = text.find('.') && text[dot + 1..].bytes().all(|byte| byte == b'0') {
+        text.truncate(dot);
     }
     text.push('%');
     text
@@ -166,18 +148,11 @@ pub fn cache_hit_pct(
     cached_input_tokens: u64,
     cache_creation_input_tokens: u64,
 ) -> Option<f64> {
-    let prompt = prompt_tokens(
-        input_tokens,
-        cached_input_tokens,
-        cache_creation_input_tokens,
-    );
-    if prompt == 0 {
-        None
-    } else {
-        Some(cached_input_tokens as f64 / prompt as f64 * 100.0)
-    }
+    let prompt = prompt_tokens(input_tokens, cached_input_tokens, cache_creation_input_tokens);
+    (prompt > 0).then(|| cached_input_tokens as f64 / prompt as f64 * 100.0)
 }
 
+#[cfg(test)]
 /// The five cost states of a day/row (original `costState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostStateKind {
@@ -193,6 +168,7 @@ pub enum CostStateKind {
     Priced,
 }
 
+#[cfg(test)]
 impl CostStateKind {
     /// Stable machine names matching the reference (`"none"`, `"unpriced"`, ...).
     pub fn as_str(self) -> &'static str {
@@ -206,6 +182,7 @@ impl CostStateKind {
     }
 }
 
+#[cfg(test)]
 /// Classify a row for the chart legend and bar rendering.
 ///
 /// `tokens` is the resolved activity token count the original derives as
@@ -251,13 +228,8 @@ pub fn format_cost_amount(cost: f64) -> String {
     if !scaled.is_finite() {
         return format!("¥{cost}");
     }
-    let raw = format!("{scaled:.0}");
     let width = max_frac + 1;
-    let digits = if raw.len() < width {
-        format!("{}{}", "0".repeat(width - raw.len()), raw)
-    } else {
-        raw
-    };
+    let digits = format!("{scaled:0width$.0}");
     let split = digits.len() - max_frac;
     let (integer, frac) = digits.split_at(split);
     let mut frac = frac.to_owned();
@@ -282,6 +254,7 @@ pub fn format_cost_amount_marked(cost: f64, unpriced_models: u64) -> String {
     text
 }
 
+#[cfg(test)]
 /// Floor a duration to whole minutes and split into (hours, minutes).
 /// Negative / non-finite seconds behave like zero instead of producing a
 /// negative duration (the JS helper normalised non-finite only).
@@ -300,11 +273,13 @@ pub fn duration_parts(seconds: f64) -> (u64, u64) {
     (minutes / 60, minutes % 60)
 }
 
+#[cfg(test)]
 /// "X 小时 Y 分" (Simplified Chinese default of `usageDuration`).
 pub fn duration_text(seconds: f64) -> String {
     duration_text_lang(seconds, UsageLang::ZhCn)
 }
 
+#[cfg(test)]
 /// Localized duration template: zh-CN "{h} 小时 {m} 分", en-US "{h} h {m} min",
 /// zh-TW "{h} 小時 {m} 分" (the three `config.usage.dashboard.duration` values).
 pub fn duration_text_lang(seconds: f64, lang: UsageLang) -> String {
@@ -316,6 +291,7 @@ pub fn duration_text_lang(seconds: f64, lang: UsageLang) -> String {
     }
 }
 
+#[cfg(test)]
 /// Round the elapsed time between two Unix-second timestamps the way the
 /// reference `usageRelativeTime` does and pick the localized phrase.
 /// Future timestamps (and anything under a minute) read as "just now".
@@ -369,12 +345,14 @@ pub fn relative_time_lang(now: i64, then: i64, lang: UsageLang) -> String {
     }
 }
 
+#[cfg(test)]
 /// `toDayKey`: trim a `YYYY-MM-DD` day key. Format check only, like the
 /// reference (calendar validity is enforced by `day_label`).
 pub fn to_day_key(value: &str) -> Option<&str> {
     check_day_key(value)
 }
 
+#[cfg(test)]
 const MONTH_NAMES_EN: [&str; 12] = [
     "January",
     "February",
@@ -390,10 +368,12 @@ const MONTH_NAMES_EN: [&str; 12] = [
     "December",
 ];
 
+#[cfg(test)]
 fn is_leap_year(year: i64) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
+#[cfg(test)]
 fn days_in_month(year: i64, month: i64) -> i64 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -404,12 +384,14 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
+#[cfg(test)]
 /// Localized long date for tooltips: zh-CN/zh-TW "2026年10月21日", en-US
 /// "October 21, 2026". A malformed / invalid day key is returned unchanged.
 pub fn day_label(day: &str) -> String {
     day_label_lang(day, UsageLang::ZhCn)
 }
 
+#[cfg(test)]
 /// Localized long date; see `day_label`.
 pub fn day_label_lang(day: &str, lang: UsageLang) -> String {
     let Some(key) = check_day_key(day) else {
@@ -430,6 +412,7 @@ pub fn day_label_lang(day: &str, lang: UsageLang) -> String {
     }
 }
 
+#[cfg(test)]
 /// A validated trimmed day key. Internal helper; also backs `to_day_key`.
 fn check_day_key(value: &str) -> Option<&str> {
     let trimmed = value.trim();
@@ -450,6 +433,7 @@ fn check_day_key(value: &str) -> Option<&str> {
     Some(trimmed)
 }
 
+#[cfg(test)]
 /// Quarter-band heatmap level from the server (`usage-query.js` heatmapLevel):
 /// 0 = no activity, 1 = <=25% of max, 2 = <=50%, 3 = <=75%, 4 = >75%. Uses
 /// integer comparisons so the boundaries are exact.
@@ -478,16 +462,10 @@ pub fn hourly_heatmap_level(value: u64, max: u64) -> u8 {
         return 0;
     }
     let ratio = value as f64 / max as f64;
-    let level = (4.0 * ratio.sqrt()).ceil();
-    if level < 1.0 {
-        1
-    } else if level > 4.0 {
-        4
-    } else {
-        level as u8
-    }
+    (4.0 * ratio.sqrt()).ceil().clamp(1., 4.) as u8
 }
 
+#[cfg(test)]
 /// Clamp a payload-supplied heatmap level to the five buckets (`normalizeHeatmapLevel`):
 /// finite input is rounded then clamped to 0..=4; anything else is 0.
 pub fn normalize_heatmap_level(level: f64) -> u8 {
@@ -504,6 +482,7 @@ pub fn normalize_heatmap_level(level: f64) -> u8 {
     }
 }
 
+#[cfg(test)]
 /// One daily row input for `month_buckets`; map the host `DailyRow.totals` into
 /// this plain struct. `billable_total_tokens` is the original `row.billable_total_tokens`
 /// (the month bucket helper does not fall back to total_tokens, unlike summarize).
@@ -517,6 +496,7 @@ pub struct MonthRow<'a> {
     pub conversation_count: u64,
 }
 
+#[cfg(test)]
 /// One local-month bucket returned by `month_buckets` (mirrors
 /// `bucketRowsByMonth` field names in snake_case).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -530,6 +510,7 @@ pub struct MonthBucket {
     pub active_days: u64,
 }
 
+#[cfg(test)]
 /// Aggregate daily rows into local-month buckets sorted by month (`YYYY-MM`).
 /// Invalid day keys are skipped. `input` is raw `input_tokens` (cache creation is
 /// not added here, deferring to the reference `bucketRowsByMonth`). `active_days`
@@ -557,6 +538,7 @@ pub fn month_buckets<'a>(rows: impl IntoIterator<Item = MonthRow<'a>>) -> Vec<Mo
     buckets.into_values().collect()
 }
 
+#[cfg(test)]
 /// One row for `summarize_trend_rows`. `billable_tokens` is the value the
 /// reference reads as `row.billable_total_tokens ?? row.tokens`; pass the
 /// resolved count (host: `totals.billable()`).
@@ -567,6 +549,7 @@ pub struct TrendRow<'a> {
     pub conversation_count: u64,
 }
 
+#[cfg(test)]
 /// Totals for the trend detail modal (`summarizeTrendRows`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrendSummary {
@@ -580,6 +563,7 @@ pub struct TrendSummary {
     pub day_count: usize,
 }
 
+#[cfg(test)]
 /// Aggregate daily rows for the trend detail modal. Rows are sorted by day key;
 /// active days are days with billable tokens or conversations; the peak is the
 /// first day with the strictly highest billable count (ties keep the earlier day);

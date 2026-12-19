@@ -3,7 +3,7 @@
 use super::*;
 use highlighter_host::settings;
 use highlighter_host::usage as husage;
-use husage::query::{self, BreakdownPayload, DailyPayload, DetailProject, DetailsSummary, HeatmapPayload, HourlyPayload, SummaryPayload};
+use husage::query::{self, BreakdownPayload, DailyPayload, DetailProject, HeatmapPayload, HourlyPayload, SummaryPayload};
 use husage::{Period, QuerySpec, RangeError, SourceState, SourceStatus, TimeZone, Totals};
 use husage::Source as UsageSource;
 use std::time::{Duration, Instant};
@@ -164,7 +164,6 @@ pub(super) struct Usage {
     projects: Vec<DetailProject>,
     sources_open: bool,
     pricing_open: bool,
-    exchange_note: Option<String>,
     scroll: gpui::ScrollHandle,
     hit: Option<search::Highlight>,
     prices: Vec<husage::PriceVersion>,
@@ -243,7 +242,7 @@ impl Usage {
             folded_sources: Default::default(), folded_prices: Default::default(),
             modal: None, trail: Default::default(), hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
-            exchange_note: None, scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
+            scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
             price_origin: None, price_errors: PriceErrors::default(),
             price_model, price_effective, price_input, price_cached, price_write, price_output,
@@ -305,20 +304,10 @@ impl Usage {
         Ok(spec)
     }
 
-    fn set_text(&self, field: &Entity<input::TextInput>, text: &str, w: &mut Window, cx: &mut Context<Self>) {
-        field.update(cx, |field, cx| {
-            if field.query() != text {
-                let n = field.query().encode_utf16().count();
-                field.replace_text_in_range(Some(0..n), text, w, cx);
-            }
-            let _ = cx;
-        });
-    }
-
     fn fill_custom_inputs(&self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some((from, to)) = self.custom_range.clone() {
-            self.set_text(&self.custom_from, &from, w, cx);
-            self.set_text(&self.custom_to, &to, w, cx);
+            input::sync_text(&self.custom_from, &from, w, cx);
+            input::sync_text(&self.custom_to, &to, w, cx);
         }
     }
 

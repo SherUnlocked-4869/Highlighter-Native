@@ -108,15 +108,6 @@ impl Job {
     }
 }
 
-fn size_label(n: u64) -> String {
-    match n {
-        0..1024 => format!("{n} B"),
-        1024..1_048_576 => format!("{:.1} KB", n as f64 / 1024.),
-        1_048_576..1_073_741_824 => format!("{:.1} MB", n as f64 / 1_048_576.),
-        _ => format!("{:.2} GB", n as f64 / 1_073_741_824.),
-    }
-}
-
 fn legacy_preview_card(info: &LegacyPreview) -> Div {
     let mut card = div()
         .flex()

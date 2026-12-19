@@ -260,7 +260,7 @@ impl Usage {
                 "config.usage.dashboard.without-cache"
             });
             let stats = div().flex().items_center().flex_wrap().gap(px(14.)).text_size(px(11.5)).text_color(muted())
-                .child(format!("{token_label}  {}", compact(display_tokens(&totals, self.include_cache))))
+                .child(format!("{token_label}  {}", compact(totals.display_total(self.include_cache))))
                 .child(format!("{}  {}", u(TrendMetric::Records.label()), full(totals.conversation_count)))
                 .when(detail.granularity != ModalGranularity::Hour, |v| {
                     v.child(format!("{}  {active}", u("config.usage.trend.stat-active-days")))

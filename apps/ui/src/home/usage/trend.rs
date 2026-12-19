@@ -175,7 +175,7 @@ impl Usage {
 
     fn trend_metric_value(&self, row: &DailyRow) -> f64 {
         match self.trend_metric {
-            TrendMetric::Token => display_tokens(&row.totals, self.include_cache) as f64,
+            TrendMetric::Token => row.totals.display_total(self.include_cache) as f64,
             TrendMetric::Output => row.totals.output_tokens as f64,
             TrendMetric::Records => row.totals.conversation_count as f64,
             TrendMetric::Sessions => row.sessions as f64,
@@ -187,7 +187,7 @@ impl Usage {
     fn value_label(&self, row: &DailyRow, brief: bool) -> String {
         let number = |v| if brief { compact(v) } else { full(v) };
         match self.trend_metric {
-            TrendMetric::Token => format!("{} Token", number(display_tokens(&row.totals, self.include_cache))),
+            TrendMetric::Token => format!("{} Token", number(row.totals.display_total(self.include_cache))),
             TrendMetric::Output => format!("{} {}", number(row.totals.output_tokens), u(TrendMetric::Output.label())),
             TrendMetric::Records => format!("{} {}", number(row.totals.conversation_count), pick("条", "records", "筆")),
             TrendMetric::Sessions => format!("{} {}", number(row.sessions), pick("个会话", "sessions", "個工作階段")),

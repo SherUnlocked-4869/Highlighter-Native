@@ -2,6 +2,7 @@
 //! state transitions and async work stay in the parent module.
 use super::*;
 use super::super::general;
+use super::format::{compact_tokens as compact, format_cost_amount as cost_amount, full_tokens as full, share_pct};
 use super::query::{DailyRow, DetailSession, WeekdayHour};
 use gpui::prelude::*;
 use highlighter_host::usage::pricing::{CostState, cost_state};
@@ -54,16 +55,6 @@ fn chart_heat_color(level: u8) -> gpui::Rgba {
     match level { 0 => chart_empty(), 1 => chart_mix(25), 2 => chart_mix(50), 3 => chart_mix(75), _ => chart_mix(100) }
 }
 
-fn compact(value: u64) -> String { format::compact_tokens(value) }
-fn full(value: u64) -> String { format::full_tokens(value) }
-fn size_label(n: u64) -> String {
-    match n {
-        0..1024 => format!("{n} B"),
-        1024..1_048_576 => format!("{:.1} KB", n as f64 / 1024.),
-        1_048_576..1_073_741_824 => format!("{:.1} MB", n as f64 / 1_048_576.),
-        _ => format!("{:.2} GB", n as f64 / 1_073_741_824.),
-    }
-}
 fn usage_lang() -> format::UsageLang {
     match platform_win::locale::current() {
         Language::Simplified => format::UsageLang::ZhCn,
@@ -71,16 +62,13 @@ fn usage_lang() -> format::UsageLang {
         Language::Traditional => format::UsageLang::ZhTw,
     }
 }
-fn share_pct(pct: f64) -> String { format::share_pct(pct) }
 fn cache_rate(totals: &Totals) -> Option<f64> {
-    let prompt = totals.input_tokens.saturating_add(totals.cached_input_tokens).saturating_add(totals.cache_creation_input_tokens);
-    (prompt > 0).then(|| totals.cached_input_tokens as f64 / prompt as f64 * 100.0)
+    format::cache_hit_pct(totals.input_tokens, totals.cached_input_tokens, totals.cache_creation_input_tokens)
 }
 fn duration_text(seconds: f64) -> String {
     let minutes = (seconds.max(0.0) / 60.0).floor() as u64;
     uf("config.usage.dashboard.duration", &[("hours", (minutes / 60).to_string()), ("minutes", (minutes % 60).to_string())])
 }
-fn cost_amount(value: f64) -> String { format::format_cost_amount(value) }
 fn cost_text(totals: &Totals, cost: Option<f64>, unpriced: u64) -> String {
     match cost_state(totals, cost, unpriced) {
         CostState::None => u("config.usage.cost.no-activity"),
@@ -89,13 +77,6 @@ fn cost_text(totals: &Totals, cost: Option<f64>, unpriced: u64) -> String {
         CostState::Zero => u("config.usage.cost.zero"),
         CostState::Priced => cost_amount(cost.unwrap_or(0.0)),
     }
-}
-fn total_with_cache(totals: &Totals) -> u64 {
-    if totals.total_tokens != 0 { totals.total_tokens } else { totals.billable_total_tokens }
-}
-fn display_tokens(totals: &Totals, include_cache: bool) -> u64 {
-    let total = total_with_cache(totals);
-    if include_cache { total } else { total.saturating_sub(totals.cached_input_tokens) }
 }
 fn weekday_label(index: usize) -> String {
     u(match index { 0 => "config.usage.weekday.mon", 1 => "config.usage.weekday.tue", 2 => "config.usage.weekday.wed", 3 => "config.usage.weekday.thu", 4 => "config.usage.weekday.fri", 5 => "config.usage.weekday.sat", _ => "config.usage.weekday.sun" })
@@ -501,7 +482,7 @@ fn spark(samples: &[DailyRow], color: gpui::Rgba, read: impl Fn(&DailyRow) -> Op
     ))
 }
 
-fn active_day(row: &DailyRow) -> bool { total_with_cache(&row.totals) > 0 || row.totals.conversation_count > 0 }
+fn active_day(row: &DailyRow) -> bool { row.totals.active() }
 
 impl Usage {
     fn kpi_grid(&self, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -552,12 +533,11 @@ impl Usage {
             ("input", compact(totals.input_tokens.saturating_add(totals.cache_creation_input_tokens))),
             ("output", compact(totals.output_tokens)), ("cache", compact(totals.cached_input_tokens)),
         ]);
-        tiles.push(kpi(2, compact(display_tokens(&totals, self.include_cache)), div().child(token_button), token_detail,
-            if trends { spark(days, general::tool_ink(2), |r| Some(display_tokens(&r.totals, self.include_cache) as f64)) } else { None }));
-        let cost_value = if summary.totals.cost_cny.is_none() { u("config.usage.dashboard.unpriced") } else {
-            let mut value = cost_amount(summary.totals.cost_cny.unwrap_or(0.0));
-            if summary.totals.unpriced_models > 0 { value.push('+'); } value
-        };
+        tiles.push(kpi(2, compact(totals.display_total(self.include_cache)), div().child(token_button), token_detail,
+            if trends { spark(days, general::tool_ink(2), |r| Some(r.totals.display_total(self.include_cache) as f64)) } else { None }));
+        let cost_value = summary.totals.cost_cny
+            .map(|price| format::format_cost_amount_marked(price, summary.totals.unpriced_models))
+            .unwrap_or_else(|| u("config.usage.dashboard.unpriced"));
         let cost_detail = if summary.totals.unpriced_models > 0 {
             uf("config.usage.dashboard.unpriced-models", &[("count", summary.totals.unpriced_models.to_string())])
         } else { u("config.usage.dashboard.price-unit") };
@@ -599,7 +579,7 @@ impl Usage {
         if let Some(details) = self.summary.as_ref().and_then(|s| s.details.as_ref()) {
             for p in &details.projects {
                 if let Some(selected) = self.project_filter.as_deref() && selected != p.id { continue; }
-                project_rows.push((p.id.clone(), p.name.clone(), display_tokens(&p.totals, include_cache), p.cost_cny, p.unpriced_models, p.totals));
+                project_rows.push((p.id.clone(), p.name.clone(), p.totals.display_total(include_cache), p.cost_cny, p.unpriced_models, p.totals));
             }
         }
         project_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
@@ -608,7 +588,7 @@ impl Usage {
         if let Some(breakdown) = &self.breakdown_scope {
             for m in &breakdown.models {
                 let entry = model_map.entry(m.model.clone()).or_insert((0, None, 0, Totals::default()));
-                entry.0 = entry.0.saturating_add(display_tokens(&m.totals, include_cache));
+                entry.0 = entry.0.saturating_add(m.totals.display_total(include_cache));
                 if let Some(cost) = m.cost_cny { entry.1 = Some(entry.1.unwrap_or(0.0) + cost); }
                 entry.2 = entry.2.saturating_add(m.unpriced_models);
                 entry.3.add(&m.totals);
@@ -722,7 +702,7 @@ impl Usage {
                 for hour in 0..24 {
                     let index = weekday * 24 + hour;
                     let value = cells.get(index).map(|c| if self.include_cache { c.total } else { c.without_cache }).unwrap_or(0);
-                    let level = if value == 0 || max == 0 { 0 } else { ((4.0 * (value as f64 / max as f64).sqrt()).ceil() as u8).clamp(1, 4) };
+                    let level = format::hourly_heatmap_level(value, max);
                     let time = format!("{} {:02}:00", weekday_label(weekday), hour);
                     row = row.child(self.heat_cell(index, selected_cell, level, time, value, None, cx)
                         .flex_1().min_w(px(5.)).h(px(12.)));
@@ -757,7 +737,7 @@ impl Usage {
 
     fn session_metric(&self, row: &DetailSession) -> String {
         match self.session_sort {
-            SessionSort::Token => compact(display_tokens(&row.totals, self.include_cache)),
+            SessionSort::Token => compact(row.totals.display_total(self.include_cache)),
             SessionSort::Cost => cost_text(&row.totals, row.cost_cny, row.unpriced_models),
             SessionSort::Active => duration_text(row.active_seconds),
         }
@@ -773,11 +753,11 @@ impl Usage {
         let include_cache = self.include_cache;
         rows.sort_by(|a, b| {
             let primary = match sort {
-                SessionSort::Token => display_tokens(&b.totals, include_cache).cmp(&display_tokens(&a.totals, include_cache)),
+                SessionSort::Token => b.totals.display_total(include_cache).cmp(&a.totals.display_total(include_cache)),
                 SessionSort::Cost => b.cost_cny.unwrap_or(-1.0).partial_cmp(&a.cost_cny.unwrap_or(-1.0)).unwrap_or(std::cmp::Ordering::Equal),
                 SessionSort::Active => b.active_seconds.partial_cmp(&a.active_seconds).unwrap_or(std::cmp::Ordering::Equal),
             };
-            primary.then_with(|| display_tokens(&b.totals, include_cache).cmp(&display_tokens(&a.totals, include_cache)))
+            primary.then_with(|| b.totals.display_total(include_cache).cmp(&a.totals.display_total(include_cache)))
         });
         let total = rows.len();
         let paired = Self::content_width(w) >= px(670.);
@@ -924,10 +904,10 @@ impl Usage {
             body = body.child(div().text_size(px(12.)).text_color(muted()).p(px(12.)).child(u("config.usage.table.empty")));
         } else {
             for row in &rows {
-                let empty = total_with_cache(&row.totals) == 0 && row.totals.conversation_count == 0;
+                let empty = !row.totals.active();
                 let rate = cache_rate(&row.totals);
                 let cells = [
-                    full(display_tokens(&row.totals, include_cache)),
+                    full(row.totals.display_total(include_cache)),
                     full(row.totals.input_tokens.saturating_add(row.totals.cache_creation_input_tokens)),
                     full(row.totals.output_tokens),
                     full(row.totals.cached_input_tokens),
@@ -1008,12 +988,12 @@ impl Usage {
         let row = index.and_then(|i| self.prices.get(i).cloned());
         self.price_origin = row.as_ref().map(|r| (r.model.clone(), r.effective_from.clone()));
         self.price_errors.clear();
-        self.set_text(&self.price_model, model.as_deref().or(row.as_ref().map(|r| r.model.as_str())).unwrap_or(""), w, cx);
-        self.set_text(&self.price_effective, row.as_ref().map(|r| r.effective_from.as_str()).unwrap_or(""), w, cx);
-        self.set_text(&self.price_input, &row.as_ref().map(|r| r.input.to_string()).unwrap_or_default(), w, cx);
-        self.set_text(&self.price_cached, &row.as_ref().map(|r| r.cached.to_string()).unwrap_or_default(), w, cx);
-        self.set_text(&self.price_write, &row.as_ref().and_then(|r| r.cached_write).map(|v| v.to_string()).unwrap_or_default(), w, cx);
-        self.set_text(&self.price_output, &row.as_ref().map(|r| r.output.to_string()).unwrap_or_default(), w, cx);
+        input::sync_text(&self.price_model, model.as_deref().or(row.as_ref().map(|r| r.model.as_str())).unwrap_or(""), w, cx);
+        input::sync_text(&self.price_effective, row.as_ref().map(|r| r.effective_from.as_str()).unwrap_or(""), w, cx);
+        input::sync_text(&self.price_input, &row.as_ref().map(|r| r.input.to_string()).unwrap_or_default(), w, cx);
+        input::sync_text(&self.price_cached, &row.as_ref().map(|r| r.cached.to_string()).unwrap_or_default(), w, cx);
+        input::sync_text(&self.price_write, &row.as_ref().and_then(|r| r.cached_write).map(|v| v.to_string()).unwrap_or_default(), w, cx);
+        input::sync_text(&self.price_output, &row.as_ref().map(|r| r.output.to_string()).unwrap_or_default(), w, cx);
         let focus_effective = !self.price_model.read(cx).query().trim().is_empty();
         let focus = if focus_effective { &self.price_effective } else { &self.price_model };
         w.focus(&focus.read(cx).focus_handle(cx), cx);
