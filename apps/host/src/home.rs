@@ -1,6 +1,7 @@
 //! The home window and tray share the host's session and shortcut registrations.
 use super::*;
 mod capture;
+pub mod snapshot;
 pub use capture::install_capture;
 pub(super) use capture::{HiddenHome, hide_for_capture};
 
@@ -504,7 +505,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     // the initial STATUS. Its custom title bar need not have a native caption.
     HOME_WINDOW.set(window);
     match command {
-        STATUS => {}
+        STATUS | snapshot::COMMAND_ID => {}
         OCR_CHANGED => {
             crate::local_ocr::refresh(host);
             return 1;
@@ -630,14 +631,19 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     }
     STATE.with_borrow(|s| {
         s.tools.as_ref().map_or(0, |t| {
-            t.bindings(s.hotkey)
+            let states = t.bindings(s.hotkey)
                 | ((s.game_mode as isize) << 7)
                 | ((s.include_home as isize) << 13)
                 | ((!s.hide_picker as isize) << 14)
                 | ((s.fast_save as isize) << 15)
                 | ((clipboard_options() as isize) << 16)
                 | ((clipboard_fallback() as isize) << 21)
-                | (((preferences::get("LongCaptureHorizontal") == Some(1)) as isize) << 22)
+                | (((preferences::get("LongCaptureHorizontal") == Some(1)) as isize) << 22);
+            if command == snapshot::COMMAND_ID {
+                snapshot::publish(t, s.game_mode, states as usize)
+            } else {
+                states
+            }
         })
     })
 }

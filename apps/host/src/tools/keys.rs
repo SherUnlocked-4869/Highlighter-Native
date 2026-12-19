@@ -56,6 +56,12 @@ fn name(i: usize) -> String {
 }
 
 impl Keys {
+    fn answer(&self, index: usize, game_mode: bool) -> usize {
+        let key = self.values[index];
+        let conflict = key != 0 && !self.registered[index] && !game_mode;
+        key as usize | ((conflict as usize) << 32) | (1 << 33) | ((self.failed_save as usize) << 34)
+    }
+
     fn state(&self, i: usize) -> Option<bool> {
         (self.values[i] != 0).then_some(self.registered[i])
     }
@@ -95,6 +101,10 @@ impl Keys {
 }
 
 impl Tools {
+    pub(crate) fn home_bindings(&self, game_mode: bool) -> (u32, [usize; N]) {
+        (self.actions.encode(), std::array::from_fn(|i| self.keys.answer(i, game_mode)))
+    }
+
     pub(super) fn sync(&mut self, hotkey: &mut Option<bool>) {
         *hotkey = self.keys.state(0);
         self.selection = self.keys.state(1);
@@ -195,12 +205,7 @@ pub(crate) fn request(hwnd: HWND, command: usize) -> isize {
         } else if op != SHORTCUT_GET {
             return 0;
         }
-        let key = t.keys.values[index];
-        let conflict = key != 0 && !t.keys.registered[index] && !s.game_mode;
-        key as isize
-            | ((conflict as isize) << 32)
-            | (1isize << 33)
-            | ((t.keys.failed_save as isize) << 34)
+        t.keys.answer(index, s.game_mode) as isize
     })
 }
 pub(crate) fn recording(hwnd: HWND, enabled: bool) {
