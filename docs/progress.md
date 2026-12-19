@@ -1,6 +1,14 @@
 # 开发进度 · Windows 11 x64
 
-## 第二版主窗设计与动效 · 源码阶段
+<a id="visual-v2-setup"></a>
+## 2026-12-19 09:40 · 第二版主窗设计与动效已并入 0.9.3 x64 Setup
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
+- 按用户要求基于 `c7749e0` 制包。首次 Release 编译时主色色板选中和透明边框类型不一致，已在 `8cd5ac9` 统一为 Rgba。主工作区四项与独立 OCR 工作区一项均以锁定依赖离线构建成功，主界面有 29 条未使用代码警告。新版 `highlighter-native.exe` 为 38,052,352 字节。
+- `tools/setup/build.ps1 -VerifyPayload` 通过 7-Zip 解包核对 16 项载荷哈希。第三方声明覆盖 294 个 crate、213 份去重文本。成品哈希与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。00:05 版与同名校验文件已移存 `dist/history/0.9.3-e40e16d/`。
+- 未运行测试或 CI，未安装、启动应用或推送。待用户体验切页、悬停、主题和用量折叠。网页预览黑框的处理仅涉及预览文件，原生版效果待确认。
+
+## 第二版主窗设计与动效 · 制包前记录
 
 按用户对第一版风格与交互的反馈，研究 Argus 和 Arke 的公开截图、设计规范及动效定义。基于 `d9d4a86` 完成原生主窗与导航、取景图标、外观缩略图和色板、用量概览、实测高度折叠、切页时下拉定位调整。提供[预期图、交互稿与待验收清单](navigation-redesign/v2/README.md)。未编译、测试、运行或制包，上一版 Setup 保持原样。
 
@@ -9,7 +17,7 @@
 
 按用户「构建setup安装包」要求制包，版本仍为 0.9.3。未运行测试/CI、未安装或启动应用、未推送。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-19 00:05` · **34,731,510 字节** · 未签名；SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`，与校验文件一致；ProductVersion 0.9.3 / FileVersion 0.9.3.0。
+- [0.9.3 归档安装包](../dist/history/0.9.3-e40e16d/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-e40e16d/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · `2026-12-19 00:05` · **34,731,510 字节** · 未签名；SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`，与校验文件一致；ProductVersion 0.9.3 / FileVersion 0.9.3.0。
 - 源码 `9be2401`（程序源码 `e40e16d`，含上节全应用下拉框统一改动）。按锁文件离线 Release 重新编译 `highlighter-native`（2026-12-19 00:04:44，37,908,992 字节，既有 29 条未使用警告、改动文件无新警告）；Cargo 判定 `highlighter-host`、`highlighter-battery`、`selection-toolbar` 与独立工作区 `highlighter-ocr` 为最新，沿用既有 Release 产物；两条 `cargo build --locked --offline --release` 均退出 0。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 成功：7-Zip 解包核对 **16 项载荷哈希** 通过，第三方声明 **294 个 crate、213 份去重文本**，成品摘要与校验文件一致。
 - 制包前已核对 23:35 旧包（34,640,332 字节，SHA-256 `2145be4cb609500d39a0557e57f6f6f39160f7ac2d13ace40643ed2ece0a2442`）与同名校验文件，并原样移存 `dist/history/0.9.3-0375a9d/`（含同名 `.sha256`）。
 - **待确认**　新包未安装、未实机验证；需用户自行安装后确认上节列出的录制剪辑编辑页、模型设置、划词/自定义功能/OCR、截图历史版本、文档识别与智能拆图的下拉框均已与「全部来源」同款并正常交互；既有搜索窗口排序、录制工作台及其他功能实机项仍待逐项确认。

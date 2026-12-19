@@ -4,7 +4,7 @@
 
 ## 新会话从这里接手
 
-**第二版界面源码已修改，尚未制包。** 用户反馈第一版与 Argus 的视觉联系弱，动效和跟手感不明显，补充指定 Arke。基于 `d9d4a86` 重做主窗层次、侧栏和页签、快捷操作、外观选择、用量概览、折叠与下拉反馈。见[第二版设计说明](navigation-redesign/v2/README.md)和[离线交互稿](navigation-redesign/v2/preview.html)。交互稿为独立示例。未编译、运行、测试、安装或打包，待实机确认。旧包不含这些改动。
+**2026-12-19 09:40 · 第二版界面已随 0.9.3 x64 Setup 制包，待用户安装体验。** 源码 `8cd5ac9`，包含新版主窗、侧栏和页签、快捷操作、外观选择、用量概览、折叠与下拉反馈。已核对包内 16 项载荷及成品 SHA-256。见[制包记录](progress.md#visual-v2-setup)和[第二版设计说明](navigation-redesign/v2/README.md)。用户反馈的展开黑框来自[独立网页预览](navigation-redesign/v2/preview.html)，已在网页中调整箭头与焦点边界。原生用量页采用 GPUI 绘制，展开效果仍待实机确认。
 
 **2026-12-19 00:05 · 含全应用下拉框统一改动的 0.9.3 x64 Setup 已制包**　按用户「构建setup安装包」要求，在 `9be2401`（程序源码 `e40e16d`）上以锁定依赖离线 Release 重新编译 `highlighter-native`，其余四个载荷程序由 Cargo 判定为最新沿用，并运行 `tools/setup/build.ps1 -VerifyPayload` 生成新包：**34,731,510 字节**，SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`。
 - 未签名，ProductVersion 0.9.3 / FileVersion 0.9.3.0；7-Zip 解包核对 **16 项载荷哈希** 通过，第三方声明 **294 个 crate、213 份去重文本**，成品摘要与校验文件一致。包含 `e40e16d` 全应用下拉框统一改动（录制剪辑编辑页、模型设置、划词/自定义/OCR、截图历史版本、文档识别、智能拆图等）及此前本地搜索与录制工作台等改动。制包前已将 23:35 的 `0375a9d` 包原样移存 `dist/history/0.9.3-0375a9d/`（含同名 `.sha256`）。本次构建未运行测试/CI、未安装、未启动应用、未推送；实机效果待用户自行安装确认。见[最近交付和安装说明](#最近交付和安装说明)。
@@ -669,7 +669,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 00:05** · 未签名，**34,731,510 字节**，SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
+- 程序源码 `8cd5ac9`，包含[第二版主窗与动效](progress.md#visual-v2-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-e40e16d/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-e40e16d/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 00:05** · 未签名，**34,731,510 字节**，SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`。
 - 源码 `9be2401`（程序源码 `e40e16d`），包含[全应用下拉框统一改动](progress.md#dropdown-audit)：录制剪辑编辑页导出/音轨音量/画布/局部放大、模型设置、划词工具、自定义功能、OCR、截图历史版本、文档识别与智能拆图的下拉框统一为「全部来源」共用 Picker；保留搜索窗口排序与录屏工作台下拉框统一、本地搜索外观与渲染闪退修复。锁定依赖离线 Release 重新编译 `highlighter-native`，其余四个载荷程序由 Cargo 判定为最新沿用；`tools/setup/build.ps1 -VerifyPayload` 核对 **16 项载荷哈希** 通过，第三方声明含 **294 个 crate、213 份去重文本**；ProductVersion 0.9.3 / FileVersion 0.9.3.0，成品摘要与校验文件一致。未运行测试/CI、未安装或启动应用、未推送。安装前请从托盘退出旧 Native，安装时仍可手动选择目录。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-0375a9d/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-0375a9d/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-18 23:35** · 未签名，**34,640,332 字节**，SHA-256 `2145be4cb609500d39a0557e57f6f6f39160f7ac2d13ace40643ed2ece0a2442`。

@@ -1,6 +1,6 @@
 # Highlighter Native 菜单、设置与视觉改造方案
 
-**第二版已写入工作区，待编译与实机确认。** 参见[设计依据和验收条件](v2/README.md)、[离线交互稿](v2/preview.html)、[快捷操作](v2/quick.svg)和[外观与语言](v2/appearance.svg)。下文保留第一版的入口审计、迁移表与历史交付记录。
+**第二版已随 [09:40 的 Setup](../progress.md#visual-v2-setup) 制包，待实机确认。** 参见[设计依据和验收条件](v2/README.md)、[离线交互稿](v2/preview.html)、[快捷操作](v2/quick.svg)和[外观与语言](v2/appearance.svg)。下文保留第一版的入口审计、迁移表与历史交付记录。
 
 面向 Windows 11 x64 · 依据 0.9.3 源码 `ad4f142` · 2026-12-18 · **导航与视觉改造已随 [22:15 的 Setup](../handoff.md#最近交付和安装说明) 交付，界面待实机确认**
 
