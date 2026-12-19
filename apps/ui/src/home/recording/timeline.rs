@@ -306,7 +306,7 @@ impl Page {
             p.position_ms = player_position(p);
             p.play_started = None;
             p.playing = false;
-            p.session = None;
+            p.stop_preview(cx);
             p.loading = false;
         }
         let fields = [("开始时间", clip.start), ("结束时间", clip.end)].map(|(label, t)| {

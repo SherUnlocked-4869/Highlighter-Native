@@ -529,11 +529,13 @@ impl Page {
 
     pub(super) fn editor_panel(&self, p: &PlayerState, width: f32, cx: &mut Context<Self>) -> Div {
         let pos = player_position(p);
-        let status = if p.save_error.is_some() {
+        let status = if p.draft.error.is_some() {
             "保存失败"
-        } else if p.dirty.is_some() {
+        } else if p.draft.saving {
+            "正在保存剪辑…"
+        } else if p.draft.dirty.is_some() {
             "未保存"
-        } else if p.draft {
+        } else if p.draft.saved {
             "已自动保存"
         } else {
             "录制剪辑"
@@ -575,7 +577,7 @@ impl Page {
                         field.compact = true;
                         field.focus_and_select_all(w, cx);
                     });
-                    this.rename = Some((p.project_id.clone(), f));
+                    this.rename = Some((p.target.clone(), f));
                     cx.notify();
                 }))
                 .into_any_element()
@@ -583,7 +585,7 @@ impl Page {
         let mut header = row()
             .child(identity)
             .child(note(status))
-            .when(p.dirty.is_some(), |h| {
+            .when(p.draft.dirty.is_some() && !p.draft.saving && p.draft.error.is_none() && !p.exporting, |h| {
                 h.child(
                     control("save-now", "保存编辑记录", false)
                         .on_click(cx.listener(|this, _, _, cx| this.player_save_edit(cx))),
@@ -593,12 +595,7 @@ impl Page {
                 control("project-folder", "打开素材文件夹", false)
                     .tab_index(0)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(p) = this.player.as_mut() {
-                            p.error = highlighter_host::local_search::reveal_path(&p.path)
-                                .err()
-                                .map(str::to_owned);
-                            cx.notify();
-                        }
+                        this.open_video(false, true, cx);
                     })),
             )
             .when(!self.status.active(), |h| {
@@ -652,7 +649,7 @@ impl Page {
         let s = &self.status;
         if matches!(s.phase, host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL)
             && s.error_code != host_recording::ERROR_INDEX
-            && self.last_output.as_deref() == Some(p.path.as_str())
+            && self.last_output.as_deref() == Some(p.target.path.as_str())
         {
             if s.phase == host_recording::PHASE_PARTIAL {
                 let detail = format!(
@@ -673,25 +670,21 @@ impl Page {
                 );
             }
         }
-        if let Some(err) = p.save_error {
+        if p.draft.blocked {
+            body = body.child(note("剪辑尚未保存，请等待保存完成或重试后再离开。").text_color(rgb(0xb42318)));
+        }
+        if let Some(err) = p.draft.error {
             body = body.child(
                 row()
                     .child(note(err).text_color(rgb(0xb42318)))
                     .child(control("retry-save", "重试", false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            if let Some(p) = this.player.as_mut() {
-                                p.changed();
-                            }
                             this.player_save_edit(cx);
                         },
                     )))
                     .child(control("discard-edit", "放弃未保存的更改", false).on_click(
                         cx.listener(|this, _, _, cx| {
-                            if let Some(p) = this.player.as_mut() {
-                                p.save_error = None;
-                            }
-                            this.player_close(cx);
-                            this.refresh_projects(cx);
+                            this.discard_draft(cx);
                         }),
                     )),
             );
@@ -862,7 +855,7 @@ impl Page {
             return;
         };
         let time = pos.clamp(clip.start, clip.end.saturating_sub(40).max(clip.start));
-        let path = p.path.clone();
+        let path = p.target.path.clone();
         if u64::from(p.dimensions.0) * u64::from(p.dimensions.1) > 9_000_000 {
             p.error = Some("当前帧超过贴图的 900 万像素限制".into());
             cx.notify();
@@ -870,7 +863,7 @@ impl Page {
         }
         p.playing = false;
         p.play_started = None;
-        p.session = None;
+        p.stop_preview(cx);
         p.position_ms = time;
         p.error = None;
         p.pin_task = Some(cx.spawn_in(w, async move |this, cx| {
@@ -926,9 +919,10 @@ impl Page {
         let Some(p) = self.player.as_mut() else {
             return;
         };
-        let file = if exported { &p.output } else { &p.path };
+        let target = p.target.clone();
+        let file = if exported { p.output.clone() } else { p.target.path.clone() };
         if !matches!(
-            std::path::Path::new(file)
+            std::path::Path::new(&file)
                 .extension()
                 .and_then(|s| s.to_str())
                 .map(str::to_ascii_lowercase)
@@ -936,19 +930,15 @@ impl Page {
             Some("mp4" | "webm" | "gif")
         ) {
             p.error = Some("无效的文件路径".into());
-        } else if reveal {
-            p.error = highlighter_host::local_search::reveal_path(file)
-                .err()
-                .map(str::to_owned);
         } else {
-            p.position_ms = player_position(p);
-            p.playing = false;
-            p.play_started = None;
-            p.session = None;
-            p.loading = false;
-            p.error = highlighter_host::local_search::open_path(file)
-                .err()
-                .map(str::to_owned);
+            if !reveal {
+                p.position_ms = player_position(p);
+                p.playing = false;
+                p.play_started = None;
+                p.stop_preview(cx);
+                p.loading = false;
+            }
+            self.open_file(target, file, reveal, cx);
         }
         cx.notify();
     }

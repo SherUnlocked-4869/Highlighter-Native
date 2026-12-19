@@ -453,8 +453,16 @@ impl Page {
                 )
             })
             .child(div().flex_1());
-        if let Some((id, field)) = &self.rename
-            && id == &p.id
+        let panel = panel.when_some(self.jobs.deletion_error(p), |panel, error| {
+            panel.child(note(error.clone()).text_color(rgb(0xb42318)))
+        }).when_some(self.jobs.notes.get(&p.id), |panel, message| {
+            panel.child(note(message.clone()).text_color(rgb(0xb42318)))
+        });
+        if self.jobs.busy(&p.id) {
+            return panel.child(note("正在处理录制项目…"));
+        }
+        if let Some((target, field)) = &self.rename
+            && target.matches(p)
         {
             return panel.child(field.clone()).child(
                 row()
@@ -472,7 +480,7 @@ impl Page {
                     ),
             );
         }
-        if self.confirm_delete.as_deref() == Some(p.id.as_str()) {
+        if self.confirm_delete.as_ref().is_some_and(|(target, _, _)| target.matches(p)) {
             return panel
                 .child(note("将永久删除原片和分轨文件。").text_color(rgb(0xb42318)))
                 .child(
@@ -482,7 +490,7 @@ impl Page {
                                 .tab_index(0)
                                 .text_color(rgb(0xb42318))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_project(index, cx)
+                                    this.delete_project(index, true, cx)
                                 })),
                         )
                         .child(
@@ -502,7 +510,7 @@ impl Page {
                     control(("project-edit", index), "编辑", true)
                         .tab_index(0)
                         .on_click(
-                            cx.listener(move |this, _, w, cx| this.play_project(index, w, cx)),
+                            cx.listener(move |this, _, w, cx| this.player_open(index, false, w, cx)),
                         ),
                 )
                 .child(
@@ -525,7 +533,7 @@ impl Page {
                                 field.compact = true;
                                 field.focus_and_select_all(w, cx);
                             });
-                            this.rename = Some((p.id.clone(), field));
+                            this.rename = Some((p.target(), field));
                             this.confirm_delete = None;
                             cx.notify();
                         })),
@@ -554,11 +562,11 @@ impl Page {
                 this.set_project_removed(index, !removed, cx)
             })),
         );
-        if !p.missing && p.status != "legacy" {
+        if p.status != "legacy" && (!p.missing || !p.system_track.is_empty() || !p.microphone_track.is_empty()) {
             actions = actions.child(
                 control(("project-delete", index), "删除素材", false)
                     .tab_index(0)
-                    .on_click(cx.listener(move |this, _, _, cx| this.delete_project(index, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete_project(index, false, cx))),
             );
         }
         panel.child(actions)

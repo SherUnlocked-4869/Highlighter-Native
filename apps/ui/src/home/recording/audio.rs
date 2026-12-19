@@ -59,7 +59,7 @@ pub(super) struct EditorAudio {
 }
 
 impl EditorAudio {
-    pub fn new(project: &Project, plan: Option<&EditData>) -> Self {
+    pub fn new(project: &Project, plan: Option<&EditData>, split: bool) -> Self {
         let volume =
             |value: Option<u32>| value.filter(|v| VOLUME_LEVELS.contains(v)).unwrap_or(100);
         let mut audio = Self {
@@ -78,7 +78,7 @@ impl EditorAudio {
                 allow_original: false,
             },
             route: AudioRoute::Silent,
-            split: false,
+            split,
             prompt: None,
             preview_original: false,
         };
@@ -86,7 +86,8 @@ impl EditorAudio {
         audio
     }
 
-    pub fn reload(&mut self, project: &Project) {
+    pub fn reload(&mut self, project: &Project, split: bool) {
+        self.split = split;
         self.warning = project_warning(project, false);
         self.mix.expected_tracks = project.expected_tracks();
         self.mix.mixed_audio = project.has_mix();
@@ -96,30 +97,14 @@ impl EditorAudio {
             .clone_from(&project.microphone_track);
         self.reset();
     }
-
     pub fn reset(&mut self) {
         self.prompt = None;
         self.preview_original = false;
         self.check();
     }
 
-    // route() can touch the filesystem. The render path reads only this snapshot.
     fn check(&mut self) {
-        self.route = self.mix.route();
-        self.split = match self.route {
-            AudioRoute::Silent if self.mix.mixed_audio && self.mix.expected_tracks != 0 => {
-                // Check availability independently of the user's mutes so that
-                // all-muted projects still offer the correct unmute controls.
-                let unmuted = ExportAudio {
-                    mute: false,
-                    system_mute: false,
-                    microphone_mute: false,
-                    ..self.mix.clone()
-                };
-                unmuted.route() == AudioRoute::Split
-            }
-            other => other == AudioRoute::Split,
-        };
+        self.route = self.mix.route_with_split(|| self.split);
         if self.route != AudioRoute::Confirm {
             self.preview_original = false;
         }
@@ -253,7 +238,7 @@ impl Page {
                 && self
                     .projects
                     .iter()
-                    .any(|project| project.id == p.project_id && project.pending_track_bytes > 0);
+                    .any(|project| p.target.matches(project) && project.pending_track_bytes > 0);
             buttons = buttons.child(
                 control(
                     "retry-tracks",
@@ -277,7 +262,7 @@ impl Page {
                         p.audio.reset();
                         if p.playing {
                             p.position_ms = player_position(p);
-                            p.session = None;
+                            p.stop_preview(cx);
                             p.play_started = None;
                             p.playing = false;
                             p.loading = false;
@@ -336,6 +321,7 @@ mod tests {
                 ..Default::default()
             },
             None,
+            false,
         )
     }
 
@@ -367,14 +353,13 @@ mod tests {
         apply_probe(&mut project, vec!["audio".into()]);
         assert_eq!(project.expected_tracks(), 3);
         apply_probe(&mut project, vec![]);
-        let mut audio = EditorAudio::new(&project, None);
+        let mut audio = EditorAudio::new(&project, None, false);
         assert_eq!(audio.preview().unwrap().route(), AudioRoute::Silent);
         assert!(!audio.needs_unmute());
         apply_probe(&mut project, vec!["audio".into()]);
-        audio.reload(&project);
+        audio.reload(&project, false);
         assert_eq!(audio.route, AudioRoute::Original);
     }
-
     #[test]
     fn preview_consent_never_authorizes_export_or_overwrites_mutes() {
         let mut audio = missing_tracks();
