@@ -2,6 +2,8 @@
 //! frame-streaming player session used by the built-in preview.
 use super::*;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+mod audio_tests;
 use std::{
     io::Read,
     process::Child,
@@ -46,6 +48,9 @@ pub struct IdleSuggestion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportAudio {
+    pub expected_tracks: u8,
+    pub mixed_audio: bool,
+    pub allow_original: bool,
     pub mute: bool,
     pub volume_percent: u32,
     pub system_mute: bool,
@@ -111,6 +116,14 @@ pub struct Project {
     pub microphone_track: String,
     #[serde(default = "default_project_status")]
     pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_tracks: Option<u8>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub track_warning: String,
+    #[serde(default)]
+    pub pending_track_bytes: u64,
     #[serde(default)]
     pub edits: Vec<ProjectEdit>,
     #[serde(default)]
@@ -237,7 +250,7 @@ fn save_store(store: &ProjectStore) -> Result<(), &'static str> {
     }
     Ok(())
 }
-fn unique_id(existing: &[Project]) -> String {
+pub(super) fn unique_id(existing: &[Project]) -> String {
     loop {
         let counter = NEXT_PROJECT_ID.fetch_add(1, Ordering::Relaxed);
         let id = format!("rec-{:x}-{:x}-{:x}", now_ms(), std::process::id(), counter);
@@ -297,6 +310,10 @@ fn parse_ffmpeg_info(stderr: &str) -> (u64, Vec<String>) {
     (duration_ms, tracks)
 }
 fn media_ffmpeg() -> Result<PathBuf, &'static str> {
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("HIGHLIGHTER_TEST_FFMPEG") {
+        return Ok(path.into());
+    }
     let cache = FFMPEG_CACHE.get_or_init(|| Mutex::new(None));
     if let Some(path) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(path);
@@ -984,26 +1001,31 @@ impl ExportAudio {
         command: &mut Command,
         start_ms: u64,
     ) -> Result<Vec<(usize, u32)>, &'static str> {
-        if self.mute {
-            return Ok(Vec::new());
-        }
-        if self.system_track.is_empty() && self.microphone_track.is_empty() {
-            return Ok(vec![(0, self.volume_percent.min(200))]);
+        match self.route() {
+            AudioRoute::Silent => return Ok(Vec::new()),
+            AudioRoute::Original | AudioRoute::Fallback => {
+                return Ok(vec![(0, self.volume_percent.min(200))]);
+            }
+            AudioRoute::Confirm => return Err(tracks::CONFIRM),
+            AudioRoute::Split => {}
         }
         let mut tracks = Vec::new();
-        for (name, muted, volume) in [
+        for (bit, name, muted, volume) in [
             (
+                AUDIO_TRACK_SYSTEM,
                 &self.system_track,
                 self.system_mute,
                 self.system_volume_percent,
             ),
             (
+                AUDIO_TRACK_MIC,
                 &self.microphone_track,
                 self.microphone_mute,
                 self.microphone_volume_percent,
             ),
         ] {
-            if !muted && let Some(path) = track_path(name)? {
+            if self.expected_tracks & bit != 0 && !muted {
+                let path = track_path(name)?.ok_or("音频分轨文件已缺失")?;
                 command
                     .arg("-ss")
                     .arg(format!("{:.3}", start_ms as f64 / 1000.))

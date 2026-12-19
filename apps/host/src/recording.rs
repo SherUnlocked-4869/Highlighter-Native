@@ -6,6 +6,8 @@ mod media;
 pub use media::*;
 mod projects;
 pub use projects::*;
+mod tracks;
+pub use tracks::AudioRoute;
 mod controls;
 mod ink;
 pub(crate) use controls::close as close_controls;
