@@ -77,13 +77,7 @@ impl Home {
                 };
                 let mut mark = Watermark::read();
                 mark.opacity = n.clamp(0, 100) as u8;
-                let value = mark.opacity.to_string();
-                field.update(cx, |f, cx| {
-                    if f.query() != value {
-                        let end = f.query().encode_utf16().count();
-                        f.replace_text_in_range(Some(0..end), &value, w, cx);
-                    }
-                });
+                input::sync_text(field, &mark.opacity.to_string(), w, cx);
                 mark.save()
             }
         };
@@ -272,7 +266,7 @@ impl Home {
             .position(|&s| s == step)
             .unwrap_or(1);
         let select = self.picker.setting(
-            "pin-zoom-step", "贴图滚轮缩放步进", LABELS, current, 128., cx,
+            "pin-zoom-step", "贴图滚轮缩放步进", LABELS, current, 128., true, cx,
             |home, index, _, cx| {
                 let step = prefs::PIN_ZOOM_STEPS[index];
                 if prefs::set_pin_zoom_step(step) {
@@ -423,7 +417,7 @@ impl Home {
         entry(false)
             .child(div().flex_1().text_size(px(14.)).child(tr("长截图默认方向")))
             .child(self.picker.setting(
-                "long-direction", "长截图默认方向", ["纵向", "横向"], current, 128., cx,
+                "long-direction", "长截图默认方向", ["纵向", "横向"], current, 128., true, cx,
                 |this, next, w, cx| {
                     if next != usize::from(this.states & (1 << 22) != 0) {
                         this.send(LONG_DIRECTION, w, cx);

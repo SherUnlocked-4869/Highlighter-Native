@@ -150,12 +150,7 @@ impl Home {
             cx.notify();
             return;
         }
-        skin.field.update(cx, |field, cx| {
-            if field.query() != path {
-                let n = field.query().encode_utf16().count();
-                field.replace_text_in_range(Some(0..n), &path, w, cx);
-            }
-        });
+        input::sync_text(&skin.field, &path, w, cx);
         if path.is_empty() && (!skin.saved.is_empty() || skin.error.is_some()) {
             if !settings::set_path("") {
                 skin.error = Some("无法清除皮肤图片");

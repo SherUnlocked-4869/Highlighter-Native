@@ -119,7 +119,7 @@ impl Editor {
                 if let Some(index) = protocol {
                     e.protocol = index;
                 }
-                set_text(&e.url, &prefix.to_owned(), w, cx);
+                input::sync_text(&e.url, &prefix.to_owned(), w, cx);
                 cx.notify();
             }
         });
@@ -371,13 +371,9 @@ impl Editor {
                 line()
                     .flex_wrap()
                     .child(note("服务地域").w(px(75.)))
-                    .child(choose(
-                        picker,
-                        "provider-region",
-                        "服务地域",
-                        &["北京", "新加坡", "自定义"],
-                        region,
-                        124.,
+                    .child(picker.setting(
+                        "provider-region", "服务地域", ["北京", "新加坡", "自定义"],
+                        region, 124., true, cx,
                         move |this, k, w, cx| {
                             let e = this.editor(i);
                             if k == 2 {
@@ -390,7 +386,6 @@ impl Editor {
                                 );
                             }
                         },
-                        cx,
                     ))
                     .child(note("密钥需与地域一致").text_size(px(12.))),
             );
@@ -451,15 +446,10 @@ impl Editor {
                         })),
                 )
             });
-        let protocols = choose(
-            picker,
-            "provider-protocol",
-            "API 协议",
-            &["Chat Completions", "Responses"],
-            self.protocol,
-            158.,
+        let protocols = picker.setting(
+            "provider-protocol", "API 协议", ["Chat Completions", "Responses"],
+            self.protocol, 158., true, cx,
             move |this, k, _, _| this.editor(i).protocol = k,
-            cx,
         );
         content = content
             .child(search::mark(hit, &["API 密钥"], key))
@@ -512,15 +502,10 @@ impl Editor {
                         line()
                             .child(note("秒"))
                             .child(note("流式输出"))
-                            .child(choose(
-                                picker,
-                                "provider-stream",
-                                "流式输出",
-                                &["自动", "开启", "关闭"],
-                                self.stream,
-                                102.,
+                            .child(picker.setting(
+                                "provider-stream", "流式输出", ["自动", "开启", "关闭"],
+                                self.stream, 102., true, cx,
                                 move |this, k, _, _| this.editor(i).stream = k,
-                                cx,
                             )),
                     ),
                 )
@@ -548,7 +533,7 @@ impl Editor {
     }
     fn change_address(&mut self, url: &str, w: &mut Window, cx: &mut Context<Models>) {
         if value(&self.url, cx) != url {
-            set_text(&self.url, url, w, cx);
+            input::sync_text(&self.url, url, w, cx);
             self.key = key_field(false, w, cx);
             self.pending = None;
             self.visible = false;

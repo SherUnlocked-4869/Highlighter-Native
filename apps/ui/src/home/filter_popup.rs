@@ -3,7 +3,7 @@
 //! include the page's scroll offset and are already in logical window pixels.
 use super::{general::rgb, input};
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Entity, EntityInputHandler, FocusHandle, Focusable,
+    App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     MouseButton, Pixels, Role, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle,
     Window, anchored, deferred, div, point, prelude::*, px, uniform_list,
 };
@@ -108,25 +108,28 @@ impl Picker {
     }
 
     /// Fixed setting choices preserve the existing numeric preference values.
-    pub(super) fn setting<P: 'static, const N: usize>(
+    pub(crate) fn setting<P: 'static>(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: &'static str,
-        names: [&'static str; N],
+        names: impl AsRef<[&'static str]>,
         current: usize,
         width: f32,
+        enabled: bool,
         cx: &mut Context<P>,
         commit: impl Fn(&mut P, usize, &mut Window, &mut Context<P>) + 'static,
     ) -> Stateful<Div> {
         use platform_win::locale::tr;
+        let names = names.as_ref();
+        let len = names.len();
         self.button(
-            id, tr(label).to_owned(), tr(names[current]).to_owned(), width, true,
+            id, tr(label).to_owned(), tr(names[current]).to_owned(), width, enabled,
             Some(current.to_string()),
-            || names.into_iter().enumerate().map(|(i, name)| {
+            || names.iter().enumerate().map(|(i, &name)| {
                 (Some(i.to_string()), tr(name).to_owned())
             }).collect(),
             move |owner, value, w, cx| {
-                if let Some(index) = value.and_then(|key| key.parse::<usize>().ok()).filter(|&i| i < N) {
+                if let Some(index) = value.and_then(|key| key.parse::<usize>().ok()).filter(|&i| i < len) {
                     commit(owner, index, w, cx);
                 }
             },
@@ -274,12 +277,7 @@ impl Picker {
             if menu.borrow_mut().take().is_some_and(|m| m.id == toggle_id) {
                 w.focus(&restore, cx);
             } else {
-                search.update(cx, |field, cx| {
-                    let len = field.query().encode_utf16().count();
-                    if len != 0 {
-                        field.replace_text_in_range(Some(0..len), "", w, cx);
-                    }
-                });
+                input::sync_text(&search, "", w, cx);
                 menu.replace(Some(Menu {
                     id: toggle_id.clone(),
                     placement,

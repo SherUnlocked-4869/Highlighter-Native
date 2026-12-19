@@ -377,30 +377,10 @@ impl Home {
                 );
             }
             let enabled = id != 5 || s.follow_up;
-            let button = self.picker.button(
-                format!("selection-options-{id}"),
-                tr(label).to_owned(),
-                tr(names[current]).to_owned(),
-                builtin_picker_width(),
-                enabled,
-                Some(current.to_string()),
-                move || {
-                    names
-                        .iter()
-                        .enumerate()
-                        .map(|(index, name)| (Some(index.to_string()), tr(*name).to_owned()))
-                        .collect()
-                },
-                move |this, key, _w, cx| {
-                    let Some(next) = key
-                        .and_then(|key| key.parse::<usize>().ok())
-                        .filter(|next| *next < names.len())
-                    else {
-                        return;
-                    };
-                    if next == current {
-                        return;
-                    }
+            let button = self.picker.setting(
+                format!("selection-options-{id}"), label, names, current,
+                builtin_picker_width(), enabled, cx,
+                move |this, next, _w, cx| {
                     if id == 4 {
                         // Search engine belongs to the explicit editor
                         // save, unlike the immediately applied selectors.
@@ -425,7 +405,6 @@ impl Home {
                         );
                     }
                 },
-                cx,
             );
             group = group.child(
                 self.spot(label, toolbar::entry(true))

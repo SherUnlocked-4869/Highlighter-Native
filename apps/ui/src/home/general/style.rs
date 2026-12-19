@@ -192,10 +192,7 @@ impl Home {
                             .mt(px(8.))
                             .on_click(cx.listener(|home, _, w, cx| {
                                 let editor = &mut home.general.style;
-                                editor.field.update(cx, |field, cx| {
-                                    let n = field.query().encode_utf16().count();
-                                    field.replace_text_in_range(Some(0..n), "", w, cx);
-                                });
+                                editor.field.update(cx, |field, cx| field.replace_all("", w, cx));
                                 home.save_custom_style(cx);
                             })),
                     ),

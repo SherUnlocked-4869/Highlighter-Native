@@ -187,10 +187,7 @@ impl Home {
                 "escape" => {
                     if self.editing_video(cx) { w.focus(&self.focus, cx); }
                     self.hits.clear();
-                    self.search.update(cx, |field, cx| {
-                        let n = field.query().encode_utf16().count();
-                        field.replace_text_in_range(Some(0..n), "", w, cx);
-                    });
+                    self.search.update(cx, |field, cx| field.replace_all("", w, cx));
                 }
                 "up" | "down" if !self.hits.is_empty() => {
                     let n = self.hits.len();

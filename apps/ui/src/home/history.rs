@@ -204,8 +204,7 @@ fn numeric(name: &'static str, min: i32, max: i32, field: &Entity<input::TextInp
                 value.update(cx, |input, cx| {
                     let n = input.query().trim().parse::<i32>().unwrap_or(min - step);
                     let next = n.saturating_add(step).clamp(min, max).to_string();
-                    let end = input.query().encode_utf16().count();
-                    input.replace_text_in_range(Some(0..end), &next, w, cx);
+                    input.replace_all(&next, w, cx);
                 });
                 cx.stop_propagation();
             })
@@ -351,8 +350,7 @@ impl Home {
         let text = n.clamp(100, 5000).to_string();
         self.clips.limit.update(cx, |field, cx| {
             if field.query() != text && !field.composing() {
-                let n = field.query().encode_utf16().count();
-                field.replace_text_in_range(Some(0..n), &text, w, cx);
+                field.replace_all(&text, w, cx);
             }
         });
     }
@@ -591,7 +589,7 @@ impl Home {
             .child(self.spot("隐藏后释放面板", form_row().border_b(px(0.)))
                 .child(div().flex_1().min_w_0().child(tr("隐藏后释放面板")))
                 .child(self.picker.setting(
-                    "release-clips", "隐藏后释放面板", DELAYS, self.clips.release, 160., cx,
+                    "release-clips", "隐藏后释放面板", DELAYS, self.clips.release, 160., true, cx,
                     |this, index, _, cx| {
                         this.clips.release = index;
                         this.message = None;

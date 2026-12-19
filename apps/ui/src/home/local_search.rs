@@ -137,10 +137,7 @@ impl Page {
                 if next != category.default_text
                     && category.label.read(cx).query() == category.default_text
                 {
-                    let len = category.label.read(cx).query().encode_utf16().count();
-                    category.label.update(cx, |field, cx| {
-                        field.replace_text_in_range(Some(0..len), &next, w, cx);
-                    });
+                    input::sync_text(&category.label, &next, w, cx);
                 }
                 category.default_text = next;
             }
@@ -204,13 +201,7 @@ impl Page {
             Some(saved) => {
                 self.settings.max_results = saved;
                 if let Some(w) = w {
-                    let next = saved.to_string();
-                    let end = self.max_results.read(cx).query().encode_utf16().count();
-                    self.max_results.update(cx, |field, cx| {
-                        if field.query() != next {
-                            field.replace_text_in_range(Some(0..end), &next, w, cx);
-                        }
-                    });
+                    input::sync_text(&self.max_results, &saved.to_string(), w, cx);
                 }
                 self.message = None;
             }

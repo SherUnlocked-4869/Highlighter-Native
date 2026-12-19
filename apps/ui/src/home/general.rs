@@ -364,7 +364,7 @@ impl Home {
                     .child(label("界面语言", ""))
                     .child(self.picker.setting(
                         "interface-language", "界面语言", Language::ALL.map(Language::name),
-                        locale::current() as usize, 144., cx,
+                        locale::current() as usize, 144., true, cx,
                         |this, index, _, cx| {
                             if prefs::set_language(Language::ALL[index]) {
                                 window_frame::broadcast_language();
@@ -383,7 +383,7 @@ impl Home {
                     .child(label("减少动态效果", "减少页面和菜单的过渡动画，不影响录屏和视频播放。"))
                     .child(self.picker.setting(
                         "reduce-motion", "减少动态效果", ["跟随系统", "始终减少"],
-                        usize::from(self.general.reduce_motion), 144., cx,
+                        usize::from(self.general.reduce_motion), 144., true, cx,
                         |this, index, _, cx| {
                             let reduced = index == 1;
                             if prefs::set(prefs::REDUCE_MOTION, reduced) {

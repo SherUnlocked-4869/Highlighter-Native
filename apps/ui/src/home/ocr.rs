@@ -51,13 +51,7 @@ impl Settings {
     }
 
     fn show_confidence(&self, value: f32, w: &mut Window, cx: &mut Context<Home>) {
-        let text = format!("{value:.2}");
-        self.confidence.update(cx, |field, cx| {
-            if field.query() != text {
-                let end = field.query().encode_utf16().count();
-                field.replace_text_in_range(Some(0..end), &text, w, cx);
-            }
-        });
+        input::sync_text(&self.confidence, &format!("{value:.2}"), w, cx);
     }
 }
 
@@ -265,16 +259,9 @@ impl Home {
             ),
             _ => ("可用", "本地模型资源已就绪", 0x36865e),
         };
-        let model = self.picker.button(
-            "ocr-model",
-            tr("识别模型").to_owned(),
-            tr(MODEL).to_owned(),
-            220.,
-            true,
-            Some("0".to_owned()),
-            || vec![(Some("0".to_owned()), tr(MODEL).to_owned())],
+        let model = self.picker.setting(
+            "ocr-model", "识别模型", [MODEL], 0, 220., true, cx,
             |_, _, _, _| {},
-            cx,
         );
         let toggle = |name: &'static str, hint: &'static str, on, hot_start| {
             self.spot(name, entry(false))
@@ -368,7 +355,7 @@ impl Home {
         const LABELS: [&str; 3] = ["显示识别结果", "复制全部文本", "复制文本并关闭截图"];
         let current = self.capture_form.ocr.after as usize;
         let select = self.picker.setting(
-            "ocr-after-action", "识别后操作", LABELS, current, 192., cx,
+            "ocr-after-action", "识别后操作", LABELS, current, 192., true, cx,
             |home, index, _, cx| {
                 let mode = AfterOcr::ALL[index];
                 if mode.save() {

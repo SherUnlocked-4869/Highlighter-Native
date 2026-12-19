@@ -408,30 +408,9 @@ impl Editor {
                 group()
                     .mb(px(6.))
                     .child(div().flex_1().child(tr("单位")))
-                    .child(self.picker.button(
-                        "unit",
-                        tr("单位").to_owned(),
-                        if percent {
-                            tr("百分比").to_owned()
-                        } else {
-                            tr("像素").to_owned()
-                        },
-                        112.,
-                        true,
-                        Some(usize::from(percent).to_string()),
-                        || {
-                            vec![
-                                (Some("0".to_owned()), tr("像素").to_owned()),
-                                (Some("1".to_owned()), tr("百分比").to_owned()),
-                            ]
-                        },
-                        move |this, key, w, cx| {
-                            let Some(idx) = key
-                                .and_then(|key| key.parse::<usize>().ok())
-                                .filter(|idx| *idx < 2)
-                            else {
-                                return;
-                            };
+                    .child(self.picker.setting(
+                        "unit", "单位", ["像素", "百分比"], usize::from(percent), 112., true, cx,
+                        |this, idx, w, cx| {
                             if idx == usize::from(this.plan.percent[this.axis()]) {
                                 return;
                             }
@@ -444,7 +423,6 @@ impl Editor {
                             }
                             this.recompute(next, w, cx);
                         },
-                        cx,
                     )),
             );
         }

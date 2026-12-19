@@ -8,7 +8,7 @@ const KINDS: [Kind; 5] = [
     Kind::Figure,
     Kind::Caption,
 ];
-const LABELS: [&str; 5] = ["标题", "正文", "公式", "插图", "图注"];
+const LABELS: [&str; KINDS.len()] = ["标题", "正文", "公式", "插图", "图注"];
 
 impl Row {
     pub(super) fn positions(&self, cx: &App) -> Option<&local::Mapping> {
@@ -363,30 +363,10 @@ impl Document {
             .when(!selected, |d| {
                 d.opacity(0.).group_hover("doc-block", |d| d.opacity(1.))
             })
-            .child(self.picker.button(
-                format!("block-kind-{id}"),
-                tr("块类型").to_owned(),
-                tr(LABELS[row.kind_index()]).to_owned(),
-                platform_win::locale::pick(96., 112., 96.),
-                true,
-                Some(row.kind_index().to_string()),
-                || {
-                    LABELS
-                        .iter()
-                        .enumerate()
-                        .map(|(index, label)| (Some(index.to_string()), tr(*label).to_owned()))
-                        .collect()
-                },
-                move |this, key, _w, cx| {
-                    let Some(kind) = key
-                        .and_then(|key| key.parse::<usize>().ok())
-                        .filter(|kind| *kind < KINDS.len())
-                    else {
-                        return;
-                    };
-                    this.change_kind(id, kind, cx);
-                },
-                cx,
+            .child(self.picker.setting(
+                format!("block-kind-{id}"), "块类型", LABELS, row.kind_index(),
+                platform_win::locale::pick(96., 112., 96.), true, cx,
+                move |this, kind, _, cx| this.change_kind(id, kind, cx),
             ));
         for (key, label, step) in [("block-up", "上移", -1isize), ("block-down", "下移", 1)] {
             let enabled = index.wrapping_add_signed(step) < self.rows.len();

@@ -1,6 +1,6 @@
 use super::*;
 
-const LENGTHS: &[(&str, u32)] = &[
+const LENGTHS: [(&str, u32); 10] = [
     ("自动", 0),
     ("8K", 8192),
     ("16K", 16384),
@@ -141,13 +141,8 @@ impl Detail {
         let options = self.caps.thinking_options(url, id);
         let supported = !options.levels.is_empty();
         let mode = options.mode;
-        let mut context = line().flex_1().child(choose(
-            picker,
-            "context",
-            "上下文长度",
-            &LENGTHS.iter().map(|x| x.0).collect::<Vec<_>>(),
-            self.preset,
-            99.,
+        let mut context = line().flex_1().child(picker.setting(
+            "context", "上下文长度", LENGTHS.map(|(name, _)| name), self.preset, 99., true, cx,
             move |this, k, w, cx| {
                 if let Some(d) = &mut this.editor(i).detail {
                     d.preset = k;
@@ -156,7 +151,6 @@ impl Detail {
                     }
                 }
             },
-            cx,
         ));
         if self.preset == LENGTHS.len() - 1 {
             context = context.child(textbox(&self.context));

@@ -129,52 +129,6 @@ fn value<'a>(field: &'a Field, cx: &'a App) -> &'a str {
     field.read(cx).query().trim()
 }
 
-fn set_text(field: &Field, text: &str, w: &mut Window, cx: &mut Context<Models>) {
-    field.update(cx, |f, cx| {
-        if f.query() != text {
-            let len = f.query().encode_utf16().count();
-            f.replace_text_in_range(Some(0..len), text, w, cx);
-        }
-    });
-}
-fn choose(
-    picker: &Picker,
-    id: &'static str,
-    label: &'static str,
-    items: &[&'static str],
-    selected: usize,
-    width: f32,
-    on_select: impl Fn(&mut Models, usize, &mut Window, &mut Context<Models>) + 'static,
-    cx: &mut Context<Models>,
-) -> Stateful<Div> {
-    let len = items.len();
-    picker.button(
-        id,
-        tr(label).to_owned(),
-        tr(items[selected]).to_owned(),
-        width,
-        true,
-        Some(selected.to_string()),
-        || {
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, l)| (Some(i.to_string()), tr(l).to_owned()))
-                .collect()
-        },
-        move |this, key, w, cx| {
-            if let Some(k) = key
-                .and_then(|k| k.parse::<usize>().ok())
-                .filter(|&k| k < len)
-            {
-                on_select(this, k, w, cx);
-                cx.notify();
-            }
-        },
-        cx,
-    )
-}
-
 impl Models {
     pub(super) fn rail_model(&self) -> Option<String> {
         self.load_error
@@ -441,7 +395,7 @@ impl Models {
         self.notice.clear();
         self.receipt.clear();
         self.clear_hit();
-        set_text(&self.filter, "", w, cx);
+        input::sync_text(&self.filter, "", w, cx);
         cx.notify();
     }
     fn revert(&mut self, w: &mut Window, cx: &mut Context<Self>) {

@@ -83,12 +83,7 @@ impl Output {
     }
 
     fn display(&self, value: &str, w: &mut Window, cx: &mut App) {
-        self.path.update(cx, |field, cx| {
-            if field.query() != value {
-                let len = field.query().encode_utf16().count();
-                field.replace_text_in_range(Some(0..len), value, w, cx);
-            }
-        });
+        input::sync_text(&self.path, value, w, cx);
     }
 }
 
