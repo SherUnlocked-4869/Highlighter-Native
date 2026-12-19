@@ -56,6 +56,50 @@ pub(crate) fn custom_titlebar(title: &'static str) -> Option<TitlebarOptions> {
     })
 }
 
+/// Standalone image tools acknowledge the host only after GPUI has opened
+/// and activated their window. Closing it also ends the tool process.
+pub(crate) fn run_tool<V: gpui::Render + 'static>(
+    title: &'static str,
+    initial: [f32; 2],
+    minimum: [f32; 2],
+    init: fn(&mut gpui::App),
+    build: impl FnOnce(&mut Window, &mut gpui::Context<V>) -> V + 'static,
+    ready: impl FnOnce() -> std::io::Result<()> + 'static,
+) {
+    use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, size};
+    gpui_platform::application().run(move |cx: &mut gpui::App| {
+        init(cx);
+        let Some(display) = home::display(cx) else {
+            cx.quit();
+            return;
+        };
+        let area = display.visible_bounds().size;
+        let fit = |[w, h]: [f32; 2]| size(px(w).min(area.width), px(h).min(area.height));
+        let display_id = Some(display.id());
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let window = cx.open_window(
+            WindowOptions {
+                display_id,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display_id, fit(initial), cx))),
+                window_min_size: Some(fit(minimum)),
+                titlebar: custom_titlebar(title),
+                ..Default::default()
+            },
+            move |w, cx| cx.new(|cx| build(w, cx)),
+        );
+        cx.spawn(async move |cx| {
+            if window.await.is_ok() {
+                cx.update(|cx| cx.activate(true));
+                if ready().is_ok() {
+                    return;
+                }
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
 /// Let Windows handle dragging, snapping and double-clicks. Keep controls
 /// outside this region, or use `.occlude()` on each interactive child.
 pub(crate) fn title_region() -> Div {

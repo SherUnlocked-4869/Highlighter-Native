@@ -6,7 +6,7 @@ mod view;
 use super::*;
 use geometry::{Mode, Plan, Profile};
 use gpui::{
-    Div, EntityInputHandler, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     Point, RenderImage, ScrollEvent,
 };
 use home::{control, note, title};
@@ -162,49 +162,16 @@ pub(super) fn launch() {
         return;
     };
     image::imageops::flip_vertical_in_place(&mut rgba);
-    gpui_platform::application().run(move |cx: &mut App| {
-        input::bind(cx);
-        let Some(display) = home::display(cx) else {
-            cx.quit();
-            return;
-        };
-        let area = display.visible_bounds().size;
-        let display_id = Some(display.id());
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let window = cx.open_window(
-            WindowOptions {
-                display_id,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    display_id,
-                    size(px(1180.).min(area.width), px(820.).min(area.height)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(720.).min(area.width), px(560.).min(area.height))),
-                titlebar: window_frame::custom_titlebar("Highlighter 智能拆图"),
-                ..Default::default()
-            },
-            move |w, cx| cx.new(|cx| Editor::new(Source::new(rgba), w, cx)),
-        );
-        cx.spawn(async move |cx| {
-            if window.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
-                let _ = ack.write_all(&[1]);
-            } else {
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
+    window_frame::run_tool(
+        "Highlighter 智能拆图", [1180., 820.], [720., 560.], input::bind,
+        move |w, cx| Editor::new(Source::new(rgba), w, cx),
+        move || {
+            let _ = ack.write_all(&[1]);
+            Ok(())
+        },
+    );
 }
 
-fn set_input(input: &Entity<input::TextInput>, value: String, w: &mut Window, cx: &mut App) {
-    input.update(cx, |f, cx| {
-        let n = f.query().encode_utf16().count();
-        if f.query() != value {
-            f.replace_text_in_range(Some(0..n), &value, w, cx);
-        }
-    });
-}
 impl Editor {
     fn new(source: Source, w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 智能拆图"));
@@ -314,12 +281,12 @@ impl Editor {
         } else {
             self.plan.count[d].to_string()
         };
-        set_input(&self.amount, value, w, cx);
+        input::sync_text(&self.amount, &value, w, cx);
         let position = self
             .picked
             .map(|(d, i)| self.plan.cuts[d][i].pos.to_string())
             .unwrap_or_default();
-        set_input(&self.coordinate, position, w, cx);
+        input::sync_text(&self.coordinate, &position, w, cx);
         cx.notify();
     }
     fn remember(&mut self) {

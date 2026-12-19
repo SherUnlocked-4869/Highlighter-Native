@@ -44,46 +44,14 @@ pub(super) fn launch() {
         return;
     };
     let (send, requests) = async_channel::bounded::<sources::Request>(1);
-    gpui_platform::application().run(move |cx: &mut App| {
-        input::bind(cx);
-        let Some(display) = home::display(cx) else {
-            cx.quit();
-            return;
-        };
-        let area = display.visible_bounds().size;
-        let display_id = Some(display.id());
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let window = cx.open_window(
-            WindowOptions {
-                display_id,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    display_id,
-                    size(px(1120.).min(area.width), px(780.).min(area.height)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(480.).min(area.width), px(440.).min(area.height))),
-                titlebar: window_frame::custom_titlebar("Highlighter 文档识别"),
-                ..Default::default()
-            },
-            move |w, cx| {
-                cx.new(|cx| {
-                    sources::listen(requests, w, cx);
-                    Document::new(width, height, pixels, w, cx)
-                })
-            },
-        );
-        cx.spawn(async move |cx| {
-            if window.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
-                if sources::receive(inbox, send).is_err() {
-                    cx.update(|cx| cx.quit());
-                }
-            } else {
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
+    window_frame::run_tool(
+        "Highlighter 文档识别", [1120., 780.], [480., 440.], input::bind,
+        move |w, cx| {
+            sources::listen(requests, w, cx);
+            Document::new(width, height, pixels, w, cx)
+        },
+        move || sources::receive(inbox, send),
+    );
 }
 
 struct Row {

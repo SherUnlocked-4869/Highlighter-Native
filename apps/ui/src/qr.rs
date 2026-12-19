@@ -10,75 +10,49 @@ pub(super) fn launch() {
     let Ok((width, height, bytes, mut ack)) = platform_win::session::split_source() else {
         return;
     };
-    gpui_platform::application().run(move |cx: &mut App| {
-        let Some(display) = home::display(cx) else {
-            cx.quit();
-            return;
-        };
-        let area = display.visible_bounds().size;
-        let display_id = Some(display.id());
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let window = cx.open_window(
-            WindowOptions {
-                display_id,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    display_id,
-                    size(px(640.).min(area.width), px(420.).min(area.height)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(480.).min(area.width), px(320.).min(area.height))),
-                titlebar: window_frame::custom_titlebar("Highlighter 二维码识别"),
-                ..Default::default()
-            },
-            move |w, cx| {
-                cx.new(|cx| {
-                    window_frame::install(w, cx, Some("Highlighter 二维码识别"));
-                    let focus = cx.focus_handle();
-                    w.focus(&focus, cx);
-                    let job = cx.background_executor().spawn(async move {
-                        std::panic::catch_unwind(move || {
-                            highlighter_host::decode_qr(width, height, &bytes)
-                        })
-                        .ok()
-                        .flatten()
-                    });
-                    cx.spawn(async move |view, cx| {
-                        let result = job.await;
-                        let _ = view.update(cx, |this: &mut ResultView, cx| {
-                            this.loading = false;
-                            if let Some((text, url)) = result {
-                                this.text = text.into();
-                                this.link = url;
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                    ResultView {
-                        focus,
-                        loading: true,
-                        waiting: Default::default(),
-                        text: SharedString::default(),
-                        link: None,
-                        anchor: 0,
-                        caret: 0,
-                        drag: false,
-                        copied: None,
-                        reset: None,
-                    }
+    window_frame::run_tool(
+        "Highlighter 二维码识别", [640., 420.], [480., 320.], |_| {},
+        move |w, cx| {
+            window_frame::install(w, cx, Some("Highlighter 二维码识别"));
+            let focus = cx.focus_handle();
+            w.focus(&focus, cx);
+            let job = cx.background_executor().spawn(async move {
+                std::panic::catch_unwind(move || {
+                    highlighter_host::decode_qr(width, height, &bytes)
                 })
-            },
-        );
-        cx.spawn(async move |cx| {
-            if window.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
-                let _ = ack.write_all(&[1]);
-            } else {
-                cx.update(|cx| cx.quit());
+                .ok()
+                .flatten()
+            });
+            cx.spawn(async move |view, cx| {
+                let result = job.await;
+                let _ = view.update(cx, |this: &mut ResultView, cx| {
+                    this.loading = false;
+                    if let Some((text, url)) = result {
+                        this.text = text.into();
+                        this.link = url;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            ResultView {
+                focus,
+                loading: true,
+                waiting: Default::default(),
+                text: SharedString::default(),
+                link: None,
+                anchor: 0,
+                caret: 0,
+                drag: false,
+                copied: None,
+                reset: None,
             }
-        })
-        .detach();
-    });
+        },
+        move || {
+            let _ = ack.write_all(&[1]);
+            Ok(())
+        },
+    );
 }
 
 struct ResultView {
