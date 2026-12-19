@@ -190,18 +190,19 @@ impl Workspace {
         if self.composing(cx) {
             return;
         }
-        if self.draft.is_none() {
-            self.draft = Some(input::field(
+        if let Some(draft) = &self.draft {
+            w.focus(&draft.focus_handle(cx), cx);
+        } else {
+            let draft = input::field(
                 cx,
                 w,
                 "正文字号",
                 "12 至 22",
                 4,
                 self.font_size.to_string(),
-            ));
-        }
-        if let Some(d) = &self.draft {
-            w.focus(&d.focus_handle(cx), cx)
+            );
+            draft.update(cx, |field, cx| field.focus_and_select_all(w, cx));
+            self.draft = Some(draft);
         }
         cx.notify()
     }

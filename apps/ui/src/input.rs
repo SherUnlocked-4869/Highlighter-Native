@@ -675,8 +675,14 @@ impl Element for TextElement {
         } else {
             line.x_for_index(cursor_offset)
         };
-        let previous = input.frame.as_ref().map_or(px(0.), |frame| frame.scroll);
-        let scroll = scroll_to_caret(previous, bounds.size.width, line.width, cursor_pos);
+        let focused = input.focus_handle.is_focused(window);
+        let scroll = if focused {
+            let previous = input.frame.as_ref().map_or(px(0.), |frame| frame.scroll);
+            scroll_to_caret(previous, bounds.size.width, line.width, cursor_pos)
+        } else {
+            // Keep the beginning of long URLs and paths readable at rest.
+            px(0.)
+        };
         let ime_anchor = input.composition.as_ref().map(|marked| {
             let x = line.x_for_index(marked.range.start);
             (
@@ -684,7 +690,9 @@ impl Element for TextElement {
                 window.scale_factor(),
             )
         });
-        let (selection, cursor) = if selected_range.is_empty() {
+        let (selection, cursor) = if !focused {
+            (None, None)
+        } else if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
@@ -742,7 +750,7 @@ impl Element for TextElement {
         let frame = prepaint.frame.take().unwrap();
         let focused = focus_handle.is_focused(window);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            if let Some(selection) = prepaint.selection.take() {
+            if focused && let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection)
             }
             frame
@@ -899,11 +907,14 @@ pub fn field(
             },
         )
         .detach();
+        // Prefilling an editor is not a select-all action. A keyboard focus
+        // change followed by typing must not overwrite the saved value.
+        let end = content.len();
         TextInput {
             focus_handle,
             label,
             value: Value {
-                selected_range: 0..content.len(),
+                selected_range: end..end,
                 content: content.into(),
                 selection_reversed: false,
             },

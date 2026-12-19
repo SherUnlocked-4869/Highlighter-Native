@@ -518,8 +518,10 @@ impl Page {
                             };
                             let field =
                                 input::field(cx, w, "项目名称", "项目名称", 0, p.name.clone());
-                            field.update(cx, |field, _| field.compact = true);
-                            w.focus(&field.read(cx).focus_handle(cx), cx);
+                            field.update(cx, |field, cx| {
+                                field.compact = true;
+                                field.focus_and_select_all(w, cx);
+                            });
                             this.rename = Some((p.id.clone(), field));
                             this.confirm_delete = None;
                             cx.notify();

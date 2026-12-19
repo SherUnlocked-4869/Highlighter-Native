@@ -428,7 +428,7 @@ pub(super) fn paint(
                 .shape_line(placeholder, font_size, &[run], None);
             let _ = line.paint(bounds.origin, height, gpui::TextAlign::Left, None, w, cx);
         }
-        if !locked && !selection.is_empty() {
+        if focused && !selection.is_empty() {
             let highlight = if lines.flow.is_some() {
                 style.color.opacity(0.22)
             } else {
