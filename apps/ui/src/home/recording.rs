@@ -697,10 +697,17 @@ impl Page {
         cx.notify();
     }
 
+    fn require_idle(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.status.active() {
+            return true;
+        }
+        self.message = Some("正在录制，请先点击停止".to_owned());
+        cx.notify();
+        false
+    }
+
     fn refresh_monitors(&mut self, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
+        if !self.require_idle(cx) {
             return;
         }
         self.monitors = host_recording::monitors();
@@ -734,9 +741,7 @@ impl Page {
     }
 
     fn select_display(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
+        if !self.require_idle(cx) {
             return;
         }
         let Some(monitor) = self.monitors.get(index) else {
@@ -755,9 +760,7 @@ impl Page {
     }
 
     fn refresh_windows(&mut self, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
+        if !self.require_idle(cx) {
             return;
         }
         if self.window_task.is_some() {
@@ -791,9 +794,7 @@ impl Page {
     }
 
     fn select_mode(&mut self, mode: &'static str, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
+        if !self.require_idle(cx) {
             return;
         }
         let mut next = self.settings.clone();
@@ -814,9 +815,7 @@ impl Page {
     }
 
     fn select_window(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
+        if !self.require_idle(cx) {
             return;
         }
         let Some(window) = self.windows.get(index) else {
@@ -1030,9 +1029,7 @@ impl Page {
     }
 
     fn recover_recordings(&mut self, cx: &mut Context<Self>) {
-        if self.status.active() {
-            self.message = Some("正在录制，请先点击停止".to_owned());
-            cx.notify();
+        if !self.require_idle(cx) {
             return;
         }
         if self.recovering {
@@ -1519,27 +1516,17 @@ impl Page {
         cx.notify();
     }
 
-    fn player_toggle_mute(&mut self, cx: &mut Context<Self>) {
+    fn player_toggle_mute(&mut self, track: usize, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
-            player.mute = !player.mute;
+            let mute = match track {
+                1 => &mut player.system_mute,
+                2 => &mut player.microphone_mute,
+                _ => &mut player.mute,
+            };
+            *mute = !*mute;
         }
         self.apply_mix(cx);
     }
-
-    fn player_toggle_system_mute(&mut self, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.as_mut() {
-            player.system_mute = !player.system_mute;
-        }
-        self.apply_mix(cx);
-    }
-
-    fn player_toggle_microphone_mute(&mut self, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.as_mut() {
-            player.microphone_mute = !player.microphone_mute;
-        }
-        self.apply_mix(cx);
-    }
-
     fn player_add_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_mut() else {
             return;
@@ -1578,15 +1565,7 @@ impl Page {
             end_ms: end,
             text,
         });
-        let len = player
-            .annotation_input
-            .read(cx)
-            .query()
-            .encode_utf16()
-            .count();
-        player.annotation_input.update(cx, |field, cx| {
-            field.replace_text_in_range(Some(0..len), "", w, cx);
-        });
+        player.annotation_input.update(cx, |field, cx| field.replace_all("", w, cx));
         player.export_note = None;
         cx.notify();
     }
@@ -1887,25 +1866,16 @@ impl Page {
             .map(str::to_owned);
         cx.notify();
     }
-    fn remove_project(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn set_project_removed(&mut self, index: usize, removed: bool, cx: &mut Context<Self>) {
         let Some(project) = self.projects.get(index) else {
             return;
         };
-        match host_recording::remove_project(&project.id) {
-            Ok(()) => {
-                self.message = None;
-                self.confirm_delete = None;
-                self.refresh_projects(cx);
-            }
-            Err(message) => self.message = Some(message.to_owned()),
-        }
-        cx.notify();
-    }
-    fn restore_project(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(project) = self.projects.get(index) else {
-            return;
+        let update = if removed {
+            host_recording::remove_project
+        } else {
+            host_recording::restore_project
         };
-        match host_recording::restore_project(&project.id) {
+        match update(&project.id) {
             Ok(()) => {
                 self.message = None;
                 self.confirm_delete = None;
@@ -1972,46 +1942,56 @@ impl Page {
         search::mark(self.hit.as_ref(), &[label], row)
     }
 
-    fn gain_control(
+    // Keep the stored number as the menu key even when the available values
+    // are sparse (rates and gains) or change with the selected zoom segment.
+    fn numeric_control<T>(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::SharedString>,
         label: &'static str,
-        gain: u32,
-        microphone: bool,
+        current: T,
+        values: impl IntoIterator<Item = T> + Clone + 'static,
+        caption: impl Fn(T) -> String,
+        width: f32,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+        apply: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div>
+    where
+        T: Copy + PartialEq + ToString + std::str::FromStr + 'static,
+    {
+        let allowed = values.clone();
         self.picker.button(
-            id,
-            tr(label).to_owned(),
-            tr(gain_key(gain)).to_owned(),
-            184.,
-            true,
-            Some(gain.to_string()),
-            || {
-                GAIN_LEVELS
-                    .into_iter()
-                    .map(|gain| (Some(gain.to_string()), tr(gain_key(gain)).to_owned()))
-                    .collect()
-            },
-            move |this, key, _w, cx| {
-                let Some(gain) = key
-                    .and_then(|key| key.parse::<u32>().ok())
-                    .filter(|gain| GAIN_LEVELS.contains(gain))
-                else {
-                    return;
-                };
-                let mut next = this.settings.clone();
-                if microphone {
-                    next.audio_microphone_gain = gain;
-                } else {
-                    next.audio_system_gain = gain;
+            id, tr(label).to_owned(), caption(current), width, true, Some(current.to_string()),
+            || values.into_iter().map(|v| (Some(v.to_string()), caption(v))).collect(),
+            move |this, key, _, cx| {
+                if let Some(value) = key.and_then(|s| s.parse::<T>().ok())
+                    && allowed.clone().into_iter().any(|v| v == value)
+                {
+                    apply(this, value, cx);
                 }
-                this.save_settings(next, cx);
             },
             cx,
         )
     }
 
+    fn recording_number(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        values: &'static [u32],
+        name: fn(u32) -> &'static str,
+        field: fn(&mut RecordingSettings) -> &mut u32,
+        current: u32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.numeric_control(
+            id, label, current, values.iter().copied(), |v| tr(name(v)).to_owned(), 184., cx,
+            move |this, value, cx| {
+                let mut next = this.settings.clone();
+                *field(&mut next) = value;
+                this.save_settings(next, cx);
+            },
+        )
+    }
 }
 
 impl Render for Page {
@@ -2253,31 +2233,9 @@ impl Render for Page {
                 .child(title(label).mt(px(0.)).mb(px(0.)).text_size(px(13.)))
                 .child(action.w_full())
         };
-        let frame_rate_control = self.picker.button(
-            "record-frame-rate",
-            tr("帧率").to_owned(),
-            tr(frame_rate_key(self.settings.frame_rate)).to_owned(),
-            184.,
-            true,
-            Some(self.settings.frame_rate.to_string()),
-            || {
-                FRAME_RATES
-                    .into_iter()
-                    .map(|rate| (Some(rate.to_string()), tr(frame_rate_key(rate)).to_owned()))
-                    .collect()
-            },
-            |this, key, _w, cx| {
-                let Some(rate) = key
-                    .and_then(|key| key.parse::<u32>().ok())
-                    .filter(|rate| FRAME_RATES.contains(rate))
-                else {
-                    return;
-                };
-                let mut next = this.settings.clone();
-                next.frame_rate = rate;
-                this.save_settings(next, cx);
-            },
-            cx,
+        let frame_rate_control = self.recording_number(
+            "record-frame-rate", "帧率", &FRAME_RATES, frame_rate_key,
+            |s| &mut s.frame_rate, self.settings.frame_rate, cx,
         );
         let quality_control = self.picker.button(
             "record-quality",
@@ -2305,33 +2263,9 @@ impl Render for Page {
             },
             cx,
         );
-        let countdown_control = self.picker.button(
-            "record-countdown",
-            tr("倒计时").to_owned(),
-            tr(countdown_key(self.settings.countdown)).to_owned(),
-            184.,
-            true,
-            Some(self.settings.countdown.to_string()),
-            || {
-                COUNTDOWNS
-                    .into_iter()
-                    .map(|seconds| {
-                        (Some(seconds.to_string()), tr(countdown_key(seconds)).to_owned())
-                    })
-                    .collect()
-            },
-            |this, key, _w, cx| {
-                let Some(seconds) = key
-                    .and_then(|key| key.parse::<u32>().ok())
-                    .filter(|seconds| COUNTDOWNS.contains(seconds))
-                else {
-                    return;
-                };
-                let mut next = this.settings.clone();
-                next.countdown = seconds;
-                this.save_settings(next, cx);
-            },
-            cx,
+        let countdown_control = self.recording_number(
+            "record-countdown", "倒计时", &COUNTDOWNS, countdown_key,
+            |s| &mut s.countdown, self.settings.countdown, cx,
         );
         let params_group = self
             .spot("录制参数", toolbar::group().pt(px(14.)))
@@ -2375,12 +2309,9 @@ impl Render for Page {
                 self.spot("系统音量", toolbar::entry(false))
                     .child(icon("\u{e8d6}"))
                     .child(general::label("系统音量", "系统声音增益；100% 为原始音量"))
-                    .child(self.gain_control(
-                        "record-system-gain",
-                        "系统音量",
-                        self.settings.audio_system_gain,
-                        false,
-                        cx,
+                    .child(self.recording_number(
+                        "record-system-gain", "系统音量", &GAIN_LEVELS, gain_key,
+                        |s| &mut s.audio_system_gain, self.settings.audio_system_gain, cx,
                     )),
             )
             .child(
@@ -2413,9 +2344,7 @@ impl Render for Page {
                         (!microphone_id.is_empty()).then(|| microphone_id.to_owned()),
                         move || microphone_choices,
                         |this, key, _w, cx| {
-                            if this.status.active() {
-                                this.message = Some("正在录制，请先点击停止".to_owned());
-                                cx.notify();
+                            if !this.require_idle(cx) {
                                 return;
                             }
                             let mut next = this.settings.clone();
@@ -2429,12 +2358,9 @@ impl Render for Page {
                 self.spot("麦克风音量", toolbar::entry(true))
                     .child(icon("\u{e720}"))
                     .child(general::label("麦克风音量", "麦克风增益；100% 为原始音量"))
-                    .child(self.gain_control(
-                        "record-mic-gain",
-                        "麦克风音量",
-                        self.settings.audio_microphone_gain,
-                        true,
-                        cx,
+                    .child(self.recording_number(
+                        "record-mic-gain", "麦克风音量", &GAIN_LEVELS, gain_key,
+                        |s| &mut s.audio_microphone_gain, self.settings.audio_microphone_gain, cx,
                     )),
             );
 

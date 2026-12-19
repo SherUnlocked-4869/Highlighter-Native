@@ -81,37 +81,11 @@ impl Page {
                 } else {
                     format!("zoom-length-{i}")
                 };
-                let caption = if kind == 0 {
-                    format!("{}%", z.percent)
-                } else {
-                    stamp(current)
-                };
-                let allowed = values.clone();
-                tools = tools.child(self.picker.button(
-                    picker_id,
-                    tr(label).to_owned(),
-                    caption,
-                    112.,
-                    true,
-                    Some(current.to_string()),
-                    move || {
-                        values
-                            .into_iter()
-                            .map(|n| {
-                                (
-                                    Some(n.to_string()),
-                                    if kind == 0 { format!("{n}%") } else { stamp(n) },
-                                )
-                            })
-                            .collect()
-                    },
-                    move |this, key, _w, cx| {
-                        let Some(value) = key
-                            .and_then(|key| key.parse::<u64>().ok())
-                            .filter(|value| allowed.contains(value))
-                        else {
-                            return;
-                        };
+                tools = tools.child(self.numeric_control(
+                    picker_id, label, current, values,
+                    |n| if kind == 0 { format!("{n}%") } else { stamp(n) },
+                    112., cx,
+                    move |this, value, cx| {
                         let Some(p) = this.player.as_mut() else {
                             return;
                         };
@@ -127,7 +101,6 @@ impl Page {
                         p.changed();
                         this.zoom_seek(target, cx);
                     },
-                    cx,
                 ));
             }
             panel = panel.child(

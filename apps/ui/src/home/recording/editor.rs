@@ -117,27 +117,9 @@ impl Page {
                     .flex_col()
                     .gap(px(3.))
                     .child(note(title))
-                    .child(self.picker.button(
-                        id,
-                        tr(title).to_owned(),
-                        tr(labels[index]).to_owned(),
-                        125.,
-                        true,
-                        Some(index.to_string()),
-                        move || {
-                            labels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, label)| (Some(i.to_string()), tr(*label).to_owned()))
-                                .collect()
-                        },
-                        move |this, key, _w, cx| {
-                            let Some(index) = key
-                                .and_then(|key| key.parse::<usize>().ok())
-                                .filter(|index| *index < labels.len())
-                            else {
-                                return;
-                            };
+                    .child(self.picker.setting(
+                        id, title, labels, index, 125., true, cx,
+                        move |this, index, _w, cx| {
                             let Some(p) = this.player.as_mut() else {
                                 return;
                             };
@@ -145,7 +127,6 @@ impl Page {
                             p.changed();
                             cx.notify();
                         },
-                        cx,
                     )),
             );
         }
@@ -214,37 +195,13 @@ impl Page {
                             mute,
                         )
                         .tab_index(0)
-                        .on_click(cx.listener(
-                            move |this, _, _, cx| match i {
-                                1 => this.player_toggle_system_mute(cx),
-                                2 => this.player_toggle_microphone_mute(cx),
-                                _ => this.player_toggle_mute(cx),
-                            },
-                        )),
+                        .on_click(cx.listener(move |this, _, _, cx| this.player_toggle_mute(i, cx))),
                     )
-                    .child(self.picker.button(
-                        ["track-volume", "track-volume-system", "track-volume-microphone"][i.min(2)],
-                        tr("音量").to_owned(),
-                        tr(volume_key(gain)).to_owned(),
-                        platform_win::locale::pick(104., 132., 104.),
-                        true,
-                        Some(gain.to_string()),
-                        || {
-                            VOLUME_LEVELS
-                                .iter()
-                                .map(|volume| (
-                                    Some(volume.to_string()),
-                                    tr(volume_key(*volume)).to_owned(),
-                                ))
-                                .collect()
-                        },
-                        move |this, key, _w, cx| {
-                            let Some(volume) = key
-                                .and_then(|key| key.parse::<u32>().ok())
-                                .filter(|volume| VOLUME_LEVELS.contains(volume))
-                            else {
-                                return;
-                            };
+                    .child(self.numeric_control(
+                        ["track-volume", "track-volume-system", "track-volume-microphone"][i],
+                        "音量", gain, VOLUME_LEVELS, |v| tr(volume_key(v)).to_owned(),
+                        platform_win::locale::pick(104., 132., 104.), cx,
+                        move |this, volume, cx| {
                             let Some(p) = this.player.as_mut() else {
                                 return;
                             };
@@ -255,7 +212,6 @@ impl Page {
                             }
                             this.apply_mix(cx);
                         },
-                        cx,
                     )),
             );
         }
@@ -362,25 +318,9 @@ impl Page {
             let percent = field == "frame-padding";
             let suffix = if percent { "%" } else { " px" };
             panel = panel.child(
-                row().child(note(label)).child(self.picker.button(
-                    field,
-                    tr(label).to_owned(),
-                    format!("{value}{suffix}"),
-                    100.,
-                    true,
-                    Some(value.to_string()),
-                    move || {
-                        (0..=limit)
-                            .map(|n| (Some(n.to_string()), format!("{n}{suffix}")))
-                            .collect()
-                    },
-                    move |this, key, _w, cx| {
-                        let Some(index) = key
-                            .and_then(|key| key.parse::<u32>().ok())
-                            .filter(|index| *index <= limit)
-                        else {
-                            return;
-                        };
+                row().child(note(label)).child(self.numeric_control(
+                    field, label, value, 0..=limit, |v| format!("{v}{suffix}"), 100., cx,
+                    move |this, index, cx| {
                         this.adjust_frame(
                             |c| {
                                 if percent {
@@ -392,7 +332,6 @@ impl Page {
                             cx,
                         );
                     },
-                    cx,
                 )),
             );
         }

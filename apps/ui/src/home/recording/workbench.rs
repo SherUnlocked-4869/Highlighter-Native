@@ -548,11 +548,7 @@ impl Page {
             )
             .tab_index(0)
             .on_click(cx.listener(move |this, _, _, cx| {
-                if removed {
-                    this.restore_project(index, cx)
-                } else {
-                    this.remove_project(index, cx)
-                }
+                this.set_project_removed(index, !removed, cx)
             })),
         );
         if !p.missing && p.status != "legacy" {
