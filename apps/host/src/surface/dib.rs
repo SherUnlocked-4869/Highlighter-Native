@@ -3,6 +3,7 @@
 use super::*;
 
 const CF_DIB: u32 = 8;
+const CF_DIBV5: u32 = 17;
 const MOVEABLE_ZEROED: u32 = 0x42;
 const HEADER: usize = size_of::<BITMAPINFOHEADER>();
 #[link(name = "kernel32")]
@@ -454,16 +455,37 @@ impl Packed {
             Some(read(std::slice::from_raw_parts(ptr.cast(), self.bytes)))
         }
     }
+    fn clipboard_format(&self) -> Result<u32, &'static str> {
+        self.inspect(|data| {
+            if data.starts_with(&(size_of::<BITMAPV5HEADER>() as u32).to_le_bytes()) {
+                CF_DIBV5
+            } else {
+                CF_DIB
+            }
+        })
+        .ok_or("无法读取剪贴板图片")
+    }
+
     pub(super) fn publish(
         self,
         hwnd: HWND,
         prior: (u32, HWND),
         private: bool,
     ) -> Result<(), &'static str> {
-        let v5 = self
-            .inspect(|data| data.starts_with(&(size_of::<BITMAPV5HEADER>() as u32).to_le_bytes()))
-            .ok_or("无法读取剪贴板图片")?;
-        self.publish_format(hwnd, prior, private, if v5 { 17 } else { CF_DIB })
+        let format = self.clipboard_format()?;
+        // A successful copy can destroy the editor immediately. Use its
+        // longer-lived owner on the same UI thread for the clipboard, while
+        // still requiring the editor itself to remain in the foreground.
+        let owner = unsafe {
+            let parent = GetWindow(hwnd, GW_OWNER);
+            let thread = GetWindowThreadProcessId(hwnd, null_mut());
+            if !parent.is_null() && thread != 0 && GetWindowThreadProcessId(parent, null_mut()) == thread {
+                parent
+            } else {
+                hwnd
+            }
+        };
+        self.guarded(owner, prior, private, format, || session::foreground(hwnd))
     }
 
     pub(super) fn color(hwnd: HWND, color: u32) -> Result<(), &'static str> {
@@ -508,23 +530,14 @@ impl Packed {
         }
     }
 
-    fn publish_format(
-        self,
-        hwnd: HWND,
-        prior: (u32, HWND),
-        private: bool,
-        format: u32,
-    ) -> Result<(), &'static str> {
-        self.guarded(hwnd, prior, private, format, || session::foreground(hwnd))
-    }
-
     pub(super) fn copy_capture(
         self,
         host: HWND,
         prior: (u32, HWND),
         valid: impl Fn() -> bool,
     ) -> Result<(), &'static str> {
-        self.guarded(host, prior, false, CF_DIB, valid)
+        let format = self.clipboard_format()?;
+        self.guarded(host, prior, false, format, valid)
     }
 
     fn guarded(
