@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="source-reduction-setup-20261219"></a>
+## 2026-12-19 16:14 · 精简版 0.9.3 x64 Setup 已制包
+
+- [安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 16:14:33** · 34,655,840 字节，未签名，ProductVersion 0.9.3 / FileVersion 0.9.3.0。SHA-256 `be7eb2c3fa006d36d1da279f27c4e1970dc4fc474a23874ecfc913ea604dcde8`。
+- 从 `e6f6d32` 锁定依赖离线构建 Release，包含截至 `5876c3f` 的[代码删减](#source-reduction-20261219)。解包比对确认 5 个 x64 程序与 Release 产物逐字节一致。相较 14:18 旧包，宿主、主界面和电量读取器已更新，划词工具栏与独立 OCR 未变。
+- `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 核对 16 项载荷哈希通过。第三方声明覆盖 294 个 crate、214 份去重文本。另核对 `battery-source.zip` 的 142 项内容，含独立清单和锁文件。旧安装包及校验文件归档到 `dist/history/0.9.3-f3348e7/`，新旧成品均与各自校验文件一致。
+- 保留手动选择安装目录。未安装或启动程序，未读取实机设备，未重跑单测、CI 或推送。用户自行安装后验证。
+
 <a id="source-reduction-20261219"></a>
 ## 2026-12-19 15:01 · 保留功能的源码删减与验证
 
