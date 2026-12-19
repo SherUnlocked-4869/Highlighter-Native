@@ -1,5 +1,38 @@
 # 开发进度 · Windows 11 x64
 
+<a id="review-batch-a-20261219"></a>
+## 2026-12-19 · 0.9.3 评审优化第一批，源码已完成，未打包
+
+**范围**　用户要求按[评审计划 A 批](review-optimization-plan.md#batch-a)开发并更新交接，暂时不要打包。起点 `6f1fa59`，程序源码截至 `af3b20b`。本轮没有新增用户实机反馈。下列结果来自合成样本和编译检查。未进入 B 批，未运行应用、安装、制包或推送。[18:00 的旧包](#capture-regressions-setup-20261219)不含本轮改动。
+
+### A1 · 保住分轨和静音设置
+
+- `997b4f4`、`9878f8e`、`6024ff2`、`f8dc0a6`、`c0faee1`、`af3b20b`。[保存与选轨](../apps/host/src/recording/tracks.rs)区分采集成功的来源、成片实际混音、已保存 WAV 及用户编辑。分轨在单独的会话目录内写临时文件，校验格式、长度和帧对齐后再发布。同名已有副本仅在内容一致时复用。复制失败保留原始素材，项目登记失败原因和待保存的分轨字节数，可由恢复入口重试。
+- [编辑器](../apps/ui/src/home/recording/audio.rs)打开项目时检查轨道，播放和导出在选择输入前再次检查。旧项目即使有时长，缺少音频信息或恢复结果不确定时也会按需探测。缺轨且无单轨编辑时提示改用原片混音。已静音某轨或调过增益时需明确同意，预览的允许不会授权导出。全静音、无声视频和 GIF 不引入声音。用户自行移走 WAV 后可放回原路径重新检查，原件已丢失时无法从混音重建独立分轨。
+- **合成对照**　用 440 Hz 与 1,000 Hz 两路测试音生成双轨混音 MP4，仅保留系统 WAV。按旧参数生成的预览 PCM 与导出 MP4 中，1,000 Hz 振幅从原片约 0.088 降至接近 0。[FFmpeg 回归测试](../apps/host/src/recording/projects/audio_tests.rs)使用宿主的输入选择、混音滤镜及导出函数核对频率和增益，覆盖单轨、双轨、仅一条保存失败、主动静音、确认混音、修复、导出前丢轨、无声 MP4 与 GIF。预览核对解码后的 PCM，未打开扬声器或做实机试听。
+
+### A2 · 剪贴板记录隔离和重试
+
+- `22538b2`。[主索引](../apps/host/src/settings/data/clipboard_index.rs)可信时，[启动加载](../apps/ui/src/clipboard/history/archive.rs#L407)与[延迟读取](../apps/ui/src/clipboard/history/archive/recovery.rs)均可隔离单条异常。保留原编号、时间、置顶信息与原件，隔离项不占普通条目配额。面板显示可用数、异常数和[重试入口](../apps/ui/src/clipboard/inbox.rs#L191)。索引或目录整体不可用时保留原库并进入仅内存状态，重试成功后本次仅内存记录不自动写入旧库。
+- **兼容与回退**　隔离标志与有效条目一起加密并原子替换。无隔离项写 `HLNCLP01`，有隔离项写 `HLNCLP02`。旧程序不能读取 V2，回退前应在新版恢复所有可修复条目并确认 V1 已重新写入，无法修复时先保全整库，不要手动删除隔离原件或改写索引头。[备份与迁移](../apps/host/src/settings/data/backup/files.rs#L72)包含索引引用的隔离原件，缺失时明确中止。损坏的缩略图或摘要可回读原件，若旧版仅存于 `sources.bin` 的来源信息损坏则只能显示未知来源。
+- **合成对照**　[1,000 条样本](../apps/ui/src/clipboard/history/archive/tests.rs#L51)中有 3 条原件异常。首次取用后 997 条可用，新增并重新加载后 998 条，恢复原件并重试后 1,001 条，无重复。另覆盖单条占用、缓存损坏、写入中断、主索引不可用、容量淘汰、孤立文件编号避让和隔离原件备份恢复。
+
+### A3 · 已发布成片只补未完成步骤
+
+- `3190c3c`、`c0faee1`。[录屏收尾与恢复](../apps/host/src/recording/publication.rs)共用 `publication-v1.json`。首次恢复前记录会话、输入身份及目标，发布前保存已生成文件的身份。重试时核对卷、文件 ID、长度和写入时间，能证明归属才继续[登记项目](../apps/host/src/recording/projects.rs#L559)或写入完成标记。遇到同名外部文件时不覆盖，不另选后缀重复发布。项目登记按会话去重，补标记时保留用户后来改的名称和编辑记录。
+- [工作台](../apps/ui/src/home/recording/recovery.rs)区分成功、失败、待补和冲突，保留打开目录和重试入口。旧 `.recording`、`.recovery`、MP4、WebM 和 `recovered.txt` 继续识别。已标记会话跳过。恢复保留中断素材，修复未写完的 WAV 头只操作副本。旧会话没有发布记录且没有完成标记时，不能凭同名文件认定它已恢复。
+- **故障验证**　[恢复测试](../apps/host/src/recording/publication/tests.rs)覆盖发布前后中断、登记返回锁占用、索引不可读、完成标记写入失败、重复重试、同名冲突、源文件更换，以及合成 MP4 和旧 WebM 带未完成 WAV 头的恢复。初测发现同名文件移除后，Windows 可在重命名时改变创建时间，已修复误判并复测。验证了重试后只有一个项目、一条恢复记录和一份有效成片，未覆盖无关文件。磁盘满和拒写使用合成 I/O 错误，未实际占满磁盘或改动权限。
+
+### 验证与未确认项
+
+| 检查 | 本轮结果 |
+|---|---|
+| `cargo check --workspace --offline --locked --message-format short` | 通过 |
+| `cargo test --locked --offline -p highlighter-host --lib --message-format short -- --include-ignored recording:: clipboard_backup_restores` | 22 项通过，0 失败。测试进程的 `HIGHLIGHTER_TEST_FFMPEG` 指向本机 FFmpeg 8.1.1，包含 2 项需显式启用的合成媒体测试 |
+| `cargo test --locked --offline -p highlighter-native --bin highlighter-native --message-format short -- recording:: clipboard:: --quiet` | 36 项通过，0 失败 |
+
+合计 58 项定向测试通过，未跑全仓测试或 CI。未读取用户剪贴板原件、未调用实机采集设备。实际录制与回放、保存目录权限变化、重启后工作台重试、剪贴板面板显示和真实旧库兼容仍待用户确认。需要交付时再按指令制包，由用户自行安装。
+
 <a id="capture-regressions-setup-20261219"></a>
 ## 2026-12-19 18:00 · 截图调色板和标注修复版 0.9.3 Windows x64 Setup
 
