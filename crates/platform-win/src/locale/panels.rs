@@ -379,7 +379,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "无法锁定剪贴板数据" => ("Cannot lock clipboard data", "無法鎖定剪貼簿資料"),
         "无法释放剪贴板数据" => ("Cannot release clipboard data", "無法釋放剪貼簿資料"),
         "仅支持 Unicode 文件列表" => ("Only Unicode file lists are supported.", "僅支援 Unicode 檔案清單"),
-        "仅支持未压缩的 DIB 图片" => ("Only uncompressed DIB images are supported.", "僅支援未壓縮的 DIB 圖片"),
+        "暂不支持此剪贴板图片格式" => ("Unsupported clipboard image format.", "暫不支援此剪貼簿圖片格式"),
         "没有可收录的文字、图片或文件列表" => ("No text, image or file list to save", "沒有可收錄的文字、圖片或檔案清單"),
         "剪贴板中没有文本" => ("No text on the clipboard", "剪貼簿中沒有文字"),
         "剪贴板文本为空" => ("Clipboard text is empty", "剪貼簿文字為空"),

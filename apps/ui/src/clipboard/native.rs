@@ -30,6 +30,7 @@ use windows_sys::{
 const DIB: u32 = 8; // CF_DIB
 const TEXT: u32 = 13; // CF_UNICODETEXT
 const FILES: u32 = 15; // CF_HDROP
+const DIBV5: u32 = 17; // CF_DIBV5
 const LIMIT: usize = 32_768;
 pub(super) const BUSY: &str = "剪贴板忙，请稍后再试";
 const CHANGED: &str = "剪贴板已变化，请重新操作";
@@ -551,8 +552,16 @@ impl CopyTarget {
     }
 }
 
+enum ReadBlock {
+    Policy,
+    Files,
+    Image,
+    Text,
+}
+
 fn with_bytes<T>(
     format: u32,
+    block: ReadBlock,
     f: impl FnOnce(&[u8]) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
     unsafe {
@@ -563,12 +572,12 @@ fn with_bytes<T>(
         let size = GlobalSize(handle);
         // Reject oversized media before locking. Never interpret a truncated
         // file list as a smaller successful collection.
-        let len = match format {
-            FILES if size > formats::MAX_DROP_BYTES => return Err("文件列表超过 256 KiB"),
-            DIB if size > formats::MAX_DIB_BYTES => return Err("图片数据过大"),
-            FILES | DIB => size,
-            TEXT => size.min((LIMIT + 1) * 2),
-            _ => size.min(4), // DWORD policy flags
+        let len = match block {
+            ReadBlock::Files if size > formats::MAX_DROP_BYTES => return Err("文件列表超过 256 KiB"),
+            ReadBlock::Image if size > formats::MAX_DIB_BYTES => return Err("图片数据过大"),
+            ReadBlock::Files | ReadBlock::Image => size,
+            ReadBlock::Text => size.min((LIMIT + 1) * 2),
+            ReadBlock::Policy => size.min(4),
         };
         if len == 0 {
             return Err("剪贴板数据无效");
@@ -615,7 +624,10 @@ fn allow_format(name: &str, flag: impl FnOnce() -> bool) -> bool {
 #[derive(Default)]
 struct Media {
     files: bool,
+    uri: bool,
     image: bool,
+    first_dib: Option<u32>,
+    encoded: Vec<u32>,
 }
 impl Media {
     fn note(&mut self, format: u32, name: &str) {
@@ -629,10 +641,23 @@ impl Media {
                     | "filegroupdescriptorw"
                     | "filecontents"
                     | "shell idlist array"
-                    | "text/uri-list"
             );
+        self.uri |= lower == "text/uri-list";
+        if matches!(format, DIB | DIBV5) {
+            self.first_dib.get_or_insert(format);
+        }
+        if format >= 0xc000
+            && self.encoded.len() < 4
+            && matches!(
+                lower.as_str(),
+                "png" | "image/png" | "jfif" | "jpeg" | "jpg" | "image/jpeg" | "image/jpg"
+                    | "webp" | "image/webp" | "bmp" | "image/bmp"
+            )
+        {
+            self.encoded.push(format);
+        }
         // CF_BITMAP, METAFILEPICT, TIFF, DIB, ENHMETAFILE, DIBV5 and display variants.
-        self.image |= matches!(format, 2 | 3 | 6 | DIB | 14 | 17 | 0x82 | 0x83 | 0x8e)
+        self.image |= matches!(format, 2 | 3 | 6 | DIB | 14 | DIBV5 | 0x82 | 0x83 | 0x8e)
             || lower.starts_with("image/")
             || matches!(
                 lower.as_str(),
@@ -651,19 +676,32 @@ impl Media {
                     | "avif"
             );
     }
+    fn images(&self) -> impl Iterator<Item = u32> + '_ {
+        // Prefer the first advertised bitmap over a synthesized conversion.
+        // A virtual file may include a shell thumbnail. Only use a separately
+        // offered encoded image in that case, never its file stream or URL.
+        let dibs = if self.first_dib == Some(DIBV5) {
+            [DIBV5, DIB]
+        } else {
+            [DIB, DIBV5]
+        };
+        dibs.into_iter()
+            .filter(move |_| !self.files)
+            .chain(self.encoded.iter().copied())
+    }
     fn choose(&self, media: bool, available: impl Fn(u32) -> bool) -> Result<u32, &'static str> {
         if media {
             if available(FILES) {
                 return Ok(FILES);
             }
-            if self.files {
+            if let Some(format) = self.images().find(|&id| available(id)) {
+                return Ok(format);
+            }
+            if self.files || self.uri {
                 return Err("仅支持 Unicode 文件列表");
             }
-            if available(DIB) {
-                return Ok(DIB);
-            }
             if self.image {
-                return Err("仅支持未压缩的 DIB 图片");
+                return Err("暂不支持此剪贴板图片格式");
             }
         }
         if available(TEXT) {
@@ -702,8 +740,10 @@ fn check_formats(request: &ReadRequest) -> Result<Media, &'static str> {
             let name = String::from_utf16(&name[..n as usize]).map_err(|_| PRIVATE)?;
             if !allow_format(&name, || {
                 request.active()
-                    && with_bytes(format, |data| Ok(data.starts_with(&1u32.to_le_bytes())))
-                        .unwrap_or(false)
+                    && with_bytes(format, ReadBlock::Policy, |data| {
+                        Ok(data.starts_with(&1u32.to_le_bytes()))
+                    })
+                    .unwrap_or(false)
             }) {
                 return Err(PRIVATE);
             }
@@ -821,26 +861,56 @@ fn read_once(request: &ReadRequest, options: u32) -> Result<Option<Content>, &'s
     if unsafe { GetOpenClipboardWindow() } != window.0 || selection_transfer(request.sequence) {
         return Err(CHANGED);
     }
-    let format = check_formats(request)?
-        .choose(true, |id| unsafe { IsClipboardFormatAvailable(id) != 0 })?;
+    let media = check_formats(request)?;
+    let available = |id| unsafe { IsClipboardFormatAvailable(id) != 0 };
+    let format = media.choose(true, available)?;
     use highlighter_host::home as prefs;
-    let kind = match format {
-        FILES => prefs::FILES,
-        DIB => prefs::IMAGES,
-        TEXT => prefs::TEXT,
-        _ => 0,
+    let (kind, block) = match format {
+        FILES => (prefs::FILES, ReadBlock::Files),
+        TEXT => (prefs::TEXT, ReadBlock::Text),
+        _ => (prefs::IMAGES, ReadBlock::Image),
     };
     if options & kind == 0 {
         return Err("已跳过未开启的类型");
     }
     // Reading a delayed-rendered policy flag can itself change the sequence.
     request.check()?;
-    let content = with_bytes(format, |bytes| {
+    if kind == prefs::IMAGES {
+        // Alternate representations must belong to the same checked clipboard
+        // revision. Never fall through to plain text after an image failure.
+        let mut reason = "图片格式不支持或数据不完整";
+        for id in media.images().filter(|&id| available(id)) {
+            request.check()?;
+            let result = with_bytes(id, ReadBlock::Image, |bytes| {
+                request.check()?;
+                if matches!(id, DIB | DIBV5) {
+                    return Bitmap::from_dib(bytes).map(ImageData::Bitmap);
+                }
+                // Do not keep a clipboard lock while decompressing an image.
+                let format = formats::encoded_format(bytes)?;
+                Ok(ImageData::Encoded(format, bytes.to_vec()))
+            });
+            request.check()?;
+            match result {
+                Ok(data) => {
+                    opened.finish()?;
+                    let bitmap = match data {
+                        ImageData::Bitmap(bitmap) => bitmap,
+                        ImageData::Encoded(format, bytes) => Bitmap::from_encoded(format, &bytes)?,
+                    };
+                    request.check()?;
+                    return Ok(Some(Content::Image(bitmap)));
+                }
+                Err(error) => reason = error,
+            }
+        }
+        return Err(reason);
+    }
+    let content = with_bytes(format, block, |bytes| {
         // GetClipboardData may have waited on delayed rendering.
         request.check()?;
         match format {
             FILES => formats::read_files(bytes).map(Content::Files),
-            DIB => Bitmap::from_dib(bytes).map(Content::Image),
             TEXT => decode(bytes).map(Content::Text),
             _ => Err("不支持此格式"),
         }
@@ -848,6 +918,11 @@ fn read_once(request: &ReadRequest, options: u32) -> Result<Option<Content>, &'s
     request.check()?;
     opened.finish()?;
     Ok(Some(content))
+}
+
+enum ImageData {
+    Bitmap(Bitmap),
+    Encoded(image::ImageFormat, Vec<u8>),
 }
 
 fn encode(text: &str) -> Result<Vec<u16>, &'static str> {

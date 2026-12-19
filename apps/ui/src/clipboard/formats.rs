@@ -43,9 +43,18 @@ impl fmt::Debug for Content {
 const INFO: usize = 40; // BITMAPINFOHEADER
 const MAX_PIXELS: u32 = 9_000_000;
 // GlobalSize may include unused allocation space after the packed DIB.
-pub(super) const MAX_DIB_BYTES: usize = (INFO + MAX_PIXELS as usize * 4).next_multiple_of(4096);
+pub(super) const MAX_DIB_BYTES: usize = (124 + MAX_PIXELS as usize * 4).next_multiple_of(4096);
 const BAD_IMAGE: &str = "图片格式不支持或数据不完整";
 const LARGE_IMAGE: &str = "图片超过 900 万像素";
+
+pub(super) fn encoded_format(bytes: &[u8]) -> Result<image::ImageFormat, &'static str> {
+    use image::ImageFormat;
+    let format = image::guess_format(bytes).map_err(|_| BAD_IMAGE)?;
+    match format {
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp => Ok(format),
+        _ => Err(BAD_IMAGE),
+    }
+}
 
 #[derive(Clone, Eq)]
 pub(crate) struct Bitmap {
@@ -181,25 +190,102 @@ impl Bitmap {
         Ok(Self::from_bgra(width, height, pixels))
     }
 
+    // The archive and the paste path both store opaque BGRA. Match the
+    // screenshot editor's white matte for formats with explicit alpha.
+    fn flatten(pixel: &mut [u8; 4]) {
+        let alpha = u32::from(pixel[3]);
+        if alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = (255 - ((255 - u32::from(*channel)) * alpha + 127) / 255) as u8;
+            }
+            pixel[3] = 255;
+        }
+    }
+
+    pub(super) fn from_encoded(format: image::ImageFormat, bytes: &[u8]) -> Result<Self, &'static str> {
+        use image::{ImageDecoder, ImageReader};
+        if bytes.len() > MAX_DIB_BYTES {
+            return Err("图片数据过大");
+        }
+        let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(65_535);
+        limits.max_image_height = Some(65_535);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().map_err(|_| BAD_IMAGE)?;
+        let (w, h) = decoder.dimensions();
+        if w == 0 || h == 0 {
+            return Err(BAD_IMAGE);
+        }
+        if u64::from(w) * u64::from(h) > u64::from(MAX_PIXELS) || decoder.total_bytes() > 64 * 1024 * 1024 {
+            return Err(LARGE_IMAGE);
+        }
+        let orientation = decoder.orientation().ok();
+        let mut image = image::DynamicImage::from_decoder(decoder).map_err(|_| BAD_IMAGE)?;
+        if let Some(orientation) = orientation {
+            image.apply_orientation(orientation);
+        }
+        let (width, height) = (image.width(), image.height());
+        let mut pixels = image.into_rgba8().into_raw();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            Self::flatten(pixel);
+        }
+        Ok(Self::from_bgra(width, height, pixels))
+    }
+
     pub(crate) fn from_dib(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > MAX_DIB_BYTES {
             return Err(LARGE_IMAGE);
         }
-        let (header, body) = bytes.split_first_chunk::<INFO>().ok_or(BAD_IMAGE)?;
+        let header = bytes.first_chunk::<INFO>().ok_or(BAD_IMAGE)?;
+        let header_len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
         let width = i32::from_le_bytes(header[4..8].try_into().unwrap());
         let signed_height = i32::from_le_bytes(header[8..12].try_into().unwrap());
         let depth = u16::from_le_bytes(header[14..16].try_into().unwrap());
         let declared = u32::from_le_bytes(header[20..24].try_into().unwrap()) as usize;
-        if header[..4] != (INFO as u32).to_le_bytes()
+        let compression = u32::from_le_bytes(header[16..20].try_into().unwrap());
+        if !matches!(header_len, INFO | 52 | 56 | 108 | 124)
+            || bytes.len() < header_len
             || width <= 0
             || signed_height == 0
             || header[12..14] != 1u16.to_le_bytes()
             || !matches!(depth, 24 | 32)
-            || header[16..20] != [0; 4] // BI_RGB
-            || header[32..40] != [0; 8]
-        // No palette before the pixels.
+            || header[32..36] != [0; 4] // No palette before the pixels.
         {
             return Err(BAD_IMAGE);
+        }
+        // BI_BITFIELDS masks follow the 40-byte header, but are part of
+        // extended headers. Do not treat masks or color profiles as pixels.
+        let mut offset = header_len;
+        let mut alpha = false;
+        let mut swap_rb = false;
+        match compression {
+            0 => {} // BI_RGB: the fourth byte is reserved.
+            3 | 6 if depth == 32 => {
+                let masks_end = if compression == 6 { 56 } else { 52 };
+                if header_len == INFO {
+                    offset = masks_end;
+                } else if header_len < masks_end {
+                    return Err(BAD_IMAGE);
+                }
+                let masks = bytes.get(INFO..offset).ok_or(BAD_IMAGE)?;
+                let mask = |i: usize| u32::from_le_bytes(masks[i..i + 4].try_into().unwrap());
+                swap_rb = match (mask(0), mask(4), mask(8)) {
+                    (0xff0000, 0xff00, 0xff) => false,
+                    (0xff, 0xff00, 0xff0000) => true,
+                    _ => return Err(BAD_IMAGE),
+                };
+                if offset >= 56 {
+                    alpha = match mask(12) {
+                        0xff000000 => true,
+                        0 if compression == 3 => false,
+                        _ => return Err(BAD_IMAGE),
+                    };
+                }
+            }
+            _ => return Err(BAD_IMAGE),
         }
         let width = width as u32;
         let height = signed_height.unsigned_abs();
@@ -212,8 +298,16 @@ impl Bitmap {
         let row = width as usize * usize::from(depth / 8);
         let stride = row.next_multiple_of(4);
         let size = stride * height as usize;
+        let body = bytes.get(offset..).ok_or(BAD_IMAGE)?;
         if (declared != 0 && declared != size) || body.len() < size {
             return Err(BAD_IMAGE);
+        }
+        if header_len == 124 {
+            let profile = u32::from_le_bytes(bytes[112..116].try_into().unwrap()) as usize;
+            let length = u32::from_le_bytes(bytes[116..120].try_into().unwrap()) as usize;
+            if length != 0 && (profile < offset + size || length > bytes.len().saturating_sub(profile)) {
+                return Err(BAD_IMAGE);
+            }
         }
         let mut pixels = Vec::with_capacity(count * 4);
         for y in 0..height as usize {
@@ -232,10 +326,16 @@ impl Bitmap {
                 }
             }
         }
-        // The reserved high byte in BI_RGB is not an alpha channel.
         if depth == 32 {
             for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel[3] = 255;
+                if swap_rb {
+                    pixel.swap(0, 2);
+                }
+                if alpha {
+                    Self::flatten(pixel);
+                } else {
+                    pixel[3] = 255;
+                }
             }
         }
         Ok(Self::from_bgra(width, height, pixels))
