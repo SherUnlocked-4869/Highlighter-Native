@@ -70,33 +70,28 @@ impl Recovery {
 
 impl Page {
     pub(super) fn recover_recordings(&mut self, cx: &mut Context<Self>) {
-        if !self.require_idle(cx) || self.recovering {
+        if !self.status_known
+            || !self.require_idle(cx)
+            || self.recovering
+            || self.status_sync.command_pending()
+            || self.picking_directory
+        {
             return;
         }
-        if Home::request_from(self.owner as HWND, RECORD_RECOVER) != 0 {
-            self.recovering = true;
-            self.recovery_message = Some(tr("正在恢复录制，请稍候").to_owned());
-            self.message = None;
-            cx.notify();
-        } else {
-            self.recovery_finished(0, cx);
-        }
+        self.send_recording_command(RECORD_RECOVER, cx);
     }
 
-    pub(super) fn recovery_finished(&mut self, answer: usize, cx: &mut Context<Self>) {
+    pub(super) fn recovery_finished(&mut self, answer: usize, scanned: usize) {
         self.recovering = false;
-        let scanned = host_recording::recovery_pending(&self.settings);
         if let Some(result) = Recovery::decode(answer) {
+            self.status_sync.recovery_floor = result.pending(0);
             self.pending_recovery = result.pending(scanned);
             self.recovery_message = Some(result.message(self.pending_recovery));
-            self.message = None;
-            self.refresh_projects(cx);
         } else {
             self.pending_recovery = self.pending_recovery.max(scanned);
-            self.recovery_message = None;
-            self.message = Some("无法确认恢复结果，请稍后重试。".to_owned());
+            self.status_sync.recovery_floor = self.pending_recovery;
+            self.recovery_message = Some(tr("无法确认恢复结果，请稍后重试。").to_owned());
         }
-        cx.notify();
     }
 
     pub(super) fn recovery_notice(&self) -> Option<Div> {
