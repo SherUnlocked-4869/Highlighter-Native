@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="remove-model-defaults-setup"></a>
+## 2026-12-19 12:16 · 移除默认参数页签的 0.9.3 x64 Setup 已制包
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 12:16:31** · 未签名，**34,834,547 字节**，SHA-256 `5ae26ea31def5e996c806ac7130c095e0a4b310a3d59c8545a0789a6c3904e78`。
+- 按用户要求基于 `2c1875b`（程序源码 `d39c9af`）构建，包含[默认参数移除](#remove-model-defaults)及[供应商品牌图标](#provider-logos-setup)。五个程序锁定依赖离线 Release 构建成功。更新主程序、宿主与划词工具栏，沿用未变更的电量读取器和 OCR 程序。主程序用量模块仍有 29 条警告。
+- `tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希。第三方声明覆盖 294 个 crate、214 份去重文本。成品摘要与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。12:07 版及校验文件已归档至 `dist/history/0.9.3-decb205/`，已复核原摘要。
+- 未运行测试或 CI，未安装、启动应用或推送，待用户自行安装实测。
+
 <a id="remove-model-defaults"></a>
 ## 2026-12-19 12:13 · 移除模型与翻译的默认参数页签
 
@@ -10,7 +18,7 @@
 <a id="provider-logos-setup"></a>
 ## 2026-12-19 12:07 · 模型供应商品牌图标修订版已制包
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · Windows x64，未签名，**34,867,997 字节**，SHA-256 `6b998786b016d2e6534ff05e216a0275991e55d24b6a0ee9877d40453a81d8cb`。
+- [0.9.3 安装包](../dist/history/0.9.3-decb205/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-decb205/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · Windows x64，未签名，**34,867,997 字节**，SHA-256 `6b998786b016d2e6534ff05e216a0275991e55d24b6a0ee9877d40453a81d8cb`。
 - 用户反馈上一版没有交互稿的供应商图标。原生页共用首字占位控件，未接入预览的 SVG。程序源码 `decb205` 复用预览中的 9 种图形，用 Lobe Icons 补齐其余品牌，百度千帆使用百度智能云图标。21 个预设及自定义入口均使用内置资源。见[图标来源和映射](../apps/ui/assets/providers/README.md)。
 - 列表、搜索结果、详情标题、窄窗选择器旁和添加窗口均已接入。图标跟随预设，旧配置可按服务地址匹配，不改变模型请求和密钥处理。
 - 五个程序的锁定依赖离线 Release 构建成功，主程序仍有用量模块的 29 条警告。`tools/setup/build.ps1 -VerifyPayload` 已核对 16 项文件哈希，成品摘要与校验文件一致。第三方声明包含 294 个 crate、214 份去重文本，已核对包内 Lobe Icons 许可。11:44 版及校验文件已归档并复核摘要。
