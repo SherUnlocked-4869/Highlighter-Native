@@ -1,6 +1,7 @@
 use super::*;
 mod history;
 mod icons;
+pub(in crate::surface) mod palette;
 
 const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Select), "选择"),
@@ -42,16 +43,6 @@ const OUTPUT: &[(Action, &str)] = &[
     (Action::Copy, "复制"),
     (Action::Close, "关闭"),
 ];
-const COLORS: &[(Action, &str)] = &[
-    (Action::Color(0x303bff), "红色    #FF3B30"),
-    (Action::Color(0x0095ff), "橙色    #FF9500"),
-    (Action::Color(0x00ccff), "黄色    #FFCC00"),
-    (Action::Color(0x59c734), "绿色    #34C759"),
-    (Action::Color(0xff8716), "蓝色    #1687FF"),
-    (Action::Color(0x111111), "黑色    #111111"),
-    (Action::Color(0xffffff), "白色    #FFFFFF"),
-];
-
 const EDGE: i32 = 7;
 const SIDE: i32 = 30;
 const GAP: i32 = 3;
@@ -324,13 +315,18 @@ fn tooltip(dc: HDC, screen: Area, bar: Area, r: RECT, label: &str) {
 }
 
 impl Editor {
+    fn annotation_color(&self) -> u32 {
+        self.current()
+            .map_or(self.style.color, |item| item.style.color)
+    }
+
     fn active(&self, action: Action) -> bool {
         let style = self.current().map_or(self.style, |item| item.style);
         match action {
             Action::Pick(t) => !self.sampling && self.tool == t,
             Action::Sample => self.sampling,
             Action::OutputStyle => self.output.enabled,
-            Action::Color(c) => style.color == c,
+            Action::Palette => self.palette.is_some(),
             Action::Width(w) => style.width == w,
             Action::Param(p) => style.active(p),
             Action::SkipHistory => self.skip_history,
@@ -401,7 +397,6 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
 
 pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
     match action {
-        Action::Palette => popup(hwnd, COLORS),
         Action::ConvertMenu => popup(
             hwnd,
             &[
@@ -502,6 +497,9 @@ impl Canvas {
     pub(in crate::surface) fn control_cursor(&self, (x, y): Pt) -> Option<*const u16> {
         if self.pinned || !self.editing || self.editor.adjusting.is_some() {
             return None;
+        }
+        if let Some(panel) = &self.editor.palette {
+            return Some(panel.cursor((x, y)));
         }
         let inside = |a: Area| (a.x..a.x + a.w).contains(&x) && (a.y..a.y + a.h).contains(&y);
         if self
@@ -748,10 +746,7 @@ impl Canvas {
             for r in &layout.dividers {
                 FillRect(dc, r, GetStockObject(DC_BRUSH));
             }
-            let accent = self
-                .editor
-                .current()
-                .map_or(self.editor.style.color, |item| item.style.color);
+            let accent = self.editor.annotation_color();
             let mut hint = None;
             for &(action, label, mut r) in &layout.items {
                 let hover = self.editor.hover_tool == Some(action);

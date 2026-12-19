@@ -708,7 +708,11 @@ pub(super) fn shape(hwnd: HWND) -> bool {
         let next = [
             Some(view),
             c.strip_bounds(),
-            c.output_panel.as_ref().map(output_style::Panel::bounds),
+            c.editor
+                .palette
+                .as_ref()
+                .map(|p| p.bounds())
+                .or_else(|| c.output_panel.as_ref().map(output_style::Panel::bounds)),
             editor::watermark::bounds(c),
             skip,
             hint,

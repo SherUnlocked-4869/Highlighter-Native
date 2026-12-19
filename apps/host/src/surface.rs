@@ -248,6 +248,14 @@ impl Canvas {
     // Keep the display layers together. A buffered repaint presents them only
     // after the source, dimming, redactions and controls have all been drawn.
     fn paint_layers(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) -> Option<&'static str> {
+        let notice = self.paint_canvas(hwnd, dc, dirty);
+        if let Some(panel) = &mut self.editor.palette {
+            panel.paint(dc);
+        }
+        notice
+    }
+
+    fn paint_canvas(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) -> Option<&'static str> {
         unsafe {
             if !long_view::paint(self, dc) {
                 // Do not leave an unmasked base image in the dirty region
@@ -614,7 +622,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 update(hwnd, |c| c.editor.start_watermark(c.selection))
             }
             Action::Pick(tool) => update(hwnd, |c| c.editor.pick(tool)),
-            Action::Palette | Action::Arrange | Action::More | Action::ConvertMenu => {
+            Action::Palette => {
+                editor::palette::open(hwnd);
+                return;
+            }
+            Action::Arrange | Action::More | Action::ConvertMenu => {
                 // The chosen action invalidates its own image and controls.
                 // Dismissing a native menu leaves the document untouched.
                 editor::menu(hwnd, action);
@@ -933,8 +945,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     if live::event(hwnd, msg, wp, lp, p) {
         return 0;
     }
-    if output_style::event(hwnd, msg, wp, p) {
-        if matches!(msg, WM_KEYDOWN | WM_LBUTTONUP) {
+    if editor::palette::event(hwnd, msg, wp, p) || output_style::event(hwnd, msg, wp, p) {
+        if matches!(msg, WM_KEYDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN) {
             resize::refresh_editor_cursor(hwnd);
         }
         return 0;

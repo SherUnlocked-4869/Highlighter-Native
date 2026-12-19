@@ -60,6 +60,7 @@ pub(in crate::surface) fn bounds(c: &Canvas) -> Option<Area> {
         || !c.editing
         || c.editor.tool != Tool::Watermark
         || c.output_panel.is_some()
+        || c.editor.palette.is_some()
         || c.editor.adjusting.is_some()
         || c.editor.hide_tools
     {

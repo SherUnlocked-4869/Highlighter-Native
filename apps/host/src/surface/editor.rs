@@ -27,7 +27,7 @@ mod toolbar;
 pub(super) mod watermark;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;
-pub(super) use toolbar::{hex, menu, pin_menu};
+pub(super) use toolbar::{hex, menu, palette, pin_menu};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tool {
@@ -177,6 +177,8 @@ pub(super) struct Editor {
     pub pointer: Option<pointer::Pointer>,
     brush_cursors: RefCell<[Option<brush_cursor::Cursor>; 2]>,
     strip_cache: RefCell<Option<toolbar::CachedStrip>>,
+    pub(super) palette: Option<Box<palette::Panel>>,
+    palette_click: bool,
     patch: Option<patch::Buffer>,
     pub adjusting: Option<resize::Drag>,
     pub pin_gesture: Option<pin::Gesture>,

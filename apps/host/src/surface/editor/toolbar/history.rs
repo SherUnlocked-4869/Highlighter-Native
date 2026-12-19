@@ -26,6 +26,7 @@ impl Canvas {
             || e.adjusting.is_some()
             || e.placing.is_some()
             || self.output_panel.is_some()
+            || e.palette.is_some()
         {
             return [None, None];
         }
