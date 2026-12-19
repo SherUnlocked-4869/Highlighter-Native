@@ -3,6 +3,7 @@ use highlighter_host::settings::{self as prefs, Appearance, Switch};
 use platform_win::locale::{self, Language};
 use std::cell::Cell;
 use crate::tones::{Tones, high_contrast};
+mod display;
 mod skin;
 mod style;
 
@@ -352,67 +353,10 @@ impl Home {
     }
 
     pub(super) fn general_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
-        let a = self.general.appearance;
-        container
-            .child(title("显示"))
+        let language = toolbar::group()
             .child(
-                self.spot("主题", row())
-                    .child(label("主题", "跟随系统、浅色或深色"))
-                    .child(self.picker.setting(
-                        "theme", "主题", THEMES, a.theme as usize, 144., cx,
-                        |this, next, _, cx| {
-                            if Appearance::set_theme(next as u32) {
-                                this.general.appearance.theme = next as u32;
-                                this.message = None;
-                            } else {
-                                this.message = Some("无法保存主题");
-                            }
-                            cx.notify();
-                        },
-                    )),
-            )
-            .child(
-                self.spot("主色", row())
-                    .child(label("主色", "按钮、选中状态和截图框颜色"))
-                    .child(
-                        div()
-                            .id("main-color")
-                            .role(Role::Button)
-                            .aria_label(tr("选择主色"))
-                            .tab_index(0)
-                            .h(px(28.))
-                            .w(px(48.))
-                            .p(px(3.))
-                            .border_1()
-                            .border_color(rgb(0xd7e1ec))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .child(div().size_full().rounded_sm().bg(gpui::rgb(a.accent)))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if let Some(color) =
-                                    handle(w).and_then(|owner| prefs::pick_accent(owner, a.accent))
-                                {
-                                    if Appearance::set_accent(color) {
-                                        this.general.appearance.accent = color;
-                                        this.message = None;
-                                    } else {
-                                        this.message = Some("无法保存主色");
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .child(
-                self.spot("圆角", row())
-                    .child(label("圆角", ""))
-                    .child(note(a.radius.to_string()))
-                    .child(self.style_slider(Slider::Radius, cx)),
-            )
-            .child(self.toggle_row(OptionId::Compact, "紧凑布局", "", a.compact, cx))
-            .child(title("语言与辅助功能"))
-            .child(
-                self.spot("界面语言", row())
+                self.spot("界面语言", toolbar::entry(false))
+                    .child(icon("\u{e774}"))
                     .child(label("界面语言", ""))
                     .child(self.picker.setting(
                         "interface-language", "界面语言", Language::ALL.map(Language::name),
@@ -430,7 +374,8 @@ impl Home {
                     )),
             )
             .child(
-                self.spot("减少动态效果", row())
+                self.spot("减少动态效果", toolbar::entry(false))
+                    .child(icon("\u{e768}"))
                     .child(label("减少动态效果", "减少页面和菜单的过渡动画，不影响录屏和视频播放。"))
                     .child(self.picker.setting(
                         "reduce-motion", "减少动态效果", ["跟随系统", "始终减少"],
@@ -450,10 +395,16 @@ impl Home {
                     )),
             )
             .child(
-                self.spot("界面缩放", row())
+                self.spot("界面缩放", toolbar::entry(true))
+                    .child(icon("\u{e799}"))
                     .child(label("界面缩放", "使用系统 DPI 与窗口缩放"))
                     .child(tr("自动")),
-            )
+            );
+        container
+            .child(title("显示").mt(px(0.)))
+            .child(self.display_settings(cx))
+            .child(title("语言与辅助功能"))
+            .child(language)
             .child(title("个性化"))
             .child(self.skin_path_row(cx))
             .child(
