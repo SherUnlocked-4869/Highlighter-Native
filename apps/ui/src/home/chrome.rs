@@ -12,6 +12,26 @@ const ACCENT: u32 = 0x155fb0;
 const WARN: u32 = 0xc17e21;
 const OK: u32 = 0x36865e;
 
+#[derive(Default)]
+pub(super) struct QuickSync {
+    running: bool,
+    pending: bool,
+}
+
+// Send the action named on screen. A tray change between painting a pause
+// button and receiving its click must not resume a paused recording.
+fn quick_command(cmd: usize, status: &video::Status) -> Option<usize> {
+    match (cmd, status.phase) {
+        (_, 0 | video::PHASE_STOPPING) => None,
+        (RECORD_TOGGLE, _) if status.active() => Some(RECORD_STOP),
+        (RECORD_TOGGLE, _) => Some(RECORD_START),
+        (RECORD_TOGGLE_PAUSE, video::PHASE_RECORDING) => Some(RECORD_PAUSE),
+        (RECORD_TOGGLE_PAUSE, video::PHASE_PAUSED)
+            if status.error_code != video::ERROR_WINDOW_MINIMIZED => Some(RECORD_RESUME),
+        _ => None,
+    }
+}
+
 pub(super) fn assigned_model(settings: &ai::ModelSettings) -> String {
     let primary = settings
         .assignments
@@ -133,7 +153,7 @@ impl Home {
                 .border_color(rgb(LINE)).gap(px(6.)).child(icon("\u{e72b}").text_size(px(14.)))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.navigate(page, tab, w, cx);
-                    this.return_to_settings = false;
+                    if this.page == page { this.return_to_settings = false; }
                 })))
                 .child(crate::window_frame::title_region().flex_1().h_full())
         } else {
@@ -273,13 +293,49 @@ impl Home {
         tabs
     }
 
-    pub(super) fn refresh_quick_recording(&mut self, owner: HWND) {
-        self.quick_recording = video::unpack(Self::request_from(owner, RECORD_STATUS));
+    pub(super) fn sync_quick_recording(
+        &mut self, owner: usize, command: Option<usize>, cx: &mut Context<Self>,
+    ) {
+        if self.quick_sync.running {
+            self.quick_sync.pending |= command.is_none();
+            return;
+        }
+        if command == Some(RECORD_START) && self.states & 128 != 0 {
+            self.message = Some("请先在「启动与托盘」或托盘关闭游戏模式");
+            cx.notify();
+            return;
+        }
+        self.quick_sync.running = true;
+        if command.is_some() {
+            self.message = None;
+        }
+        cx.notify();
+        cx.spawn(async move |home, cx| {
+            let (ok, status) = cx.background_spawn(async move {
+                let send = |id| Self::request_from(owner as HWND, id);
+                let ok = command.is_none_or(|id| send(id) != 0);
+                (ok, video::unpack(send(RECORD_STATUS)))
+            }).await;
+            let _ = home.update(cx, |home, cx| {
+                home.quick_sync.running = false;
+                let again = std::mem::take(&mut home.quick_sync.pending);
+                if home.current_route() != Route(0, 1) { return; }
+                if !ok && home.message.is_none() {
+                    home.message = Some("录制状态不可用");
+                }
+                if again {
+                    home.sync_quick_recording(owner, None, cx);
+                } else {
+                    home.quick_recording = status;
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 
     pub(super) fn desktop_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(owner) = handle(w) {
-            self.refresh_quick_recording(owner);
+            self.sync_quick_recording(owner as usize, None, cx);
         }
         self.show_bridge(w, cx);
     }
@@ -354,7 +410,7 @@ impl Home {
                         } else { detail };
                         d.flex_1().child(note(hint).font_weight(FontWeight::NORMAL).text_size(px(12.)))
                     }));
-            if enabled {
+            if enabled && !(self.quick_sync.running && matches!(cmd, RECORD_TOGGLE | RECORD_TOGGLE_PAUSE)) {
                 launch = self.track_pointer(launch, pointer, cx)
                     .tab_index(0).cursor_pointer()
                     .hover(move |v| v.bg(if crate::tones::high_contrast() { rgb(0xe3edf7) } else { color.alpha(0.075) }))
@@ -366,14 +422,13 @@ impl Home {
                         EXPLAIN_CLIPBOARD => this.explain_clipboard(w, cx),
                         TOGGLE_PROXY => this.toggle_bridge(w, cx),
                         RECORD_TOGGLE | RECORD_TOGGLE_PAUSE => {
-                            // A hotkey may have changed the action since the last paint.
                             let Some(owner) = handle(w) else { return };
-                            this.refresh_quick_recording(owner);
-                            if this.quick_action(cmd, name) == (caption, true) {
-                                this.send(cmd, w, cx);
-                                this.refresh_quick_recording(owner);
+                            if this.quick_action(cmd, name) == (caption, true)
+                                && let Some(command) = quick_command(cmd, &this.quick_recording)
+                            {
+                                this.cancel_recording(w);
+                                this.sync_quick_recording(owner as usize, Some(command), cx);
                             }
-                            cx.notify();
                         }
                         _ => this.send(cmd, w, cx),
                     }));
@@ -442,5 +497,30 @@ impl Home {
             page = page.child(self.quick_group("划词工具", QUICK_GROUPS[SHORTCUTS_TAB], false, cx).flex_none());
         }
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_buttons_request_only_the_visible_action() {
+        let mut status = video::Status::default();
+        assert_eq!(quick_command(RECORD_TOGGLE, &status), None);
+        status.phase = video::PHASE_IDLE;
+        assert_eq!(quick_command(RECORD_TOGGLE, &status), Some(RECORD_START));
+        status.phase = video::PHASE_STARTING;
+        assert_eq!(quick_command(RECORD_TOGGLE, &status), Some(RECORD_STOP));
+        assert_eq!(quick_command(RECORD_TOGGLE_PAUSE, &status), None);
+        status.phase = video::PHASE_RECORDING;
+        assert_eq!(quick_command(RECORD_TOGGLE_PAUSE, &status), Some(RECORD_PAUSE));
+        status.phase = video::PHASE_PAUSED;
+        assert_eq!(quick_command(RECORD_TOGGLE_PAUSE, &status), Some(RECORD_RESUME));
+        status.error_code = video::ERROR_WINDOW_MINIMIZED;
+        assert_eq!(quick_command(RECORD_TOGGLE_PAUSE, &status), None);
+        assert_eq!(quick_command(RECORD_TOGGLE, &status), Some(RECORD_STOP));
+        status.phase = video::PHASE_STOPPING;
+        assert_eq!(quick_command(RECORD_TOGGLE, &status), None);
     }
 }

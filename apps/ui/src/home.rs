@@ -198,6 +198,7 @@ struct Home {
     results_scroll: gpui::ScrollHandle,
     quick_tab: usize,
     quick_recording: highlighter_host::recording::Status,
+    quick_sync: chrome::QuickSync,
     last_settings: Route,
     last_workspace: Route,
     return_to_settings: bool,
@@ -470,8 +471,9 @@ impl Home {
             let owner = hwnd as usize;
             updates::listen(w, RECORD_STATE_CHANGED, cx, move |home, cx| {
                 if home.current_route() == Route(0, 1) {
-                    home.refresh_quick_recording(owner as HWND);
-                    cx.notify();
+                    home.sync_quick_recording(owner, None, cx);
+                } else if home.page == 11 && let Some(page) = &home.video_page {
+                    page.update(cx, |page, cx| page.request_status(cx));
                 }
             });
         }
@@ -596,6 +598,7 @@ impl Home {
             results_scroll: gpui::ScrollHandle::new(),
             quick_tab: 0,
             quick_recording: Default::default(),
+            quick_sync: Default::default(),
             last_settings: Route(7, 0),
             last_workspace: Route(0, 0),
             return_to_settings: false,
@@ -758,6 +761,7 @@ impl Home {
             _ => return,
         };
         self.navigate(page, 0, w, cx);
+        if self.page != page { return; }
         if route == OPEN_RECORDED && let Some(page) = &self.video_page {
             page.update(cx, |page, cx| page.open_last_take(cx));
         }
@@ -768,6 +772,9 @@ impl Home {
     }
 
     fn close_video_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(video) = &self.video_page && video.read(cx).deleting() {
+            return !video.update(cx, |video, cx| video.can_leave(cx));
+        }
         if !self.editing_video(cx) { return false; }
         if let Some(p) = &self.video_page {
             p.update(cx, |p, cx| p.player_close(cx));
@@ -776,6 +783,13 @@ impl Home {
     }
 
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == 11 && page != 11
+            && let Some(video) = &self.video_page
+            && !video.update(cx, |video, cx| video.can_leave(cx))
+        {
+            cx.notify();
+            return;
+        }
         self.cancel_recording(w);
         self.picker.close();
         self.save_style_slider(w, cx);

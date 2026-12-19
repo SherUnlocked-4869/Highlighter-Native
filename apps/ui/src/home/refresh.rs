@@ -163,6 +163,13 @@ impl Home {
                         home.message = None;
                         cx.notify();
                     }
+                    if home.page == 11
+                        && let Some(video) = &home.video_page
+                    {
+                        video.update(cx, |video, cx| video.request_status(cx));
+                    } else if home.current_route() == Route(0, 1) {
+                        home.sync_quick_recording(owner, None, cx);
+                    }
                 }
                 if home.page == 2
                     && let Some(counts) = counts

@@ -2,16 +2,20 @@
 mod audio;
 mod editor;
 mod preflight;
+mod preview;
+mod projects;
+use projects::{AfterSave, Draft, ProjectJobs};
 mod recovery;
+mod status_sync;
 mod timeline;
 mod workbench;
 mod zoom;
 use super::*;
 use audio::{AudioAction, EditorAudio};
 use highlighter_host::{
-    home::RECORD_TOGGLE_PAUSE,
     home::{
-        RECORD_RECOVER, RECORD_RECOVERY_STATUS, RECORD_REGION, RECORD_SHOW_BAR, RECORD_START,
+        RECORD_PAUSE, RECORD_RECOVER, RECORD_RECOVERY_STATUS, RECORD_REGION, RECORD_RESUME,
+        RECORD_SHOW_BAR, RECORD_START,
         RECORD_START_WINDOW, RECORD_STATUS, RECORD_STOP,
     },
     recording as host_recording,
@@ -48,15 +52,15 @@ impl Drop for AnalysisCancel {
     }
 }
 struct PlayerState {
-    project_id: String,
+    target: host_recording::ProjectTarget,
     name: String,
-    path: String,
     duration_ms: u64,
     position_ms: u64,
     playing: bool,
     start_ms: u64,
     play_started: Option<Instant>,
     session: Option<host_recording::PlayerSession>,
+    preview: preview::Preview,
     image: Option<Arc<gpui::RenderImage>>,
     loading: bool,
     error: Option<String>,
@@ -66,10 +70,7 @@ struct PlayerState {
     pick_zoom: Option<usize>,
     preview_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     last_scrub: Option<Instant>,
-    baseline: Option<String>,
-    draft: bool,
-    dirty: Option<Instant>,
-    save_error: Option<&'static str>,
+    draft: Draft,
     dimensions: (u32, u32),
     audio: EditorAudio,
     annotations: Vec<host_recording::TextAnnotation>,
@@ -96,8 +97,7 @@ impl PlayerState {
     }
 
     fn changed(&mut self) {
-        self.dirty = Some(Instant::now());
-        self.save_error = None;
+        self.draft.changed();
     }
     fn plan(&self) -> host_recording::EditData {
         host_recording::EditData {
@@ -196,7 +196,7 @@ pub(super) struct Page {
     history_wait: motion::Waiting,
     probe_wait: motion::Waiting,
     settings_receipt: motion::Receipt,
-    rename: Option<(String, Entity<input::TextInput>)>,
+    rename: Option<(host_recording::ProjectTarget, Entity<input::TextInput>)>,
     recovering: bool,
     pending_recovery: usize,
     recovery_message: Option<String>,
@@ -204,13 +204,15 @@ pub(super) struct Page {
     project_thumbnails: HashMap<String, Option<Arc<gpui::Image>>>,
     project_thumb_tasks: HashMap<String, gpui::Task<()>>,
     project_refresh_task: Option<gpui::Task<()>>,
-    confirm_delete: Option<String>,
+    jobs: ProjectJobs,
+    confirm_delete: Option<(host_recording::ProjectTarget, [String; 2], bool)>,
     player: Option<PlayerState>,
     player_tick: Option<gpui::Task<()>>,
     probe_task: Option<gpui::Task<()>>,
     message: Option<String>,
     visible: bool,
-    poll_task: Option<gpui::Task<()>>,
+    status_sync: status_sync::StatusSync,
+    window: gpui::AnyWindowHandle,
     hit: Option<search::Highlight>,
     focus: FocusHandle,
     picker: filter_popup::Picker,
@@ -271,7 +273,7 @@ impl Page {
             picking_directory: false,
             status: idle_status(),
             status_known: false,
-            last_output: recording_settings::last_output(),
+            last_output: None,
             open_after_refresh: None,
             window_task: None,
             window_error: None,
@@ -290,13 +292,15 @@ impl Page {
             project_thumbnails: HashMap::new(),
             project_thumb_tasks: HashMap::new(),
             project_refresh_task: None,
+            jobs: Default::default(),
             confirm_delete: None,
             player: None,
             player_tick: None,
             probe_task: None,
             message: None,
             visible: false,
-            poll_task: None,
+            status_sync: status_sync::StatusSync::new(w, cx),
+            window: Window::window_handle(w),
             hit: None,
             focus: cx.focus_handle(),
             picker,
@@ -435,43 +439,27 @@ impl Page {
     }
 
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible {
+            self.status_known = false;
+        }
         self.visible = true;
-        self.refresh_status(cx);
+        self.status_sync.refresh_targets = true;
+        self.request_status(cx);
         cx.notify();
-        if !self.recovering {
-            self.recovering = Home::request_from(self.owner as HWND, RECORD_RECOVERY_STATUS)
-                == host_recording::RECOVERY_BUSY;
-        }
-        if !self.status.active() {
-            self.refresh_monitors(cx);
-            self.microphones = host_recording::microphones();
-            if self.mode == "window" {
-                self.refresh_windows(cx);
-            }
-            self.pending_recovery = host_recording::recovery_pending(&self.settings);
-            self.refresh_projects(cx);
-        }
         if self.player_tick.is_none()
             && let Some(p) = &self.player
         {
             self.player_seek_to(p.position_ms, cx);
             self.start_player_tick(w, cx);
         }
-        self.start_poll(w, cx);
     }
 
     pub(super) fn open_last_take(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.status.phase,
-            host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL
-        ) && self.status.error_code != host_recording::ERROR_INDEX
-        {
-            self.last_output = recording_settings::last_output();
-            // A global shortcut can start a new take while a different project
-            // is being edited. Never replace unsaved edits or cancel its export.
-            if self.player.is_none() {
-                self.open_after_refresh = self.last_output.clone();
-            }
+        // The route always follows show(). Resolve the path only from the
+        // fresh status snapshot, never from the previous recording.
+        if self.player.is_none() && self.probe_task.is_none() {
+            self.open_after_refresh = None;
+            self.status_sync.open_requested = true;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
@@ -485,94 +473,22 @@ impl Page {
         self.mic_check = None;
         self.mic_tick = None;
         self.probe_task = None;
-        self.player_save_edit(cx);
         self.visible = false;
         self.open_after_refresh = None;
-        self.poll_task = None;
+        self.status_sync.hide();
+        self.window_task = None;
         self.hit = None;
-        self.cancel_player_export();
-        if let Some(p) = self.player.as_mut() {
+        self.project_thumb_tasks.clear();
+        self.jobs.invalidate();
+        self.rename = None;
+        self.confirm_delete = None;
+        if let Some(mut p) = self.player.take() {
+            p.stop_preview(cx);
             p.clear_image(cx);
-        }
-        if let Some(p) = self.player.as_mut()
-            && p.save_error.is_some()
-        {
-            p.position_ms = player_position(p);
-            p.playing = false;
-            p.play_started = None;
-            p.session = None;
-            p.loading = false;
-            p.export_task = None;
-            p.export_cancel = None;
-            p.export_progress = None;
-            p.exporting = false;
-            p.pin_task = None;
-            p.idle_task = None;
-            p.idle_cancel = None;
-        } else {
-            self.player = None;
         }
         self.player_tick = None;
         cx.notify();
     }
-
-    fn cancel_player_export(&mut self) {
-        if let Some(cancel) = self
-            .player
-            .as_ref()
-            .and_then(|player| player.export_cancel.as_ref())
-        {
-            cancel.store(true, Ordering::Release);
-        }
-    }
-
-    fn start_poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.poll_task.is_some() {
-            return;
-        }
-        let task = cx.spawn_in(w, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                let alive = this.update_in(cx, |this, w, cx| {
-                    if !this.visible {
-                        return;
-                    }
-                    if this.recovering {
-                        let answer = Home::request_from(this.owner as HWND, RECORD_RECOVERY_STATUS);
-                        if answer != host_recording::RECOVERY_BUSY {
-                            this.recovery_finished(answer, cx);
-                        }
-                    }
-                    let was_active = this.status.active();
-                    this.refresh_status(cx);
-                    if was_active && !this.status.active() && this.status_known {
-                        if this.monitors.is_empty() {
-                            this.refresh_monitors(cx);
-                            this.microphones = host_recording::microphones();
-                            if this.mode == "window" {
-                                this.refresh_windows(cx);
-                            }
-                        }
-                        this.pending_recovery = host_recording::recovery_pending(&this.settings);
-                        this.refresh_projects(cx);
-                    }
-                    if let Some(path) = &this.open_after_refresh
-                        && let Some(i) = this.projects.iter().position(|p| p.path == *path)
-                    {
-                        this.open_after_refresh = None;
-                        this.player_open(i, false, w, cx);
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
-        self.poll_task = Some(task);
-    }
-
     pub(super) fn focus_hit(
         &mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>,
     ) -> Option<&'static str> {
@@ -635,57 +551,6 @@ impl Page {
         hint
     }
 
-    fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        let packed = if self.owner == 0 {
-            0
-        } else {
-            Home::request_from(self.owner as HWND, RECORD_STATUS)
-        };
-        if packed == 0 {
-            if self.status_known {
-                self.status_known = false;
-                cx.notify();
-            }
-            return;
-        }
-        let next = host_recording::unpack(packed);
-        if self.status_known && next == self.status {
-            return;
-        }
-        self.status = next;
-        self.status_known = true;
-        if self.status.active() {
-            self.mic_check = None;
-            self.mic_tick = None;
-            self.open_after_refresh = None;
-            self.probe_task = None;
-            if let Some(p) = self.player.as_mut() {
-                p.idle_cancel = None;
-                p.idle_task = None;
-            }
-            if let Some(player) = self.player.as_mut()
-                && player.playing
-            {
-                player.position_ms = player_position(player);
-                player.playing = false;
-                player.play_started = None;
-                player.session = None;
-                player.loading = false;
-            }
-        }
-        if matches!(
-            self.status.phase,
-            host_recording::PHASE_IDLE
-                | host_recording::PHASE_SAVED
-                | host_recording::PHASE_PARTIAL
-        ) {
-            if let Some(output) = recording_settings::last_output() {
-                self.last_output = Some(output);
-            }
-        }
-        cx.notify();
-    }
-
     fn require_idle(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.status.active() {
             return true;
@@ -699,13 +564,8 @@ impl Page {
         if !self.require_idle(cx) {
             return;
         }
-        self.monitors = host_recording::monitors();
-        if self.selected.is_empty()
-            && let [first] = self.monitors.as_slice()
-        {
-            self.selected = first.id.clone();
-        }
-        cx.notify();
+        self.status_sync.refresh_targets = true;
+        self.request_status(cx);
     }
 
     fn save_settings(&mut self, next: RecordingSettings, cx: &mut Context<Self>) {
@@ -824,10 +684,11 @@ impl Page {
     }
 
     fn choose_save_directory(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.picking_directory {
+        if self.picking_directory || self.recovering || self.status_sync.command_pending() {
             return;
         }
         self.picking_directory = true;
+        let visit = self.status_sync.visit;
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -850,6 +711,10 @@ impl Page {
             };
             let _ = this.update_in(cx, |this, _, cx| {
                 this.picking_directory = false;
+                if !this.visible || this.status_sync.visit != visit || this.recovering {
+                    cx.notify();
+                    return;
+                }
                 match choice {
                     Ok(Some(path)) => {
                         let mut next = this.settings.clone();
@@ -871,18 +736,24 @@ impl Page {
     }
 
     fn reset_save_directory(&mut self, cx: &mut Context<Self>) {
-        if self.settings.save_directory.is_empty() {
+        if self.settings.save_directory.is_empty() || self.recovering || self.status_sync.command_pending() {
             return;
         }
         let mut next = self.settings.clone();
         next.save_directory.clear();
         self.save_settings(next, cx);
-        self.refresh_outputs(cx);
+        if self.settings.save_directory.is_empty() {
+            self.refresh_outputs(cx);
+        }
     }
 
     fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
         self.recovery_message = None;
-        self.pending_recovery = host_recording::recovery_pending(&self.settings);
+        self.pending_recovery = 0;
+        self.status_sync.recovery_floor = 0;
+        self.open_after_refresh = None;
+        self.status_sync.open_requested = false;
+        self.request_status(cx);
         self.refresh_projects(cx);
     }
 
@@ -905,6 +776,9 @@ impl Page {
     }
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
+        if self.status_sync.command_pending() || !self.status_known || self.recovering {
+            return;
+        }
         if self.status.active() {
             self.message = Some("已有录制正在进行".to_owned());
             cx.notify();
@@ -954,31 +828,7 @@ impl Page {
             self.settings = next;
             RECORD_START
         };
-        let answer = Home::request_from(self.owner as HWND, command);
-        if answer == 0 {
-            self.refresh_status(cx);
-            self.message = Some(if self.status.active() {
-                "已有录制正在进行".to_owned()
-            } else if self.status.phase == host_recording::PHASE_ERROR
-                && self.status.error_code != 0
-            {
-                host_recording::error_key(self.status.error_code).to_owned()
-            } else if region {
-                "无法开始区域录制".to_owned()
-            } else {
-                "录制状态不可用".to_owned()
-            });
-        } else if region {
-            self.message = None;
-        } else {
-            self.message = None;
-            self.status = host_recording::Status {
-                phase: host_recording::PHASE_STARTING,
-                ..Default::default()
-            };
-            self.status_known = true;
-        }
-        cx.notify();
+        self.send_recording_command(command, cx);
     }
 
     fn stop_recording(&mut self, cx: &mut Context<Self>) {
@@ -990,75 +840,7 @@ impl Page {
         ) {
             return;
         }
-        let answer = Home::request_from(self.owner as HWND, RECORD_STOP);
-        if answer == 0 {
-            self.message = Some("录制状态不可用".to_owned());
-        } else {
-            self.status.phase = host_recording::PHASE_STOPPING;
-            self.message = None;
-        }
-        cx.notify();
-    }
-
-    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.status.phase,
-            host_recording::PHASE_RECORDING | host_recording::PHASE_PAUSED
-        ) {
-            return;
-        }
-        let answer = Home::request_from(self.owner as HWND, RECORD_TOGGLE_PAUSE);
-        if answer == 0 {
-            self.message = Some("录制状态不可用".to_owned());
-        } else {
-            self.status = host_recording::unpack(answer);
-            self.status_known = true;
-            self.message = None;
-        }
-        cx.notify();
-    }
-
-    fn refresh_projects(&mut self, cx: &mut Context<Self>) {
-        let settings = self.settings.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let projects = cx
-                .background_spawn(async move { host_recording::list_projects(&settings) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.project_refresh_task = None;
-                match projects {
-                    Ok(mut items) => {
-                        if let Some(p) = &mut this.player
-                            && let Some(fresh) =
-                                items.iter_mut().find(|item| item.id == p.project_id && item.path == p.path)
-                        {
-                            if let Some(old) = this.projects.iter().find(|item| item.id == p.project_id) {
-                                if old.modified_at > fresh.modified_at {
-                                    fresh.edits.clone_from(&old.edits);
-                                    fresh.modified_at = old.modified_at;
-                                }
-                                if audio::needs_probe(fresh) && old.duration_ms > 0
-                                    && fresh.session_id == old.session_id {
-                                    // Legacy metadata was probed only in this editor.
-                                    fresh.duration_ms = old.duration_ms;
-                                    audio::apply_probe(fresh, old.tracks.clone());
-                                }
-                            }
-                            // Recovered paths may change while a draft is open.
-                            // Refresh sources only, retaining all edits and mutes.
-                            p.audio.reload(fresh);
-                        }
-                        this.projects = items;
-                    }
-                    Err(message) => {
-                        this.open_after_refresh = None;
-                        this.message = Some(message.to_owned());
-                    }
-                }
-                cx.notify();
-            });
-        });
-        self.project_refresh_task = Some(task);
+        self.send_recording_command(RECORD_STOP, cx);
     }
 
     fn ensure_project_thumbnails(&mut self, indices: &[usize], cx: &mut Context<Self>) {
@@ -1108,84 +890,18 @@ impl Page {
         }
     }
 
-    fn player_seek_to(&mut self, position_ms: u64, cx: &mut Context<Self>) {
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        let audio = if player.playing {
-            let audio = player.audio.preview();
-            if audio.is_none() {
-                // Decode a still frame while waiting for consent, never start playback.
-                player.playing = false;
-                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-            }
-            audio
-        } else {
-            None
-        };
-        let position = player
-            .timeline
-            .locate(position_ms.min(player.duration_ms), player.playing);
-        player.session = None;
-        player.position_ms = position;
-        player.start_ms = position;
-        player.play_started = None;
-        // Keep this project's last complete frame until the new decoder
-        // publishes one. A seek or a clip boundary can take several ticks.
-        player.loading = true;
-        player.error = None;
-        let path = player.path.clone();
-        let seek = if player.playing {
-            position
-        } else {
-            position.min(player.duration_ms.saturating_sub(80))
-        };
-        let end = player
-            .timeline
-            .continuous_run()
-            .map_or(player.duration_ms, |(_, end)| end);
-        match host_recording::start_player(
-            &path,
-            seek,
-            12,
-            960,
-            player.playing,
-            end,
-            audio.as_ref(),
-            host_recording::PreviewEffects {
-                canvas: if player.pick_zoom.is_some() {
-                    Default::default()
-                } else {
-                    player.options.canvas
-                },
-                zooms: if player.pick_zoom.is_some() {
-                    &[]
-                } else {
-                    &player.options.zooms
-                },
-                clips: &player.timeline.clips,
-                dimensions: player.dimensions,
-            },
-        ) {
-            Ok(session) => player.session = Some(session),
-            Err(message) => {
-                player.clear_image(cx);
-                player.loading = false;
-                player.playing = false;
-                player.error = Some(message.to_owned());
-            }
-        }
-        cx.notify();
-    }
-
     fn player_open(&mut self, index: usize, play: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.status_sync.open_requested = false;
         self.open_after_refresh = None;
-        if self.player.is_some() {
+        if !self.visible || self.player.is_some() || self.probe_task.is_some() {
             return;
         }
-        let Some(project) = self.projects.get(index).cloned() else {
+        let Some(project) = self.projects.get(index) else {
             return;
         };
+        if self.jobs.busy(&project.id) {
+            return;
+        }
         if project.missing || project.removed {
             self.message = Some("录制文件已缺失".to_owned());
             cx.notify();
@@ -1196,38 +912,53 @@ impl Page {
         if !self.recovering {
             self.recovery_message = None;
         }
-        self.cancel_player_export();
-        self.player = None;
-        self.player_tick = None;
         self.message = None;
         self.confirm_delete = None;
-        self.probe_task = None;
-        if !audio::needs_probe(&project) {
-            self.load_project(project, play, w, cx);
-            return;
-        }
+        let target = project.target();
+        let mut probe = host_recording::Project {
+            path: project.path.clone(),
+            duration_ms: project.duration_ms,
+            status: project.status.clone(),
+            tracks: project.tracks.clone(),
+            captured_tracks: project.captured_tracks,
+            system_track: project.system_track.clone(),
+            microphone_track: project.microphone_track.clone(),
+            ..Default::default()
+        };
         self.probe_task = Some(cx.spawn_in(w, async move |this, cx| {
-            let path = project.path.clone();
-            let result = cx
-                .background_spawn(async move { host_recording::media_info(&path) })
-                .await;
+            let result = cx.background_spawn(async move {
+                if audio::needs_probe(&probe) {
+                    let (duration, tracks) = host_recording::media_info(&probe.path)?;
+                    probe.duration_ms = duration;
+                    audio::apply_probe(&mut probe, tracks);
+                }
+                let split = probe.split_available();
+                Ok::<_, &'static str>((probe, split))
+            }).await;
             let _ = this.update_in(cx, |this, w, cx| {
                 this.probe_task = None;
+                cx.notify();
+                if !this.visible || this.player.is_some() || this.status.active() || this.jobs.busy(&target.id) {
+                    return;
+                }
                 let Some(item) = this.projects.iter_mut().find(|p| {
-                    p.id == project.id && p.path == project.path && !p.removed && !p.missing
+                    target.matches(p) && !p.removed && !p.missing
                 }) else {
                     return;
                 };
                 match result {
-                    Ok((duration, tracks)) => {
-                        item.duration_ms = duration;
-                        audio::apply_probe(item, tracks);
+                    Ok((probe, split)) => {
+                        if item.system_track != probe.system_track || item.microphone_track != probe.microphone_track {
+                            this.message = Some("项目已变更，请重新打开后编辑".into());
+                            return;
+                        }
+                        item.duration_ms = probe.duration_ms;
+                        item.tracks = probe.tracks;
                         let item = item.clone();
-                        this.load_project(item, play, w, cx);
+                        this.load_project(item, split, play, w, cx);
                     }
                     Err(message) => this.message = Some(message.into()),
                 }
-                cx.notify();
             });
         }));
         cx.notify();
@@ -1236,6 +967,7 @@ impl Page {
     fn load_project(
         &mut self,
         project: host_recording::Project,
+        split: bool,
         play: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -1249,7 +981,7 @@ impl Page {
             .map(|p| p.options.clone())
             .filter(|o| o.valid() && o.zooms.iter().all(|z| z.end <= duration_ms))
             .unwrap_or_default();
-        let audio = EditorAudio::new(&project, plan.as_ref());
+        let audio = EditorAudio::new(&project, plan.as_ref(), split);
         let annotations = plan
             .as_ref()
             .map(|plan| plan.annotations.clone())
@@ -1266,15 +998,16 @@ impl Page {
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.rename = None;
         self.player = Some(PlayerState {
-            project_id: project.id,
+            target: project.target(),
+            draft: Draft::new(&project),
             name: project.name,
-            path: project.path,
             duration_ms,
             position_ms: 0,
             playing: play && !self.status.active() && !timeline.clips.is_empty(),
             start_ms: 0,
             play_started: None,
             session: None,
+            preview: Default::default(),
             image: None,
             loading: true,
             error: None,
@@ -1284,15 +1017,6 @@ impl Page {
             pick_zoom: None,
             preview_bounds: Rc::new(RefCell::new(None)),
             last_scrub: None,
-            baseline: project
-                .edits
-                .iter()
-                .rev()
-                .find(|e| e.kind == "trim-audio")
-                .map(|e| e.id.clone()),
-            draft: false,
-            dirty: None,
-            save_error: None,
             dimensions: (project.width, project.height),
             audio,
             annotations,
@@ -1332,7 +1056,8 @@ impl Page {
                         .player
                         .as_ref()
                         .filter(|p| !p.timeline.dragging())
-                        .and_then(|p| p.dirty)
+                        .filter(|p| p.draft.error.is_none())
+                        .and_then(|p| p.draft.dirty)
                         .is_some_and(|time| time.elapsed() >= Duration::from_millis(850))
                     {
                         this.player_save_edit(cx);
@@ -1397,7 +1122,7 @@ impl Page {
                         }
                     }
                     if ended {
-                        player.session = None;
+                        player.stop_preview(cx);
                     }
                     cx.notify();
                     true
@@ -1520,8 +1245,8 @@ impl Page {
         p.idle_cancel = Some(AnalysisCancel(cancel.clone()));
         p.idle_note = None;
         p.idle_suggestions.clear();
-        let path = p.path.clone();
-        let id = p.project_id.clone();
+        let path = p.target.path.clone();
+        let id = p.target.id.clone();
         let duration = p.duration_ms;
         let before = p.timeline.clips.clone();
         p.idle_task = Some(cx.spawn(async move |this, cx| {
@@ -1532,7 +1257,7 @@ impl Page {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(p) = this.player.as_mut().filter(|p| p.project_id == id) else {
+                let Some(p) = this.player.as_mut().filter(|p| p.target.id == id) else {
                     return;
                 };
                 if !p
@@ -1575,44 +1300,10 @@ impl Page {
         }));
         cx.notify();
     }
-
-    fn player_save_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.player.as_mut() else {
-            return;
-        };
-        if p.dirty.take().is_none() {
-            return;
-        }
-        match host_recording::save_project_edit_plan(
-            &p.project_id,
-            p.duration_ms,
-            &p.plan(),
-            p.baseline.as_deref(),
-            p.draft,
-        ) {
-            Ok(edit) => {
-                p.baseline = Some(edit.id.clone());
-                p.save_error = None;
-                if let Some(project) = self
-                    .projects
-                    .iter_mut()
-                    .find(|project| project.id == p.project_id)
-                {
-                    if p.draft && project.edits.last().is_some_and(|e| e.kind == "trim-audio") {
-                        project.edits.pop();
-                    }
-                    project.modified_at = edit.created_at;
-                    project.edits.push(edit);
-                }
-                p.draft = true;
-            }
-            Err(message) => p.save_error = Some(message),
-        }
-        cx.notify();
-    }
-
     fn player_start_export(&mut self, confirmed: bool, cx: &mut Context<Self>) {
-        self.player_save_edit(cx);
+        if self.defer_save(AfterSave::Export(confirmed), cx) {
+            return;
+        }
         let Some(player) = self.player.as_mut() else {
             return;
         };
@@ -1638,41 +1329,56 @@ impl Page {
         let original_mix = audio.allow_original ||
             (player.options.format != "gif" && player.audio.route == host_recording::AudioRoute::Fallback);
         player.export_note = original_mix.then(|| tr("本次导出使用原片混音").to_owned());
-        let path = player.path.clone();
+        let path = player.target.path.clone();
         let plan = player.plan();
         let duration = player.duration_ms;
         let dimensions = player.dimensions;
-        let project_id = player.project_id.clone();
-        let export_id = project_id.clone();
+        let target = player.target.clone();
+        let export_id = target.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let result = host_recording::export_project(
                         &path, duration, &plan, dimensions, &audio, cancel, progress,
                     );
-                    if let Ok(file) = &result {
-                        let _ = host_recording::remember_export(&export_id, file);
-                    }
-                    result
+                    result.map(|file| {
+                        let warning = host_recording::remember_export(&export_id, &file).err();
+                        (file, warning)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(player) = this.player.as_mut()
-                    && player.project_id == project_id
+                    && player.target == target && this.visible
                 {
                     player.exporting = false;
+                    if this.message.as_deref() == Some("请等待导出完成或先取消导出") {
+                        this.message = None;
+                    }
                     player.export_cancel = None;
                     player.export_progress = None;
                     player.export_note = Some(match result {
-                        Ok(output) => {
+                        Ok((output, warning)) => {
                             player.output = output.to_string_lossy().into_owned();
-                            if let Some(p) = this.projects.iter_mut().find(|p| p.id == project_id) {
+                            if let Some(p) = this.projects.iter_mut().find(|p| target.matches(p)) {
                                 p.last_export.clone_from(&player.output);
                             }
                             let note = if original_mix { "已用原片混音导出" } else { "已导出" };
-                            format!("{} · {}", tr(note), output.display())
+                            let mut text = format!("{} · {}", tr(note), output.display());
+                            if let Some(warning) = warning {
+                                text.push_str(&format!(" · {}", tr(warning)));
+                            }
+                            text
                         }
-                        Err(message) => message.to_owned(),
+                        Err(message) => {
+                            if message == host_recording::MIX_CONFIRMATION {
+                                player.audio.split = false;
+                                player.audio.reset();
+                                player.audio.prompt = Some(AudioAction::Export);
+                                this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                            }
+                            message.to_owned()
+                        }
                     });
                 }
                 cx.notify();
@@ -1683,7 +1389,6 @@ impl Page {
         }
         cx.notify();
     }
-
     fn player_cancel_export(&mut self, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_ref()
             && let Some(cancel) = player.export_cancel.as_ref()
@@ -1704,7 +1409,7 @@ impl Page {
                 player.position_ms = position;
                 player.playing = false;
                 player.play_started = None;
-                player.session = None;
+                player.stop_preview(cx);
                 player.loading = false;
             }
             if pending {
@@ -1735,140 +1440,11 @@ impl Page {
         self.player_seek_to(target, cx);
     }
 
-    pub(super) fn player_close(&mut self, cx: &mut Context<Self>) {
-        self.player_save_edit(cx);
-        if let Some(error) = self.player.as_ref().and_then(|p| p.save_error) {
-            self.message = Some(error.into());
-            cx.notify();
-            return;
-        }
-        self.cancel_player_export();
-        if let Some(p) = self.player.as_mut() {
-            p.clear_image(cx);
-        }
-        self.player = None;
-        self.player_tick = None;
-        self.message = None;
-        self.rename = None;
-        cx.emit(EditorChanged);
-        self.hit = Some(search::Highlight::new("录制项目", Some(&self.scroll), cx));
-        cx.notify();
-    }
-
-    fn save_rename(&mut self, cx: &mut Context<Self>) {
-        let Some((id, field)) = &self.rename else {
-            return;
-        };
-        if field.read(cx).composing() {
-            return;
-        }
-        let name = field.read(cx).query().trim().to_owned();
-        match host_recording::rename_project(id, &name) {
-            Ok(()) => {
-                if let Some(p) = self.player.as_mut().filter(|p| &p.project_id == id) {
-                    p.name.clone_from(&name);
-                    p.error = None;
-                }
-                if let Some(p) = self.projects.iter_mut().find(|p| &p.id == id) {
-                    p.name = name;
-                }
-                self.rename = None;
-                self.message = None;
-                self.refresh_projects(cx);
-            }
-            Err(e) => {
-                if let Some(p) = self.player.as_mut() {
-                    p.error = Some(e.into());
-                } else {
-                    self.message = Some(e.into());
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn play_project(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.player_open(index, false, w, cx);
-    }
-    fn reveal_project(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(project) = self.projects.get(index) else {
-            return;
-        };
-        self.message = host_recording::locate_project(&project.id)
-            .err()
-            .map(str::to_owned);
-        cx.notify();
-    }
-    fn set_project_removed(&mut self, index: usize, removed: bool, cx: &mut Context<Self>) {
-        let Some(project) = self.projects.get(index) else {
-            return;
-        };
-        let update = if removed {
-            host_recording::remove_project
-        } else {
-            host_recording::restore_project
-        };
-        match update(&project.id) {
-            Ok(()) => {
-                self.message = None;
-                self.confirm_delete = None;
-                self.refresh_projects(cx);
-            }
-            Err(message) => self.message = Some(message.to_owned()),
-        }
-        cx.notify();
-    }
-    fn delete_project(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(project) = self.projects.get(index) else {
-            return;
-        };
-        let id = project.id.clone();
-        if self.confirm_delete.as_deref() != Some(id.as_str()) {
-            self.confirm_delete = Some(id);
-            cx.notify();
-            return;
-        }
-        self.confirm_delete = None;
-        match host_recording::delete_project_media(&id) {
-            Ok(()) => {
-                self.message = None;
-                self.recovery_message = Some("已删除录制素材".to_owned());
-                if self
-                    .player
-                    .as_ref()
-                    .is_some_and(|player| player.project_id == id)
-                {
-                    self.cancel_player_export();
-                    if let Some(p) = self.player.as_mut() {
-                        p.clear_image(cx);
-                    }
-                    self.player = None;
-                    self.player_tick = None;
-                    cx.emit(EditorChanged);
-                }
-                self.pending_recovery = host_recording::recovery_pending(&self.settings);
-                self.refresh_projects(cx);
-            }
-            Err(message) => self.message = Some(message.to_owned()),
-        }
-        cx.notify();
-    }
-
     fn show_bar(&mut self, cx: &mut Context<Self>) {
         if !self.status.active() {
             return;
         }
-        let answer = Home::request_from(self.owner as HWND, RECORD_SHOW_BAR);
-        self.message = (answer == 0).then(|| "录制状态不可用".to_owned());
-        cx.notify();
-    }
-
-    fn open_directory(&mut self, cx: &mut Context<Self>) {
-        match host_recording::open_output_dir(&self.settings) {
-            Ok(()) => self.message = None,
-            Err(message) => self.message = Some(message.to_owned()),
-        }
-        cx.notify();
+        self.send_recording_command(RECORD_SHOW_BAR, cx);
     }
 
     fn spot(&self, label: &str, row: Div) -> Div {
@@ -1945,12 +1521,12 @@ impl Render for Page {
                 | host_recording::PHASE_PAUSED
         );
         let (state_text, state_color) = match self.status.phase {
+            _ if !self.status_known => (tr("录制状态不可用"), 0x637486),
             host_recording::PHASE_STARTING => (tr("准备中"), 0xb56a00),
             host_recording::PHASE_RECORDING => (tr("录制中"), 0x2e7d51),
             host_recording::PHASE_PAUSED => (tr("已暂停"), 0xb56a00),
             host_recording::PHASE_STOPPING => (tr("正在停止"), 0xb56a00),
             host_recording::PHASE_ERROR => (tr("录制失败"), 0xb42318),
-            _ if !self.status_known => (tr("录制状态不可用"), 0x637486),
             host_recording::PHASE_SAVED => (tr("录制已保存"), 0x2e7d51),
             host_recording::PHASE_PARTIAL => (tr("录制中断，已保存部分视频"), 0xb56a00),
             phase => (tr(host_recording::result_label(phase)), 0x637486),
@@ -1959,6 +1535,7 @@ impl Render for Page {
             self.last_output.as_deref() == Some(p.path.as_str()) && !p.session_id.is_empty()
         });
         let detail = match self.status.phase {
+            _ if !self.status_known => state_text.to_owned(),
             host_recording::PHASE_STARTING if self.status.countdown_secs > 0 => {
                 platform_win::tr_format!(
                     "倒计时 {n} 秒",
@@ -2034,7 +1611,7 @@ impl Render for Page {
             control("record-stopping", "正在停止录制...", false)
                 .w(px(118.))
                 .opacity(0.6)
-        } else if !target_ready || !self.status_known || self.recovering {
+        } else if !target_ready || !self.status_known || self.recovering || self.status_sync.command_pending() {
             control("record-start", start_label, false)
                 .w(px(112.))
                 .opacity(0.55)
@@ -2050,13 +1627,13 @@ impl Render for Page {
                 control("record-pause", "暂停录制", false)
                     .tab_index(0)
                     .w(px(92.))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.send_recording_command(RECORD_PAUSE, cx))),
             ),
             host_recording::PHASE_PAUSED if self.status.error_code == 0 => Some(
                 control("record-resume", "继续录制", true)
                     .tab_index(0)
                     .w(px(92.))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.send_recording_command(RECORD_RESUME, cx))),
             ),
             _ => None,
         };
@@ -2120,7 +1697,7 @@ impl Render for Page {
                     )
                 }),
         );
-        let status_group = (!self.status_known || self.status.phase != host_recording::PHASE_IDLE)
+        let status_group = (self.status_sync.timed_out() || self.status.phase != host_recording::PHASE_IDLE)
             .then(|| {
                 toolbar::group()
                     .gap(px(4.))
@@ -2132,6 +1709,11 @@ impl Render for Page {
                             .child(state_text),
                     )
                     .when(detail != state_text, |row| row.child(note(detail)))
+                    .when(self.status_sync.timed_out(), |row| {
+                        row.child(control("record-retry", "重试", false)
+                            .tab_index(0)
+                            .on_click(cx.listener(|this, _, _, cx| this.request_status(cx))))
+                    })
                     .when_some(audio_line, |row, text| row.child(note(text)))
                     .when_some(audio_warning, |row, text| {
                         row.child(note(text).text_color(rgb(0xb56a00)))

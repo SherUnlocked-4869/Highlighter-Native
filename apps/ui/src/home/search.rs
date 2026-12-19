@@ -472,6 +472,7 @@ impl Home {
             return;
         }
         self.navigate(page, tab, w, cx);
+        if self.page != page { return; }
         if page == 4 && !matches!(name, "启用翻译" | "启用 AI" | "模型与翻译") {
             if let Some(models) = &self.models {
                 let scroll = self.extra_scroll[0].clone();
