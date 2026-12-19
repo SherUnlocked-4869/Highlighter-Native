@@ -67,28 +67,23 @@ pub(super) fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 // Clipboard originals can outlive their index entry after an interrupted
-// cleanup. Only include ids referenced by the current HLNCLP01 generation.
+// cleanup. Include both available and isolated IDs from the committed index.
 fn clipboard(dir: &Path, cancel: &AtomicBool) -> io::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     let path = dir.join("records.bin");
     if !path.try_exists()? {
+        clipboard_index::ensure_empty(dir)?;
         return Ok(names);
     }
-    let data = read(&path, 16 + 65_535 * 17 + 8192)?;
+    let data = read(&path, clipboard_index::MAX_BYTES as u64 + 8192)?;
     let blob = preferences::Blob::transform(&data, false)?;
-    let bytes = blob.data();
-    if bytes.len() < 16 || &bytes[..8] != b"HLNCLP01" || (bytes.len() - 16) % 17 != 0 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let last = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-    for row in bytes[16..].chunks_exact(17) {
+    let (_, rows) = clipboard_index::decode(blob.data())?;
+    for row in rows {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let id = u64::from_le_bytes(row[..8].try_into().unwrap());
-        if id == 0 || id > last || row[16] > 1 || !names.insert(format!("{id:016x}.dat")) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let id = row.id;
+        names.insert(format!("{id:016x}.dat"));
         let thumb = format!("{id:016x}.thumb");
         if dir.join(&thumb).try_exists()? {
             names.insert(thumb);
@@ -182,7 +177,13 @@ impl Library {
         let hold = lock(&dir).map_err(|_| SOURCE)?;
         let files = list(module, &dir, &prefix, cancel);
         checkpoint(cancel)?;
-        let files = files.map_err(|_| SOURCE)?;
+        let files = files.map_err(|_| {
+            if module == Module::Clipboard {
+                "剪贴板历史备份未完成。请检查索引、隔离原件和目录权限后重试。"
+            } else {
+                SOURCE
+            }
+        })?;
         Ok(Some(Self {
             module,
             dir,
@@ -361,4 +362,71 @@ impl Drop for Stage {
             }
         }
     }
+}
+
+#[test]
+fn clipboard_backup_restores_isolated_originals_and_refuses_missing_files() {
+    struct Sample(PathBuf);
+    impl Drop for Sample {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join(format!(".tmp-clipboard-backup-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let sample = Sample(root);
+    let module = Module::Clipboard;
+    let source = sample.0.join(module.folder());
+    fs::create_dir(&source).unwrap();
+    let mut index = clipboard_index::V2.to_vec();
+    index.extend_from_slice(&3u64.to_le_bytes());
+    for (id, flags) in [(1u64, 0), (2, 3)] {
+        index.extend_from_slice(&id.to_le_bytes());
+        index.extend_from_slice(&1u64.to_le_bytes());
+        index.push(flags);
+    }
+    let sealed = preferences::Blob::transform(&index, true).unwrap();
+    fs::write(source.join("records.bin"), sealed.data()).unwrap();
+    for id in 1..=3 {
+        fs::write(source.join(format!("{id:016x}.dat")), [id as u8]).unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    let collect = || Library::collect(module, source.clone(), String::new(), &cancel);
+    let library = collect().unwrap().unwrap();
+    let mut info = Manifest {
+        format: FORMAT,
+        version: "test".to_owned(),
+        modules: vec![module],
+        external: false,
+        files: Vec::new(),
+        settings: None,
+    };
+    library
+        .copy(
+            |_, _, path, stamp| stream(path, stamp, None, None, &cancel),
+            &mut info.files,
+            &cancel,
+        )
+        .unwrap();
+    info.validate().unwrap();
+    let mut dest = Stage::new(sample.0.join("restored"), true).unwrap();
+    info.transfer(&sample.0, Some(&mut dest), &cancel).unwrap();
+    let restored = dest.root.join(module.folder());
+    assert_eq!(
+        fs::read(restored.join("records.bin")).unwrap(),
+        sealed.data()
+    );
+    assert_eq!(
+        fs::read(restored.join("0000000000000002.dat")).unwrap(),
+        [2]
+    );
+    assert!(!restored.join("0000000000000003.dat").exists());
+    fs::remove_file(source.join("0000000000000002.dat")).unwrap();
+    assert!(matches!(collect(), Err(reason) if reason.contains("剪贴板历史备份未完成")));
+    fs::remove_file(source.join("records.bin")).unwrap();
+    assert!(collect().is_err());
 }

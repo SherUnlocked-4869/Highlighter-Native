@@ -113,35 +113,14 @@ pub(super) fn start(cx: &mut Context<Panel>, persistent: bool) -> io::Result<Tas
     Ok(cx.spawn(async move |panel, cx| {
         while let Ok(event) = inbox.recv().await {
             if let Event::Ready(archive) = event {
-                let _ =
-                    panel.update(cx, |this, cx| {
-                        if this.session {
-                            let failed = matches!(archive, Some(Err(_)));
-                            if let Some(Ok(history::archive::Loaded(history, writer, failures))) =
-                                archive
-                            {
-                                if this.history.len() == 0 {
-                                    this.history = history;
-                                    let observer =
-                                        cx.spawn(async move |panel, cx| {
-                                            while failures.recv().await.is_ok() {
-                                                if panel.update(cx,|panel,cx|{
-                                            panel.status="本地历史写入失败，当前更改仅保留在内存中";
-                                            cx.notify();
-                                        }).is_err(){break}
-                                            }
-                                        });
-                                    this.archive = Some((writer, observer));
-                                    this.refresh(None, cx);
-                                }
-                            }
-                            this.watch_options(cx);
-                            if failed {
-                                this.status = "无法读取已保存的历史，保留原文件，仅在内存中记录";
-                                cx.notify();
-                            }
+                let _ = panel.update(cx, |this, cx| {
+                    if this.session {
+                        if let Some(loaded) = archive {
+                            this.attach_archive(loaded, cx);
                         }
-                    });
+                        this.watch_options(cx);
+                    }
+                });
                 continue;
             }
             let Event::Offer(mut incoming) = event else {
@@ -165,6 +144,98 @@ pub(super) fn start(cx: &mut Context<Panel>, persistent: bool) -> io::Result<Tas
 }
 
 impl Panel {
+    fn attach_archive(
+        &mut self,
+        loaded: io::Result<history::archive::Loaded>,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive_unavailable = true;
+        cx.notify();
+        let Ok(history::archive::Loaded(mut history, writer, changes)) = loaded else {
+            return;
+        };
+        if !history.adopt_session(&mut self.history) {
+            return;
+        }
+        self.archive_unavailable = false;
+        self.dismiss_preview(cx);
+        self.selected = None;
+        self.recent = None;
+        self.detail_scroll = None;
+        self.scan = search::Scan::default();
+        self.history = history;
+        let observer = cx.spawn(async move |panel, cx| {
+            while changes.recv().await.is_ok() {
+                if panel
+                    .update(cx, |panel, cx| {
+                        if panel.history.collect_failures()
+                            || panel
+                                .archive
+                                .as_ref()
+                                .is_some_and(|(writer, _)| writer.isolation_changed(&panel.history))
+                        {
+                            panel.refresh(panel.selected, cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.archive = Some((writer, observer));
+        self.refresh(None, cx);
+    }
+
+    pub(super) fn retry_archive(&mut self, cx: &mut Context<Self>) {
+        if self.repairing || self.managing || self.publishing || self.pending_copy.is_some() {
+            return;
+        }
+        self.repairing = true;
+        cx.notify();
+        if let Some((writer, _)) = &self.archive {
+            let repair = writer.repair(&self.history);
+            cx.spawn(async move |panel, cx| {
+                let fixed = cx.background_spawn(async move { repair() }).await;
+                let _ = panel.update(cx, |this, cx| {
+                    this.repairing = false;
+                    let restored = this.history.restore(fixed);
+                    if restored > 0 {
+                        this.status = locale::pick(
+                            "已恢复可读取的记录",
+                            "Readable items restored",
+                            "已恢復可讀取的記錄",
+                        );
+                    } else if this.history.anomalies() > 0 {
+                        this.status = locale::pick(
+                            "无法修复，请检查原件和容量",
+                            "Check originals and capacity",
+                            "無法修復，請檢查原件和容量",
+                        );
+                    }
+                    // Also retry a failed commit even when no original changed.
+                    this.refresh(this.selected, cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else if self.archive_unavailable {
+            cx.spawn(async move |panel, cx| {
+                let result = cx
+                    .background_spawn(async { history::archive::load() })
+                    .await;
+                let _ = panel.update(cx, |this, cx| {
+                    this.repairing = false;
+                    this.attach_archive(result, cx);
+                });
+            })
+            .detach();
+        } else {
+            self.repairing = false;
+        }
+    }
+
     fn accept_offer(
         &mut self,
         incoming: Result<Arrival, &'static str>,

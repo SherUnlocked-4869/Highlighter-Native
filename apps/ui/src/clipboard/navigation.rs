@@ -9,6 +9,7 @@ pub(super) enum Stop {
     Listen,
     Close,
     PinnedJump,
+    Repair,
     Refresh,
     Search,
     Category,
@@ -39,7 +40,7 @@ impl Navigation {
     pub(super) fn new(search: FocusHandle, palette: Palette, cx: &mut Context<Panel>) -> Self {
         use Stop::*;
         let handles = [
-            Listen, Close, PinnedJump, Refresh, Search, Category, Pinned, Recent, History,
+            Listen, Close, PinnedJump, Repair, Refresh, Search, Category, Pinned, Recent, History,
             Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin,
             Remove, Clear,
         ]
@@ -312,6 +313,7 @@ fn keyboard_a_clipboard_actions_categories_and_preview_pages() {
         Stop::Listen,
         Stop::Close,
         Stop::PinnedJump,
+        Stop::Repair,
         Stop::Refresh,
         Stop::Category,
         Stop::Pinned,

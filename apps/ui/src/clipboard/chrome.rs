@@ -54,8 +54,34 @@ impl Panel {
         let p = self.nav.palette;
         let recording = self.recording.is_some();
         let revision = self.intent;
+        let anomalies = self.history.anomalies();
+        let available = self.history.len();
+        let write_failed =
+            self.history.disk.load(std::sync::atomic::Ordering::Relaxed) == usize::MAX;
+        let retry = self.archive_unavailable || write_failed || anomalies != 0;
         let status = if self.confirming {
             tr("再次清空以确认，置顶条目会保留").to_owned()
+        } else if self.archive_unavailable {
+            tr_format!(
+                "仅内存 · {available} 条 · 原库无法读取",
+                "Memory only · {available} items · Archive unavailable",
+                "僅記憶體 · {available} 筆 · 原庫無法讀取"
+            )
+        } else if retry {
+            let counts = tr_format!(
+                "可用 {available} · 异常 {anomalies}",
+                "{available} available · {anomalies} failed",
+                "可用 {available} · 異常 {anomalies}"
+            );
+            if write_failed {
+                tr_format!(
+                    "写入失败，仅内存 · {counts}",
+                    "Save failed, memory only · {counts}",
+                    "寫入失敗，僅記憶體 · {counts}"
+                )
+            } else {
+                format!("{counts} · {}", self.image_status())
+            }
         } else if self.session
             && matches!(
                 self.status,
@@ -119,7 +145,26 @@ impl Panel {
             );
         let indicator = if recording { p.positive } else { p.muted };
         let rail = panel_chrome::status(p, "clipboard-status", indicator, status)
-            .when(capacity::offer_pinned_filter(self), |rail| {
+            .when(retry, |rail| {
+                let label = if self.repairing {
+                    locale::pick("重试中…", "Retrying…", "重試中…")
+                } else if anomalies != 0 {
+                    locale::pick("尝试修复", "Repair", "嘗試修復")
+                } else {
+                    locale::pick("重试", "Retry", "重試")
+                };
+                rail.child(
+                    quiet(p, self.nav.button(Stop::Repair, "repair", label, false))
+                        .flex_none()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            if this.nav.focused(w) == Some(Stop::Repair) {
+                                w.focus(this.nav.handle(Stop::Refresh), cx);
+                            }
+                            this.retry_archive(cx);
+                        })),
+                )
+            })
+            .when(!retry && capacity::offer_pinned_filter(self), |rail| {
                 const HINT: &str = "置顶记录可能占用预算，点击仅显示置顶记录";
                 rail.child(
                     quiet(

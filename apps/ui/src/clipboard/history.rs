@@ -10,7 +10,7 @@ use highlighter_host::home::{ClipboardLimits, ClipboardStorage};
 #[cfg(test)]
 const MAX_ITEMS: usize = 500;
 // Bound index size independently of the user-selected limit on ordinary rows.
-const MAX_INDEX: usize = 65_535;
+const MAX_INDEX: usize = highlighter_host::settings::data::clipboard_index::MAX_ROWS;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_PIXELS: usize = 64 * 1024 * 1024;
 const MAX_OCR_BYTES: usize = 256 * 1024;
@@ -452,6 +452,8 @@ impl Item {
 #[derive(Default)]
 pub(super) struct History {
     items: Vec<Item>,
+    isolated: Vec<archive::Meta>,
+    notify: Option<archive::Notify>,
     // At most the active page window (150 IDs), never the entire archive.
     grid_slots: std::collections::HashMap<usize, AtomicUsize>,
     limits: ClipboardLimits,
@@ -540,6 +542,7 @@ impl History {
         (1usize << 32) | (pins << 16) | (self.items.len() - pins)
     }
     pub(super) fn apply_limits(&mut self, limits: ClipboardLimits) -> bool {
+        let changed = self.collect_failures();
         self.limits = limits;
         let now = archive::now();
         let age = limits.days * 86400;
@@ -574,7 +577,7 @@ impl History {
             false
         });
         self.next_expiration = next;
-        self.items.len() != before
+        changed || self.items.len() != before
     }
     pub(super) fn expire(&mut self) -> bool {
         self.next_expiration <= archive::now() && self.apply_limits(self.limits)
@@ -584,16 +587,16 @@ impl History {
             // A duplicate may be copied from a different application. Unknown
             // provenance must clear the prior association, even in the same second.
             item.source = source;
-            if !persistent {
+            let Some(notify) = self.notify.as_ref().filter(|_| persistent) else {
                 return;
-            }
+            };
             if matches!(item.content, Content::Text(_) | Content::Files(_)) {
-                if archive::Record::offload(item, None).is_some() {
+                if archive::Record::offload(item, None, notify).is_some() {
                     self.saved_revision = self.saved_revision.wrapping_add(1);
                 }
             }
             if let Content::Image(image) = &item.content
-                && let Some(photo) = archive::Photo::new(id, image)
+                && let Some(photo) = archive::Photo::new(id, image, notify)
             {
                 item.content = Content::Archived(photo);
                 if let Some(tile) = item.thumbnail.0.as_mut() {
@@ -765,6 +768,7 @@ impl History {
         self.clear_scope(false);
     }
     pub(super) fn clear_scope(&mut self, all: bool) {
+        self.collect_failures();
         let start = if all {
             0
         } else {
@@ -839,6 +843,7 @@ impl History {
         full: &'static str,
         filter: Option<(&str, Category)>,
     ) -> Result<usize, &'static str> {
+        self.collect_failures();
         // The same duplicate supplies both its pin and its recognition result.
         // Verify pixel equality only once, before mutating the history.
         let existing = self.duplicate(&incoming);
@@ -883,9 +888,10 @@ impl History {
             })
             .map(|v| v.cost)
             .sum();
-        let max_items =
-            MAX_INDEX.min(self.limits.ordinary + self.items.partition_point(|item| item.pinned));
-        if self.items.len() >= max_items && self.items.iter().all(&kept)
+        let max_items = (MAX_INDEX - self.isolated.len())
+            .min(self.limits.ordinary + self.items.partition_point(|item| item.pinned));
+        if self.next >= usize::MAX / 2
+            || self.items.len() >= max_items && self.items.iter().all(&kept)
             || incoming.cost > limit.saturating_sub(reserved)
             || incoming.cost > total_limit.saturating_sub(protected)
         {

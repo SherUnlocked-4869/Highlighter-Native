@@ -2,6 +2,7 @@
 //! published only after all selected files have been copied and flushed.
 use super::*;
 pub mod backup;
+pub mod clipboard_index;
 mod profile;
 use std::{
     ffi::OsString,

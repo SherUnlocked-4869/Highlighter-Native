@@ -34,6 +34,7 @@ pub(crate) struct Photo {
     id: usize,
     key: Identity,
     backing: Arc<Mutex<Backing>>,
+    pub(super) fault: Fault,
 }
 impl PartialEq for Photo {
     fn eq(&self, other: &Self) -> bool {
@@ -51,7 +52,11 @@ impl Photo {
         key[16..].copy_from_slice(&self.key.digest);
         key
     }
-    pub(in crate::clipboard) fn new(id: usize, image: &Bitmap) -> Option<Self> {
+    pub(in crate::clipboard::history) fn new(
+        id: usize,
+        image: &Bitmap,
+        notify: &Notify,
+    ) -> Option<Self> {
         let key = Identity {
             width: image.width(),
             height: image.height(),
@@ -61,10 +66,21 @@ impl Photo {
             id,
             key,
             backing: Arc::new(Mutex::new(Backing::Pending(image.clone()))),
+            fault: Fault::new(notify),
         })
     }
     pub(in crate::clipboard) fn size(&self) -> (u32, u32) {
         (self.key.width, self.key.height)
+    }
+    pub(super) fn stored(
+        id: usize,
+        image: &Bitmap,
+        path: PathBuf,
+        notify: &Notify,
+    ) -> Option<Self> {
+        let photo = Self::new(id, image, notify)?;
+        *photo.backing.lock().ok()? = Backing::Stored(path, false);
+        Some(photo)
     }
     pub(in crate::clipboard) fn candidate(&self, image: &Bitmap) -> bool {
         self.key.matches(image)
@@ -75,6 +91,9 @@ impl Photo {
             .map_or(true, |s| matches!(*s, Backing::Pending(_)))
     }
     pub(in crate::clipboard) fn original(&self) -> Result<Bitmap, &'static str> {
+        self.read_original().inspect_err(|_| self.fault.report())
+    }
+    fn read_original(&self) -> Result<Bitmap, &'static str> {
         let path = match &*self.backing.lock().map_err(|_| UNAVAILABLE)? {
             Backing::Pending(image) => return Ok(image.clone()),
             Backing::Stored(path, _) => path.clone(),
@@ -118,6 +137,9 @@ pub(super) struct Cache {
     bytes: usize,
 }
 impl Cache {
+    pub(super) fn contains(&self, id: usize) -> bool {
+        self.entries.contains_key(&id)
+    }
     pub(super) fn load(root: &Path, index: &[u8]) -> io::Result<(Self, usize)> {
         let (blob, encrypted) = read(&root.join(TABLE), 8 + ROW * MAX_INDEX, index)?;
         let data = blob.data().strip_prefix(MAGIC).ok_or_else(bad)?;
@@ -212,7 +234,12 @@ impl Cache {
         }
         initial != self.bytes
     }
-    pub(super) fn get(&self, root: &Path, meta: &Meta) -> Option<(Content, usize)> {
+    pub(super) fn get(
+        &self,
+        root: &Path,
+        meta: &Meta,
+        notify: &Notify,
+    ) -> Option<(Content, usize)> {
         let e = self.entries.get(&meta.id)?;
         let path = meta.path(root);
         Some((
@@ -220,6 +247,7 @@ impl Cache {
                 id: meta.id,
                 key: e.key,
                 backing: Arc::new(Mutex::new(Backing::Stored(path, e.thumbnail > 0))),
+                fault: Fault::new(notify),
             }),
             e.bytes,
         ))

@@ -3,25 +3,38 @@
 use super::*;
 use crate::clipboard::formats;
 use async_channel::{Receiver, Sender, bounded};
+use highlighter_host::settings::data::clipboard_index;
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
+    sync::atomic::AtomicBool,
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
-const MAGIC: &[u8; 8] = b"HLNCLP01";
-const INDEX: &str = "records.bin";
 mod photos;
 mod records;
+mod recovery;
 mod sources;
+#[cfg(test)]
+mod tests;
 pub(crate) use photos::Photo;
 pub(crate) use records::Record;
 pub(super) use records::fingerprint;
+use recovery::Fault;
+
+const INDEX: &str = "records.bin";
+
+#[derive(Clone)]
+pub(super) struct Notify {
+    pending: Arc<AtomicBool>,
+    wake: Sender<()>,
+}
+
 pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -115,13 +128,18 @@ fn write(path: &Path, data: &[u8], entropy: &[u8]) -> io::Result<Blob> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Meta {
+pub(super) struct Meta {
     id: usize,
     stamp: u64,
     pinned: bool,
     source: Option<Arc<str>>,
 }
 impl Meta {
+    fn append(&self, index: &mut Vec<u8>, isolated: bool) {
+        index.extend_from_slice(&self.id.to_le_bytes());
+        index.extend_from_slice(&self.stamp.to_le_bytes());
+        index.push(self.pinned as u8 | (isolated as u8) << 1);
+    }
     fn of(item: &Item) -> Self {
         Self {
             id: item.id,
@@ -171,7 +189,11 @@ impl Meta {
         let bytes = &data[9..];
         let content = match data[8] {
             1 if bytes.len() <= 3 * 32768 => {
-                Content::Text(std::str::from_utf8(bytes).map_err(|_| bad())?.to_owned())
+                let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
+                if text.contains('\0') || text.encode_utf16().count() > 32768 {
+                    return Err(bad());
+                }
+                Content::Text(text.to_owned())
             }
             2 => Content::Files(formats::read_files(bytes).map_err(|_| bad())?),
             3 => Content::Image(Bitmap::from_dib(bytes).map_err(|_| bad())?),
@@ -194,44 +216,102 @@ struct Batch {
     next: usize,
     tile_budget: usize,
     items: Vec<(Meta, Content)>,
+    isolated: Vec<Meta>,
 }
 struct Archive {
     root: PathBuf,
+    generation: Option<Vec<u8>>,
+    held: HashSet<usize>,
     files: HashMap<usize, usize>,
     cache: photos::Cache,
 }
 impl Archive {
+    // If the root went away, was replaced or the index became unreadable,
+    // never publish this session's view over another generation.
+    fn check_generation(&self) -> io::Result<()> {
+        let index = self.root.join(INDEX);
+        match &self.generation {
+            Some(expected) => {
+                let mut bytes = Vec::with_capacity(expected.len());
+                fs::File::open(index)?
+                    .take(expected.len() as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if &bytes != expected {
+                    return Err(bad());
+                }
+            }
+            None if index.try_exists()? => return Err(bad()),
+            None => {}
+        }
+        Ok(())
+    }
+
     fn save(&mut self, batch: Batch) -> io::Result<usize> {
-        fs::create_dir_all(&self.root)?;
+        self.check_generation()?;
+        // Reserve a valid empty generation before writing the very first
+        // original. A crash must not leave an ambiguous, indexless library.
+        if self.generation.is_none() {
+            clipboard_index::ensure_empty(&self.root)?;
+            let mut empty = clipboard_index::V1.to_vec();
+            empty.extend_from_slice(&batch.next.to_le_bytes());
+            self.generation = Some(write(&self.root.join(INDEX), &empty, &[])?.data().to_vec());
+        }
         self.cache.trim(
             &self.root,
             batch.tile_budget,
             batch.items.iter().rev().map(|(meta, _)| meta.id),
         );
-        let mut index = MAGIC.to_vec();
+        let mut index = if batch.isolated.is_empty() {
+            clipboard_index::V1
+        } else {
+            clipboard_index::V2
+        }
+        .to_vec();
         let mut records = records::Table::default();
         let mut sources = sources::Names::default();
         index.extend_from_slice(&batch.next.to_le_bytes());
         let mut current = HashSet::new();
         for (meta, payload) in batch.items {
+            if self.held.remove(&meta.id) {
+                self.files.insert(meta.id, meta.size(&self.root));
+                let _ = self.cache.remove(&self.root, meta.id);
+            }
             if !self.files.contains_key(&meta.id) {
+                if meta.path(&self.root).try_exists()? {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
                 let bytes = meta.save(&self.root, &payload)?;
                 self.files.insert(meta.id, bytes);
-                if let Content::Archived(photo) = &payload {
-                    self.cache
-                        .store(meta.path(&self.root), photo, bytes, batch.tile_budget);
-                }
+            }
+            if let Content::Archived(photo) = &payload
+                && (photo.pending() || !self.cache.contains(meta.id))
+            {
+                self.cache.store(
+                    meta.path(&self.root),
+                    photo,
+                    self.files[&meta.id],
+                    batch.tile_budget,
+                );
             }
             if let Content::Saved(record) = &payload {
                 records.append(record, self.files[&meta.id]);
             }
-            index.extend_from_slice(&meta.id.to_le_bytes());
-            index.extend_from_slice(&meta.stamp.to_le_bytes());
-            index.push(meta.pinned as u8);
+            meta.append(&mut index, false);
             sources.append(&meta);
             current.insert(meta.id);
         }
+        // One sealed, synced stage contains both sets. A crash before rename
+        // leaves the prior index authoritative. Cleanup runs only after rename.
+        for meta in &batch.isolated {
+            meta.append(&mut index, true);
+            sources.append(meta);
+            self.held.insert(meta.id);
+            current.insert(meta.id);
+        }
+        clipboard_index::decode(&index)?;
+        self.check_generation()?;
         let committed = write(&self.root.join(INDEX), &index, &[])?;
+        self.generation = Some(committed.data().to_vec());
         let source_bytes = sources.save(&self.root, committed.data());
         let record_bytes = records.save(&self.root, committed.data());
         let mut failed = false;
@@ -265,8 +345,10 @@ impl Archive {
 }
 
 pub(in crate::clipboard) struct Writer {
+    root: PathBuf,
     tx: Sender<Batch>,
     last: Vec<Meta>,
+    isolated: Vec<Meta>,
     tile_budget: usize,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -279,6 +361,9 @@ impl Drop for Writer {
     }
 }
 impl Writer {
+    pub(in crate::clipboard) fn isolation_changed(&self, h: &History) -> bool {
+        self.isolated != h.isolated
+    }
     pub(in crate::clipboard) fn flush(&mut self, h: &History) -> Receiver<bool> {
         let (tx, rx) = bounded(1);
         self.enqueue(h, Some(tx));
@@ -293,11 +378,13 @@ impl Writer {
         if receipt.is_none()
             && h.disk.load(Ordering::Relaxed) != usize::MAX
             && self.tile_budget == tile_budget
+            && self.isolated == h.isolated
             && entries().map(Meta::of).eq(self.last.iter().cloned())
         {
             return;
         }
         self.tile_budget = tile_budget;
+        self.isolated.clone_from(&h.isolated);
         self.last = entries().map(Meta::of).collect();
         let items = entries()
             .map(|item| (Meta::of(item), item.content.clone()))
@@ -307,6 +394,7 @@ impl Writer {
             next: h.next,
             tile_budget,
             items,
+            isolated: h.isolated.clone(),
         });
     }
 }
@@ -314,77 +402,117 @@ pub(in crate::clipboard) struct Loaded(pub History, pub Writer, pub Receiver<()>
 pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
     let root = highlighter_host::settings::data_root()?.join("History-v1");
     let policy = highlighter_host::home::ClipboardPolicy::load().map_err(|_| bad())?;
-    let limits = policy.limits;
+    open(root, policy.limits, policy.storage)
+}
+fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io::Result<Loaded> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    fs::create_dir_all(&root)?;
+    if fs::symlink_metadata(&root)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(bad());
+    }
+    let (wake, failures) = bounded(1);
+    let notify = Notify {
+        wake,
+        pending: Arc::default(),
+    };
     let mut h = History {
         limits,
-        storage: policy.storage,
+        storage,
+        notify: Some(notify.clone()),
         ..History::default()
     };
     let mut archive = Archive {
         root: root.clone(),
+        generation: None,
+        held: HashSet::new(),
         files: HashMap::new(),
         cache: photos::Cache::default(),
     };
     let mut last = Vec::new();
+    let mut isolated = Vec::new();
     let path = root.join(INDEX);
     if path.try_exists()? {
-        let (blob, encrypted) = read(&path, 16 + MAX_INDEX * 17, &[])?;
-        let data = blob.data();
-        if data.len() < 16 || data[..8] != *MAGIC || (data.len() - 16) % 17 != 0 {
-            return Err(bad());
-        }
-        h.next = usize::from_le_bytes(data[8..16].try_into().unwrap());
-        if h.next > usize::MAX / 2 {
-            return Err(bad());
+        let (blob, encrypted) = read(&path, clipboard_index::MAX_BYTES, &[])?;
+        let (next, rows) = clipboard_index::decode(blob.data())?;
+        // Interrupted writes may have created originals beyond the last
+        // committed ID. Reserve their IDs without opening those files.
+        h.next = next;
+        for entry in fs::read_dir(&root)? {
+            let file = entry?.file_name();
+            if let Some(name) = file.to_str()
+                && name.len() == 20
+                && name.is_ascii()
+                && name[16..].eq_ignore_ascii_case(".dat")
+                && let Ok(id) = usize::from_str_radix(&name[..16], 16)
+                && id <= usize::MAX / 2
+            {
+                h.next = h.next.max(id);
+            }
         }
         let now = now();
         let (mut names, source_bytes) = sources::load(&root, &encrypted).unwrap_or_default();
         let (cache, mut table) = photos::Cache::load(&root, &encrypted).unwrap_or_default();
         let (mut summaries, mut summary_bytes) =
-            records::load(&root, &encrypted).unwrap_or_default();
+            records::load(&root, &encrypted, &notify).unwrap_or_default();
         let mut rebuild_summaries = false;
         archive.cache = cache;
         let mut migrated = false;
         let mut resident = 0;
         let mut ordinary = 0;
-        for row in data[16..].chunks_exact(17) {
-            let id = usize::from_le_bytes(row[..8].try_into().unwrap());
-            let stamp = u64::from_le_bytes(row[8..16].try_into().unwrap());
-            if id == 0 || id > h.next || row[16] > 1 || archive.files.insert(id, 0).is_some() {
-                return Err(bad());
-            }
+        for row in rows {
+            let clipboard_index::Row {
+                id,
+                stamp,
+                pinned,
+                isolated: held,
+            } = row;
+            archive.files.insert(id, 0);
             let meta = Meta {
                 id,
                 stamp,
-                pinned: row[16] == 1,
+                pinned,
                 source: names.remove(&(id, stamp)),
             };
+            if held {
+                archive.held.insert(id);
+                archive.files.insert(id, meta.size(&root));
+                isolated.push(meta.clone());
+                h.isolated.push(meta);
+                continue;
+            }
             last.push(meta);
             let meta = last.last().unwrap();
-            if !meta.pinned {
-                if now.saturating_sub(stamp) >= limits.days * 86400 || ordinary >= limits.ordinary {
-                    continue;
-                }
-                ordinary += 1;
+            if !meta.pinned
+                && (now.saturating_sub(stamp) >= limits.days * 86400 || ordinary >= limits.ordinary)
+            {
+                continue;
             }
-            let (mut item, bytes) = match archive.cache.get(&root, meta) {
+            let (mut item, bytes) = match archive.cache.get(&root, meta, &notify) {
                 Some((content, bytes)) => (meta.item(content)?, bytes),
                 None if summaries.contains_key(&id) => {
                     let (record, bytes) = summaries.remove(&id).ok_or_else(bad)?;
                     (meta.item(Content::Saved(record))?, bytes)
                 }
-                None => meta.load(&root)?,
+                None => match meta.load(&root) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        archive.files.insert(id, meta.size(&root));
+                        h.isolated.push(meta.clone());
+                        continue;
+                    }
+                },
             };
             // Legacy V1 records are decoded one by one and immediately shed
             // their payload. Repairing the optional summary never rewrites V1.
             if matches!(item.content, Content::Text(_) | Content::Files(_)) {
-                Record::offload(&mut item, Some(meta.path(&root))).ok_or_else(bad)?;
+                Record::offload(&mut item, Some(meta.path(&root)), &notify).ok_or_else(bad)?;
                 rebuild_summaries = true;
             }
             // A pre-cache V1 archive is migrated one image at a time on the
             // inbox worker. Neither records.bin nor its originals are rewritten.
             if let Content::Image(image) = &item.content
-                && let Some(photo) = Photo::new(id, image)
+                && let Some(photo) = Photo::new(id, image, &notify)
             {
                 archive.cache.store(
                     meta.path(&root),
@@ -405,7 +533,12 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             }
             let used = h.used(image);
             *used += item.cost;
+            ordinary += usize::from(!meta.pinned);
             h.items.push(item);
+        }
+        archive.generation = Some(encrypted.clone());
+        if h.isolated != isolated {
+            archive.check_generation()?;
         }
         if rebuild_summaries || summary_bytes == 0 && root.join(records::FILE).exists() {
             let mut table = records::Table::default();
@@ -438,20 +571,11 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
             Ordering::Relaxed,
         );
     } else {
-        if root.join("pictures.bin").exists() {
-            archive.cache.discard_orphans(&root);
-        }
-        let _ = fs::remove_file(root.join(records::FILE));
-    }
-    // Rollback builds write only records.bin. A missing or stale source file
-    // must not prevent loading the verified originals or their pin state.
-    if !h.items.iter().any(|item| item.source.is_some()) {
-        let _ = sources::remove(&root);
+        clipboard_index::ensure_empty(&root)?;
     }
     h.apply_limits(limits);
     let disk = h.disk.clone();
     let (tx, rx) = bounded::<Batch>(1);
-    let (notify, failures) = bounded(1);
     let worker = thread::Builder::new()
         .name("clipboard-store".into())
         .spawn(move || {
@@ -459,18 +583,20 @@ pub(in crate::clipboard) fn load() -> io::Result<Loaded> {
                 let receipt = batch.receipt.take();
                 let result = archive.save(batch);
                 let saved = result.is_ok();
-                disk.store(result.unwrap_or(usize::MAX), Ordering::Relaxed);
+                let previous = disk.swap(result.unwrap_or(usize::MAX), Ordering::Relaxed);
                 if let Some(tx) = receipt {
                     let _ = tx.try_send(saved);
                 }
-                if !saved {
-                    let _ = notify.try_send(());
+                if !saved || previous == usize::MAX {
+                    let _ = notify.wake.try_send(());
                 }
             }
         })?;
     let mut writer = Writer {
+        root,
         tx,
         last,
+        isolated,
         tile_budget: h.storage.thumbnails_mib << 20,
         worker: Some(worker),
     };

@@ -48,6 +48,7 @@ struct Inner {
     digest: [u8; 32],
     letters: OnceLock<u128>,
     backing: Mutex<Backing>,
+    fault: Fault,
 }
 
 #[derive(Clone)]
@@ -93,6 +94,7 @@ impl Record {
     pub(in crate::clipboard::history) fn offload(
         item: &mut Item,
         path: Option<PathBuf>,
+        notify: &Notify,
     ) -> Option<()> {
         let digest = item.digest?;
         let kind = item.kind();
@@ -121,6 +123,7 @@ impl Record {
             digest,
             letters,
             backing: Mutex::new(backing),
+            fault: Fault::new(notify),
         })));
         Some(())
     }
@@ -154,6 +157,12 @@ impl Record {
     // Use the narrow text/drop bound even if an original is replaced with
     // another clipboard format. Verify ID, kind and digest before exposing it.
     pub(in crate::clipboard) fn original(&self) -> Result<Content, &'static str> {
+        self.read_original().inspect_err(|_| self.0.fault.report())
+    }
+    pub(super) fn failed(&self) -> bool {
+        self.0.fault.failed()
+    }
+    fn read_original(&self) -> Result<Content, &'static str> {
         let path = match &*self.0.backing.lock().map_err(|_| UNAVAILABLE)? {
             Backing::Pending(value) => return Ok(value.clone()),
             Backing::Stored(path) => path.clone(),
@@ -228,7 +237,7 @@ impl Table {
 }
 
 type Records = HashMap<usize, (Record, usize)>;
-pub(super) fn load(root: &Path, index: &[u8]) -> io::Result<(Records, usize)> {
+pub(super) fn load(root: &Path, index: &[u8], notify: &Notify) -> io::Result<(Records, usize)> {
     let (plain, sealed) = read(
         &root.join(FILE),
         MAGIC.len() + (HEADER + PREVIEW_BYTES) * MAX_INDEX,
@@ -282,6 +291,7 @@ pub(super) fn load(root: &Path, index: &[u8]) -> io::Result<(Records, usize)> {
             digest,
             letters: OnceLock::from(letters),
             backing: Mutex::new(Backing::Stored(root.join(format!("{id:016x}.dat")))),
+            fault: Fault::new(notify),
         }));
         records.insert(id, (record, bytes));
         data = rest;
