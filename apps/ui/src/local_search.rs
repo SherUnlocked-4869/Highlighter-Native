@@ -18,10 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{FILETIME, SYSTEMTIME},
+    Foundation::{FILETIME, HWND, SYSTEMTIME},
     Storage::FileSystem::FileTimeToLocalFileTime,
     System::Time::FileTimeToSystemTime,
-    UI::WindowsAndMessaging::{SW_HIDE, ShowWindow},
+    UI::WindowsAndMessaging::{
+        GetForegroundWindow, HWND_TOP, IsIconic, RemovePropW, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+        SetPropW, SetWindowPos, ShowWindow,
+    },
 };
 
 const RECLAIM_AFTER: Duration = Duration::from_secs(60);
@@ -454,6 +458,19 @@ pub(super) struct Search {
     notice: Option<String>,
 }
 
+// Consume the host's foreground grant on the real panel, once per open.
+// Keep it in the normal z-order so switching away still dismisses it.
+fn present(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        if GetForegroundWindow() != hwnd {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 pub(super) fn launch() {
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
@@ -480,8 +497,10 @@ pub(super) fn launch() {
             |w, cx| cx.new(|cx| Search::new(w, cx)),
         );
         cx.spawn(async move |cx| {
-            if opening.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
+            if let Ok(window) = opening.await {
+                if let Ok(Some(hwnd)) = window.update(cx, |_, w, _| home::handle(w)) {
+                    present(hwnd);
+                }
             } else {
                 cx.update(|cx| cx.quit());
             }
@@ -493,6 +512,16 @@ pub(super) fn launch() {
 impl Search {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 本地搜索"));
+        if let Some(hwnd) = home::handle(w) {
+            home::updates::listen(w, search::PRESENT_PANEL, cx, move |this, cx| {
+                this.reclaim_task = None;
+                cx.defer(move |_| present(hwnd));
+            });
+            unsafe { SetPropW(hwnd, search::PANEL_PROPERTY, hwnd) };
+            cx.on_release(move |_, _| {
+                unsafe { RemovePropW(hwnd, search::PANEL_PROPERTY) };
+            }).detach();
+        }
         let palette = Palette::load(w);
         let sort_picker = home::Picker::new(w, cx);
         let input = input::field(

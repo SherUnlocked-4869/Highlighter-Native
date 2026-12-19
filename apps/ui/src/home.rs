@@ -105,7 +105,7 @@ mod recorder;
 mod recording;
 mod search;
 mod system;
-mod updates;
+pub(crate) mod updates;
 mod usage;
 pub(crate) mod toolbar;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};

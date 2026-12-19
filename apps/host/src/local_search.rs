@@ -1543,11 +1543,15 @@ pub fn preview_file(target: &str) -> Preview {
     }
 }
 
+pub const PANEL_PROPERTY: *const u16 = windows_sys::core::w!("Highlighter.Native.LocalSearchPanel");
+pub const PRESENT_PANEL: u32 = WM_APP + 141;
+
 unsafe extern "system" fn find_child_window(hwnd: HWND, lp: isize) -> i32 {
     let search = unsafe { &mut *(lp as *mut (u32, usize)) };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid == search.0 {
+    // The process also owns GPUI helper windows and an Everything reply window.
+    if pid == search.0 && unsafe { GetPropW(hwnd, PANEL_PROPERTY) } == hwnd {
         search.1 = hwnd as usize;
         0
     } else {
@@ -1561,24 +1565,19 @@ fn child_window(pid: u32) -> Option<HWND> {
 }
 /// Show the existing search panel or launch one owned UI child. Only the user
 /// action path calls this; game mode is checked by the dispatch/tray/hotkey gates.
-pub(crate) fn open(host: HWND) {
-    let _ = host;
+pub(crate) fn open(_host: HWND) {
     let running = STATE.with_borrow_mut(|state| {
         if state.search.as_ref().is_some_and(UiChild::exited) {
             state.search = None;
         }
-        let Some(child) = state.search.as_ref() else { return false };
-        let pid = child.id();
-        if let Some(hwnd) = child_window(pid) {
-            unsafe {
-                AllowSetForegroundWindow(pid);
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
-            }
-        }
-        true
+        state.search.as_ref().map(UiChild::id)
     });
-    if running {
+    if let Some(pid) = running {
+        // An opening child will present itself once its window is ready.
+        unsafe { AllowSetForegroundWindow(pid) };
+        if let Some(hwnd) = child_window(pid) {
+            unsafe { PostMessageW(hwnd, PRESENT_PANEL, 0, 0) };
+        }
         return;
     }
     let _ = start_bundled_if_allowed();

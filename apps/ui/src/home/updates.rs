@@ -48,7 +48,7 @@ fn detach(hwnd: HWND, id: usize) {
     }
 }
 
-pub(super) fn listen<T: 'static>(
+pub(crate) fn listen<T: 'static>(
     window: &Window,
     message: u32,
     cx: &mut Context<T>,
