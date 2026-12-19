@@ -91,7 +91,7 @@ mod about;
 mod battery;
 mod filter_popup;
 pub(crate) use filter_popup::Picker;
-mod general;
+pub(crate) mod general;
 mod output;
 use general::rgb;
 use crate::motion::{enter, Effect};
@@ -246,7 +246,7 @@ struct Home {
     message: Option<&'static str>,
 }
 
-fn icon(text: &'static str) -> Div {
+pub(crate) fn icon(text: &'static str) -> Div {
     div()
         .font_family("Segoe Fluent Icons")
         .text_size(px(17.))

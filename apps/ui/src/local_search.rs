@@ -10,7 +10,7 @@ use gpui::{
 use highlighter_host::local_search::{self as search, Preview, QueryResult, SearchItem, Status};
 use highlighter_host::settings::search::{self as search_settings, SearchSettings};
 use platform_win::locale::tr;
-use crate::{home::{self, note}, palette::Palette};
+use crate::{home::{self, general, icon, note}, palette::Palette};
 use std::{
     collections::HashMap,
     ops::Range,
@@ -442,6 +442,7 @@ pub(super) struct Search {
     settings: SearchSettings,
     categories: Vec<search_settings::Category>,
     active_category: usize,
+    indicator: crate::motion::Indicator,
     status: Option<Status>,
     status_busy: bool,
     status_task: Option<gpui::Task<()>>,
@@ -582,6 +583,7 @@ impl Search {
             settings,
             categories,
             active_category,
+            indicator: Default::default(),
             status: None,
             status_busy: false,
             status_task: None,
@@ -1107,23 +1109,24 @@ impl Search {
         w.focus(&self.input.focus_handle(cx), cx);
     }
 
-    fn top_bar(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn top_bar(&self, rail: gpui::Pixels, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let focused = self.input.focus_handle(cx).is_focused(w);
         let boxed = div()
             .id("local-search-box")
             .occlude()
-            .flex_1()
+            .w((w.viewport_size().width - rail - px(112.)).min(px(600.)).max(px(160.)))
             .min_w_0()
-            .h(px(38.))
+            .h(px(34.))
             .flex()
             .items_center()
             .gap(px(8.))
             .px(px(11.))
-            .rounded(px(10.))
+            .rounded(general::edge(8.))
             .border_1()
             .border_color(if focused { p.accent } else { p.outline })
-            .bg(p.surface)
+            .bg(p.surface.alpha(if focused || crate::tones::high_contrast() { 1. } else { 0.70 }))
+            .when(focused, |d| d.shadow_sm())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
                 w.focus(&this.input.focus_handle(cx), cx);
             }))
@@ -1157,26 +1160,25 @@ impl Search {
                         .on_click(cx.listener(|this, _, w, cx| this.clear_input(w, cx))),
                 )
             });
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .pt(px(10.))
-            .pb(px(8.))
-            .child(
-                window_frame::title_region()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(boxed),
-            )
+        div().flex_none().flex().items_center().h(px(52.))
+            .child(window_frame::title_region().w(rail).h_full().flex_none().pl(px(14.))
+                .flex().items_center().gap(px(9.)).text_size(px(16.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(div().size(px(26.)).flex_none().flex().items_center().justify_center()
+                    .rounded(general::edge(7.)).bg(p.primary)
+                    .child(icon("\u{e721}").text_size(px(15.)).text_color(p.on_primary)))
+                .child(tr("本地搜索")))
+            .child(boxed)
+            .child(window_frame::title_region().flex_1().h_full().flex().items_center()
+                .justify_end().pr(px(18.)).text_color(p.muted).text_size(px(11.))
+                .child(div().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1()
+                    .border_color(p.line).child("Esc")))
     }
 }
 // The virtual list can measure rows while GPUI still owns the Search borrow.
 // Use an immutable snapshot, never re-read the entity from a render callback.
 struct Rows {
+    compact: bool,
     results: Rc<Vec<SearchItem>>,
     icons: Rc<Icons>,
     palette: Palette,
@@ -1184,6 +1186,34 @@ struct Rows {
     active: Option<usize>,
     changed: crate::motion::Pulse,
     changed_from: usize,
+}
+
+struct SearchHint(String);
+
+impl Render for SearchHint {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::current(w);
+        div().max_w(px(340.)).px(px(10.)).py(px(6.)).rounded(general::edge(7.))
+            .border_1().border_color(p.line).shadow_md().bg(p.surface)
+            .text_size(px(12.)).text_color(p.text).child(self.0.clone())
+    }
+}
+
+fn row_action(
+    id: (&'static str, usize), label: &'static str, mark: &'static str, rows: &Rows,
+) -> Stateful<Div> {
+    let p = rows.palette;
+    let button = div().id(id).role(Role::Button).aria_label(tr(label)).cursor_pointer()
+        .h(px(28.)).px(px(7.)).flex().items_center().justify_center().rounded(general::edge(6.))
+        .text_size(px(11.)).text_color(p.muted)
+        .hover(|d| d.bg(p.soft).text_color(p.accent))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    if rows.compact {
+        button.w(px(28.)).font_family("Segoe Fluent Icons").text_size(px(14.)).child(mark)
+            .tooltip(move |_, cx| cx.new(|_| SearchHint(tr(label).to_owned())).into())
+    } else {
+        button.border_1().border_color(p.line).bg(p.surface).child(tr(label))
+    }
 }
 
 fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> AnyElement {
@@ -1375,24 +1405,7 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
                 .items_center()
                 .gap(px(4.))
                 .child(
-                    div()
-                        .id(("local-search-reveal", index))
-                        .role(Role::Button)
-                        .aria_label(tr("打开所在目录"))
-                        .cursor_pointer()
-                        .h(px(24.))
-                        .px(px(7.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(p.divider)
-                        .bg(p.surface)
-                        .text_size(px(10.5))
-                        .text_color(p.muted)
-                        .hover(|d| d.bg(p.hover).text_color(p.text))
-                        .child(tr("打开所在目录"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    row_action(("local-search-reveal", index), "打开所在目录", "\u{e838}", search)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = weak_reveal.update(cx, |this, cx| this.activate(index, true, cx));
@@ -1400,24 +1413,7 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
                 )
                 .when(!item.is_folder, |actions| {
                     actions.child(
-                        div()
-                            .id(("local-search-copy-file", index))
-                            .role(Role::Button)
-                            .aria_label(tr("复制文件"))
-                            .cursor_pointer()
-                            .h(px(24.))
-                            .px(px(7.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(p.divider)
-                            .bg(p.surface)
-                            .text_size(px(10.5))
-                            .text_color(p.muted)
-                            .hover(|d| d.bg(p.hover).text_color(p.text))
-                            .child(tr("复制文件"))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        row_action(("local-search-copy-file", index), "复制文件", "\u{e8c8}", search)
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = weak_copy_file.update(cx, |this, cx| this.copy_file(index, cx));
@@ -1425,24 +1421,7 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
                     )
                 })
                 .child(
-                    div()
-                        .id(("local-search-copy", index))
-                        .role(Role::Button)
-                        .aria_label(tr("复制路径"))
-                        .cursor_pointer()
-                        .h(px(24.))
-                        .px(px(7.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(p.divider)
-                        .bg(p.surface)
-                        .text_size(px(10.5))
-                        .text_color(p.muted)
-                        .hover(|d| d.bg(p.hover).text_color(p.text))
-                        .child(tr("复制路径"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    row_action(("local-search-copy", index), "复制路径", "\u{e71b}", search)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = weak_copy.update(cx, |this, cx| this.copy_path(index, cx));
@@ -1453,60 +1432,54 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
 }
 
 impl Search {
-    fn render_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut tabs = div()
-            .id("local-search-categories")
-                    .role(Role::TabList)
-            .aria_label(tr("搜索分类"))
-            .flex()
-            .flex_none()
-            .gap(px(5.))
-            .px(px(12.))
-            .pb(px(8.))
-            .overflow_x_scroll();
+        let mut items = div().id("local-search-categories").role(Role::TabList)
+            .aria_label(tr("搜索分类")).flex_1().min_h_0().overflow_y_scroll()
+            .flex().flex_col().gap(px(3.)).px(px(10.)).pb(px(8.));
         for (index, category) in self.categories.iter().enumerate() {
             let active = index == self.active_category;
             let label = tr(&category.label).to_owned();
-            tabs = tabs.child(
-                div()
-                    .id(("local-search-tab", index))
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .aria_selected(active)
-                    .flex_none()
-                    .cursor_pointer()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if active {
-                        p.outline
-                    } else {
-                        p.hover.alpha(0.)
-                    })
-                    .bg(if active {
-                        p.soft
-                    } else {
-                        p.hover.alpha(0.)
-                    })
-                    .text_size(px(12.5))
-                    .when(active, |d| {
-                        d.font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.on_soft)
-                    })
-                    .when(!active, |d| d.text_color(p.muted))
-                    .hover(|d| d.bg(p.hover).text_color(p.text))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let (mark, family) = match category.id.as_str() {
+                "all" => ("\u{e80a}", 0),
+                "folder" => ("\u{e8b7}", 3),
+                "excel" => ("\u{e9f9}", 5),
+                "word" => ("\u{e8a5}", 0),
+                "ppt" => ("\u{e7f4}", 3),
+                "pdf" => ("\u{ea90}", 4),
+                "image" => ("\u{e91b}", 2),
+                "video" => ("\u{e714}", 2),
+                "audio" => ("\u{e8d6}", 1),
+                "archive" => ("\u{e8b7}", 3),
+                _ => ("\u{e71c}", 1),
+            };
+            items = items.child(
+                div().id(("local-search-category", index)).role(Role::Button)
+                    .aria_label(label.clone()).aria_selected(active).cursor_pointer()
+                    .flex_none().flex().items_center().gap(px(9.)).pr(px(8.))
+                    .h(px(if p.compact { 32. } else { 38. })).rounded(general::edge(7.))
+                    .text_size(px(14.)).border_1().border_color(gpui::transparent_black())
+                    .when(active, |d| d.bg(p.surface).border_color(p.line).shadow_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD))
+                    .when(!active, |d| d.hover(|s| s.bg(p.surface.alpha(0.55))).active(|s| s.bg(p.pressed)))
+                    .child(if active { self.indicator.bar(index, true, p.accent) }
+                        else { div().flex_none().w(px(3.)) })
+                    .child(icon(mark).text_size(px(16.)).text_color(general::tool_ink(family)))
+                    .child(div().flex_1().min_w_0().text_ellipsis().child(label.clone()))
+                    .tooltip(move |_, cx| cx.new(|_| SearchHint(label.clone())).into())
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(move |this, _, w, cx| {
                         if this.active_category != index {
                             this.active_category = index;
                             this.start_query(false, cx);
                         }
+                        w.focus(&this.input.focus_handle(cx), cx);
                     })),
             );
         }
-        tabs
+        div().w(width).flex_none().h_full().flex().flex_col().gap(px(6.))
+            .child(div().pl(px(16.)).text_size(px(11.)).text_color(p.muted).child(tr("搜索分类")))
+            .child(items)
     }
 
     fn info_rows(&self, preview: &PreviewState) -> Vec<(&'static str, String)> {
@@ -1894,7 +1867,7 @@ impl Search {
         )
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> Div {
+    fn footer(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let (status, mut failed) = self.status_text();
         let status = if let Some(error) = &self.error {
@@ -1906,16 +1879,21 @@ impl Search {
             status
         };
         let match_on = self.settings.match_path;
-        let count_text = if self.total > 0 || !self.results.is_empty() {
+        let ready = self.status.as_ref().is_some_and(Status::ready);
+        let tone = if failed { p.danger } else if ready { p.positive } else { p.muted };
+        let total = self.total.max(self.results.len() as u32);
+        let count_text = if total == 0 {
+            String::new()
+        } else if narrow {
+            format!("{} / {total}", self.visible)
+        } else {
             platform_win::tr_format!(
                 "已加载 {loaded} / 共 {total} 条结果",
                 "Loaded {loaded} of {total} results",
                 "已載入 {loaded} / 共 {total} 筆結果",
-                loaded = self.results.len(),
-                total = self.total
+                loaded = self.visible,
+                total = total
             )
-        } else {
-            String::new()
         };
         let sort_mode = self.settings.sort_mode.as_str();
         let sort_control = self.sort_picker.sort_button(
@@ -1950,13 +1928,18 @@ impl Search {
             .border_color(p.line)
             .bg(p.surface)
             .text_size(px(11.))
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(tone))
             .child(
                 div()
+                    .id("local-search-status")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
                     .text_color(if failed { p.danger } else { p.muted })
-                    .child(status),
+                    .child(status.clone())
+                    .tooltip(move |_, cx| cx.new(|_| SearchHint(status.clone())).into()),
             )
             .child(
                 div()
@@ -2012,6 +1995,9 @@ impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette = Palette::current(w);
         let p = self.palette;
+        let width = window_frame::breakpoint_width(w);
+        let rail = px(if width < px(740.) { 140. } else { 166. });
+        let work_width = width - rail - px(6.);
         let weak = cx.entity().downgrade();
         let n = self.results.len();
         let loaded = self.visible.min(n);
@@ -2022,6 +2008,7 @@ impl Render for Search {
             .map_or(top, |item| item.item_index.saturating_sub(span / 2));
         self.ensure_icons(first..(first + span).min(loaded), cx);
         let rows = Rows {
+            compact: work_width < px(platform_win::locale::pick(750., 870., 750.)),
             results: self.results.clone(), icons: self.icons.clone(), palette: p,
             keyword: self.keyword.clone(), active: self.active,
             changed: self.changed, changed_from: self.changed_from,
@@ -2048,7 +2035,7 @@ impl Render for Search {
         } else {
             None
         };
-        let mut area = div().relative().flex_1().min_h_0().w_full();
+        let mut area = div().relative().flex_1().min_h_0().w_full().overflow_hidden();
         if loaded > 0 {
             area = area.child(list);
         } else if let Some(text) = empty_text {
@@ -2056,11 +2043,17 @@ impl Render for Search {
                 div()
                     .size_full()
                     .flex()
+                    .flex_col()
+                    .gap(px(12.))
                     .items_center()
                     .justify_center()
                     .px(px(24.))
                     .text_size(px(13.))
                     .text_color(if self.error.is_some() { p.danger } else { p.muted })
+                    .when(!self.searching && self.error.is_none(), |d| d.child(
+                        div().size(px(42.)).rounded(general::edge(12.)).bg(p.soft)
+                            .flex().items_center().justify_center()
+                            .child(icon("\u{e721}").text_size(px(21.)).text_color(p.on_soft))))
                     .child(text),
             );
         }
@@ -2072,15 +2065,19 @@ impl Render for Search {
             .size_full()
             .flex()
             .flex_col()
-            .bg(p.background)
+            .bg(general::backdrop())
             .text_color(p.text)
             .text_size(px(13.))
-            .font_family("Microsoft YaHei UI")
+            .font_family("Segoe UI Variable Text")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .child(self.top_bar(w, cx))
-            .child(self.render_tabs(cx))
-            .child(area)
-            .child(self.footer(cx))
+            .child(self.top_bar(rail, w, cx))
+            .child(div().flex().flex_1().min_h_0().w_full().pb(px(6.))
+                .child(self.sidebar(rail, cx))
+                .child(div().flex_1().min_w_0().h_full().flex().flex_col().mr(px(6.))
+                    .bg(p.surface).border_1().border_color(p.line)
+                    .rounded(general::edge(12.)).overflow_hidden()
+                    .child(area)
+                    .child(self.footer(work_width < px(610.), cx))))
     }
 }
