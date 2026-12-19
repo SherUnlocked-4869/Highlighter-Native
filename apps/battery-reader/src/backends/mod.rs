@@ -23,7 +23,6 @@ pub mod compx;
 pub mod corsair_mouse;
 pub mod dareu;
 pub mod dareu_em901;
-pub mod delux;
 mod descriptor;
 pub mod edifier;
 pub mod eightbitdo;
@@ -42,7 +41,6 @@ pub mod gearhub;
 pub mod headset;
 pub mod hecate_g5m;
 pub mod hyperx;
-pub mod inphic;
 pub mod inphic_in9;
 pub mod inphic_receiver;
 pub mod inzone;
@@ -70,6 +68,7 @@ pub mod ndiy_n1;
 pub mod nuphy;
 pub mod page_command;
 mod parent_control;
+mod passive_fa65;
 pub mod rainy75v2;
 pub mod rapoo;
 pub mod rapoo_legacy;
@@ -204,11 +203,11 @@ backends! {
     Akg => ("AKG N9 Hybrid", &akg::Akg),
     LangtuT98 => ("LANGTU T98", &langtu::LangtuT98),
     Pulsar => ("Pulsar X2 V2", &status_power::Receiver::Pulsar),
-    Inphic => ("Inphic ZHEN", &inphic::Inphic),
+    Inphic => ("Inphic ZHEN", &passive_fa65::Receiver::Inphic),
     InphicIn9 => ("Inphic IN9", &inphic_in9::InphicIn9),
     InphicReceiver => ("Inphic B5 receiver", &inphic_receiver::InphicReceiver),
     Mojhon => ("MOJHON GALE2", &mojhon::Mojhon),
-    Delux => ("DELUX M900 Pro", &delux::Delux),
+    Delux => ("DELUX M900 Pro", &passive_fa65::Receiver::Delux),
     HecateWireless => ("HECATE Wireless Receiver", &status_power::Receiver::HecateWireless),
     HecateG5m => ("HECATE G5M Pro", &hecate_g5m::HecateG5m),
     AulaG9 => ("AULA G9", &aula_g9::AulaG9),
@@ -336,10 +335,9 @@ impl BackendId {
         std::time::Duration::from_secs(match self {
             Self::BarracudaX => 600,
             Self::Akg | Self::RazerKraken | Self::Logitech | Self::LogitechHeadset => 180,
-            Self::Inphic => inphic::SAMPLE_LIFETIME.as_secs(),
+            Self::Inphic | Self::Delux => passive_fa65::SAMPLE_LIFETIME.as_secs(),
             Self::InphicIn9 => inphic_in9::SAMPLE_LIFETIME.as_secs(),
             Self::Mojhon => mojhon::SAMPLE_LIFETIME.as_secs(),
-            Self::Delux => delux::SAMPLE_LIFETIME.as_secs(),
             Self::AulaG9 => aula_g9::SAMPLE_LIFETIME.as_secs(),
             Self::DualSense | Self::XInput => 8,
             Self::CompX => 45,
