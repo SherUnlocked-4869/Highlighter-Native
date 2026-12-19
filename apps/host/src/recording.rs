@@ -8,6 +8,7 @@ mod projects;
 pub use projects::*;
 mod tracks;
 pub use tracks::AudioRoute;
+mod publication;
 mod controls;
 mod ink;
 pub(crate) use controls::close as close_controls;
@@ -54,6 +55,8 @@ pub const PHASE_DISCARDED: u8 = 10;
 pub const ERROR_CONTROLS: u8 = 14;
 pub const ERROR_INDEX: u8 = 15;
 pub const ERROR_SLOW: u8 = 16;
+pub const ERROR_RECOVERY_MARKER: u8 = 17;
+pub const ERROR_MEDIA_CONFLICT: u8 = 18;
 pub const ERROR_NO_MONITOR: u8 = 1;
 pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
@@ -74,6 +77,7 @@ pub const AUDIO_WARNING_MIC_FAILED: u8 = 2;
 pub const AUDIO_WARNING_ALL_FAILED: u8 = 3;
 pub const AUDIO_WARNING_MIX_FAILED: u8 = 4;
 pub const AUDIO_WARNING_MUX_FAILED: u8 = 5;
+pub const AUDIO_WARNING_TRACK_SAVE: u8 = 6;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const VIDEO_PART_NAME: &str = "video.mp4.part";
 const LEGACY_VIDEO_PART_NAME: &str = "video.part";
@@ -139,6 +143,7 @@ pub fn audio_warning_key(code: u8) -> &'static str {
         AUDIO_WARNING_ALL_FAILED => "系统声音与麦克风均未能采集，已保留无声视频",
         AUDIO_WARNING_MIX_FAILED => "混音失败，已回退为单一音轨",
         AUDIO_WARNING_MUX_FAILED => "音频合并失败，已保留无声视频",
+        AUDIO_WARNING_TRACK_SAVE => "视频已保存，分轨未完整保存，请重试恢复",
         _ => "",
     }
 }
@@ -157,6 +162,8 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_SLOW => "编码速度不足，已提前停止，请降低帧率或缩小录制范围",
         ERROR_CONTROLS => "无法安全显示录制控制条，已取消录制",
         ERROR_INDEX => "视频已保存，项目记录写入失败，请打开保存目录",
+        ERROR_RECOVERY_MARKER => "视频和项目已保存，完成标记写入失败，请重试恢复",
+        ERROR_MEDIA_CONFLICT => "录制文件冲突，已保留素材，未覆盖已有文件",
         ERROR_NO_MONITOR => "找不到所选的录制显示器",
         ERROR_NO_ENCODER => "未找到可用的 FFmpeg 编码组件（请安装完整版并加入 PATH，或将 ffmpeg.exe 放在程序目录）",
         ERROR_OUTPUT => "无法创建录制保存目录",
@@ -878,7 +885,9 @@ fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u32) {
     let mut mode = String::new();
     let mut width = 0u32;
     let mut height = 0u32;
-    if let Ok(text) = fs::read_to_string(session_dir.join(META_NAME)) {
+    let mut text = String::new();
+    if fs::File::open(session_dir.join(META_NAME))
+        .and_then(|file| file.take(8192).read_to_string(&mut text)).is_ok() {
         for line in text.lines() {
             if let Some(value) = line
                 .strip_prefix("system_gain=")
@@ -928,10 +937,10 @@ fn pending_sessions_in(root: &Path) -> Vec<PathBuf> {
     let mut sessions = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
-        if !path.is_dir() || path.join(RECOVERED_MARKER).is_file() {
+        if !entry.file_type().is_ok_and(|ty| ty.is_dir()) || path.join(RECOVERED_MARKER).is_file() {
             continue;
         }
-        if session_video(&path).is_some() {
+        if path.join(publication::RECEIPT).is_file() || session_video(&path).is_some() {
             sessions.push(path);
         }
     }
@@ -995,7 +1004,7 @@ fn remux_video(ffmpeg: &Path, video: &Path, output: &Path) -> bool {
 fn prepare_recoverable_wav(session_dir: &Path, source: &Path) -> Option<(PathBuf, bool)> {
     let mut file = fs::File::open(source).ok()?;
     let file_len = file.metadata().ok()?.len();
-    if file_len <= 44 {
+    if file_len <= 44 || file_len > u64::from(u32::MAX) + 8 {
         return None;
     }
     let mut header = vec![0u8; file_len.min(4096) as usize];
@@ -1022,7 +1031,6 @@ fn prepare_recoverable_wav(session_dir: &Path, source: &Path) -> Option<(PathBuf
     }
     let data_size_pos = data_size_pos?;
     let data_start = data_start?;
-    let file_len = u64::from(file_len);
     if file_len <= data_start {
         return None;
     }
@@ -1034,90 +1042,42 @@ fn prepare_recoverable_wav(session_dir: &Path, source: &Path) -> Option<(PathBuf
     if stored_riff == actual_riff && stored_data == actual_data {
         return Some((source.to_path_buf(), false));
     }
-    let name = source.file_name()?;
-    let copy_path = session_dir.join(format!("recover-{}", name.to_string_lossy()));
-    fs::copy(source, &copy_path).ok()?;
-    let mut out = fs::OpenOptions::new().write(true).open(&copy_path).ok()?;
-    out.seek(SeekFrom::Start(4)).ok()?;
-    out.write_all(&actual_riff.to_le_bytes()).ok()?;
-    out.seek(SeekFrom::Start(data_size_pos)).ok()?;
-    out.write_all(&actual_data.to_le_bytes()).ok()?;
-    out.flush().ok()?;
+    // A zero is the unfinished native writer's placeholder. Never bless a
+    // truncated, previously finalized WAV by shrinking non-zero lengths.
+    if (stored_riff != 0 && stored_riff != actual_riff)
+        || (stored_data != 0 && stored_data != actual_data)
+    {
+        return None;
+    }
+    let copy_path = session_dir.join(format!("repair-{}.wav", projects::unique_id(&[])));
+    let mut out = fs::File::create_new(&copy_path).ok()?;
+    let result = (|| -> io::Result<()> {
+        file.seek(SeekFrom::Start(0))?;
+        if io::copy(&mut file, &mut out)? != file_len {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        out.seek(SeekFrom::Start(4))?;
+        out.write_all(&actual_riff.to_le_bytes())?;
+        out.seek(SeekFrom::Start(data_size_pos))?;
+        out.write_all(&actual_data.to_le_bytes())?;
+        out.flush()
+    })();
     drop(out);
+    if result.is_err() {
+        let _ = fs::remove_file(copy_path);
+        return None;
+    }
     Some((copy_path, true))
 }
-fn recover_session(ffmpeg: &Path, session_dir: &Path, output_dir: &Path) -> bool {
-    let Some((video, extension)) = session_video(session_dir) else {
-        return false;
-    };
-    let Some(stem) = session_dir.file_name().map(|name| name.to_string_lossy().into_owned()) else {
-        return false;
-    };
-    let destination = unique_recovered_path(output_dir, &stem, extension);
-    let output = unique_recovered_path(session_dir, &stem, extension);
-    let (system_gain, microphone_gain, mode, width, height) = read_session_info(session_dir);
-    let mut tracks: Vec<audio::MixTrack> = Vec::new();
-    let mut temporary = Vec::new();
-    for (name, gain, source) in [
-        ("system.audio.wav", system_gain, audio::Source::System),
-        ("mic.audio.wav", microphone_gain, audio::Source::Microphone),
-    ] {
-        let path = session_dir.join(name);
-        if fs::metadata(&path)
-            .map(|meta| meta.is_file() && meta.len() > 44)
-            .unwrap_or(false)
-            && let Some((ready, is_copy)) = prepare_recoverable_wav(session_dir, &path)
-        {
-            if is_copy {
-                temporary.push(ready.clone());
-            }
-            tracks.push(audio::MixTrack { path: ready, gain, source });
-        }
-    }
-    let mut ok = false;
-    let mut used_mask = 0u8;
-    if !tracks.is_empty() {
-        let all_mask = tracks.iter().fold(0u8, |mask, track| mask | track.source.bit());
-        if audio::mux(ffmpeg, &video, &tracks, &output) {
-            ok = true;
-            used_mask = all_mask;
-        } else if tracks.len() > 1 {
-            for track in &tracks {
-                if audio::mux(ffmpeg, &video, std::slice::from_ref(track), &output) {
-                    ok = true;
-                    used_mask = track.source.bit();
-                    break;
-                }
-            }
-        }
-    }
-    if !ok {
-        ok = remux_video(ffmpeg, &video, &output);
-        used_mask = 0;
-    }
-    let published = ok && publish_media(&output, &destination);
-    if published && used_mask != 0 {
-        projects::retain_tracks(&destination, &tracks, used_mask);
-    }
-    for copy in &temporary {
-        let _ = fs::remove_file(copy);
-    }
-    if !published {
-        let _ = fs::remove_file(&output);
-        return false;
-    }
-    let _ = fs::write(session_dir.join(RECOVERED_MARKER), destination.to_string_lossy().as_bytes());
-    record_recovered_project(session_dir, &destination, tracks_from_mask(used_mask), &mode, width, height);
-    true
-}
-// Requests are serialized on the host window thread. Return immediately and
-// let the workbench read the result even if it was hidden during recovery.
+
+// Requests are serialized on the host window thread. The four independent
+// counters fit into the existing x64 command response, even after the workbench
+// has been hidden and reopened.
 pub const RECOVERY_BUSY: usize = 1;
 pub const RECOVERY_DONE: usize = 2;
 const RECOVERY_FAILED: usize = 3;
 const RECOVERY_IDLE: usize = 4;
 static RECOVERY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(RECOVERY_IDLE);
-
 pub(crate) fn recovery_status() -> usize {
     RECOVERY.load(Ordering::Acquire)
 }
@@ -1127,10 +1087,7 @@ pub(crate) fn begin_recovery() -> bool {
     if status().active() { return false; }
     RECOVERY.store(RECOVERY_BUSY, Ordering::Release);
     let worker = thread::Builder::new().name("highlighter-recover".into()).spawn(|| {
-        let result = match recover() {
-            Ok((saved, failed)) => RECOVERY_DONE | (saved.min(255) << 8) | (failed.min(255) << 16),
-            Err(_) => RECOVERY_FAILED,
-        };
+        let result = recover().unwrap_or(RECOVERY_FAILED);
         RECOVERY.store(result, Ordering::Release);
     });
     if worker.is_err() {
@@ -1142,7 +1099,7 @@ pub(crate) fn begin_recovery() -> bool {
 
 /// Recover interrupted session material into new MP4 or legacy WebM files without
 /// overwriting the source material. Only the host calls this while idle.
-fn recover() -> Result<(usize, usize), &'static str> {
+fn recover() -> Result<usize, &'static str> {
     if status().active() {
         return Err("已有录制正在进行");
     }
@@ -1150,20 +1107,17 @@ fn recover() -> Result<(usize, usize), &'static str> {
     let dir = output_dir(&settings);
     let mut sessions = pending_sessions_in(&dir.join(RECOVERY_DIR));
     sessions.extend(pending_sessions_in(&dir.join(RECORDING_TMP_DIR)));
-    if sessions.is_empty() {
-        return Ok((0, 0));
-    }
-    let ffmpeg = find_ffmpeg(None).map_err(error_key)?;
-    let mut recovered = 0usize;
-    let mut failed = 0usize;
+    let mut counts = [0u8; 4];
     for session in sessions {
-        if recover_session(&ffmpeg, &session, &dir) {
-            recovered += 1;
-        } else {
-            failed += 1;
-        }
+        let slot = match publication::resume(&session, &dir) {
+            Ok(()) => 0,
+            Err(publication::Issue::Failed) => 1,
+            Err(publication::Issue::Pending) => 2,
+            Err(publication::Issue::Conflict) => 3,
+        };
+        counts[slot] = counts[slot].saturating_add(1);
     }
-    Ok((recovered, failed))
+    Ok(RECOVERY_DONE | ((u32::from_le_bytes(counts) as usize) << 8))
 }
 fn ffmpeg_disk_failure(stderr: &str) -> bool {
     let text = stderr.to_ascii_lowercase();
@@ -1390,7 +1344,6 @@ fn spawn_worker(
     ffmpeg: Option<PathBuf>,
     output: PathBuf,
 ) -> Result<(), &'static str> {
-    let mode = target.mode();
     rec.highlight.store(settings.cursor_highlight, Ordering::Release);
     if !controls::open(&target, &settings) {
         set_error(ERROR_CONTROLS);
@@ -1405,17 +1358,15 @@ fn spawn_worker(
             let mut final_status = status();
             final_status.countdown_secs = 0;
             match result {
-                Ok(RecordOutcome::Saved(elapsed, audio, width, height))
-                | Ok(RecordOutcome::SavedWithError(elapsed, _, audio, width, height)) => {
-                    let error = match result {
-                        Ok(RecordOutcome::SavedWithError(_, code, ..)) => code,
-                        _ => 0,
-                    };
-                    let indexed = projects::record_completed_project(
-                        &output, elapsed, audio, error != 0, mode, width, height,
-                    ).is_ok();
+                Ok(RecordOutcome::Saved { elapsed, audio, error, indexed }) => {
                     let linked = recording::set_last_output(&output);
-                    final_status.phase = if error == 0 { PHASE_SAVED } else { PHASE_PARTIAL };
+                    // Partial describes interrupted capture, not an outstanding
+                    // metadata or stem copy for a full-length recording.
+                    final_status.phase = if error == 0 || error == ERROR_RECOVERY_MARKER {
+                        PHASE_SAVED
+                    } else {
+                        PHASE_PARTIAL
+                    };
                     final_status.elapsed_secs = elapsed.as_secs().min(u64::from(u32::MAX)) as u32;
                     final_status.error_code = if indexed && linked { error } else { ERROR_INDEX };
                     apply_audio(&mut final_status, audio);
@@ -1743,8 +1694,7 @@ fn draw_cursor_highlight(frame: &mut [u8], width: usize, height: usize, cx: f32,
 }
 
 enum RecordOutcome {
-    Saved(Duration, AudioOutcome, u32, u32),
-    SavedWithError(Duration, u8, AudioOutcome, u32, u32),
+    Saved { elapsed: Duration, audio: AudioOutcome, error: u8, indexed: bool },
     Cancelled,
 }
 fn run_recording(
@@ -2421,25 +2371,24 @@ fn run_recording(
         // video is already a valid silent MP4.
         &video_path
     };
-    if !publish_media(ready, &output) {
-        if let Some(session) = preserve_session(&session_dir) {
-            record_interrupted_project(&session, elapsed, tracks_from_mask(audio_report.tracks), target.mode(), width_u32, height_u32);
-        }
-        return Err(ERROR_DISK);
+    let captured = ready_tracks.iter().fold(0, |mask, track| mask | track.source.bit());
+    let progress = publication::live(
+        &session_dir, ready, &output, captured, audio_report.tracks, elapsed,
+        interrupt.is_some(), target.mode(), width_u32, height_u32,
+    ).map_err(|issue| match issue {
+        publication::Issue::Conflict => ERROR_MEDIA_CONFLICT,
+        _ => ERROR_DISK,
+    })?;
+    if progress.incomplete {
+        audio_report.warning = AUDIO_WARNING_TRACK_SAVE;
     }
-    if finalized_with_audio {
-        projects::retain_tracks(&output, &ready_tracks, audio_report.tracks);
-    }
-    discard_session(&session_dir);
-    Ok(match interrupt {
-        Some(code) => RecordOutcome::SavedWithError(
-            elapsed,
-            code,
-            audio_report,
-            width_u32,
-            height_u32,
-        ),
-        None => RecordOutcome::Saved(elapsed, audio_report, width_u32, height_u32),
+    Ok(RecordOutcome::Saved {
+        elapsed,
+        audio: audio_report,
+        error: interrupt.unwrap_or(if progress.indexed && !progress.incomplete && !progress.marked {
+            ERROR_RECOVERY_MARKER
+        } else { 0 }),
+        indexed: progress.indexed,
     })
 }
 

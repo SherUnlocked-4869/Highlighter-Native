@@ -122,6 +122,8 @@ pub struct Project {
     pub captured_tracks: Option<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub track_warning: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_errors: Option<[Option<String>; 2]>,
     #[serde(default)]
     pub pending_track_bytes: u64,
     #[serde(default)]
@@ -211,8 +213,10 @@ fn projects_file() -> Result<PathBuf, &'static str> {
     Ok(root.join(STORE_FILE))
 }
 fn load_store() -> Result<ProjectStore, &'static str> {
-    let path = projects_file()?;
-    let file = match fs::File::open(&path) {
+    read_store(&projects_file()?)
+}
+fn read_store(path: &Path) -> Result<ProjectStore, &'static str> {
+    let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ProjectStore::default()),
         Err(_) => return Err("无法读取录制项目记录"),
@@ -227,28 +231,14 @@ fn load_store() -> Result<ProjectStore, &'static str> {
     serde_json::from_slice(&bytes).map_err(|_| "录制项目记录损坏，已保留原文件")
 }
 fn save_store(store: &ProjectStore) -> Result<(), &'static str> {
-    let path = projects_file()?;
+    write_store(&projects_file()?, store)
+}
+fn write_store(path: &Path, store: &ProjectStore) -> Result<(), &'static str> {
     let bytes = serde_json::to_vec(store).map_err(|_| "无法保存录制项目记录")?;
     if bytes.len() > STORE_MAX_BYTES {
         return Err("录制项目记录过大，未保存");
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &bytes).map_err(|_| "无法写入录制项目记录")?;
-    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain([0]).collect();
-    let to: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let moved = unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
-                | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-        )
-    } != 0;
-    if !moved {
-        let _ = fs::remove_file(&tmp);
-        return Err("无法保存录制项目记录");
-    }
-    Ok(())
+    publication::atomic_write(path, &bytes, true).map_err(|_| "无法保存录制项目记录")
 }
 pub(super) fn unique_id(existing: &[Project]) -> String {
     loop {
@@ -309,7 +299,7 @@ fn parse_ffmpeg_info(stderr: &str) -> (u64, Vec<String>) {
     };
     (duration_ms, tracks)
 }
-fn media_ffmpeg() -> Result<PathBuf, &'static str> {
+pub(super) fn media_ffmpeg() -> Result<PathBuf, &'static str> {
     #[cfg(test)]
     if let Some(path) = std::env::var_os("HIGHLIGHTER_TEST_FFMPEG") {
         return Ok(path.into());
@@ -556,64 +546,87 @@ pub fn append_project_edit(
     })
 }
 
-pub(super) fn record_completed_project(
+pub(super) fn register(
+    ticket: &publication::Ticket,
+    session: &Path,
     output: &Path,
-    elapsed: Duration,
-    audio: AudioOutcome,
-    interrupted: bool,
-    mode: &str,
-    width: u32,
-    height: u32,
+    retained: &tracks::Retained,
 ) -> Result<(), &'static str> {
     let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
-    let mut store = load_store()?;
-    let full = output.to_string_lossy().into_owned();
-    let now = now_ms();
-    let name = output
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| full.clone());
-    let tracks = tracks_from_mask(audio.tracks);
-    let (system_track, microphone_track) = stored_tracks(output);
-    let duration_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
-    let status = if interrupted { "interrupted" } else { "saved" }.to_owned();
-    if let Some(project) = store
-        .projects
-        .iter_mut()
-        .find(|project| project.path.eq_ignore_ascii_case(&full))
-    {
-        project.name = name;
-        project.modified_at = now;
-        project.duration_ms = duration_ms;
-        project.mode = mode.to_owned();
-        project.width = width;
-        project.height = height;
-        project.tracks = tracks;
-        project.system_track = system_track;
-        project.microphone_track = microphone_track;
-        project.status = status;
-        project.removed = false;
-    } else {
-        let id = unique_id(&[]);
-        store.projects.push(Project {
-            id,
-            name,
-            path: full.clone(),
-            source_path: full,
-            created_at: now,
-            modified_at: now,
-            duration_ms,
-            mode: mode.to_owned(),
-            width,
-            height,
-            tracks,
-            system_track,
-            microphone_track,
-            status,
-            ..Default::default()
-        });
+    register_at(&projects_file()?, ticket, session, output, retained)
+}
+
+pub(super) fn register_at(
+    index_path: &Path,
+    ticket: &publication::Ticket,
+    session: &Path,
+    output: &Path,
+    retained: &tracks::Retained,
+) -> Result<(), &'static str> {
+    let mut store = read_store(index_path)?;
+    let full = output.to_string_lossy();
+    let source = if ticket.recovery { session } else { output }.to_string_lossy();
+    let same_path = |p: &Project| p.path.eq_ignore_ascii_case(&full);
+    let same_source = |p: &Project| ticket.recovery && p.status == "interrupted"
+        && p.source_path.eq_ignore_ascii_case(&source);
+    // The history viewer can discover a published file as a legacy row
+    // while its real project is still waiting for the store lock.
+    if store.projects.iter().any(same_source) {
+        store.projects.retain(|p| !same_path(p) || p.status != "legacy"
+            || !p.edits.is_empty() || p.removed || !p.last_export.is_empty());
     }
-    save_store(&store)
+    let index = store.projects.iter().position(|p| p.session_id == ticket.id)
+        .or_else(|| store.projects.iter().position(same_source))
+        .or_else(|| store.projects.iter().position(|p| same_path(p) && p.status == "legacy"));
+    let now = now_ms();
+    let project = if let Some(index) = index {
+        &mut store.projects[index]
+    } else {
+        let id = unique_id(&store.projects);
+        store.projects.push(Project { id, created_at: now, ..Default::default() });
+        store.projects.last_mut().unwrap()
+    };
+    if project.session_id != ticket.id {
+        project.session_id = ticket.id.clone();
+        project.name = output.file_name().ok_or("无效的文件路径")?.to_string_lossy().into_owned();
+        project.path = full.into_owned();
+        project.source_path = source.into_owned();
+        project.modified_at = now;
+        project.removed = false;
+        if !ticket.mode.is_empty() { project.mode = ticket.mode.clone(); }
+        if ticket.width > 0 && ticket.height > 0 {
+            project.width = ticket.width;
+            project.height = ticket.height;
+        }
+        if ticket.recovery {
+            project.status = "recovered".to_owned();
+            project.record_recovery(now);
+        } else {
+            project.duration_ms = ticket.duration_ms;
+            project.status = if ticket.interrupted { "interrupted" } else { "saved" }.to_owned();
+        }
+    } else if !same_path(project) {
+        return Err("项目已变更，请重新打开后编辑");
+    } else if project.track_errors.is_none() && !retained.incomplete()
+        && project.system_track == retained.paths[0] && project.microphone_track == retained.paths[1] {
+        return Ok(());
+    }
+    // A marker retry must not undo a later rename, removal or user edit.
+    project.tracks = tracks_from_mask(ticket.mixed);
+    project.captured_tracks = Some(ticket.captured());
+    [project.system_track, project.microphone_track] = retained.paths.clone();
+    project.pending_track_bytes = retained.pending_bytes;
+    project.track_errors = retained.incomplete().then(|| retained.errors.clone());
+    project.track_warning = if retained.incomplete() {
+        "分轨未完整保存，请重试恢复"
+    } else if ticket.captured() == ticket.mixed {
+        ""
+    } else if ticket.mixed == 0 {
+        "音频合并失败，已保留无声视频"
+    } else {
+        "混音仅保留部分声音"
+    }.to_owned();
+    write_store(index_path, &store)
 }
 
 pub(super) fn record_interrupted_project(
@@ -664,118 +677,6 @@ pub(super) fn record_interrupted_project(
     })();
 }
 
-pub(super) fn record_recovered_project(
-    session_dir: &Path,
-    output: &Path,
-    tracks: Vec<String>,
-    mode: &str,
-    width: u32,
-    height: u32,
-) {
-    let _ = (|| -> Result<(), &'static str> {
-        let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
-        let mut store = load_store()?;
-        let source = session_dir.to_string_lossy().into_owned();
-        let full = output.to_string_lossy().into_owned();
-        let (system_track, microphone_track) = stored_tracks(output);
-        let name = output
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| full.clone());
-        let now = now_ms();
-        if let Some(project) = store
-            .projects
-            .iter_mut()
-            .find(|project| project.source_path.eq_ignore_ascii_case(&source))
-        {
-            project.path = full;
-            project.name = name;
-            project.status = "recovered".to_owned();
-            project.removed = false;
-            if !mode.is_empty() {
-                project.mode = mode.to_owned();
-            }
-            if width > 0 && height > 0 {
-                project.width = width;
-                project.height = height;
-            }
-            project.system_track = system_track;
-            project.microphone_track = microphone_track;
-            if !tracks.is_empty() {
-                project.tracks = tracks;
-            }
-            project.record_recovery(now);
-        } else {
-            let mut project = Project {
-                id: unique_id(&[]),
-                name,
-                path: full,
-                source_path: source,
-                created_at: now,
-                mode: mode.to_owned(),
-                width,
-                height,
-                tracks,
-                system_track,
-                microphone_track,
-                status: "recovered".to_owned(),
-                ..Default::default()
-            };
-            project.record_recovery(now);
-            store.projects.push(project);
-        }
-        save_store(&store)
-    })();
-}
-
-fn project_track_dir(output: &Path) -> Option<PathBuf> {
-    let root = crate::settings::data_root().ok()?.join("RecordingTracks");
-    let key = legacy_id(&output.to_string_lossy());
-    Some(root.join(key.strip_prefix("legacy-").unwrap_or(&key)))
-}
-
-pub(super) fn retain_tracks(output: &Path, tracks: &[audio::MixTrack], mask: u8) {
-    let Some(dir) = project_track_dir(output) else {
-        return;
-    };
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    for track in tracks {
-        if mask & track.source.bit() == 0 {
-            continue;
-        }
-        let name = match track.source {
-            audio::Source::System => "system.wav",
-            audio::Source::Microphone => "mic.wav",
-        };
-        let destination = dir.join(name);
-        let _ = fs::remove_file(&destination);
-        if fs::copy(&track.path, &destination).is_err() {
-            let _ = fs::remove_file(&destination);
-        }
-    }
-}
-
-fn stored_tracks(output: &Path) -> (String, String) {
-    let Some(dir) = project_track_dir(output) else {
-        return (String::new(), String::new());
-    };
-    let system = dir.join("system.wav");
-    let microphone = dir.join("mic.wav");
-    (
-        if system.is_file() {
-            system.to_string_lossy().into_owned()
-        } else {
-            String::new()
-        },
-        if microphone.is_file() {
-            microphone.to_string_lossy().into_owned()
-        } else {
-            String::new()
-        },
-    )
-}
 
 /// Latest saved trim/audio edit plan for a project, if any. Edits are stored
 /// separately from the original media and never modify it.

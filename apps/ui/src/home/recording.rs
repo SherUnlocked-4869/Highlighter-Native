@@ -1954,6 +1954,9 @@ impl Render for Page {
             host_recording::PHASE_PARTIAL => (tr("录制中断，已保存部分视频"), 0xb56a00),
             phase => (tr(host_recording::result_label(phase)), 0x637486),
         };
+        let latest = || self.projects.iter().find(|p| {
+            self.last_output.as_deref() == Some(p.path.as_str()) && !p.session_id.is_empty()
+        });
         let detail = match self.status.phase {
             host_recording::PHASE_STARTING if self.status.countdown_secs > 0 => {
                 platform_win::tr_format!(
@@ -1981,6 +1984,10 @@ impl Render for Page {
             host_recording::PHASE_ERROR => {
                 tr(host_recording::error_key(self.status.error_code)).to_owned()
             }
+            host_recording::PHASE_SAVED if self.status.error_code == host_recording::ERROR_RECOVERY_MARKER
+                && self.pending_recovery == 0 && latest().is_some() => {
+                self.last_output.clone().unwrap_or_default()
+            }
             _ if self.status.error_code != 0 => {
                 tr(host_recording::error_key(self.status.error_code)).to_owned()
             }
@@ -1992,11 +1999,7 @@ impl Render for Page {
             .audio_known
             .then(|| tr(host_recording::audio_tracks_key(self.status.audio_tracks)).to_owned());
         let tracks_repaired = self.status.audio_warning == host_recording::AUDIO_WARNING_TRACK_SAVE
-            && self.projects.iter().any(|p| {
-                self.last_output.as_deref() == Some(p.path.as_str())
-                    && p.track_warning.is_empty()
-                    && p.pending_track_bytes == 0
-            });
+            && latest().is_some_and(|p| p.pending_track_bytes == 0);
         let audio_warning = (self.status.audio_known && self.status.audio_warning != 0 && !tracks_repaired)
             .then(|| tr(host_recording::audio_warning_key(self.status.audio_warning)).to_owned());
         let target_ready = match self.mode.as_str() {

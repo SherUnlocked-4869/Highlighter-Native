@@ -240,18 +240,27 @@ impl Page {
         }
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(6.));
         if audio.incomplete() && !self.status.active() && !p.exporting {
+            let pending = self.pending_recovery > 0
+                && self
+                    .projects
+                    .iter()
+                    .any(|project| project.id == p.project_id && project.pending_track_bytes > 0);
             buttons = buttons.child(
                 control(
                     "retry-tracks",
                     if self.recovering {
                         "正在恢复录制，请稍候"
+                    } else if !pending {
+                        "重新检查分轨"
+                    } else if self.pending_recovery > 1 {
+                        "重试全部待恢复录制"
                     } else {
                         "重试恢复分轨"
                     },
                     false,
                 )
                 .tab_index(0)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     if this.recovering {
                         return;
                     }
@@ -265,7 +274,14 @@ impl Page {
                             p.loading = false;
                         }
                     }
-                    this.recover_recordings(cx);
+                    if pending {
+                        this.recover_recordings(cx);
+                    } else {
+                        // A previously saved WAV can go offline after opening.
+                        // Recheck its path without recovering unrelated sessions.
+                        this.refresh_projects(cx);
+                        cx.notify();
+                    }
                 })),
             );
         }
