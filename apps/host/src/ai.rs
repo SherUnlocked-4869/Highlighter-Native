@@ -1,6 +1,8 @@
 //! Providers are read only on settings edits and explicit AI actions.
 //! No selected passage or conversation is included in persisted settings.
 mod http;
+mod inference;
+pub use inference::{Connection, ReasoningMode, Thinking, reasoning_mode};
 mod ocr;
 pub(crate) use ocr::translate_ocr;
 mod store;
@@ -30,6 +32,10 @@ pub struct Provider {
     pub enabled: bool,
     #[serde(skip)]
     pub has_api_key: bool,
+    #[serde(skip)]
+    pub clear_key: bool,
+    #[serde(default, skip_serializing_if = "Connection::empty")]
+    pub connection: Connection,
     pub api_key: String,
     pub models: Vec<Model>,
     pub headers: BTreeMap<String, String>,
@@ -51,11 +57,17 @@ pub struct ModelCapabilities {
     pub reasoning: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub vision: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
 }
 
 impl ModelCapabilities {
     fn empty(&self) -> bool {
-        self.tasks.is_empty() && self.reasoning.is_empty() && !self.vision
+        self == &Self::default()
     }
 }
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +365,7 @@ impl Secrets {
     }
     fn masked(mut self) -> ModelSettings {
         for p in &mut self.0.providers {
+            p.clear_key = false;
             p.has_api_key = !p.api_key.is_empty();
             p.api_key.zeroize();
         }
@@ -361,7 +374,9 @@ impl Secrets {
     fn merge(&self, provider: &mut Provider) -> Result<(), String> {
         let base = endpoint(&provider.base_url)?;
         provider.base_url = base.as_str().trim_end_matches('/').to_owned();
+        provider.connection.validate()?;
         if provider.api_key.is_empty()
+            && !provider.clear_key
             && let Some(old) = self
                 .0
                 .providers
@@ -418,6 +433,9 @@ pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
             return Err("供应商名称或标识无效，标识不能重复".into());
         }
         old.merge(p)?;
+        for model in &p.models {
+            model.capabilities.validate()?;
+        }
         let mut models = HashSet::new();
         if p.models.len() > 100
             || p.models.iter().any(|v| {
@@ -522,25 +540,18 @@ pub fn fetch_models(p: &Provider) -> Result<Vec<Model>, String> {
 }
 
 pub fn connect(p: &Provider) -> Result<(), String> {
-    let fetched;
-    let model = if let Some(model) = p.models.first() {
-        model
-    } else {
-        fetched = fetch_models(p)?;
-        let Some(first) = fetched.first() else {
-            return Ok(());
-        };
-        first
-    };
+    let model = p.models.first().ok_or("请先获取或手动添加模型")?;
     let answer = provider_request(p, |responses| {
-        Some(if responses {
-            json!({"model":model.id,"input":"hi","max_output_tokens":16})
+        let mut body = if responses {
+            json!({"model":model.id,"input":"Reply OK."})
         } else {
-            json!({"model":model.id,"messages":[{"role":"user","content":"hi"}],"max_tokens":5})
-        })
+            json!({"model":model.id,"messages":[{"role":"user","content":"Reply OK."}]})
+        };
+        model.configure(p, &mut body, responses, 0, Some(64), true);
+        Some(body)
     })?;
-    if answer["choices"].is_array()
-        || answer["output"].is_array()
+    if answer["choices"][0].is_object()
+        || answer["output"][0].is_object()
         || answer["output_text"].is_string()
     {
         Ok(())
@@ -559,6 +570,7 @@ pub struct Conversation {
     pub limit: usize,
     provider_id: String,
     address: String,
+    request_path: String,
     model: String,
     protocol: String,
 }
@@ -594,6 +606,7 @@ fn configured(tool: Tool) -> Option<Conversation> {
             limit: settings.map_or(0, |v| LIMITS[v.limit]),
             provider_id: p.id.clone(),
             address: p.base_url.clone(),
+            request_path: p.connection.request_path.clone(),
             protocol: p.protocol.clone(),
             model: m.id.clone(),
         });

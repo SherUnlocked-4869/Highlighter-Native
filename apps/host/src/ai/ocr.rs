@@ -235,21 +235,26 @@ impl Translation<'_> {
         if self.cancel.load(Ordering::Acquire) || self.started.elapsed() > TIME_LIMIT {
             return Err(UNREADABLE.into());
         }
+        let cost: usize = messages
+            .iter()
+            .map(|v| inference::tokens(v["content"].as_str().unwrap_or("")) + 4)
+            .sum();
+        if cost > self.model.budget(Some(4096)) {
+            return Ok(None);
+        }
         let mut bytes = Vec::new();
         http::request(
             self.provider,
             self.cancel,
             |responses| {
-                let mut data =
-                    stream::payload(self.provider, &self.model.id, messages, responses, 0);
-                data["stream"] = json!(false);
-                data["temperature"] = json!(0.2);
-                data[if responses {
-                    "max_output_tokens"
-                } else {
-                    "max_tokens"
-                }] = json!(4096);
-                Some(data)
+                Some(stream::payload(
+                    self.provider,
+                    self.model,
+                    messages,
+                    responses,
+                    0,
+                    true,
+                ))
             },
             |chunk| {
                 if self.started.elapsed() > TIME_LIMIT {

@@ -27,6 +27,7 @@ fn messages(
     turns: &[(String, String)],
     question: Option<&str>,
     mt: bool,
+    model: &Model,
 ) -> Result<Vec<Value>, String> {
     let translation = tool == Tool::Translate;
     let custom = settings.action(tool);
@@ -47,9 +48,13 @@ fn messages(
             "日文" => "ja",
             _ => "zh",
         };
-        return Ok(vec![
-            json!({"role":"user","content":format!("Translate the given text from {from} to {to}.\nReturn only the translated text, with no extra commentary.\n\nText:\n{original}")}),
-        ]);
+        let content = format!(
+            "Translate the given text from {from} to {to}.\nReturn only the translated text, with no extra commentary.\n\nText:\n{original}"
+        );
+        if inference::tokens(&content) + 4 > model.budget(None) {
+            return Err("超出模型上下文，请缩短原文或调大上下文".into());
+        }
+        return Ok(vec![json!({"role":"user","content":content})]);
     }
     let system = if question.is_some() {
         if !settings.follow_up || turns.len() > LIMITS[settings.limit] {
@@ -84,6 +89,16 @@ fn messages(
     } else {
         custom.map_or_else(|| settings.explain.clone(), |a| a.prompt.clone())
     };
+    let mut remaining_tokens = model.budget(None);
+    let required = inference::tokens(&system)
+        + inference::tokens(question.unwrap_or(original))
+        + 8
+        + turns
+            .first()
+            .map_or(0, |(q, a)| inference::tokens(q) + inference::tokens(a) + 8);
+    remaining_tokens = remaining_tokens
+        .checked_sub(required)
+        .ok_or("超出模型上下文，请缩短原文或调大上下文")?;
     let mut messages = vec![json!({"role":"system","content":system})];
     // Keep the first pair and most recent complete pairs within the
     // original 24,000 UTF-16 unit history budget.
@@ -98,6 +113,12 @@ fn messages(
             let Some(left) = remaining.checked_sub(units(q) + units(a)) else {
                 break;
             };
+            let Some(left_tokens) =
+                remaining_tokens.checked_sub(inference::tokens(q) + inference::tokens(a) + 8)
+            else {
+                break;
+            };
+            remaining_tokens = left_tokens;
             remaining = left;
             start -= 1;
         }
@@ -112,46 +133,27 @@ fn messages(
 
 pub(super) fn payload(
     p: &Provider,
-    model: &str,
+    model: &Model,
     messages: &[Value],
     responses: bool,
     level: usize,
+    ocr: bool,
 ) -> Value {
-    let thinking = LEVELS[level];
-    if responses {
-        let mut body = json!({"model":model,"input":messages,"stream":true});
-        if level != 0 {
-            body["reasoning"] = json!({"effort":if level==3 {"high"}else{thinking}});
-        }
-        return body;
-    }
-    let mut body = json!({"model":model,"messages":messages,"stream":true});
-    let url = p.base_url.to_ascii_lowercase();
-    let id = model.to_ascii_lowercase();
-    let silicon = url.contains("siliconflow.")
-        && [
-            "deepseek-ai/deepseek-v3.1",
-            "deepseek-ai/deepseek-v3.2",
-            "deepseek-ai/deepseek-v4",
-        ]
-        .iter()
-        .any(|v| id.contains(*v));
-    let deepseek = p.id.eq_ignore_ascii_case("deepseek") || url.contains("deepseek");
-    if level == 0 || !(silicon || deepseek) {
-        body["temperature"] = json!(0.3);
-    }
-    if silicon {
-        body["enable_thinking"] = json!(level != 0);
-        if level != 0 {
-            body["thinking_budget"] = json!([0, 1024, 8192, 32768][level]);
-        }
-    } else if deepseek {
-        if level != 0 {
-            body["reasoning_effort"] = json!(thinking);
-        }
-        let mode = if level == 0 { "disabled" } else { "enabled" };
-        body["thinking"] = json!({"type":mode});
-        body["extra_body"] = json!({"thinking":{"type":mode}});
+    let stream = !ocr && p.connection.streaming.unwrap_or(true);
+    let mut body = if responses {
+        json!({"model":model.id,"input":messages,"stream":stream})
+    } else {
+        json!({"model":model.id,"messages":messages,"stream":stream})
+    };
+    model.configure(p, &mut body, responses, level, ocr.then_some(4096), false);
+    if !responses
+        && model.capabilities.thinking.is_none()
+        && level == 0
+        && !model.id.starts_with("gpt-5")
+        && !model.id.starts_with("o3")
+        && !model.id.starts_with("o4-")
+    {
+        body["temperature"] = json!(if ocr { 0.2 } else { 0.3 });
     }
     body
 }
@@ -199,12 +201,13 @@ pub fn answer(
     if provider.id != route.provider_id
         || provider.base_url != route.address
         || provider.protocol != route.protocol
+        || provider.connection.request_path != route.request_path
         || model.id != route.model
     {
         return Err("功能模型已更改，请重新划词开始新会话".into());
     }
     let mt = model.translation_only();
-    let messages = messages(&settings, tool, original, turns, question, mt)?;
+    let messages = messages(&settings, tool, original, turns, question, mt, model)?;
     if question.is_some() {
         // The system instruction and new question enclose complete pairs.
         // Only now is it safe for the renderer to discard a retry's old pair.
@@ -224,7 +227,7 @@ pub fn answer(
     http::request(
         provider,
         cancel,
-        |responses| Some(payload(provider, &model.id, &messages, responses, level)),
+        |responses| Some(payload(provider, model, &messages, responses, level, false)),
         |chunk| stream.push(chunk),
     )?;
     stream.finish()

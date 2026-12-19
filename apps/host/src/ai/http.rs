@@ -48,11 +48,11 @@ fn network_error() -> String {
         _ => format!("无法连接模型服务，请检查 API 地址和网络（{code}）"),
     }
 }
-fn check(cancel: &AtomicBool, start: Instant) -> Result<(), String> {
+fn check(cancel: &AtomicBool, start: Instant, limit: Duration) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("已停止生成".into());
     }
-    if start.elapsed() > Duration::from_secs(180) {
+    if start.elapsed() > limit {
         return Err("模型服务响应超时".into());
     }
     Ok(())
@@ -135,8 +135,12 @@ fn request_bounded(
     if provider.api_key.is_empty() && !local(&base) {
         return Err("请先在“模型与翻译”设置中为该供应商配置 API 密钥".into());
     }
+    provider.connection.validate()?;
+    let timeout = provider.connection.timeout_secs;
+    let limit = Duration::from_secs(timeout.unwrap_or(180) as u64);
+    let ms = timeout.map(|s| (s * 1000) as i32);
     let start = Instant::now();
-    check(cancel, start)?;
+    check(cancel, start, limit)?;
     let access = if local(&base) {
         WINHTTP_ACCESS_TYPE_NO_PROXY
     } else {
@@ -144,7 +148,16 @@ fn request_bounded(
     };
     let session =
         Handle::new(unsafe { WinHttpOpen(w!("Highlighter-Native"), access, null(), null(), 0) })?;
-    if unsafe { WinHttpSetTimeouts(session.0, 6000, 10000, 15000, 30000) } == 0 {
+    if unsafe {
+        WinHttpSetTimeouts(
+            session.0,
+            ms.unwrap_or(6000),
+            ms.unwrap_or(10000),
+            ms.unwrap_or(15000),
+            ms.unwrap_or(30000),
+        )
+    } == 0
+    {
         return Err(network_error());
     }
     let host = wide(base.host_str().ok_or("无效的 API 地址")?);
@@ -165,7 +178,7 @@ fn request_bounded(
             if responses && provider.protocol != "openai-responses" {
                 continue;
             }
-            check(cancel, start)?;
+            check(cancel, start, limit)?;
             let body = payload(responses);
             if responses && body.is_none() {
                 continue;
@@ -175,7 +188,16 @@ fn request_bounded(
                 (_, true) => "responses",
                 _ => "chat/completions",
             };
-            let path = wide(&format!("{prefix}{version}/{route}"));
+            let custom = if body.is_none() {
+                &provider.connection.models_path
+            } else {
+                &provider.connection.request_path
+            };
+            let path = if custom.is_empty() {
+                wide(&format!("{prefix}{version}/{route}"))
+            } else {
+                wide(&format!("{prefix}{custom}"))
+            };
             let verb = if body.is_some() {
                 w!("POST")
             } else {
@@ -211,7 +233,7 @@ fn request_bounded(
             } else {
                 raw.as_ptr().cast()
             };
-            check(cancel, start)?;
+            check(cancel, start, limit)?;
             unsafe {
                 if WinHttpSendRequest(
                     req.0,
@@ -225,7 +247,7 @@ fn request_bounded(
                 {
                     return Err(network_error());
                 }
-                check(cancel, start)?;
+                check(cancel, start, limit)?;
                 if WinHttpReceiveResponse(req.0, null_mut()) == 0 {
                     return Err(network_error());
                 }
@@ -247,7 +269,7 @@ fn request_bounded(
             }
             match status {
                 200..=299 => {}
-                404 => continue,
+                404 if custom.is_empty() => continue,
                 300..=399 => return Err("供应商地址发生重定向，请填写最终 API 地址".into()),
                 401 | 403 => return Err("模型服务拒绝访问，请检查 API 密钥和模型权限".into()),
                 429 => return Err("模型服务额度不足或请求频繁，请稍后重试".into()),
@@ -260,7 +282,7 @@ fn request_bounded(
             let mut buffer = [0u8; 8192];
             let mut total = 0usize;
             loop {
-                check(cancel, start)?;
+                check(cancel, start, limit)?;
                 let mut count = 0u32;
                 if unsafe {
                     WinHttpReadData(
@@ -273,7 +295,7 @@ fn request_bounded(
                 {
                     return Err(network_error());
                 }
-                check(cancel, start)?;
+                check(cancel, start, limit)?;
                 total += count as usize;
                 if total > 8 * 1024 * 1024 {
                     return Err("模型服务返回数据过大".into());
