@@ -227,6 +227,20 @@ pub fn answer(
         let included = messages.len().saturating_sub(2) / 2;
         on_delta(Fragment::Accepted(turns.len().saturating_sub(included)));
     }
+    response(
+        provider,
+        cancel,
+        |responses| payload(provider, model, &messages, responses, level, false),
+        on_delta,
+    )
+}
+
+pub(super) fn response(
+    provider: &Provider,
+    cancel: &AtomicBool,
+    body: impl Fn(bool) -> Value,
+    on_delta: impl FnMut(Fragment<'_>),
+) -> Result<String, String> {
     let mut stream = Stream {
         pending: Vec::new(),
         json: Vec::new(),
@@ -240,10 +254,14 @@ pub fn answer(
     http::request(
         provider,
         cancel,
-        |responses| Some(payload(provider, model, &messages, responses, level, false)),
+        |responses| Some(body(responses)),
         |chunk| stream.push(chunk),
     )?;
-    stream.finish()
+    let text = stream.finish()?;
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("已停止生成".into());
+    }
+    Ok(text)
 }
 
 // Split at complete SSE lines before decoding UTF-8. JSON-only endpoints may

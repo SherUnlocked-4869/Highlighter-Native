@@ -1,4 +1,4 @@
-//! Synchronous WinHTTP on the caller's worker. Only a missing route can
+//! Async WinHTTP driven by one request worker. Only a missing route can
 //! select a compatible path on the same host. Never follow a redirect.
 use super::{Provider, endpoint, local, valid_header};
 use std::{
@@ -12,6 +12,10 @@ use std::{
 };
 use windows_sys::{Win32::Networking::WinHttp::*, core::w};
 use zeroize::Zeroizing;
+
+#[cfg(test)]
+mod tests;
+mod transfer;
 
 struct Handle(*mut c_void);
 impl Handle {
@@ -40,7 +44,9 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 fn network_error() -> String {
-    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    network_error_code(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32)
+}
+fn network_error_code(code: u32) -> String {
     match code {
         12002 => "连接超时，请稍后重试".into(),
         12007 => "无法解析供应商地址".into(),
@@ -49,7 +55,7 @@ fn network_error() -> String {
     }
 }
 fn check(cancel: &AtomicBool, start: Instant, limit: Duration) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Acquire) {
         return Err("已停止生成".into());
     }
     if start.elapsed() > limit {
@@ -146,8 +152,15 @@ fn request_bounded(
     } else {
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
     };
-    let session =
-        Handle::new(unsafe { WinHttpOpen(w!("Highlighter-Native"), access, null(), null(), 0) })?;
+    let session = Handle::new(unsafe {
+        WinHttpOpen(
+            w!("Highlighter-Native"),
+            access,
+            null(),
+            null(),
+            WINHTTP_FLAG_ASYNC,
+        )
+    })?;
     if unsafe {
         WinHttpSetTimeouts(
             session.0,
@@ -227,46 +240,8 @@ fn request_bounded(
                 return Err("对话内容过长，请缩短原文或追问".into());
             }
             let headers = headers(provider, post)?;
-            let len = raw.len() as u32;
-            let buf = if len == 0 {
-                null()
-            } else {
-                raw.as_ptr().cast()
-            };
-            check(cancel, start, limit)?;
-            unsafe {
-                if WinHttpSendRequest(
-                    req.0,
-                    headers.as_ptr(),
-                    (headers.len() - 1) as u32,
-                    buf,
-                    len,
-                    len,
-                    0,
-                ) == 0
-                {
-                    return Err(network_error());
-                }
-                check(cancel, start, limit)?;
-                if WinHttpReceiveResponse(req.0, null_mut()) == 0 {
-                    return Err(network_error());
-                }
-            }
-            let mut status = 0u32;
-            let mut bytes = 4;
-            if unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                    null(),
-                    (&mut status as *mut u32).cast(),
-                    &mut bytes,
-                    null_mut(),
-                )
-            } == 0
-            {
-                return Err(network_error());
-            }
+            let transfer = transfer::Transfer::new(req, headers, raw, cancel, start, limit)?;
+            let status = transfer.send()?;
             match status {
                 200..=299 => {}
                 404 if custom.is_empty() => continue,
@@ -279,31 +254,7 @@ fn request_bounded(
                     ));
                 }
             }
-            let mut buffer = [0u8; 8192];
-            let mut total = 0usize;
-            loop {
-                check(cancel, start, limit)?;
-                let mut count = 0u32;
-                if unsafe {
-                    WinHttpReadData(
-                        req.0,
-                        buffer.as_mut_ptr().cast(),
-                        buffer.len() as u32,
-                        &mut count,
-                    )
-                } == 0
-                {
-                    return Err(network_error());
-                }
-                check(cancel, start, limit)?;
-                total += count as usize;
-                if total > 8 * 1024 * 1024 {
-                    return Err("模型服务返回数据过大".into());
-                }
-                if count == 0 || read(&buffer[..count as usize])? {
-                    return Ok(());
-                }
-            }
+            return transfer.receive(&mut read);
         }
     }
     Err("未找到模型或接口，请检查 API 地址、协议和模型 ID".into())
