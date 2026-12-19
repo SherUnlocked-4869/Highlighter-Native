@@ -20,6 +20,7 @@ use text::{Document, Selection};
 
 mod draft;
 mod native;
+mod requests;
 mod scroll;
 mod surface;
 mod text;
@@ -124,6 +125,20 @@ struct Turn {
 }
 
 impl Turn {
+    fn context(&self, original: &Document) -> Option<(String, String)> {
+        matches!(self.status, Status::Done).then(|| {
+            (
+                self.question.as_ref().unwrap_or(original).text.to_string(),
+                self.raw.clone(),
+            )
+        })
+    }
+
+    fn stop(&mut self, reason: &'static str) {
+        self.status = Status::Stopped(reason);
+        self.answer.stop_streaming();
+    }
+
     fn completed(question: Option<String>, raw: String) -> Self {
         Self {
             answer: Document::markdown(&raw, false),
@@ -150,12 +165,20 @@ enum Update {
     Accepted(usize),
     Delta(String),
     Detail(String),
-    Finished(Result<String, String>, Ack),
+    Finished(Result<(String, requests::Commit), String>),
 }
 
 struct Pending {
     question: String,
     retry: bool,
+}
+
+impl Pending {
+    // Only a successfully answered new question consumes its draft. A retry
+    // belongs to the previous turn, and a late IME edit belongs to the next.
+    fn consumes_draft(&self, current: &str) -> bool {
+        !self.retry && current.trim() == self.question
+    }
 }
 
 struct Answer {
@@ -166,9 +189,10 @@ struct Answer {
     source: Document,
     turns: Vec<Turn>,
     route: Arc<crate::ai::Conversation>,
-    cancel: Option<Arc<AtomicBool>>,
+    requests: requests::Requests,
     stream: Option<Task<()>>,
     timeout: Option<Task<()>>,
+    saving: Option<Task<()>>,
     focus: FocusHandle,
     buttons: surface::Buttons,
     input: Entity<input::TextInput>,
@@ -192,9 +216,7 @@ struct Answer {
 
 impl Drop for Answer {
     fn drop(&mut self) {
-        if let Some(cancel) = self.cancel.take() {
-            cancel.store(true, Ordering::Release);
-        }
+        self.requests.stop();
         self.save_size();
     }
 }
@@ -257,9 +279,10 @@ impl Answer {
             source: Document::plain(source),
             turns,
             route: Arc::new(route),
-            cancel: None,
+            requests: requests::Requests::default(),
             stream: None,
             timeout: None,
+            saving: None,
             focus,
             buttons,
             input,
@@ -290,7 +313,7 @@ impl Answer {
     }
 
     fn busy(&self) -> bool {
-        self.cancel.is_some()
+        self.requests.current().is_some()
     }
 
     fn display_label(&self) -> &str {
@@ -336,69 +359,46 @@ impl Answer {
         let count = self.turns.len() - usize::from(retry);
         let turns: Vec<_> = self.turns[..count]
             .iter()
-            .filter(|turn| matches!(turn.status, Status::Done))
-            .map(|turn| {
-                (
-                    turn.question
-                        .as_ref()
-                        .unwrap_or(&self.source)
-                        .text
-                        .to_string(),
-                    turn.raw.clone(),
-                )
-            })
+            .filter_map(|turn| turn.context(&self.source))
             .collect();
         let original = self.source.text.to_string();
         let asked = question.clone();
         let route = self.route.clone();
         let id = self.id.clone();
-        let link = self.link.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        let worker_flag = flag.clone();
-        let (sender, receiver) = async_channel::bounded(32);
-        let worker = std::thread::Builder::new()
-            .name("selection-answer".into())
-            .spawn(move || {
-                let flag = worker_flag;
-                let result = crate::ai::answer(
-                    &route,
-                    &original,
-                    &turns,
-                    asked.as_deref(),
-                    &flag,
-                    |delta| {
-                        if flag.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let message = match delta {
-                            crate::ai::Fragment::Accepted(n) => Update::Accepted(n),
-                            crate::ai::Fragment::Answer(v) => Update::Delta(v.to_owned()),
-                            crate::ai::Fragment::Detail(v) => Update::Detail(v.to_owned()),
-                        };
-                        if sender.send_blocking(message).is_err() {
-                            flag.store(true, Ordering::Release);
-                        }
-                    },
-                );
-                let receipt = result
-                    .as_ref()
-                    .ok()
-                    .filter(|_| !flag.load(Ordering::Acquire))
-                    .and_then(|text| {
-                        transcript::encode(&id, &route, &original, &turns, asked.as_deref(), text)
-                    })
+        let link = Arc::downgrade(&self.link);
+        let worker = self.requests.start(move |flag, sender| {
+            let result =
+                crate::ai::answer(&route, &original, &turns, asked.as_deref(), flag, |delta| {
+                    if flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let message = match delta {
+                        crate::ai::Fragment::Accepted(n) => Update::Accepted(n),
+                        crate::ai::Fragment::Answer(v) => Update::Delta(v.to_owned()),
+                        crate::ai::Fragment::Detail(v) => Update::Detail(v.to_owned()),
+                    };
+                    if sender.send_blocking(message).is_err() {
+                        flag.store(true, Ordering::Release);
+                    }
+                });
+            let record = result
+                .as_ref()
+                .ok()
+                .filter(|_| !flag.load(Ordering::Acquire))
+                .and_then(|text| {
+                    transcript::encode(&id, &route, &original, &turns, asked.as_deref(), text)
+                });
+            requests::publish(sender, flag, result, || {
+                record
                     .and_then(|bytes| {
+                        let link = link.upgrade()?;
                         let mut pipe = link.lock().ok()?;
-                        if flag.load(Ordering::Acquire) {
-                            return None;
-                        }
                         pipe.send_transcript(&bytes).ok()
                     })
-                    .unwrap_or(Ack::Rejected);
-                let _ = sender.send_blocking(Update::Finished(result, receipt));
+                    .unwrap_or(Ack::Rejected)
             });
-        if worker.is_err() {
+        });
+        let Ok((flag, receiver)) = worker else {
             if question.is_none() {
                 let mut first = Turn::new(None);
                 first.status = Status::Failed("无法启动请求".into());
@@ -413,14 +413,13 @@ impl Answer {
             self.mark(w, cx);
             cx.notify();
             return;
-        }
+        };
         if let Some(question) = question {
             self.pending = Some(Pending { question, retry });
         } else {
             self.turns.push(Turn::new(None));
         }
         self.notice = None;
-        self.cancel = Some(cancel);
         self.mark(w, cx);
         w.focus(&self.focus, cx);
         self.arm_timeout(w, cx);
@@ -429,6 +428,7 @@ impl Answer {
         // scheduled while waiting on the provider or after a round ends.
         let executor = cx.background_executor().clone();
         self.stream = Some(cx.spawn_in(w, async move |view, cx| {
+            let mut submitted = None;
             while let Ok(first) = receiver.recv().await {
                 let mut chunk = String::new();
                 let mut detail = String::new();
@@ -442,8 +442,8 @@ impl Answer {
                         Update::Accepted(n) => accepted = Some(n),
                         Update::Delta(delta) => chunk.push_str(&delta),
                         Update::Detail(value) => detail.push_str(&value),
-                        Update::Finished(result, receipt) => {
-                            done = Some((result, receipt));
+                        Update::Finished(result) => {
+                            done = Some(result);
                             break;
                         }
                     }
@@ -452,7 +452,7 @@ impl Answer {
                 let mut cadence = 32;
                 if view
                     .update_in(cx, |this, w, cx| {
-                        if flag.load(Ordering::Acquire) {
+                        if !this.requests.is_current(&flag) {
                             return;
                         }
                         if let Some(omitted) = accepted
@@ -463,20 +463,16 @@ impl Answer {
                             }
                             this.turns.push(Turn {
                                 omitted,
-                                ..Turn::new(Some(pending.question))
+                                ..Turn::new(Some(pending.question.clone()))
                             });
                             this.selection = None;
                             this.follow_stream = true;
-                            // A retry submits the previous question. The draft
-                            // and its undo stack belong to the next one.
-                            if !pending.retry {
-                                this.replace_input("", w, cx);
-                            }
+                            submitted = Some(pending);
                         }
                         if this.pending.is_some() {
                             // Rejected before the round started. Preserve both
                             // the draft and the last completed answer.
-                            if let Some((result, _)) = done {
+                            if let Some(result) = done {
                                 this.pending = None;
                                 this.notice = result.err();
                                 this.finish(w, cx);
@@ -492,20 +488,14 @@ impl Answer {
                             }
                         }
                         turn.raw.push_str(&chunk);
+                        let mut commit = None;
                         turn.status = match done {
-                            Some((Ok(text), receipt)) => {
+                            Some(Ok((text, save))) => {
                                 turn.raw = text;
-                                this.recoverable = receipt != Ack::Rejected;
-                                this.notice = match receipt {
-                                    Ack::Stored => None,
-                                    Ack::Busy => Some("本地保存失败，仅在本次运行中保留".into()),
-                                    Ack::Rejected => {
-                                        Some("对话暂时无法保存，已保留当前窗口".into())
-                                    }
-                                };
+                                commit = Some(save);
                                 Status::Done
                             }
-                            Some((Err(message), _)) => Status::Failed(message),
+                            Some(Err(message)) => Status::Failed(message),
                             None => Status::Streaming,
                         };
                         if !chunk.is_empty() || finished {
@@ -517,6 +507,15 @@ impl Answer {
                             cadence = 80;
                         }
                         if finished {
+                            if let Some(commit) = commit {
+                                if submitted.as_ref().is_some_and(|question| {
+                                    let input = this.input.read(cx);
+                                    !input.composing() && question.consumes_draft(input.query())
+                                }) {
+                                    this.replace_input("", w, cx);
+                                }
+                                this.save(commit, w, cx);
+                            }
                             this.finish(w, cx);
                         } else {
                             this.arm_timeout(w, cx);
@@ -534,35 +533,60 @@ impl Answer {
                 executor.timer(Duration::from_millis(cadence)).await;
             }
             let _ = view.update_in(cx, |this, w, cx| {
-                if !flag.load(Ordering::Acquire) {
+                if this.requests.is_current(&flag) {
                     this.stop("生成已中断", w, cx);
                 }
             });
         }));
     }
 
+    fn save(&mut self, commit: requests::Commit, w: &mut Window, cx: &mut Context<Self>) {
+        self.recoverable = false;
+        let receipt = commit.accept();
+        self.saving = Some(cx.spawn_in(w, async move |view, cx| {
+            let ack = receipt.recv().await.unwrap_or(Ack::Rejected);
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.recoverable = ack != Ack::Rejected;
+                if !this.busy() && this.notice.is_none() {
+                    this.notice = match ack {
+                        Ack::Stored => None,
+                        Ack::Busy => Some("本地保存失败，仅在本次运行中保留".into()),
+                        Ack::Rejected => Some("对话暂时无法保存，已保留当前窗口".into()),
+                    };
+                }
+                this.mark(w, cx);
+                this.arm_reclaim(w, cx);
+                cx.notify();
+            });
+        }));
+    }
+
     fn arm_timeout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(flag) = self.requests.current().cloned() else {
+            return;
+        };
         let timer = cx.background_executor().timer(Duration::from_secs(30));
         self.timeout = Some(cx.spawn_in(w, async move |view, cx| {
             timer.await;
             let _ = view.update_in(cx, |this, w, cx| {
-                this.stop("请求超时，请检查网络后重试", w, cx)
+                if this.requests.is_current(&flag) {
+                    this.stop("请求超时，请检查网络后重试", w, cx)
+                }
             });
         }));
     }
 
     fn finish(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.cancel = None;
+        self.requests.finish();
         self.timeout = None;
         self.mark(w, cx);
         self.arm_reclaim(w, cx);
     }
 
     fn stop(&mut self, reason: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(flag) = self.cancel.take() else {
+        if !self.requests.stop() {
             return;
-        };
-        flag.store(true, Ordering::Release);
+        }
         self.stream = None;
         if self.pending.take().is_some() {
             self.notice = Some(if reason == "已停止生成" {
@@ -571,8 +595,7 @@ impl Answer {
                 reason.into()
             });
         } else if let Some(turn) = self.turns.last_mut() {
-            turn.status = Status::Stopped(reason);
-            turn.answer.update_markdown(&turn.raw, false);
+            turn.stop(reason);
         }
         self.finish(w, cx);
         cx.notify();

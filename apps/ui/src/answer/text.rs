@@ -161,6 +161,12 @@ impl Document {
         doc
     }
 
+    pub(super) fn stop_streaming(&mut self) {
+        // The displayed prefix is already parsed. Only the live cursor goes away.
+        self.streaming = false;
+        self.frame.take();
+    }
+
     pub(super) fn update_markdown(&mut self, raw: &str, streaming: bool) {
         // During streaming the caller only appends deltas. The final text
         // may replace earlier content, so always reparse it from scratch.
