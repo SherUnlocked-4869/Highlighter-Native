@@ -4,7 +4,9 @@
 
 ## 新会话从这里接手
 
-**2026-12-19 · 用户安装新版后的反馈，源码已改至 `1ce4886`，尚未制包。** 已处理主窗按钮和尺寸恢复、用量热力图悬停与最近一周定位、趋势切换、会话和工具调用排版，以及本地搜索拖动、前置、分类侧栏和查询状态。搜索卡住已找到可导致持续等待的代码路径，用户当次卡死和两处 Everything 状态差异的具体现场原因仍待确认。见[反馈、改动和实机确认点](progress.md#installed-ui-feedback)。只做源码静态核对，未编译、测试、启动应用或打包。下面 09:40 的 0.9.3 包不含这些修改。后续如获授权制包，须同时更新宿主和主程序，用户自行安装。
+**2026-12-19 10:20 · 安装反馈修订版已随 0.9.3 x64 Setup 制包，待用户自行安装确认。** 基于 `b8ece84`（程序源码 `1ce4886`）重新编译宿主和主程序，已核对包内 16 项文件和成品 SHA-256。见[制包记录](progress.md#installed-ui-feedback-setup)。
+
+本版包含主窗按钮和尺寸恢复、用量热力图悬停与最近一周定位、趋势切换、会话和工具调用排版，以及本地搜索拖动、前置、分类侧栏和查询状态修订。搜索卡住已找到可导致持续等待的代码路径，用户当次卡死和两处 Everything 状态差异的具体现场原因仍待确认。见[反馈、改动和实机确认点](progress.md#installed-ui-feedback)。09:40 的同版本旧包已归档。
 
 **2026-12-19 09:40 · 第二版界面已随 0.9.3 x64 Setup 制包，待用户安装体验。** 源码 `8cd5ac9`，包含新版主窗、侧栏和页签、快捷操作、外观选择、用量概览、折叠与下拉反馈。已核对包内 16 项载荷及成品 SHA-256。见[制包记录](progress.md#visual-v2-setup)和[第二版设计说明](navigation-redesign/v2/README.md)。用户反馈的展开黑框来自[独立网页预览](navigation-redesign/v2/preview.html)，已在网页中调整箭头与焦点边界。原生用量页采用 GPUI 绘制，展开效果仍待实机确认。
 
@@ -671,7 +673,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:20** · 未签名，**34,800,656 字节**，SHA-256 `ff094f258fd77349be6d8adcadc1c16d0865feb18fae68d665d67e0be26f47ff`。
+- 程序源码 `1ce4886`，包含[主窗、用量统计与本地搜索修订](progress.md#installed-ui-feedback-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-8cd5ac9/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-8cd5ac9/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
 - 程序源码 `8cd5ac9`，包含[第二版主窗与动效](progress.md#visual-v2-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-e40e16d/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-e40e16d/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 00:05** · 未签名，**34,731,510 字节**，SHA-256 `67935fd9c34f6a2d75552fbf3e80694ccced235b0cfa599c69c5b44564e3e450`。

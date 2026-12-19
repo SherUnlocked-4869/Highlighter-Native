@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="installed-ui-feedback-setup"></a>
+## 2026-12-19 10:20 · 主窗、用量统计与本地搜索反馈修订版已制包
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:20** · 未签名，**34,800,656 字节**，SHA-256 `ff094f258fd77349be6d8adcadc1c16d0865feb18fae68d665d67e0be26f47ff`。
+- 按用户要求基于 `b8ece84`（程序源码 `1ce4886`）制包，包含下方[安装反馈修订](#installed-ui-feedback)。五个程序的锁定依赖离线 Release 构建成功。重新编译宿主和主程序，电量、划词工具栏和独立 OCR 沿用 Cargo 判定为最新的产物。主界面编译有 29 条未使用代码警告。
+- `tools/setup/build.ps1 -VerifyPayload` 通过 7-Zip 解包核对 16 项载荷哈希。第三方声明覆盖 294 个 crate、213 份去重文本。成品 SHA-256 与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。09:40 安装包与同名校验文件已存入 `dist/history/0.9.3-8cd5ac9/`。
+- 未运行测试或 CI，未安装、启动应用或推送。实际交互和 Everything 连接状态待用户安装确认。
+
 <a id="installed-ui-feedback"></a>
 ## 2026-12-19 · 新版安装后的主窗、用量与本地搜索反馈
 
@@ -18,7 +26,7 @@
 <a id="visual-v2-setup"></a>
 ## 2026-12-19 09:40 · 第二版主窗设计与动效已并入 0.9.3 x64 Setup
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
+- [0.9.3 归档安装包](../dist/history/0.9.3-8cd5ac9/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-8cd5ac9/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
 - 按用户要求基于 `c7749e0` 制包。首次 Release 编译时主色色板选中和透明边框类型不一致，已在 `8cd5ac9` 统一为 Rgba。主工作区四项与独立 OCR 工作区一项均以锁定依赖离线构建成功，主界面有 29 条未使用代码警告。新版 `highlighter-native.exe` 为 38,052,352 字节。
 - `tools/setup/build.ps1 -VerifyPayload` 通过 7-Zip 解包核对 16 项载荷哈希。第三方声明覆盖 294 个 crate、213 份去重文本。成品哈希与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。00:05 版与同名校验文件已移存 `dist/history/0.9.3-e40e16d/`。
 - 未运行测试或 CI，未安装、启动应用或推送。待用户体验切页、悬停、主题和用量折叠。网页预览黑框的处理仅涉及预览文件，原生版效果待确认。
