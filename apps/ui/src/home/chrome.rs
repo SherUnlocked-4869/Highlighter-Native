@@ -105,8 +105,9 @@ fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
 }
 
 impl Home {
-    pub(super) fn titlebar(&self, compact: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn titlebar(&self, compact: bool, w: &Window, cx: &Context<Self>) -> Div {
         let settings = self.current_route().settings();
+        let focused = self.search.focus_handle(cx).is_focused(w);
         let back = if settings {
             Some(("返回主窗", self.last_workspace))
         } else if self.return_to_settings && !self.editing_video(cx) {
@@ -128,6 +129,7 @@ impl Home {
             ));
         let start = if let Some((label, Route(page, tab))) = back {
             start.child(control("home-back", label, false).tab_index(0)
+                .border_color(rgb(LINE)).gap(px(6.)).child(icon("\u{e72b}").text_size(px(14.)))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.navigate(page, tab, w, cx);
                     this.return_to_settings = false;
@@ -135,22 +137,26 @@ impl Home {
                 .child(crate::window_frame::title_region().flex_1().h_full())
         } else {
             start.child(crate::window_frame::title_region().flex_1().h_full().flex().items_center()
-                .text_size(px(18.)).font_weight(FontWeight::SEMIBOLD)
+                .gap(px(9.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                .child(div().size(px(26.)).flex_none().flex().items_center().justify_center()
+                    .rounded(px(7.)).bg(gpui::rgb(general::colors().primary))
+                    .child(icon("\u{e70f}").text_size(px(16.)).text_color(general::on_accent())))
                 .child("Highlighter"))
         };
         div()
             .flex_none().flex().h(px(52.)).items_center()
-            .bg(self.general.surface(0xeef3f9))
-            .border_b_1().border_color(rgb(LINE))
             .child(start)
             .child(
                 div().flex_none().flex().items_center().gap(px(8.))
-                    .w(px(if compact { 280. } else { 344. }))
-                    .min_h(px(32.)).px(px(10.)).rounded_md()
-                    .bg(rgb(0xffffff)).border_1().border_color(rgb(0x899aaa))
+                    .w(px(if compact { 272. } else { 384. }))
+                    .min_h(px(34.)).px(px(10.)).rounded(general::edge(8.))
+                    .bg(rgb(0xffffff).alpha(if focused || crate::tones::high_contrast() { 1. } else { 0.70 }))
+                    .border_1().border_color(if focused { field_focus_color() } else { rgb(LINE) })
+                    .when(focused, |d| d.shadow_sm())
                     .child(icon("\u{e721}").text_size(px(15.)))
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
-                    .child(note("Ctrl+K").flex_none())
+                    .child(note("Ctrl+K").flex_none().text_size(px(11.)).px(px(5.)).py(px(1.))
+                        .rounded(px(4.)).border_1().border_color(rgb(LINE)))
             )
             .child(div().flex_1().flex().h_full()
                 .child(crate::window_frame::title_region().flex_1().h_full())
@@ -221,12 +227,12 @@ impl Home {
         div()
             .flex_none()
             .w_full()
-            .h(px(40.))
+            .h(px(34.))
             .px(px(if narrow { 14. } else { 24. }))
             .flex()
             .items_center()
             .overflow_hidden()
-            .bg(self.general.surface(0xfcfdff))
+            .bg(self.general.surface(0xfafcfe))
             .border_t_1()
             .border_color(rgb(LINE))
             .child(cell("文字识别", tr(engine), engine_tone, gap).flex_none())

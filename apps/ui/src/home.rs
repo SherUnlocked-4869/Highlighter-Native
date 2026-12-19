@@ -188,6 +188,9 @@ struct Home {
     last_workspace: Route,
     return_to_settings: bool,
     drawer: bool,
+    rail_indicator: [motion::Indicator; 2],
+    tab_indicator: motion::Indicator,
+    pointed: Option<(&'static str, usize)>,
     drawer_trail: motion::Trail,
     results_trail: motion::Trail,
     delay_trail: motion::Trail,
@@ -572,6 +575,9 @@ impl Home {
             last_workspace: Route(0, 0),
             return_to_settings: false,
             drawer: false,
+            rail_indicator: Default::default(),
+            tab_indicator: Default::default(),
+            pointed: None,
             drawer_trail: Default::default(),
             results_trail: Default::default(),
             delay_trail: Default::default(),
@@ -792,6 +798,7 @@ impl Home {
         self.highlight = None;
         self.receipt.clear();
         self.moved_tool = None;
+        self.pointed = None;
         self.capture_form.ocr.pending_hit = None;
         self.delay = None;
         if self.page == 4
@@ -1025,16 +1032,21 @@ impl Render for Home {
             .when_some(self.settings_scroll(), |page, scroll| {
                 page.track_scroll(scroll)
             })
-            .p(px(if editing { 14. } else if self.page == 9 || width < 800. { 18. } else { 24. }));
+            .py(px(if editing { 14. } else { 18. }))
+            .px(px(if editing { 14. } else if self.page == 9 { 14. } else if width < 800. { 16. } else { 20. }));
         if !matches!(self.page, 11 | BATTERY_PAGE) {
             page = page.child(
                 div()
                     .flex().items_center().justify_between()
-                    .mb(px(8.))
-                    .child(div().text_size(px(if width < 800. { 22. } else { 24. })).font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
+                    .mb(px(10.))
+                    .child(div().text_size(px(if width < 800. { 20. } else { 22. })).font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
                     .when(self.page == 0 && self.tab != SHORTCUTS_TAB, |d| d.child(
-                        control("manage-shortcuts", "管理快捷键", false)
-                            .tab_index(0)
+                        div().id("manage-shortcuts").role(Role::Button).tab_index(0)
+                            .aria_label(tr("管理快捷键")).flex().items_center().gap(px(7.)).cursor_pointer()
+                            .px(px(9.)).h(px(30.)).rounded(general::edge(6.))
+                            .border_1().border_color(gpui::transparent_black())
+                            .hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(field_focus_color()))
+                            .child(icon("\u{e765}").text_size(px(16.))).child(tr("管理快捷键"))
                             .on_click(cx.listener(|this, _, w, cx| this.navigate(0, SHORTCUTS_TAB, w, cx)))
                     )),
             );
@@ -1072,7 +1084,7 @@ impl Render for Home {
             .flex_col()
             .font_family("Segoe UI Variable Text")
             .text_size(px(13.))
-            .bg(rgb(0xf7f9fc))
+            .bg(general::backdrop())
             .text_color(rgb(0x152d47))
             .capture_key_down(cx.listener(Self::key))
             // A picker or the trend dialog handles Tab first. Otherwise allow
@@ -1085,11 +1097,15 @@ impl Render for Home {
                 }
             })
             .children(self.general.background())
-            .child(self.titlebar(rail_width == 0. && !editing, cx))
+            .child(self.titlebar(rail_width == 0. && !editing, w, cx))
             .child(
-                div().flex().flex_1().min_h_0().w_full()
+                div().flex().flex_1().min_h_0().w_full().when(!editing, |d| d.pb(px(6.)))
                 .when(!editing && rail_width > 0., |d| d.child(self.sidebar(rail_width, cx)))
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col()
+                    .bg(self.general.surface(0xf7f9fc))
+                    .when(!editing, |d| d.mr(px(6.)).when(rail_width == 0., |d| d.ml(px(6.)))
+                        .rounded(general::edge(12.)).border_1().border_color(rgb(0xd8e1eb))
+                        .overflow_hidden())
                     .when_some(rail, |v, message| {
                         v.child(
                             div().id("home-status").role(Role::Status)
@@ -1116,7 +1132,7 @@ impl Render for Home {
                     })))
                 .child(enter(self.drawer_trail.track(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
                     .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx))),
-                    "nav-drawer", Effect::Overlay))
+                    "nav-drawer", Effect::Drawer))
             )
             .children(self.drawer_trail.exit(drawer, 90., rgb(0xeef3f9)))
             .children(self.results_trail.exit(results, 70., surface))
@@ -1140,7 +1156,6 @@ impl Render for Home {
                             .max_h((w.viewport_size().height - px(68.)).min(px(420.)))
                             .overflow_y_scroll()
                             .track_scroll(&self.results_scroll)
-                            .top(px(46.))
                             .left((w.viewport_size().width - width) / 2.)
                             .w(width)
                             .p(px(6.))
@@ -1192,7 +1207,7 @@ impl Render for Home {
                                         cx.notify();
                                     }))
                             ))),
-                        "search-in", Effect::Menu,
+                        "search-in", Effect::Search,
                     ))
                 },
             )

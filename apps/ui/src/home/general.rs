@@ -65,6 +65,29 @@ pub(super) fn edge(radius_px: f32) -> gpui::Pixels {
     radius().min(px(radius_px))
 }
 
+/// Leave the window furniture on a single plane. No backdrop capture or blur.
+pub(super) fn backdrop() -> gpui::Background {
+    let base = rgb(0xeef3f9);
+    if high_contrast() || PALETTE.get().is_some_and(|(_, _, css, _)| css.color(0xeef3f9).is_some()) {
+        return base.into();
+    }
+    let (cold, warm) = if is_dark() { (0x252b3c, 0x382c30) } else { (0xe2eafa, 0xf8e8df) };
+    let tint = gpui::rgb(colors().primary).alpha(if is_dark() { 0.09 } else { 0.065 });
+    gpui::linear_gradient(142.,
+        gpui::linear_color_stop(gpui::rgb(cold).blend(tint), 0.),
+        gpui::linear_color_stop(gpui::rgb(warm), 1.))
+}
+
+/// Stable color families describe tools. The user's accent still owns
+/// selection and focus, and selected Windows contrast colors take priority.
+pub(super) fn tool_ink(index: usize) -> gpui::Rgba {
+    const LIGHT: [u32; 6] = [0x1668c3, 0x007e80, 0x7750c5, 0xb45c11, 0xc03e68, 0x18824f];
+    const DARK: [u32; 6] = [0x80baff, 0x5bd9d0, 0xc2a7ff, 0xffb677, 0xff95b4, 0x6bd9a5];
+    if high_contrast() { return gpui::rgb(colors().ink); }
+    let palette = if is_dark() { DARK } else { LIGHT };
+    gpui::rgb(palette[index % palette.len()])
+}
+
 pub(super) fn rgb(c: u32) -> gpui::Rgba {
     let Some((_, dark, overrides, t)) = PALETTE.get() else {
         return gpui::rgb(c);

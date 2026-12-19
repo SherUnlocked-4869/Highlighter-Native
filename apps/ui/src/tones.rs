@@ -73,18 +73,18 @@ impl Tones {
     pub fn resolve(dark: bool, accent: u32) -> Self {
         if let Some(system) = SYSTEM.get() { return system; }
         let tone = |light, deep| if dark { deep } else { light };
-        let ink = tone(0x19272f, 0xf1f5f7);
-        let surface = tone(0xffffff, 0x222a30);
+        let ink = tone(0x20232c, 0xf3f4f8);
+        let surface = tone(0xffffff, 0x26282e);
         let primary = accent;
         let on_primary = if contrast(primary, 0xffffff) >= 4.5 { 0xffffff } else { 0x000000 };
         let link = if contrast(primary, surface) >= 4.5 { primary } else { ink };
         let selected = u32::from(rgb(surface).blend(rgb(primary).alpha(if dark { 0.24 } else { 0.12 }))) >> 8;
         let selected_ink = if contrast(primary, selected) >= 4.5 { primary } else { ink };
         Self {
-            canvas: tone(0xf6f8f9, 0x171c20), rail: tone(0xeef3f4, 0x1c2227),
-            surface, raised: tone(0xf2f6f7, 0x2a343a), ink, secondary: tone(0x50636e, 0xb6c4ca),
-            divider: tone(0xdce4e7, 0x384349), outline: tone(0x788991, 0x82939c),
-            hover: tone(0xe9eff2, 0x2f3b42), pressed: tone(0xdce6ea, 0x384850),
+            canvas: tone(0xf6f7fa, 0x1d1f24), rail: tone(0xe9edf4, 0x22242a),
+            surface, raised: tone(0xf2f3f7, 0x2f323b), ink, secondary: tone(0x606778, 0xb6bbc9),
+            divider: tone(0xe0e3ea, 0x393c45), outline: tone(0x808694, 0x888f9d),
+            hover: tone(0xe9ecf3, 0x343842), pressed: tone(0xdfe4ee, 0x414652),
             success: tone(0x126c48, 0x78deab), warning: tone(0x865100, 0xf9c777),
             danger: tone(0xac302c, 0xffa29b), danger_soft: tone(0xfdedec, 0x46272b),
             primary, on_primary, link, selected, selected_ink,

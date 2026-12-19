@@ -221,6 +221,21 @@ impl Home {
         }
     }
 
+    pub(super) fn track_pointer(
+        &self, button: Stateful<Div>, id: (&'static str, usize), cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button.on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+            if *inside {
+                this.pointed = Some(id);
+            } else if this.pointed == Some(id) {
+                this.pointed = None;
+            } else {
+                return;
+            }
+            cx.notify();
+        }))
+    }
+
     fn nav_item(&self, item: Item, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let Item { label, mark, target } = item;
         let active = matches!(target, Page(route) if route == self.current_route().root());
@@ -231,7 +246,18 @@ impl Home {
             Locate(_, _) => format!("{} · {}", name, tr("前往工作区")),
             Page(_) => name.to_owned(),
         };
-        div()
+        let directory = usize::from(self.current_route().settings());
+        let pointer = ("nav", index);
+        let family = match label {
+            "快捷操作" | "截图与保存" | "快捷键" | "本地搜索" => 0,
+            "截图历史" | "外观与语言" | "模型与翻译" => 2,
+            "剪贴板历史" | "剪贴板" | "贴图" | "启动与托盘" => 3,
+            "录屏" | "录屏参数" | "诊断与重置" => 4,
+            "设备电量" | "数据与备份" => 5,
+            _ => 1,
+        };
+        let glyph = icon(mark).text_size(px(17.)).text_color(general::tool_ink(family));
+        let button = div()
             .id(match target {
                 Page(Route(page, tab)) => ("nav-page", page * 8 + tab),
                 Launch(cmd) => ("nav-tool", cmd),
@@ -244,10 +270,10 @@ impl Home {
             .tab_index(0)
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
             .min_h(px(match (self.current_route().settings(), general::compact()) {
                 (true, true) => 32.,
-                (false, false) => 38.,
+                (false, false) => 40.,
                 _ => 34.,
             }))
             .py(px(4.))
@@ -257,15 +283,20 @@ impl Home {
             .text_size(px(14.))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(active, |d| d.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)).font_weight(gpui::FontWeight::SEMIBOLD))
-            .when(!active, |d| d.hover(|s| s.bg(rgb(0xe3edf7))).active(|s| s.bg(gpui::rgb(general::colors().pressed))))
+            .when(active, |d| d.bg(self.general.surface(0xffffff))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .border_color(rgb(0xdfe5ec)).shadow_sm())
+            .when(!active, |d| d.hover(|s| s.bg(rgb(0xffffff).alpha(0.55)))
+                .active(|s| s.bg(gpui::rgb(general::colors().pressed))))
             .focus_visible(|s| s.border_color(rgb(0x20344a)))
-            .child(div().flex_none().w(px(3.)).h(px(18.)).rounded_full()
-                .when(active, |d| d.bg(rgb(0x155fb0))))
-            .child(icon(mark).flex_none().when(active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))
+            .child(if active {
+                self.rail_indicator[directory].bar(index, true, field_focus_color())
+            } else { div().flex_none().w(px(3.)) })
+            .child(motion::lift(glyph, self.pointed == Some(pointer), 2.5))
             .child(div().flex_1().min_w_0().child(name))
             .when(link, |d| d.child(note("↗").flex_none()))
-            .on_click(cx.listener(move |this, _, w, cx| this.open_item(target, w, cx)))
+            .on_click(cx.listener(move |this, _, w, cx| this.open_item(target, w, cx)));
+        self.track_pointer(button, pointer, cx)
     }
 
     pub(super) fn sidebar(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -284,7 +315,7 @@ impl Home {
             let heading = if group == "应用" {
                 platform_win::locale::pick("应用", "Application", "應用程式")
             } else { tr(group) };
-            nav = nav.child(note(heading.to_owned()).pt(px(12.)).pb(px(4.)).pl(px(12.))
+            nav = nav.child(note(heading.to_owned()).text_size(px(12.)).pt(px(if group == "应用" || group == "工作区" { 6. } else { 15. })).pb(px(6.)).pl(px(13.))
                 .font_weight(gpui::FontWeight::SEMIBOLD));
             for &entry in entries {
                 nav = nav.child(self.nav_item(entry, index, cx));
@@ -297,12 +328,9 @@ impl Home {
             .flex_none()
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(rgb(0xd8e1eb))
-            .bg(self.general.surface(0xeef3f9))
             .child(nav)
             .when(!settings, |d| d.child(
-                div().flex_none().border_t_1().border_color(rgb(0xd8e1eb)).p(px(10.))
+                div().flex_none().border_t_1().border_color(rgb(0x637486).alpha(0.20)).mx(px(10.)).py(px(8.))
                     .child(self.nav_item(item("设置", "\u{e713}", Page(self.last_settings)), index, cx))
             ))
     }
