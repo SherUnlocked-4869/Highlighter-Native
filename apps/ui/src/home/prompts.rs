@@ -4,6 +4,10 @@ use platform_win::locale::tr;
 
 type Menus = std::collections::BTreeMap<String, Option<(String, ai::ThinkingOptions)>>;
 
+fn builtin_picker_width() -> f32 {
+    platform_win::locale::pick(114., 168., 114.)
+}
+
 pub(super) struct Prompts {
     efforts: Option<Menus>,
     pub(super) settings: Result<ai::Toolbar, String>,
@@ -93,12 +97,13 @@ impl Prompts {
         cx: &mut Context<Home>,
         apply: impl Fn(&mut Home, usize, &mut Context<Home>) + 'static,
     ) -> (Stateful<Div>, String) {
+        let custom = feature.starts_with("custom:");
         let assigned = self.efforts.as_ref().and_then(|menus| {
             // New custom actions inherit the explanation assignment until explicitly assigned.
             menus
                 .get(feature)
                 .or_else(|| {
-                    if feature.starts_with("custom:") {
+                    if custom {
                         menus.get("toolbar:explain")
                     } else {
                         None
@@ -152,7 +157,11 @@ impl Prompts {
             format!("selection-effort-{feature}"),
             tr(label).to_owned(),
             tr(caption).to_owned(),
-            platform_win::locale::pick(124., 176., 124.),
+            if custom {
+                platform_win::locale::pick(124., 176., 124.)
+            } else {
+                builtin_picker_width()
+            },
             choices.len() > 1,
             current.map(|id| id.to_string()),
             move || {
@@ -372,7 +381,7 @@ impl Home {
                 format!("selection-options-{id}"),
                 tr(label).to_owned(),
                 tr(names[current]).to_owned(),
-                platform_win::locale::pick(114., 168., 114.),
+                builtin_picker_width(),
                 enabled,
                 Some(current.to_string()),
                 move || {
