@@ -1266,7 +1266,7 @@ fn decode_avif_with_wic(path: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 // ==================== File actions and Quick Look ====================
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Preview {
     pub ok: bool,
     pub kind: &'static str,
@@ -1283,14 +1283,16 @@ pub struct Preview {
     pub image: Option<Vec<u8>>,
     pub image_png: bool,
 }
-#[derive(Clone, Debug)]
-struct FileMeta {
-    name: String,
-    path: String,
-    extension: String,
-    size: u64,
-    modified_at: u64,
+impl Preview {
+    fn info(self, reason: &'static str) -> Self {
+        Self { reason: Some(reason), ..self }
+    }
+
+    fn unreadable(self) -> Self {
+        Self { ok: false, reason: Some("unreadable"), limit_bytes: PREVIEW_TEXT_MAX as u64, ..self }
+    }
 }
+
 fn path_string(input: &str) -> Option<PathBuf> {
     let value = input.trim();
     if value.is_empty() || value.contains('\0') {
@@ -1350,8 +1352,11 @@ pub fn reveal_path(target: &str) -> Result<(), &'static str> {
         }
     }
 }
-fn metadata_for(path: &std::path::Path, meta: &std::fs::Metadata) -> FileMeta {
-    FileMeta {
+fn metadata_for(path: &std::path::Path, meta: &std::fs::Metadata) -> Preview {
+    Preview {
+        ok: true,
+        kind: "info",
+        limit_bytes: PREVIEW_TEXT_MAX as u64,
         name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         path: path.to_string_lossy().into_owned(),
         extension: path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
@@ -1361,6 +1366,7 @@ fn metadata_for(path: &std::path::Path, meta: &std::fs::Metadata) -> FileMeta {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64),
+        ..Default::default()
     }
 }
 fn preview_kind(extension: &str, name: &str) -> &'static str {
@@ -1425,144 +1431,55 @@ fn cap_chars(mut text: String, max: usize) -> (String, bool) {
 /// allowance from an oversized file and never executes or parses untrusted
 /// markup; JSON is only pretty-printed.
 pub fn preview_file(target: &str) -> Preview {
-    let fail = |reason: &'static str, meta: Option<FileMeta>| {
-        let meta = meta.unwrap_or(FileMeta {
-            name: String::new(),
-            path: target.to_owned(),
-            extension: String::new(),
-            size: 0,
-            modified_at: 0,
-        });
-        Preview {
-            ok: false,
-            kind: "info",
-            reason: Some(reason),
-            name: meta.name,
-            path: meta.path,
-            extension: meta.extension,
-            size: meta.size,
-            modified_at: meta.modified_at,
-            text: String::new(),
-            formatted: false,
-            truncated: false,
-            limit_bytes: PREVIEW_TEXT_MAX as u64,
-            image: None,
-            image_png: false,
-        }
-    };
-    let Some(path) = path_string(target) else { return fail("invalid-path", None) };
-    let Ok(stat) = std::fs::metadata(&path) else { return fail("missing", None) };
-    let meta = metadata_for(&path, &stat);
-    let info = |reason: &'static str, limit: u64| Preview {
-        ok: true,
+    let fail = |reason| Preview {
         kind: "info",
         reason: Some(reason),
-        name: meta.name.clone(),
-        path: meta.path.clone(),
-        extension: meta.extension.clone(),
-        size: meta.size,
-        modified_at: meta.modified_at,
-        text: String::new(),
-        formatted: false,
-        truncated: false,
-        limit_bytes: limit,
-        image: None,
-        image_png: false,
-    };
-    if stat.is_dir() {
-        return info("directory", PREVIEW_TEXT_MAX as u64);
-    }
-    if !stat.is_file() {
-        return info("unsupported", PREVIEW_TEXT_MAX as u64);
-    }
-    let kind = preview_kind(&meta.extension, &meta.name);
-    if kind == "info" {
-        return info("unsupported", PREVIEW_TEXT_MAX as u64);
-    }
-    if kind == "image" {
-        if meta.size > PREVIEW_IMAGE_MAX {
-            return info("image-too-large", PREVIEW_IMAGE_MAX);
-        }
-        let Ok(bytes) = std::fs::read(&path) else { return fail("unreadable", Some(meta)) };
-        if bytes.is_empty() {
-            return info("empty", PREVIEW_IMAGE_MAX);
-        }
-        if meta.extension == "avif" {
-            let Some(png_bytes) = decode_avif_with_wic(&path) else {
-                return info("image-decode-failed", PREVIEW_IMAGE_MAX);
-            };
-            return Preview {
-                ok: true,
-                kind: "image",
-                reason: None,
-                name: meta.name,
-                path: meta.path,
-                extension: meta.extension,
-                size: meta.size,
-                modified_at: meta.modified_at,
-                text: String::new(),
-                formatted: false,
-                truncated: false,
-                limit_bytes: PREVIEW_IMAGE_MAX,
-                image: Some(png_bytes),
-                image_png: true,
-            };
-        }
-        return Preview {
-            ok: true,
-            kind: "image",
-            reason: None,
-            name: meta.name,
-            path: meta.path,
-            extension: meta.extension,
-            size: meta.size,
-            modified_at: meta.modified_at,
-            text: String::new(),
-            formatted: false,
-            truncated: false,
-            limit_bytes: PREVIEW_IMAGE_MAX,
-            image: Some(bytes),
-            image_png: false,
-        };
-    }
-    let truncated_file = meta.size > PREVIEW_TEXT_MAX as u64;
-    let mut bytes = Vec::with_capacity((meta.size as usize).min(PREVIEW_TEXT_MAX));
-    let read_result = std::fs::File::open(&path).and_then(|file| {
-        file.take(PREVIEW_TEXT_MAX as u64).read_to_end(&mut bytes).map(|_| ())
-    });
-    if read_result.is_err() {
-        return fail("unreadable", Some(meta));
-    }
-    let Some(decoded) = decode_preview_text(&bytes) else { return info("binary", PREVIEW_TEXT_MAX as u64) };
-    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
-    if normalized.trim().is_empty() {
-        return info("empty", PREVIEW_TEXT_MAX as u64);
-    }
-    let mut text = normalized;
-    let mut truncated = truncated_file;
-    let mut formatted = false;
-    if kind == "json" {
-        let (pretty, ok) = format_json_preview(&text);
-        text = pretty;
-        formatted = ok;
-    }
-    let (text, cap_truncated) = cap_chars(text, PREVIEW_TEXT_MAX);
-    truncated |= cap_truncated;
-    Preview {
-        ok: true,
-        kind,
-        reason: None,
-        name: meta.name,
-        path: meta.path,
-        extension: meta.extension,
-        size: meta.size,
-        modified_at: meta.modified_at,
-        text,
-        formatted,
-        truncated,
+        path: target.to_owned(),
         limit_bytes: PREVIEW_TEXT_MAX as u64,
-        image: None,
-        image_png: false,
+        ..Default::default()
+    };
+    let Some(path) = path_string(target) else { return fail("invalid-path") };
+    let Ok(stat) = std::fs::metadata(&path) else { return fail("missing") };
+    let mut preview = metadata_for(&path, &stat);
+    if stat.is_dir() { return preview.info("directory"); }
+    if !stat.is_file() { return preview.info("unsupported"); }
+    let kind = preview_kind(&preview.extension, &preview.name);
+    if kind == "info" { return preview.info("unsupported"); }
+    if kind == "image" {
+        preview.limit_bytes = PREVIEW_IMAGE_MAX;
+        if preview.size > PREVIEW_IMAGE_MAX { return preview.info("image-too-large"); }
+        let Ok(bytes) = std::fs::read(&path) else { return preview.unreadable() };
+        if bytes.is_empty() { return preview.info("empty"); }
+        let image_png = preview.extension == "avif";
+        let image = if image_png {
+            let Some(png) = decode_avif_with_wic(&path) else {
+                return preview.info("image-decode-failed");
+            };
+            png
+        } else {
+            bytes
+        };
+        return Preview { kind, image: Some(image), image_png, ..preview };
+    }
+
+    let mut bytes = Vec::with_capacity((preview.size as usize).min(PREVIEW_TEXT_MAX));
+    let read_result = std::fs::File::open(&path).and_then(|file| {
+        file.take(PREVIEW_TEXT_MAX as u64).read_to_end(&mut bytes)
+    });
+    if read_result.is_err() { return preview.unreadable(); }
+    let Some(decoded) = decode_preview_text(&bytes) else { return preview.info("binary") };
+    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.trim().is_empty() { return preview.info("empty"); }
+    let (text, formatted) = if kind == "json" {
+        format_json_preview(&normalized)
+    } else {
+        (normalized, false)
+    };
+    let (text, capped) = cap_chars(text, PREVIEW_TEXT_MAX);
+    Preview {
+        kind, text, formatted,
+        truncated: capped || preview.size > PREVIEW_TEXT_MAX as u64,
+        ..preview
     }
 }
 
