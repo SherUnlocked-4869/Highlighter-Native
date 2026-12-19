@@ -21,6 +21,11 @@ svg.dark{--cold:#252b3c;--warm:#382c30;--paper:#26282e;--bg:#1d1f24;--ink:#f3f4f
  --c0:#79b6ff;--c1:#6ad6cb;--c2:#bd9fff;--c3:#f6b673;--c4:#ff96bd;--c5:#72d99e}
 svg .interactive{cursor:pointer;outline-offset:2px}
 svg .interactive:focus-visible,svg .interactive.located{outline:2px solid var(--accent)}
+/* Keep the focus ring on the fixed button face, independent of animated SVG bounds. */
+svg .interactive[aria-expanded]:is(:focus,.located){outline:none}
+svg .interactive[aria-expanded]:is(:focus-visible,.located)>rect:first-child{
+  stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke
+}
 svg .interactive:active{opacity:.64}
 svg [data-id^="key"]:hover rect,svg .interactive:hover .edge{stroke:var(--accent)}
 svg .glyph,.hand,.arrow,svg .glyph path,.knob{transition:translate 155ms var(--ease),rotate 155ms var(--ease),scale 155ms var(--ease);transform-box:fill-box;transform-origin:center}
@@ -49,7 +54,8 @@ svg [data-id^="#"]:hover rect:nth-child(2){translate:0 -2px}
 #part0.open ~ #part1{translate:0 92px;transition-duration:220ms}
 .body{transform-box:fill-box;clip-path:inset(0 0 100%);opacity:0;pointer-events:none;transition:clip-path 155ms var(--ease),opacity 155ms}
 .open .body{clip-path:inset(0);opacity:1;transition-duration:220ms}
-svg .open .glyph,svg [aria-expanded=true] .glyph{rotate:180deg}
+/* The parent places the icon at the right edge. Rotate only the local path. */
+svg [aria-expanded="true"] .chevron{rotate:180deg}
 svg [aria-expanded]:hover .glyph{translate:none}
 svg [aria-checked=true] .track{fill:var(--accent)}
 [aria-checked=true] .knob{translate:19px 0}
@@ -737,13 +743,13 @@ svg .interactive .knob{transition-duration:110ms}
 <text id="val532" x="10" y="21" text-anchor="start" font-weight="400" font-size="13" fill="var(--ink)">简体中文</text>
 <g transform="translate(119 9)" class="glyph">
 <g transform="scale(0.5833333333333334)">
-<path fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
+<path class="chevron" fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
 <g transform="translate(869 590)" data-id="动效" class="interactive">
 <rect x="0" y="0" width="145" height="32" rx="7" fill="var(--soft)" stroke="var(--line)" />
 <text id="val590" x="10" y="21" text-anchor="start" font-weight="400" font-size="13" fill="var(--ink)">跟随系统</text>
 <g transform="translate(119 9)" class="glyph">
 <g transform="scale(0.5833333333333334)">
-<path fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
+<path class="chevron" fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
 <text x="1011" y="672" text-anchor="end" font-weight="400" font-size="13" fill="var(--muted)">自动</text></g>
 <g id="usage" class="page" hidden>
 <text x="220" y="94" text-anchor="start" font-weight="600" font-size="22" fill="var(--ink)">用量统计</text>
@@ -795,7 +801,7 @@ svg .interactive .knob{transition-duration:110ms}
 <text x="19" y="34" text-anchor="start" font-weight="600" font-size="15" fill="var(--ink)">模型单价</text>
 <g transform="translate(770 18)" class="glyph">
 <g transform="scale(0.8333333333333334)">
-<path fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
+<path class="chevron" fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
 <g transform="translate(0 48)" class="body">
 <rect x="0" y="0" width="812" height="92" rx="9" fill="var(--paper)" stroke="none" />
 <text x="20" y="31" text-anchor="start" font-weight="400" font-size="13" fill="var(--muted)">模型</text>
@@ -813,7 +819,7 @@ svg .interactive .knob{transition-duration:110ms}
 <text x="19" y="34" text-anchor="start" font-weight="600" font-size="15" fill="var(--ink)">数据来源与统计设置</text>
 <g transform="translate(770 18)" class="glyph">
 <g transform="scale(0.8333333333333334)">
-<path fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
+<path class="chevron" fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></g></g></g>
 <g transform="translate(0 48)" class="body">
 <rect x="0" y="0" width="812" height="92" rx="9" fill="var(--paper)" stroke="none" />
 <text x="20" y="31" text-anchor="start" font-weight="400" font-size="13" fill="var(--muted)">统计来源</text>
@@ -845,7 +851,7 @@ const hints = {
   usage:'连续开合价格和来源，观察箭头与下一行的位置。'
 }
 const destinations = {截图:'scope',桌面工具:'desk',设置:'settings',外观与语言:'settings',用量统计:'usage'}
-const labels = {theme0:'跟随系统',theme1:'浅色',theme2:'深色',fold0:'模型价格',fold1:'数据来源与统计设置',custom:'选择主色',search:'搜索功能或设置',动效:'减少动态效果'}
+const labels = {theme0:'跟随系统',theme1:'浅色',theme2:'深色',fold0:'模型单价',fold1:'数据来源与统计设置',custom:'选择主色',search:'搜索功能或设置',动效:'减少动态效果'}
 function toast(message) {
   clearTimeout(timer)
   $('notice').textContent = message
