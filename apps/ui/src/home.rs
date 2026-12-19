@@ -1117,7 +1117,7 @@ impl Render for Home {
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col()
                     .bg(self.general.surface(0xf7f9fc))
                     .when(!editing, |d| d.mr(px(6.)).when(rail_width == 0., |d| d.ml(px(6.)))
-                        .rounded(general::edge(12.)).border_1().border_color(rgb(0xd8e1eb))
+                        .rounded(general::workspace_radius()).border_1().border_color(rgb(0xd8e1eb))
                         .overflow_hidden())
                     .when_some(rail, |v, message| {
                         v.child(

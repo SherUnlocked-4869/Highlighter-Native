@@ -1943,7 +1943,6 @@ impl Search {
             .px(px(12.))
             .border_t_1()
             .border_color(p.line)
-            .bg(p.surface)
             .text_size(px(11.))
             .child(div().flex_none().size(px(6.)).rounded_full().bg(tone))
             .child(
@@ -2102,7 +2101,7 @@ impl Render for Search {
                 .child(self.sidebar(rail, cx))
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col().mr(px(6.))
                     .bg(p.surface).border_1().border_color(p.line)
-                    .rounded(general::edge(12.)).overflow_hidden()
+                    .rounded(general::workspace_radius()).overflow_hidden()
                     .child(area)
                     .child(self.footer(work_width < px(610.), cx))))
     }

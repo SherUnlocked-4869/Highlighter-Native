@@ -66,6 +66,10 @@ pub(crate) fn edge(radius_px: f32) -> gpui::Pixels {
     radius().min(px(radius_px))
 }
 
+pub(crate) fn workspace_radius() -> gpui::Pixels {
+    edge(12.)
+}
+
 /// Leave the window furniture on a single plane. No backdrop capture or blur.
 pub(crate) fn backdrop() -> gpui::Background {
     let base = rgb(0xeef3f9);

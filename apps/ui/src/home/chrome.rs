@@ -234,6 +234,9 @@ impl Home {
             .flex()
             .items_center()
             .overflow_hidden()
+            // GPUI clips children to a rectangle. Match the inside of the
+            // workspace's one-pixel border when painting the rail itself.
+            .rounded_b((general::workspace_radius() - px(1.)).max(px(0.)))
             .bg(self.general.surface(0xfafcfe))
             .border_t_1()
             .border_color(rgb(LINE))
