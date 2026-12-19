@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="96" height="96">
+<defs><linearGradient id="star" x1="0" y1="1" x2=".85" y2=".2">
+    <stop stop-color="#f47160"/><stop offset=".43" stop-color="#9869ef"/><stop offset=".77" stop-color="#4176f4"/><stop offset="1" stop-color="#29b8a6"/>
+  </linearGradient></defs>
+<path fill="url(#star)" d="M16 0C18 10 22 14 32 16 22 18 18 22 16 32 14 22 10 18 0 16 10 14 14 10 16 0"/>
+</svg>

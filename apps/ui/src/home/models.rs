@@ -43,6 +43,7 @@ impl gpui::EventEmitter<OpenToolbar> for Models {}
 
 struct Card {
     base: Provider,
+    brand: &'static presets::Preset,
     expanded: bool,
     editor: Option<editor::Editor>,
 }
@@ -50,6 +51,7 @@ struct Card {
 impl Card {
     fn new(base: Provider) -> Self {
         Self {
+            brand: presets::brand(&base),
             base,
             expanded: false,
             editor: None,
@@ -563,6 +565,7 @@ impl Models {
                 .collect::<Vec<_>>();
             rail = rail.child(
                 line()
+                    .child(card.brand.badge(28.))
                     .child(
                         self.picker
                             .button(
@@ -663,7 +666,7 @@ impl Models {
                             .border_color(if i == j { rgb(0x155fb0) } else { gpui::rgba(0) })
                             .when(i == j, |v| v.bg(rgb(0xffffff)).shadow_sm())
                             .hover(|v| v.bg(rgb(0xe3edf9)))
-                            .child(presets::badge(name))
+                            .child(c.brand.badge(28.))
                             .child(item)
                             .child(note(models.len().to_string()).text_size(px(12.)))
                             .on_click(cx.listener(move |this, _, w, cx| {
@@ -723,7 +726,7 @@ impl Models {
             )
             .child(save);
         let content = editor
-            .view(i, &card.base, hit, &self.picker, narrow, cx)
+            .view(i, card, hit, &self.picker, narrow, cx)
             .child(footer);
         (if small {
             stack()

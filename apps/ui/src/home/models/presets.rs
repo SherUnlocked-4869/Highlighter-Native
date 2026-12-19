@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{Arc, LazyLock};
 
 pub(super) const GROUPS: [&str; 7] = [
     "全部",
@@ -19,9 +20,13 @@ pub(super) struct Preset {
     pub key: &'static str,
     pub aliases: &'static str,
     pub models: &'static [(&'static str, &'static str)],
+    logo: fn() -> Arc<gpui::Image>,
 }
 macro_rules! preset {
-    ($id:literal,$name:literal,$group:literal,$url:expr,$site:expr,$key:literal,$aliases:literal,$models:expr) => {
+    ($id:literal, $($rest:tt)+) => {
+        preset!($id => $id, $($rest)+)
+    };
+    ($id:literal => $brand:literal,$name:literal,$group:literal,$url:expr,$site:expr,$key:literal,$aliases:literal,$models:expr) => {
         Preset {
             id: $id,
             name: $name,
@@ -31,9 +36,27 @@ macro_rules! preset {
             key: $key,
             aliases: $aliases,
             models: $models,
+            // Require a local asset for every preset. Only materialize it on first use.
+            logo: || {
+                static IMAGE: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+                    let bytes = include_bytes!(concat!("../../../assets/providers/", $brand, ".svg"));
+                    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes.to_vec()))
+                });
+                IMAGE.clone()
+            },
         }
     };
 }
+const CUSTOM: Preset = preset!(
+    "custom",
+    "自定义兼容接口",
+    6,
+    "",
+    "",
+    "",
+    "中转 OpenAI compatible",
+    &[]
+);
 pub(super) const ALL: &[Preset] = &[
     preset!(
         "deepseek",
@@ -241,7 +264,7 @@ pub(super) const ALL: &[Preset] = &[
         plans::PRESETS[0].fallback
     ),
     preset!(
-        "glm-coding-plan",
+        "glm-coding-plan" => "glm",
         "GLM Coding Plan",
         4,
         plans::PRESETS[1].url,
@@ -251,7 +274,7 @@ pub(super) const ALL: &[Preset] = &[
         plans::PRESETS[1].fallback
     ),
     preset!(
-        "minimax-coding-plan",
+        "minimax-coding-plan" => "minimax",
         "MiniMax Coding Plan",
         4,
         plans::PRESETS[2].url,
@@ -280,16 +303,7 @@ pub(super) const ALL: &[Preset] = &[
         "",
         &[]
     ),
-    preset!(
-        "custom",
-        "自定义兼容接口",
-        6,
-        "",
-        "",
-        "",
-        "中转 OpenAI compatible",
-        &[]
-    ),
+    CUSTOM,
 ];
 pub(super) fn find(p: &Provider) -> Option<&'static Preset> {
     ALL.iter().find(|x| x.id == p.preset_id).or_else(|| {
@@ -361,23 +375,45 @@ impl Preset {
             })
     }
 }
-pub(super) fn badge(name: &str) -> Div {
-    let color = match name.as_bytes().first().copied().unwrap_or_default() % 5 {
-        0 => 0x1769bc,
-        1 => 0x7651c8,
-        2 => 0x137958,
-        3 => 0x97591c,
-        _ => 0x285a9c,
+
+// Match older and manually configured services by their actual endpoint. This
+// lookup affects artwork only, never protocol selection, links or credentials.
+pub(super) fn brand(p: &Provider) -> &'static Preset {
+    if let Some(preset) = find(p).filter(|v| v.id != "custom") {
+        return preset;
+    }
+    let Ok(url) = ai::endpoint(&p.base_url) else {
+        return &CUSTOM;
     };
-    div()
-        .flex_none()
-        .size(px(27.))
-        .rounded_md()
-        .bg(rgb(0xe7f0ff))
-        .text_color(rgb(color))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(name.chars().next().unwrap_or('+').to_string())
+    if ai::local(&url) {
+        return ALL
+            .iter()
+            .find(|v| v.group == 5 && v.url == p.base_url.trim_end_matches('/'))
+            .unwrap_or(&CUSTOM);
+    }
+    let host = match url.host_str().unwrap_or_default() {
+        "dashscope-intl.aliyuncs.com" => "dashscope.aliyuncs.com",
+        "api.siliconflow.com" => "api.siliconflow.cn",
+        other => other,
+    };
+    ALL.iter()
+        .find(|v| v.url.split('/').nth(2) == Some(host))
+        .unwrap_or(&CUSTOM)
+}
+
+impl Preset {
+    pub fn badge(&self, size: f32) -> Div {
+        div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px((size * 0.28).round()))
+            .border_1()
+            .border_color(gpui::rgba(0x7889a424))
+            // Keep dark marks readable under both app themes.
+            .bg(gpui::rgb(0xffffff))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(gpui::img((self.logo)()).size(px((size * 0.78).round())))
+    }
 }

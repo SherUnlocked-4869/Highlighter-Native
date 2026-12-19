@@ -253,7 +253,11 @@ impl Dialog {
                                 .flex_1()
                                 .cursor_pointer()
                                 .hover(|v| v.bg(rgb(0xf2f7ff)).border_color(rgb(0x155fb0)))
-                                .child(presets::badge(p.name))
+                                .child(p.badge(if w.viewport_size().width < px(900.) {
+                                    23.
+                                } else {
+                                    28.
+                                }))
                                 .child(
                                     stack()
                                         .gap(px(2.))

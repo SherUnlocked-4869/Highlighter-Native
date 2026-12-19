@@ -559,13 +559,13 @@ impl Editor {
     pub fn view(
         &self,
         i: usize,
-        base: &Provider,
+        card: &Card,
         hit: Option<&search::Highlight>,
         picker: &Picker,
         narrow: bool,
         cx: &mut Context<Models>,
     ) -> Div {
-        let preset = presets::find(base);
+        let preset = presets::find(&card.base);
         let mut title = stack().gap(px(3.)).flex_1();
         if self.rename {
             title = title.child(line().child(textbox(&self.name)).child(
@@ -621,7 +621,7 @@ impl Editor {
             title = title.child(links);
         }
         let header = line()
-            .child(presets::badge(value(&self.name, cx)))
+            .child(card.brand.badge(if narrow { 36. } else { 45. }))
             .child(title)
             .child(note(if self.enabled {
                 "已启用"
