@@ -5,6 +5,11 @@ fn local(a: Area, p: Pt) -> Pt {
     (p.0.clamp(a.x, a.x + a.w - 1), p.1.clamp(a.y, a.y + a.h - 1))
 }
 
+fn clamp_label(r: &mut Area, crop: Area) {
+    r.x = r.x.clamp(crop.x, crop.x + (crop.w - r.w).max(0));
+    r.y = r.y.clamp(crop.y, crop.y + (crop.h - r.h).max(0));
+}
+
 pub(super) fn font(height: i32, bold: bool) -> HFONT {
     unsafe {
         CreateFontW(
@@ -40,7 +45,7 @@ impl Editor {
         } else {
             self.selected = None;
         }
-        self.placing = Some((p, another));
+        self.placing = Some(p);
     }
 
     pub(in crate::surface) fn place_text(
@@ -50,22 +55,28 @@ impl Editor {
         done: bool,
         caption: &mut Vec<u16>,
     ) -> bool {
-        let Some((press, _)) = self.placing else {
+        let Some(press) = self.placing else {
             return false;
         };
         if done {
             self.placing = None;
             caption.clear();
-            let origin = local(a, p);
-            self.text_origin = Some(origin);
+            let release = local(a, p);
             if let Some(i) = self.selected {
-                let mut item = self.items[i].clone();
-                caption.extend_from_slice(&item.text);
-                if origin != press {
-                    item.rect.x = origin.0;
-                    item.rect.y = origin.1;
+                let mut rect = self.items[i].rect;
+                rect.x += release.0 - press.0;
+                rect.y += release.1 - press.1;
+                clamp_label(&mut rect, a);
+                if release != press && rect != self.items[i].rect {
+                    let mut item = self.items[i].clone();
+                    item.rect = rect;
                     self.commit(Edit::Replace(i, item));
                 }
+                let item = &self.items[i];
+                self.text_origin = Some((item.rect.x, item.rect.y));
+                caption.extend_from_slice(&item.text);
+            } else {
+                self.text_origin = Some(release);
             }
         }
         true
@@ -94,7 +105,9 @@ impl Editor {
                 })
                 .unwrap_or_default()
         } else {
-            editing.map_or_else(|| caption.clone(), |i| self.items[i].text.clone())
+            editing
+                .map(|i| self.items[i].text.clone())
+                .unwrap_or_default()
         };
         match unit {
             8 => {
@@ -240,8 +253,7 @@ impl Canvas {
         r.h = extent.cy.max(1);
         item.base.w = r.w;
         item.base.h = r.h;
-        r.x = r.x.clamp(a.x, a.x + (a.w - r.w).max(0));
-        r.y = r.y.clamp(a.y, a.y + (a.h - r.h).max(0));
+        clamp_label(r, a);
         if r.w > a.w || r.h > a.h {
             self.editor.status = Some("超出选区的文字不会保存");
         }

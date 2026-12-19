@@ -53,8 +53,15 @@ fn masked_crop_is_opaque_and_reversible() {
 
 #[test]
 fn editor_whole_characters_and_branching() {
-    let mut e = Editor::default();
-    let mut text = vec![0x4e2d; 254];
+    let mut e = Editor {
+        tool: Tool::Text,
+        ..Default::default()
+    };
+    let mut text = Vec::new();
+    // The prefix must belong to the same undoable object as the emoji.
+    for _ in 0..254 {
+        e.text(&mut text, '中' as usize);
+    }
     for unit in "😀".encode_utf16() {
         e.text(&mut text, unit.into());
     }
@@ -64,7 +71,9 @@ fn editor_whole_characters_and_branching() {
     e.revise(false, &mut text);
     assert!(String::from_utf16(&text).unwrap().ends_with('😀'));
     e.revise(false, &mut text);
+    assert_eq!(text, ['中' as u16; 254]);
     e.text(&mut text, '好' as usize);
+    assert!(e.redo.is_empty());
     for unit in "🧪".encode_utf16() {
         e.text(&mut text, unit.into());
     }
@@ -76,6 +85,103 @@ fn editor_whole_characters_and_branching() {
     e.cancel();
     e.text(&mut text, 0xdc00);
     assert_eq!(text.len(), 255);
+    assert_eq!(e.current().unwrap().text, text);
+}
+
+fn text_canvas() -> Canvas {
+    let screen = Area {
+        x: 0,
+        y: 0,
+        w: 360,
+        h: 200,
+    };
+    let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(255)).unwrap();
+    c.editing = true;
+    c.selection = Area {
+        x: 21,
+        y: 16,
+        w: 300,
+        h: 160,
+    };
+    c.editor.tool = Tool::Text;
+    c
+}
+
+#[test]
+fn text_drag_keeps_grab_offset_and_visible_bounds() {
+    let mut c = text_canvas();
+    let a = c.selection;
+    let place = |c: &mut Canvas, press, release| {
+        c.editor.begin_text(a, press, false);
+        assert!(c.editor.place_text(a, release, true, &mut c.caption));
+    };
+    let pixels = |c: &Canvas| {
+        dib::Packed::render(c)
+            .unwrap()
+            .inspect(|b| b[40..].to_vec())
+            .unwrap()
+    };
+    let blank = pixels(&c);
+    place(&mut c, (80, 60), (80, 60));
+    assert_eq!(c.editor.cursor, 0);
+    c.type_label('甲' as usize);
+    let start = c.editor.current().unwrap().rect;
+    place(&mut c, (85, 66), (86, 67));
+    let moved = c.editor.current().unwrap().rect;
+    assert_eq!(
+        moved,
+        Area {
+            x: 81,
+            y: 61,
+            ..start
+        }
+    );
+    let corner = (a.x + a.w - 1, a.y + a.h - 1);
+    place(&mut c, (86, 67), corner);
+    let end = c.editor.current().unwrap().rect;
+    assert_eq!((end.x + end.w, end.y + end.h), (a.x + a.w, a.y + a.h));
+    assert!(pixels(&c) != blank);
+    // Pushing against the edge must not consume another undo step.
+    place(&mut c, (end.x + 1, end.y + 1), (400, 240));
+    c.editor.revise(false, &mut c.caption);
+    assert_eq!(c.editor.current().unwrap().rect, moved);
+    c.editor.revise(true, &mut c.caption);
+    assert_eq!(c.editor.current().unwrap().rect, end);
+    place(&mut c, (end.x + 1, end.y + 1), (0, 0));
+    assert_eq!(
+        c.editor.current().unwrap().rect,
+        Area {
+            x: a.x,
+            y: a.y,
+            ..start
+        }
+    );
+}
+
+#[test]
+fn text_after_serial_redo_starts_empty() {
+    let mut c = text_canvas();
+    c.editor.tool = Tool::Serial;
+    c.editor.begin((130, 80));
+    let serial = c.editor.items[0].text.clone();
+    c.editor.pick(Tool::Text);
+    c.editor.revise(false, &mut c.caption);
+    c.editor.revise(true, &mut c.caption);
+    assert!(c.editor.current().unwrap().tool == Tool::Serial);
+    assert!(c.caption.is_empty());
+    c.type_label('好' as usize);
+    assert_eq!(c.editor.items.len(), 2);
+    assert_eq!(c.editor.items[0].text, serial);
+    assert_eq!(c.editor.items[1].text, ['好' as u16]);
+    c.editor.revise(false, &mut c.caption);
+    assert_eq!(c.editor.items.len(), 1);
+    c.editor.revise(false, &mut c.caption);
+    c.editor.revise(true, &mut c.caption);
+    // Backspace on the restored number must leave the text redo branch intact.
+    c.type_label(8);
+    assert_eq!(c.editor.items.len(), 1);
+    c.editor.revise(true, &mut c.caption);
+    assert_eq!(c.caption, ['好' as u16]);
 }
 
 #[test]

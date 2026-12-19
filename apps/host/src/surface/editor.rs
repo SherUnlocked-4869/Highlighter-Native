@@ -161,7 +161,7 @@ pub(super) struct Editor {
     water_controls: watermark::Controls,
     pending: Option<u16>,
     text_origin: Option<Pt>,
-    placing: Option<(Pt, bool)>,
+    placing: Option<Pt>,
     pub tool: Tool,
     pub whiteboard: bool,
     pub auto_action: Option<Action>,
@@ -557,7 +557,7 @@ impl Editor {
         self.selected = selected;
         self.text_origin = None;
         caption.clear();
-        if let Some(item) = self.current() {
+        if let Some(item) = self.current().filter(|item| item.tool == Tool::Text) {
             caption.extend_from_slice(&item.text);
         }
         self.status = None;
@@ -567,7 +567,8 @@ impl Editor {
 #[test]
 fn keyboard_a_caption_backspace() {
     let mut editor = Editor::default();
-    let mut caption = vec!['中' as u16];
+    let mut caption = Vec::new();
+    editor.text(&mut caption, '中' as usize);
     for cluster in ["e\u{301}", "禰\u{e0100}", "✈\u{fe0f}", "👩🏽\u{200d}💻"] {
         for unit in cluster.encode_utf16() {
             editor.text(&mut caption, unit.into());
