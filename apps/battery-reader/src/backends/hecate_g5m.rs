@@ -1,19 +1,14 @@
 //! HECATE G5M Pro 35BB:D00B. Protocol evidence: docs/PROTOCOLS.md.
+use super::scheduled::{Scheduled, UNAVAILABLE};
 use super::*;
 use crate::hid::HidDevice;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock, TryLockError},
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
 pub struct HecateG5m;
 const LENGTH: u16 = 64;
 const REPORT_ID: u8 = 4;
 const HEADER: [u8; 8] = [4, 0, 0, 0x1a, 0, 0, 0, 0];
-const QUERY_INTERVAL: Duration = Duration::from_secs(60);
-const ROUND_BUDGET: Duration = Duration::from_millis(1500);
-const UNAVAILABLE: &str = "设备暂未响应，请唤醒或检查连接后重试";
+static SCHEDULES: Scheduled = Scheduled::new(control, management, proven, target);
 
 fn management(interface: &HidInterface) -> bool {
     interface.vendor_id == 0x35bb
@@ -29,10 +24,6 @@ fn control(interface: &HidInterface) -> bool {
         && interface.feature_len == 0
 }
 
-fn candidates(interfaces: &[HidInterface]) -> Vec<&HidInterface> {
-    channel::unique_controls(interfaces, control, management, channel::collection_group)
-}
-
 fn proven(api: &HidApi, interface: &HidInterface) -> bool {
     control(interface)
         && descriptor::Descriptor::open(api, interface).is_some_and(|descriptor| {
@@ -45,13 +36,6 @@ fn target(interface: &HidInterface) -> Target {
     target.name = "HECATE G5M Pro".into();
     target.family = DeviceFamily::Mouse;
     target
-}
-
-fn valid_target(original: &Target) -> bool {
-    original.backend == BackendId::HecateG5m
-        && original.address == 0
-        && control(&original.interface)
-        && original.key == target(&original.interface).key
 }
 
 fn request() -> [u8; LENGTH as usize] {
@@ -120,143 +104,20 @@ fn query_with(
     ))
 }
 
-#[derive(Default)]
-struct Schedule {
-    next_attempt: Option<Instant>,
-    cached: Option<Snapshot>,
-}
-
-#[derive(Default)]
-struct Schedules(BTreeMap<String, (String, Arc<Mutex<Schedule>>)>);
-
-impl Schedules {
-    fn for_interface(&mut self, interface: &HidInterface) -> Arc<Mutex<Schedule>> {
-        let entry = self
-            .0
-            .entry(interface.path.to_ascii_lowercase())
-            .or_insert_with(|| (interface.serial.clone(), Default::default()));
-        if entry.0 != interface.serial {
-            *entry = (interface.serial.clone(), Default::default());
-        }
-        entry.1.clone()
-    }
-
-    fn retain_present(&mut self, interfaces: &[HidInterface]) {
-        let present = candidates(interfaces);
-        self.0.retain(|path, (serial, _)| {
-            present.iter().any(|interface| {
-                interface.path.eq_ignore_ascii_case(path) && interface.serial == *serial
-            })
-        });
-    }
-}
-
-fn schedules() -> &'static Mutex<Schedules> {
-    static SCHEDULES: OnceLock<Mutex<Schedules>> = OnceLock::new();
-    SCHEDULES.get_or_init(Default::default)
-}
-
-fn read_with(
-    original: &Target,
-    interfaces: &[HidInterface],
-    deadline: Instant,
-    mut now: impl FnMut() -> Instant,
-    mut prove: impl FnMut(&HidInterface) -> bool,
-    query: impl FnOnce(&HidInterface, Instant) -> Result<Snapshot, String>,
-) -> Result<Snapshot, String> {
-    if !valid_target(original) {
-        return Err(UNAVAILABLE.into());
-    }
-    let original_interface = &original.interface;
-    let interface = candidates(interfaces)
-        .into_iter()
-        .find(|interface| {
-            interface
-                .path
-                .eq_ignore_ascii_case(&original_interface.path)
-                && interface.serial == original_interface.serial
-        })
-        .ok_or(UNAVAILABLE)?;
-    let lock = channel::lock(&channel::collection_group(interface));
-    let _guard = match lock.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err(UNAVAILABLE.into()),
-    };
-    if now() >= deadline || !prove(interface) || now() >= deadline {
-        return Err(UNAVAILABLE.into());
-    }
-    let schedule = schedules()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .for_interface(interface);
-    let mut schedule = match schedule.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err(UNAVAILABLE.into()),
-    };
-    let started = now();
-    if schedule.next_attempt.is_some_and(|next| started < next) {
-        return schedule
-            .cached
-            .clone()
-            .filter(|snapshot| {
-                snapshot.battery_at.is_some_and(|at| {
-                    started
-                        .checked_duration_since(at)
-                        .is_some_and(|age| age < BackendId::HecateG5m.sample_lifetime())
-                })
-            })
-            .ok_or_else(|| UNAVAILABLE.into());
-    }
-    // Reserve before opening the device, including failed opens and unanswered queries.
-    schedule.next_attempt = Some(started + QUERY_INTERVAL);
-    let result = query(interface, deadline).and_then(|snapshot| {
-        if !prove(interface) || now() >= deadline {
-            return Err(UNAVAILABLE.into());
-        }
-        Ok(snapshot)
-    });
-    schedule.cached = result.as_ref().ok().cloned();
-    result
-}
-
 impl DeviceBackend for HecateG5m {
     fn discover(&self, api: &HidApi, interfaces: &[HidInterface]) -> Result<Vec<Target>, String> {
-        schedules()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain_present(interfaces);
-        Ok(channel::discover(
-            api,
-            candidates(interfaces),
-            proven,
-            target,
-        ))
+        SCHEDULES.discover(api, interfaces)
     }
 
     fn read(&self, api: &HidApi, original: &Target) -> Result<Snapshot, String> {
-        let deadline = Instant::now() + ROUND_BUDGET;
-        if !valid_target(original) {
-            return Err(UNAVAILABLE.into());
-        }
-        let interfaces = enumeration::scan(api)?.interfaces;
-        read_with(
-            original,
-            &interfaces,
-            deadline,
-            Instant::now,
-            |interface| proven(api, interface),
-            |interface, deadline| {
-                let mut device = HidDevice::open(interface)?;
-                if !device.writable || device.input_len() != LENGTH || device.output_len() != LENGTH
-                {
-                    return Err(UNAVAILABLE.into());
-                }
-                query_with(interface, deadline, Instant::now, |packet, timeout| {
-                    exchange_with(|accept| device.transact(packet, timeout, accept))
-                })
-            },
-        )
+        SCHEDULES.read(api, original, |interface, deadline| {
+            let mut device = HidDevice::open(interface)?;
+            if !device.writable || device.input_len() != LENGTH || device.output_len() != LENGTH {
+                return Err(UNAVAILABLE.into());
+            }
+            query_with(interface, deadline, Instant::now, |packet, timeout| {
+                exchange_with(|accept| device.transact(packet, timeout, accept))
+            })
+        })
     }
 }

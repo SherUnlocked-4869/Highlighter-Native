@@ -86,6 +86,7 @@ pub mod sony;
 pub mod sony_mdr;
 pub mod soundcore;
 mod sample;
+mod scheduled;
 pub mod standard;
 mod status_power;
 pub mod steelseries;
