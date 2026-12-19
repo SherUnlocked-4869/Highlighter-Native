@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="brush-cursor-setup-20261219"></a>
+## 2026-12-19 16:46 · 截图笔头预览版 0.9.3 Windows x64 Setup
+
+- [安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · 2026-12-19 16:46:38 · 34,677,260 字节，未签名，文件版本 0.9.3.0。校验值 `904eda8ef4f618dafdb51a20c47a54d89984c899b4d3303ad730dc41d4460b8b`。
+- 基于 `c5efaa5`，包含 `06ba3ee` 的[三种笔头预览](#brush-cursor-20261219)。锁定依赖离线构建 Release，宿主与主程序重新编译，划词工具栏、电量读取器和独立 OCR 沿用 Cargo 确认的最新产物。16:14 旧包和校验文件已核对并归档至 `dist/history/0.9.3-e6f6d32/`。
+- `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希通过。另核对包内 5 个 x64 程序与 Release 产物逐字节一致，宿主、主程序均与上一包不同。使用说明包含笔头预览，电量读取器源码包 142 项内容及安装包摘要核对通过。
+- 保留自选安装目录。本轮未重跑测试、安装、启动或推送。此前记录的 5 项基线失败未处理，实机显示与操作待用户确认。
+
 <a id="brush-cursor-20261219"></a>
 ## 2026-12-19 16:43 · 截图标注笔头预览
 
