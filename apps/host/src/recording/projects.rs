@@ -16,6 +16,7 @@ const STORE_FILE: &str = "recording-projects.json";
 const STORE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROJECTS: usize = 1000;
 const MAX_EDITS: usize = 200;
+const PROJECT_LOCK_MS: u32 = 3000;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 static NEXT_PROJECT_ID: AtomicU64 = AtomicU64::new(1);
 static FFMPEG_CACHE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -81,7 +82,7 @@ pub struct EditData {
     pub annotations: Vec<TextAnnotation>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -120,6 +121,29 @@ pub struct Project {
     pub bytes: u64,
 }
 
+impl Project {
+    fn record_recovery(&mut self, now: u64) {
+        self.push_edit(ProjectEdit {
+            id: unique_id(&[]),
+            kind: "recovered".to_owned(),
+            created_at: now,
+            note: self.name.clone(),
+            data: String::new(),
+        });
+    }
+
+    fn latest_plan(&self) -> Option<&ProjectEdit> {
+        self.edits.iter().rev().find(|edit| edit.kind == "trim-audio")
+    }
+
+    fn push_edit(&mut self, edit: ProjectEdit) {
+        self.modified_at = edit.created_at;
+        self.edits.push(edit);
+        let excess = self.edits.len().saturating_sub(MAX_EDITS);
+        self.edits.drain(..excess);
+    }
+}
+
 fn default_project_status() -> String {
     "saved".to_owned()
 }
@@ -138,9 +162,6 @@ impl Drop for ProjectLock {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
     }
-}
-fn lock_projects() -> Result<ProjectLock, &'static str> {
-    lock_with_timeout(3000)
 }
 fn lock_with_timeout(timeout: u32) -> Result<ProjectLock, &'static str> {
     let name: Vec<u16> = "Local\\Highlighter.Native.RecordingProjects"
@@ -164,10 +185,7 @@ fn lock_with_timeout(timeout: u32) -> Result<ProjectLock, &'static str> {
     Ok(ProjectLock(handle))
 }
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
+    system_time_ms(SystemTime::now())
 }
 fn system_time_ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
@@ -343,7 +361,7 @@ fn visible_recording_files(settings: &RecordingSettings) -> Vec<(PathBuf, System
 /// time so a deleted or moved file is visible without losing the project id.
 pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'static str> {
     let candidates = visible_recording_files(settings);
-    let lock = lock_projects()?;
+    let lock = lock_with_timeout(PROJECT_LOCK_MS)?;
     let mut store = load_store()?;
     let mut changed = false;
     for (path, modified) in candidates {
@@ -365,7 +383,6 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             suffix += 1;
         }
         // Defer media inspection until the user opens this legacy item.
-        let (duration_ms, tracks) = (0, Vec::new());
         let modified_ms = system_time_ms(modified);
         let name = path
             .file_name()
@@ -376,21 +393,10 @@ pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'sta
             name,
             path: full.clone(),
             source_path: full,
-            last_export: String::new(),
             created_at: modified_ms,
             modified_at: modified_ms,
-            duration_ms,
-            mode: String::new(),
-            width: 0,
-            height: 0,
-            tracks,
-            system_track: String::new(),
-            microphone_track: String::new(),
             status: "legacy".to_owned(),
-            edits: Vec::new(),
-            removed: false,
-            bytes: 0,
-            missing: false,
+            ..Default::default()
         });
         changed = true;
     }
@@ -423,81 +429,83 @@ fn native_file(path: &str) -> bool {
         .is_some_and(visible_recording_name)
 }
 
-pub fn rename_project(project_id: &str, name: &str) -> Result<(), &'static str> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
-        return Err("项目名称应为 1 至 120 个字符");
-    }
-    let _lock = lock_projects()?;
+// Keep lookup and persistence under one lock. Draft edits use a shorter
+// timeout and validate their baseline inside the same critical section.
+fn update_project<T>(
+    project_id: &str,
+    timeout: u32,
+    change: impl FnOnce(&mut Project) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let _lock = lock_with_timeout(timeout)?;
     let mut store = load_store()?;
     let project = store
         .projects
         .iter_mut()
         .find(|p| p.id == project_id)
         .ok_or("未找到录制项目")?;
-    project.name = name.to_owned();
-    project.modified_at = now_ms();
-    save_store(&store)
+    let result = change(project)?;
+    save_store(&store)?;
+    Ok(result)
+}
+
+pub fn rename_project(project_id: &str, name: &str) -> Result<(), &'static str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err("项目名称应为 1 至 120 个字符");
+    }
+    update_project(project_id, PROJECT_LOCK_MS, |project| {
+        project.name = name.to_owned();
+        project.modified_at = now_ms();
+        Ok(())
+    })
+}
+
+fn set_removed(project_id: &str, removed: bool) -> Result<(), &'static str> {
+    update_project(project_id, PROJECT_LOCK_MS, |project| {
+        project.removed = removed;
+        project.modified_at = now_ms();
+        Ok(())
+    })
 }
 
 pub fn remove_project(project_id: &str) -> Result<(), &'static str> {
-    let _lock = lock_projects()?;
-    let mut store = load_store()?;
-    let project = store
-        .projects
-        .iter_mut()
-        .find(|project| project.id == project_id)
-        .ok_or("未找到录制项目")?;
-    project.removed = true;
-    project.modified_at = now_ms();
-    save_store(&store)
+    set_removed(project_id, true)
 }
+
 pub fn restore_project(project_id: &str) -> Result<(), &'static str> {
-    let _lock = lock_projects()?;
-    let mut store = load_store()?;
-    let project = store
-        .projects
-        .iter_mut()
-        .find(|project| project.id == project_id)
-        .ok_or("未找到录制项目")?;
-    project.removed = false;
-    project.modified_at = now_ms();
-    save_store(&store)
+    set_removed(project_id, false)
 }
+
 /// Delete only the project's current media file and mark the record removed.
 pub fn delete_project_media(project_id: &str) -> Result<(), &'static str> {
-    let _lock = lock_projects()?;
-    let mut store = load_store()?;
-    let project = store
-        .projects
-        .iter_mut()
-        .find(|project| project.id == project_id)
-        .ok_or("未找到录制项目")?;
-    if project.status == "legacy" {
-        return Err("历史文件仅支持移除记录");
-    }
-    let path = PathBuf::from(&project.path);
-    if path.is_absolute() && path.is_file() {
-        fs::remove_file(&path).map_err(|_| "无法删除录制文件")?;
-    }
-    if let Some(root) = crate::settings::data_root()
-        .ok()
-        .map(|root| root.join("RecordingTracks"))
-    {
-        for track in [&project.system_track, &project.microphone_track] {
-            let track = PathBuf::from(track);
-            if !track.as_os_str().is_empty() && track.starts_with(&root) && track.is_file() {
-                let _ = fs::remove_file(&track);
-                if let Some(parent) = track.parent() {
-                    let _ = fs::remove_dir(parent);
+    update_project(project_id, PROJECT_LOCK_MS, |project| {
+        if project.status == "legacy" {
+            return Err("历史文件仅支持移除记录");
+        }
+        let path = PathBuf::from(&project.path);
+        if path.is_absolute() && path.is_file() {
+            fs::remove_file(&path).map_err(|_| "无法删除录制文件")?;
+        }
+        if let Some(root) = crate::settings::data_root()
+            .ok()
+            .map(|root| root.join("RecordingTracks"))
+        {
+            for track in [&project.system_track, &project.microphone_track] {
+                let track = PathBuf::from(track);
+                if !track.as_os_str().is_empty() && track.starts_with(&root) && track.is_file() {
+                    let _ = fs::remove_file(&track);
+                    if let Some(parent) = track.parent() {
+                        let _ = fs::remove_dir(parent);
+                    }
                 }
             }
         }
-    }
-    project.removed = true;
-    project.modified_at = now_ms();
-    save_store(&store)
+        project.removed = true;
+        project.modified_at = now_ms();
+        Ok(())
+    })
 }
+
 pub fn locate_project(project_id: &str) -> Result<(), &'static str> {
     let store = load_store()?;
     let project = store
@@ -518,28 +526,17 @@ pub fn append_project_edit(
     if kind.trim().is_empty() || kind.len() > 64 || note.len() > 512 {
         return Err("编辑记录无效");
     }
-    let _lock = lock_projects()?;
-    let mut store = load_store()?;
-    let project = store
-        .projects
-        .iter_mut()
-        .find(|project| project.id == project_id)
-        .ok_or("未找到录制项目")?;
-    let edit = ProjectEdit {
-        id: unique_id(&[]),
-        kind: kind.trim().to_owned(),
-        created_at: now_ms(),
-        note: note.trim().to_owned(),
-        data: String::new(),
-    };
-    project.edits.push(edit.clone());
-    if project.edits.len() > MAX_EDITS {
-        let excess = project.edits.len() - MAX_EDITS;
-        project.edits.drain(..excess);
-    }
-    project.modified_at = edit.created_at;
-    save_store(&store)?;
-    Ok(edit)
+    update_project(project_id, PROJECT_LOCK_MS, |project| {
+        let edit = ProjectEdit {
+            id: unique_id(&[]),
+            kind: kind.trim().to_owned(),
+            created_at: now_ms(),
+            note: note.trim().to_owned(),
+            data: String::new(),
+        };
+        project.push_edit(edit.clone());
+        Ok(edit)
+    })
 }
 
 pub(super) fn record_completed_project(
@@ -551,7 +548,7 @@ pub(super) fn record_completed_project(
     width: u32,
     height: u32,
 ) -> Result<(), &'static str> {
-    let _lock = lock_projects()?;
+    let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
     let mut store = load_store()?;
     let full = output.to_string_lossy().into_owned();
     let now = now_ms();
@@ -586,7 +583,6 @@ pub(super) fn record_completed_project(
             name,
             path: full.clone(),
             source_path: full,
-            last_export: String::new(),
             created_at: now,
             modified_at: now,
             duration_ms,
@@ -597,10 +593,7 @@ pub(super) fn record_completed_project(
             system_track,
             microphone_track,
             status,
-            edits: Vec::new(),
-            removed: false,
-            bytes: 0,
-            missing: false,
+            ..Default::default()
         });
     }
     save_store(&store)
@@ -615,7 +608,7 @@ pub(super) fn record_interrupted_project(
     height: u32,
 ) {
     let _ = (|| -> Result<(), &'static str> {
-        let _lock = lock_projects()?;
+        let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
         let mut store = load_store()?;
         let source = session_dir.to_string_lossy().into_owned();
         if store
@@ -640,7 +633,6 @@ pub(super) fn record_interrupted_project(
             name,
             path,
             source_path: source,
-            last_export: String::new(),
             created_at: now,
             modified_at: now,
             duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
@@ -648,13 +640,8 @@ pub(super) fn record_interrupted_project(
             width,
             height,
             tracks,
-            system_track: String::new(),
-            microphone_track: String::new(),
             status: "interrupted".to_owned(),
-            edits: Vec::new(),
-            removed: false,
-            bytes: 0,
-            missing: false,
+            ..Default::default()
         });
         save_store(&store)
     })();
@@ -669,7 +656,7 @@ pub(super) fn record_recovered_project(
     height: u32,
 ) {
     let _ = (|| -> Result<(), &'static str> {
-        let _lock = lock_projects()?;
+        let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
         let mut store = load_store()?;
         let source = session_dir.to_string_lossy().into_owned();
         let full = output.to_string_lossy().into_owned();
@@ -687,7 +674,6 @@ pub(super) fn record_recovered_project(
             project.path = full;
             project.name = name;
             project.status = "recovered".to_owned();
-            project.modified_at = now;
             project.removed = false;
             if !mode.is_empty() {
                 project.mode = mode.to_owned();
@@ -701,29 +687,14 @@ pub(super) fn record_recovered_project(
             if !tracks.is_empty() {
                 project.tracks = tracks;
             }
-            let edit = ProjectEdit {
-                id: unique_id(&[]),
-                kind: "recovered".to_owned(),
-                created_at: now,
-                note: project.name.clone(),
-                data: String::new(),
-            };
-            project.edits.push(edit);
-            if project.edits.len() > MAX_EDITS {
-                let excess = project.edits.len() - MAX_EDITS;
-                project.edits.drain(..excess);
-            }
+            project.record_recovery(now);
         } else {
-            let id = unique_id(&[]);
-            store.projects.push(Project {
-                id,
-                name: name.clone(),
+            let mut project = Project {
+                id: unique_id(&[]),
+                name,
                 path: full,
                 source_path: source,
-                last_export: String::new(),
                 created_at: now,
-                modified_at: now,
-                duration_ms: 0,
                 mode: mode.to_owned(),
                 width,
                 height,
@@ -731,17 +702,10 @@ pub(super) fn record_recovered_project(
                 system_track,
                 microphone_track,
                 status: "recovered".to_owned(),
-                edits: vec![ProjectEdit {
-                    id: unique_id(&[]),
-                    kind: "recovered".to_owned(),
-                    created_at: now,
-                    note: name,
-                    data: String::new(),
-                }],
-                removed: false,
-                bytes: 0,
-                missing: false,
-            });
+                ..Default::default()
+            };
+            project.record_recovery(now);
+            store.projects.push(project);
         }
         save_store(&store)
     })();
@@ -799,11 +763,7 @@ fn stored_tracks(output: &Path) -> (String, String) {
 /// Latest saved trim/audio edit plan for a project, if any. Edits are stored
 /// separately from the original media and never modify it.
 pub fn latest_edit_plan(project: &Project) -> Option<EditData> {
-    project
-        .edits
-        .iter()
-        .rev()
-        .find(|edit| edit.kind == "trim-audio")
+    project.latest_plan()
         .and_then(|edit| serde_json::from_str::<EditData>(&edit.data).ok())
 }
 pub fn save_project_edit_plan(
@@ -833,19 +793,8 @@ pub fn save_project_edit_plan(
         clips.iter().map(|c| c.duration()).sum::<u64>(),
         data.annotations.len()
     );
-    let _lock = lock_with_timeout(30)?;
-    let mut store = load_store()?;
-    let edit = {
-        let project = store
-            .projects
-            .iter_mut()
-            .find(|project| project.id == project_id)
-            .ok_or("未找到录制项目")?;
-        let latest = project
-            .edits
-            .iter()
-            .rev()
-            .find(|edit| edit.kind == "trim-audio");
+    update_project(project_id, 30, |project| {
+        let latest = project.latest_plan();
         if latest.map(|edit| edit.id.as_str()) != baseline || project.removed {
             return Err("项目已变更，请重新打开后编辑");
         }
@@ -864,27 +813,16 @@ pub fn save_project_edit_plan(
             note,
             data: serialized,
         };
-        project.edits.push(edit.clone());
-        if project.edits.len() > MAX_EDITS {
-            let excess = project.edits.len() - MAX_EDITS;
-            project.edits.drain(..excess);
-        }
-        project.modified_at = edit.created_at;
-        edit
-    };
-    save_store(&store)?;
-    Ok(edit)
+        project.push_edit(edit.clone());
+        Ok(edit)
+    })
 }
+
 pub fn remember_export(project_id: &str, output: &Path) -> Result<(), &'static str> {
-    let _lock = lock_projects()?;
-    let mut store = load_store()?;
-    let project = store
-        .projects
-        .iter_mut()
-        .find(|p| p.id == project_id)
-        .ok_or("未找到录制项目")?;
-    project.last_export = output.to_string_lossy().into_owned();
-    save_store(&store)
+    update_project(project_id, PROJECT_LOCK_MS, |project| {
+        project.last_export = output.to_string_lossy().into_owned();
+        Ok(())
+    })
 }
 
 fn parse_encoder_names(output: &str) -> Vec<String> {
