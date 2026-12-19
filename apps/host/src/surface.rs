@@ -934,6 +934,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         return 0;
     }
     if output_style::event(hwnd, msg, wp, p) {
+        if matches!(msg, WM_KEYDOWN | WM_LBUTTONUP) {
+            resize::refresh_editor_cursor(hwnd);
+        }
         return 0;
     }
     unsafe {
@@ -1006,6 +1009,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             convert::READY => convert::finish(hwnd),
             WM_SETFOCUS => {
                 convert::reactivate(hwnd);
+                resize::refresh_editor_cursor(hwnd);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             smart::READY | WM_TIMER
@@ -1337,12 +1341,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 } else if let Some(action) = run {
                     execute(hwnd, action);
                 }
-                // SetCapture suppresses WM_SETCURSOR. Refresh at release as
-                // the strip can appear or move without another mouse move.
-                if (msg == WM_LBUTTONUP || pressed)
-                    && placement::current(hwnd).is_some_and(|(_, pinned)| !pinned)
-                {
-                    resize::cursor(hwnd, true);
+                if msg == WM_LBUTTONUP || pressed {
+                    resize::refresh_editor_cursor(hwnd);
                 }
                 if redraw {
                     InvalidateRect(hwnd, null_mut(), 0);
@@ -1357,6 +1357,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_INPUTLANGCHANGE => {
                 session::changed(hwnd);
                 interrupt(hwnd, msg);
+                if msg != WM_KILLFOCUS {
+                    resize::refresh_editor_cursor(hwnd);
+                }
                 if msg == WM_IME_STARTCOMPOSITION
                     && let Some(caret) =
                         CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Canvas::text_caret))
@@ -1638,6 +1641,19 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 reannotate::detach(hwnd);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        }
+        // A stationary mouse gets no WM_SETCURSOR on tool/width changes.
+        // Capture also suppresses it while the highlighter paints its own tint.
+        if matches!(
+            msg,
+            WM_MOUSEWHEEL
+                | WM_KEYDOWN
+                | WM_CHAR
+                | WM_RBUTTONDOWN
+                | WM_LBUTTONDOWN
+                | WM_CAPTURECHANGED
+        ) {
+            resize::refresh_editor_cursor(hwnd);
         }
     }
     0

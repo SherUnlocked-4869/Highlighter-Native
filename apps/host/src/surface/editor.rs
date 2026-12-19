@@ -17,6 +17,7 @@ const FULL: &str = "标注已满，可先撤销上一步";
 #[path = "editor_tests.rs"]
 mod tests;
 
+mod brush_cursor;
 mod damage;
 mod layers;
 mod objects;
@@ -174,6 +175,7 @@ pub(super) struct Editor {
     pub overlay: crate::settings::mask::Overlay,
     pub(super) hidden_home: Option<crate::home::HiddenHome>,
     pub pointer: Option<pointer::Pointer>,
+    brush_cursors: RefCell<[Option<brush_cursor::Cursor>; 2]>,
     strip_cache: RefCell<Option<toolbar::CachedStrip>>,
     patch: Option<patch::Buffer>,
     pub adjusting: Option<resize::Drag>,
@@ -237,6 +239,7 @@ impl Editor {
             // same capture. Only finishing it may reveal the home window.
             hidden_home: self.hidden_home.take(),
             pointer: self.pointer.take(),
+            brush_cursors: std::mem::take(&mut self.brush_cursors),
             ..Self::default()
         };
     }

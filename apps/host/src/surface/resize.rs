@@ -193,6 +193,54 @@ impl Canvas {
     }
 }
 
+pub(super) fn refresh_editor_cursor(hwnd: HWND) {
+    let capture = unsafe { GetCapture() };
+    if (capture.is_null() || capture == hwnd)
+        && CANVASES.with(|all| {
+            all.try_borrow()
+                .is_ok_and(|all| all.get(&hwnd).is_some_and(|c| !c.pinned))
+        })
+    {
+        cursor(hwnd, true);
+    }
+}
+
+fn cursor_at(c: &Canvas, point: Pt, ctrl: bool, foreground: bool) -> Option<HCURSOR> {
+    let shared = |id| Some(unsafe { LoadCursorW(null_mut(), id) });
+    if let Some(pointer) = c.control_cursor(point) {
+        return shared(pointer);
+    }
+    if c.pinned {
+        // OCR text-mark mode sets its I-beam before this fallback.
+        return shared(if c.button(point).is_some() {
+            IDC_HAND
+        } else {
+            IDC_ARROW
+        });
+    }
+    if !foreground {
+        return None;
+    }
+    if c.editor.composing || !c.editing {
+        return shared(IDC_CROSS);
+    }
+    let side = if let Some(drag) = &c.editor.adjusting {
+        Some(drag.side)
+    } else if c.adjustable() && !c.editor.busy() {
+        hit(c.selection, c.screen, point, ctrl)
+    } else {
+        None
+    };
+    match side {
+        Some(MOVE) => shared(IDC_SIZEALL),
+        Some((0, _)) => shared(IDC_SIZENS),
+        Some((_, 0)) => shared(IDC_SIZEWE),
+        Some((x, y)) if x == y => shared(IDC_SIZENWSE),
+        Some(_) => shared(IDC_SIZENESW),
+        None => c.brush_cursor(point, ctrl).or_else(|| shared(IDC_CROSS)),
+    }
+}
+
 pub(super) fn cursor(hwnd: HWND, verify_hit: bool) -> bool {
     let mut p = POINT::default();
     unsafe {
@@ -202,47 +250,56 @@ pub(super) fn cursor(hwnd: HWND, verify_hit: bool) -> bool {
         {
             return false;
         }
-        let point = (p.x, p.y);
         let ctrl = GetKeyState(VK_CONTROL.into()) < 0;
         let foreground = session::foreground(hwnd);
-        let id = CANVASES.with(|all| {
+        let cursor = CANVASES.with(|all| {
             let all = all.try_borrow().ok()?;
-            let c = all.get(&hwnd)?;
-            if let Some(pointer) = c.control_cursor(point) {
-                return Some(pointer);
-            }
-            if c.pinned {
-                // Pinned images use the arrow cursor. OCR/annotation controls
-                // keep the hand; text-mark mode sets I-beam before this fallback.
-                return Some(if c.button(point).is_some() { IDC_HAND } else { IDC_ARROW });
-            }
-            if c.editor.composing || !c.editing || !foreground {
-                return None;
-            }
-            let side = if let Some(drag) = &c.editor.adjusting {
-                Some(drag.side)
-            } else if c.adjustable() && !c.editor.busy() {
-                hit(c.selection, c.screen, point, ctrl)
-            } else {
-                None
-            };
-            Some(match side {
-                Some(MOVE) => IDC_SIZEALL,
-                Some((0, _)) => IDC_SIZENS,
-                Some((_, 0)) => IDC_SIZEWE,
-                Some((x, y)) if x == y => IDC_SIZENWSE,
-                Some(_) => IDC_SIZENESW,
-                None => IDC_CROSS,
-            })
+            cursor_at(all.get(&hwnd)?, (p.x, p.y), ctrl, foreground)
         });
-        let Some(id) = id else { return false };
-        let cursor = LoadCursorW(null_mut(), id);
+        let Some(cursor) = cursor else { return false };
         if cursor.is_null() {
             return false;
         }
         SetCursor(cursor);
         true
     }
+}
+
+#[test]
+fn brush_respects_controls_and_selection_gestures() {
+    let screen = Area {
+        w: 1024,
+        h: 480,
+        ..Area::default()
+    };
+    let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(255)).unwrap();
+    c.selection = Area {
+        x: 40,
+        y: 32,
+        w: 920,
+        h: 300,
+    };
+    c.editing = true;
+    c.editor.tool = Tool::Pen;
+    let shared = |id| Some(unsafe { LoadCursorW(null_mut(), id) });
+    let p = (300, 140);
+    let pen = cursor_at(&c, p, false, true);
+    assert!(pen.is_some() && pen != shared(IDC_CROSS));
+    assert_eq!(cursor_at(&c, p, true, true), shared(IDC_SIZEALL));
+    assert_eq!(cursor_at(&c, (39, 140), false, true), shared(IDC_SIZEWE));
+    assert_eq!(cursor_at(&c, (10, 140), false, true), shared(IDC_CROSS));
+    let bar = c.strip_bounds().unwrap();
+    let gap = (bar.x + 1, bar.y + 1);
+    assert_eq!(cursor_at(&c, gap, false, true), shared(IDC_ARROW));
+    c.editor.pressed = Some(Action::Pick(Tool::Pen));
+    assert_eq!(cursor_at(&c, p, false, true), shared(IDC_CROSS));
+    c.editor.pressed = None;
+    c.editor.sampling = true;
+    assert_eq!(cursor_at(&c, p, false, true), shared(IDC_CROSS));
+    c.editor.escape();
+    assert_eq!(cursor_at(&c, p, false, true), pen);
+    c.reframe(VK_F6, false);
+    assert_eq!(cursor_at(&c, p, false, true), shared(IDC_CROSS));
 }
 
 #[test]
