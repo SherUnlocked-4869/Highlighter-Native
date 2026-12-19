@@ -10,9 +10,10 @@ param(
     [string] $FfmpegResources = '.tmp-ffmpeg-resources'
 )
 
-# Package an existing release. This step neither rebuilds nor runs the app.
+# Delivery only. Compile all five binaries with locked inputs, never run them.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'build-info.ps1')
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $resourceRoot = [IO.Path]::GetFullPath($OcrResources, $repo)
 $ocrManifest = Join-Path $repo 'apps/ocr/resources.json'
@@ -122,10 +123,16 @@ if ($manifest -notmatch '(?m)^\[workspace\.package\]\s+version\s*=\s*"(\d+\.\d+\
     throw 'Expected a numeric workspace version.'
 }
 $version = $Matches[1]
-$revision = 0
 $name = "Highlighter-Native-Setup-$version-x64.exe"
 $dist = Join-Path $repo 'dist'
+$history = Join-Path $dist 'history'
 $destination = Join-Path $dist $name
+foreach ($dir in @($dist, $history)) {
+    if ((Test-Path -LiteralPath $dir) -and
+        ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Refusing to publish to a redirected dist or history directory.'
+    }
+}
 if ((Test-Path -LiteralPath $destination) -or (Test-Path -LiteralPath "$destination.sha256")) {
     throw 'The Setup or its checksum already exists. Preserve the previous build before packaging.'
 }
@@ -153,7 +160,20 @@ $payload = Join-Path $work 'payload'
 $unpack = Join-Path $work 'unpack'
 $stage = Join-Path $work $name
 $null = New-Item -ItemType Directory -Path $work
+$gate = [Threading.Mutex]::new($false, 'Local\Highlighter.Native.SetupBuild')
+$held = $false
 try {
+    try { $held = $gate.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+    if (!$held) { throw 'Another Setup build is in progress.' }
+    $archives = if (Test-Path -LiteralPath $history -PathType Container) {
+        Get-ChildItem -LiteralPath $history -Directory -Name -Force
+    }
+    $sourceInfo = Get-NativeSource $repo
+    $build = New-NativeBuild $version $sourceInfo (Get-Date) @($archives)
+    $revision = $build.revision
+    $archive = Join-Path $history "$version-$($build.number)"
+    Write-Host "Building $($build.stamp)"
+    Start-NativeCompilation $repo $build
     $env:NSISDIR = $nsisRoot
     $null = New-Item -ItemType Directory -Path $payload
     $files = [ordered]@{
@@ -169,6 +189,9 @@ try {
     foreach ($file in $files.GetEnumerator()) {
         $source = Join-Path $repo $file.Value
         [IO.File]::Copy($source, (Join-Path $payload $file.Key))
+    }
+    foreach ($binary in 'highlighter-host.exe', 'highlighter-native.exe') {
+        Assert-NativeVersion (Get-Item -LiteralPath (Join-Path $payload $binary)).VersionInfo $build
     }
     # Keep the modified GPL reader's corresponding source with its executable.
     # Only source files are selected, never build outputs or local configuration.
@@ -235,6 +258,7 @@ try {
         ($inputs | Where-Object Length -EQ 0)) { throw 'Unexpected or empty payload contents.' }
     $size = [math]::Ceiling(($inputs | Measure-Object Length -Sum).Sum / 1KB)
     $nsisArgs = @('/V2', '/INPUTCHARSET', 'UTF8', "/DVERSION=$version", "/DREVISION=$revision",
+        "/DBUILD_STAMP=$($build.stamp)",
         "/DSIZE_KB=$size", "/DPAYLOAD=$payload", "/DDESTINATION=$stage")
     if ($null -ne $ffmpegBundleManifest) {
         $nsisArgs += '/DHAVE_FFMPEG=1', "/DFFMPEG_INCLUDE=$ffmpegInclude"
@@ -258,22 +282,36 @@ try {
         }
     }
     $item = Get-Item -LiteralPath $stage
+    Assert-NativeVersion $item.VersionInfo $build
+    $finalSource = Get-NativeSource $repo
+    if ($finalSource.commit -cne $build.sourceCommit -or $finalSource.state -cne $build.sourceState) {
+        throw 'Source revision or working tree status changed during assembly.'
+    }
     $hash = (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash.ToLowerInvariant()
-    $null = [IO.Directory]::CreateDirectory($dist)
-    if ((Get-Item -LiteralPath $dist).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'Refusing to publish to a redirected dist directory.'
+    $receipt = New-NativeManifest $build $item.Length $hash $VerifyPayload.IsPresent
+    $null = [IO.Directory]::CreateDirectory($history)
+    foreach ($dir in @($dist, $history)) {
+        if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Refusing to publish to a redirected dist or history directory.'
+        }
     }
-    [IO.File]::Copy($stage, $destination)
-    $checksum = [IO.File]::Open("$destination.sha256", [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-    try {
-        $checksum.Write([Text.Encoding]::ASCII.GetBytes("$hash  $name" + [Environment]::NewLine))
-    } finally {
-        $checksum.Dispose()
-    }
-    Write-Host "$($item.VersionInfo.ProductName) $($item.VersionInfo.ProductVersion), $($item.Length) bytes"
+    # Prepare a complete archive before exposing the conventional download
+    # names. A competing build can never overwrite an existing archive.
+    $ready = Join-Path $work 'ready'
+    $null = [IO.Directory]::CreateDirectory($ready)
+    [IO.File]::Move($stage, (Join-Path $ready $name))
+    [IO.File]::WriteAllText((Join-Path $ready "$name.sha256"), "$hash  $name" + [Environment]::NewLine, [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText((Join-Path $ready 'build.json'), ($receipt | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    [IO.Directory]::Move($ready, $archive)
+    [IO.File]::Copy((Join-Path $archive $name), $destination)
+    [IO.File]::Copy((Join-Path $archive "$name.sha256"), "$destination.sha256")
+    Write-Host "Build record: $archive\build.json"
+    Write-Host "Highlighter Native $version, $($receipt.bytes) bytes"
     if ($VerifyPayload) { Write-Host "Verified $($inputs.Count) payload hashes." }
     Write-Host "$hash  $destination"
 } finally {
+    if ($held) { $gate.ReleaseMutex() }
+    $gate.Dispose()
     $env:NSISDIR = $oldNsis
     $folder = Get-Item -LiteralPath $work -Force
     if ($folder.Parent.FullName -eq $repo -and $folder.Name -match '^\.tmp-setup-[0-9a-f]{32}$' -and

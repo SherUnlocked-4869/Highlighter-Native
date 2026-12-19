@@ -6,7 +6,7 @@
 
 0.9.3 安装包已包含此进程及以下六份输入。仅在明确交付时准备这些文件，不随日常开发、提交或交接构建。
 
-- 在仓库根目录使用 `cargo build --locked --release --manifest-path apps/ocr/Cargo.toml --target-dir target` 单独生成 `target/release/highlighter-ocr.exe`。它与宿主、主窗和划词工具栏的 Release 文件一同交给安装脚本。根工作区的普通构建不包含此进程。
+- 根工作区的普通构建不包含此进程。仅需单独编译 OCR 时，在仓库根目录使用 `cargo build --locked --offline --release --manifest-path apps/ocr/Cargo.toml --target-dir target`。交付时[安装脚本](../../tools/setup/build.ps1)会在生成本次构建标识后自行调用两套工作区的锁定离线编译，需提前备齐依赖。
 - [安装脚本](../../tools/setup/build.ps1)的 `-OcrResources` 指向独立资源目录，默认是仓库下的 `.tmp-ocr-resources/`。六个输入文件直接放在该目录中。模型和运行库以[资源清单](resources.json)的文件名、长度和 SHA-256 为准。安装脚本只打包清单内的文件，不会下载资源。
 - 模型使用 [RapidOCR 的 PP-OCRv4 中英移动版](https://www.modelscope.cn/models/RapidAI/RapidOCR/tree/master/onnx/PP-OCRv4)。运行库取自 `onnxruntime-node 1.27.0` 的 `bin/napi-v6/win32/x64/onnxruntime.dll`。另外提供同版 Microsoft ONNX Runtime 的许可和第三方声明，使用非空 UTF-8 文本。保留上游原文。
   2026-12-17 的 0.9.3 安装包使用上述 `onnxruntime-node 1.27.0` DLL，以及 `microsoft/onnxruntime` `v1.27.0` 的 `LICENSE` 与 `ThirdPartyNotices.txt` 原文。

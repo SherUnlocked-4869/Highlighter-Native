@@ -28,6 +28,7 @@ VIAddVersionKey "CompanyName" "Highlighter Native"
 VIAddVersionKey "LegalCopyright" "Highlighter Native contributors"
 VIAddVersionKey "FileVersion" "${VERSION}.${REVISION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "Comments" "${BUILD_STAMP}"
 VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-x64.exe"
 
 !define MUI_ICON "${ICONFILE}"
