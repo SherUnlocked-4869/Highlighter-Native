@@ -1,6 +1,6 @@
 //! Project actions, preview and export inspector. Timeline edits live in timeline.rs.
 use super::*;
-use host_recording::{Clip, ExportOptions};
+use host_recording::{AudioRoute, Clip, ExportOptions};
 use timeline::stamp;
 
 fn row() -> Div {
@@ -124,6 +124,7 @@ impl Page {
                                 return;
                             };
                             setting.set(&mut p.options, index);
+                            p.audio.prompt = None;
                             p.changed();
                             cx.notify();
                         },
@@ -159,24 +160,47 @@ impl Page {
             .gap(px(9.))
             .min_w_0()
             .child(title("声音").text_size(px(15.)));
-        if !p.has_audio {
-            return panel.child(note("无声"));
+        let audio = &p.audio;
+        let mix = &audio.mix;
+        if !mix.mixed_audio {
+            return panel.child(note("原片无声"));
         }
-        panel = panel.child(note("预览和导出使用当前音轨设置。"));
-        let split = !p.system_track.is_empty() || !p.microphone_track.is_empty();
+        panel = panel.child(note(if audio.route == AudioRoute::Silent {
+            "全部音轨已静音"
+        } else if audio.incomplete() {
+            "分轨不全，暂时无法单独调整音轨。"
+        } else {
+            "预览和导出使用当前音轨设置。"
+        }));
+        if audio.needs_unmute() {
+            return panel.child(row().child(
+                control("unmute-all", "取消全部静音", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prompt_audio(AudioAction::Unmute, cx);
+                    })),
+            ));
+        }
+        if audio.split && mix.mute {
+            panel = panel.child(row().child(
+                control("unmute-mix", "取消静音", false)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| this.player_toggle_mute(0, cx))),
+            ));
+        }
         for (i, (visible, label, mute, gain)) in [
-            (!split, "音频", p.mute, p.volume),
+            (!audio.split, "音频", mix.mute, mix.volume_percent),
             (
-                !p.system_track.is_empty(),
+                audio.has_track(host_recording::AUDIO_TRACK_SYSTEM),
                 "系统音轨",
-                p.system_mute,
-                p.system_volume,
+                mix.system_mute,
+                mix.system_volume_percent,
             ),
             (
-                !p.microphone_track.is_empty(),
+                audio.has_track(host_recording::AUDIO_TRACK_MIC),
                 "麦克风音轨",
-                p.microphone_mute,
-                p.microphone_volume,
+                mix.microphone_mute,
+                mix.microphone_volume_percent,
             ),
         ]
         .into_iter()
@@ -205,10 +229,11 @@ impl Page {
                             let Some(p) = this.player.as_mut() else {
                                 return;
                             };
+                            let mix = &mut p.audio.mix;
                             match i {
-                                1 => p.system_volume = volume,
-                                2 => p.microphone_volume = volume,
-                                _ => p.volume = volume,
+                                1 => mix.system_volume_percent = volume,
+                                2 => mix.microphone_volume_percent = volume,
+                                _ => mix.volume_percent = volume,
                             }
                             this.apply_mix(cx);
                         },
@@ -450,7 +475,7 @@ impl Page {
                                     })),
                             )
                             .when(
-                                p.has_audio && !p.timeline.clips.is_empty(),
+                                p.audio.mix.mixed_audio && !p.timeline.clips.is_empty(),
                                 |r| {
                                     r.child(
                                         control("cut-silence", "一键移除无声停顿", false)
@@ -464,7 +489,7 @@ impl Page {
                         },
                     ),
             )
-            .child(note(if p.has_audio {
+            .child(note(if p.audio.mix.mixed_audio {
                 "静止片段由你逐段移除。一键移除按原片声音判断，可能剪掉无声演示，可撤销。"
             } else {
                 "原片无音轨，仅分析画面静止的片段。"
@@ -600,7 +625,7 @@ impl Page {
         } else if p.options.check(p.timeline.total()).is_ok() {
             control("export", "导出", true)
                 .tab_index(0)
-                .on_click(cx.listener(|this, _, _, cx| this.player_start_export(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.player_start_export(false, cx)))
         } else {
             control("export", "导出", false)
                 .cursor_default()
@@ -608,6 +633,20 @@ impl Page {
         };
         header = header.child(export);
         let mut body = div().flex().flex_col().gap(px(10.)).child(header);
+        if let Some(warning) = &p.audio.warning {
+            body = body.child(note(warning.clone()).text_color(rgb(0x9c580c)));
+        }
+        if let Some(notice) = self.audio_notice(p, cx) {
+            body = body.child(notice);
+        }
+        if !self.status.active() {
+            if let Some(message) = &self.recovery_message {
+                body = body.child(note(platform_win::locale::tr_error(message)));
+            }
+            if let Some(message) = &self.message {
+                body = body.child(note(platform_win::locale::tr_error(message)).text_color(rgb(0xb42318)));
+            }
+        }
         // These details belong to the last take, never to an unrelated draft
         // that happened to be open when the recording ended.
         let s = &self.status;
@@ -763,7 +802,13 @@ impl Page {
             )
             .child(
                 control("editor-original", "播放原片", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_video(false, false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.player.as_ref().is_some_and(|p| p.audio.original_bypasses_edits()) {
+                            this.prompt_audio(AudioAction::Original, cx);
+                        } else {
+                            this.open_video(false, false, cx);
+                        }
+                    })),
             )
             .child(
                 if p.pin_task.is_some() || p.loading || p.timeline.clips.is_empty() {
@@ -873,7 +918,7 @@ impl Page {
         cx.notify();
     }
 
-    fn open_video(&mut self, exported: bool, reveal: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_video(&mut self, exported: bool, reveal: bool, cx: &mut Context<Self>) {
         let Some(p) = self.player.as_mut() else {
             return;
         };

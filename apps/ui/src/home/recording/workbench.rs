@@ -441,6 +441,9 @@ impl Page {
             .child(strong(p.name.clone()))
             .child(note(meta.join(" · ")))
             .child(note(info.join(" · ")))
+            .when_some(audio::project_warning(p, true), |panel, warning| {
+                panel.child(note(warning).text_color(rgb(0x9c580c)))
+            })
             .when(!p.last_export.is_empty(), |panel| {
                 let file = std::path::Path::new(&p.last_export)
                     .file_name()

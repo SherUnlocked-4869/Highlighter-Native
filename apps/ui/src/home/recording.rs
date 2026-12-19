@@ -1,10 +1,12 @@
 //! 录屏工作台、录制历史和剪辑预览。
+mod audio;
 mod editor;
 mod preflight;
 mod timeline;
 mod workbench;
 mod zoom;
 use super::*;
+use audio::{AudioAction, EditorAudio};
 use highlighter_host::{
     home::RECORD_TOGGLE_PAUSE,
     home::{
@@ -68,15 +70,7 @@ struct PlayerState {
     dirty: Option<Instant>,
     save_error: Option<&'static str>,
     dimensions: (u32, u32),
-    has_audio: bool,
-    mute: bool,
-    volume: u32,
-    system_track: String,
-    microphone_track: String,
-    system_mute: bool,
-    system_volume: u32,
-    microphone_mute: bool,
-    microphone_volume: u32,
+    audio: EditorAudio,
     annotations: Vec<host_recording::TextAnnotation>,
     annotation_input: Entity<input::TextInput>,
     idle_suggestions: Vec<host_recording::IdleSuggestion>,
@@ -110,25 +104,13 @@ impl PlayerState {
             trim_end_ms: self.timeline.clips.last().map_or(0, |c| c.end),
             clips: Some(self.timeline.clips.clone()),
             options: self.options.clone(),
-            mute: self.mute,
-            volume_percent: self.volume,
-            system_mute: self.system_mute,
-            system_volume_percent: self.system_volume,
-            microphone_mute: self.microphone_mute,
-            microphone_volume_percent: self.microphone_volume,
+            mute: self.audio.mix.mute,
+            volume_percent: self.audio.mix.volume_percent,
+            system_mute: self.audio.mix.system_mute,
+            system_volume_percent: self.audio.mix.system_volume_percent,
+            microphone_mute: self.audio.mix.microphone_mute,
+            microphone_volume_percent: self.audio.mix.microphone_volume_percent,
             annotations: self.annotations.clone(),
-        }
-    }
-    fn audio(&self) -> host_recording::ExportAudio {
-        host_recording::ExportAudio {
-            mute: self.mute || !self.has_audio,
-            volume_percent: self.volume,
-            system_mute: self.system_mute,
-            system_volume_percent: self.system_volume,
-            microphone_mute: self.microphone_mute,
-            microphone_volume_percent: self.microphone_volume,
-            system_track: self.system_track.clone(),
-            microphone_track: self.microphone_track.clone(),
         }
     }
 }
@@ -434,6 +416,12 @@ impl Page {
                 true
             }
             "escape" => {
+                if let Some(p) = self.player.as_mut()
+                    && p.audio.prompt.take().is_some()
+                {
+                    cx.notify();
+                    return true;
+                }
                 if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some()) {
                     self.finish_zoom_pick(None, cx);
                     return true;
@@ -618,7 +606,7 @@ impl Page {
                 "标注文字"
             }
             "系统音轨" | "麦克风音轨" if self.player.as_ref().is_some_and(|p| {
-                !p.has_audio || if name == "系统音轨" { p.system_track.is_empty() } else { p.microphone_track.is_empty() }
+                !p.audio.has_track(if name == "系统音轨" { 1 } else { 2 })
             }) => {
                 hint = Some("此项目没有所选的独立音轨。");
                 "音轨"
@@ -1101,15 +1089,24 @@ impl Page {
                 this.project_refresh_task = None;
                 match projects {
                     Ok(mut items) => {
-                        if let Some(p) = &this.player
+                        if let Some(p) = &mut this.player
                             && let Some(fresh) =
-                                items.iter_mut().find(|item| item.id == p.project_id)
-                            && let Some(old) =
-                                this.projects.iter().find(|item| item.id == p.project_id)
-                            && old.modified_at > fresh.modified_at
+                                items.iter_mut().find(|item| item.id == p.project_id && item.path == p.path)
                         {
-                            fresh.edits.clone_from(&old.edits);
-                            fresh.modified_at = old.modified_at;
+                            if let Some(old) = this.projects.iter().find(|item| item.id == p.project_id) {
+                                if old.modified_at > fresh.modified_at {
+                                    fresh.edits.clone_from(&old.edits);
+                                    fresh.modified_at = old.modified_at;
+                                }
+                                if fresh.duration_ms == 0 && old.duration_ms > 0 {
+                                    // Legacy metadata was probed only in this editor.
+                                    fresh.duration_ms = old.duration_ms;
+                                    audio::apply_probe(fresh, old.tracks.clone());
+                                }
+                            }
+                            // Recovered paths may change while a draft is open.
+                            // Refresh sources only, retaining all edits and mutes.
+                            p.audio.reload(fresh);
                         }
                         this.projects = items;
                     }
@@ -1175,6 +1172,17 @@ impl Page {
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        let audio = if player.playing {
+            let audio = player.audio.preview();
+            if audio.is_none() {
+                // Decode a still frame while waiting for consent, never start playback.
+                player.playing = false;
+                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            }
+            audio
+        } else {
+            None
+        };
         let position = player
             .timeline
             .locate(position_ms.min(player.duration_ms), player.playing);
@@ -1192,7 +1200,6 @@ impl Page {
         } else {
             position.min(player.duration_ms.saturating_sub(80))
         };
-        let audio = player.audio();
         let end = player
             .timeline
             .continuous_run()
@@ -1204,7 +1211,7 @@ impl Page {
             960,
             player.playing,
             end,
-            Some(&audio),
+            audio.as_ref(),
             host_recording::PreviewEffects {
                 canvas: if player.pick_zoom.is_some() {
                     Default::default()
@@ -1271,7 +1278,7 @@ impl Page {
                 match result {
                     Ok((duration, tracks)) => {
                         item.duration_ms = duration;
-                        item.tracks = tracks;
+                        audio::apply_probe(item, tracks);
                         let item = item.clone();
                         this.load_project(item, play, w, cx);
                     }
@@ -1299,26 +1306,7 @@ impl Page {
             .map(|p| p.options.clone())
             .filter(|o| o.valid() && o.zooms.iter().all(|z| z.end <= duration_ms))
             .unwrap_or_default();
-        let mute = project.system_track.is_empty()
-            && project.microphone_track.is_empty()
-            && plan.as_ref().is_some_and(|plan| plan.mute);
-        let volume = plan
-            .as_ref()
-            .map(|plan| plan.volume_percent)
-            .filter(|volume| VOLUME_LEVELS.contains(volume))
-            .unwrap_or(100);
-        let system_mute = plan.as_ref().is_some_and(|plan| plan.system_mute);
-        let system_volume = plan
-            .as_ref()
-            .map(|plan| plan.system_volume_percent)
-            .filter(|volume| VOLUME_LEVELS.contains(volume))
-            .unwrap_or(100);
-        let microphone_mute = plan.as_ref().is_some_and(|plan| plan.microphone_mute);
-        let microphone_volume = plan
-            .as_ref()
-            .map(|plan| plan.microphone_volume_percent)
-            .filter(|volume| VOLUME_LEVELS.contains(volume))
-            .unwrap_or(100);
+        let audio = EditorAudio::new(&project, plan.as_ref());
         let annotations = plan
             .as_ref()
             .map(|plan| plan.annotations.clone())
@@ -1363,17 +1351,7 @@ impl Page {
             dirty: None,
             save_error: None,
             dimensions: (project.width, project.height),
-            has_audio: !project.tracks.is_empty()
-                || !project.system_track.is_empty()
-                || !project.microphone_track.is_empty(),
-            mute,
-            volume,
-            system_track: project.system_track.clone(),
-            microphone_track: project.microphone_track.clone(),
-            system_mute,
-            system_volume,
-            microphone_mute,
-            microphone_volume,
+            audio,
             annotations,
             annotation_input,
             idle_suggestions: Vec::new(),
@@ -1499,6 +1477,7 @@ impl Page {
         if self.status.active() {
             return;
         }
+        player.audio.preview_original = false;
         player.playing = true;
         self.player_seek_to(first.start, cx);
         self.start_player_tick(w, cx);
@@ -1506,6 +1485,7 @@ impl Page {
 
     fn apply_mix(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.player.as_mut() {
+            p.audio.reset();
             p.changed();
         }
         if let Some(player) = self.player.as_ref()
@@ -1518,10 +1498,11 @@ impl Page {
 
     fn player_toggle_mute(&mut self, track: usize, cx: &mut Context<Self>) {
         if let Some(player) = self.player.as_mut() {
+            let mix = &mut player.audio.mix;
             let mute = match track {
-                1 => &mut player.system_mute,
-                2 => &mut player.microphone_mute,
-                _ => &mut player.mute,
+                1 => &mut mix.system_mute,
+                2 => &mut mix.microphone_mute,
+                _ => &mut mix.mute,
             };
             *mute = !*mute;
         }
@@ -1587,7 +1568,7 @@ impl Page {
         if p.idle_cancel.is_some() || self.status.active() || p.exporting || p.timeline.dragging() {
             return;
         }
-        if audio && !p.has_audio {
+        if audio && !p.audio.mix.mixed_audio {
             p.idle_note = Some("原片没有可分析的音轨".into());
             cx.notify();
             return;
@@ -1687,7 +1668,7 @@ impl Page {
         cx.notify();
     }
 
-    fn player_start_export(&mut self, cx: &mut Context<Self>) {
+    fn player_start_export(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         self.player_save_edit(cx);
         let Some(player) = self.player.as_mut() else {
             return;
@@ -1700,17 +1681,24 @@ impl Page {
             cx.notify();
             return;
         }
+        let Some(audio) = player.audio.export(player.options.format == "gif", confirmed) else {
+            player.export_note = None;
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+            return;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU32::new(0));
         player.exporting = true;
         player.export_cancel = Some(cancel.clone());
         player.export_progress = Some(progress.clone());
-        player.export_note = None;
+        let original_mix = audio.allow_original ||
+            (player.options.format != "gif" && player.audio.route == host_recording::AudioRoute::Fallback);
+        player.export_note = original_mix.then(|| tr("本次导出使用原片混音").to_owned());
         let path = player.path.clone();
         let plan = player.plan();
         let duration = player.duration_ms;
         let dimensions = player.dimensions;
-        let audio = player.audio();
         let project_id = player.project_id.clone();
         let export_id = project_id.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -1738,7 +1726,8 @@ impl Page {
                             if let Some(p) = this.projects.iter_mut().find(|p| p.id == project_id) {
                                 p.last_export.clone_from(&player.output);
                             }
-                            format!("{} · {}", tr("已导出"), output.display())
+                            let note = if original_mix { "已用原片混音导出" } else { "已导出" };
+                            format!("{} · {}", tr(note), output.display())
                         }
                         Err(message) => message.to_owned(),
                     });
@@ -1786,6 +1775,7 @@ impl Page {
         }
         let position = player.position_ms;
         if let Some(player) = self.player.as_mut() {
+            player.audio.preview_original = false;
             player.playing = true;
         }
         self.player_seek_to(position, cx);
