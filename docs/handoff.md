@@ -4,7 +4,9 @@
 
 ## 新会话从这里接手
 
-**2026-12-19 · 用户再次安装后反馈，源码修订至 `a603fc7`，未制包。** 主窗底栏贴合内圆角，本地搜索切换筛选时保留上次结果并移除逐行闪框，剪贴板补充 DIBV5、PNG 等图片收录，调整截图复制的所有者和空分类刷新。见[三项反馈与确认范围](progress.md#installed-corners-search-clipboard)。仅做源码静态核对，用户当次图片来源及搜索横线的实际表现仍待确认。10:20 的包不含本轮改动。下次获授权制包时同时更新宿主和主程序。
+**2026-12-19 10:42 · 主窗底角、搜索筛选和剪贴板图片修订已随 0.9.3 x64 Setup 制包。** 基于 `c56d034`（程序源码 `a603fc7`）更新宿主、主程序和划词工具栏。包内 16 项文件及成品 SHA-256 已核对，10:20 的包已归档。见[制包记录](progress.md#corners-search-clipboard-setup)。
+
+主窗底栏贴合内圆角，本地搜索切换筛选时保留上次结果并移除逐行闪框，剪贴板补充 DIBV5、PNG 等图片收录，调整截图复制的所有者和空分类刷新。用户当次图片来源及搜索横线的实际表现仍待确认。见[三项反馈与确认范围](progress.md#installed-corners-search-clipboard)。本次未安装或启动应用，待用户实机确认。
 
 **2026-12-19 10:20 · 上轮安装反馈修订版已随 0.9.3 x64 Setup 制包。** 基于 `b8ece84`（程序源码 `1ce4886`）重新编译宿主和主程序，已核对包内 16 项文件和成品 SHA-256。见[制包记录](progress.md#installed-ui-feedback-setup)。
 
@@ -675,7 +677,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:20** · 未签名，**34,800,656 字节**，SHA-256 `ff094f258fd77349be6d8adcadc1c16d0865feb18fae68d665d67e0be26f47ff`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:42** · 未签名，**34,816,565 字节**，SHA-256 `5ef56e242c1bdfe4f3ca50cdbb80e60e0edbdca10a4a992d0859953cd3de067b`。
+- 程序源码 `a603fc7`，包含[主窗底角、搜索筛选与剪贴板图片收录修订](progress.md#corners-search-clipboard-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-1ce4886/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-1ce4886/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:20** · 未签名，**34,800,656 字节**，SHA-256 `ff094f258fd77349be6d8adcadc1c16d0865feb18fae68d665d67e0be26f47ff`。
 - 程序源码 `1ce4886`，包含[主窗、用量统计与本地搜索修订](progress.md#installed-ui-feedback-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-8cd5ac9/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-8cd5ac9/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 09:40** · 未签名，**34,764,603 字节**，SHA-256 `ee646233df71ee7770f153c4eb291e8f519681ddff48c68f44dae5e98c8c95f5`。
