@@ -309,13 +309,19 @@ impl Panel {
 fn keyboard_a_clipboard_actions_categories_and_preview_pages() {
     use Destination::*;
     for button in [
-        Stop::Collect,
         Stop::Listen,
+        Stop::Close,
+        Stop::PinnedJump,
+        Stop::Refresh,
         Stop::Category,
-        Stop::Media,
+        Stop::Pinned,
+        Stop::Recent,
         Stop::Clear,
         Stop::Recognize,
+        Stop::Table,
+        Stop::DesktopPin,
         Stop::KeepText,
+        Stop::More,
         Stop::Preview,
         Stop::Pin,
         Stop::Remove,
@@ -329,8 +335,9 @@ fn keyboard_a_clipboard_actions_categories_and_preview_pages() {
     assert_eq!(activation(Stop::History, "enter"), Original);
     assert_eq!(activation(Stop::CopyText, "space"), Recognition);
     assert_eq!(activation(Stop::Copy, "enter"), Original);
-    assert!(category_at(Category::All, "left") == Some(Category::Pinned));
-    assert!(category_at(Category::Pinned, "right") == Some(Category::All));
+    // Pinned is a separate focus stop, outside the category tab strip.
+    assert!(category_at(Category::All, "left") == Some(Category::Files));
+    assert!(category_at(Category::Files, "right") == Some(Category::All));
     assert!(category_at(Category::Files, "home") == Some(Category::All));
     let scroll = |key, y| preview_offset(key, px(y), px(200.), px(230.));
     assert_eq!(scroll("pagedown", 0.), px(-176.));
