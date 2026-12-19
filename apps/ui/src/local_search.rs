@@ -449,8 +449,7 @@ pub(super) struct Search {
     results: Rc<Vec<SearchItem>>,
     total: u32,
     visible: usize,
-    changed: crate::motion::Pulse,
-    changed_from: usize,
+    result_keyword: Option<String>,
     waiting: crate::motion::Waiting,
     active: Option<usize>,
     searching: bool,
@@ -591,8 +590,7 @@ impl Search {
             results: Rc::default(),
             total: 0,
             visible: 0,
-            changed: Default::default(),
-            changed_from: 0,
+            result_keyword: None,
             waiting: Default::default(),
             active: None,
             searching: false,
@@ -668,6 +666,14 @@ impl Search {
         self.query_preserving(debounced, false, cx);
     }
 
+    fn clear_results(&mut self) {
+        self.results = Rc::default();
+        self.result_keyword = None;
+        self.total = 0;
+        self.visible = 0;
+        self.active = None;
+    }
+
     fn query_preserving(&mut self, debounced: bool, keep: bool, cx: &mut Context<Self>) {
         let previous = self.active.filter(|_| keep)
             .and_then(|i| self.results.get(i)).map(|item| item.full_path.clone());
@@ -675,15 +681,16 @@ impl Search {
             else { search_settings::PAGE_SIZE };
         self.seq = self.seq.wrapping_add(1);
         self.close_preview(cx);
-        self.active = None;
         self.error = None;
         self.notice = None;
         self.press = None;
         self.suppress_click = false;
-        self.results = Rc::default();
-        self.total = 0;
-        self.visible = 0;
         self.searching = !self.keyword.trim().is_empty();
+        // Keep the last complete view (including its highlights and count)
+        // until we can replace it in one frame. Clearing the input is immediate.
+        if !self.searching {
+            self.clear_results();
+        }
         self.resume_query = false;
         self.retry_query = false;
         self.pending_query = self.searching.then(|| PendingQuery {
@@ -750,16 +757,16 @@ impl Search {
                     }
                     if let Some(merged) = merged {
                         this.results = Rc::new(merged.items);
+                        this.result_keyword = Some(this.keyword.clone());
                         this.total = merged.total;
                         this.visible = this.results.len().min(job.limit);
                         this.active = job.previous.as_ref().and_then(|path| {
                             this.results.iter().take(this.visible).position(|item| &item.full_path == path)
                         });
                         this.scroll.scroll_to_item(this.active.unwrap_or(0), gpui::ScrollStrategy::Nearest);
-                        this.changed_from = this.active.unwrap_or(0);
-                        this.changed.start(cx);
                         this.error = error;
                     } else {
+                        this.clear_results();
                         this.error = Some(error.unwrap_or_else(|| tr("查询失败").to_owned()));
                     }
                     cx.notify();
@@ -782,7 +789,7 @@ impl Search {
     }
 
     fn extend_results(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.visible >= self.results.len() {
+        if self.searching || self.visible >= self.results.len() {
             return false;
         }
         self.visible = (self.visible + search_settings::PAGE_SIZE).min(self.results.len());
@@ -1009,6 +1016,9 @@ impl Search {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if self.searching && key != "escape" {
+            return;
+        }
         let mods = event.keystroke.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
         match key {
@@ -1199,8 +1209,25 @@ struct Rows {
     palette: Palette,
     keyword: String,
     active: Option<usize>,
-    changed: crate::motion::Pulse,
-    changed_from: usize,
+}
+
+// A click delivered across a filter change must never open or copy a
+// different file that happens to occupy the same row in the new list.
+#[derive(Clone)]
+struct RowTarget {
+    owner: gpui::WeakEntity<Search>,
+    seq: Option<u64>,
+}
+
+impl RowTarget {
+    fn update(&self, cx: &mut gpui::App, action: impl FnOnce(&mut Search, &mut Context<Search>)) {
+        let Some(seq) = self.seq else { return };
+        let _ = self.owner.update(cx, |this, cx| {
+            if !this.searching && this.seq == seq {
+                action(this, cx);
+            }
+        });
+    }
 }
 
 struct SearchHint(String);
@@ -1231,7 +1258,7 @@ fn row_action(
     }
 }
 
-fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> AnyElement {
+fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
     let Some(item) = search.results.get(index) else {
         return div().into_any_element();
     };
@@ -1319,9 +1346,6 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
     let weak_copy_file = weak.clone();
     let row = div()
         .id(("local-search-row", index))
-        .when((search.changed_from..search.changed_from + 8).contains(&index), |row| {
-            search.changed.row(row, p.accent, 100.)
-        })
         .role(Role::ListItem)
         .aria_label(format!("{} · {}", item.name, item.path))
         .aria_selected(selected)
@@ -1334,37 +1358,28 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
         .items_center()
         .gap(px(10.))
         .rounded(px(8.))
-        .border_l_2()
-        .border_color(if selected {
-            p.accent
-        } else {
-            p.hover.alpha(0.)
-        })
-        .bg(if selected {
-            p.hover
-        } else {
-            p.hover.alpha(0.)
-        })
+        .when(selected, |d| d.border_l_2().border_color(p.accent).bg(p.hover))
+        .when(!selected, |d| d.pl(px(11.)))
         .hover(|d| d.bg(p.hover))
         .active(|d| d.bg(p.pressed))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |event, w, cx| {
             w.prevent_default();
-            let _ = weak_down.update(cx, |this, cx| {
+            weak_down.update(cx, |this, cx| {
                 this.begin_press(index, event.position, cx);
             });
         })
         .on_mouse_move(move |event, _, cx| {
             if event.dragging() {
-                let _ = weak_move.update(cx, |this, cx| this.drag_move(event.position, cx));
+                weak_move.update(cx, |this, cx| this.drag_move(event.position, cx));
             }
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            let _ = weak_up.update(cx, |this, _| this.end_press());
+            weak_up.update(cx, |this, _| this.end_press());
         })
         .on_click(move |event, _, cx| {
             let double = event.click_count() >= 2;
-            let _ = weak_click.update(cx, |this, cx| {
+            weak_click.update(cx, |this, cx| {
                 if this.consume_click_suppress() {
                     return;
                 }
@@ -1423,7 +1438,7 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
                     row_action(("local-search-reveal", index), "打开所在目录", "\u{e838}", search)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            let _ = weak_reveal.update(cx, |this, cx| this.activate(index, true, cx));
+                            weak_reveal.update(cx, |this, cx| this.activate(index, true, cx));
                         }),
                 )
                 .when(!item.is_folder, |actions| {
@@ -1431,7 +1446,7 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
                         row_action(("local-search-copy-file", index), "复制文件", "\u{e8c8}", search)
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                let _ = weak_copy_file.update(cx, |this, cx| this.copy_file(index, cx));
+                                weak_copy_file.update(cx, |this, cx| this.copy_file(index, cx));
                             }),
                     )
                 })
@@ -1439,7 +1454,7 @@ fn render_row(search: &Rows, weak: &gpui::WeakEntity<Search>, index: usize) -> A
                     row_action(("local-search-copy", index), "复制路径", "\u{e71b}", search)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            let _ = weak_copy.update(cx, |this, cx| this.copy_path(index, cx));
+                            weak_copy.update(cx, |this, cx| this.copy_path(index, cx));
                         }),
                 ),
         );
@@ -1473,10 +1488,11 @@ impl Search {
                     .aria_label(label.clone()).aria_selected(active).cursor_pointer()
                     .flex_none().flex().items_center().gap(px(9.)).pr(px(8.))
                     .h(px(if p.compact { 32. } else { 38. })).rounded(general::edge(7.))
-                    .text_size(px(14.)).border_1().border_color(gpui::transparent_black())
-                    .when(active, |d| d.bg(p.surface).border_color(p.line).shadow_sm()
+                    .text_size(px(14.))
+                    .when(active, |d| d.bg(p.surface).border_1().border_color(p.line).shadow_sm()
                         .font_weight(gpui::FontWeight::SEMIBOLD))
-                    .when(!active, |d| d.hover(|s| s.bg(p.surface.alpha(0.55))).active(|s| s.bg(p.pressed)))
+                    .when(!active, |d| d.pl(px(1.)).pr(px(9.))
+                        .hover(|s| s.bg(p.surface.alpha(0.55))).active(|s| s.bg(p.pressed)))
                     .child(if active { self.indicator.bar(index, true, p.accent) }
                         else { div().flex_none().w(px(3.)) })
                     .child(icon(mark).text_size(px(16.)).text_color(general::tool_ink(family)))
@@ -1882,7 +1898,7 @@ impl Search {
         )
     }
 
-    fn footer(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn footer(&self, narrow: bool, waiting: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let (status, mut failed) = self.status_text();
         let status = if self.retry_query && self.status_busy {
@@ -1899,7 +1915,9 @@ impl Search {
         let ready = self.status.as_ref().is_some_and(Status::ready);
         let tone = if failed { p.danger } else if ready { p.positive } else { p.muted };
         let total = self.total.max(self.results.len() as u32);
-        let count_text = if total == 0 {
+        let count_text = if waiting && !self.results.is_empty() {
+            tr("正在搜索...").to_owned()
+        } else if total == 0 {
             String::new()
         } else if narrow {
             format!("{} / {total}", self.visible)
@@ -2023,7 +2041,10 @@ impl Render for Search {
         let width = window_frame::breakpoint_width(w);
         let rail = px(if width < px(740.) { 140. } else { 166. });
         let work_width = width - rail - px(6.);
-        let weak = cx.entity().downgrade();
+        let weak = RowTarget {
+            owner: cx.entity().downgrade(),
+            seq: (!self.searching).then_some(self.seq),
+        };
         let n = self.results.len();
         let loaded = self.visible.min(n);
         let scroll = self.scroll.0.borrow().base_handle.clone();
@@ -2031,12 +2052,13 @@ impl Render for Search {
         let span = (f32::from(w.viewport_size().height) / ROW_HEIGHT).ceil() as usize + 2;
         let first = self.scroll.0.borrow().deferred_scroll_to_item
             .map_or(top, |item| item.item_index.saturating_sub(span / 2));
-        self.ensure_icons(first..(first + span).min(loaded), cx);
+        if !self.searching {
+            self.ensure_icons(first..(first + span).min(loaded), cx);
+        }
         let rows = Rows {
             compact: work_width < px(platform_win::locale::pick(750., 870., 750.)),
             results: self.results.clone(), icons: self.icons.clone(), palette: p,
-            keyword: self.keyword.clone(), active: self.active,
-            changed: self.changed, changed_from: self.changed_from,
+            keyword: self.result_keyword.clone().unwrap_or_default(), active: self.active,
         };
         let list = gpui::uniform_list("local-search-results", loaded, move |range, _, _| {
             range.map(|index| render_row(&rows, &weak, index)).collect()
@@ -2051,8 +2073,10 @@ impl Render for Search {
         let waiting = self.waiting.visible(self.searching, cx);
         let empty_text = if self.keyword.trim().is_empty() {
             Some(tr("输入关键字开始搜索").to_owned())
-        } else if self.searching {
-            waiting.then(|| tr("正在搜索...").to_owned())
+        } else if waiting {
+            Some(tr("正在搜索...").to_owned())
+        } else if self.searching && self.result_keyword.is_none() {
+            None
         } else if let Some(error) = &self.error {
             Some(error.clone())
         } else if self.results.is_empty() {
@@ -2063,6 +2087,9 @@ impl Render for Search {
         let mut area = div().relative().flex_1().min_h_0().w_full().overflow_hidden();
         if loaded > 0 {
             area = area.child(list);
+            if self.searching {
+                area = area.child(div().absolute().top_0().left_0().size_full().occlude());
+            }
         } else if let Some(text) = empty_text {
             area = area.child(
                 div()
@@ -2075,7 +2102,7 @@ impl Render for Search {
                     .px(px(24.))
                     .text_size(px(13.))
                     .text_color(if self.error.is_some() { p.danger } else { p.muted })
-                    .when(!self.searching && self.error.is_none(), |d| d.child(
+                    .when(!waiting && self.error.is_none(), |d| d.child(
                         div().size(px(42.)).rounded(general::edge(12.)).bg(p.soft)
                             .flex().items_center().justify_center()
                             .child(icon("\u{e721}").text_size(px(21.)).text_color(p.on_soft))))
@@ -2103,6 +2130,6 @@ impl Render for Search {
                     .bg(p.surface).border_1().border_color(p.line)
                     .rounded(general::workspace_radius()).overflow_hidden()
                     .child(area)
-                    .child(self.footer(work_width < px(610.), cx))))
+                    .child(self.footer(work_width < px(610.), waiting, cx))))
     }
 }
