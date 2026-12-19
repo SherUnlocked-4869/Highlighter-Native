@@ -76,6 +76,13 @@ impl PriceErrors {
     fn clear(&mut self) { *self = Self::default(); }
 }
 
+#[derive(Clone, Copy)]
+struct TrendGuide {
+    from: (f32, f32),
+    to: (f32, f32),
+    at: Instant,
+}
+
 struct TrendDetail {
     granularity: ModalGranularity,
     day: String,
@@ -117,6 +124,7 @@ pub(super) struct Usage {
     include_cache: bool,
     trend_metric: TrendMetric,
     trend_hover: Option<usize>,
+    guide: std::cell::Cell<Option<TrendGuide>>,
     trend_cursor: Option<usize>,
     trend_focus: FocusHandle,
     heat_focus: FocusHandle,
@@ -219,6 +227,7 @@ impl Usage {
             source_filter: None, model_filter: None, project_filter: None, project_label: String::new(),
             filters: filter_popup::Picker::new(w, cx), include_cache: true, trend_metric: TrendMetric::Token,
             trend_cursor: None,
+            guide: Default::default(),
             trend_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             heat_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             heat_cursor: None, heat_hover: None, heat_scroll: gpui::ScrollHandle::new(), heat_drag: None,
@@ -326,6 +335,7 @@ impl Usage {
         };
         self.trend_hover = None;
         self.trend_cursor = None;
+        self.guide.set(None);
         self.heat_hover = None;
         self.hourly_generation = self.hourly_generation.wrapping_add(1);
         self.hit = None;

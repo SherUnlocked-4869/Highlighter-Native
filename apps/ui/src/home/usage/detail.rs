@@ -25,6 +25,7 @@ impl Usage {
         w: &mut Window, cx: &mut Context<Self>,
     ) {
         self.filters.close();
+        self.guide.set(None);
         self.modal = Some(TrendDetail { granularity, day, page: 0, hours: None, return_focus });
         self.trend_hover = None;
         self.trend_cursor = None;
@@ -34,6 +35,7 @@ impl Usage {
     }
 
     pub(in crate::home) fn dismiss_detail(&mut self) {
+        self.guide.set(None);
         self.modal = None;
         self.trend_hover = None;
         self.trend_cursor = None;
@@ -61,6 +63,7 @@ impl Usage {
     fn detail_scale(&mut self, scale: ModalGranularity, w: &mut Window, cx: &mut Context<Self>) {
         let Some(detail) = &mut self.modal else { return };
         detail.granularity = scale;
+        self.guide.set(None);
         self.trend_hover = None;
         self.trend_cursor = None;
         if self.trend_focus.is_focused(w) {
@@ -96,6 +99,7 @@ impl Usage {
         }
         self.trend_cursor = None;
         self.trend_hover = None;
+        self.guide.set(None);
         self.request_hours(cx);
         cx.notify();
     }
@@ -232,9 +236,9 @@ impl Usage {
                             cx.notify();
                         })));
             }
-            state
+            state.into_any_element()
         } else {
-            self.trend_plot(rows, true, false, w, cx)
+            self.animated_plot(rows, true, false, w, cx).into_any_element()
         };
         let mut content = div().flex().flex_col().flex_none().gap(px(10.))
             .child(controls)

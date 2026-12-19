@@ -38,6 +38,7 @@ pub(crate) fn refresh(cx: &mut App) {
 pub(crate) enum Effect {
     Page,
     Section,
+    Chart,
     Drawer,
     Search,
     Overlay,
@@ -114,6 +115,7 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
         let (ms, start) = match self.effect {
             Effect::Page => (225., 0.46),
             Effect::Section => (185., 0.55),
+            Effect::Chart => (180., 0.48),
             Effect::Drawer => (235., 0.45),
             Effect::Search => (175., 0.32),
             Effect::Overlay => (190., 0.30),
@@ -150,6 +152,7 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
                 item.relative().top(px(y))
             }
             Effect::Drawer => item.left(px(-38. * delta)),
+            Effect::Chart => item.relative().top(px(4. * delta)),
             Effect::Search => item.top(px(46. - 10. * delta)),
             _ => item,
         }

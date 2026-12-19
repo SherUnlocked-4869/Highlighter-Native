@@ -7,6 +7,17 @@ use gpui::{FontWeight, Rgba, relative};
 const HEIGHT: f32 = 140.;
 const LABEL_WIDTH: f32 = 52.;
 
+// Only the guide and bubble move. Hit targets, date and figures always refer
+// to the actual pointer/keyboard selection, even during a quick reversal.
+impl TrendGuide {
+    fn sample(self, now: Instant) -> (f32, f32) {
+        let t = (now.duration_since(self.at).as_secs_f32() / 0.115).min(1.);
+        let remain = (1. - t).powi(3);
+        (self.to.0 + (self.from.0 - self.to.0) * remain,
+         self.to.1 + (self.from.1 - self.to.1) * remain)
+    }
+}
+
 fn primary() -> Rgba {
     if general::is_dark() { gpui::rgb(0x95c7ff) } else { accent() }
 }
@@ -123,7 +134,16 @@ impl Usage {
             header = header.child(more);
             root = root.child(header).child(metrics);
         }
-        root.child(self.trend_plot(&rows[start..], false, start != 0, w, cx))
+        root.child(self.animated_plot(&rows[start..], false, start != 0, w, cx))
+    }
+
+    pub(super) fn animated_plot(
+        &self, rows: &[DailyRow], detail: bool, truncated: bool, w: &Window, cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let start = rows.first().map_or("", |r| r.day.as_str());
+        let end = rows.last().map_or("", |r| r.day.as_str());
+        let id = format!("plot-{detail}-{start}-{end}-{}-{}", self.trend_metric.label(), self.include_cache);
+        enter(self.trend_plot(rows, detail, truncated, w, cx), id, Effect::Chart)
     }
 
     pub(super) fn trend_metrics(&self, detail: bool, cx: &mut Context<Self>) -> Div {
@@ -217,7 +237,7 @@ impl Usage {
         info.child(legend)
     }
 
-    fn trend_tip(&self, row: &DailyRow, left: bool, bar_height: f32) -> Div {
+    fn trend_tip(&self, row: &DailyRow, x: f32, bar_height: f32) -> Div {
         let mut tip = div().w(px(206.)).flex_none().p(px(10.)).flex().flex_col().gap(px(3.))
             .border_1().border_color(line()).rounded(px(9.)).bg(rgb(0xffffff)).shadow_lg()
             .text_size(px(11.)).text_color(muted())
@@ -235,15 +255,14 @@ impl Usage {
         }
         // An absolute, inert anchor neither changes the row height nor steals
         // mouse events from adjacent columns. The hint also works inside a modal.
-        let anchor = if left { gpui::Anchor::RightCenter } else { gpui::Anchor::LeftCenter };
-        div().absolute().size(px(0.)).left(relative(0.5)).top(px(HEIGHT - bar_height))
-            .child(gpui::deferred(gpui::anchored().anchor(anchor)
-                .offset(gpui::point(px(if left { -22. } else { 22. }), px(0.)))
+        div().absolute().size(px(0.)).left(relative(x)).top(px(HEIGHT - bar_height))
+            .child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomCenter)
+                .offset(gpui::point(px(0.), px(-8.)))
                 .snap_to_window_with_margin(px(8.)).child(tip))
                 .priority(if self.modal.is_some() { 10 } else { 0 }))
     }
 
-    pub(super) fn trend_plot(
+    fn trend_plot(
         &self,
         rows: &[DailyRow],
         detail: bool,
@@ -318,6 +337,29 @@ impl Usage {
         } else { None };
         let mut bars = div().id(if detail { "detail-plot" } else { "daily-plot" })
             .size_full().flex().items_end();
+        if let Some(i) = active {
+            let width = 1. / rows.len() as f32;
+            let target = ((i as f32 + 0.5) * width, (self.trend_metric_value(&rows[i]) / scale) as f32 * HEIGHT);
+            let now = Instant::now();
+            let mut guide = self.guide.get().unwrap_or(TrendGuide { from: target, to: target, at: now });
+            if guide.to != target {
+                guide = TrendGuide { from: guide.sample(now), to: target, at: now };
+            }
+            let (x, height) = if !cx.reduce_motion() && guide.from != target
+                && now.duration_since(guide.at).as_millis() < 115 && motion::frame(w)
+            {
+                guide.sample(now)
+            } else {
+                guide.from = target;
+                target
+            };
+            self.guide.set(Some(guide));
+            plot = plot.child(div().absolute().top_0().h_full().rounded(px(5.))
+                .left(relative(x - width / 2.)).w(relative(width)).bg(primary().alpha(0.09)))
+                .child(self.trend_tip(&rows[i], x, height));
+        } else if interactive {
+            self.guide.set(None);
+        }
         if interactive {
             let selected = &rows[cursor];
             let day = (selected.day.len() == 10).then(|| selected.day.clone());
@@ -349,8 +391,7 @@ impl Usage {
             let height = (self.trend_metric_value(row) / scale) as f32 * HEIGHT;
             let id = if detail { "usage-detail-col" } else { "usage-trend-col" };
             let mut slot = div().id((id, i)).flex_1().min_w_0().h_full().relative()
-                .flex().flex_col().items_center().justify_end()
-                .when(highlight, |d| d.rounded(px(5.)).bg(primary().alpha(0.09)));
+                .flex().flex_col().items_center().justify_end();
             if interactive {
                 slot = slot.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if detail != this.modal.is_some() { return; }
@@ -375,9 +416,6 @@ impl Usage {
                     .text_color(if emphasized { primary() } else { muted() })
                     .when(emphasized, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(date_tick(&row.day)));
-            }
-            if highlight {
-                slot = slot.child(self.trend_tip(row, i * 2 > last, height));
             }
             bars = bars.child(slot);
         }
