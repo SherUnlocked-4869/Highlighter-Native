@@ -17,6 +17,8 @@ const MAX_ENTRIES: usize = 5000;
 const MAX_ENTRY_BYTES: u64 = 140 * 1024 * 1024;
 const MAX_PIXELS: u64 = 33_554_432;
 const SAMPLE_NAMES: usize = 8;
+const INVALID_ZIP: &str = "请选择有效的原版备份 ZIP 文件。";
+const CORRUPT_ZIP: &str = "原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。";
 const INVALID_PNG: &str = "PNG 无效或超出限制";
 const UNSAFE_PATH: &str = "路径不安全";
 const READ_FAILED: &str = "读取失败";
@@ -143,9 +145,9 @@ fn safe_name(raw: &[u8]) -> Option<String> {
 
 impl ZipArchive {
     fn open(path: &Path) -> Result<Self, &'static str> {
-        let meta = fs::symlink_metadata(path).map_err(|_| "请选择有效的原版备份 ZIP 文件。")?;
+        let meta = fs::symlink_metadata(path).map_err(|_| INVALID_ZIP)?;
         if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err("请选择有效的原版备份 ZIP 文件。");
+            return Err(INVALID_ZIP);
         }
         if meta.len() > MAX_ZIP_BYTES {
             return Err("原版 ZIP 过大，未导入。");
@@ -153,13 +155,13 @@ impl ZipArchive {
         let mut file = fs::File::open(path).map_err(|_| "无法读取原版 ZIP 文件。")?;
         let len = meta.len();
         let tail_len = len.min(22 + 65_535) as usize;
-        file.seek(SeekFrom::Start(len - tail_len as u64)).map_err(|_| "原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
+        file.seek(SeekFrom::Start(len - tail_len as u64)).map_err(|_| CORRUPT_ZIP)?;
         let mut tail = vec![0u8; tail_len];
-        file.read_exact(&mut tail).map_err(|_| "原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
+        file.read_exact(&mut tail).map_err(|_| CORRUPT_ZIP)?;
         let eocd = (0..tail.len().saturating_sub(21))
             .rev()
             .find(|&i| tail[i..i + 4] == EOCD)
-            .ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
+            .ok_or(CORRUPT_ZIP)?;
         let disk = le16(&tail, eocd + 4).unwrap_or(1);
         let cd_disk = le16(&tail, eocd + 6).unwrap_or(1);
         let count_disk = le16(&tail, eocd + 8).unwrap_or(0);
@@ -183,30 +185,30 @@ impl ZipArchive {
         if count > MAX_ENTRIES {
             return Err("原版 ZIP 条目过多，未导入。");
         }
-        file.seek(SeekFrom::Start(u64::from(cd_offset))).map_err(|_| "原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
+        file.seek(SeekFrom::Start(u64::from(cd_offset))).map_err(|_| CORRUPT_ZIP)?;
         let mut central = vec![0u8; cd_size as usize];
-        file.read_exact(&mut central).map_err(|_| "原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
+        file.read_exact(&mut central).map_err(|_| CORRUPT_ZIP)?;
         let mut entries = Vec::with_capacity(count);
         let mut pos = 0usize;
         for _ in 0..count {
             if central.get(pos..pos + 4) != Some(&CENTRAL) {
-                return Err("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。");
+                return Err(CORRUPT_ZIP);
             }
-            let flags = le16(&central, pos + 8).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let method = le16(&central, pos + 10).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let time = le16(&central, pos + 12).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let date = le16(&central, pos + 14).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let crc = le32(&central, pos + 16).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let compressed = le32(&central, pos + 20).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let size = le32(&central, pos + 24).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let name_len = le16(&central, pos + 28).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")? as usize;
-            let extra_len = le16(&central, pos + 30).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")? as usize;
-            let comment_len = le16(&central, pos + 32).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")? as usize;
-            let external = le32(&central, pos + 38).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
-            let offset = le32(&central, pos + 42).ok_or("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。")?;
+            let flags = le16(&central, pos + 8).ok_or(CORRUPT_ZIP)?;
+            let method = le16(&central, pos + 10).ok_or(CORRUPT_ZIP)?;
+            let time = le16(&central, pos + 12).ok_or(CORRUPT_ZIP)?;
+            let date = le16(&central, pos + 14).ok_or(CORRUPT_ZIP)?;
+            let crc = le32(&central, pos + 16).ok_or(CORRUPT_ZIP)?;
+            let compressed = le32(&central, pos + 20).ok_or(CORRUPT_ZIP)?;
+            let size = le32(&central, pos + 24).ok_or(CORRUPT_ZIP)?;
+            let name_len = le16(&central, pos + 28).ok_or(CORRUPT_ZIP)? as usize;
+            let extra_len = le16(&central, pos + 30).ok_or(CORRUPT_ZIP)? as usize;
+            let comment_len = le16(&central, pos + 32).ok_or(CORRUPT_ZIP)? as usize;
+            let external = le32(&central, pos + 38).ok_or(CORRUPT_ZIP)?;
+            let offset = le32(&central, pos + 42).ok_or(CORRUPT_ZIP)?;
             let next = pos + 46 + name_len + extra_len + comment_len;
             if next > central.len() {
-                return Err("原版 ZIP 损坏或不是有效的 ZIP 文件，未导入。");
+                return Err(CORRUPT_ZIP);
             }
             let raw_name = &central[pos + 46..pos + 46 + name_len];
             let name = String::from_utf8_lossy(raw_name).replace('\\', "/");
@@ -472,29 +474,32 @@ fn build_plan(path: &Path, target: Option<&(PathBuf, String)>) -> Result<Plan, &
 /// Inspect an original ZIP read-only. Nothing is extracted or created in the
 /// destination; conflicts are checked against the active captures folder.
 pub fn preview(path: &Path) -> Result<LegacyPreview, &'static str> {
-    if !path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.to_ascii_lowercase().ends_with(".zip"))
-    {
-        return Err("请选择有效的原版备份 ZIP 文件。");
+    with_zip(path, false, |target| build_plan(path, target).map(|plan| plan.preview))
+}
+
+fn with_zip<T>(
+    path: &Path,
+    importing: bool,
+    run: impl FnOnce(Option<&(PathBuf, String)>) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or(INVALID_ZIP)?.to_ascii_lowercase();
+    if !name.ends_with(".zip") { return Err(INVALID_ZIP); }
+    let target = gallery::legacy_target(importing)?;
+    if importing && target.is_none() {
+        return Err("截图历史目录不可用，无法导入原版截图。");
     }
-    let target = gallery::legacy_target(false)?;
-    match build_plan(path, target.as_ref()) {
-        Ok(plan) => Ok(plan.preview),
-        Err(error) if error.starts_with("原版加密备份") || error.starts_with("原版 ZIP") || error.starts_with("无法读取原版") || error.starts_with("请选择") => {
-            if path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".hlbackup.zip"))
-            {
-                Err("原版加密备份（.hlbackup.zip）暂不支持直接解密，请先在原版导出未加密数据或手动迁移；原数据未改动。")
-            } else {
-                Err(error)
-            }
+    run(target.as_ref()).map_err(|error| {
+        if name.ends_with(".hlbackup.zip")
+            && (error.starts_with("原版加密备份")
+                || error.starts_with("原版 ZIP")
+                || error.starts_with("无法读取原版")
+                || error.starts_with("请选择"))
+        {
+            "原版加密备份（.hlbackup.zip）暂不支持直接解密，请先在原版导出未加密数据或手动迁移；原数据未改动。"
+        } else {
+            error
         }
-        Err(error) => Err(error),
-    }
+    })
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), &'static str> {
@@ -674,32 +679,7 @@ fn import_with_target(
 /// directory. Existing targets are skipped as conflicts; newly created files
 /// are removed if the operation fails or is cancelled.
 pub fn import(path: &Path, cancel: &AtomicBool) -> Result<LegacyImport, &'static str> {
-    if !path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.to_ascii_lowercase().ends_with(".zip"))
-    {
-        return Err("请选择有效的原版备份 ZIP 文件。");
-    }
-    let target = gallery::legacy_target(true)?;
-    if target.is_none() {
-        return Err("截图历史目录不可用，无法导入原版截图。");
-    }
-    match import_with_target(path, target.as_ref(), cancel) {
-        Ok(result) => Ok(result),
-        Err(error) if error.starts_with("原版加密备份") || error.starts_with("原版 ZIP") || error.starts_with("无法读取原版") || error.starts_with("请选择") => {
-            if path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".hlbackup.zip"))
-            {
-                Err("原版加密备份（.hlbackup.zip）暂不支持直接解密，请先在原版导出未加密数据或手动迁移；原数据未改动。")
-            } else {
-                Err(error)
-            }
-        }
-        Err(error) => Err(error),
-    }
+    with_zip(path, true, |target| import_with_target(path, target, cancel))
 }
 
 #[cfg(test)]
