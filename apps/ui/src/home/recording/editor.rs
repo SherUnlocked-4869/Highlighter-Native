@@ -640,8 +640,8 @@ impl Page {
             body = body.child(notice);
         }
         if !self.status.active() {
-            if let Some(message) = &self.recovery_message {
-                body = body.child(note(platform_win::locale::tr_error(message)));
+            if let Some(notice) = self.recovery_notice() {
+                body = body.child(notice);
             }
             if let Some(message) = &self.message {
                 body = body.child(note(platform_win::locale::tr_error(message)).text_color(rgb(0xb42318)));
@@ -662,7 +662,11 @@ impl Page {
                 );
                 body = body.child(note(detail).text_color(rgb(0xb56a00)));
             }
-            if s.audio_known && s.audio_warning != 0 {
+            // Track publication can be repaired after the last take. Only the
+            // refreshed project above knows whether recovery is still needed.
+            if s.audio_known && s.audio_warning != 0
+                && s.audio_warning != host_recording::AUDIO_WARNING_TRACK_SAVE
+            {
                 body = body.child(
                     note(host_recording::audio_warning_key(s.audio_warning))
                         .text_color(rgb(0xb56a00)),

@@ -2,6 +2,7 @@
 mod audio;
 mod editor;
 mod preflight;
+mod recovery;
 mod timeline;
 mod workbench;
 mod zoom;
@@ -540,7 +541,7 @@ impl Page {
                     }
                     if this.recovering {
                         let answer = Home::request_from(this.owner as HWND, RECORD_RECOVERY_STATUS);
-                        if answer != 0 && answer != host_recording::RECOVERY_BUSY {
+                        if answer != host_recording::RECOVERY_BUSY {
                             this.recovery_finished(answer, cx);
                         }
                     }
@@ -880,6 +881,7 @@ impl Page {
     }
 
     fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
+        self.recovery_message = None;
         self.pending_recovery = host_recording::recovery_pending(&self.settings);
         self.refresh_projects(cx);
     }
@@ -1012,69 +1014,6 @@ impl Page {
             self.status = host_recording::unpack(answer);
             self.status_known = true;
             self.message = None;
-        }
-        cx.notify();
-    }
-
-    fn recover_recordings(&mut self, cx: &mut Context<Self>) {
-        if !self.require_idle(cx) {
-            return;
-        }
-        if self.recovering {
-            return;
-        }
-        if Home::request_from(self.owner as HWND, RECORD_RECOVER) != 0 {
-            self.recovering = true;
-            self.recovery_message = Some(tr("正在恢复录制，请稍候").to_owned());
-            self.message = None;
-            cx.notify();
-        } else {
-            self.recovery_finished(0, cx);
-        }
-    }
-
-    fn recovery_finished(&mut self, answer: usize, cx: &mut Context<Self>) {
-        self.recovering = false;
-        if answer & 0xff != host_recording::RECOVERY_DONE {
-            self.recovery_message = None;
-            self.message = Some("无法恢复中断录制（请确认未在录制且已安装 FFmpeg）".to_owned());
-        } else {
-            let recovered = (answer >> 8) & 0xff;
-            let failed = (answer >> 16) & 0xff;
-            self.message = None;
-            self.recovery_message = Some(if recovered == 0 && failed == 0 {
-                "没有待恢复的中断录制".to_owned()
-            } else if failed == 0 {
-                platform_win::tr_format!(
-                    "已恢复 {n} 个中断录制",
-                    "Recovered {n} interrupted recording(s)",
-                    "已恢復 {n} 個中斷錄製",
-                    n = recovered
-                )
-            } else if recovered == 0 {
-                platform_win::tr_format!(
-                    "{n} 个中断录制未能恢复，素材已保留",
-                    "{n} interrupted recording(s) could not be recovered; material was kept",
-                    "{n} 個中斷錄製無法恢復，素材已保留",
-                    n = failed
-                )
-            } else {
-                let base = platform_win::tr_format!(
-                    "已恢复 {n} 个中断录制",
-                    "Recovered {n} interrupted recording(s)",
-                    "已恢復 {n} 個中斷錄製",
-                    n = recovered
-                );
-                let rest = platform_win::tr_format!(
-                    "{n} 个仍待恢复",
-                    "{n} still pending",
-                    "{n} 個仍待恢復",
-                    n = failed
-                );
-                format!("{base} · {rest}")
-            });
-            self.pending_recovery = host_recording::recovery_pending(&self.settings);
-            self.refresh_projects(cx);
         }
         cx.notify();
     }
@@ -1253,6 +1192,9 @@ impl Page {
         }
         self.mic_check = None;
         self.mic_tick = None;
+        if !self.recovering {
+            self.recovery_message = None;
+        }
         self.cancel_player_export();
         self.player = None;
         self.player_tick = None;
@@ -2049,7 +1991,13 @@ impl Render for Page {
             .status
             .audio_known
             .then(|| tr(host_recording::audio_tracks_key(self.status.audio_tracks)).to_owned());
-        let audio_warning = (self.status.audio_known && self.status.audio_warning != 0)
+        let tracks_repaired = self.status.audio_warning == host_recording::AUDIO_WARNING_TRACK_SAVE
+            && self.projects.iter().any(|p| {
+                self.last_output.as_deref() == Some(p.path.as_str())
+                    && p.track_warning.is_empty()
+                    && p.pending_track_bytes == 0
+            });
+        let audio_warning = (self.status.audio_known && self.status.audio_warning != 0 && !tracks_repaired)
             .then(|| tr(host_recording::audio_warning_key(self.status.audio_warning)).to_owned());
         let target_ready = match self.mode.as_str() {
             "region" => true,
@@ -2354,51 +2302,7 @@ impl Render for Page {
                     )),
             );
 
-        let recovery_section = if !self.status.active() && self.pending_recovery > 0 {
-            let text = platform_win::tr_format!(
-                "发现 {n} 个中断录制，恢复时将按原格式另存为 MP4 或 WebM，保留原素材。",
-                "Found {n} interrupted recordings. Recovery saves a new MP4 or WebM in the original format and keeps the source.",
-                "發現 {n} 個中斷錄製，復原時將按原格式另存為 MP4 或 WebM，保留原素材。",
-                n = self.pending_recovery
-            );
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(toolbar::heading("中断录制恢复"))
-                    .child(
-                        self.spot(
-                            "中断录制恢复",
-                            toolbar::group()
-                                .px(px(18.))
-                                .py(px(12.))
-                                .child(note(text))
-                                .child(
-                                    div().mt(px(6.)).child(
-                                        control(
-                                            "record-recover",
-                                            if self.recovering {
-                                                "正在恢复录制，请稍候"
-                                            } else {
-                                                "恢复中断录制"
-                                            },
-                                            !self.recovering,
-                                        )
-                                        .tab_index(0)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.recover_recordings(cx)
-                                            }),
-                                        ),
-                                    ),
-                                ),
-                        ),
-                    ),
-            )
-        } else {
-            None
-        };
+        let recovery_section = self.recovery_section(cx);
         let player_section = self
             .player
             .as_ref()
@@ -2421,9 +2325,7 @@ impl Render for Page {
             .when_some(self.message.clone(), |page, message| {
                 page.child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0xb42318)))
             })
-            .when_some(self.recovery_message.clone(), |page, message| {
-                page.child(note(platform_win::locale::tr_error(&message)).text_color(rgb(0x2e7d51)))
-            });
+            .when_some(self.recovery_notice(), |page, notice| page.child(notice));
         if let Some(player) = player_section {
             return page.child(player);
         }
