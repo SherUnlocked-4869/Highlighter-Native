@@ -1,6 +1,6 @@
 //! An explicit, local snapshot. Only fixed application files are statted.
-//! No directory enumeration, file contents, identifiers, paths or process data.
-use crate::{surface::export::file, table};
+//! No directory enumeration, file contents, user/device IDs, paths or process data.
+use crate::{build_id, surface::export::file, table};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -25,7 +25,29 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ARCH: &str = std::env::consts::ARCH;
 const MAX_DISPLAYS: usize = 32;
 const INVALID: &str = "诊断信息无效，请重新预览";
-const README: &str = "Highlighter Native 本地诊断包\r\n\r\nsummary.json 仅包含应用及系统版本、屏幕尺寸和缩放比例、程序组件及运行日志大小。空值表示未找到或无法读取该项。\r\n不含日志正文、崩溃转储、配置、凭据或用户内容。软件不会自动上传诊断包。\r\n";
+const SCHEMA: u8 = 2;
+const README: &str = "Highlighter Native 本地诊断包\r\n\r\nsummary.json 仅包含应用版本、构建编号与源码版本状态、系统版本、屏幕尺寸和缩放比例、程序组件及运行日志大小。unknown 或空值表示来源未知、未找到或无法读取。\r\n不含日志正文、崩溃转储、配置、凭据或用户内容。软件不会自动上传诊断包。\r\n";
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Build {
+    number: String,
+    revision: Option<u16>,
+    source_commit: String,
+    source_state: String,
+}
+
+impl Build {
+    fn current() -> Self {
+        let id = build_id::current();
+        Self {
+            number: id.number.into(),
+            revision: (id.revision != 0).then_some(id.revision),
+            source_commit: id.commit.into(),
+            source_state: id.state.into(),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,6 +55,7 @@ struct Report {
     schema_version: u8,
     application: String,
     version: String,
+    build: Build,
     architecture: String,
     windows: Option<Release>,
     displays: Vec<Display>,
@@ -127,9 +150,10 @@ pub fn preview() -> String {
     let exe = std::env::current_exe().ok();
     let dir = exe.as_deref().and_then(Path::parent);
     let report = Report {
-        schema_version: 1,
+        schema_version: SCHEMA,
         application: NAME.into(),
         version: VERSION.into(),
+        build: Build::current(),
         architecture: ARCH.into(),
         windows: release(),
         displays,
@@ -153,20 +177,7 @@ pub fn export(owner: isize, report: &str) -> Result<bool, &'static str> {
     } else {
         report
     };
-    if source.len() > 16 * 1024 {
-        return Err(INVALID);
-    }
-    let checked: Report = serde_json::from_str(source).map_err(|_| INVALID)?;
-    if checked.schema_version != 1
-        || checked.application != NAME
-        || checked.version != VERSION
-        || checked.architecture != ARCH
-        || checked.displays.len() > MAX_DISPLAYS
-    {
-        return Err(INVALID);
-    }
-    let mut summary = serde_json::to_string_pretty(&checked).map_err(|_| INVALID)?;
-    summary.push('\n');
+    let summary = checked_summary(source)?;
     let Some(path) = file::choose_format(owner as HWND, "zip")? else {
         return Ok(false);
     };
@@ -176,4 +187,52 @@ pub fn export(owner: isize, report: &str) -> Result<bool, &'static str> {
         output.flush()
     })?;
     Ok(true)
+}
+
+fn checked_summary(source: &str) -> Result<String, &'static str> {
+    if source.len() > 16 * 1024 {
+        return Err(INVALID);
+    }
+    let checked: Report = serde_json::from_str(source).map_err(|_| INVALID)?;
+    if checked.schema_version != SCHEMA
+        || checked.application != NAME
+        || checked.version != VERSION
+        || checked.build != Build::current()
+        || checked.architecture != ARCH
+        || checked.displays.len() > MAX_DISPLAYS
+    {
+        return Err(INVALID);
+    }
+    let mut summary = serde_json::to_string_pretty(&checked).map_err(|_| INVALID)?;
+    summary.push('\n');
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn export_matches_current_build_and_rejects_stale_or_extra_data() {
+        let mut sample = json!({
+            "schemaVersion": SCHEMA, "application": NAME, "version": VERSION,
+            "build": Build::current(), "architecture": ARCH,
+            "windows": null, "displays": [], "componentBytes": {}, "runLogBytes": null
+        });
+        let source = checked_summary(&sample.to_string()).unwrap();
+        let summary: Value = serde_json::from_str(&source).unwrap();
+        let id = build_id::current();
+        assert_eq!(summary["build"]["number"], id.number);
+        assert_eq!(summary["build"]["sourceCommit"], id.commit);
+        assert_eq!(summary["build"]["sourceState"], id.state);
+        assert_eq!(checked_summary(&source).unwrap(), source);
+        for field in ["number", "sourceCommit", "sourceState", "path"] {
+            let mut changed = sample.clone();
+            changed["build"][field] = json!("different");
+            assert_eq!(checked_summary(&changed.to_string()), Err(INVALID));
+        }
+        sample["build"]["revision"] = json!(0);
+        assert_eq!(checked_summary(&sample.to_string()), Err(INVALID));
+    }
 }

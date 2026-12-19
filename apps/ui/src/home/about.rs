@@ -6,6 +6,34 @@ use highlighter_host::{recording as host_recording, update as host_update};
 use std::path::PathBuf;
 use std::time::Duration;
 
+fn build_label() -> String {
+    use highlighter_host::build_id::{UNKNOWN, current};
+    let id = current();
+    let state = match id.state {
+        "clean" => tr("源码已提交"),
+        "dirty" => tr("含未提交源码"),
+        _ => tr("源码状态未知"),
+    };
+    let number = if id.number == UNKNOWN {
+        tr("未知")
+    } else {
+        id.number
+    };
+    let commit = if id.commit == UNKNOWN {
+        tr("未知")
+    } else {
+        id.commit
+    };
+    platform_win::tr_format!(
+        "构建 {number} · 提交 {commit} · {state}",
+        "Build {number} · Commit {commit} · {state}",
+        "組建 {number} · 提交 {commit} · {state}",
+        number = number,
+        commit = commit,
+        state = state
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Busy {
     Check,
@@ -335,6 +363,7 @@ impl Render for Page {
             .gap(px(10.))
             .child(title("Highlighter"))
             .child(note(format!("Highlighter Native  {}", crate::VERSION)))
+            .child(note(build_label()))
             .child(toolbar::heading("软件更新"))
             .child(note(
                 "发布源与签名证书尚未落实：未配置 HTTPS 更新清单地址时不会联网；安装包必须同时通过 SHA-256 与代码签名校验。",

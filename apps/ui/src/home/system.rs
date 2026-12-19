@@ -172,7 +172,7 @@ impl Home {
                     self.spot("预览诊断信息", row())
                         .child(label(
                             "预览诊断信息",
-                            "仅展示版本、系统、显示器、组件和日志文件大小，不上传任何数据。",
+                            "仅展示版本与构建信息、系统、显示器、组件和日志文件大小，不上传任何数据。",
                         ))
                         .child(
                             button("preview-diagnostics", "预览", false)

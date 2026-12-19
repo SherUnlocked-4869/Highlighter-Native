@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod build_id;
 pub mod comparison;
 pub mod home;
 pub mod image_pin;
