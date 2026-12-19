@@ -236,16 +236,16 @@ impl Picker {
             .max_w_full()
             .h(px(if super::general::compact() { 28. } else { 32. }))
             .border_1()
-            .border_color(gpui::transparent_black())
-            .rounded(super::general::edge(6.))
-            .bg(rgb(if enabled && expanded { 0xe2e9f2 } else { 0xeaf0f7 }))
+            .border_color(if expanded { super::field_focus_color() } else { rgb(0xe0e6ee) })
+            .rounded(super::general::edge(7.))
+            .bg(rgb(if enabled && expanded { 0xe2e9f2 } else { 0xfafcfe }))
             .text_color(rgb(if enabled { 0x152d47 } else { 0x7b8797 }))
             .text_size(px(13.))
             .child(
                 div().size_full().px(px(9.)).flex().items_center().gap(px(7.))
                     .child(div().flex_1().min_w_0().text_ellipsis().child(caption.clone()))
                     .child(match indicator {
-                        Indicator::Chevron => icon("\u{e70d}", 10.),
+                        Indicator::Chevron => crate::motion::chevron(expanded, rgb(0x637486)),
                         Indicator::Sort(ascending) => sort_indicator(ascending),
                     }),
             );

@@ -38,6 +38,8 @@ pub(crate) fn refresh(cx: &mut App) {
 pub(crate) enum Effect {
     Page,
     Section,
+    Drawer,
+    Search,
     Overlay,
     Menu,
     Feedback,
@@ -101,29 +103,36 @@ struct Entered(Option<Instant>);
 impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let (ms, start) = match self.effect {
-            Effect::Page => (120., 0.85),
-            Effect::Section => (100., 0.85),
-            Effect::Overlay => (140., 0.65),
-            Effect::Menu => (100., 0.70),
+            Effect::Page => (225., 0.46),
+            Effect::Section => (185., 0.55),
+            Effect::Drawer => (235., 0.45),
+            Effect::Search => (175., 0.32),
+            Effect::Overlay => (190., 0.30),
+            Effect::Menu => (92., 0.25),
             Effect::Feedback => (100., 0.85),
         };
-        let alpha = w.with_global_id(self.id, |id, w| {
+        let progress = w.with_global_id(self.id, |id, w| {
             w.with_element_state(id, |prev: Option<Entered>, w| {
                 let state = prev.unwrap_or_else(|| Entered(Some(Instant::now())));
                 if !cx.reduce_motion() && let Some(at) = state.0 {
                     let t = at.elapsed().as_secs_f32() * 1000. / ms;
                     if t < 1. && frame(w) {
-                        let ease = match self.effect {
-                            Effect::Section => t * t * (3. - 2. * t),
-                            _ => 1. - (1. - t).powi(3),
-                        };
-                        return (start + (1. - start) * ease, state);
+                        return (1. - (1. - t).powi(3), state);
                     }
                 }
                 (1., Entered(None))
             })
         });
-        self.element.opacity(alpha)
+        let delta = 1. - progress;
+        let item = self.element.opacity(start + (1. - start) * progress);
+        // Move layout and pointer targets together. Menus stay at the cursor.
+        match self.effect {
+            Effect::Page => item.relative().top(px(13. * delta)),
+            Effect::Section => item.relative().top(px(7. * delta)),
+            Effect::Drawer => item.left(px(-38. * delta)),
+            Effect::Search => item.top(px(46. - 10. * delta)),
+            _ => item,
+        }
     }
 }
 
@@ -315,3 +324,7 @@ impl gpui::RenderOnce for Progress {
         div().h_full().rounded_full().bg(crate::home::field_focus_color()).w(gpui::relative(value))
     }
 }
+
+
+mod controls;
+pub(crate) use controls::{Fold, Indicator, lift, chevron};

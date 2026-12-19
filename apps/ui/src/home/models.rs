@@ -23,7 +23,6 @@ pub(super) struct Models {
     hit: Option<search::Highlight>,
     picker: filter_popup::Picker,
     receipt: motion::Receipt,
-    folded: Option<(String, motion::Pulse)>,
     hit_provider: Option<String>,
     saved: ModelSettings,
     cards: Vec<Card>,
@@ -42,6 +41,7 @@ impl gpui::EventEmitter<OpenToolbar> for Models {}
 struct Card {
     base: Provider,
     expanded: bool,
+    fold: motion::Fold,
     editor: Option<editor::Editor>,
 }
 
@@ -50,6 +50,7 @@ impl Card {
         Self {
             base,
             expanded: false,
+            fold: Default::default(),
             editor: None,
         }
     }
@@ -228,7 +229,6 @@ impl Models {
             hit: None,
             picker,
             receipt: Default::default(),
-            folded: None,
             hit_provider: None,
             cards: saved.providers.iter().cloned().map(Card::new).collect(),
             saved,
@@ -357,14 +357,7 @@ impl Models {
                 .px(px(14.))
                 .rounded_lg()
                 .hover(|d| d.bg(rgb(0xf2f7ff)))
-                .child(
-                    icon(if card.expanded {
-                        "\u{e70d}"
-                    } else {
-                        "\u{e76c}"
-                    })
-                    .text_size(px(11.)),
-                )
+                .child(motion::chevron(card.expanded, rgb(0x637486)))
                 .child(
                     bold(
                         (if name.is_empty() {
@@ -402,24 +395,16 @@ impl Models {
                     let card = &mut this.cards[i];
                     if card.expanded {
                         card.expanded = false;
-                        let mut pulse = motion::Pulse::default();
-                        pulse.start(cx);
-                        this.folded = Some((card.base.id.clone(), pulse));
                     } else {
                         card.open(w, cx);
                     }
                     cx.notify();
                 }));
-            let head = if !card.expanded && let Some((_, pulse)) = self.folded.as_ref().filter(|(id, _)| id == &card.base.id) {
-                pulse.row(head, field_focus_color(), 110.)
-            } else { head };
-            let mut item = panel().gap(px(0.)).id(("provider", i)).child(head);
-            if card.expanded
-                && let Some(editor) = &card.editor
-            {
-                let hit = self.hit.as_ref().filter(|_| self.hit_provider.as_ref() == Some(&card.base.id));
-                item = item.child(enter(editor.view(i, hit, &self.picker, cx), "provider-in", Effect::Section));
-            }
+            let hit = self.hit.as_ref().filter(|_| self.hit_provider.as_ref() == Some(&card.base.id));
+            let content = card.editor.as_ref().filter(|_| card.expanded)
+                .map(|editor| editor.view(i, hit, &self.picker, cx));
+            let item = panel().gap(px(0.)).id(("provider", i)).child(head)
+                .child(card.fold.panel(content, hit.is_some()));
             view = view.child(item);
         }
         view.child(line().justify_end().child(

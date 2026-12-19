@@ -196,8 +196,8 @@ impl Usage {
             heading = heading.tab_index(0).aria_expanded(self.sources_open).cursor_pointer()
                 .border_1().border_color(gpui::transparent_black()).rounded(general::edge(6.))
                 .hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink()))
-                .child(icon(if self.sources_open { "\u{e70d}" } else { "\u{e76c}" }))
-                .on_click(cx.listener(|this, _, _, cx| { this.sources_open = !this.sources_open; if !this.sources_open { this.folded_sources.start(cx); } cx.notify(); }));
+                .child(motion::chevron(self.sources_open, muted()))
+                .on_click(cx.listener(|this, _, _, cx| { this.sources_open = !this.sources_open; cx.notify(); }));
         }
         let mut inner = div().flex().flex_col().gap(px(8.)).w_full();
         let detected = self.sources.iter().filter(|s| s.detected || matches!(s.state, SourceState::Ok | SourceState::Empty)).count();
@@ -274,8 +274,11 @@ impl Usage {
         }
         let mut wrapper = card();
         if disabled { wrapper = wrapper.child(heading).child(div().mt(px(8.)).child(inner)); }
-        else if self.sources_open { wrapper = wrapper.child(heading).child(enter(div().mt(px(8.)).child(inner), "sources-in", Effect::Section)); }
-        else { wrapper = wrapper.child(self.folded_sources.row(heading, chart_accent(), 110.)); }
+        else {
+            let reveal = self.hit.as_ref().is_some_and(|h| h.matches(&["数据来源与统计设置", "覆盖状态", "清除数据"]));
+            let rows = self.sources_open.then(|| div().mt(px(8.)).child(inner));
+            wrapper = wrapper.child(heading).child(self.folded_sources.panel(rows, reveal));
+        }
         wrapper
     }
 
@@ -1110,11 +1113,11 @@ impl Usage {
             .flex().flex_wrap().min_h(px(32.)).items_center().justify_between().gap(px(8.))
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.pricing")))
             .child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-unit")))
-            .on_click(cx.listener(|this, _, _, cx| { this.pricing_open = !this.pricing_open; if !this.pricing_open { this.folded_prices.start(cx); } cx.notify(); }));
+            .on_click(cx.listener(|this, _, _, cx| { this.pricing_open = !this.pricing_open; cx.notify(); }));
         let header = header.aria_expanded(self.pricing_open).border_1().border_color(gpui::transparent_black())
             .rounded(general::edge(6.)).hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink()))
-            .child(icon(if self.pricing_open { "\u{e70d}" } else { "\u{e76c}" }));
-        if !self.pricing_open { return wrapper.child(self.folded_prices.row(header, chart_accent(), 110.)); }
+            .child(motion::chevron(self.pricing_open, muted()));
+        if !self.pricing_open { return wrapper.child(header).child(self.folded_prices.panel(None, false)); }
         wrapper = wrapper.child(header.children(self.price_receipt.view(w, cx)));
         let mut inner = div().flex().flex_col().gap(px(6.)).mt(px(8.)).w_full();
         let help_key = if self.models.is_empty() && self.prices.is_empty() { "config.usage.dashboard.price-no-models" } else { "config.usage.dashboard.price-help" };
@@ -1166,7 +1169,8 @@ impl Usage {
         if self.price_editing.is_none() {
             inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx))));
         }
-        wrapper.child(enter(inner, "usage-prices-in", Effect::Section))
+        let jump = self.hit.as_ref().is_some_and(|h| h.matches(&["模型单价"]));
+        wrapper.child(self.folded_prices.panel(Some(inner), jump))
     }
 }
 fn dialog_path(w: &mut Window, open: bool, title: &str, ext: &str, suggested: &str) -> Result<Option<std::path::PathBuf>, String> {
