@@ -30,8 +30,8 @@ impl Default for Zoom {
 impl Zoom {
     // Snapshot once when showing a new pin, after any initial image fitting.
     // Temporary capture canvases never need to read this preference.
-    pub(super) fn configure(&mut self, source: Area, view: Area) {
-        self.wheel_factor = 1. + f64::from(crate::settings::pin_zoom_step()) / 100.;
+    pub(super) fn configure(&mut self, source: Area, view: Area, step_percent: u32) {
+        self.wheel_factor = 1. + f64::from(step_percent) / 100.;
         // Gallery pins inherit the fitted editor viewport without passing
         // through fit_image. Keep any more precise fit we already computed.
         let pixels = |n| (f64::from(n) * self.scale).round() as i32;
@@ -85,10 +85,25 @@ impl Zoom {
         &mut self,
         source: Area,
         view: Area,
-        point: Pt,
+        pointer: Option<POINT>,
         delta: Option<i16>,
         work: RECT,
+        live: bool,
     ) -> Option<Area> {
+        // Only live pins follow the pointer on a wheel step. If growth has
+        // pushed a static pin away from an edge, shrink in place from its
+        // current corner instead of bouncing back toward the edge.
+        let point = if delta.is_some() && !live {
+            self.anchor = None;
+            (view.x, view.y)
+        } else if let Some(p) = pointer {
+            (p.x, p.y)
+        } else {
+            (
+                view.x.saturating_add(view.w / 2),
+                view.y.saturating_add(view.h / 2),
+            )
+        };
         let width = work.right.checked_sub(work.left)?;
         let height = work.bottom.checked_sub(work.top)?;
         if width <= 0 || height <= 0 || view.w <= 0 || view.h <= 0 || source.w < 8 || source.h < 8 {
@@ -276,21 +291,7 @@ fn apply(hwnd: HWND, pointer: Option<POINT>, delta: Option<i16>) {
             return None;
         }
         let view = c.screen;
-        // Only live pins follow the pointer on a wheel step. If growth has
-        // pushed a static pin away from an edge, shrink in place from its
-        // current corner instead of bouncing back toward the edge.
         let before = c.zoom;
-        let point = if delta.is_some() && !live {
-            c.zoom.anchor = None;
-            (view.x, view.y)
-        } else if let Some(p) = pointer {
-            (p.x, p.y)
-        } else {
-            (
-                view.x.saturating_add(view.w / 2),
-                view.y.saturating_add(view.h / 2),
-            )
-        };
         let mut bounds = info.rcWork;
         if view.x >= bounds.right
             || view.y >= bounds.bottom
@@ -302,7 +303,9 @@ fn apply(hwnd: HWND, pointer: Option<POINT>, delta: Option<i16>) {
         {
             bounds = info.rcMonitor;
         }
-        let next = c.zoom.next(c.selection, view, point, delta, bounds)?;
+        let next = c
+            .zoom
+            .next(c.selection, view, pointer, delta, bounds, live)?;
         // WM_WINDOWPOSCHANGING locks to screen, including inside SetWindowPos.
         // Publish the requested dimensions first, without holding a borrow
         // across the reentrant User32 call.
@@ -383,12 +386,13 @@ fn trial_a_pin_zoom() {
         h: 201,
     };
     let source = Area { x: 0, y: 0, ..view };
-    let p = (-1103, -518);
+    let p = Some(POINT { x: -1103, y: -518 });
+    let live_step = |zoom: &mut Zoom, view, delta| zoom.next(source, view, p, delta, work, true);
     let mut a = Zoom::default();
     let mut b = Zoom::default();
-    assert_eq!(a.next(source, view, p, Some(60), work), None);
-    assert_eq!(b.next(source, view, p, Some(60), work), None);
-    let larger = a.next(source, view, p, Some(60), work).unwrap();
+    assert_eq!(live_step(&mut a, view, Some(60)), None);
+    assert_eq!(live_step(&mut b, view, Some(60)), None);
+    let larger = live_step(&mut a, view, Some(60)).unwrap();
     assert_eq!(
         larger,
         Area {
@@ -400,34 +404,96 @@ fn trial_a_pin_zoom() {
     );
     let mut pos = larger;
     for _ in 0..3 {
-        pos = a.next(source, pos, p, Some(-120), work).unwrap();
+        pos = live_step(&mut a, pos, Some(-120)).unwrap();
     }
-    assert_eq!(a.next(source, pos, p, None, work), Some(view));
-    assert_eq!(b.next(source, view, p, Some(60), work), Some(larger));
-    let big = a.next(source, view, p, Some(i16::MAX), work).unwrap();
+    assert_eq!(live_step(&mut a, pos, None), Some(view));
+    assert_eq!(live_step(&mut b, view, Some(60)), Some(larger));
+    // The original 401 x 201 image reaches 300% and 20% on this monitor.
+    let big = live_step(&mut a, view, Some(i16::MAX)).unwrap();
     assert_eq!(
         big,
         Area {
-            x: -1604,
-            y: -846,
-            w: 1604,
-            h: 804
+            x: -1394,
+            y: -764,
+            w: 1203,
+            h: 603
         }
     );
-    assert!(a.next(source, big, p, Some(120), work).is_none());
-    let small = a.next(source, big, p, Some(i16::MIN), work).unwrap();
-    assert_eq!((small.w, small.h), (100, 50));
-    assert!(a.next(source, small, p, Some(-120), work).is_none());
-    assert_eq!(a.next(source, small, p, None, work), Some(view));
+    assert!(live_step(&mut a, big, Some(120)).is_none());
+    let small = live_step(&mut a, big, Some(i16::MIN)).unwrap();
+    assert_eq!((small.w, small.h), (80, 40));
+    assert!(live_step(&mut a, small, Some(-120)).is_none());
+    assert_eq!(live_step(&mut a, small, None), Some(view));
 
     let tiny = Area { w: 8, ..view };
-    assert!(a.next(tiny, tiny, p, Some(-120), work).is_none());
+    assert!(a.next(tiny, tiny, p, Some(-120), work, true).is_none());
     let narrow = RECT {
         left: -1240,
         right: -735,
         ..work
     };
-    let fit = a.next(source, view, p, Some(1200), narrow).unwrap();
-    assert_eq!(fit.w, 501);
+    let fit = a.next(source, view, p, Some(1200), narrow, true).unwrap();
+    assert_eq!((fit.w, fit.h), (narrow.right - narrow.left, 253));
     assert_eq!(fit.x + fit.w, narrow.right);
+}
+
+#[test]
+fn pin_wheel_uses_configured_step_and_anchor() {
+    let work = RECT {
+        left: 0,
+        top: 0,
+        right: 1000,
+        bottom: 600,
+    };
+    let source = Area {
+        x: 0,
+        y: 0,
+        w: 400,
+        h: 200,
+    };
+    let view = Area {
+        x: 200,
+        y: 100,
+        ..source
+    };
+    let p = Some(POINT { x: 300, y: 200 });
+    for step in crate::settings::PIN_ZOOM_STEPS {
+        for live in [false, true] {
+            let mut zoom = Zoom::default();
+            zoom.configure(source, view, step);
+            let larger = zoom.next(source, view, p, Some(120), work, live).unwrap();
+            // The cursor is 100 px from the top and left, so each percent moves
+            // the live pin one pixel on each axis. Static pins stay put.
+            let step = step as i32;
+            let shift = if live { step } else { 0 };
+            assert_eq!((larger.x, larger.y), (view.x - shift, view.y - shift));
+            assert_eq!((larger.w, larger.h), (400 + 4 * step, 200 + 2 * step));
+            assert_eq!(
+                zoom.next(source, larger, p, Some(-120), work, live),
+                Some(view)
+            );
+
+            // Growing against both edges pushes the pin inward. Only a
+            // live pin should return to its original position on shrink.
+            let edge = RECT {
+                right: 600,
+                bottom: 300,
+                ..work
+            };
+            let pushed = zoom.next(source, view, p, Some(120), edge, live).unwrap();
+            assert_eq!((pushed.x, pushed.y), (200 - 4 * step, 100 - 2 * step));
+            let corner = if live { view } else { pushed };
+            let restored = zoom
+                .next(source, pushed, p, Some(-120), edge, live)
+                .unwrap();
+            assert_eq!(
+                restored,
+                Area {
+                    x: corner.x,
+                    y: corner.y,
+                    ..source
+                }
+            );
+        }
+    }
 }

@@ -160,6 +160,17 @@ pub(super) fn opacity_wheel(hwnd: HWND, (x, y): Pt, delta: i16) {
     }
 }
 
+const PASS_ON: i32 = 5;
+const PASS_OFF: i32 = 6;
+
+fn pass_command(command: i32) -> Option<Request> {
+    match command {
+        PASS_ON => Some(Request::Enable),
+        PASS_OFF => Some(Request::Recover),
+        _ => None,
+    }
+}
+
 pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
     let current = || interactive_id(hwnd) == Some(id) && focused(hwnd) && !session::hidden(hwnd);
     if !current() {
@@ -222,8 +233,13 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }
         let pass = CreatePopupMenu();
         if !pass.is_null()
-            && (AppendMenuW(pass, MF_STRING, 5, wide(tr("开启")).as_ptr()) == 0
-                || AppendMenuW(pass, MF_CHECKED, 6, pick(w!("关闭"), w!("Off"), w!("關閉"))) == 0
+            && (AppendMenuW(pass, MF_STRING, PASS_ON as usize, wide(tr("开启")).as_ptr()) == 0
+                || AppendMenuW(
+                    pass,
+                    MF_CHECKED,
+                    PASS_OFF as usize,
+                    pick(w!("关闭"), w!("Off"), w!("關閉")),
+                ) == 0
                 || AppendMenuW(menu, MF_POPUP, pass as usize, wide(tr("点击穿透")).as_ptr()) == 0)
         {
             DestroyMenu(pass);
@@ -245,6 +261,9 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         if !current() || !GetCapture().is_null() {
             return;
         }
+        if let Some(request) = pass_command(command) {
+            return change(hwnd, request);
+        }
         match command {
             19 => execute(hwnd, Action::Annotate),
             17 if live::freeze(hwnd) => reannotate::open(hwnd),
@@ -253,8 +272,6 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             2 => execute(hwnd, Action::Save),
             3 => execute(hwnd, Action::Recognize),
             4 => long_view::reset(hwnd),
-            5 => change(hwnd, Request::Enable),
-            6 => change(hwnd, Request::Recover),
             7 => {
                 DestroyWindow(hwnd);
             }
@@ -438,7 +455,8 @@ pub(super) fn change(hwnd: HWND, request: Request) {
         update(hwnd, |c| {
             // Region capture replaces the canvas in the same window.
             // All new pins, including these conversions, pass through Place.
-            c.zoom.configure(c.selection, c.screen);
+            c.zoom
+                .configure(c.selection, c.screen, crate::settings::pin_zoom_step());
             c.editor.pin = Info {
                 id: new_id(),
                 long: c.editor.pin.long.take(),
@@ -511,6 +529,15 @@ pub(super) fn change(hwnd: HWND, request: Request) {
 }
 
 #[test]
+fn pin_pass_requires_explicit_choice() {
+    assert_eq!(request(WM_RBUTTONUP, 0, 0), None);
+    assert_eq!(pass_command(0), None); // Dismissed menu.
+    assert_eq!(pass_command(4), None); // Reset zoom.
+    assert_eq!(pass_command(PASS_ON), Some(Request::Enable));
+    assert_eq!(pass_command(PASS_OFF), Some(Request::Recover));
+}
+
+#[test]
 fn pin_pass_failures() {
     use Mode::*;
     use Request::*;
@@ -524,8 +551,11 @@ fn pin_pass_failures() {
         assert_eq!(steps, expected);
         result
     };
-    assert_eq!(request(WM_RBUTTONUP, 0, 0), Some(Enable));
     assert_eq!(request(WM_HOTKEY, RECOVER, RECOVER_KEYS), Some(Recover));
+    assert_eq!(
+        request(WM_HOTKEY, RECOVER, RECOVER_KEYS | MOD_NOREPEAT as isize),
+        Some(Recover)
+    );
     assert_eq!(request(WM_HOTKEY, RECOVER + 1, RECOVER_KEYS), None);
     assert_eq!(
         request(WM_HOTKEY, RECOVER, RECOVER_KEYS ^ MOD_SHIFT as isize),
