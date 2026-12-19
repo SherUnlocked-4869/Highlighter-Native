@@ -6,6 +6,18 @@ use std::collections::HashSet;
 
 const MAX_JOBS: usize = 4;
 
+// Recovery may repair the audio or replace an interrupted take while the
+// background worker is reading the edit history and probing the source.
+pub(super) fn can_open(item: &Project, loaded: &Project) -> bool {
+    !item.missing
+        && !item.removed
+        && !loaded.removed
+        && item.same_edit_version(loaded)
+        && item.system_track == loaded.system_track
+        && item.microphone_track == loaded.microphone_track
+        && item.captured_tracks == loaded.captured_tracks
+}
+
 #[derive(Default)]
 pub(super) struct ProjectJobs {
     active: HashSet<String>,
@@ -18,6 +30,10 @@ pub(super) struct ProjectJobs {
 }
 
 impl ProjectJobs {
+    pub fn idle(&self) -> bool {
+        self.active.is_empty()
+    }
+
     pub fn busy(&self, id: &str) -> bool {
         self.active.contains(id)
     }
@@ -139,14 +155,14 @@ impl Page {
         self.project_refresh_task = Some(cx.spawn(async move |this, cx| {
             let projects = cx
                 .background_spawn(async move {
-                    let items = host_recording::list_projects(&settings)?;
+                    let (items, capacity) = host_recording::list_projects_with_capacity(&settings)?;
                     let split = target.and_then(|t| {
                         items
                             .iter()
                             .find(|p| t.matches(p))
                             .map(|p| (t, p.split_available()))
                     });
-                    Ok::<_, &'static str>((items, split))
+                    Ok::<_, &'static str>((items, capacity, split))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -159,7 +175,7 @@ impl Page {
                     return;
                 }
                 match projects {
-                    Ok((mut items, split)) => {
+                    Ok((mut items, capacity, split)) => {
                         if let Some(p) = &mut this.player
                             && let Some(fresh) =
                                 items.iter_mut().find(|item| p.target.matches(item))
@@ -182,10 +198,12 @@ impl Page {
                         this.jobs.deletion_errors.retain(|_, (target, _, _)| {
                             items.iter().any(|item| target.matches(item))
                         });
+                        this.library.capacity = Some(capacity);
                         this.projects = items;
                         this.try_open_last_take(cx);
                     }
                     Err(message) => {
+                        this.library.capacity = None;
                         this.open_after_refresh = None;
                         this.message = Some(message.to_owned());
                     }
@@ -203,7 +221,7 @@ impl Page {
         + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.visible || self.exporting() {
+        if !self.visible || self.exporting() || self.library.running || self.probing(&target.id) {
             return false;
         }
         let Some(epoch) = self.jobs.begin(&target.id) else {
@@ -277,11 +295,9 @@ impl Page {
                     return;
                 };
                 let after = p.draft.finish(revision, result.as_ref().map_err(|e| *e));
-                if let Ok(edit) = result {
-                    if let Some(project) = this.projects.iter_mut().find(|p| target.matches(p)) {
-                        project.apply_saved_plan(edit, replace);
-                    }
-                    // A list that started before the write might contain an older draft.
+                if result.is_ok() {
+                    // The list never holds edits. Coalesce successful saves into
+                    // one metadata refresh on close, unless a read is in flight.
                     if this.project_refresh_task.is_some() {
                         this.jobs.repeat_refresh = true;
                     }
@@ -322,13 +338,20 @@ impl Page {
         true
     }
 
-    pub(in crate::home) fn deleting(&self) -> bool {
-        !self.jobs.deleting.is_empty()
+    pub(in crate::home) fn project_write_pending(&self) -> bool {
+        self.library.running || !self.jobs.deleting.is_empty()
     }
 
     pub(in crate::home) fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.deleting() {
-            self.message = Some("正在删除素材，请等待删除结果后再离开。".into());
+        if self.project_write_pending() {
+            self.message = Some(
+                if self.library.running {
+                    library::WAIT
+                } else {
+                    "正在删除素材，请等待删除结果后再离开。"
+                }
+                .into(),
+            );
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
             return false;
@@ -366,6 +389,9 @@ impl Page {
         if let Some(mut p) = self.player.take() {
             p.stop_preview(cx);
             p.clear_image(cx);
+            if p.draft.saved || p.export_task.is_some() {
+                self.refresh_projects(cx);
+            }
         }
         self.player_tick = None;
         self.message = None;
@@ -479,16 +505,29 @@ impl Page {
     }
 
     pub(super) fn open_directory(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        self.explorer_job(move || host_recording::open_output_dir(&settings), cx);
+    }
+
+    pub(super) fn reveal_saved_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.explorer_job(
+            move || highlighter_host::local_search::reveal_path(&path),
+            cx,
+        );
+    }
+
+    fn explorer_job(
+        &mut self,
+        run: impl FnOnce() -> Result<(), &'static str> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.jobs.directory {
             return;
         }
         self.jobs.directory = true;
         let epoch = self.jobs.epoch;
-        let settings = self.settings.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { host_recording::open_output_dir(&settings) })
-                .await;
+            let result = cx.background_spawn(async move { run() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.jobs.directory = false;
                 if this.visible
@@ -517,6 +556,7 @@ impl Page {
             return;
         }
         self.confirm_delete = None;
+        self.library.confirm = None;
         self.project_job(
             project.target(),
             move |target| host_recording::set_project_removed(target, removed),
@@ -552,6 +592,7 @@ impl Page {
                 .get(&project.id)
                 .is_some_and(|(old, removed, _)| old == &target && *removed);
         if !confirmed {
+            self.library.confirm = None;
             self.confirm_delete = Some((target, tracks, missing));
             cx.notify();
             return;
@@ -566,7 +607,7 @@ impl Page {
             target,
             move |target| host_recording::delete_project_media(target, missing, &tracks),
             |this, target, result, cx| {
-                if !this.deleting()
+                if !this.project_write_pending()
                     && this.message.as_deref() == Some("正在删除素材，请等待删除结果后再离开。")
                 {
                     this.message = None;
@@ -638,6 +679,33 @@ mod tests {
             note: String::new(),
             data: String::new(),
         }
+    }
+
+    #[test]
+    fn late_player_load_rejects_replaced_media_tracks_or_edit_version() {
+        let item = Project {
+            id: "A".into(),
+            session_id: "take".into(),
+            path: "a.mp4".into(),
+            edits: vec![edit("draft")],
+            ..Default::default()
+        };
+        let mut loaded = item.clone();
+        loaded.name = "renamed".into();
+        loaded.duration_ms = 550;
+        assert!(can_open(&item, &loaded));
+        loaded.edits[0] = edit("other");
+        assert!(!can_open(&item, &loaded));
+        loaded = item.clone();
+        loaded.microphone_track = "repaired.wav".into();
+        assert!(!can_open(&item, &loaded));
+        loaded = item.clone();
+        loaded.session_id = "other".into();
+        assert!(!can_open(&item, &loaded));
+        loaded = item.clone();
+        loaded.removed = true;
+        assert!(!can_open(&item, &loaded));
+        assert!(!can_open(&loaded, &item));
     }
 
     #[test]

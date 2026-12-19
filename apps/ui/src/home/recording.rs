@@ -1,6 +1,7 @@
 //! 录屏工作台、录制历史和剪辑预览。
 mod audio;
 mod editor;
+mod library;
 mod preflight;
 mod preview;
 mod projects;
@@ -199,8 +200,10 @@ pub(super) struct Page {
     rename: Option<(host_recording::ProjectTarget, Entity<input::TextInput>)>,
     recovering: bool,
     pending_recovery: usize,
+    published: recovery::Published,
     recovery_message: Option<String>,
     projects: Vec<host_recording::Project>,
+    library: library::Library,
     project_thumbnails: HashMap<String, Option<Arc<gpui::Image>>>,
     project_thumb_tasks: HashMap<String, gpui::Task<()>>,
     project_refresh_task: Option<gpui::Task<()>>,
@@ -208,7 +211,7 @@ pub(super) struct Page {
     confirm_delete: Option<(host_recording::ProjectTarget, [String; 2], bool)>,
     player: Option<PlayerState>,
     player_tick: Option<gpui::Task<()>>,
-    probe_task: Option<gpui::Task<()>>,
+    probe_task: Option<(String, gpui::Task<()>)>,
     message: Option<String>,
     visible: bool,
     status_sync: status_sync::StatusSync,
@@ -287,8 +290,10 @@ impl Page {
             rename: None,
             recovering: false,
             pending_recovery: 0,
+            published: Default::default(),
             recovery_message: None,
             projects: Vec::new(),
+            library: Default::default(),
             project_thumbnails: HashMap::new(),
             project_thumb_tasks: HashMap::new(),
             project_refresh_task: None,
@@ -480,6 +485,8 @@ impl Page {
         self.hit = None;
         self.project_thumb_tasks.clear();
         self.jobs.invalidate();
+        self.library.confirm = None;
+        self.published = Default::default();
         self.rename = None;
         self.confirm_delete = None;
         if let Some(mut p) = self.player.take() {
@@ -750,6 +757,7 @@ impl Page {
     fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
         self.recovery_message = None;
         self.pending_recovery = 0;
+        self.published = Default::default();
         self.status_sync.recovery_floor = 0;
         self.open_after_refresh = None;
         self.status_sync.open_requested = false;
@@ -890,10 +898,14 @@ impl Page {
         }
     }
 
+    fn probing(&self, id: &str) -> bool {
+        self.probe_task.as_ref().is_some_and(|(active, _)| active == id)
+    }
+
     fn player_open(&mut self, index: usize, play: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.status_sync.open_requested = false;
         self.open_after_refresh = None;
-        if !self.visible || self.player.is_some() || self.probe_task.is_some() {
+        if !self.visible || self.player.is_some() || self.probe_task.is_some() || self.library.running {
             return;
         }
         let Some(project) = self.projects.get(index) else {
@@ -914,19 +926,14 @@ impl Page {
         }
         self.message = None;
         self.confirm_delete = None;
+        self.library.confirm = None;
         let target = project.target();
-        let mut probe = host_recording::Project {
-            path: project.path.clone(),
-            duration_ms: project.duration_ms,
-            status: project.status.clone(),
-            tracks: project.tracks.clone(),
-            captured_tracks: project.captured_tracks,
-            system_track: project.system_track.clone(),
-            microphone_track: project.microphone_track.clone(),
-            ..Default::default()
-        };
-        self.probe_task = Some(cx.spawn_in(w, async move |this, cx| {
+        let lookup = target.clone();
+        let id = target.id.clone();
+        self.jobs.notes.remove(&target.id);
+        let task = cx.spawn_in(w, async move |this, cx| {
             let result = cx.background_spawn(async move {
+                let mut probe = host_recording::load_project_for_edit(&lookup)?;
                 if audio::needs_probe(&probe) {
                     let (duration, tracks) = host_recording::media_info(&probe.path)?;
                     probe.duration_ms = duration;
@@ -941,26 +948,28 @@ impl Page {
                 if !this.visible || this.player.is_some() || this.status.active() || this.jobs.busy(&target.id) {
                     return;
                 }
-                let Some(item) = this.projects.iter_mut().find(|p| {
-                    target.matches(p) && !p.removed && !p.missing
-                }) else {
+                let Some(item) = this.projects.iter_mut().find(|p| target.matches(p)) else {
+                    this.message = Some("项目已变更，请重新打开后编辑".into());
                     return;
                 };
                 match result {
                     Ok((probe, split)) => {
-                        if item.system_track != probe.system_track || item.microphone_track != probe.microphone_track {
+                        if !projects::can_open(item, &probe) {
                             this.message = Some("项目已变更，请重新打开后编辑".into());
+                            this.refresh_projects(cx);
                             return;
                         }
                         item.duration_ms = probe.duration_ms;
-                        item.tracks = probe.tracks;
-                        let item = item.clone();
-                        this.load_project(item, split, play, w, cx);
+                        item.tracks.clone_from(&probe.tracks);
+                        this.load_project(probe, split, play, w, cx);
                     }
-                    Err(message) => this.message = Some(message.into()),
+                    Err(message) => {
+                        this.jobs.notes.insert(target.id, tr(message).to_owned());
+                    }
                 }
             });
-        }));
+        });
+        self.probe_task = Some((id, task));
         cx.notify();
     }
 
@@ -1565,6 +1574,17 @@ impl Render for Page {
             host_recording::PHASE_SAVED if self.status.error_code == host_recording::ERROR_RECOVERY_MARKER
                 && self.pending_recovery == 0 && latest().is_some() => {
                 self.last_output.clone().unwrap_or_default()
+            }
+            // ERROR_INDEX also covers failure to write the most recent path.
+            // Never present an older preference as the repaired recording.
+            host_recording::PHASE_SAVED | host_recording::PHASE_PARTIAL
+                if self.status.error_code == host_recording::ERROR_INDEX => {
+                if self.pending_recovery == 0 && self.published.recovered_last.is_some()
+                    && self.published.recovered_last == self.last_output && latest().is_some() {
+                    state_text.to_owned()
+                } else {
+                    tr("录制结束时未能更新项目或最近记录，请核对录制历史和保存目录。").to_owned()
+                }
             }
             _ if self.status.error_code != 0 => {
                 tr(host_recording::error_key(self.status.error_code)).to_owned()

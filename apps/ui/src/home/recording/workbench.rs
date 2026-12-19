@@ -1,6 +1,9 @@
 //! 录制来源选择和项目卡片。以窗口可用宽度决定列数。
 use super::*;
 use highlighter_host::usage::time::{TimeZone, format_local_datetime};
+use library::Transfer;
+
+const ALL_PAGE_SIZE: usize = 12;
 
 fn row() -> Div {
     div().flex().items_center().flex_wrap().gap(px(8.))
@@ -276,8 +279,15 @@ impl Page {
         self.history_filter = mode;
         self.history_page = page;
         self.confirm_delete = None;
+        self.library.confirm = None;
         self.rename = None;
         cx.notify();
+    }
+
+    pub(super) fn show_removed(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.projects.iter().position(|p| p.removed) {
+            self.change_history(true, "", index / ALL_PAGE_SIZE, cx);
+        }
     }
 
     pub(super) fn history_cards(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -320,6 +330,7 @@ impl Page {
         let panel = self
             .spot("录制项目", toolbar::group().py(px(14.)).gap(px(12.)))
             .child(bar);
+        let panel = self.library_controls(panel, cx);
         let indices: Vec<_> = self
             .projects
             .iter()
@@ -336,7 +347,7 @@ impl Page {
                 "尚无录制项目"
             }).when(pending && !waiting, |v| v.opacity(0.)));
         }
-        let limit = if all { 12 } else { 6 };
+        let limit = if all { ALL_PAGE_SIZE } else { 6 };
         let last = if all { (indices.len() - 1) / limit } else { 0 };
         let page = self.history_page.min(last);
         let current = &indices[page * limit..((page + 1) * limit).min(indices.len())];
@@ -421,12 +432,12 @@ impl Page {
         if p.status != "legacy" || !p.tracks.is_empty() {
             info.push(project_tracks_text(&p.tracks));
         }
-        if !p.edits.is_empty() {
+        if p.edit_count() > 0 {
             info.push(platform_win::tr_format!(
                 "{n} 条编辑记录",
                 "{n} edit(s)",
                 "{n} 筆編輯記錄",
-                n = p.edits.len()
+                n = p.edit_count()
             ));
         }
         let panel = toolbar::group()
@@ -458,8 +469,29 @@ impl Page {
         }).when_some(self.jobs.notes.get(&p.id), |panel, message| {
             panel.child(note(message.clone()).text_color(rgb(0xb42318)))
         });
-        if self.jobs.busy(&p.id) {
+        if self.probing(&p.id) {
+            return panel.child(note("正在读取录制信息…"));
+        }
+        if self.library.running || self.jobs.busy(&p.id) {
             return panel.child(note("正在处理录制项目…"));
+        }
+        if p.removed && self.history_all
+            && let Some(Transfer::Archive(target)) = &self.library.confirm
+            && target.matches(p)
+        {
+            let target = target.clone();
+            return panel
+                .child(note("归档后，记录和编辑历史将移到独立文件，无法在此恢复。原片和分轨会保留。").text_color(rgb(0x9c580c)))
+                .child(row()
+                    .child(control(("archive-ok", index), "确认归档", false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_transfer(Transfer::Archive(target.clone()), cx)
+                        })))
+                    .child(control(("archive-no", index), "取消", false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.library.confirm = None;
+                            cx.notify();
+                        }))));
         }
         if let Some((target, field)) = &self.rename
             && target.matches(p)
@@ -535,6 +567,7 @@ impl Page {
                             });
                             this.rename = Some((p.target(), field));
                             this.confirm_delete = None;
+                            this.library.confirm = None;
                             cx.notify();
                         })),
                 );
@@ -562,6 +595,15 @@ impl Page {
                 this.set_project_removed(index, !removed, cx)
             })),
         );
+        if removed && self.history_all {
+            let target = p.target();
+            actions = actions.child(
+                control(("project-archive", index), "归档记录", false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask_transfer(Transfer::Archive(target.clone()), cx)
+                    })),
+            );
+        }
         if p.status != "legacy" && (!p.missing || !p.system_track.is_empty() || !p.microphone_track.is_empty()) {
             actions = actions.child(
                 control(("project-delete", index), "删除素材", false)

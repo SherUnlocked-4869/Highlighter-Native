@@ -2,6 +2,35 @@
 //! conflicting sessions separately. Keep the retry action for all unfinished work.
 use super::*;
 
+/// Keep one locator row visible regardless of how many recordings are pending.
+#[derive(Default)]
+pub(super) struct Published {
+    paths: Vec<String>,
+    index: usize,
+    pub recovered_last: Option<String>,
+}
+
+impl Published {
+    pub(super) fn replace(&mut self, paths: Vec<String>) {
+        if paths != self.paths {
+            self.index = 0;
+            self.paths = paths;
+        }
+    }
+
+    fn next(&mut self) {
+        if !self.paths.is_empty() {
+            self.index = (self.index + 1) % self.paths.len();
+        }
+    }
+
+    fn completed(&mut self, last: Option<&String>, done: usize, pending: usize) {
+        self.recovered_last = last
+            .filter(|path| done > 0 && pending == 0 && self.paths.contains(path))
+            .cloned();
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Recovery {
     done: usize,
@@ -86,8 +115,14 @@ impl Page {
         if let Some(result) = Recovery::decode(answer) {
             self.status_sync.recovery_floor = result.pending(0);
             self.pending_recovery = result.pending(scanned);
+            self.published.completed(
+                self.last_output.as_ref(),
+                result.done,
+                self.pending_recovery,
+            );
             self.recovery_message = Some(result.message(self.pending_recovery));
         } else {
+            self.published.recovered_last = None;
             self.pending_recovery = self.pending_recovery.max(scanned);
             self.status_sync.recovery_floor = self.pending_recovery;
             self.recovery_message = Some(tr("无法确认恢复结果，请稍后重试。").to_owned());
@@ -100,6 +135,37 @@ impl Page {
         Some(
             note(platform_win::locale::tr_error(message))
                 .when(warning, |d| d.text_color(rgb(0x9c580c))),
+        )
+    }
+
+    fn published_locator(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let path = self.published.paths.get(self.published.index)?.clone();
+        let count = self.published.paths.len();
+        let file = std::path::Path::new(&path)
+            .file_name()?
+            .to_string_lossy()
+            .into_owned();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(note(file).min_w_0().flex_1().truncate())
+                .when(count > 1, |row| {
+                    row.child(note(format!("{} / {count}", self.published.index + 1)))
+                        .child(
+                            control("pending-next", "下一个", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.published.next();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                })
+                .child(control("pending-show", "定位已保存视频", false).on_click(
+                    cx.listener(move |this, _, _, cx| this.reveal_saved_path(path.clone(), cx)),
+                )),
         )
     }
 
@@ -145,6 +211,7 @@ impl Page {
                     .gap(px(8.))
                     .child(toolbar::heading("录制恢复"))
                     .child(note(text))
+                    .when_some(self.published_locator(cx), |panel, row| panel.child(row))
                     .child(actions),
             ),
         )
@@ -154,6 +221,40 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_verified_output_and_complete_retry_can_clear_an_index_warning() {
+        let mut outputs = Published::default();
+        let last = "latest.mp4".to_owned();
+        outputs.replace(vec![last.clone()]);
+        outputs.completed(Some(&"other.mp4".to_owned()), 1, 0);
+        assert!(outputs.recovered_last.is_none());
+        outputs.completed(Some(&last), 1, 1);
+        assert!(outputs.recovered_last.is_none());
+        outputs.completed(Some(&last), 0, 0);
+        assert!(outputs.recovered_last.is_none());
+        outputs.completed(Some(&last), 1, 0);
+        outputs.replace(Vec::new());
+        assert_eq!(outputs.recovered_last, Some(last));
+    }
+
+    #[test]
+    fn pending_locator_cycles_only_through_current_verified_outputs() {
+        let mut outputs = Published::default();
+        outputs.next();
+        assert_eq!(outputs.index, 0);
+        outputs.replace(vec!["first.mp4".into(), "second.webm".into()]);
+        outputs.next();
+        outputs.replace(vec!["first.mp4".into(), "second.webm".into()]);
+        assert_eq!(outputs.paths[outputs.index], "second.webm");
+        outputs.next();
+        assert_eq!(outputs.paths[outputs.index], "first.mp4");
+        outputs.next();
+        outputs.replace(vec!["new.mp4".into()]);
+        assert_eq!(outputs.paths[outputs.index], "new.mp4");
+        outputs.replace(Vec::new());
+        assert!(outputs.paths.get(outputs.index).is_none());
+    }
 
     #[test]
     fn incomplete_or_conflicting_recovery_keeps_retry_available() {

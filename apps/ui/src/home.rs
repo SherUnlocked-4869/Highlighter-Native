@@ -772,7 +772,7 @@ impl Home {
     }
 
     fn close_video_editor(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(video) = &self.video_page && video.read(cx).deleting() {
+        if let Some(video) = &self.video_page && video.read(cx).project_write_pending() {
             return !video.update(cx, |video, cx| video.can_leave(cx));
         }
         if !self.editing_video(cx) { return false; }

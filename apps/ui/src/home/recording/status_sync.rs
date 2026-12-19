@@ -150,11 +150,17 @@ impl StatusSync {
 struct Snapshot {
     status: host_recording::Status,
     recovery: usize,
-    outputs: Option<(usize, Option<String>)>,
+    outputs: Option<Outputs>,
     targets: Option<(
         Vec<host_recording::MonitorInfo>,
         Vec<host_recording::MicrophoneInfo>,
     )>,
+}
+
+struct Outputs {
+    pending: usize,
+    last: Option<String>,
+    published: Vec<String>,
 }
 
 impl Snapshot {
@@ -195,10 +201,18 @@ impl Snapshot {
         let (status, recovery) =
             Self::host_status(|cmd| Home::request_from(owner as HWND, cmd), recovering)?;
         let outputs = (!status.active() && recovery != host_recording::RECOVERY_BUSY).then(|| {
-            (
-                host_recording::recovery_pending(settings),
-                recording_settings::last_output(),
-            )
+            let pending = host_recording::recovery_pending(settings);
+            Outputs {
+                pending,
+                last: recording_settings::last_output(),
+                // The last-output preference can point to an older recording
+                // when its own write failed. Only receipts identify pending files.
+                published: if pending == 0 {
+                    Vec::new()
+                } else {
+                    host_recording::pending_published_outputs(settings)
+                },
+            }
         });
         let targets = (refresh_targets && !status.active())
             .then(|| (host_recording::monitors(), host_recording::microphones()));
@@ -324,12 +338,13 @@ impl Page {
             self.recovering = true;
             self.recovery_message = Some(tr("正在恢复录制，请稍候").to_owned());
         } else if self.recovering {
-            self.recovery_finished(answer, snapshot.outputs.as_ref().map_or(0, |v| v.0));
+            self.recovery_finished(answer, snapshot.outputs.as_ref().map_or(0, |v| v.pending));
             reload = true;
-        } else if let Some((scanned, _)) = &snapshot.outputs {
-            self.pending_recovery = (*scanned).max(self.status_sync.recovery_floor);
+        } else if let Some(outputs) = &snapshot.outputs {
+            self.pending_recovery = outputs.pending.max(self.status_sync.recovery_floor);
         }
         if self.status.active() {
+            self.published = Default::default();
             self.mic_check = None;
             self.mic_tick = None;
             self.window_task = None;
@@ -360,9 +375,10 @@ impl Page {
                 self.refresh_windows(cx);
             }
         }
-        if let Some((_, output)) = snapshot.outputs {
-            reload |= self.last_output != output;
-            self.last_output = output;
+        if let Some(outputs) = snapshot.outputs {
+            reload |= self.last_output != outputs.last;
+            self.last_output = outputs.last;
+            self.published.replace(outputs.published);
             if self.status_sync.take_open_request(
                 &self.status,
                 self.player.is_some() || self.probe_task.is_some(),
