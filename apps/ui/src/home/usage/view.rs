@@ -763,7 +763,7 @@ impl Usage {
         }
     }
 
-    fn sessions_card(&mut self, _w: &Window, cx: &mut Context<Self>) -> Div {
+    fn sessions_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let needle = self.session_search.read(cx).query().trim().to_lowercase();
         let mut rows: Vec<DetailSession> = self.summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.session_ranks.clone()).unwrap_or_default();
         if !needle.is_empty() {
@@ -780,7 +780,11 @@ impl Usage {
             primary.then_with(|| display_tokens(&b.totals, include_cache).cmp(&display_tokens(&a.totals, include_cache)))
         });
         let total = rows.len();
-        let limit = if self.session_expanded { 100 } else { 8 };
+        let paired = Self::content_width(w) >= px(670.);
+        let skills = self.summary.as_ref().and_then(|s| s.details.as_ref())
+            .map_or(0, |details| details.skills.top.len());
+        let collapsed = if paired && skills < 3 { 3 } else { 5 };
+        let limit = if self.session_expanded { 100 } else { collapsed };
         rows.truncate(limit);
         let mut head = div().flex().items_center().flex_wrap().justify_between().gap(px(6.)).w_full()
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.top-sessions")));
@@ -818,15 +822,20 @@ impl Usage {
             if i + 1 < rows.len() { item = item.border_b_1().border_color(line()); }
             list = list.child(item);
         }
-        card_ = card_.child(self.sessions_changed.row(list, chart_accent(), 100.));
-        if total > 8 {
+        let list = self.sessions_changed.row(list, chart_accent(), 100.);
+        card_ = if self.session_expanded && paired && total > collapsed {
+            card_.child(div().id("usage-session-scroll").max_h(px(350.)).overflow_y_scroll().child(list))
+        } else {
+            card_.child(list)
+        };
+        if total > collapsed {
             let key = if self.session_expanded { "config.usage.dashboard.show-less" } else { "config.usage.dashboard.sessions-more" };
             card_ = card_.child(button("usage-session-more", u(key), false, true).on_click(cx.listener(|this, _, _, cx| { this.session_expanded = !this.session_expanded; this.sessions_changed.start(cx); cx.notify(); })));
         }
         card_
     }
 
-    fn activity_card(&mut self, _w: &Window, cx: &mut Context<Self>, skills: bool) -> Div {
+    fn activity_card(&mut self, w: &Window, cx: &mut Context<Self>, skills: bool) -> Div {
         let Some(summary) = self.summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| if skills { d.skills.clone() } else { d.tools.clone() }) else {
             return card().text_size(px(12.)).text_color(muted()).child(u("config.usage.dashboard.no-activity-detail"));
         };
@@ -842,13 +851,23 @@ impl Usage {
         let mut list = div().flex().flex_col().gap(px(3.)).w_full();
         let max_calls = summary.top.first().map(|r| r.calls).unwrap_or(0);
         if summary.top.is_empty() { list = list.child(div().text_size(px(11.5)).text_color(muted()).p(px(4.)).child(u("config.usage.dashboard.no-activity-detail"))); }
-        for row in summary.top.iter().take(show) {
+        let two_columns = !skills && summary.top.len() > 1 && Self::content_width(w) >= px(760.);
+        let item = |row: &query::ActivityItem| {
             let ratio = if max_calls > 0 { (row.calls as f32 / max_calls as f32).clamp(0.0, 1.0) } else { 0.0 };
-            list = list.child(div().flex().items_center().gap(px(6.)).h(px(24.)).text_size(px(11.5))
-                .child(div().flex_1().min_w_0().text_ellipsis().child(row.name.clone()))
-                .child(div().w(px(58.)).h(px(6.)).rounded_full().bg(chart_empty()).child(div().h_full().rounded_full().bg(chart_accent()).w(gpui::relative(ratio))))
+            div().flex_1().min_w_0().flex().items_center().gap(px(6.)).h(px(24.)).text_size(px(11.5))
+                .child(div().flex_1().min_w_0().when(!skills, |d| d.max_w(px(210.)))
+                    .text_ellipsis().child(row.name.clone()))
+                .child(div().when(skills, |d| d.w(px(58.))).when(!skills, |d| d.flex_1().min_w(px(56.)))
+                    .h(px(6.)).rounded_full().bg(chart_empty()).child(div().h_full().rounded_full().bg(chart_accent()).w(gpui::relative(ratio))))
                 .child(div().w(px(38.)).text_right().text_color(ink()).child(compact(row.calls)))
-                .child(div().w(px(68.)).text_right().text_size(px(10.)).text_color(muted()).text_ellipsis().child(uf("config.usage.dashboard.session-count", &[("count", full(row.sessions))]))));
+                .child(div().w(px(68.)).text_right().text_size(px(10.)).text_color(muted()).text_ellipsis().child(uf("config.usage.dashboard.session-count", &[("count", full(row.sessions))])))
+        };
+        for chunk in summary.top[..summary.top.len().min(show)].chunks(if two_columns { 2 } else { 1 }) {
+            let mut line = div().flex().gap(px(28.)).child(item(&chunk[0]));
+            if two_columns {
+                line = line.child(chunk.get(1).map(&item).unwrap_or_else(|| div().flex_1()));
+            }
+            list = list.child(line);
         }
         let mut body = div().flex().flex_col().gap(px(4.)).w_full().child(list);
         if summary.top.len() > limit {
