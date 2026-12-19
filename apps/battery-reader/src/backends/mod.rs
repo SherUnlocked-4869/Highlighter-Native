@@ -41,7 +41,6 @@ pub mod gamesir;
 pub mod gearhub;
 pub mod headset;
 pub mod hecate_g5m;
-pub mod hecate_wireless;
 pub mod hyperx;
 pub mod inphic;
 pub mod inphic_in9;
@@ -70,7 +69,6 @@ pub mod moondrop;
 pub mod ndiy_n1;
 pub mod nuphy;
 pub mod page_command;
-pub mod pulsar;
 pub mod rainy75v2;
 pub mod rapoo;
 pub mod rapoo_legacy;
@@ -89,6 +87,7 @@ pub mod sony_mdr;
 pub mod soundcore;
 mod sample;
 pub mod standard;
+mod status_power;
 pub mod steelseries;
 pub mod steelseries_mouse;
 pub mod thunderobot;
@@ -202,13 +201,13 @@ backends! {
     Thunderobot => ("THUNDEROBOT ML903 NearLink Se", &thunderobot::Thunderobot),
     Akg => ("AKG N9 Hybrid", &akg::Akg),
     LangtuT98 => ("LANGTU T98", &langtu::LangtuT98),
-    Pulsar => ("Pulsar X2 V2", &pulsar::Pulsar),
+    Pulsar => ("Pulsar X2 V2", &status_power::Receiver::Pulsar),
     Inphic => ("Inphic ZHEN", &inphic::Inphic),
     InphicIn9 => ("Inphic IN9", &inphic_in9::InphicIn9),
     InphicReceiver => ("Inphic B5 receiver", &inphic_receiver::InphicReceiver),
     Mojhon => ("MOJHON GALE2", &mojhon::Mojhon),
     Delux => ("DELUX M900 Pro", &delux::Delux),
-    HecateWireless => ("HECATE Wireless Receiver", &hecate_wireless::HecateWireless),
+    HecateWireless => ("HECATE Wireless Receiver", &status_power::Receiver::HecateWireless),
     HecateG5m => ("HECATE G5M Pro", &hecate_g5m::HecateG5m),
     AulaG9 => ("AULA G9", &aula_g9::AulaG9),
     AulaL9 => ("AULA L9 Ultra", &aula_l9::AulaL9),
