@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 pub(super) struct State {
     pub(super) disabled: Option<&'static str>,
-    pub(super) hits: HashSet<String>,
+    // Keep only per-record booleans for this query, never OCR bodies.
+    pub(super) hits: HashMap<u64, bool>,
     pub(super) searching: bool,
     cancel: Arc<AtomicBool>,
     stop_ocr: Arc<AtomicBool>,
@@ -100,9 +101,17 @@ impl State {
 
 impl Gallery {
     pub(super) fn search_ocr(&mut self, cx: &mut Context<Self>) {
-        self.index.cancel_search();
-        self.index.hits.clear();
-        if self.search.is_empty() || !self.items.iter().any(|i| matches!(i.ocr, Ocr::Done(_))) {
+        if self.search.is_empty() {
+            return;
+        }
+        let live: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|i| matches!(i.ocr, Ocr::Done(_)))
+            .map(Item::ocr_token)
+            .collect();
+        self.index.hits.retain(|token, _| live.contains(token));
+        if self.index.searching || self.index.hits.len() == live.len() {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -120,7 +129,10 @@ impl Gallery {
                     this.search.clone(),
                     this.items
                         .iter()
-                        .filter(|i| matches!(i.ocr, Ocr::Done(_)))
+                        .filter(|i| {
+                            matches!(i.ocr, Ocr::Done(_))
+                                && !this.index.hits.contains_key(&i.ocr_token())
+                        })
                         .cloned()
                         .collect::<Vec<_>>(),
                 )
@@ -133,8 +145,7 @@ impl Gallery {
                     items
                         .into_iter()
                         .take_while(|_| !stop.load(Ordering::Relaxed))
-                        .filter(|i| i.matches_ocr(&query))
-                        .map(|i| i.id().to_owned())
+                        .map(|i| (i.ocr_token(), i.matches_ocr(&query)))
                         .collect::<Vec<_>>()
                 })
                 .await;
@@ -144,6 +155,9 @@ impl Gallery {
             let _ = this.update(cx, |this, cx| {
                 this.index.searching = false;
                 this.index.hits.extend(hits);
+                // A refresh during this read can add or replace documents.
+                // Discard late tokens and search only the remaining records.
+                this.search_ocr(cx);
                 this.filter_items(false);
                 cx.notify();
             });
@@ -216,8 +230,11 @@ impl Gallery {
                         current.ocr = item.ocr;
                         this.refresh_pending |= this.loading;
                         match result {
-                            Ok(text) if gallery::matches_text(&text, &this.search) => {
-                                this.index.hits.insert(id);
+                            Ok(text) if !this.search.is_empty() => {
+                                this.index.hits.insert(
+                                    current.ocr_token(),
+                                    gallery::matches_text(&text, &this.search),
+                                );
                                 this.filter_items(false);
                             }
                             Ok(_) => {}

@@ -230,9 +230,12 @@ fn document(dir: &Arc<Folder>, doc: &str) -> io::Result<Option<Item>> {
 impl Item {
     fn load_details(&mut self, prior: Option<&Item>, thumb_changed: bool) {
         static TOKEN: AtomicU64 = AtomicU64::new(1);
+        // A sidecar replacement can change the body without changing its
+        // character count or the PNG. Only reuse untouched search results.
+        self.ocr_token = TOKEN.fetch_add(1, Ordering::Relaxed);
         self.thumbnail_token = match prior {
             Some(old) if !thumb_changed && self.same_file(old) => old.thumbnail_token,
-            _ => TOKEN.fetch_add(1, Ordering::Relaxed),
+            _ => self.ocr_token,
         };
         // Legacy thumbnails have no identity field. Never reuse one after
         // observing a replacement PNG under the same filename.

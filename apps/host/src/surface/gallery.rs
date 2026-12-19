@@ -134,6 +134,7 @@ pub struct Item {
     id: String,
     file: Identity,
     thumbnail_token: u64,
+    ocr_token: u64,
     damaged: bool,
     replaced: bool,
     pub version: u32,
@@ -170,6 +171,7 @@ impl Item {
             previous: Arc::default(),
             file,
             thumbnail_token: 0,
+            ocr_token: 0,
             damaged: false,
             replaced: false,
             date,
@@ -231,6 +233,9 @@ impl Item {
     }
     pub fn thumbnail_token(&self) -> u64 {
         self.thumbnail_token
+    }
+    pub fn ocr_token(&self) -> u64 {
+        self.ocr_token
     }
     pub fn same_file(&self, other: &Self) -> bool {
         self.id == other.id

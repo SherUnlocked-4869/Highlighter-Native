@@ -166,12 +166,19 @@ fn gallery_matches_full_scan_after_changes_and_pruning() {
         ocr.extend(original.file.modified.to_le_bytes());
         ocr.extend(3u32.to_le_bytes());
         ocr.extend(b"abc");
-        fs::write(target.with_extension("ocr"), ocr).unwrap();
+        fs::write(target.with_extension("ocr"), &ocr).unwrap();
         let tagged = compare(&mut home);
         assert_eq!(tagged[0].tags, ["标签", "测试"]);
         assert_eq!(tagged[0].ocr, Ocr::Done(3));
         assert!(tagged[0].matches_ocr("abc"));
         assert_eq!(tagged[0].thumbnail_token(), original.thumbnail_token());
+        ocr[24..].copy_from_slice(b"xyz");
+        fs::write(target.with_extension("ocr"), ocr).unwrap();
+        let updated = live(&mut home);
+        assert_ne!(updated[0].ocr_token(), tagged[0].ocr_token());
+        assert!(updated[0].matches_ocr("xyz"));
+        assert_eq!(updated[1].ocr_token(), tagged[1].ocr_token());
+        assert_eq!(updated[0].thumbnail_token(), tagged[0].thumbnail_token());
         fs::write(version(&target, 2), &sample.1).unwrap();
         fs::write(version(&target, 4), b"damaged").unwrap();
         fs::copy(
