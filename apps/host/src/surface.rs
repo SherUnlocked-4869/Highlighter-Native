@@ -1711,6 +1711,8 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         w: s.right - s.left,
         h: s.bottom - s.top,
     };
+    // Only a newly opened interactive canvas can authorize the sound below.
+    let shutter = shutter::prepare(quiet);
     let canvas = if whiteboard {
         // The whole physical display is the initial crop, including on a
         // monitor with a negative origin. Never grab the screen or pointer.
@@ -1750,7 +1752,9 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         };
         let window = show(owner, quiet, c);
         if !quiet && !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
-            shutter::play();
+            if let Some(shutter) = shutter {
+                shutter.play();
+            }
         } else if whiteboard {
             if CANVASES.with_borrow(|all| all.get(&window).is_some_and(|c| c.editor.whiteboard)) {
                 unsafe {
