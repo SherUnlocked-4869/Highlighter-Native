@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 #[path = "detail.rs"]
 mod detail;
+#[path = "heatmap.rs"]
+mod heatmap;
 #[path = "trend.rs"]
 mod trend;
 
@@ -692,8 +694,7 @@ impl Usage {
         if self.heat_view == HeatView::Hourly {
             let cells = self.daily.as_ref().map(|d| d.weekday_hours.clone()).unwrap_or_else(|| vec![WeekdayHour::default(); 168]);
             let max = cells.iter().map(|c| if self.include_cache { c.total } else { c.without_cache }).max().unwrap_or(0);
-            let focused = self.heat_focus.is_focused(w);
-            let selected_cell = self.heat_cursor.filter(|_| focused);
+            let selected_cell = self.active_heat_cell(w);
             let mut grid = div().id("usage-heat-hourly").role(Role::Group)
                 .aria_label(u("config.usage.dashboard.hour-grid"))
                 .track_focus(&self.heat_focus).tab_index(0)
@@ -710,6 +711,7 @@ impl Usage {
                         _ => return,
                     };
                     cx.stop_propagation();
+                    this.heat_hover = None;
                     this.heat_cursor = Some(next_weekday * 24 + next_hour);
                     cx.notify();
                 }))
@@ -721,10 +723,9 @@ impl Usage {
                     let index = weekday * 24 + hour;
                     let value = cells.get(index).map(|c| if self.include_cache { c.total } else { c.without_cache }).unwrap_or(0);
                     let level = if value == 0 || max == 0 { 0 } else { ((4.0 * (value as f64 / max as f64).sqrt()).ceil() as u8).clamp(1, 4) };
-                    let label = format!("{} {:02}:00 · {} · {}", weekday_label(weekday), hour, full(value), u("config.usage.heatmap.token-unit"));
-                    row = row.child(div().id(("usage-heat-hour", index)).aria_label(label).flex_1().min_w(px(5.)).h(px(12.)).rounded(px(2.))
-                        .bg(chart_heat_color(level))
-                        .when(selected_cell == Some(index), |d| d.border_1().border_color(ink())));
+                    let time = format!("{} {:02}:00", weekday_label(weekday), hour);
+                    row = row.child(self.heat_cell(index, selected_cell, level, time, value, None, cx)
+                        .flex_1().min_w(px(5.)).h(px(12.)));
                 }
                 grid = grid.child(row);
             }
@@ -742,20 +743,7 @@ impl Usage {
                 None => { body = body.child(div().text_size(px(12.)).text_color(muted()).child(u("config.usage.heatmap.empty"))); }
                 Some(heat) => {
                     if heat.active_days == 0 { body = body.child(div().text_size(px(12.)).text_color(muted()).child(u("config.usage.heatmap.empty"))); }
-                    let mut grid = div().id("usage-heat-yearly").flex().items_start().gap(px(2.)).overflow_x_scroll();
-                    let mut labels = div().flex().flex_col().gap(px(2.)).mr(px(2.));
-                    for weekday in 0..7 { labels = labels.child(div().h(px(8.)).text_size(px(9.)).text_color(muted()).child(weekday_label(weekday).chars().next().map(|c| c.to_string()).unwrap_or_default())); }
-                    grid = grid.child(labels);
-                    for week in &heat.weeks {
-                        let mut col = div().flex().flex_col().gap(px(2.));
-                        for cell in week {
-                            let level = cell.as_ref().map(|c| c.level).unwrap_or(0);
-                            let color = if cell.is_none() { chart_empty().alpha(0.35) } else { chart_heat_color(level) };
-                            col = col.child(div().size(px(8.)).rounded(px(2.)).bg(color));
-                        }
-                        grid = grid.child(col);
-                    }
-                    body = body.child(grid);
+                    body = body.child(self.year_grid(heat, w, cx));
                     let mut legend = div().flex().items_center().gap(px(3.)).text_size(px(10.5)).text_color(muted());
                     legend = legend.child(uf("config.usage.heatmap.active-days", &[("count", heat.active_days.to_string())])).child("·").child(u("config.usage.heatmap.less"));
                     for level in 0..5u8 { legend = legend.child(div().size(px(10.)).rounded(px(2.)).bg(chart_heat_color(level))); }

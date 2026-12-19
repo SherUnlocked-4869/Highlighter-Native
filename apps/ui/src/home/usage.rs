@@ -121,6 +121,9 @@ pub(super) struct Usage {
     trend_focus: FocusHandle,
     heat_focus: FocusHandle,
     heat_cursor: Option<usize>,
+    heat_hover: Option<usize>,
+    heat_scroll: gpui::ScrollHandle,
+    heat_drag: Option<f32>,
     expand_focus: FocusHandle,
     dialog_focus: FocusHandle,
     close_focus: FocusHandle,
@@ -218,7 +221,7 @@ impl Usage {
             trend_cursor: None,
             trend_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             heat_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            heat_cursor: None,
+            heat_cursor: None, heat_hover: None, heat_scroll: gpui::ScrollHandle::new(), heat_drag: None,
             expand_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             dialog_focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -323,6 +326,7 @@ impl Usage {
         };
         self.trend_hover = None;
         self.trend_cursor = None;
+        self.heat_hover = None;
         self.hourly_generation = self.hourly_generation.wrapping_add(1);
         self.hit = None;
         let data = match store.load() {
@@ -430,6 +434,8 @@ impl Usage {
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.heat_drag = None;
+        self.heat_hover = None;
         self.price_receipt.clear();
         self.waiting = Default::default();
         self.trail.clear();
@@ -628,7 +634,12 @@ impl Usage {
     fn set_heat_view(&mut self, view: HeatView, cx: &mut Context<Self>) {
         if self.heat_view == view { return; }
         self.heat_view = view;
+        self.heat_cursor = None;
+        self.heat_drag = None;
         self.reload_queries(cx);
+        if view == HeatView::Yearly && let Some(heat) = &self.heatmap {
+            self.heat_scroll.scroll_to_item(heat.weeks.len().saturating_sub(1));
+        }
         cx.notify();
     }
 
