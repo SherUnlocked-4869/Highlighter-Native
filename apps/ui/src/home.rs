@@ -996,8 +996,9 @@ impl Home {
             2 => self.clipboard_page(box_, cx),
             3 => self.capture_page(box_, cx),
             4 => box_
-                .child(self.module_row(1, cx))
-                .child(self.module_row(2, cx))
+                .child(div().flex().gap_2().w_full()
+                    .child(self.module_row(1, cx).min_w_0().flex_1())
+                    .child(self.module_row(2, cx).min_w_0().flex_1()))
                 .child(div().children(self.models.iter().cloned())),
             7 => self.general_page(box_, cx),
             STARTUP_PAGE => self.startup_page(box_, cx),

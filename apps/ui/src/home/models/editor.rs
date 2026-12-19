@@ -22,109 +22,80 @@ fn headers(text: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(headers)
 }
 
-fn defaults(url: &str) -> &'static [(&'static str, &'static str)] {
-    let url = url.to_ascii_lowercase();
-    if url.contains("deepseek") {
-        &[("deepseek-v4-flash", "DeepSeek V4 Flash")]
-    } else if url.contains("openai.com") || url.contains("api.openai") {
-        &[
-            ("gpt-4o-mini", "GPT-4o mini"),
-            ("gpt-4o", "GPT-4o"),
-            ("gpt-4.1", "GPT-4.1"),
-        ]
-    } else {
-        &[]
-    }
-}
-
-impl Card {
-    pub(super) fn status(&self, cx: &App) -> (&'static str, u32) {
-        let (enabled, url, key, any) = match &self.editor {
-            Some(editor) => {
-                let url = value(&editor.url, cx);
-                let retained =
-                    self.base.has_api_key && normalized(url) == normalized(&self.base.base_url);
-                (
-                    editor.enabled,
-                    url,
-                    retained || !value(&editor.key, cx).is_empty(),
-                    editor
-                        .models
-                        .iter()
-                        .any(|row| !value(&row.id, cx).is_empty()),
-                )
-            }
-            None => (
-                self.base.enabled,
-                self.base.base_url.as_str(),
-                self.base.has_api_key,
-                !self.base.models.is_empty(),
-            ),
-        };
-        if !enabled {
-            ("已停用", 0x98a4b3)
-        } else if url.is_empty() || !any {
-            ("未完成配置", 0x98a4b3)
-        } else if !key && !ai::endpoint(url).is_ok_and(|url| ai::local(&url)) {
-            ("未配置 API 密钥", 0xcb8524)
-        } else {
-            ("已启用", 0x199361)
-        }
-    }
-}
-
-struct ModelRow {
-    id: Field,
-    name: Field,
-    capabilities: ai::ModelCapabilities,
-    vision: FocusHandle,
-    details: bool,
-}
-impl ModelRow {
-    fn new(model: &Model, w: &mut Window, cx: &mut Context<Models>) -> Self {
-        let id = field("模型 ID", "模型 ID", &model.id, w, cx);
-        let name = field("模型显示名称", "显示名称", &model.name, w, cx);
-        for input in [&id, &name] {
-            cx.observe(input, |_, _, cx| cx.notify()).detach();
-        }
-        Self {
-            id,
-            name,
-            capabilities: model.capabilities.clone(),
-            vision: cx.focus_handle().tab_stop(true),
-            details: false,
-        }
-    }
-    fn read(&self, cx: &App) -> Model {
-        let id = value(&self.id, cx);
-        let name = value(&self.name, cx);
-        Model {
-            id: id.to_owned(),
-            name: if name.is_empty() { id } else { name }.to_owned(),
-            capabilities: self.capabilities.clone(),
-        }
-    }
-}
-
+use detail::Detail;
 pub(super) struct Editor {
-    pub(super) name: Field,
-    pub(super) url: Field,
-    pub(super) key: Field,
+    pub name: Field,
+    pub url: Field,
+    pub key: Field,
     headers: Field,
-    enabled: bool,
+    timeout: Field,
+    path: Field,
+    list_path: Field,
+    stream: usize,
+    pub enabled: bool,
     protocol: usize,
     advanced: bool,
-    models: Vec<ModelRow>,
-    selected: String,
-    pending: Option<bool>,
-    pub(super) models_verified: bool,
-    preset_id: String,
-    pub(super) feedback: String,
+    clear: bool,
+    visible: bool,
+    rename: bool,
+    pub models: Vec<Model>,
+    // Keep the saved identity across ID edits, prepended imports and deletions.
+    origins: Vec<Option<String>>,
+    scroll: gpui::ScrollHandle,
+    _url_blur: gpui::Subscription,
+    pub detail: Option<Detail>,
+    pub models_verified: bool,
+    pending: Option<usize>,
+    pub feedback: String,
+}
+
+fn key_field(has_key: bool, w: &mut Window, cx: &mut Context<Models>) -> Field {
+    let key = field(
+        "API 密钥",
+        if has_key {
+            "已配置——输入新值可替换"
+        } else {
+            "API Key"
+        },
+        "",
+        w,
+        cx,
+    );
+    key.update(cx, |f, _| f.set_password(true));
+    key
+}
+
+fn split_endpoint(raw: &str) -> (&str, Option<usize>) {
+    let base = raw.trim_end_matches('/');
+    for (suffix, protocol) in [
+        ("/chat/completions", Some(0)),
+        ("/responses", Some(1)),
+        ("/models", None),
+    ] {
+        if let Some(prefix) = base.strip_suffix(suffix)
+            && !prefix.ends_with(":/")
+        {
+            return (prefix, protocol);
+        }
+    }
+    (base, None)
 }
 
 impl Editor {
-    pub(super) fn new(base: &Provider, w: &mut Window, cx: &mut Context<Models>) -> Self {
-        let name = field("显示名称", "例如：DeepSeek", &base.name, w, cx);
+    pub fn new(base: &Provider, w: &mut Window, cx: &mut Context<Models>) -> Self {
+        let headers = field(
+            "自定义请求头",
+            "X-Title: Highlighter",
+            &base
+                .headers
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            w,
+            cx,
+        );
+        headers.update(cx, |f, _| f.multiline(3));
         let url = field(
             "API 地址",
             "https://api.example.com/v1",
@@ -132,52 +103,65 @@ impl Editor {
             w,
             cx,
         );
-        let key = field(
-            "API 密钥",
-            if base.has_api_key {
-                "已配置——输入新值可替换"
-            } else {
-                "sk-…"
-            },
-            "",
-            w,
-            cx,
-        );
-        key.update(cx, |f, _| f.set_password(true));
-        let text = base
-            .headers
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let headers = field("自定义请求头", "X-Title: Highlighter", &text, w, cx);
-        headers.update(cx, |f, _| f.multiline(3));
-        for input in [&name, &url, &key] {
-            cx.observe(input, |_, _, cx| cx.notify()).detach();
-        }
+        let token = url.entity_id();
+        let url_blur = cx.on_blur(&url.focus_handle(cx), w, move |this, w, cx| {
+            let Some(e) = this
+                .cards
+                .iter_mut()
+                .filter_map(|c| c.editor.as_mut())
+                .find(|e| e.url.entity_id() == token)
+            else {
+                return;
+            };
+            let raw = value(&e.url, cx);
+            let (prefix, protocol) = split_endpoint(raw);
+            if prefix != raw && ai::endpoint(prefix).is_ok() {
+                if let Some(index) = protocol {
+                    e.protocol = index;
+                }
+                set_text(&e.url, &prefix.to_owned(), w, cx);
+                cx.notify();
+            }
+        });
+        let c = &base.connection;
         Self {
-            name,
+            name: field("显示名称", "显示名称", &base.name, w, cx),
             url,
-            key,
+            key: key_field(base.has_api_key, w, cx),
             headers,
+            timeout: field(
+                "请求超时",
+                "系统默认",
+                &c.timeout_secs.map(|s| s.to_string()).unwrap_or_default(),
+                w,
+                cx,
+            ),
+            path: field("请求路径", "/chat/completions", &c.request_path, w, cx),
+            list_path: field("模型列表路径", "/models", &c.models_path, w, cx),
+            stream: match c.streaming {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
             enabled: base.enabled,
             protocol: usize::from(base.protocol == PROTOCOLS[1].0),
             advanced: false,
-            models: base
-                .models
-                .iter()
-                .map(|model| ModelRow::new(model, w, cx))
-                .collect(),
-            selected: String::new(),
-            pending: None,
+            clear: false,
+            visible: false,
+            rename: false,
+            models: base.models.clone(),
+            origins: base.models.iter().map(|m| Some(m.id.clone())).collect(),
+            scroll: gpui::ScrollHandle::new(),
+            _url_blur: url_blur,
             models_verified: base.models_verified,
-            preset_id: base.preset_id.clone(),
+            detail: base.models.first().map(|m| Detail::new(0, m, w, cx)),
+            pending: None,
             feedback: String::new(),
         }
     }
-    pub(super) fn read(&self, base: &Provider, cx: &App) -> Result<Provider, String> {
+    pub fn read(&self, base: &Provider, cx: &App) -> Result<Provider, String> {
         let name = value(&self.name, cx);
-        let url = value(&self.url, cx);
+        let (url, protocol) = split_endpoint(value(&self.url, cx));
         let key = value(&self.key, cx);
         if name.is_empty() {
             return Err("供应商显示名称不能为空".into());
@@ -185,585 +169,720 @@ impl Editor {
         if url.is_empty() {
             return Err("API 地址不能为空".into());
         }
-        if name.chars().count() > 100 || url.len() > 2048 || key.chars().count() > 512 {
+        if name.chars().count() > 100 || url.len() > 2048 || key.len() > 512 {
             return Err("请将名称、API 地址和密钥分别限制在 100、2048、512 个字符以内".into());
         }
         let base_url = normalized(url)?;
         let same = normalized(&base.base_url).as_ref() == Ok(&base_url);
-        if base.has_api_key && !same && key.is_empty() {
+        if base.has_api_key && !same && key.is_empty() && !self.clear {
             return Err("API 地址已更改，请重新输入 API 密钥".into());
         }
+        let connection = ai::Connection {
+            streaming: match self.stream {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            },
+            request_path: value(&self.path, cx).to_owned(),
+            models_path: value(&self.list_path, cx).to_owned(),
+            timeout_secs: match value(&self.timeout, cx) {
+                "" => None,
+                n => Some(n.parse().map_err(|_| "超时请填写 1 至 600 秒")?),
+            },
+        };
+        connection.validate()?;
+        let mut models = self.models.clone();
+        if let Some(d) = &self.detail {
+            models[d.index] = d.read(cx)?;
+        }
         let mut ids = HashSet::new();
-        let mut models = Vec::new();
-        for row in &self.models {
-            let model = row.read(cx);
-            if model.id.is_empty() {
-                if !model.name.is_empty() {
-                    return Err("模型 ID 不能为空".into());
-                }
-                continue;
-            }
-            if !ids.insert(model.id.clone()) {
+        for m in &models {
+            if !ids.insert(&m.id) {
                 return Err(platform_win::tr_format!(
                     "模型 ID 重复：{}",
-                    "Duplicate model ID · {}",
+                    "Duplicate model ID: {}",
                     "模型 ID 重複：{}",
-                    model.id
+                    m.id
                 ));
             }
-            models.push(model);
         }
+        let protocol = PROTOCOLS[protocol.unwrap_or(self.protocol)].0;
         Ok(Provider {
             id: base.id.clone(),
-            preset_id: self.preset_id.clone(),
-            models_verified: !self.preset_id.is_empty()
-                && self.models_verified
-                && same
-                && base.protocol == PROTOCOLS[self.protocol].0,
+            preset_id: base.preset_id.clone(),
+            models_verified: self.models_verified && same && base.protocol == protocol,
             name: name.to_owned(),
             base_url,
-            protocol: PROTOCOLS[self.protocol].0.to_owned(),
+            protocol: protocol.into(),
             enabled: self.enabled,
             api_key: String::new(),
-            has_api_key: base.has_api_key && same,
+            has_api_key: base.has_api_key && same && !self.clear,
+            clear_key: self.clear && key.is_empty(),
+            connection,
             headers: headers(value(&self.headers, cx))?,
             models,
         })
     }
-
-    pub(super) fn has_rows(&self) -> bool { !self.models.is_empty() }
-
-    pub(super) fn reveal(&mut self, target: &str, w: &mut Window, cx: &mut Context<Models>) {
-        let field = match target {
+    pub fn has_rows(&self) -> bool {
+        !self.models.is_empty()
+    }
+    pub fn follow_renames(&self, provider: &Provider, assignments: &mut [Assignment]) {
+        for a in assignments
+            .iter_mut()
+            .filter(|a| a.provider_id == provider.id)
+        {
+            if let Some(index) = self
+                .origins
+                .iter()
+                .position(|id| id.as_ref() == Some(&a.model))
+                && let Some(m) = provider.models.get(index)
+            {
+                a.model.clone_from(&m.id);
+            }
+        }
+    }
+    pub fn reveal(&mut self, target: &str, w: &mut Window, cx: &mut Context<Models>) {
+        let input = match target {
             "API 地址" => Some(&self.url),
             "API 密钥" => Some(&self.key),
             "自定义请求头" => {
                 self.advanced = true;
                 Some(&self.headers)
             }
-            "模型 ID" => self.models.first().map(|m| &m.id),
-            "支持图像输入" => {
-                if let Some(model) = self.models.first() { w.focus(&model.vision, cx); }
-                None
+            "请求超时" => {
+                self.advanced = true;
+                Some(&self.timeout)
+            }
+            "请求路径" => {
+                self.advanced = true;
+                Some(&self.path)
+            }
+            "模型列表路径" => {
+                self.advanced = true;
+                Some(&self.list_path)
             }
             _ => None,
         };
-        if let Some(field) = field { w.focus(&field.focus_handle(cx), cx); }
+        if let Some(f) = input {
+            w.focus(&f.focus_handle(cx), cx);
+        } else if let Some(m) = self.models.first() {
+            let d = self.detail.get_or_insert_with(|| Detail::new(0, m, w, cx));
+            d.focus(target, w, cx);
+        }
     }
-
-    pub(super) fn ids(&self, cx: &App) -> HashSet<String> {
+    pub fn ids(&self, cx: &App) -> HashSet<String> {
         self.models
             .iter()
-            .map(|row| value(&row.id, cx))
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
+            .enumerate()
+            .map(|(j, m)| {
+                self.detail
+                    .as_ref()
+                    .filter(|d| d.index == j)
+                    .map_or_else(|| m.id.clone(), |d| value(&d.id, cx).to_owned())
+            })
             .collect()
     }
-    pub(super) fn append(
+    pub(super) fn flush(&mut self, cx: &App) -> bool {
+        if let Some(d) = &self.detail {
+            match d.read(cx) {
+                Ok(m)
+                    if !self
+                        .models
+                        .iter()
+                        .enumerate()
+                        .any(|(i, item)| i != d.index && item.id == m.id) =>
+                {
+                    self.models[d.index] = m
+                }
+                Ok(_) => {
+                    self.feedback = "模型 ID 重复".into();
+                    return false;
+                }
+                Err(error) => {
+                    self.feedback = error;
+                    return false;
+                }
+            }
+        }
+        self.detail = None;
+        self.feedback.clear();
+        true
+    }
+    pub fn expand(&mut self, index: usize, w: &mut Window, cx: &mut Context<Models>) {
+        if self.flush(cx) {
+            self.detail = self.models.get(index).map(|m| Detail::new(index, m, w, cx));
+            if self.detail.is_some() {
+                self.scroll.scroll_to_top_of_item(index);
+            }
+        }
+    }
+    pub fn append(
         &mut self,
         models: impl IntoIterator<Item = Model>,
         w: &mut Window,
         cx: &mut Context<Models>,
     ) {
-        self.models
-            .retain(|row| !value(&row.id, cx).is_empty() || !value(&row.name, cx).is_empty());
+        if !self.flush(cx) {
+            return;
+        }
         let mut existing = self.ids(cx);
         let count = self.models.len();
-        for model in models {
-            if self.models.len() == MAX_MODELS {
-                break;
-            }
-            if existing.insert(model.id.clone()) {
-                self.models.push(ModelRow::new(&model, w, cx));
-            }
-        }
+        let added: Vec<_> = models
+            .into_iter()
+            .filter(|m| existing.insert(m.id.clone()))
+            .take(MAX_MODELS.saturating_sub(count))
+            .collect();
+        let n = added.len();
+        self.origins.splice(0..0, std::iter::repeat_n(None, n));
+        self.models.splice(0..0, added);
+        self.expand(0, w, cx);
         self.feedback = if count == MAX_MODELS {
             FULL.into()
-        } else if count == self.models.len() {
+        } else if n == 0 {
             "没有新的模型可导入".into()
         } else {
             platform_win::tr_format!(
-                "已导入 {} 个模型",
-                "Imported {} models",
-                "已匯入 {} 個模型",
-                self.models.len() - count
+                "已导入 {n} 个模型",
+                "Imported {n} models",
+                "已匯入 {n} 個模型"
             )
         };
     }
 
-    fn model_row(
+    fn connection(
         &self,
         i: usize,
-        j: usize,
-        row: &ModelRow,
+        preset: Option<&'static presets::Preset>,
         hit: Option<&search::Highlight>,
-        cx: &mut Context<Models>,
-    ) -> Stateful<Div> {
-        let mut view = stack().id(("model-row", j)).child(
-            line()
-                .child(search::mark(hit, &["模型 ID"], textbox(&row.id)))
-                .child(textbox(&row.name))
-                .child(
-                    control("details", if row.details { "⌄" } else { "›" }, false)
-                        .aria_label(if row.details {
-                            tr("收起模型详情")
-                        } else {
-                            tr("展开模型详情")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let row = &mut this.editor(i).models[j];
-                            row.details = !row.details;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    control("remove", "×", false)
-                        .aria_label(tr("删除模型"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let editor = this.editor(i);
-                            if editor.models.len() == 1
-                                && !value(&editor.models[0].id, cx).is_empty()
-                            {
-                                editor.feedback = "每个供应商至少保留一个模型".into();
-                            } else {
-                                editor.models.remove(j);
-                                editor.feedback.clear();
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
-        if row.details {
-            let details = [
-                ("模型 ID", value(&row.id, cx)),
-                ("显示名称", value(&row.name, cx)),
-                ("所属供应商", value(&self.name, cx)),
-                ("API 协议", PROTOCOLS[self.protocol].0),
-                ("API 地址", value(&self.url, cx)),
-            ];
-            view = view.child(enter(
-                stack()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(0xf5f8fb))
-                    .children(details.map(|(k, v)| {
-                        line().child(note(k).w(px(92.))).child(
-                            bold(if v.is_empty() { tr("未填写") } else { v }.to_owned())
-                                .min_w_0()
-                                .text_ellipsis(),
-                        )
-                    })),
-                "model-details-in", Effect::Section,
-            ));
-        }
-        view.child(
-            search::mark(hit, &["支持图像输入"], line())
-                .child(note("支持图像输入").w(px(92.)))
-                .child(
-                    switch("model-vision", "支持图像输入", row.capabilities.vision)
-                        .flex_none()
-                        .track_focus(&row.vision)
-                        .focus_visible(|s| s.border_1().border_color(rgb(0x155fb0)))
-                        .on_key_down(cx.listener(
-                            move |this, event: &KeyDownEvent, _, cx| {
-                                if matches!(
-                                    event.keystroke.key.as_str(),
-                                    "space" | "enter"
-                                ) && !event.keystroke.modifiers.modified()
-                                    && !event.is_held
-                                {
-                                    this.toggle_vision(i, j, cx);
-                                    cx.stop_propagation();
-                                }
-                            },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_vision(i, j, cx);
-                        })),
-                )
-                .child(
-                    note(
-                        "勾选后可用「图片转 Markdown / HTML」，需供应商支持多模态输入",
-                    )
-                    .flex_1()
-                    .min_w_0(),
-                ),
-        )
-    }
-
-    pub(super) fn view(
-        &self,
-        i: usize,
-        hit: Option<&search::Highlight>,
-        picker: &crate::home::Picker,
+        picker: &Picker,
+        narrow: bool,
         cx: &mut Context<Models>,
     ) -> Div {
-        let enabled = ["启用", "停用"];
-        let expanded = self.advanced;
-        let restore = plans::get(&self.preset_id)
-            .map(|plan| plan.fallback)
-            .unwrap_or_else(|| defaults(value(&self.url, cx)));
-        let models: Vec<_> = self
-            .models
-            .iter()
-            .map(|row| row.read(cx))
-            .filter(|m| !m.id.is_empty())
-            .collect();
-        let selected = models
-            .iter()
-            .position(|m| m.id == self.selected)
-            .unwrap_or(0);
-        let count = models.len();
-        let choices: Vec<_> = models
-            .iter()
-            .map(|m| {
-                if m.name == m.id {
-                    m.id.clone()
-                } else {
-                    format!("{} · {}", m.name, m.id)
-                }
-            })
-            .collect();
-        let model_ids: Vec<String> = models.iter().map(|model| model.id.clone()).collect();
-        let test_caption = choices
-            .get(selected)
-            .cloned()
-            .unwrap_or_else(|| tr("请先获取或手动添加模型").to_owned());
-        let mut view = stack()
-            .border_t_1()
-            .border_color(rgb(0xe1e7ee))
-            .p(px(14.))
-            .child(
+        let mut content = panel().p_3();
+        if let Some(p) = preset.filter(|p| p.id == "qwen") {
+            let region = if value(&self.url, cx) == p.url {
+                0
+            } else if value(&self.url, cx) == presets::SINGAPORE {
+                1
+            } else {
+                2
+            };
+            content = content.child(
                 line()
-                    .child(bold("连接设置").flex_1())
-                    .child(picker.button(
-                        format!("provider-enabled-{i}"),
-                        tr("启用状态").to_owned(),
-                        tr(enabled[usize::from(!self.enabled)]).to_owned(),
-                        108.,
-                        true,
-                        Some(usize::from(!self.enabled).to_string()),
-                        move || {
-                            enabled
-                                .iter()
-                                .enumerate()
-                                .map(|(index, label)| {
-                                    (Some(index.to_string()), tr(*label).to_owned())
-                                })
-                                .collect()
-                        },
-                        move |this, key, _w, cx| {
-                            let Some(index) = key
-                                .and_then(|key| key.parse::<usize>().ok())
-                                .filter(|index| *index < enabled.len())
-                            else {
-                                return;
-                            };
+                    .flex_wrap()
+                    .child(note("服务地域").w(px(75.)))
+                    .child(choose(
+                        picker,
+                        "provider-region",
+                        "服务地域",
+                        &["北京", "新加坡", "自定义"],
+                        region,
+                        124.,
+                        move |this, k, w, cx| {
                             let e = this.editor(i);
-                            e.enabled = index == 0;
-                            cx.notify();
+                            if k == 2 {
+                                w.focus(&e.url.focus_handle(cx), cx);
+                            } else {
+                                e.change_address(
+                                    if k == 0 { p.url } else { presets::SINGAPORE },
+                                    w,
+                                    cx,
+                                );
+                            }
                         },
                         cx,
                     ))
-                    .child(
-                        control("delete", "删除供应商", false)
-                            .text_color(rgb(0xc1363a))
-                            .on_click(cx.listener(move |this, _, w, cx| this.delete(i, w, cx))),
-                    ),
+                    .child(note("密钥需与地域一致").text_size(px(12.))),
+            );
+        }
+        let key = line()
+            .child(note("API 密钥").w(px(75.)))
+            .child(textbox(&self.key))
+            .child(
+                control(
+                    "key-mask",
+                    if self.visible { "隐藏" } else { "显示" },
+                    false,
+                )
+                .px_2()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let e = this.editor(i);
+                    e.visible = !e.visible;
+                    e.key.update(cx, |input, cx| {
+                        input.reveal_password(e.visible);
+                        cx.notify();
+                    });
+                    cx.notify();
+                })),
             )
-            .child(setting("显示名称", "", textbox(&self.name)))
-            .child(setting(
-                "API 地址",
-                "填写服务的基础地址，例如 https://api.example.com/v1。",
-                search::mark(hit, &["API 地址"], textbox(&self.url)),
-            ))
-            .child(setting(
-                "API 协议",
-                "",
-                search::mark(
-                    hit,
-                    &["API 协议"],
-                    picker.button(
-                        format!("provider-protocol-{i}"),
-                        tr("API 协议").to_owned(),
-                        PROTOCOLS[self.protocol].1.to_owned(),
-                        188.,
-                        true,
-                        Some(self.protocol.to_string()),
-                        || {
-                            PROTOCOLS
-                                .iter()
-                                .enumerate()
-                                .map(|(index, (_, label))| {
-                                    (Some(index.to_string()), (*label).to_owned())
-                                })
-                                .collect()
-                        },
-                        move |this, key, _w, cx| {
-                            let Some(index) = key
-                                .and_then(|key| key.parse::<usize>().ok())
-                                .filter(|index| *index < PROTOCOLS.len())
-                            else {
-                                return;
-                            };
+            .child(
+                control("clear-key", "清除", false)
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let e = this.editor(i);
+                        e.key = key_field(false, w, cx);
+                        e.pending = None;
+                        e.clear = true;
+                        e.visible = false;
+                        e.feedback = "保存后清除密钥，取消可恢复".into();
+                        cx.notify();
+                    })),
+            );
+        let url = line()
+            .flex_1()
+            .child(note("API 地址").w(px(75.)))
+            .child(textbox(&self.url))
+            .when_some(preset.filter(|p| !p.url.is_empty()), |v, p| {
+                v.child(
+                    control("url-default", "重置", false)
+                        .px_2()
+                        .aria_label(tr("恢复预设地址"))
+                        .on_click(cx.listener(move |this, _, w, cx| {
                             let e = this.editor(i);
-                            e.protocol = index;
+                            let target =
+                                if p.id == "qwen" && value(&e.url, cx) == presets::SINGAPORE {
+                                    presets::SINGAPORE
+                                } else {
+                                    p.url
+                                };
+                            e.change_address(target, w, cx);
+                            e.protocol = usize::from(p.id == "openai");
                             cx.notify();
-                        },
-                        cx,
-                    ),
-                ),
-            ))
-            .child(setting(
-                "API 密钥",
-                "本机服务未启用鉴权时可留空。",
-                search::mark(hit, &["API 密钥"], textbox(&self.key)),
-            ))
+                        })),
+                )
+            });
+        let protocols = choose(
+            picker,
+            "provider-protocol",
+            "API 协议",
+            &["Chat Completions", "Responses"],
+            self.protocol,
+            158.,
+            move |this, k, _, _| this.editor(i).protocol = k,
+            cx,
+        );
+        content = content
+            .child(search::mark(hit, &["API 密钥"], key))
+            .child(
+                (if narrow { stack() } else { line() })
+                    .child(search::mark(hit, &["API 地址"], url))
+                    .child(search::mark(
+                        hit,
+                        &["API 协议"],
+                        line().child(note("协议")).child(protocols),
+                    )),
+            )
             .child(
                 line()
                     .id("advanced")
                     .role(Role::Button)
                     .aria_label(tr("高级连接设置"))
+                    .aria_expanded(self.advanced)
+                    .tab_index(0)
                     .cursor_pointer()
-                    .child(icon(if expanded { "\u{e70d}" } else { "\u{e76c}" }).text_size(px(10.)))
+                    .child(motion::chevron(self.advanced, rgb(0x637486)))
                     .child(note("高级连接设置"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.editor(i).advanced = !expanded;
+                        let e = this.editor(i);
+                        e.advanced = !e.advanced;
                         cx.notify();
                     })),
             );
-        if expanded {
-            view = view.child(setting(
-                "自定义请求头",
-                "每行填写一组名称和值，最多 10 个。密钥请填在 API 密钥栏。",
-                search::mark(hit, &["自定义请求头"], textbox(&self.headers)),
-            ));
+        if self.advanced {
+            let item = |label: &'static str, f: &Field| {
+                search::mark(
+                    hit,
+                    &[label],
+                    line()
+                        .flex_1()
+                        .child(note(label).w(px(84.)))
+                        .child(textbox(f)),
+                )
+            };
+            let pair = || if narrow { stack() } else { line() };
+            let endpoint = match value(&self.path, cx) {
+                "" if self.protocol == 1 => "/responses",
+                "" => "/chat/completions",
+                p => p,
+            }
+            .to_owned();
+            content = content
+                .child(
+                    pair().child(item("请求超时", &self.timeout)).child(
+                        line()
+                            .child(note("秒"))
+                            .child(note("流式输出"))
+                            .child(choose(
+                                picker,
+                                "provider-stream",
+                                "流式输出",
+                                &["自动", "开启", "关闭"],
+                                self.stream,
+                                102.,
+                                move |this, k, _, _| this.editor(i).stream = k,
+                                cx,
+                            )),
+                    ),
+                )
+                .child(
+                    pair()
+                        .child(item("请求路径", &self.path))
+                        .child(item("模型列表路径", &self.list_path)),
+                )
+                .child(
+                    note(format!(
+                        "{}　{}{}",
+                        tr("请求预览"),
+                        value(&self.url, cx).trim_end_matches('/'),
+                        endpoint
+                    ))
+                    .text_ellipsis(),
+                )
+                .child(item("自定义请求头", &self.headers))
+                .child(
+                    note("每行填写一组名称和值，最多 10 个。密钥请填在 API 密钥栏。")
+                        .text_size(px(12.)),
+                );
         }
-        view.child(setting(
-            "连接测试模型",
-            "",
-            line()
-                .flex_1()
-                .child(picker.button(
-                    format!("provider-test-model-{i}"),
-                    tr("连接测试模型").to_owned(),
-                    test_caption,
-                    220.,
-                    !choices.is_empty(),
-                    Some(selected.to_string()),
-                    move || {
-                        choices
-                            .iter()
-                            .enumerate()
-                            .map(|(index, label)| (Some(index.to_string()), label.clone()))
-                            .collect()
-                    },
-                    move |this, key, _w, cx| {
-                        let Some(index) = key
-                            .and_then(|key| key.parse::<usize>().ok())
-                            .filter(|index| *index < model_ids.len())
-                        else {
-                            return;
-                        };
-                        this.editor(i).selected = model_ids[index].clone();
+        content
+    }
+    fn change_address(&mut self, url: &str, w: &mut Window, cx: &mut Context<Models>) {
+        if value(&self.url, cx) != url {
+            set_text(&self.url, url, w, cx);
+            self.key = key_field(false, w, cx);
+            self.pending = None;
+            self.visible = false;
+            self.feedback = "API 地址已更改，请重新输入 API 密钥".into();
+        }
+    }
+
+    pub fn view(
+        &self,
+        i: usize,
+        base: &Provider,
+        hit: Option<&search::Highlight>,
+        picker: &Picker,
+        narrow: bool,
+        cx: &mut Context<Models>,
+    ) -> Div {
+        let preset = presets::find(base);
+        let mut title = stack().gap(px(3.)).flex_1();
+        if self.rename {
+            title = title.child(line().child(textbox(&self.name)).child(
+                control("done-name", "确定", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.editor(i).rename = false;
+                    cx.notify();
+                })),
+            ));
+        } else {
+            title = title.child(
+                line()
+                    .child(
+                        bold(value(&self.name, cx).to_owned())
+                            .text_size(px(18.))
+                            .min_w_0()
+                            .text_ellipsis(),
+                    )
+                    .child(control("rename", "编辑", false).h(px(26.)).px_2().on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            let e = this.editor(i);
+                            e.rename = true;
+                            w.focus(&e.name.focus_handle(cx), cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        let mut links = line().flex_wrap();
+        if let Some(p) = preset {
+            for (label, url) in [("获取密钥", p.key), ("官方文档", p.site)] {
+                if !url.is_empty() {
+                    links = links.child(
+                        line()
+                            .id(label)
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label(tr(label))
+                            .gap(px(2.))
+                            .child(note(label).text_size(px(12.)).text_color(rgb(0x155fb0)))
+                            .child(
+                                icon("\u{e8a7}")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0x155fb0)),
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url))),
+                    );
+                }
+            }
+            if p.group == 4 {
+                links = links.child(plans::badge());
+            }
+            title = title.child(links);
+        }
+        let header = line()
+            .child(presets::badge(value(&self.name, cx)))
+            .child(title)
+            .child(note(if self.enabled {
+                "已启用"
+            } else {
+                "已停用"
+            }))
+            .child(
+                switch("provider-enabled", "启用状态", self.enabled).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let e = this.editor(i);
+                        e.enabled = !e.enabled;
                         cx.notify();
                     },
-                    cx,
-                ))
+                )),
+            )
+            .child(
+                control("delete", "删除", false)
+                    .aria_label(tr("删除供应商"))
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, w, cx| this.delete(i, w, cx))),
+            );
+        let mut actions = line()
+            .flex_wrap()
+            .child(bold("模型管理"))
+            .child(note(self.models.len().to_string()))
+            .child(div().flex_1());
+        if let Some(p) = preset.filter(|p| !p.models.is_empty()) {
+            actions = actions.child(control("recommended", "推荐模型", false).px_2().on_click(
+                cx.listener(move |this, _, w, cx| {
+                    let provider = this.cards[i].base.clone();
+                    this.import_dialog(provider, p.models().collect(), false, w, cx);
+                    cx.notify();
+                }),
+            ));
+        }
+        actions = actions
+            .child(
+                control(
+                    "fetch",
+                    if self.pending == Some(MAX_MODELS) {
+                        "获取中"
+                    } else {
+                        "获取模型"
+                    },
+                    false,
+                )
+                .px_2()
+                .on_click(cx.listener(move |this, _, w, cx| this.request(i, None, w, cx))),
+            )
+            .child(
+                control("add", "＋ 手动添加", false)
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, w, cx| this.manual(i, w, cx))),
+            );
+        let mut view = stack()
+            .flex_1()
+            .gap(px(12.))
+            .child(header)
+            .child(self.connection(i, preset, hit, picker, narrow, cx))
+            .child(search::mark(hit, &["模型目录"], actions));
+        if !self.feedback.is_empty() {
+            view = view.child(
+                note(platform_win::locale::tr_error(&self.feedback))
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(0xe3edf9)),
+            );
+        }
+        if self.models.is_empty() {
+            return view.child(panel().p_3().child(note("请先获取或手动添加模型")));
+        }
+        let mut list = panel()
+            .gap(px(0.))
+            .id(("provider-models", i))
+            .max_h(px(if narrow { 520. } else { 408. }))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        for (j, model) in self.models.iter().enumerate() {
+            let detail = self.detail.as_ref().filter(|d| d.index == j);
+            let draft = detail.and_then(|d| d.read(cx).ok());
+            let m = draft.as_ref().unwrap_or(model);
+            let open = detail.is_some();
+            let toggle = move |this: &mut Models,
+                               _: &gpui::ClickEvent,
+                               w: &mut Window,
+                               cx: &mut Context<Models>| {
+                let e = this.editor(i);
+                if open {
+                    e.flush(cx);
+                } else {
+                    e.expand(j, w, cx);
+                }
+                cx.notify();
+            };
+            let name = stack()
+                .id("edit-model-name")
+                .cursor_pointer()
+                .on_click(cx.listener(toggle))
+                .gap(px(0.))
+                .flex_1()
+                .child(bold(m.name.clone()).text_ellipsis())
+                .child(note(m.id.clone()).text_size(px(12.)).text_ellipsis());
+            let mut row = line()
+                .p_2()
+                .when(open, |v| v.bg(rgb(0xf5f9ff)))
+                .child(name)
+                .when(!narrow, |v| v.child(detail::tags(m)))
                 .child(
                     control(
-                        "connect",
-                        if self.pending == Some(false) {
+                        "test",
+                        if self.pending == Some(j) {
                             "测试中"
                         } else {
                             "测试"
                         },
                         false,
                     )
-                    .when(count == 0 || self.pending.is_some(), |v| v.opacity(0.5))
-                    .when(count != 0 && self.pending.is_none(), |v| {
-                        v.on_click(cx.listener(move |this, _, w, cx| this.request(i, false, w, cx)))
-                    }),
-                ),
-        ))
-        .child(
-            search::mark(hit, &["模型目录"], line())
-                .mt(px(8.))
-                .flex_wrap()
-                .child(
-                    stack()
-                        .flex_1()
-                        .gap(px(0.))
-                        .child(bold("模型目录"))
-                        .child(note(if count == 0 {
-                            tr("尚未配置模型").into()
-                        } else {
-                            platform_win::tr_format!(
-                                "{count} 个已添加模型",
-                                "{count} models added",
-                                "{count} 個已新增模型"
-                            )
-                        })),
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, w, cx| this.request(i, Some(j), w, cx))),
                 )
-                .when(!restore.is_empty(), |v| {
-                    v.child(
-                        control("defaults", "添加默认模型", false).on_click(cx.listener(
-                            move |this, _, w, cx| {
-                                this.editor(i).append(
-                                    restore.iter().map(|&(id, name)| Model {
-                                        id: id.into(),
-                                        name: name.into(),
-                                        ..Default::default()
-                                    }),
-                                    w,
-                                    cx,
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    )
-                })
                 .child(
-                    control(
-                        "fetch",
-                        if self.pending == Some(true) {
-                            "获取中"
-                        } else {
-                            "获取可用模型"
-                        },
-                        false,
-                    )
-                    .when(self.pending.is_some(), |v| v.tab_stop(false).cursor_default().opacity(0.5))
-                    .when(self.pending.is_none(), |v| {
-                        v.on_click(cx.listener(move |this, _, w, cx| this.request(i, true, w, cx)))
-                    }),
-                )
-                .child(control("add", "＋ 添加模型", false).on_click(cx.listener(
-                    move |this, _, w, cx| {
-                        let e = this.editor(i);
-                        if e.models.len() >= MAX_MODELS {
-                            e.feedback = FULL.into();
-                        } else {
-                            let row = ModelRow::new(&Model::default(), w, cx);
-                            w.focus(&row.id.focus_handle(cx), cx);
-                            e.models.push(row);
-                            e.feedback.clear();
-                        }
-                        cx.notify();
-                    },
-                ))),
-        )
-        .when(!self.feedback.is_empty(), |v| {
-            v.child(
-                note(platform_win::locale::tr_error(&self.feedback))
-                    .bg(rgb(0xeaf3ff))
-                    .p_2()
-                    .rounded_md(),
-            )
-        })
-        .children(
-            self.models
-                .iter()
-                .enumerate()
-                .map(|(j, m)| self.model_row(i, j, m, hit.filter(|_| j == 0), cx)),
-        )
+                    control("edit", if open { "收起" } else { "编辑" }, open)
+                        .px_2()
+                        .on_click(cx.listener(toggle)),
+                );
+            row = row.child(
+                control("remove", "×", false)
+                    .aria_label(tr("删除模型"))
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, w, cx| this.remove_model(i, j, w, cx))),
+            );
+            let mut block = stack()
+                .id(("model-row", j))
+                .gap(px(0.))
+                .when(j > 0, |v| v.border_t_1().border_color(rgb(0xe0e6ee)))
+                .child(row);
+            if narrow {
+                block = block.child(detail::tags(m).px_2().pb_2());
+            }
+            if let Some(d) = detail {
+                block = block.child(enter(
+                    d.view(i, &value(&self.url, cx).to_owned(), hit, picker, narrow, cx),
+                    ("model-detail", j),
+                    Effect::Section,
+                ));
+            }
+            list = list.child(block);
+        }
+        view.child(list)
     }
-}
-
-fn setting(label: &'static str, hint: &'static str, content: impl IntoElement) -> Div {
-    line()
-        .child(
-            stack()
-                .w(gpui::relative(0.34))
-                .gap(px(2.))
-                .child(bold(label))
-                .when(!hint.is_empty(), |d| d.child(note(hint))),
-        )
-        .child(content)
 }
 
 impl Models {
-    fn toggle_vision(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
-        let row = &mut self.editor(i).models[j];
-        row.capabilities.vision = !row.capabilities.vision;
-        cx.notify();
+    fn remove_model(&mut self, i: usize, j: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let e = self.editor(i);
+        let token = e.key.entity_id();
+        let model = e.models[j].clone();
+        let confirm = w.prompt(
+            gpui::PromptLevel::Warning,
+            tr("删除模型"),
+            Some(&model.id),
+            &[tr("删除"), tr("取消")],
+            cx,
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(0) = confirm.await {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    let Some(e) = this
+                        .cards
+                        .get_mut(i)
+                        .and_then(|c| c.editor.as_mut())
+                        .filter(|e| e.key.entity_id() == token && e.models.get(j) == Some(&model))
+                    else {
+                        return;
+                    };
+                    e.models.remove(j);
+                    e.origins.remove(j);
+                    if let Some(d) = &mut e.detail {
+                        if d.index == j {
+                            e.detail = None;
+                        } else if d.index > j {
+                            d.index -= 1;
+                        }
+                    }
+                    e.feedback.clear();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
-
-    fn editor(&mut self, index: usize) -> &mut Editor {
-        self.cards[index].editor.as_mut().expect("open editor")
-    }
-
-    // Only the two explicit connection buttons dispatch network work.
-    fn request(&mut self, i: usize, fetch: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn request(&mut self, i: usize, test: Option<usize>, w: &mut Window, cx: &mut Context<Models>) {
         if self.editor(i).pending.is_some() {
             return;
         }
         let mut provider = match self.cards[i].read(cx) {
             Ok(p) => p,
-            Err(msg) => {
-                self.editor(i).feedback = msg;
+            Err(error) => {
+                self.editor(i).feedback = error;
                 cx.notify();
                 return;
             }
         };
-        if !fetch && provider.models.is_empty() {
-            self.editor(i).feedback = "请先获取或手动添加模型".into();
-            cx.notify();
-            return;
-        }
-        let editor = self.editor(i);
-        let selected = editor.selected.clone();
-        let token = editor.key.entity_id();
-        provider.api_key = value(&editor.key, cx).to_owned();
-        editor.pending = Some(fetch);
-        editor.feedback.clear();
+        let e = self.editor(i);
+        let token = e.key.entity_id();
+        provider.api_key = value(&e.key, cx).to_owned();
+        e.pending = Some(test.unwrap_or(MAX_MODELS));
+        e.feedback.clear();
         cx.notify();
         let task = cx.background_spawn(async move {
-            let result = if fetch {
-                ai::fetch_models(&provider)
+            let start = std::time::Instant::now();
+            let result = if let Some(j) = test {
+                provider.models.swap(0, j);
+                let result = ai::connect(&provider).map(|_| Vec::new());
+                provider.models.swap(0, j);
+                result
             } else {
-                let index = provider
-                    .models
-                    .iter()
-                    .position(|m| m.id == selected)
-                    .unwrap_or(0);
-                provider.models.swap(0, index);
-                let answer = ai::connect(&provider).map(|_| Vec::new());
-                provider.models.swap(0, index);
-                answer
+                ai::fetch_models(&provider)
             };
             let key = zeroize::Zeroizing::new(std::mem::take(&mut provider.api_key));
-            (provider, key, selected, result)
+            (provider, key, result, start.elapsed().as_millis())
         });
         cx.spawn_in(w, async move |this, cx| {
-            let (provider, key, selected, result) = task.await;
+            let (provider, key, result, ms) = task.await;
             let _ = this.update_in(cx, |this, w, cx| {
                 let Some(card) = this.cards.iter_mut().find(|c| c.base.id == provider.id) else {
                     return;
                 };
-                let Some(editor) = card.editor.as_mut().filter(|e| e.key.entity_id() == token)
-                else {
+                let Some(e) = card.editor.as_mut() else {
                     return;
                 };
-                editor.pending = None;
+                if e.pending.is_none() || e.key.entity_id() != token {
+                    return;
+                }
+                e.pending = None;
                 cx.notify();
                 if !card.expanded
                     || this.features.is_some()
                     || this.parameters.is_some()
                     || this.dialog.is_some()
-                    || editor.selected != selected
-                    || value(&editor.key, cx) != key.as_str()
-                    || editor.read(&card.base, cx).as_ref() != Ok(&provider)
+                    || value(&e.key, cx) != key.as_str()
+                    || e.read(&card.base, cx).as_ref() != Ok(&provider)
                 {
                     return;
                 }
                 match result {
-                    Err(msg) => editor.feedback = msg,
-                    Ok(_) if !fetch => editor.feedback = "连接成功".into(),
-                    Ok(models) if models.is_empty() => {
-                        editor.feedback = "未获取到模型，已保留当前模型目录".into()
+                    Err(error) => e.feedback = error,
+                    Ok(_) if test.is_some() => {
+                        let m = &provider.models[test.unwrap()];
+                        e.feedback = format!("{} · {} · {ms} ms", m.name, tr("连接成功"));
                     }
-                    Ok(models) => this.import_dialog(provider, models, w, cx),
+                    Ok(models) if models.is_empty() => {
+                        e.feedback = "未获取到模型，已保留当前模型目录".into()
+                    }
+                    Ok(mut models) => {
+                        for model in &mut models {
+                            model.capabilities =
+                                presets::recommended(&provider.base_url, &model.id);
+                        }
+                        this.import_dialog(provider, models, true, w, cx);
+                    }
                 }
             });
         })

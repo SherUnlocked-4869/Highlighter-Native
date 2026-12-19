@@ -2,7 +2,11 @@ use super::*;
 
 const FEATURES: [(&str, &str, &str); 5] = [
     ("chat", "默认对话模型", "用于图片理解，模型需支持图像输入"),
-    ("translation", "翻译模型", "未分配默认对话模型时，也是图片理解的候选模型"),
+    (
+        "translation",
+        "翻译模型",
+        "未分配默认对话模型时，也是图片理解的候选模型",
+    ),
     ("ocr-translate", "截图 OCR 翻译", "截图识别文字后调用翻译"),
     ("toolbar:translate", "划词翻译", "划词工具栏“翻译”按钮"),
     ("toolbar:explain", "划词解释", "划词工具栏“解释”按钮"),
@@ -100,7 +104,12 @@ pub(super) fn labels() -> Result<Vec<(String, Caption)>, String> {
 impl Models {
     pub(super) fn open_features(&mut self, cx: &App) -> Result<(), String> {
         let providers = self.providers(cx)?;
-        let previous = self.assignments.as_ref().unwrap_or(&self.saved.assignments);
+        let mut previous = self
+            .assignments
+            .as_ref()
+            .unwrap_or(&self.saved.assignments)
+            .clone();
+        self.follow_renames(&providers, &mut previous);
         let labels = labels()?;
         let rows = labels
             .iter()
@@ -154,6 +163,7 @@ impl Models {
             if !committed.zip(draft).is_some_and(|(p, d)| {
                 p.base_url == d.base_url
                     && p.protocol == d.protocol
+                    && p.connection.request_path == d.connection.request_path
                     && p.models.iter().any(|m| m.id == row.model)
             }) {
                 return Err("请先保存供应商配置，再保存功能模型".into());
@@ -293,7 +303,9 @@ impl Features {
                                 Some(row.model.clone()),
                                 move || model_options,
                                 move |this, key, _w, cx| {
-                                    let Some(model) = key.filter(|model| model_keys.contains(model)) else {
+                                    let Some(model) =
+                                        key.filter(|model| model_keys.contains(model))
+                                    else {
                                         return;
                                     };
                                     let rows = {

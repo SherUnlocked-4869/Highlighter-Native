@@ -4,8 +4,6 @@ use super::*;
 
 pub(super) struct Plan {
     pub id: &'static str,
-    pub name: &'static str,
-    pub tagline: &'static str,
     pub docs: &'static str,
     pub url: &'static str,
     pub fallback: &'static [(&'static str, &'static str)],
@@ -14,8 +12,6 @@ pub(super) struct Plan {
 pub(super) const PRESETS: &[Plan] = &[
     Plan {
         id: "opencode-go",
-        name: "Open Code Go",
-        tagline: "opencode 官方聚合套餐，多厂商模型",
         docs: "https://opencode.ai/v2/docs/console/go/",
         url: "https://opencode.ai/zen/go/v1",
         fallback: &[
@@ -30,16 +26,12 @@ pub(super) const PRESETS: &[Plan] = &[
     },
     Plan {
         id: "glm-coding-plan",
-        name: "GLM Coding Plan",
-        tagline: "智谱 coding 订阅，GLM-5.3 系列",
         docs: "https://docs.bigmodel.cn/cn/coding-plan/overview",
         url: "https://open.bigmodel.cn/api/coding/paas/v4",
         fallback: &[("glm-5.3", "GLM 5.3"), ("glm-5.3-flash", "GLM 5.3 Flash")],
     },
     Plan {
         id: "minimax-coding-plan",
-        name: "MiniMax Coding Plan",
-        tagline: "MiniMax coding 订阅，M3/M2.x 系列",
         docs: "https://platform.minimax.cn/docs/guides/text-generation",
         url: "https://api.minimax.cn/v1",
         fallback: &[

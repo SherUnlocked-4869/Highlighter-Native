@@ -1,4 +1,5 @@
 use super::*;
+use dialog::Dialog;
 
 struct Choice {
     feature: String,
@@ -50,17 +51,17 @@ impl Models {
             .collect();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
-        self.dialog = Some(Dialog::Plan(Wizard::Assign(Guide {
+        self.dialog = Some(Dialog::Plan(Guide {
             provider,
             rows,
             focus,
             error: String::new(),
             notice: self.notice.clone(),
-        })));
+        }));
     }
 
     fn apply_plan(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Plan(Wizard::Assign(guide))) = &mut self.dialog else {
+        let Some(Dialog::Plan(guide)) = &mut self.dialog else {
             return;
         };
         let choices: Vec<_> = guide
@@ -131,7 +132,10 @@ impl Guide {
             let model_options: Vec<(Option<String>, String)> = allowed_models
                 .iter()
                 .map(|index| {
-                    (Some(index.to_string()), self.provider.models[*index].name.clone())
+                    (
+                        Some(index.to_string()),
+                        self.provider.models[*index].name.clone(),
+                    )
                 })
                 .collect();
             let label = row
@@ -171,7 +175,7 @@ impl Guide {
                 .when(row.model.is_some(), |d| {
                     d.cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Dialog::Plan(Wizard::Assign(guide))) = &mut this.dialog {
+                            if let Some(Dialog::Plan(guide)) = &mut this.dialog {
                                 guide.rows[i].selected = !guide.rows[i].selected;
                                 cx.notify();
                             }
@@ -201,9 +205,7 @@ impl Guide {
                                     else {
                                         return;
                                     };
-                                    let Some(Dialog::Plan(Wizard::Assign(guide))) =
-                                        this.dialog.as_mut()
-                                    else {
+                                    let Some(Dialog::Plan(guide)) = this.dialog.as_mut() else {
                                         return;
                                     };
                                     let Some(row) = guide.rows.get_mut(i) else {
