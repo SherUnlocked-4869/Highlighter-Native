@@ -1,9 +1,11 @@
 //! Legacy PNGs are immutable version 1. New versions share the document
 //! stem; only a complete, atomically renamed PNG advances the visible head.
 use super::*;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use windows_sys::Win32::Foundation::GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    FileDispositionInfo, SetFileInformationByHandle,
 };
 
 const KEEP: u32 = 20;
@@ -95,7 +97,7 @@ impl Item {
 
     // A stale version-1 editor must not recreate version 2 after it has
     // already rotated out. Query only this document's version suffixes.
-    fn revisions(&self) -> Option<Vec<u32>> {
+    pub(super) fn revisions(&self) -> Option<Vec<u32>> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::{
             Foundation::{
@@ -152,7 +154,14 @@ impl Item {
     fn claim(&self, delete: bool) -> Option<(fs::File, Vec<u32>)> {
         let file = self.lock_png(delete)?;
         let versions = self.revisions()?;
-        if delete && versions.last().is_some_and(|&v| v > self.version) {
+        if delete
+            && !versions.iter().copied().eq(self
+                .previous
+                .iter()
+                .chain(std::iter::once(self))
+                .map(|i| i.version)
+                .filter(|&v| v > 1))
+        {
             return None;
         }
         Some((file, versions))
@@ -181,24 +190,16 @@ impl Item {
     }
 
     fn lock_png(&self, delete: bool) -> Option<fs::File> {
-        let path = self.original()?;
-        let share = if delete {
-            FILE_SHARE_READ | FILE_SHARE_DELETE
-        } else {
-            FILE_SHARE_READ
-        };
+        let path = self.path("png").ok()?;
         let file = fs::OpenOptions::new()
-            .read(true)
-            .write(delete)
-            .share_mode(share)
+            .access_mode(GENERIC_READ | if delete { DELETE } else { 0 })
+            .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&path)
             .ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file()
-            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || (meta.len(), meta.last_write_time()) != (self.bytes, self.modified)
-        {
+        #[cfg(test)]
+        tests::PROBES.update(|n| n + 1);
+        if Identity::read(&file, false).ok()? != (self.bytes, self.file) {
             return None;
         }
         Some(file)
@@ -207,7 +208,7 @@ impl Item {
     // V1 and the new head are already accounted for. For an upgraded
     // legacy or redacted document, a later flat PNG can be the immutable
     // base. Reserve its slot before considering older dependent versions.
-    fn trim(&self, versions: &[u32], anchor: u32) {
+    pub(super) fn trim(&self, versions: &[u32], anchor: u32) {
         let budget = (KEEP - 2) as usize;
         if versions.len() <= budget {
             return;
@@ -249,17 +250,53 @@ impl Item {
     }
 
     pub fn remove(&self) -> bool {
-        let Some(_claim) = self.claim(true) else {
+        let Some((head, _)) = self.claim(true) else {
             return false;
         };
-        // Keep the current version visible if removal of a previous one failed.
-        for revision in self.previous.iter().rev().chain(std::iter::once(self)) {
-            let Some(path) = revision.original() else {
-                return false;
-            };
-            if !remove_file(&path) {
+        // Claim every file in the confirmed snapshot before removing any.
+        // Delete by handle; a same-name replacement must never be targeted.
+        let Some(mut previous) = self
+            .previous
+            .iter()
+            .rev()
+            .map(|i| i.lock_png(true).map(|file| (i, file)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if self.previous.first().unwrap_or(self).version > 1
+            && !matches!(stamp(&self.folder.path.join(self.document_id()).with_extension("png")), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+        previous.push((self, head));
+        let mark = |file: &fs::File, delete| {
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
+            unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    (&raw const disposition).cast(),
+                    size_of_val(&disposition) as u32,
+                ) != 0
+            }
+        };
+        for (index, (_, file)) in previous.iter().enumerate() {
+            if !mark(file, true) {
+                for (_, earlier) in &previous[..index] {
+                    mark(earlier, false);
+                }
                 return false;
             }
+        }
+        for (revision, _) in &previous {
+            remove_sides(
+                &revision
+                    .folder
+                    .path
+                    .join(&revision.id)
+                    .with_extension("png"),
+            );
         }
         true
     }
@@ -270,8 +307,11 @@ impl Item {
         self.original()?;
         let mut data = [0; ITEM_ID];
         data[..8].copy_from_slice(&self.bytes.to_le_bytes());
-        data[8..16].copy_from_slice(&self.modified.to_le_bytes());
-        data.get_mut(16..16 + self.id.len())?
+        data[8..16].copy_from_slice(&self.file.modified.to_le_bytes());
+        data[16..24].copy_from_slice(&self.file.index.to_le_bytes());
+        data[24..28].copy_from_slice(&self.file.volume.to_le_bytes());
+        data[28..36].copy_from_slice(&self.file.changed.to_le_bytes());
+        data.get_mut(36..36 + self.id.len())?
             .copy_from_slice(self.id.as_bytes());
         Some(data)
     }
@@ -279,13 +319,19 @@ impl Item {
     fn from_identity(identity: &[u8], folder: &Arc<Folder>) -> Option<Self> {
         let bytes = u64::from_le_bytes(identity[..8].try_into().ok()?);
         let modified = u64::from_le_bytes(identity[8..16].try_into().ok()?);
-        let id = std::str::from_utf8(&identity[16..])
+        let file = Identity {
+            modified,
+            index: u64::from_le_bytes(identity[16..24].try_into().ok()?),
+            volume: u32::from_le_bytes(identity[24..28].try_into().ok()?),
+            changed: i64::from_le_bytes(identity[28..36].try_into().ok()?),
+        };
+        let id = std::str::from_utf8(&identity[36..])
             .ok()?
             .trim_end_matches('\0');
         if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return None;
         }
-        let mut item = Item::parse(folder, &format!("{id}.png"), (bytes, modified))?;
+        let mut item = Item::parse(folder, &format!("{id}.png"), (bytes, file))?;
         let path = item.original()?;
         item.dimensions(&path).then_some(item)
     }
@@ -355,13 +401,16 @@ fn remove_file(path: &Path) -> bool {
     if regular(path).is_err() || fs::remove_file(path).is_err() {
         return false;
     }
+    remove_sides(path);
+    true
+}
+fn remove_sides(path: &Path) {
     for ext in ["thumb", "tags", "ocr"] {
         let side = path.with_extension(ext);
         if regular(&side).is_ok() {
             let _ = fs::remove_file(side);
         }
     }
-    true
 }
 
 // A session survives repeated Ctrl+S. Only its own successful writes may
@@ -448,14 +497,7 @@ impl Edit {
     }
 
     fn notify(&self) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
-        let panel = self.panel as HWND;
-        let mut pid = 0;
-        unsafe {
-            if GetWindowThreadProcessId(panel, &mut pid) != 0 && pid == self.pid {
-                PostMessageW(panel, crate::image_pin::HISTORY_CHANGED, 0, 0);
-            }
-        }
+        notify(self.panel, self.pid);
     }
 
     pub(crate) fn request(&self, layers: Option<Vec<u8>>) -> Revision {
@@ -540,7 +582,7 @@ impl Revision {
         }
         let path = new_path(&base.folder, Source::History, w as usize, h as usize)?;
         let name = path.file_name().and_then(|v| v.to_str()).ok_or(CHANGED)?;
-        let mut item = Item::parse(&base.folder, name, (0, 0)).ok_or(CHANGED)?;
+        let mut item = Item::parse(&base.folder, name, (0, Identity::default())).ok_or(CHANGED)?;
         if !item.revisions().is_some_and(|v| v.is_empty()) {
             return Err("历史名称冲突");
         }
@@ -562,7 +604,7 @@ impl Revision {
             }
             Ok(())
         })?;
-        (item.bytes, item.modified) = stamp(&path).map_err(|_| CHANGED)?;
+        (item.bytes, item.file) = stamp(&path).map_err(|_| CHANGED)?;
         let _copy = item.lock_png(false).ok_or(CHANGED)?;
         let small = thumbnail(w as usize, h as usize, pixels, alpha, false);
         let _ = write_new(&path.with_extension("thumb"), |mut out| {
@@ -571,22 +613,7 @@ impl Revision {
         });
 
         // Retention cannot remove either side of this explicit fork.
-        if let Ok(folder) = directory(false)
-            && folder == *item.folder
-            && let Ok(items) = scan(folder, false)
-        {
-            let excess = items.len().saturating_sub(limit() as usize);
-            for old in items
-                .into_iter()
-                .rev()
-                .filter(|i| {
-                    i.document_id() != base.document_id() && i.document_id() != item.document_id()
-                })
-                .take(excess)
-            {
-                old.remove();
-            }
-        }
+        published((*item.folder).clone(), &path, Some(base.document_id()));
         let copy = Edit {
             current: Arc::new(Mutex::new(Head {
                 item: item.clone(),
@@ -686,7 +713,7 @@ impl Revision {
             return Ok(Saved::Conflict);
         }
         if result? {
-            (base.bytes, base.modified) = stamp(&path).map_err(|_| CHANGED)?;
+            (base.bytes, base.file) = stamp(&path).map_err(|_| CHANGED)?;
             base.id = path
                 .file_stem()
                 .and_then(|s| s.to_str())

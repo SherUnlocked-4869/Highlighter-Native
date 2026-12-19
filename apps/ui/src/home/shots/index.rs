@@ -24,6 +24,28 @@ impl Drop for State {
     }
 }
 impl State {
+    pub(super) fn reconcile_queue(&mut self, items: &[Item], previous: &HashMap<&str, &Item>) {
+        if self.jobs.is_empty() {
+            return;
+        }
+        let unchanged: HashSet<_> = items
+            .iter()
+            .filter(|i| {
+                previous
+                    .get(i.document_id())
+                    .is_some_and(|old| i.same_file(old))
+            })
+            .map(Item::id)
+            .collect();
+        self.jobs.retain(|id| {
+            if unchanged.contains(id.as_str()) {
+                return true;
+            }
+            self.pending.remove(id);
+            false
+        });
+    }
+
     pub(super) fn cancel_search(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.searching = false;
@@ -180,18 +202,19 @@ impl Gallery {
                 if this.upgrade().is_none() {
                     return;
                 }
-                let (status, result, disabled) = cx
+                let (item, result, disabled) = cx
                     .background_spawn(async move {
                         let result = item.index_text(&stop);
-                        (item.ocr, result, gallery::index_access().err())
+                        (item, result, gallery::index_access().err())
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     this.index.running = false;
                     this.index.pending.remove(&id);
                     this.index.disabled = disabled;
-                    if let Some(current) = this.items.iter_mut().find(|i| i.id() == id) {
-                        current.ocr = status;
+                    if let Some(current) = this.items.iter_mut().find(|i| i.same_file(&item)) {
+                        current.ocr = item.ocr;
+                        this.refresh_pending |= this.loading;
                         match result {
                             Ok(text) if gallery::matches_text(&text, &this.search) => {
                                 this.index.hits.insert(id);

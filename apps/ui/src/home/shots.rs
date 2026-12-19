@@ -8,7 +8,7 @@ use highlighter_host::{
 };
 use platform_win::locale::tr;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
@@ -60,12 +60,13 @@ pub(super) struct Gallery {
     filter: Option<String>,
     filters: filter_popup::Picker,
     tag: Option<(String, Field)>,
-    thumbs: VecDeque<(String, Option<Tile>)>,
+    thumbs: VecDeque<(u64, Option<Tile>)>,
     queue: VecDeque<Item>,
     reading: bool,
     resizing: bool,
     loading: bool,
     refresh_pending: bool,
+    force_refresh: bool,
     index: index::State,
     busy: bool,
     focus: FocusHandle,
@@ -137,8 +138,12 @@ impl Gallery {
         })
         .detach();
         cx.observe_window_activation(w, |this, w, cx| {
-            if w.is_window_active() && this.preview.is_none() && !this.busy {
-                this.refresh(true, cx)
+            if w.is_window_active() {
+                if this.preview.is_none() && !this.busy && !this.loading {
+                    this.refresh(true, cx)
+                } else {
+                    this.refresh_pending = true;
+                }
             }
         })
         .detach();
@@ -186,6 +191,7 @@ impl Gallery {
             resizing: false,
             loading: false,
             refresh_pending: false,
+            force_refresh: false,
             index: index::State::default(),
             busy: false,
             focus: cx.focus_handle(),
@@ -214,6 +220,7 @@ impl Gallery {
             return;
         }
         self.loading = true;
+        let force = std::mem::take(&mut self.force_refresh);
         let leaving = self.departing.as_ref().map(|(_, at)| *at);
         self.refresh_pending = false;
         cx.spawn(async move |this, cx| {
@@ -222,21 +229,19 @@ impl Gallery {
                     .timer(std::time::Duration::from_millis(350))
                     .await;
                 // A revision published during the settle delay will already
-                // be part of the new scan. No additional scan is needed.
+                // be reflected by reconciliation. Keep a manual rebuild queued.
                 if this
-                    .update(cx, |this, _| this.refresh_pending = false)
+                    .update(cx, |this, _| this.refresh_pending = this.force_refresh)
                     .is_err()
                 {
                     return;
                 }
             }
-            let (result, missed, disabled) = cx
-                .background_spawn(async {
-                    (
-                        gallery::list(),
-                        gallery::missed(),
-                        gallery::index_access().err(),
-                    )
+            let (result, warning, disabled) = cx
+                .background_spawn(async move {
+                    let result = gallery::list_with_refresh(force);
+                    let warning = result.is_ok().then(gallery::take_warning).flatten();
+                    (result, warning, gallery::index_access().err())
                 })
                 .await;
             // Listing starts immediately. Only hold the new layout until
@@ -253,12 +258,17 @@ impl Gallery {
                 this.index.disabled = disabled;
                 match result {
                     Ok(items) => {
-                        let documents: HashSet<_> = items.iter().map(Item::document_id).collect();
+                        let previous: HashMap<_, _> = this.items.iter()
+                            .map(|i| (i.document_id(), i)).collect();
+                        let documents: HashSet<_> = items.iter()
+                            .filter(|i| previous.get(i.document_id()).is_some_and(|old| i.same_document(old)))
+                            .map(Item::document_id).collect();
+                        this.index.reconcile_queue(&items, &previous);
                         this.selected.retain(|id| documents.contains(id.as_str()));
                         this.tag.take_if(|(id, _)| !documents.contains(id.as_str()));
-                        let keep: HashSet<_> = items.iter().map(Item::id).collect();
+                        let keep: HashSet<_> = items.iter().map(Item::thumbnail_token).collect();
                         this.thumbs.retain_mut(|(id, t)| {
-                            if keep.contains(id.as_str()) {
+                            if keep.contains(id) {
                                 return true;
                             }
                             if let Some(t) = t.take() {
@@ -269,8 +279,15 @@ impl Gallery {
                         this.items = items;
                         this.search_ocr(cx);
                         this.filter_items(false);
-                        if missed {
-                            this.message = "有截图因写入失败、尺寸或内存上限未能记录".into();
+                        if let Some(warning) = warning {
+                            this.message = match warning {
+                                gallery::Warning::Write => "有截图因写入失败、尺寸或内存上限未能记录".into(),
+                                gallery::Warning::Cleanup => platform_win::tr_format!(
+                                    "截图已保存，历史清理未完成。请刷新并检查目录权限或文件占用。",
+                                    "Capture saved. Cleanup incomplete. Refresh and check folder permissions or files in use.",
+                                    "截圖已儲存，歷史清理未完成。請重新整理並檢查目錄權限或檔案佔用。"
+                                ),
+                            };
                         }
                     }
                     Err(e) => {
@@ -348,8 +365,8 @@ impl Gallery {
         }
         for item in items {
             if self.queue.len() < 32
-                && !self.queue.iter().any(|i| i.id() == item.id())
-                && !self.thumbs.iter().any(|(id, _)| id == item.id())
+                && !self.queue.iter().any(|i| i.thumbnail_token() == item.thumbnail_token())
+                && !self.thumbs.iter().any(|(id, _)| *id == item.thumbnail_token())
             {
                 self.queue.push_back(item);
             }
@@ -371,7 +388,7 @@ impl Gallery {
                             let data = item
                                 .thumbnail()
                                 .and_then(|(w, h, data)| image::RgbaImage::from_raw(w, h, data));
-                            (item.id().to_owned(), data)
+                            (item.thumbnail_token(), data)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -379,7 +396,7 @@ impl Gallery {
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
                 for (id, data) in images {
-                    if this.items.iter().any(|item| item.id() == id)
+                    if this.items.iter().any(|item| item.thumbnail_token() == id)
                         && !this.thumbs.iter().any(|(key, _)| *key == id)
                     {
                         this.thumbs.push_back((id, data.map(tile)));
@@ -401,6 +418,7 @@ impl Gallery {
         match item.set_tags(&tags) {
             Ok(()) => {
                 item.tags = tags;
+                self.refresh_pending |= self.loading;
                 self.tag = None;
                 self.message.clear();
                 if self

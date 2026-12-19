@@ -507,6 +507,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
     // The home UI supplies its actual GPUI HWND on every request, including
     // the initial STATUS. Its custom title bar need not have a native caption.
     HOME_WINDOW.set(window);
+    crate::gallery::register_home(window, pid);
     match command {
         STATUS | snapshot::COMMAND_ID => {}
         OCR_CHANGED => {

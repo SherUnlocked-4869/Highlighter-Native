@@ -21,7 +21,7 @@ impl Gallery {
     fn card(&self, i: usize, owner: &WeakEntity<Self>) -> Div {
         let item = &self.items[i];
         let checked = self.selected.contains(item.document_id());
-        let thumb = self.thumbs.iter().find(|(id, _)| id == item.id());
+        let thumb = self.thumbs.iter().find(|(id, _)| *id == item.thumbnail_token());
         let pending = self.index.queued(item);
         let failed = item.ocr == gallery::Ocr::Failed && !pending;
         let image = div()
@@ -265,7 +265,7 @@ impl Gallery {
                 } else {
                     row.child(card)
                 };
-                if !self.resizing && !self.thumbs.iter().any(|(key, _)| key == self.items[i].id()) {
+                if !self.resizing && !self.thumbs.iter().any(|(key, _)| *key == self.items[i].thumbnail_token()) {
                     needed.push(self.items[i].clone());
                 }
             } else {
@@ -524,6 +524,8 @@ impl Render for Gallery {
             )
             .child(
                 button("refresh-gallery", "刷新").on_click(cx.listener(|this, _, _, cx| {
+                    this.force_refresh = true;
+                    this.refresh_pending = true;
                     this.refresh(false, cx);
                     cx.notify();
                 })),

@@ -1,15 +1,21 @@
 //! Screenshot history owns completed PNGs in its own directory. Edited
 //! versions may also contain account-protected annotation commands.
-//! The file name is the index. A missing thumbnail never invalidates an original.
+//! Filenames are authoritative. The per-process catalog is always disposable.
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
+mod catalog;
+mod change;
 mod copy;
 pub(super) use copy::Writes;
+mod identity;
 mod index;
+use identity::{Identity, stamp};
 mod layers;
 mod location;
 mod revision;
 mod rows;
+#[cfg(test)]
+mod tests;
 pub use index::{Ocr, index_access, matches_text};
 pub(super) use layers::Base;
 pub(crate) use layers::MAX_LAYERS;
@@ -100,15 +106,14 @@ impl Source {
     }
 }
 
-fn stamp(path: &Path) -> io::Result<(u64, u64)> {
+fn regular(path: &Path) -> io::Result<u64> {
+    #[cfg(test)]
+    tests::PROBES.update(|n| n + 1);
     let m = fs::symlink_metadata(path)?;
     if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok((m.len(), m.last_write_time()))
-}
-fn regular(path: &Path) -> io::Result<u64> {
-    stamp(path).map(|(bytes, _)| bytes)
+    Ok(m.len())
 }
 fn bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
     let n = regular(path).ok()?;
@@ -127,7 +132,10 @@ fn bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
 pub struct Item {
     folder: Arc<Folder>,
     id: String,
-    modified: u64,
+    file: Identity,
+    thumbnail_token: u64,
+    damaged: bool,
+    replaced: bool,
     pub version: u32,
     previous: Arc<[Item]>,
     pub source: Source,
@@ -142,7 +150,7 @@ impl Item {
     pub fn id(&self) -> &str {
         &self.id
     }
-    fn parse(folder: &Arc<Folder>, name: &str, (bytes, modified): (u64, u64)) -> Option<Self> {
+    fn parse(folder: &Arc<Folder>, name: &str, (bytes, file): (u64, Identity)) -> Option<Self> {
         let id = name.strip_suffix(".png")?;
         let (local, source, width, height, version) =
             parse_id(id.strip_prefix(folder.prefix.as_str())?)?;
@@ -160,7 +168,10 @@ impl Item {
             id: id.into(),
             version,
             previous: Arc::default(),
-            modified,
+            file,
+            thumbnail_token: 0,
+            damaged: false,
+            replaced: false,
             date,
             width,
             height,
@@ -216,10 +227,35 @@ impl Item {
     }
     pub fn original(&self) -> Option<PathBuf> {
         let path = self.path("png").ok()?;
-        (stamp(&path).ok()? == (self.bytes, self.modified)).then_some(path)
+        (stamp(&path).ok()? == (self.bytes, self.file)).then_some(path)
+    }
+    pub fn thumbnail_token(&self) -> u64 {
+        self.thumbnail_token
+    }
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.folder == other.folder
+            && self.file == other.file
+            && self.bytes == other.bytes
+    }
+    pub fn same_document(&self, other: &Self) -> bool {
+        // Preserve selection when the head advances or rolls back, but never
+        // transfer a pending destructive selection to a replacement capture.
+        let base = |item: &Self| item.previous.first().unwrap_or(item).file;
+        self.folder == other.folder
+            && self.document_id() == other.document_id()
+            && base(self) == base(other)
+            && (self.id != other.id || self.same_file(other))
     }
     pub fn thumbnail(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let mut data = bounded(&self.path("thumb").ok()?, 280 * 160 * 4 + 8)?;
+        if self.damaged {
+            return None;
+        }
+        let path = self.original()?.with_extension("thumb");
+        if self.replaced && stamp(&path).ok()?.1.changed <= self.file.changed {
+            return None;
+        }
+        let mut data = bounded(&path, 280 * 160 * 4 + 8)?;
         let w = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
         let h = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
         if !(1..=280).contains(&w)
@@ -279,59 +315,17 @@ pub(crate) fn managed_capture(name: &str) -> bool {
     stem.strip_prefix("HN1-").and_then(parse_id).is_some()
 }
 
-fn scan(dir: Folder, tags: bool) -> io::Result<Vec<Item>> {
-    let dir = Arc::new(dir);
-    let mut items = Vec::new();
-    for entry in fs::read_dir(&dir.path)?.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name
-            .to_str()
-            .filter(|v| v.starts_with(dir.prefix.as_str()) && v.ends_with(".png"))
-        else {
-            continue;
-        };
-        let Ok(identity) = stamp(&entry.path()) else {
-            continue;
-        };
-        let Some(item) = Item::parse(&dir, name, identity) else {
-            continue;
-        };
-        items.push(item);
-    }
-    let mut items = revision::group(items);
-    if tags {
-        for item in &mut items {
-            let path = dir.path.join(item.id()).with_extension("png");
-            if item.dimensions(&path) {
-                item.ocr = item.index_status(&path);
-            } else {
-                // Leave a damaged version deletable without silently reverting
-                // to an older image whose contents may have been redacted.
-                item.ocr = Ocr::Failed;
-            }
-            if let Some(data) = bounded(
-                &dir.path.join(item.document_id()).with_extension("tags"),
-                1024,
-            ) && let Ok(text) = String::from_utf8(data)
-            {
-                item.tags = text
-                    .lines()
-                    .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 24)
-                    .take(8)
-                    .map(str::to_owned)
-                    .collect();
-            }
-        }
-    }
-    if tags && directory(false)? != *dir {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(items)
-}
 pub fn list() -> Result<Vec<Item>, &'static str> {
-    match directory(false).and_then(|dir| scan(dir, true)) {
+    list_with_refresh(false)
+}
+pub fn list_with_refresh(force: bool) -> Result<Vec<Item>, &'static str> {
+    let dir = match directory(false) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("无法读取截图历史目录"),
+    };
+    match catalog::list(dir, force) {
         Ok(items) => Ok(items),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("截图历史目录已切换，请刷新"),
         Err(_) => Err("无法读取截图历史目录"),
     }
@@ -366,15 +360,52 @@ pub fn export_pdf(owner: isize, mut items: Vec<Item>) -> Result<Option<usize>, &
 
 static WRITER: Mutex<()> = Mutex::new(());
 static PENDING: Mutex<Vec<(usize, JoinHandle<()>)>> = Mutex::new(Vec::new());
+// Publication can finish after the home window has regained focus. Its HWND
+// is registered on the host thread, but the writer cannot consult host TLS.
+static HOME: Mutex<(usize, u32)> = Mutex::new((0, 0));
+pub(crate) fn register_home(window: HWND, pid: u32) {
+    *HOME.lock().unwrap_or_else(|e| e.into_inner()) = (window as usize, pid);
+}
+fn notify_home() {
+    let (panel, pid) = *HOME.lock().unwrap_or_else(|e| e.into_inner());
+    notify(panel, pid);
+}
+fn notify(panel: usize, pid: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW};
+    let mut owner = 0;
+    let panel = panel as HWND;
+    unsafe {
+        if pid != 0 && GetWindowThreadProcessId(panel, &mut owner) != 0 && owner == pid {
+            PostMessageW(panel, crate::image_pin::HISTORY_CHANGED, 0, 0);
+        }
+    }
+}
 fn failure() {
     let _ = preferences::set("CaptureHistoryMissed", 1);
 }
-pub fn missed() -> bool {
-    let missed = preferences::get("CaptureHistoryMissed") == Some(1);
-    if missed {
+pub enum Warning {
+    Write,
+    Cleanup,
+}
+pub fn take_warning() -> Option<Warning> {
+    let warning = match preferences::get("CaptureHistoryMissed") {
+        Some(1) => Some(Warning::Write),
+        Some(2) => Some(Warning::Cleanup),
+        _ => None,
+    };
+    if warning.is_some() {
         let _ = preferences::set("CaptureHistoryMissed", 0);
     }
-    missed
+    warning
+}
+fn published(dir: Folder, path: &Path, protect: Option<&str>) {
+    // The PNG is already durable. A cleanup error must not be reported as
+    // a failed save or trigger another copy of the user's capture.
+    if catalog::published(dir, path, protect).is_err()
+        && preferences::get("CaptureHistoryMissed") != Some(1)
+    {
+        let _ = preferences::set("CaptureHistoryMissed", 2);
+    }
 }
 fn persist(
     source: Source,
@@ -459,10 +490,8 @@ fn publish(
         }
         return Err(e);
     }
-    let items = scan(dir, false).map_err(|_| "无法读取截图历史")?;
-    for item in items.into_iter().skip(limit() as usize) {
-        item.remove();
-    }
+    published(dir, &path, None);
+    notify_home();
     Ok(())
 }
 

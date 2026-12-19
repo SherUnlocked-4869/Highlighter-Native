@@ -9,7 +9,7 @@ const MARKER: &str = ".highlighter-native-captures-v1";
 const LIMIT: usize = 65_534;
 const ACCESS: &str = "请选择可读写的本地文件夹，不能使用链接或原版 Highlighter 目录";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Folder {
     pub(super) path: PathBuf,
     pub(super) prefix: String,
@@ -180,6 +180,13 @@ pub fn set_history_directory(path: &str) -> Result<(), &'static str> {
 }
 
 pub(super) fn directory(create: bool) -> io::Result<Folder> {
+    #[cfg(test)]
+    if let Some(path) = tests::ROOT.with_borrow(Clone::clone) {
+        return Ok(Folder {
+            path,
+            prefix: "HN1-".into(),
+        });
+    }
     if let Some(path) = custom()? {
         // Only an explicit folder change can initialize a new location. Never
         // fall back or claim a replacement drive after a move or disconnect.

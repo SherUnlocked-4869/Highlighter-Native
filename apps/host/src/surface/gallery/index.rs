@@ -28,21 +28,20 @@ pub fn index_access() -> Result<(), &'static str> {
 
 impl Item {
     fn stamp(&self, path: &Path) -> Option<[u8; 20]> {
-        let m = fs::symlink_metadata(path).ok()?;
-        if !m.is_file()
-            || m.len() != self.bytes
-            || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
+        if stamp(path).ok()? != (self.bytes, self.file) {
             return None;
         }
         let mut stamp = [0u8; 20];
         stamp[..4].copy_from_slice(b"HTX1");
         stamp[4..12].copy_from_slice(&self.bytes.to_le_bytes());
-        stamp[12..].copy_from_slice(&m.last_write_time().to_le_bytes());
+        stamp[12..].copy_from_slice(&self.file.modified.to_le_bytes());
         Some(stamp)
     }
     fn index_file(&self, path: &Path) -> Option<(fs::File, Ocr)> {
         let side = path.with_extension("ocr");
+        if self.replaced && stamp(&side).ok()?.1.changed <= self.file.changed {
+            return None;
+        }
         let bytes = regular(&side).ok()?;
         if !(HEADER as u64..=MAX_BYTES).contains(&bytes) {
             return None;
