@@ -431,11 +431,38 @@ pub fn pending_published_outputs(settings: &RecordingSettings) -> Vec<String> {
 pub fn list_projects_with_capacity(settings: &RecordingSettings) -> Result<(Vec<Project>, ProjectCapacity), &'static str> {
     let candidates = visible_recording_files(settings);
     let pending = recovery_pending(settings);
-    let lock = lock_with_timeout(PROJECT_LOCK_MS)?;
-    let index = projects_file()?;
-    let mut store = read_store(&index)?;
+    let (mut store, capacity) = {
+        let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
+        discover_projects(&projects_file()?, candidates, pending)?
+    };
+    // Hide non-recordings imported by older versions without rewriting their metadata.
+    store
+        .projects
+        .retain(|p| p.status != "legacy" || native_file(&p.path));
+    for project in &mut store.projects {
+        project.describe_inline()?;
+        project.edits = Vec::new();
+        let meta = fs::metadata(&project.path).ok().filter(|m| m.is_file());
+        project.missing = meta.is_none();
+        project.bytes = meta.map_or(0, |m| m.len());
+    }
+    store.projects.sort_by(|a, b| {
+        a.removed
+            .cmp(&b.removed)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok((store.projects, capacity))
+}
+
+fn discover_projects(
+    index: &Path,
+    candidates: Vec<(PathBuf, SystemTime)>,
+    pending: usize,
+) -> Result<(ProjectStore, ProjectCapacity), &'static str> {
+    let mut store = read_store(index)?;
     let original = store.projects.len();
-    let mut refused = false;
+    let mut failed = false;
     for (path, modified) in candidates {
         // A legacy discovery must not take the last slot needed for retry.
         if store.projects.len().saturating_add(pending) >= MAX_PROJECTS
@@ -450,7 +477,14 @@ pub fn list_projects_with_capacity(settings: &RecordingSettings) -> Result<(Vec<
         {
             continue;
         }
-        if archive::archived(&index, &full)? { continue; }
+        match archive::archived(index, &full) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => {
+                failed = true;
+                break;
+            }
+        }
         let mut id = legacy_id(&full);
         let mut suffix = 1u32;
         while store.projects.iter().any(|project| project.id == id) {
@@ -474,36 +508,22 @@ pub fn list_projects_with_capacity(settings: &RecordingSettings) -> Result<(Vec<
             ..Default::default()
         })?;
     }
-    if store.projects.len() != original {
-        match write_store(&index, &store) {
-            Ok(()) => store = read_store(&index)?,
-            Err(store::FULL) => {
-                store.projects.truncate(original);
-                refused = true;
-            }
-            Err(e) => return Err(e),
+    // Discovery is optional. A read-only directory or failed migration
+    // must not hide the committed library or expose rows we couldn't save.
+    let mut refused = false;
+    if !failed && store.projects.len() != original {
+        match write_store(index, &store) {
+            Ok(()) => store = read_store(index)?,
+            Err(store::FULL) => refused = true,
+            Err(_) => failed = true,
         }
     }
-    let capacity = store.capacity(refused);
-    drop(lock);
-    // Hide non-recordings imported by older versions without rewriting their metadata.
-    store
-        .projects
-        .retain(|p| p.status != "legacy" || native_file(&p.path));
-    for project in &mut store.projects {
-        project.describe_inline()?;
-        project.edits = Vec::new();
-        let meta = fs::metadata(&project.path).ok().filter(|m| m.is_file());
-        project.missing = meta.is_none();
-        project.bytes = meta.map_or(0, |m| m.len());
+    if failed || refused {
+        store.projects.truncate(original);
     }
-    store.projects.sort_by(|a, b| {
-        a.removed
-            .cmp(&b.removed)
-            .then_with(|| b.created_at.cmp(&a.created_at))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    Ok((store.projects, capacity))
+    let mut capacity = store.capacity(refused);
+    capacity.discovery_failed = failed;
+    Ok((store, capacity))
 }
 
 fn native_file(path: &str) -> bool {

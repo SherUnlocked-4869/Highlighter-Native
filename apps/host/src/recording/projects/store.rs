@@ -21,6 +21,7 @@ pub struct ProjectCapacity {
     pub full: bool,
     pub warning: bool,
     pub split: bool,
+    pub discovery_failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +67,7 @@ impl ProjectStore {
             full,
             warning: full || count * 5 >= MAX_PROJECTS * 4 || bytes * 5 >= STORE_MAX_BYTES * 4,
             split: bytes > 0 && self.source.legacy.is_none(),
+            discovery_failed: false,
         }
     }
 

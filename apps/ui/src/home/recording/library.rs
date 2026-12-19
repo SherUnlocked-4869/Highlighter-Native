@@ -149,6 +149,9 @@ impl Page {
                 .when_some(warning(capacity), |p, text| {
                     p.child(note(text).text_color(rgb(0x9c580c)))
                 })
+                .when(capacity.discovery_failed, |p| {
+                    p.child(note("发现的视频未能登记，已保留原记录。请检查数据目录和磁盘空间后刷新。").text_color(rgb(0xb42318)))
+                })
                 .when(capacity.split, |p| {
                     p.child(note(
                         "旧版无法读取分开保存的编辑记录。降级前请导出最新项目，切勿覆盖旧库。",

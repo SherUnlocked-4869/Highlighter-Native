@@ -70,6 +70,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "确认归档" => ("Confirm archive", "確認封存"),
         "归档后，记录和编辑历史将移到独立文件，无法在此恢复。原片和分轨会保留。" => ("Archiving moves the record and edits to a separate file. You cannot restore them here. The original video and audio tracks are kept.", "封存後，記錄和編輯歷史將移到獨立檔案，無法在此恢復。原片和分軌會保留。"),
         "项目记录已归档，素材未变动" => ("Record archived. Media unchanged.", "專案記錄已封存，素材未變動"),
+        "发现的视频未能登记，已保留原记录。请检查数据目录和磁盘空间后刷新。" => ("Could not register discovered videos. Your records are intact. Check the data folder and free space, then refresh.", "發現的影片未能登記，已保留原記錄。請檢查資料目錄和磁碟空間後重新整理。"),
         "导出旧版项目…" => ("Export for older versions…", "匯出舊版專案…"),
         "旧版无法读取分开保存的编辑记录。降级前请导出最新项目，切勿覆盖旧库。" => ("Older versions cannot read separate edit histories. Export the latest projects before downgrading. Do not overwrite the old library.", "舊版無法讀取分開儲存的編輯記錄。降級前請匯出最新專案，切勿覆寫舊資料庫。"),
         "常规备份不含录屏项目和素材。此次仅导出项目记录和编辑历史，写入新目录，超出旧版容量时自动分卷。" => ("Standard backups exclude recording projects and media. This exports only project records and edit histories to a new folder, splitting them into files as needed for older versions.", "一般備份不含錄製專案和素材。此次僅匯出專案記錄和編輯歷史，寫入新目錄，超出舊版容量時自動分卷。"),

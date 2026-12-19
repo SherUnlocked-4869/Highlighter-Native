@@ -402,6 +402,39 @@ fn rollback_splits_large_libraries_at_project_boundaries() {
 }
 
 #[test]
+fn failed_discovery_keeps_the_original_library_visible_and_retryable() {
+    let root = Sample::new();
+    let index = root.index();
+    let mut old = ProjectStore::default();
+    let mut item = project(1);
+    item.push_edit(plan(1));
+    old.projects.push(item);
+    let original = serde_json::to_vec(&old).unwrap();
+    fs::write(&index, &original).unwrap();
+    let candidates = || vec![(root.0.join("discovered.mp4"), SystemTime::now())];
+
+    // The edit directory cannot be created. Never show an uncommitted row.
+    let obstacle = root.0.join(store::EDITS);
+    fs::write(&obstacle, b"keep").unwrap();
+    let (rows, capacity) = discover_projects(&index, candidates(), 0).unwrap();
+    assert!(capacity.discovery_failed && !capacity.split && !capacity.full);
+    assert_eq!(capacity.count, 1);
+    assert_eq!(rows.projects[0].edits, [plan(1)]);
+    assert_eq!(fs::read(&index).unwrap(), original);
+    assert_eq!(fs::read(&obstacle).unwrap(), b"keep");
+
+    fs::remove_file(obstacle).unwrap();
+    for _ in 0..2 {
+        let (mut rows, capacity) = discover_projects(&index, candidates(), 0).unwrap();
+        assert!(!capacity.discovery_failed && capacity.split);
+        assert_eq!(capacity.count, 2);
+        rows.projects[0].hydrate(&index).unwrap();
+        assert_eq!(rows.projects[0].edits, [plan(1)]);
+        assert_eq!(rows.projects[1].status, "legacy");
+    }
+}
+
+#[test]
 fn existing_oversize_count_remains_readable_and_can_be_reduced() {
     let sample = Sample::new();
     let index = sample.index();
