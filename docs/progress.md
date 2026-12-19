@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-regressions-setup-20261219"></a>
+## 2026-12-19 18:00 · 截图调色板和标注修复版 0.9.3 Windows x64 Setup
+
+- [安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · 2026-12-19 18:00:46 · 34,687,368 字节，文件版本 0.9.3.0，未签名。校验值 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。
+- 基于 `d6c7265`，含[调色板](#capture-palette-20261219)和[标注修复](#capture-regressions-20261219)，保留三种笔头预览和手动选择安装目录。16:46 旧包和校验文件已核验并归档至 `dist/history/0.9.3-c5efaa5/`。
+- 锁定依赖离线构建 Release。宿主和主程序重新编译，划词工具栏、设备电量读取器和独立 OCR 沿用 Cargo 确认的最新产物。`pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希通过。再次解包确认 5 个 x64 程序与 Release 产物一致，宿主和主程序均与上一版不同，使用说明、电量读取器源码包 142 项内容及成品校验文件核对通过。
+- 本轮未重跑单测、安装、启动或推送。调色板、文字拖动、重做序号后输入和小窗口布局待实机确认。
+
 <a id="capture-regressions-20261219"></a>
 ## 2026-12-19 17:39 · 截图标注修复与基线更新
 
