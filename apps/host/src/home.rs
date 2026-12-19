@@ -293,6 +293,9 @@ pub const RECORD_SHOW_BAR: usize = 66;
 /// Recover interrupted session material in its original container.
 pub const RECORD_RECOVER: usize = 67;
 pub const RECORD_RECOVERY_STATUS: usize = 70;
+// A delayed click from a labelled button must never reverse a tray action.
+pub const RECORD_PAUSE: usize = 72;
+pub const RECORD_RESUME: usize = 73;
 /// A finished take opens the workbench at that exact output.
 pub const OPEN_RECORDED: usize = 68;
 /// Open the screenshot selection overlay to start a region recording.
@@ -620,8 +623,12 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             crate::surface::region(host, CAPTURE);
             return 1;
         }
-        RECORD_TOGGLE_PAUSE => {
-            crate::recording::toggle_pause();
+        RECORD_TOGGLE_PAUSE | RECORD_PAUSE | RECORD_RESUME => {
+            match command {
+                RECORD_PAUSE => crate::recording::pause(),
+                RECORD_RESUME => crate::recording::resume(),
+                _ => crate::recording::toggle_pause(),
+            }
             return crate::recording::packed_status() as isize;
         }
         RECORD_STATUS => {
