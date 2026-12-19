@@ -833,7 +833,12 @@ impl Home {
             .rounded(general::radius()).bg(rgb(0xffffff)).border_1().border_color(rgb(0xe0e6ee))
             .child(self.spot("备份模块", line()).flex_col().items_start()
                 .child(tr("备份模块")).child(options)
-                .child(note("勾选项用于创建目录备份和导出单文件。目录备份中的截图和识别文字未加密。设置不含供应商、API 密钥和自启动。用量统计仅含账本与导入快照，不含原始 CLI 会话日志。")));
+                .child(note("勾选项用于创建目录备份和导出单文件。目录备份中的截图和识别文字未加密。设置不含供应商、API 密钥和自启动。用量统计仅含账本与导入快照，不含原始 CLI 会话日志。"))
+                .child(note(platform_win::locale::pick(
+                    "备份不含录屏项目、成片和分轨。请在录屏页单独导出项目记录，并另存视频和音轨文件。",
+                    "Backups exclude recording projects, videos and separate audio tracks. Export project records from Recordings and copy the media files separately.",
+                    "備份不含錄製專案、影片與分軌。請在錄製頁單獨匯出專案記錄，並另存影片與音軌檔案。",
+                ))));
         for (which, path, hint) in [
             (
                 Location::Target,
