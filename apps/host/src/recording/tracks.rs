@@ -2,6 +2,7 @@
 //! the stream layout from the subset of files that happens to be accessible.
 use super::*;
 use std::os::windows::fs::MetadataExt;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 #[cfg(test)]
 mod tests;
@@ -84,7 +85,9 @@ impl ExportAudio {
 // Bound header I/O even on a very large or malformed file.
 pub(super) fn valid_wav(path: &Path) -> io::Result<u64> {
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
-    if !path.is_absolute() || fs::symlink_metadata(path)?.file_attributes() & 0x400 != 0 {
+    if !path.is_absolute()
+        || fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
         return Err(bad());
     }
     let mut file = fs::File::open(path)?;
@@ -108,7 +111,14 @@ pub(super) fn valid_wav(path: &Path) -> io::Result<u64> {
             b"fmt " if n >= 16 && start + n <= head.len() => {
                 let fmt = &head[start..start + n];
                 let word = |i| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
-                if !matches!(word(0), 1 | 3 | 0xfffe) || word(2) == 0 || size(&fmt[4..]) == 0 {
+                if !matches!(word(0), 1 | 3 | 0xfffe)
+                    || word(2) == 0
+                    || size(&fmt[4..]) == 0
+                    || (word(0) == 0xfffe && n < 40)
+                    || word(14) == 0
+                    || usize::from(word(2)) * usize::from(word(14)).div_ceil(8)
+                        != usize::from(word(12))
+                {
                     return Err(bad());
                 }
                 alignment = usize::from(word(12));
@@ -165,19 +175,24 @@ fn store_one(source: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         }
         return Ok(dest);
     }
+    copy_wav(&dest, length, &mut fs::File::open(source)?)?;
+    Ok(dest)
+}
+
+fn copy_wav(dest: &Path, length: u64, input: &mut impl Read) -> io::Result<()> {
     let tmp = dest.with_extension(format!("{}.part", projects::unique_id(&[])));
     let mut out = fs::File::create_new(&tmp)?;
     let result = (|| {
-        let copied = io::copy(&mut fs::File::open(source)?, &mut out)?;
+        let copied = io::copy(input, &mut out)?;
         out.sync_all()?;
         drop(out);
         if copied != length || valid_wav(&tmp)? != length {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if !publish_media(&tmp, &dest) {
+        if !publish_media(&tmp, dest) {
             return Err(io::Error::last_os_error());
         }
-        Ok(dest)
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(tmp);

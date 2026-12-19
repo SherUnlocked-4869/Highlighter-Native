@@ -58,6 +58,33 @@ fn legacy_projects_do_not_guess_from_a_lone_wav() {
 }
 
 #[test]
+fn partial_copy_disk_full_or_denied_never_publishes_or_leaks_a_partial() {
+    struct InterruptedCopy(io::ErrorKind);
+    impl Read for InterruptedCopy {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+        .join(format!(".tmp-native-tracks-{}", projects::unique_id(&[])));
+    fs::create_dir(&root).unwrap();
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::PermissionDenied] {
+        let mut input = b"RIFF".as_slice().chain(InterruptedCopy(kind));
+        assert_eq!(
+            copy_wav(&root.join("system.wav"), 48, &mut input)
+                .unwrap_err()
+                .kind(),
+            kind
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
 fn failed_copy_is_retryable_and_keeps_the_original() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
