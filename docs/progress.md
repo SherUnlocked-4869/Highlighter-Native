@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-shutter-preroll-setup"></a>
+## 2026-12-19 14:18 · 截图快门音预热版已制包
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 14:18:41** · Windows x64，未签名，**34,881,229 字节**，SHA-256 `66645a77df71c9ca8fecac04f0a867cd94b7ce50bddd38415b7fa415e80a2265`。
+- 基于 `f3348e7`，包含 `ef8fd57` 的[截图快门音预热](#capture-shutter-preroll)。锁定依赖离线 Release 构建五个程序，重新编译宿主和主程序，复用未变更的划词工具栏、电量读取器和独立 OCR。用量模块有 29 条既有警告。新版宿主 SHA-256 为 `9a2444f7ec32295065e2dd0b6500fb5e079821258aceaccaaca85be767cc8ae6`。
+- `tools/setup/build.ps1 -VerifyPayload` 解包核对全部 16 项载荷哈希，第三方声明覆盖 294 个 crate、214 份去重文本。ProductVersion 0.9.3 / FileVersion 0.9.3.0，成品摘要与校验文件一致。13:24 旧包及校验文件已归档并核对摘要。
+- 用户自行安装。未执行测试、CI、安装、启动或推送。无背景音乐时的连续快门声、截图响应和空闲资源占用仍待实机确认。
+
 <a id="capture-shutter-preroll"></a>
 ## 2026-12-19 14:14 · 截图时按需预热快门音输出
 
@@ -11,7 +19,7 @@
 <a id="search-order-shutter-setup"></a>
 ## 2026-12-19 13:24 · 划词下拉框、搜索分类排序和增强快门音版已制包
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 13:24:29** · Windows x64，未签名，**34,869,747 字节**，SHA-256 `5461837191658cc1de330650576d8563ce36c9a2e25989653deaa7d208a9a22a`。
+- [0.9.3 归档安装包](../dist/history/0.9.3-7bbdde5/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-7bbdde5/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 13:24:29** · Windows x64，未签名，**34,869,747 字节**，SHA-256 `5461837191658cc1de330650576d8563ce36c9a2e25989653deaa7d208a9a22a`。
 - 按用户要求基于 `7bbdde5` 构建，包含[划词内置下拉框对齐与本地搜索分类排序](#selection-width-search-order)及[快门音调整](#capture-shutter-level)。五个程序均已完成锁定依赖的离线 Release 构建，更新主程序和宿主，复用未变更的划词工具栏、电量读取器和 OCR 程序。用量模块仍有 29 条既有编译警告。已核对宿主内嵌的 11,510 字节音频与新版素材一致。
 - `tools/setup/build.ps1 -VerifyPayload` 解包核对 16 项文件哈希，第三方声明覆盖 294 个 crate、214 份去重文本。成品 SHA-256 与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。12:59 旧包和校验文件已归档至 `dist/history/0.9.3-9c4017b/` 并核对摘要。
 - 未运行测试或 CI，未安装、启动应用或推送。待用户安装后确认下拉框宽度、分类拖动与箭头排序、保存后的搜索分类顺序及快门音听感。

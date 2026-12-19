@@ -4,7 +4,9 @@
 
 ## 新会话从这里接手
 
-**2026-12-19 14:14 · 截图快门音按需预热已改源码，尚未制包。** 用户确认关闭音频增强仍有后续快门声变轻的现象，后台放音乐时连续五次都和调音量后的第一声一样响。`ef8fd57` 将短时音频预热与抓屏并行，画布可见后才播放，无常驻音频流。见[实机反馈和实现边界](progress.md#capture-shutter-preroll)。未编译或实机验证。13:24 的 0.9.3 x64 Setup 仍用原播放方式，下次获授权制包时需更新宿主。
+**2026-12-19 14:18 · 截图快门音按需预热已随 0.9.3 x64 Setup 制包。** 基于 `f3348e7`（程序源码 `ef8fd57`）重新编译宿主和主程序，已核对 16 项包内文件及成品 SHA-256。13:24 的同名包已归档。见[制包记录](progress.md#capture-shutter-preroll-setup)。未安装、启动或试听，待用户确认无背景音乐时的连续响度、截图响应和空闲资源占用。
+
+**2026-12-19 14:14 · 截图快门音按需预热源码。** 用户确认关闭音频增强仍有后续快门声变轻的现象，后台放音乐时连续五次都和调音量后的第一声一样响。`ef8fd57` 将短时音频预热与抓屏并行，画布可见后才播放，无常驻音频流。见[实机反馈和实现边界](progress.md#capture-shutter-preroll)。13:24 的 0.9.3 x64 Setup 仍用原播放方式。
 
 **2026-12-19 13:24 · 划词下拉框对齐、搜索分类排序和增强快门音已随 0.9.3 x64 Setup 制包。** 基于 `7bbdde5`（程序及资源截至 `8499148`），已确认宿主内嵌新版快门音，核对 16 项包内文件和成品 SHA-256。12:59 旧包已归档。未安装或启动应用，待用户实机确认。见[制包记录](progress.md#search-order-shutter-setup)。
 
@@ -699,7 +701,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 11:01** · 未签名，**34,810,190 字节**，SHA-256 `1e7ca73839451330609c834f40b1fa933b4cad60c002049459bfe32b3963a0d3`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 14:18** · 未签名，**34,881,229 字节**，SHA-256 `66645a77df71c9ca8fecac04f0a867cd94b7ce50bddd38415b7fa415e80a2265`。
+- 程序源码 `ef8fd57`，包含[快门音按需预热](progress.md#capture-shutter-preroll-setup)。安装前保存工作并从托盘退出旧 Native，可手选原安装目录覆盖。上一版见[13:24 归档记录](progress.md#search-order-shutter-setup)。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-cfe0497/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-cfe0497/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 11:01** · 未签名，**34,810,190 字节**，SHA-256 `1e7ca73839451330609c834f40b1fa933b4cad60c002049459bfe32b3963a0d3`。
 - 程序源码 `cfe0497`，包含[预填输入框选区修订](progress.md#prefilled-input-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-a603fc7/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-a603fc7/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:42** · 未签名，**34,816,565 字节**，SHA-256 `5ef56e242c1bdfe4f3ca50cdbb80e60e0edbdca10a4a992d0859953cd3de067b`。
