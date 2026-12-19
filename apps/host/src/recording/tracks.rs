@@ -13,6 +13,10 @@ pub(super) const RAW: [&str; 2] = ["system.audio.wav", "mic.audio.wav"];
 const STORED: [&str; 2] = ["system.wav", "mic.wav"];
 
 impl Project {
+    pub fn split_available(&self) -> bool {
+        split_available(self.expected_tracks(), &self.system_track, &self.microphone_track)
+    }
+
     pub fn has_mix(&self) -> bool {
         !self.tracks.is_empty()
     }
@@ -47,8 +51,21 @@ pub enum AudioRoute {
     Confirm,
 }
 
+fn split_available(expected: u8, system: &str, microphone: &str) -> bool {
+    expected != 0 && [system, microphone].into_iter().enumerate()
+        .all(|(i, path)| expected & (1 << i) == 0 || valid_wav(Path::new(path)).is_ok())
+}
+
 impl ExportAudio {
     pub fn route(&self) -> AudioRoute {
+        self.route_with_split(|| split_available(
+            self.expected_tracks & BOTH, &self.system_track, &self.microphone_track,
+        ))
+    }
+
+    // The editor passes its background probe. Rendering media uses route() to
+    // recheck both sources just before giving any path to the decoder.
+    pub fn route_with_split(&self, split: impl FnOnce() -> bool) -> AudioRoute {
         let expected = self.expected_tracks & BOTH;
         let muted = u8::from(self.system_mute) | (u8::from(self.microphone_mute) << 1);
         if self.mute
@@ -58,12 +75,7 @@ impl ExportAudio {
         {
             return AudioRoute::Silent;
         }
-        if expected != 0
-            && [&self.system_track, &self.microphone_track]
-                .iter()
-                .enumerate()
-                .all(|(i, path)| expected & (1 << i) == 0 || valid_wav(Path::new(path)).is_ok())
-        {
+        if expected != 0 && split() {
             return AudioRoute::Split;
         }
         if !self.allow_original

@@ -4,6 +4,8 @@ use super::*;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod audio_tests;
+mod deletion;
+pub use deletion::{Deletion, delete_project_media};
 use std::{
     io::Read,
     process::Child,
@@ -19,6 +21,7 @@ const STORE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROJECTS: usize = 1000;
 const MAX_EDITS: usize = 200;
 const PROJECT_LOCK_MS: u32 = 3000;
+pub const MIX_CONFIRMATION: &str = tracks::CONFIRM;
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 static NEXT_PROJECT_ID: AtomicU64 = AtomicU64::new(1);
 static FFMPEG_CACHE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -136,7 +139,35 @@ pub struct Project {
     pub bytes: u64,
 }
 
+/// Recovery can reuse an interrupted project's ID for a different media file.
+/// Check the target again under the index lock before applying a queued write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTarget {
+    pub id: String,
+    pub path: String,
+    pub session_id: String,
+}
+
+impl ProjectTarget {
+    pub fn matches(&self, project: &Project) -> bool {
+        self.id == project.id && self.path == project.path && self.session_id == project.session_id
+    }
+
+    fn find_mut<'a>(&self, store: &'a mut ProjectStore) -> Result<&'a mut Project, &'static str> {
+        store.projects.iter_mut().find(|p| self.matches(p))
+            .ok_or("项目已变更，请重新打开后编辑")
+    }
+}
+
 impl Project {
+    pub fn target(&self) -> ProjectTarget {
+        ProjectTarget {
+            id: self.id.clone(),
+            path: self.path.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
+
     fn record_recovery(&mut self, now: u64) {
         self.push_edit(ProjectEdit {
             id: unique_id(&[]),
@@ -147,8 +178,20 @@ impl Project {
         });
     }
 
-    fn latest_plan(&self) -> Option<&ProjectEdit> {
+    pub fn latest_plan(&self) -> Option<&ProjectEdit> {
         self.edits.iter().rev().find(|edit| edit.kind == "trim-audio")
+    }
+
+    /// Also used by the editor after the write commits, so its bounded cache
+    /// and the on-disk history coalesce a draft in exactly the same way.
+    pub fn apply_saved_plan(&mut self, edit: ProjectEdit, draft: bool) {
+        if self.latest_plan().is_some_and(|e| e.id == edit.id) {
+            return;
+        }
+        if draft && self.edits.last().is_some_and(|e| e.kind == "trim-audio") {
+            self.edits.pop();
+        }
+        self.push_edit(edit);
     }
 
     fn push_edit(&mut self, edit: ProjectEdit) {
@@ -179,10 +222,10 @@ impl Drop for ProjectLock {
     }
 }
 fn lock_with_timeout(timeout: u32) -> Result<ProjectLock, &'static str> {
-    let name: Vec<u16> = "Local\\Highlighter.Native.RecordingProjects"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    lock_named("Local\\Highlighter.Native.RecordingProjects", timeout)
+}
+fn lock_named(name: &str, timeout: u32) -> Result<ProjectLock, &'static str> {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let handle = unsafe {
         windows_sys::Win32::System::Threading::CreateMutexW(null_mut(), 0, name.as_ptr())
     };
@@ -439,101 +482,47 @@ fn native_file(path: &str) -> bool {
 // Keep lookup and persistence under one lock. Draft edits use a shorter
 // timeout and validate their baseline inside the same critical section.
 fn update_project<T>(
-    project_id: &str,
+    target: &ProjectTarget,
     timeout: u32,
     change: impl FnOnce(&mut Project) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
     let _lock = lock_with_timeout(timeout)?;
     let mut store = load_store()?;
-    let project = store
-        .projects
-        .iter_mut()
-        .find(|p| p.id == project_id)
-        .ok_or("未找到录制项目")?;
+    let project = target.find_mut(&mut store)?;
     let result = change(project)?;
     save_store(&store)?;
     Ok(result)
 }
 
-pub fn rename_project(project_id: &str, name: &str) -> Result<(), &'static str> {
+pub fn rename_project(target: &ProjectTarget, name: &str) -> Result<(), &'static str> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
         return Err("项目名称应为 1 至 120 个字符");
     }
-    update_project(project_id, PROJECT_LOCK_MS, |project| {
+    update_project(target, PROJECT_LOCK_MS, |project| {
         project.name = name.to_owned();
         project.modified_at = now_ms();
         Ok(())
     })
 }
 
-fn set_removed(project_id: &str, removed: bool) -> Result<(), &'static str> {
-    update_project(project_id, PROJECT_LOCK_MS, |project| {
+pub fn set_project_removed(target: &ProjectTarget, removed: bool) -> Result<(), &'static str> {
+    update_project(target, PROJECT_LOCK_MS, |project| {
         project.removed = removed;
         project.modified_at = now_ms();
         Ok(())
     })
 }
 
-pub fn remove_project(project_id: &str) -> Result<(), &'static str> {
-    set_removed(project_id, true)
-}
-
-pub fn restore_project(project_id: &str) -> Result<(), &'static str> {
-    set_removed(project_id, false)
-}
-
-/// Delete only the project's current media file and mark the record removed.
-pub fn delete_project_media(project_id: &str) -> Result<(), &'static str> {
-    update_project(project_id, PROJECT_LOCK_MS, |project| {
-        if project.status == "legacy" {
-            return Err("历史文件仅支持移除记录");
-        }
-        let path = PathBuf::from(&project.path);
-        if path.is_absolute() && path.is_file() {
-            fs::remove_file(&path).map_err(|_| "无法删除录制文件")?;
-        }
-        if let Some(root) = crate::settings::data_root()
-            .ok()
-            .map(|root| root.join("RecordingTracks"))
-        {
-            for track in [&project.system_track, &project.microphone_track] {
-                let track = PathBuf::from(track);
-                if !track.as_os_str().is_empty() && track.starts_with(&root) && track.is_file() {
-                    let _ = fs::remove_file(&track);
-                    if let Some(parent) = track.parent() {
-                        let _ = fs::remove_dir(parent);
-                    }
-                }
-            }
-        }
-        project.removed = true;
-        project.modified_at = now_ms();
-        Ok(())
-    })
-}
-
-pub fn locate_project(project_id: &str) -> Result<(), &'static str> {
-    let store = load_store()?;
-    let project = store
-        .projects
-        .iter()
-        .find(|project| project.id == project_id)
-        .ok_or("未找到录制项目")?;
-    if !Path::new(&project.path).is_file() {
-        return Err("录制文件已缺失");
-    }
-    crate::local_search::reveal_path(&project.path).map_err(|_| "无法定位录制文件")
-}
 pub fn append_project_edit(
-    project_id: &str,
+    target: &ProjectTarget,
     kind: &str,
     note: &str,
 ) -> Result<ProjectEdit, &'static str> {
     if kind.trim().is_empty() || kind.len() > 64 || note.len() > 512 {
         return Err("编辑记录无效");
     }
-    update_project(project_id, PROJECT_LOCK_MS, |project| {
+    update_project(target, PROJECT_LOCK_MS, |project| {
         let edit = ProjectEdit {
             id: unique_id(&[]),
             kind: kind.trim().to_owned(),
@@ -685,7 +674,7 @@ pub fn latest_edit_plan(project: &Project) -> Option<EditData> {
         .and_then(|edit| serde_json::from_str::<EditData>(&edit.data).ok())
 }
 pub fn save_project_edit_plan(
-    project_id: &str,
+    target: &ProjectTarget,
     duration: u64,
     data: &EditData,
     baseline: Option<&str>,
@@ -711,18 +700,10 @@ pub fn save_project_edit_plan(
         clips.iter().map(|c| c.duration()).sum::<u64>(),
         data.annotations.len()
     );
-    update_project(project_id, 30, |project| {
+    update_project(target, 30, |project| {
         let latest = project.latest_plan();
         if latest.map(|edit| edit.id.as_str()) != baseline || project.removed {
             return Err("项目已变更，请重新打开后编辑");
-        }
-        if draft
-            && project
-                .edits
-                .last()
-                .is_some_and(|edit| edit.kind == "trim-audio")
-        {
-            project.edits.pop();
         }
         let edit = ProjectEdit {
             id: unique_id(&[]),
@@ -731,13 +712,13 @@ pub fn save_project_edit_plan(
             note,
             data: serialized,
         };
-        project.push_edit(edit.clone());
+        project.apply_saved_plan(edit.clone(), draft);
         Ok(edit)
     })
 }
 
-pub fn remember_export(project_id: &str, output: &Path) -> Result<(), &'static str> {
-    update_project(project_id, PROJECT_LOCK_MS, |project| {
+pub fn remember_export(target: &ProjectTarget, output: &Path) -> Result<(), &'static str> {
+    update_project(target, PROJECT_LOCK_MS, |project| {
         project.last_export = output.to_string_lossy().into_owned();
         Ok(())
     })
@@ -1502,6 +1483,9 @@ pub struct PlayerSession {
     reader: Option<thread::JoinHandle<()>>,
 }
 impl PlayerSession {
+    pub fn silence(&self) {
+        self.stop_audio.store(true, Ordering::Release);
+    }
     pub fn take_latest(&self) -> Option<PreviewFrame> {
         self.latest.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
@@ -1512,7 +1496,7 @@ impl PlayerSession {
         self.audio_failed.load(Ordering::Acquire)
     }
     pub fn stop(&mut self) {
-        self.stop_audio.store(true, Ordering::Release);
+        self.silence();
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(audio) = self.audio_thread.take() {
@@ -1574,6 +1558,7 @@ fn read_preview_frame(reader: &mut impl Read) -> Option<PreviewFrame> {
     Some(PreviewFrame { width: info.width, height: info.height, bgra })
 }
 pub struct PreviewEffects<'a> {
+    pub cancelled: Arc<AtomicBool>,
     pub canvas: Presentation,
     pub zooms: &'a [Zoom],
     pub clips: &'a [Clip],
@@ -1669,6 +1654,10 @@ pub fn start_player(
             "pipe:2",
         ]);
     }
+    let stop_audio = effects.cancelled;
+    if stop_audio.load(Ordering::Acquire) {
+        return Err("预览已取消");
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1676,7 +1665,6 @@ pub fn start_player(
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "无法启动播放器")?;
-    let stop_audio = Arc::new(AtomicBool::new(false));
     let audio_failed = Arc::new(AtomicBool::new(false));
     let audio_thread = if let Some(pipe) = child.stderr.take() {
         let stop = stop_audio.clone();
@@ -1733,6 +1721,44 @@ pub fn start_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contended_index_times_out_off_thread_and_releases_the_handle() {
+        let name = format!("Local\\Highlighter.Test.{}", unique_id(&[]));
+        let held = lock_named(&name, 0).unwrap();
+        let key = name.clone();
+        let worker = thread::spawn(move || {
+            let start = Instant::now();
+            let error = lock_named(&key, PROJECT_LOCK_MS).err();
+            (error, start.elapsed())
+        });
+        // The waiting worker cannot make the caller wait, and the production
+        // mutex and user's project directory are never opened by this test.
+        assert!(!worker.is_finished());
+        let (error, elapsed) = worker.join().unwrap();
+        eprintln!("synthetic project lock timeout {elapsed:?}");
+        assert_eq!(error, Some("录制项目记录正忙，请稍后再试"));
+        drop(held);
+        let retry = thread::spawn(move || lock_named(&name, 30).is_ok());
+        assert!(retry.join().unwrap());
+    }
+
+    #[test]
+    fn editor_cache_preserves_recovery_and_does_not_repeat_a_committed_draft() {
+        let mut project = Project::default();
+        let plan = |i: u64| ProjectEdit {
+            id: i.to_string(), created_at: i, kind: "trim-audio".into(),
+            note: String::new(), data: String::new(),
+        };
+        for i in 0..201 { project.apply_saved_plan(plan(i), false); }
+        project.record_recovery(201);
+        project.apply_saved_plan(plan(202), true);
+        project.apply_saved_plan(plan(202), true);
+        project.apply_saved_plan(plan(203), true);
+        assert_eq!(project.edits.len(), MAX_EDITS);
+        assert_eq!(project.edits[MAX_EDITS - 2].kind, "recovered");
+        assert_eq!(project.latest_plan().unwrap().id, "203");
+    }
 
     #[test]
     fn media_probe_parses_duration_and_audio_tracks() {
