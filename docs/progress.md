@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="prefilled-input-setup"></a>
+## 2026-12-19 11:01 · 预填输入框选区修订版已制包
+
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 11:01** · 未签名，**34,810,190 字节**，SHA-256 `1e7ca73839451330609c834f40b1fa933b4cad60c002049459bfe32b3963a0d3`。
+- 按用户要求基于 `041905b`（程序源码 `cfe0497`）制包，包含下方[输入框修订](#prefilled-input-selection)。五个程序的锁定依赖离线 Release 构建成功。主程序重新编译，用量模块仍有 29 条未使用代码警告。其余四个程序由 Cargo 判定为最新，沿用已有产物。
+- `tools/setup/build.ps1 -VerifyPayload` 用 7-Zip 解包核对 16 项载荷哈希。第三方声明覆盖 294 个 crate、213 份去重文本。成品 SHA-256 与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。10:42 版和校验文件已移存 `dist/history/0.9.3-a603fc7/` 并复核摘要。
+- 未运行测试或 CI，未安装、启动应用或推送。预填字段和焦点切换效果待用户自行安装确认。
+
 <a id="prefilled-input-selection"></a>
 ## 2026-12-19 · 预填输入框同时显示整段选区
 
@@ -10,7 +18,7 @@
 <a id="corners-search-clipboard-setup"></a>
 ## 2026-12-19 10:42 · 主窗底角、搜索筛选与剪贴板图片修订版已制包
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:42** · 未签名，**34,816,565 字节**，SHA-256 `5ef56e242c1bdfe4f3ca50cdbb80e60e0edbdca10a4a992d0859953cd3de067b`。
+- [0.9.3 归档安装包](../dist/history/0.9.3-a603fc7/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-a603fc7/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:42** · 未签名，**34,816,565 字节**，SHA-256 `5ef56e242c1bdfe4f3ca50cdbb80e60e0edbdca10a4a992d0859953cd3de067b`。
 - 按用户要求基于 `c56d034`（程序源码 `a603fc7`）制包，包含下方[三项安装反馈修订](#installed-corners-search-clipboard)。五个程序的锁定依赖离线 Release 构建成功。重新编译宿主、主程序和划词工具栏，电量与独立 OCR 沿用已有的最新产物。用量模块仍有 29 条未使用代码警告。
 - `tools/setup/build.ps1 -VerifyPayload` 通过 7-Zip 解包核对 16 项载荷哈希。第三方声明覆盖 294 个 crate、213 份去重文本。成品 SHA-256 与校验文件一致，ProductVersion 0.9.3 / FileVersion 0.9.3.0。10:20 安装包及同名校验文件移存 `dist/history/0.9.3-1ce4886/`，归档后已复核摘要。
 - 未运行测试或 CI，未安装、启动应用或推送。实际交互和图片记录仍待用户自行安装确认。

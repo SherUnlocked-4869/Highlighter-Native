@@ -4,7 +4,7 @@
 
 ## 新会话从这里接手
 
-**2026-12-19 · 安装后多处预填文字同时高亮，源码修订至 `cfe0497`，未制包。** 共用输入框原先建立了整段选区，失焦后也会绘制。单行框现默认将光标放在末尾，单行和多行仅在控件有焦点时显示选区。见[输入框反馈和确认范围](progress.md#prefilled-input-selection)。10:42 的安装包不含这项修改。
+**2026-12-19 11:01 · 预填输入框选区修订已随 0.9.3 x64 Setup 制包。** 基于 `041905b`（程序源码 `cfe0497`）重新编译主程序，已核对包内 16 项文件和成品 SHA-256。单行框默认将光标放在末尾，单行和多行仅在控件有焦点时显示选区。10:42 旧包已归档。见[制包记录](progress.md#prefilled-input-setup)和[输入框反馈与确认范围](progress.md#prefilled-input-selection)。待用户自行安装确认。
 
 **2026-12-19 10:42 · 主窗底角、搜索筛选和剪贴板图片修订已随 0.9.3 x64 Setup 制包。** 基于 `c56d034`（程序源码 `a603fc7`）更新宿主、主程序和划词工具栏。包内 16 项文件及成品 SHA-256 已核对，10:20 的包已归档。见[制包记录](progress.md#corners-search-clipboard-setup)。
 
@@ -679,7 +679,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:42** · 未签名，**34,816,565 字节**，SHA-256 `5ef56e242c1bdfe4f3ca50cdbb80e60e0edbdca10a4a992d0859953cd3de067b`。
+- [0.9.3 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 11:01** · 未签名，**34,810,190 字节**，SHA-256 `1e7ca73839451330609c834f40b1fa933b4cad60c002049459bfe32b3963a0d3`。
+- 程序源码 `cfe0497`，包含[预填输入框选区修订](progress.md#prefilled-input-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
+
+- [0.9.3 归档安装包](../dist/history/0.9.3-a603fc7/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-a603fc7/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:42** · 未签名，**34,816,565 字节**，SHA-256 `5ef56e242c1bdfe4f3ca50cdbb80e60e0edbdca10a4a992d0859953cd3de067b`。
 - 程序源码 `a603fc7`，包含[主窗底角、搜索筛选与剪贴板图片收录修订](progress.md#corners-search-clipboard-setup)。ProductVersion 0.9.3 / FileVersion 0.9.3.0。安装前请从托盘退出旧 Native，仍可手动选择安装目录。未安装、启动或实机验证。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-1ce4886/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-1ce4886/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 10:20** · 未签名，**34,800,656 字节**，SHA-256 `ff094f258fd77349be6d8adcadc1c16d0865feb18fae68d665d67e0be26f47ff`。
