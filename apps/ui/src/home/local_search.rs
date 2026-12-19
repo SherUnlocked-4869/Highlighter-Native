@@ -20,6 +20,7 @@ pub(super) struct Page {
     categories: Vec<DraftCategory>,
     max_results: Entity<input::TextInput>,
     status: Option<host_search::Status>,
+    visible: bool,
     checking: bool,
     task: Option<gpui::Task<()>>,
     next_custom: u32,
@@ -50,6 +51,11 @@ impl Page {
             this.commit_max_results(None, cx);
         })
         .detach();
+        cx.observe_window_activation(w, |this: &mut Self, w, cx| {
+            if this.visible && w.is_window_active() {
+                this.refresh_status(w, cx);
+            }
+        }).detach();
         let mut page = Self {
             home,
             scroll: gpui::ScrollHandle::new(),
@@ -57,6 +63,7 @@ impl Page {
             categories: Vec::new(),
             max_results,
             status: None,
+            visible: false,
             checking: false,
             task: None,
             next_custom: 1,
@@ -100,6 +107,7 @@ impl Page {
     }
 
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.visible = true;
         let language = platform_win::locale::current();
         if language != self.language {
             self.language = language;
@@ -123,6 +131,7 @@ impl Page {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.visible = false;
         self.task = None;
         self.checking = false;
         self.hit = None;
@@ -150,6 +159,7 @@ impl Page {
             return;
         }
         self.checking = true;
+        self.status = None;
         self.message = None;
         cx.notify();
         let task = cx.spawn_in(w, async move |this, cx| {
@@ -304,14 +314,11 @@ impl Page {
             );
         };
         if status.ready() {
-            let mut detail = status
+            let detail = status
                 .version
                 .as_ref()
                 .map(|version| format!("Everything v{version}"))
                 .unwrap_or_else(|| tr("Everything 运行中").to_owned());
-            if status.probe_total == 0 {
-                detail.push_str(tr(" · 索引暂无内容（可能需要以管理员身份运行 Everything 或安装 Everything 服务）"));
-            }
             (tr("已就绪").to_owned(), detail, 0x36865e)
         } else if status.running && !status.query_answered {
             (

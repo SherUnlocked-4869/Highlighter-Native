@@ -423,6 +423,13 @@ struct PreviewState {
     image: Option<Arc<gpui::Image>>,
 }
 
+struct PendingQuery {
+    seq: u64,
+    previous: Option<String>,
+    limit: usize,
+    ready_at: Instant,
+}
+
 pub(super) struct Search {
     focus: FocusHandle,
     sort_picker: home::Picker,
@@ -446,6 +453,8 @@ pub(super) struct Search {
     error: Option<String>,
     seq: u64,
     query_task: Option<gpui::Task<()>>,
+    pending_query: Option<PendingQuery>,
+    resume_query: bool,
     scroll: gpui::ScrollHandle,
     preview: Option<PreviewState>,
     preview_seq: u64,
@@ -551,7 +560,7 @@ impl Search {
             if w.is_window_active() {
                 this.on_activate(w, cx);
             } else {
-                this.on_deactivate(w, cx);
+                this.dismiss(w, cx);
             }
         })
         .detach();
@@ -584,6 +593,8 @@ impl Search {
             error: None,
             seq: 0,
             query_task: None,
+            pending_query: None,
+            resume_query: false,
             scroll: gpui::ScrollHandle::new(),
             preview: None,
             preview_seq: 0,
@@ -622,56 +633,28 @@ impl Search {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        if self.status_busy {
-            return;
-        }
+        if self.status_busy { return; }
         self.status_busy = true;
+        self.status = None;
         cx.notify();
         let bundled_enabled = self.settings.use_bundled_everything;
-        let task = cx.spawn(async move |this, cx| {
-            let mut status = cx.background_spawn(async { search::status() }).await;
-            let _ = this.update(cx, |this, cx| {
-                let was_ready = this.status.as_ref().is_some_and(Status::ready);
-                let now_ready = status.ready();
-                this.status = Some(status.clone());
-                if now_ready && !was_ready && this.error.is_some() && !this.searching {
-                    this.start_query(false, cx);
-                }
-                cx.notify();
-            });
-            // While Everything is loading its index (or a bundled instance is
-            // starting), poll briefly so the footer becomes usable without
-            // requiring the user to re-open the window.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let bundled_deadline = Instant::now() + Duration::from_secs(8);
-            while Instant::now() < deadline
-                && !status.ready()
-                && (status.running
-                    || (status.bundled_available
-                        && bundled_enabled
-                        && Instant::now() < bundled_deadline))
-            {
-                cx.background_spawn(async { std::thread::sleep(Duration::from_millis(800)); }).await;
-                status = cx.background_spawn(async { search::status() }).await;
-                let alive = this.update(cx, |this, cx| {
-                    let was_ready = this.status.as_ref().is_some_and(Status::ready);
-                    let now_ready = status.ready();
-                    this.status = Some(status.clone());
-                    if now_ready && !was_ready && this.error.is_some() && !this.searching {
-                        this.start_query(false, cx);
-                    }
+        self.status_task = Some(cx.spawn(async move |this, cx| {
+            let start = Instant::now();
+            loop {
+                let status = cx.background_spawn(async { search::status() }).await;
+                let retry = !status.ready() && start.elapsed() < Duration::from_secs(30)
+                    && (status.running || (bundled_enabled && status.bundled_available
+                        && start.elapsed() < Duration::from_secs(8)));
+                if this.update(cx, |this, cx| {
+                    let recovered = status.ready() && this.error.is_some() && !this.searching;
+                    this.status = Some(status);
+                    this.status_busy = retry;
+                    if recovered && !this.keyword.trim().is_empty() { this.start_query(false, cx); }
                     cx.notify();
-                });
-                if alive.is_err() {
-                    return;
-                }
+                }).is_err() || !retry { break; }
+                cx.background_executor().timer(Duration::from_millis(800)).await;
             }
-            let _ = this.update(cx, |this, cx| {
-                this.status_busy = false;
-                cx.notify();
-            });
-        });
-        self.status_task = Some(task);
+        }));
     }
 
     fn start_query(&mut self, debounced: bool, cx: &mut Context<Self>) {
@@ -679,14 +662,11 @@ impl Search {
     }
 
     fn query_preserving(&mut self, debounced: bool, keep: bool, cx: &mut Context<Self>) {
-        // Only reorder the loaded pages. Never resolve an old row number
-        // against a new batch or fetch a distant page to restore a selection.
         let previous = self.active.filter(|_| keep)
-            .and_then(|i| self.results.get(i)).map(|item| item.path.clone());
+            .and_then(|i| self.results.get(i)).map(|item| item.full_path.clone());
         let limit = if keep { self.visible.max(search_settings::PAGE_SIZE) }
             else { search_settings::PAGE_SIZE };
         self.seq = self.seq.wrapping_add(1);
-        let seq = self.seq;
         self.close_preview(cx);
         self.active = None;
         self.error = None;
@@ -696,70 +676,77 @@ impl Search {
         self.results.clear();
         self.total = 0;
         self.visible = 0;
-        let keyword = self.keyword.clone();
-        if keyword.trim().is_empty() {
-            self.searching = false;
-            self.query_task = None;
-            cx.notify();
-            return;
-        }
-        self.searching = true;
+        self.searching = !self.keyword.trim().is_empty();
+        self.resume_query = false;
+        self.pending_query = self.searching.then(|| PendingQuery {
+            seq: self.seq, previous, limit,
+            ready_at: Instant::now() + Duration::from_millis(if debounced { 60 } else { 0 }),
+        });
         cx.notify();
-        let rule = self.current_rule();
-        let match_path = self.settings.match_path;
-        let max_results = self.settings.max_results;
-        let sort_mode = self.settings.sort_mode.clone();
-        let delay = if debounced { 60u64 } else { 0 };
-        let task = cx.spawn(async move |this, cx| {
-            if delay > 0 {
-                cx.background_executor().timer(Duration::from_millis(delay)).await;
-            }
-            let specs = search::plan_search(&keyword, &rule, match_path, max_results, &sort_mode);
-            let mut succeeded = 0usize;
-            let mut batches: Vec<QueryResult> = Vec::new();
-            let mut first_error: Option<String> = None;
-            for spec in specs {
-                match cx.background_spawn(async move { search::query(spec) }).await {
-                    Ok(result) => {
-                        succeeded += 1;
-                        batches.push(result);
-                    }
-                    Err(error) => {
-                        if first_error.is_none() {
-                            first_error = Some(translate_search_error(&error.message));
+        // A blocking IPC call cannot be cancelled by dropping a task. Keep at
+        // most one in flight and replace the queued request on each edit.
+        if !self.searching || self.query_task.is_some() { return; }
+        self.query_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(Some(job)) = this.update(cx, |this, _| this.pending_query.take()) {
+                let wait = job.ready_at.saturating_duration_since(Instant::now());
+                if !wait.is_zero() { cx.background_executor().timer(wait).await; }
+                let Ok(Some((specs, sort))) = this.read_with(cx, |this, _| {
+                    (job.seq == this.seq).then(|| {
+                        let sort = this.settings.sort_mode.clone();
+                        (search::plan_search(&this.keyword, &this.current_rule(), this.settings.match_path,
+                            this.settings.max_results, &sort), sort)
+                    })
+                }) else { continue };
+                let mut batches: Vec<QueryResult> = Vec::new();
+                let mut error = None;
+                let mut live = None;
+                for spec in specs {
+                    match cx.background_spawn(async move { search::query_with_status(spec) }).await {
+                        Ok((result, status)) => {
+                            if status.is_some() { live = status; }
+                            batches.push(result);
+                        }
+                        Err(failure) => {
+                            error = Some(translate_search_error(&failure.message));
+                            if matches!(failure.code, "communication" | "not-running" | "ipc") { break; }
                         }
                     }
+                    if this.read_with(cx, |this, _| this.seq).ok() != Some(job.seq) { break; }
                 }
-            }
-            let merged = search::merge_results(batches, &sort_mode);
-            let _ = this.update(cx, |this, cx| {
-                if seq != this.seq {
-                    return;
-                }
-                this.searching = false;
-                if succeeded == 0 {
-                    this.results.clear();
-                    this.total = 0;
-                    this.active = None;
-                    this.error = Some(first_error.unwrap_or_else(|| tr("查询失败").to_owned()));
-                } else {
-                    this.results = merged.items;
-                    this.total = merged.total;
-                    this.visible = this.results.len().min(limit);
-                    this.active = previous.as_ref().and_then(|path| {
-                        this.results.iter().take(this.visible).position(|item| &item.path == path)
-                    });
-                    if let Some(index) = this.active {
-                        this.scroll.scroll_to_item(index);
+                if this.read_with(cx, |this, _| this.seq).ok() != Some(job.seq) { continue; }
+                let merged = if batches.is_empty() { None } else {
+                    Some(cx.background_spawn(async move { search::merge_results(batches, &sort) }).await)
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if this.seq != job.seq { return; }
+                    this.searching = false;
+                    if let Some(status) = live {
+                        // A real reply supersedes the earlier startup check.
+                        if status.ready() {
+                            this.status_task = None;
+                            this.status_busy = false;
+                        }
+                        this.status = Some(status);
                     }
-                    this.changed_from = this.active.unwrap_or(0);
-                    this.changed.start(cx);
-                    this.error = None;
-                }
-                cx.notify();
-            });
-        });
-        self.query_task = Some(task);
+                    if let Some(merged) = merged {
+                        this.results = merged.items;
+                        this.total = merged.total;
+                        this.visible = this.results.len().min(job.limit);
+                        this.active = job.previous.as_ref().and_then(|path| {
+                            this.results.iter().take(this.visible).position(|item| &item.full_path == path)
+                        });
+                        this.scroll.scroll_to_item(this.active.unwrap_or(0));
+                        this.changed_from = this.active.unwrap_or(0);
+                        this.changed.start(cx);
+                        this.error = None;
+                    } else {
+                        this.error = Some(error.unwrap_or_else(|| tr("查询失败").to_owned()));
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |this, _| this.query_task = None);
+        }));
     }
 
     fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
@@ -960,7 +947,13 @@ impl Search {
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.sort_picker.close();
         self.close_preview(cx);
-        self.query_task = None;
+        self.resume_query |= self.searching;
+        self.searching = false;
+        self.seq = self.seq.wrapping_add(1);
+        self.pending_query = None;
+        self.status_task = None;
+        self.status_busy = false;
+        self.press = None;
         if let Some(hwnd) = home::handle(w) {
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
@@ -986,30 +979,12 @@ impl Search {
         self.close_preview(cx);
         w.focus(&self.input.focus_handle(cx), cx);
         self.refresh_status(cx);
-        if !self.keyword.trim().is_empty() && (changed || self.error.is_some()) {
+        if !self.keyword.trim().is_empty() && (self.resume_query || changed || self.error.is_some()) {
             self.start_query(false, cx);
         }
         cx.notify();
     }
 
-    fn on_deactivate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.sort_picker.close();
-        self.close_preview(cx);
-        self.query_task = None;
-        if let Some(hwnd) = home::handle(w) {
-            unsafe {
-                ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(RECLAIM_AFTER).await;
-            let _ = this.update(cx, |this, cx| {
-                this.reclaim_task = None;
-                cx.quit();
-            });
-        });
-        self.reclaim_task = Some(task);
-    }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.input.read(cx).composing() || self.sort_picker.is_open() {
@@ -1073,7 +1048,7 @@ impl Search {
             return (tr("正在检测 Everything...").to_owned(), false);
         };
         if status.ready() {
-            let mut text = match &status.version {
+            let text = match &status.version {
                 Some(version) => platform_win::tr_format!(
                     "Everything 已就绪 · v{version}",
                     "Everything is ready · v{version}",
@@ -1081,9 +1056,6 @@ impl Search {
                 ),
                 None => tr("Everything 已就绪").to_owned(),
             };
-            if status.probe_total == 0 {
-                text.push_str(tr(" · 索引暂无内容（可能需要以管理员身份运行 Everything 或安装 Everything 服务）"));
-            }
             return (text, false);
         }
         if status.running && !status.query_answered {

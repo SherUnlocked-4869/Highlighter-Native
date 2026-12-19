@@ -552,7 +552,9 @@ fn send_copydata(target: usize, buffer: Vec<u8>, query_id: u32, timeout_ms: u32)
         unsafe { drop(Box::from_raw(task_ptr)); }
         return Err("send-failed".to_owned());
     }
-    match rx.recv_timeout(Duration::from_millis(u64::from(timeout_ms) + 4000)) {
+    // The timeout covers dispatch and the asynchronous result. A silent
+    // instance must not hold up every later query for an extra four seconds.
+    match rx.recv_timeout(Duration::from_millis(u64::from(timeout_ms) + 250)) {
         Ok(result) => result,
         Err(_) => {
             let mut guard = pending().lock().unwrap_or_else(|e| e.into_inner());
@@ -708,10 +710,7 @@ fn probe_window(hwnd: usize) -> Result<u32, String> {
     let reply = reply_hwnd()?;
     let (buffer, query_id) = build_query_buffer(reply, PROBE_SEARCH, 0, PROBE_FLAGS, SORT_NAME_ASC, 0, 1);
     let data = send_copydata(hwnd, buffer, query_id, PROBE_TIMEOUT_MS)?;
-    if data.len() < 20 {
-        return Err("bad-reply".to_owned());
-    }
-    Ok(u32::from_le_bytes(data[0..4].try_into().unwrap()))
+    parse_reply(&data, PROBE_FLAGS).map(|(total, _)| total)
 }
 unsafe extern "system" fn enum_ipc_proc(hwnd: HWND, lp: LPARAM) -> i32 {
     let results = unsafe { &mut *(lp as *mut Vec<(usize, String)>) };
@@ -750,7 +749,7 @@ impl ProbeState {
         }
     }
     fn answered(self) -> bool {
-        matches!(self, Self::Answered(_) | Self::BadReply)
+        matches!(self, Self::Answered(_))
     }
     fn content_total(self) -> u32 {
         match self {
@@ -878,13 +877,21 @@ fn status_from_target(target: &TargetInfo, bundled_available: bool) -> Status {
 /// candidate; never starts, stops or reconfigures Everything.
 pub fn status() -> Status {
     let available = bundled_resource().is_some();
-    match resolve_target() {
+    // Share discovery with the first typed query, including the IPC probe.
+    // Only background callers enter this lock.
+    let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let resolved = resolve_target();
+    if cache.as_ref().map(|t| t.hwnd) != resolved.as_ref().map(|t| t.hwnd)
+        || resolved.as_ref().is_none_or(|t| !t.probe_answered || !t.db_loaded)
+    {
+        query_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    *cache = resolved;
+    match cache.as_ref() {
         Some(target) => {
-            *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(target.clone());
-            status_from_target(&target, available)
+            status_from_target(target, available)
         }
         None => {
-            *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
             Status {
                 running: false,
                 ipc_available: false,
@@ -925,9 +932,15 @@ fn run_query_on(target: &TargetInfo, search: &str, max_results: u32, match_path:
 }
 /// Run one normalized Everything query against a cached live instance. Cached
 /// results are keyed by every parameter and capped at 24 entries.
-pub fn query(mut spec: QuerySpec) -> Result<QueryResult, SearchError> {
+pub fn query(spec: QuerySpec) -> Result<QueryResult, SearchError> {
+    query_with_status(spec).map(|(result, _)| result)
+}
+
+/// Only a live, parsed reply can update connection state. A cached hit says
+/// nothing about whether Everything is still reachable.
+pub fn query_with_status(mut spec: QuerySpec) -> Result<(QueryResult, Option<Status>), SearchError> {
     if spec.search.trim().is_empty() {
-        return Ok(QueryResult::default());
+        return Ok((QueryResult::default(), None));
     }
     if spec.search.encode_utf16().count() > MAX_KEYWORD_UNITS {
         return Err(SearchError::new("too-long", "查询内容过长"));
@@ -938,17 +951,20 @@ pub fn query(mut spec: QuerySpec) -> Result<QueryResult, SearchError> {
         "{}\u{1f}{}\u{1f}{}\u{1f}{}",
         spec.search, spec.max_results, spec.sort_mode, spec.match_path
     );
-    {
-        let cache = query_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, result)) = cache.iter().find(|(k, _)| *k == key) {
-            return Ok(result.clone());
-        }
-    }
     let mut target = {
         let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
         match cache.clone().filter(target_live) {
-            Some(t) => t,
+            Some(t) => {
+                if t.probe_answered && t.db_loaded {
+                    let hits = query_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((_, result)) = hits.iter().find(|(k, _)| *k == key) {
+                        return Ok((result.clone(), None));
+                    }
+                }
+                t
+            }
             None => {
+                query_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
                 let resolved = resolve_target().ok_or_else(|| SearchError::new("not-running", "未检测到运行中的 Everything，请先安装并启动 Everything"))?;
                 *cache = Some(resolved.clone());
                 resolved
@@ -961,17 +977,24 @@ pub fn query(mut spec: QuerySpec) -> Result<QueryResult, SearchError> {
             Ok(result) => break result,
             Err(error) if error.code == "communication" && !retried => {
                 retried = true;
-                *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
-                let Some(next) = resolve_target() else {
+                let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+                query_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+                *cache = resolve_target();
+                let Some(next) = cache.clone() else {
                     return Err(SearchError::new("not-running", "Everything 已停止运行"));
                 };
-                target = next.clone();
-                *target_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+                if next.hwnd == target.hwnd && !next.probe_answered { return Err(error); }
+                target = next;
             }
             Err(error) => return Err(error),
         }
     };
-    {
+    target.probe_answered = true;
+    target.db_loaded |= result.total > 0;
+    let status = status_from_target(&target, bundled_available());
+    let mut current = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if current.as_ref().is_some_and(|t| t.hwnd == target.hwnd) && status.ready() {
+        *current = Some(target);
         let mut cache = query_cache().lock().unwrap_or_else(|e| e.into_inner());
         cache.retain(|(k, _)| *k != key);
         cache.push_back((key, result.clone()));
@@ -979,7 +1002,7 @@ pub fn query(mut spec: QuerySpec) -> Result<QueryResult, SearchError> {
             cache.pop_front();
         }
     }
-    Ok(result)
+    Ok((result, Some(status)))
 }
 
 // ==================== Shell icons and image decoding ====================
