@@ -1,5 +1,6 @@
 //! Main-window controls and the quick actions page.
 use super::*;
+mod capture_art;
 use crate::ai;
 use highlighter_host::recording as video;
 use gpui::{FontWeight, SharedString};
@@ -241,19 +242,24 @@ impl Home {
     }
 
     fn quick_tabs(&self, cx: &Context<Self>) -> Div {
-        let mut tabs = div().flex().gap(px(12.)).border_b_1().border_color(rgb(LINE));
+        let mut tabs = div().flex().items_center().gap(px(6.));
         for (i, &name) in TABS[..SHORTCUTS_TAB].iter().enumerate() {
             let active = self.tab == i;
             tabs = tabs.child(
                 div().id(("quick-tab", i)).track_focus(&self.quick_focus[i])
                     .role(Role::Button).aria_label(tr(name)).tab_index(0)
                     .aria_toggled(if active { Toggled::True } else { Toggled::False })
-                    .px(px(10.)).py(px(8.)).text_size(px(15.))
-                    .cursor_pointer().border_b_2().border_color(gpui::transparent_black())
-                    .when(active, |d| d.border_color(rgb(ACCENT)).font_weight(FontWeight::SEMIBOLD))
-                    .hover(|v| v.bg(rgb(0xe3edf7)))
-                    .focus_visible(|v| v.border_color(rgb(INK)).bg(rgb(0xe0ecfa)))
+                    .flex().flex_col().items_center().justify_center().flex_none()
+                    .gap(px(5.)).px(px(11.)).pt(px(5.)).rounded(general::edge(6.))
+                    .text_size(px(14.)).font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer().border_1().border_color(gpui::transparent_black())
+                    .text_color(rgb(if active { INK } else { MUTED }))
+                    .hover(|d| d.bg(rgb(0xe3edf7)))
+                    .focus_visible(|d| d.border_color(rgb(INK)))
                     .child(tr(name))
+                    .child(if active {
+                        self.tab_indicator.bar(i, false, field_focus_color())
+                    } else { div().h(px(3.)) })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.navigate(0, i, w, cx);
                         w.focus(&this.quick_focus[i], cx);
@@ -294,39 +300,60 @@ impl Home {
         }
     }
 
-    fn quick_row(&self, command: QuickCommand, cx: &mut Context<Self>) -> Div {
+    fn quick_row(&self, command: QuickCommand, tile: bool, cx: &mut Context<Self>) -> Div {
         let (cmd, name, detail, mark) = command;
         let shortcuts = self.tab == SHORTCUTS_TAB;
-        let row = div().flex_none().flex().items_center().gap(px(6.))
-            .min_h(px(if general::compact() { 44. } else { 54. }))
-            .px(px(6.)).py(px(4.)).rounded(px(7.)).border_1()
-            .border_color(gpui::transparent_black()).text_size(px(14.));
-        let row = self.spot(name, row);
         let (caption, enabled) = self.quick_action(cmd, name);
         let label = tr(if shortcuts { name } else { caption });
-        let mark = icon(mark).flex_none().w(px(20.)).text_size(px(18.));
-        let row = if shortcuts {
-            row.child(mark).child(div().flex_1().min_w_0().child(label))
+        let color = general::tool_ink(match cmd {
+            REGION_FULL | REGION_OCR | REGION_COPY | LOCAL_SEARCH | FULL_SCREEN_DRAW => 1,
+            REGION_FOCUS | REGION_TRANSLATE | REGION_PIN | EXPLAIN_CLIPBOARD | TOGGLE_PINS => 2,
+            REGION_DELAY | REGION_FAST | CLIPBOARD | OPEN_PICTURES | TOGGLE_PROXY => 3,
+            REGION_LONG | REGION_QR | RECORD_TOGGLE | RECORD_TOGGLE_PAUSE => 4,
+            REGION_TABLE | REGION_SAVE_AS | OPEN_GALLERY => 5,
+            _ => 0,
+        });
+        let compact = general::compact();
+        let pointer = ("action", cmd);
+        let pointed = self.pointed == Some(pointer);
+        let illustrated = tile && self.tab == 0;
+        let size = if tile { 42. } else if shortcuts || compact { 28. } else { 32. };
+        let mut symbol = div().flex_none().flex().items_center().justify_center()
+            .size(px(size)).rounded(general::edge(if tile { 12. } else { 8. }))
+            .child(if illustrated {
+                capture_art::draw(cmd, color, pointed)
+            } else {
+                icon(mark).text_size(px(if tile { 23. } else { 17. })).text_color(color)
+            });
+        if !crate::tones::high_contrast() {
+            symbol = symbol.bg(color.alpha(if general::is_dark() { 0.16 } else { 0.095 }));
+        }
+        let mut row = div().flex().items_center().gap(px(5.)).min_w_0().rounded(general::edge(8.))
+            .text_size(px(14.)).when(tile, |d| d.flex_1().flex_col().pb(px(9.)))
+            .when(!tile, |d| d.w_full().flex_none().px(px(5.)).py(px(3.))
+                .min_h(px(if shortcuts || compact { 46. } else { 64. })));
+        if shortcuts {
+            row = row.child(symbol).child(div().flex_1().min_w_0().pl(px(5.)).child(label));
         } else {
-            let launch = div()
-                .id(("home-action", cmd))
-                .role(Role::Button)
+            let mut launch = div().id(("home-action", cmd)).role(Role::Button)
                 .aria_label(format!("{label} · {}", tr(detail)))
-                .flex_1().min_w_0().min_h(px(34.)).flex().items_center().gap(px(8.))
-                .py(px(4.)).px(px(6.)).rounded(general::edge(6.))
+                .flex_1().min_w_0().flex().items_center().gap(px(if tile { 7. } else { 10. }))
+                .px(px(6.)).py(px(if tile { 10. } else { 5. })).rounded(general::edge(7.))
+                .when(tile, |d| d.flex_col().w_full().min_h(px(90.)).justify_center().text_center())
                 .border_1().border_color(gpui::transparent_black())
-                .child(mark)
-                .child(div().flex_1().min_w_0().child(label)
-                    .when(cmd == EXPLAIN_CLIPBOARD, |d| d.child(note(detail)))
-                    .when(cmd == RECORD_TOGGLE_PAUSE && !enabled, |d| {
-                        d.child(note(if self.quick_recording.phase == video::PHASE_PAUSED {
-                            "请先还原录制窗口"
-                        } else { "录制中可用" }))
+                .child(motion::lift(symbol, pointed && !illustrated, if tile { 4. } else { 2.5 }))
+                .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(label)
+                    .when(!tile, |d| {
+                        let hint = if cmd == RECORD_TOGGLE_PAUSE && !enabled {
+                            if self.quick_recording.phase == video::PHASE_PAUSED { "请先还原录制窗口" }
+                            else { "录制中可用" }
+                        } else { detail };
+                        d.flex_1().child(note(hint).font_weight(FontWeight::NORMAL).text_size(px(12.)))
                     }));
             if enabled {
-                row.hover(|v| v.bg(rgb(0xf2f6fb))).child(launch
+                launch = self.track_pointer(launch, pointer, cx)
                     .tab_index(0).cursor_pointer()
-                    .hover(|v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
+                    .hover(move |v| v.bg(if crate::tones::high_contrast() { rgb(0xe3edf7) } else { color.alpha(0.075) }))
                     .active(|v| v.bg(gpui::rgb(general::colors().pressed)))
                     .focus_visible(|d| d.border_color(rgb(INK)))
                     .on_click(cx.listener(move |this, _, w, cx| match cmd {
@@ -345,62 +372,67 @@ impl Home {
                             cx.notify();
                         }
                         _ => this.send(cmd, w, cx),
-                    })))
+                    }));
             } else {
-                row.child(launch.cursor_default().text_color(rgb(MUTED)).bg(rgb(0xf3f6fa)))
+                launch = launch.cursor_default().text_color(rgb(MUTED));
             }
-        };
-        row.child(self.shortcut(cmd, cx).tab_index(0).rounded(px(6.))
-            .font_family("Cascadia Mono").focus_visible(|d| d.border_color(rgb(INK))))
+            row = row.child(launch);
+        }
+        // The editable key stays outside the command's hit area.
+        self.spot(name, row.child(self.shortcut(cmd, cx).tab_index(0)
+            .font_family("Cascadia Mono").focus_visible(|d| d.border_color(rgb(INK)))))
     }
 
-    fn quick_group(&self, title: &'static str, rows: &[QuickCommand], paired: bool, cx: &mut Context<Self>) -> Div {
-        let mut card = div().w_full().p(px(4.)).bg(self.general.surface(0xffffff))
-            .rounded(general::radius()).border_1().border_color(rgb(LINE));
-        for (index, pair) in rows.chunks(if paired { 2 } else { 1 }).enumerate() {
-            let mut line = div().flex().when(index > 0, |d| d.border_t_1().border_color(rgb(LINE)));
-            for &command in pair {
-                line = line.child(div().flex_1().min_w_0().child(self.quick_row(command, cx)));
+    fn quick_group(&self, heading: &'static str, rows: &[QuickCommand], tile: bool, cx: &mut Context<Self>) -> Div {
+        let mut card = div().w_full().flex().p(px(4.)).bg(self.general.surface(0xffffff))
+            .when(!tile, |d| d.flex_col())
+            .rounded(general::edge(12.)).border_1().border_color(rgb(LINE));
+        for (i, &command) in rows.iter().enumerate() {
+            if i > 0 {
+                card = card.child(if tile {
+                    div().w(px(1.)).flex_none().my(px(14.)).bg(rgb(LINE))
+                } else {
+                    div().h(px(1.)).flex_none().mx(px(10.)).bg(rgb(LINE))
+                });
             }
-            card = card.child(line);
+            card = card.child(self.quick_row(command, tile, cx));
         }
         div().flex_1().min_w_0()
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
-                .mb(px(8.)).child(tr(title)))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+                .ml(px(3.)).mb(px(7.)).child(tr(heading)))
             .child(card)
     }
 
     pub(super) fn quick_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let width = f32::from(crate::window_frame::breakpoint_width(w));
-        let wide = width - navigation::sidebar_width(width) - 48. >= platform_win::locale::pick(740., 880., 740.);
+        let available = width - navigation::sidebar_width(width) - 48.;
+        let wide = available >= platform_win::locale::pick(706., 885., 706.);
         let shortcuts = self.tab == SHORTCUTS_TAB;
-        let description = if shortcuts {
-            "点击右侧按键框后录入组合键（输入法组合键等无效按键会被忽略），右键可清除。红色警告表示快捷键冲突或不可用。"
+        let mut page = div().w_full().flex().flex_col().gap(px(if general::compact() { 10. } else { 16. }));
+        if shortcuts {
+            page = page.child(note("点击右侧按键框后录入组合键（输入法组合键等无效按键会被忽略），右键可清除。红色警告表示快捷键冲突或不可用。"));
         } else {
-            "点击操作名称执行，点击右侧按键框修改快捷键。"
-        };
-        let mut page = div().w_full().flex().flex_col().gap(px(if general::compact() { 10. } else { 16. }))
-            .child(note(description).text_size(px(13.)))
-            .when(!shortcuts, |d| d.child(self.quick_tabs(cx)));
+            page = page.child(div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
+                .child(self.quick_tabs(cx))
+                .child(note("点击操作名称执行，点击右侧按键框修改快捷键。").text_size(px(12.))));
+        }
         for (tab, labels) in [
             ["范围", "识别", "输出"],
             ["查找", "贴图与画布", "录屏与代理"],
         ].into_iter().enumerate() {
             if !shortcuts && tab != self.tab { continue; }
-            let rows = QUICK_GROUPS[tab];
-            let (scope, rest) = rows.split_at(5);
+            let (scope, rest) = QUICK_GROUPS[tab].split_at(5);
             let (tools, output) = rest.split_at(4);
-            if shortcuts {
-                page = page.child(title(TABS[tab]));
-            }
-            let left = self.quick_group(labels[0], scope, false, cx);
-            let right = self.quick_group(labels[1], tools, false, cx);
+            if shortcuts { page = page.child(title(TABS[tab])); }
+            let band = !shortcuts && available >= platform_win::locale::pick(625., 820., 625.);
+            page = page.child(self.quick_group(labels[0], scope, band, cx).flex_none());
+            let left = self.quick_group(labels[1], tools, false, cx);
+            let right = self.quick_group(labels[2], output, false, cx);
             page = if wide {
-                page.child(div().flex().items_start().gap(px(16.)).child(left).child(right))
+                page.child(div().flex().items_start().gap(px(14.)).child(left).child(right))
             } else {
                 page.child(left.flex_none()).child(right.flex_none())
             };
-            page = page.child(self.quick_group(labels[2], output, wide, cx).flex_none());
         }
         if shortcuts {
             page = page.child(self.quick_group("划词工具", QUICK_GROUPS[SHORTCUTS_TAB], false, cx).flex_none());

@@ -327,4 +327,4 @@ impl gpui::RenderOnce for Progress {
 
 
 mod controls;
-pub(crate) use controls::{Fold, Indicator, lift, chevron};
+pub(crate) use controls::{Fold, Indicator, lift, chevron, fraction};

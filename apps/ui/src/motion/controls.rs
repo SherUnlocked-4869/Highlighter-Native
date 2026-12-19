@@ -61,7 +61,7 @@ impl Indicator {
     }
 }
 
-fn fraction(id: &'static str, active: bool, w: &mut Window, cx: &App) -> f32 {
+pub(crate) fn fraction(id: &'static str, active: bool, w: &mut Window, cx: &App) -> f32 {
     let target = if active { 1. } else { 0. };
     w.with_global_id(id.into(), |id, w| {
         w.with_element_state(id, |state: Option<Travel>, w| {

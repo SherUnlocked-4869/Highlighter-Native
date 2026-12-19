@@ -287,10 +287,10 @@ impl Home {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .min_h(px(30.))
-            .py(px(4.))
-            .min_w(px(96.))
-            .px(px(10.))
+            .min_h(px(if recording { 28. } else { 24. }))
+            .py(px(2.))
+            .min_w(px(58.))
+            .px(px(7.))
             .border_1()
             .rounded_md()
             .text_size(px(11.5))
@@ -299,11 +299,11 @@ impl Home {
             } else if recording {
                 0x145ca4
             } else {
-                0xcad5e2
+                0xdfe5ec
             }))
             .text_color(rgb(if conflict { 0xad342f } else { 0x244363 }))
             .bg(rgb(if conflict { 0xffedeb } else { 0xf3f6fa }))
-            .when(!conflict, |d| d.shadow_sm())
+            .when(recording, |d| d.shadow_sm())
             .hover(|v| v.border_color(rgb(0x70869c)))
             .child(label)
             .on_mouse_down(
