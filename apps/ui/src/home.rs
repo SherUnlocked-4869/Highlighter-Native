@@ -103,6 +103,7 @@ mod ocr;
 mod prompts;
 mod recorder;
 mod recording;
+mod refresh;
 mod search;
 mod system;
 pub(crate) mod updates;
@@ -182,6 +183,7 @@ fn quick_commands() -> impl Iterator<Item = (usize, QuickCommand)> {
 
 struct Home {
     states: usize,
+    settings_sync: refresh::SettingsSync,
     rail_model: Option<String>,
     general: general::General,
     picker: filter_popup::Picker,
@@ -541,7 +543,7 @@ impl Home {
         .detach();
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
-                this.refresh(w);
+                this.refresh(w, cx);
                 if this.current_route() == Route(0, 1) {
                     this.desktop_status(w, cx);
                 }
@@ -577,6 +579,7 @@ impl Home {
         .detach();
         let mut home = Self {
             states: 0,
+            settings_sync: Default::default(),
             rail_model: Self::rail_model(),
             general: general::General::new(w, cx),
             picker: filter_popup::Picker::new(w, cx),
@@ -642,7 +645,7 @@ impl Home {
             recording: None,
             message: None,
         };
-        home.refresh(w);
+        home.refresh(w, cx);
         home.load_skin(w, cx);
         home.open_requested_page(w, cx);
         home
@@ -695,33 +698,6 @@ impl Home {
         }
         result
     }
-    fn refresh(&mut self, w: &Window) {
-        let states = Self::request(w, STATUS);
-        if states == 0 {
-            // A timeout is not a fresh set of preferences. In particular,
-            // a zero bit 13 would incorrectly display "hide home" as on.
-            self.message = Some("托盘暂时无响应");
-            return;
-        }
-        self.states = states;
-        if self.page == 2 {
-            self.refresh_counts(w);
-        }
-        if self.recording.is_none() {
-            if let Some(toolbar) = ToolbarSettings::decode(Self::request(w, TOOLBAR_GET) as u32) {
-                self.toolbar = toolbar;
-            }
-            for (i, value) in self.keys.iter_mut().enumerate() {
-                let answer = Self::request(w, SHORTCUT_GET | i);
-                if answer == 0 {
-                    break;
-                }
-                // Resolve Windows key names here, never in the resize paint loop.
-                self.key_labels[i] = chord(answer as u32).into();
-                *value = answer;
-            }
-        }
-    }
     fn send(&mut self, cmd: usize, w: &Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         self.message = None;
@@ -741,6 +717,7 @@ impl Home {
                 && !matches!(cmd, RECORD_TOGGLE | RECORD_TOGGLE_PAUSE | RECORD_SHOW_BAR)
             {
                 self.states = answer;
+                self.settings_sync.edited();
             }
         }
         cx.notify();
@@ -913,7 +890,7 @@ impl Home {
             battery.update(cx, |page, cx| page.show(cx));
         }
         if page == 2 {
-            self.refresh_counts(w);
+            self.refresh(w, cx);
         }
         if page == 3 {
             if tab == 0 {

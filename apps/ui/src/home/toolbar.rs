@@ -112,6 +112,7 @@ impl Home {
         let saved = Self::request(w, TOOLBAR_SET | next.encode() as usize);
         if saved == next.encode() as usize {
             self.toolbar = next;
+            self.settings_sync.edited();
             self.message = (next.empty()
                 && !self
                     .custom_settings()

@@ -210,8 +210,13 @@ impl Home {
                     (_, true) => TRAY_ON,
                     _ => TRAY_OFF,
                 };
-                let ok = Self::request(w, cmd) != 0;
-                self.refresh(w);
+                let result = Self::request(w, cmd);
+                let ok = result != 0;
+                if ok {
+                    self.states = result;
+                    self.settings_sync.edited();
+                }
+                self.refresh(w, cx);
                 ok
             }
             OptionId::Compact => prefs::set(prefs::COMPACT, on),

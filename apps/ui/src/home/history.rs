@@ -212,23 +212,34 @@ fn numeric(name: &'static str, min: i32, max: i32, field: &Entity<input::TextInp
     )
 }
 
-impl Home {
-    pub(super) fn refresh_counts(&mut self, w: &Window) {
-        if let Ok(policy) = ClipboardPolicy::load() {
-            self.clips.saved_storage = policy.storage;
-            self.clips.saved_limit = policy.limits.ordinary;
-            if self.states != 0 {
-                self.states = (self.states & !(31 << 16)) | (policy.options as usize) << 16;
-            }
-        }
-        let enabled = self.states & ((ENABLED as usize) << 16) != 0;
-        self.clips.stats = if enabled {
-            clipboard::read_capacity(Self::request(w, CLIP_MANAGER) as HWND)
+pub(super) struct Counts {
+    policy: Option<ClipboardPolicy>,
+    stats: Option<clipboard::Capacity>,
+}
+
+impl Counts {
+    pub(super) fn read(owner: usize, states: usize) -> Self {
+        let policy = ClipboardPolicy::load().ok();
+        let enabled = policy.as_ref().map_or((states >> 16) as u32, |p| p.options) & ENABLED != 0;
+        let stats = if enabled {
+            clipboard::read_capacity(Home::request_from(owner as HWND, CLIP_MANAGER) as HWND)
         } else {
             None
         };
-        self.clips.counts = self.clips.stats.map(|stats| (stats.ordinary, stats.pinned));
+        Self { policy, stats }
     }
+
+    pub(super) fn apply(self, home: &mut Home) {
+        if let Some(policy) = self.policy {
+            home.clips.saved_storage = policy.storage;
+            home.clips.saved_limit = policy.limits.ordinary;
+        }
+        home.clips.stats = self.stats;
+        home.clips.counts = self.stats.map(|stats| (stats.ordinary, stats.pinned));
+    }
+}
+
+impl Home {
     fn clear_records(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.clips.pending.is_some() {
             return;
@@ -253,7 +264,7 @@ impl Home {
             let result = rx.recv().await;
             let _ = home.update_in(cx, |this, w, cx| {
                 this.clips.pending.take();
-                this.refresh_counts(w);
+                this.refresh(w, cx);
                 this.message = match result {
                     Ok(0) => None,
                     Ok(1) => Some(if all {
@@ -326,6 +337,7 @@ impl Home {
             cx.notify();
             return;
         }
+        self.settings_sync.edited();
         let status = Self::request(w, CLIP_SAVE);
         if status == 0 {
             self.message = Some("设置已保存，托盘未响应，当前记录状态未确认");
@@ -334,7 +346,7 @@ impl Home {
             self.draft = None;
             self.message = None;
             self.receipt.confirm("已保存剪贴板设置", cx);
-            self.refresh_counts(w);
+            self.refresh(w, cx);
         }
         cx.notify();
     }
@@ -500,7 +512,7 @@ impl Home {
                 control("refresh-clips", "刷新", false)
                     .tab_index(0)
                     .on_click(cx.listener(|this, _, w, cx| {
-                        this.refresh_counts(w);
+                        this.refresh(w, cx);
                         cx.notify();
                     })),
             );

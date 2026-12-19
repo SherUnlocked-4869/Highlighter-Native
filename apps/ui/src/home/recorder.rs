@@ -90,7 +90,12 @@ impl Home {
         } else {
             "快捷键已更新"
         });
-        self.refresh(w);
+        if answer != 0 {
+            self.keys[index] = answer;
+            self.key_labels[index] = chord(answer as u32).into();
+        }
+        self.settings_sync.edited();
+        self.refresh(w, cx);
         cx.notify();
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -319,6 +324,7 @@ impl Home {
                 this.cancel_recording(w);
                 w.focus(&this.focus, cx);
                 if Self::request(w, RECORD_KEY) != 0 {
+                    this.settings_sync.edited();
                     this.recording = Some(i);
                     this.message = None;
                 } else {
