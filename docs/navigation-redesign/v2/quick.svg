@@ -1,0 +1,259 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="748" viewBox="0 0 1060 748" role="img" aria-label="Highlighter 快捷操作设计稿，状态和按键为演示数据">
+<defs><linearGradient id="ambient" x1="0" y1="0" x2="1" y2=".87"><stop stop-color="var(--cold)"/><stop offset="1" stop-color="var(--warm)"/></linearGradient></defs>
+<style>svg{--cold:#d6e1f5;--warm:#f8e8df;--paper:#fff;--soft:#f2f3f7;--bg:#f6f7fa;--ink:#20232c;--muted:#606778;--line:#e0e3ea;--accent:#155fb0;--c0:#1668c3;--c1:#007e80;--c2:#7750c5;--c3:#b45c11;--c4:#c03e68;--c5:#18824f;font-family:"Segoe UI Variable Text","Microsoft YaHei UI","Microsoft YaHei",sans-serif}text{user-select:none}.hover{opacity:0}.interactive:hover .hover{opacity:.08}.glyph{transition:translate .155s ease-out}.interactive:hover .glyph{translate:0 -3px}@media(prefers-reduced-motion:reduce){.glyph{transition:none!important;translate:none!important}}</style>
+<rect x="0.5" y="0.5" width="1059" height="747" rx="12" fill="url(#ambient)" stroke="var(--line)" />
+<rect x="200" y="52" width="853" height="688" rx="12" fill="var(--bg)" stroke="var(--line)" />
+<g transform="translate(16 13)" id="brand">
+<rect x="0" y="0" width="26" height="26" rx="7" fill="var(--accent)" stroke="none" />
+<g transform="translate(5 5)" class="glyph">
+<g transform="scale(0.6666666666666666)">
+<path fill="none" stroke="white" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 21h5L21 8l-5-5L3 16v5ZM13 6l5 5M3 16l5 5"/></g></g>
+<text x="35" y="19" text-anchor="start" font-weight="600" font-size="16" fill="var(--ink)">Highlighter</text></g>
+<g transform="translate(338 9)" data-id="search" class="interactive">
+<rect x="0" y="0" width="384" height="34" rx="8" fill="var(--paper)" stroke="var(--line)" fill-opacity=".77"/>
+<g transform="translate(10 9)" class="glyph">
+<g transform="scale(0.6666666666666666)">
+<path fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M10.5 3a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15ZM16 16l5 5"/></g></g>
+<text x="34" y="22" text-anchor="start" font-weight="400" font-size="13" fill="var(--muted)">搜索功能或设置</text>
+<rect x="325" y="7" width="49" height="20" rx="4" fill="none" stroke="var(--line)" />
+<text x="349" y="21" text-anchor="middle" font-weight="400" font-size="11" fill="var(--muted)">Ctrl+K</text></g>
+<text x="986" y="32" text-anchor="start" font-weight="400" font-size="20" fill="var(--muted)">−</text>
+<text x="1028" y="32" text-anchor="start" font-weight="400" font-size="20" fill="var(--muted)">×</text>
+<text x="23" y="73" text-anchor="start" font-weight="600" font-size="12" fill="var(--muted)">工作区</text>
+<rect x="10" y="83" width="180" height="40" rx="7" fill="var(--paper)" stroke="var(--line)" />
+<rect x="10" y="93" width="3" height="20" rx="2" fill="var(--accent)" stroke="none" />
+<g transform="translate(10 83)" data-id="快捷操作" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c0)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 3h7v7H3Zm11 0h7v7h-7ZM3 14h7v7H3Zm11 0h7v7h-7Z"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="600" font-size="14" fill="var(--ink)">快捷操作</text></g>
+<g transform="translate(10 123)" data-id="截图历史" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c2)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 11a9 9 0 1 1 1.5 6M3 5v6h6m3-5v6l4 2"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">截图历史</text></g>
+<g transform="translate(10 163)" data-id="录屏" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c4)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M5 5h9q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Zm11 5 6-4v12l-6-4"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">录屏</text></g>
+<text x="23" y="232" text-anchor="start" font-weight="600" font-size="12" fill="var(--muted)">工具</text>
+<g transform="translate(10 242)" data-id="剪贴板历史" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c3)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M8 5H5q-1 0-1 2v12q0 2 2 2h12q2 0 2-2V7q0-2-2-2h-2M8 3h8v4H8ZM8 12h8m-8 4h6"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">剪贴板历史</text>
+<text x="156" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--muted)">↗</text></g>
+<g transform="translate(10 282)" data-id="本地搜索" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c0)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M10.5 3a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15ZM16 16l5 5"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">本地搜索</text>
+<text x="156" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--muted)">↗</text></g>
+<text x="23" y="351" text-anchor="start" font-weight="600" font-size="12" fill="var(--muted)">概览</text>
+<g transform="translate(10 361)" data-id="用量统计" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c1)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M7 16V9m5 7V5m5 11v-4"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">用量统计</text></g>
+<g transform="translate(10 401)" data-id="设备电量" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 11)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c5)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 6h15q1 0 1 2v8q0 2-1 2H3q-1 0-1-2V8q0-2 1-2ZM22 10v4m-17-4v4m4-4v4m4-4v4"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">设备电量</text></g>
+<rect x="12" y="683" width="174" height="1" rx="0" fill="var(--muted)" stroke="none" opacity=".22"/>
+<g transform="translate(10 692)" data-id="设置" class="interactive">
+<rect x="0" y="0" width="180" height="40" rx="7" fill="var(--ink)" stroke="none" class="hover"/>
+<g transform="translate(14 10)" class="glyph">
+<g transform="scale(0.7916666666666666)">
+<path fill="none" stroke="var(--c1)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 6h5m4 0h9M3 18h9m4 0h5M10 3a3 3 0 1 1 0 6 3 3 0 1 1 0-6Zm4 12a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z"/></g></g>
+<text x="43" y="25" text-anchor="start" font-weight="400" font-size="14" fill="var(--ink)">设置</text></g>
+<text x="220" y="94" text-anchor="start" font-weight="600" font-size="22" fill="var(--ink)">快捷操作</text>
+<g transform="translate(915 70)" data-id="管理快捷键" class="interactive">
+<g transform="translate(6 5)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--muted)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M2 5h20v14H2Zm3 4h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 16h8"/></g></g>
+<text x="32" y="19" text-anchor="start" font-weight="400" font-size="13" fill="var(--ink)">管理快捷键</text></g>
+<g transform="translate(220 109)" data-id="截图" class="interactive">
+<rect x="0" y="0" width="54" height="36" rx="6" fill="var(--ink)" stroke="none" class="hover"/>
+<text x="27" y="21" text-anchor="middle" font-weight="600" font-size="14" fill="var(--ink)">截图</text></g>
+<g transform="translate(282 109)" data-id="桌面工具" class="interactive">
+<rect x="0" y="0" width="82" height="36" rx="6" fill="var(--ink)" stroke="none" class="hover"/>
+<text x="41" y="21" text-anchor="middle" font-weight="500" font-size="14" fill="var(--muted)">桌面工具</text></g>
+<rect x="235" y="139" width="24" height="3" rx="2" fill="var(--accent)" stroke="none" id="tabbar"/>
+<text x="1030" y="130" text-anchor="end" font-weight="400" font-size="12" fill="var(--muted)">点击操作名称执行，点击右侧按键框修改快捷键。</text>
+<text x="223" y="177" text-anchor="start" font-weight="600" font-size="14" fill="var(--ink)">范围</text>
+<rect x="220" y="189" width="813" height="136" rx="12" fill="var(--paper)" stroke="var(--line)" />
+<g transform="translate(224 194)" data-id="区域截图" class="interactive">
+<rect x="4" y="0" width="152" height="91" rx="7" fill="var(--c0)" stroke="none" class="hover"/>
+<rect x="59" y="9" width="42" height="42" rx="12" fill="var(--c0)" stroke="none" opacity=".095"/>
+<g transform="translate(67 17)" class="glyph">
+<g transform="scale(1.0833333333333333)">
+<path fill="none" stroke="var(--c0)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M9 12h6m-3-3v6"/></g></g>
+<text x="80" y="75" text-anchor="middle" font-weight="500" font-size="14" fill="var(--ink)">区域截图</text></g>
+<g transform="translate(304 299)" data-id="key区域截图" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">F1</text></g>
+<rect x="385" y="207" width="1" height="100" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(385 194)" data-id="截取全屏" class="interactive">
+<rect x="4" y="0" width="152" height="91" rx="7" fill="var(--c1)" stroke="none" class="hover"/>
+<rect x="59" y="9" width="42" height="42" rx="12" fill="var(--c1)" stroke="none" opacity=".095"/>
+<g transform="translate(67 17)" class="glyph">
+<g transform="scale(1.0833333333333333)">
+<path fill="none" stroke="var(--c1)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d="M5 4h14q3 0 3 3v8q0 2-3 2H5q-3 0-3-2V7q0-3 3-3ZM12 17v4m-5 0h10"/></g></g>
+<text x="80" y="75" text-anchor="middle" font-weight="500" font-size="14" fill="var(--ink)">截取全屏</text></g>
+<g transform="translate(465 299)" data-id="key截取全屏" class="interactive">
+<rect x="-33" y="-12" width="66" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Ctrl+F1</text></g>
+<rect x="546" y="207" width="1" height="100" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(546 194)" data-id="截取焦点窗口" class="interactive">
+<rect x="4" y="0" width="152" height="91" rx="7" fill="var(--c2)" stroke="none" class="hover"/>
+<rect x="59" y="9" width="42" height="42" rx="12" fill="var(--c2)" stroke="none" opacity=".095"/>
+<g transform="translate(67 17)" class="glyph">
+<g transform="scale(1.0833333333333333)">
+<path fill="none" stroke="var(--c2)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d="M4 15H2V3h15v2M8 7h12q2 0 2 2v9q0 2-2 2H8q-2 0-2-2V9q0-2 2-2ZM6 11h16"/></g></g>
+<text x="80" y="75" text-anchor="middle" font-weight="500" font-size="14" fill="var(--ink)">截取焦点窗口</text></g>
+<g transform="translate(626 299)" data-id="key截取焦点窗口" class="interactive">
+<rect x="-29.5" y="-12" width="59" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Alt+F1</text></g>
+<rect x="707" y="207" width="1" height="100" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(707 194)" data-id="延迟截图" class="interactive">
+<rect x="4" y="0" width="152" height="91" rx="7" fill="var(--c3)" stroke="none" class="hover"/>
+<rect x="59" y="9" width="42" height="42" rx="12" fill="var(--c3)" stroke="none" opacity=".095"/>
+<g transform="translate(67 17)" class="glyph">
+<g transform="scale(1.0833333333333333)">
+<path fill="none" stroke="var(--c3)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d="M12 5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17ZM9 2h6m-3 0v3m0 8.5 1.5-5"/></g></g>
+<text x="80" y="75" text-anchor="middle" font-weight="500" font-size="14" fill="var(--ink)">延迟截图</text></g>
+<g transform="translate(787 299)" data-id="key延迟截图" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">未设置</text></g>
+<rect x="868" y="207" width="1" height="100" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(868 194)" data-id="长截图" class="interactive">
+<rect x="4" y="0" width="152" height="91" rx="7" fill="var(--c4)" stroke="none" class="hover"/>
+<rect x="59" y="9" width="42" height="42" rx="12" fill="var(--c4)" stroke="none" opacity=".095"/>
+<g transform="translate(67 17)" class="glyph">
+<g transform="scale(1.0833333333333333)">
+<path fill="none" stroke="var(--c4)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d="M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2Zm5 4v11m-4-4 4 4 4-4"/></g></g>
+<text x="80" y="75" text-anchor="middle" font-weight="500" font-size="14" fill="var(--ink)">长截图</text></g>
+<g transform="translate(948 299)" data-id="key长截图" class="interactive">
+<rect x="-36.5" y="-12" width="73" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Shift+F1</text></g>
+<text x="223" y="361" text-anchor="start" font-weight="600" font-size="14" fill="var(--ink)">识别</text>
+<rect x="220" y="374" width="399" height="277" rx="12" fill="var(--paper)" stroke="var(--line)" />
+<g transform="translate(226 382)" data-id="文字识别" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c1)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c1)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c1)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 8V4h4M3 16v4h4M21 8V4h-4m4 12v4h-4M8 8h8m-4 0v9m-2 0h4"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">文字识别</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">截图后提取中文、英文等文字</text></g>
+<g transform="translate(564 412)" data-id="key文字识别" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Alt+O</text></g>
+<rect x="233" y="446" width="373" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(226 449)" data-id="截图翻译" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c2)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c2)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c2)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M2 6h12m-6-3v3m4 0c0 6-5 10-10 12m3-9q2 4 6 6m0 6 5-12 6 12m-9-4h7"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">截图翻译</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">识别选区文字并在贴图原位显示译文</text></g>
+<g transform="translate(564 479)" data-id="key截图翻译" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Alt+T</text></g>
+<rect x="233" y="513" width="373" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(226 516)" data-id="表格识别" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c5)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c5)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c5)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 9h18M3 15h18m-12 6V9"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">表格识别</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">恢复截图中的行列并保存到 Excel</text></g>
+<g transform="translate(564 546)" data-id="key表格识别" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">未设置</text></g>
+<rect x="233" y="580" width="373" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(226 583)" data-id="二维码识别" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c4)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c4)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c4)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 3h7v7H3Zm11 0h7v7h-7ZM3 14h7v7H3Zm11 0h3v3h-3v4m7-7v4m0 3h-3"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">二维码识别</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">扫描二维码内容或打开其中的链接</text></g>
+<g transform="translate(564 613)" data-id="key二维码识别" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">未设置</text></g>
+<text x="637" y="361" text-anchor="start" font-weight="600" font-size="14" fill="var(--ink)">输出</text>
+<rect x="634" y="374" width="399" height="277" rx="12" fill="var(--paper)" stroke="var(--line)" />
+<g transform="translate(640 382)" data-id="截图贴图" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c2)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c2)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c2)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M13 3l8 8m-9-7-5 5-4 1 11 11 1-5 5-5M9 15l-6 6"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">截图贴图</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">截图完成后直接贴到桌面</text></g>
+<g transform="translate(978 412)" data-id="key截图贴图" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Alt+P</text></g>
+<rect x="647" y="446" width="373" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(640 449)" data-id="截图并复制" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c1)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c1)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c1)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2Zm6-4q0-2-2-2H5Q3 2 3 4v10q0 2 2 2"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">截图并复制</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">完成选区后立即复制</text></g>
+<g transform="translate(978 479)" data-id="key截图并复制" class="interactive">
+<rect x="-33" y="-12" width="66" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Ctrl+F2</text></g>
+<rect x="647" y="513" width="373" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(640 516)" data-id="截图并快速保存" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c3)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c3)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c3)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M4 3h13l4 4v14H3V3Zm3 0v6h9V3M7 21v-8h10v8"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">截图并快速保存</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">将选区直接保存为 PNG</text></g>
+<g transform="translate(978 546)" data-id="key截图并快速保存" class="interactive">
+<rect x="-36.5" y="-12" width="73" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">Shift+F2</text></g>
+<rect x="647" y="580" width="373" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(640 583)" data-id="截图并另存为" class="interactive">
+<rect x="0" y="0" width="294" height="61" rx="7" fill="var(--c5)" stroke="none" class="hover"/>
+<rect x="10" y="14" width="32" height="32" rx="8" fill="var(--c5)" stroke="none" opacity=".095"/>
+<g transform="translate(17 21)" class="glyph">
+<g transform="scale(0.75)">
+<path fill="none" stroke="var(--c5)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M3 8V5a1 1 0 0 1 1-1h6l3 3h7v4M3 20h16l3-10H6L3 20V8"/></g></g>
+<text x="54" y="25" text-anchor="start" font-weight="500" font-size="14" fill="var(--ink)">截图并另存为</text>
+<text x="54" y="45" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">选择截图文件名及保存位置</text></g>
+<g transform="translate(978 613)" data-id="key截图并另存为" class="interactive">
+<rect x="-29" y="-12" width="58" height="24" rx="5" fill="var(--soft)" stroke="var(--line)" />
+<text x="0" y="4" text-anchor="middle" font-weight="400" font-size="11.5" fill="var(--muted)">未设置</text></g>
+<rect x="201" y="704" width="850" height="1" rx="0" fill="var(--line)" stroke="none" />
+<g transform="translate(225 723)" >
+<rect x="0" y="-4" width="6" height="6" rx="3" fill="var(--c5)" stroke="none" />
+<text x="14" y="3" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">文字识别</text>
+<text x="70" y="3" text-anchor="start" font-weight="500" font-size="12" fill="var(--ink)">PaddleOCR v4</text></g>
+<g transform="translate(457 723)" >
+<rect x="0" y="-4" width="6" height="6" rx="3" fill="var(--c3)" stroke="none" />
+<text x="14" y="3" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">模型</text>
+<text x="46" y="3" text-anchor="start" font-weight="500" font-size="12" fill="var(--ink)">未配置</text></g>
+<g transform="translate(650 723)" >
+<rect x="0" y="-4" width="6" height="6" rx="3" fill="var(--c5)" stroke="none" />
+<text x="14" y="3" text-anchor="start" font-weight="400" font-size="12" fill="var(--muted)">快捷键</text>
+<text x="58" y="3" text-anchor="start" font-weight="500" font-size="12" fill="var(--ink)">10/26 已配置</text></g>
+</svg>
