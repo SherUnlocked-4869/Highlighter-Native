@@ -459,6 +459,7 @@ pub(super) struct Search {
     query_task: Option<gpui::Task<()>>,
     pending_query: Option<PendingQuery>,
     resume_query: bool,
+    retry_query: bool,
     scroll: gpui::UniformListScrollHandle,
     preview: Option<PreviewState>,
     preview_seq: u64,
@@ -600,6 +601,7 @@ impl Search {
             query_task: None,
             pending_query: None,
             resume_query: false,
+            retry_query: false,
             scroll: gpui::UniformListScrollHandle::new(),
             preview: None,
             preview_seq: 0,
@@ -651,7 +653,7 @@ impl Search {
                     && (status.running || (bundled_enabled && status.bundled_available
                         && start.elapsed() < Duration::from_secs(8)));
                 if this.update(cx, |this, cx| {
-                    let recovered = status.ready() && this.error.is_some() && !this.searching;
+                    let recovered = status.ready() && this.retry_query && !this.searching;
                     this.status = Some(status);
                     this.status_busy = retry;
                     if recovered && !this.keyword.trim().is_empty() { this.start_query(false, cx); }
@@ -683,6 +685,7 @@ impl Search {
         self.visible = 0;
         self.searching = !self.keyword.trim().is_empty();
         self.resume_query = false;
+        self.retry_query = false;
         self.pending_query = self.searching.then(|| PendingQuery {
             seq: self.seq, previous, limit,
             ready_at: Instant::now() + Duration::from_millis(if debounced { 60 } else { 0 }),
@@ -705,6 +708,7 @@ impl Search {
                 let mut batches: Vec<QueryResult> = Vec::new();
                 let mut error = None;
                 let mut live = None;
+                let mut disconnected = None;
                 for spec in specs {
                     match cx.background_spawn(async move { search::query_with_status(spec) }).await {
                         Ok((result, status)) => {
@@ -713,7 +717,10 @@ impl Search {
                         }
                         Err(failure) => {
                             error = Some(translate_search_error(&failure.message));
-                            if matches!(failure.code, "communication" | "not-running" | "ipc") { break; }
+                            if matches!(failure.code, "communication" | "not-running" | "ipc") {
+                                disconnected = Some(failure.code);
+                                break;
+                            }
                         }
                     }
                     if this.read_with(cx, |this, _| this.seq).ok() != Some(job.seq) { break; }
@@ -725,7 +732,15 @@ impl Search {
                 let _ = this.update(cx, |this, cx| {
                     if this.seq != job.seq { return; }
                     this.searching = false;
-                    if let Some(status) = live {
+                    this.retry_query = disconnected.is_some();
+                    if let Some(code) = disconnected {
+                        // A failed path batch is still a connection failure even
+                        // when a name batch has already produced usable rows.
+                        if let Some(status) = &mut this.status {
+                            status.running = code != "not-running";
+                            status.query_answered = false;
+                        }
+                    } else if let Some(status) = live {
                         // A real reply supersedes the earlier startup check.
                         if status.ready() {
                             this.status_task = None;
@@ -743,7 +758,7 @@ impl Search {
                         this.scroll.scroll_to_item(this.active.unwrap_or(0), gpui::ScrollStrategy::Nearest);
                         this.changed_from = this.active.unwrap_or(0);
                         this.changed.start(cx);
-                        this.error = None;
+                        this.error = error;
                     } else {
                         this.error = Some(error.unwrap_or_else(|| tr("查询失败").to_owned()));
                     }
@@ -982,7 +997,7 @@ impl Search {
         self.close_preview(cx);
         w.focus(&self.input.focus_handle(cx), cx);
         self.refresh_status(cx);
-        if !self.keyword.trim().is_empty() && (self.resume_query || changed || self.error.is_some()) {
+        if !self.keyword.trim().is_empty() && (self.resume_query || changed || self.retry_query) {
             self.start_query(false, cx);
         }
         cx.notify();
@@ -1870,7 +1885,9 @@ impl Search {
     fn footer(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let (status, mut failed) = self.status_text();
-        let status = if let Some(error) = &self.error {
+        let status = if self.retry_query && self.status_busy {
+            status
+        } else if let Some(error) = &self.error {
             failed = true;
             error.clone()
         } else if let Some(notice) = &self.notice {
@@ -1941,6 +1958,15 @@ impl Search {
                     .child(status.clone())
                     .tooltip(move |_, cx| cx.new(|_| SearchHint(status.clone())).into()),
             )
+            .when(!self.status_busy && !self.searching && (!ready || self.retry_query), |bar| {
+                bar.child(div().id("local-search-recheck").role(Role::Button)
+                    .aria_label(tr("重新检查")).cursor_pointer().flex_none()
+                    .text_color(p.accent).child(tr("重新检查"))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.refresh_status(cx);
+                        w.focus(&this.input.focus_handle(cx), cx);
+                    })))
+            })
             .child(
                 div()
                     .id("local-search-match-path")
