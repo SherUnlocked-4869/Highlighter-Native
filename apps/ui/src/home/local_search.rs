@@ -11,6 +11,22 @@ struct DraftCategory {
     default_text: String,
     label: Entity<input::TextInput>,
     rule: Entity<input::TextInput>,
+    moved: motion::Pulse,
+}
+
+#[derive(Clone)]
+struct DragCategory(Entity<input::TextInput>);
+
+impl Render for DragCategory {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.0.read(cx).query().trim();
+        let name = if name.is_empty() { tr("新分类") } else { name };
+        row()
+            .w(px(165.))
+            .shadow_md()
+            .child("⋮⋮")
+            .child(div().min_w_0().text_ellipsis().child(name.to_owned()))
+    }
 }
 
 pub(super) struct Page {
@@ -83,16 +99,17 @@ impl Page {
 
     fn rebuild_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>, categories: &[Category]) {
         self.categories.clear();
-        for (index, category) in categories.iter().enumerate() {
+        // Equal tab indices let focus follow the displayed order after a move.
+        for category in categories {
             let label_text = tr(&category.label).to_owned();
-            let label = input::field(cx, w, "名称", "名称", index as isize, label_text.clone());
+            let label = input::field(cx, w, "名称", "名称", 0, label_text.clone());
             label.update(cx, |field, _| field.compact = true);
             let rule = input::field(
                 cx,
                 w,
                 "规则，如 ext:pdf 或 folder:",
                 "规则，如 ext:pdf 或 folder:",
-                index as isize,
+                0,
                 category.rule.clone(),
             );
             rule.update(cx, |field, _| field.compact = true);
@@ -102,6 +119,7 @@ impl Page {
                 default_text: label_text,
                 label,
                 rule,
+                moved: Default::default(),
             });
         }
     }
@@ -233,14 +251,14 @@ impl Page {
                 break id;
             }
         };
-        let label = input::field(cx, w, "名称", "名称", self.categories.len() as isize, tr("新分类").to_owned());
+        let label = input::field(cx, w, "名称", "名称", 0, tr("新分类").to_owned());
         label.update(cx, |field, _| field.compact = true);
         let rule = input::field(
             cx,
             w,
             "规则，如 ext:pdf 或 folder:",
             "规则，如 ext:pdf 或 folder:",
-            self.categories.len() as isize,
+            0,
             "ext:".to_owned(),
         );
         rule.update(cx, |field, _| field.compact = true);
@@ -250,8 +268,25 @@ impl Page {
             default_text: String::new(),
             label,
             rule,
+            moved: Default::default(),
         });
         self.message = None;
+        cx.notify();
+    }
+
+    fn move_category(&mut self, key: gpui::EntityId, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.categories.iter().position(|c| c.label.entity_id() == key) else {
+            return;
+        };
+        if from == to || to >= self.categories.len() {
+            return;
+        }
+        // Keep both live editors and the original category ID together until Save.
+        let mut category = self.categories.remove(from);
+        category.moved.start(cx);
+        self.categories.insert(to, category);
+        self.message = None;
+        self.receipt.clear();
         cx.notify();
     }
 
@@ -359,6 +394,78 @@ impl Page {
             .bg(rgb(0xffffff))
             .overflow_hidden()
             .child(div().flex_1().min_w_0().px_2().child(field.clone()))
+    }
+
+    fn category_list(&self, cx: &Context<Self>) -> Div {
+        let count = self.categories.len();
+        let handle_width = px(26.);
+        let delete_width = px(platform_win::locale::pick(52., 74., 52.));
+        let mut list = div().flex().flex_col().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pb(px(4.))
+                .child(div().flex_none().w(handle_width))
+                .child(note("名称").flex_1().min_w_0())
+                .child(note("规则，如 ext:pdf 或 folder:").flex_1().min_w_0())
+                .child(div().flex_none().w(px(toolbar::ORDER_ARROWS_WIDTH)))
+                .child(div().flex_none().w(delete_width)),
+        );
+        for (index, category) in self.categories.iter().enumerate() {
+            let key = category.label.entity_id();
+            // Only the handle starts a drag so text selection still works in both inputs.
+            let handle = note("⋮⋮")
+                .id("category-drag")
+                .flex_none()
+                .w(handle_width)
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(18.))
+                .when(count == 1, |v| v.opacity(0.35))
+                .when(count > 1, |v| {
+                    v.cursor(gpui::CursorStyle::OpenHand)
+                        .on_drag(DragCategory(category.label.clone()), |drag, _, _, cx| {
+                            cx.new(|_| drag.clone())
+                        })
+                });
+            let moves = toolbar::order_arrows(index, count, cx, move |this, to, _, cx| {
+                this.move_category(key, to, cx)
+            });
+            let row = div()
+                .id(("local-search-category", key))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .drag_over::<DragCategory>(|style, _, _, _| style.bg(rgb(0xe7f1ff)))
+                .on_drop::<DragCategory>(cx.listener(move |this, drag: &DragCategory, _, cx| {
+                    this.move_category(drag.0.entity_id(), index, cx)
+                }))
+                .child(handle)
+                .child(Self::input_wrapper(&category.label))
+                .child(Self::input_wrapper(&category.rule))
+                .child(moves)
+                .child(
+                    control(("local-search-delete", key), "删除", false)
+                        .flex_none()
+                        .w(delete_width)
+                        .px_0()
+                        .when(count <= 1, |button| button.opacity(0.55))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if index < this.categories.len() {
+                                this.categories.remove(index);
+                                this.message = None;
+                                cx.notify();
+                            }
+                        })),
+                );
+            list = list.child(category.moved.row(row, super::field_focus_color(), 100.));
+        }
+        list.when(count == 0, |v| v.child(note("暂无分类").py(px(8.))))
     }
 }
 
@@ -491,49 +598,12 @@ impl Render for Page {
             .child(max_row)
             .child(bundled_row);
 
-        let mut list = div().flex().flex_col();
-        for (index, category) in self.categories.iter().enumerate() {
-            let row = div()
-                .id(("local-search-category", index))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .py(px(4.))
-                .child(Self::input_wrapper(&category.label))
-                .child(Self::input_wrapper(&category.rule))
-                .child(
-                    control(("local-search-delete", index), "删除", false)
-                        .tab_index(0)
-                        .when(self.categories.len() <= 1, |button| button.opacity(0.55))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if index < this.categories.len() {
-                                this.categories.remove(index);
-                                this.message = None;
-                                cx.notify();
-                            }
-                        })),
-                );
-            list = list.child(row);
-        }
-        if self.categories.is_empty() {
-            list = list.child(note("暂无分类").py(px(8.)));
-        }
         let category_group = self
             .spot(
                 "搜索分类",
                 toolbar::group().px(px(14.)).py(px(10.)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pb(px(4.))
-                    .child(div().flex_1().child(note("名称")))
-                    .child(div().flex_1().child(note("规则，如 ext:pdf 或 folder:")))
-                    .child(div().w(px(52.))),
-            )
-            .child(list)
+            .child(self.category_list(cx))
             .child(
                 div()
                     .flex()
@@ -568,7 +638,7 @@ impl Render for Page {
             ))
             .child(toolbar::heading("搜索"))
             .child(settings_group)
-            .child(toolbar::heading("搜索分类"))
+            .child(toolbar::order_heading(toolbar::heading("搜索分类")))
             .child(category_group)
             .when(self.message.is_none(), |v| v.children(self.receipt.view(_w, cx)))
             .when_some(self.message.clone(), |page, message| {

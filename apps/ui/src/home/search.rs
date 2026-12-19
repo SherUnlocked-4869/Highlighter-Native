@@ -351,7 +351,7 @@ impl Home {
                 "匹配路径" => "文件路径 目录 路徑 path folder",
                 "单次结果上限" => "结果数量 限制 筆數 limit results",
                 "自动启动内置 Everything" => "自启 随应用启动 autostart",
-                "搜索分类" => "类别 分类规则 category categories",
+                "搜索分类" => "类别 分类规则 分类排序 拖动 上移 下移 順序 拖曳 category categories reorder drag",
                 "录制目标" => "屏幕 范围 WGC capture target",
                 "区域录制" => "选区 框选 region area",
                 "录制显示器" => "全屏录制 屏幕 多屏 monitor display full screen",

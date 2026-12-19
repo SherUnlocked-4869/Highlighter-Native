@@ -32,6 +32,47 @@ pub(super) fn heading(label: &'static str) -> Div {
     title(label).mt(px(12.)).mb(px(4.))
 }
 
+pub(super) fn order_heading(title: Div) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(12.))
+        .child(title)
+        .child(note("拖动项目或使用箭头调整"))
+}
+
+const ARROW_SIZE: f32 = 32.;
+const ARROW_GAP: f32 = 5.;
+pub(super) const ORDER_ARROWS_WIDTH: f32 = 2. * ARROW_SIZE + ARROW_GAP;
+
+pub(super) fn order_arrows<P: 'static>(
+    index: usize,
+    count: usize,
+    cx: &Context<P>,
+    on_move: impl Fn(&mut P, usize, &mut Window, &mut Context<P>) + Copy + 'static,
+) -> Div {
+    let mut moves = div().flex().flex_none().gap(px(ARROW_GAP));
+    for (down, arrow, label) in [(false, "↑", "上移"), (true, "↓", "下移")] {
+        let allowed = index < count && if down { index + 1 < count } else { index > 0 };
+        moves = moves.child(
+            control(if down { "move-down" } else { "move-up" }, arrow, false)
+                .aria_label(tr(label))
+                .size(px(ARROW_SIZE))
+                .text_size(px(15.))
+                .px_0()
+                .when(!allowed, |v| {
+                    v.tab_stop(false).opacity(0.35).cursor(gpui::CursorStyle::Arrow)
+                })
+                .when(allowed, |v| {
+                    v.on_click(cx.listener(move |this, _, w, cx| {
+                        on_move(this, if down { index + 1 } else { index - 1 }, w, cx)
+                    }))
+                }),
+        );
+    }
+    moves
+}
+
 #[derive(Clone)]
 struct DragTool(Tool, String);
 impl Render for DragTool {
@@ -219,14 +260,7 @@ impl Home {
             .child(note("自定义工具栏顺序、内置提示词和你自己的 AI 功能。").text_size(px(13.)))
             .child(heading("工具栏"))
             .child(basics)
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(12.))
-                    .child(self.spot("功能与顺序", heading("功能与顺序")))
-                    .child(note("拖动项目或使用箭头调整")),
-            );
+            .child(order_heading(self.spot("功能与顺序", heading("功能与顺序"))));
         let buttons = self.ordered_tools();
         let total = buttons.len();
         let mut order = group().py(px(6.));
@@ -305,25 +339,9 @@ impl Home {
                             this.toggle_tool(tool, w, cx);
                         })),
                 );
-            let mut moves = div().flex().flex_none().gap(px(5.));
-            for (down, arrow, label) in [(false, "↑", "上移"), (true, "↓", "下移")] {
-                let allowed = movable && if down { i + 1 < count } else { i > 0 };
-                moves = moves.child(
-                    control(("toolbar-move", 2 * i + usize::from(down)), arrow, false)
-                        .aria_label(tr(label))
-                        .size(px(32.))
-                        .text_size(px(15.))
-                        .px_0()
-                        .when(!allowed, |v| {
-                            v.tab_stop(false).opacity(0.35).cursor(gpui::CursorStyle::Arrow)
-                        })
-                        .when(allowed, |v| {
-                            v.on_click(cx.listener(move |this, _, w, cx| {
-                                this.move_tool(tool, if down { i + 1 } else { i - 1 }, w, cx)
-                            }))
-                        }),
-                );
-            }
+            let moves = order_arrows(i, count, cx, move |this, to, w, cx| {
+                this.move_tool(tool, to, w, cx)
+            });
             order = order.child(item.child(moves));
         }
         self.prompt_settings(
