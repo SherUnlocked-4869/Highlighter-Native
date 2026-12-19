@@ -476,30 +476,62 @@ impl Usage {
     }
 }
 
-fn kpi_tile(value: String, label: Div, detail: String, value_px: f32) -> Div {
-    card().p(px(14.)).min_h(px(98.)).flex().flex_col().justify_center().gap(px(4.))
-        .child(div().text_size(px(value_px)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink()).text_ellipsis().child(value))
-        .child(label)
-        .child(div().text_size(px(11.)).text_color(muted()).line_height(px(15.)).child(detail))
+// Small trends use the selected query's own daily buckets. No extra scans,
+// fabricated zero prices or scrolling clock for historical values.
+fn spark(samples: &[DailyRow], color: gpui::Rgba, read: impl Fn(&DailyRow) -> Option<f64>) -> Option<Div> {
+    let days = &samples[samples.len().saturating_sub(30)..];
+    if days.len() < 2 { return None; }
+    let points = days.iter().map(read).collect::<Option<Vec<_>>>()?;
+    if points.iter().any(|v| !v.is_finite() || *v < 0.) { return None; }
+    let peak = points.iter().copied().fold(0.0, f64::max);
+    if peak <= 0. { return None; }
+    Some(div().flex_none().w(px(62.)).h(px(24.)).child(
+        gpui::canvas(|_, _, _| (), move |area, _, w, _| {
+            let mut line = gpui::PathBuilder::stroke(px(1.6));
+            for (i, v) in points.iter().enumerate() {
+                let fraction = i as f32 / (points.len() - 1) as f32;
+                let p = gpui::point(area.left() + area.size.width * fraction,
+                    area.bottom() - px(2.) - (area.size.height - px(4.)) * (v / peak) as f32);
+                if i == 0 { line.move_to(p); } else { line.line_to(p); }
+            }
+            if let Ok(path) = line.build() { w.paint_path(path, color); }
+        }).size_full()
+    ))
 }
 
 fn active_day(row: &DailyRow) -> bool { total_with_cache(&row.totals) > 0 || row.totals.conversation_count > 0 }
 
 impl Usage {
-    fn kpi_grid(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(summary) = self.summary.clone() else { return div(); };
+    fn kpi_grid(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(summary) = self.summary.as_ref() else { return div(); };
         let details_ref = &summary.details;
         let totals = summary.totals.totals;
         let active_days = self.daily.as_ref().map(|d| d.rows.iter().filter(|r| active_day(r)).count()).unwrap_or(0);
         let active_hours: u64 = self.daily.as_ref().map(|d| d.rows.iter().map(|r| r.active_hours).sum()).unwrap_or(0);
-        let value_px = if Self::content_width(w) < px(419.) { 19. } else { 23. };
+        let width = Self::content_width(w);
+        let cols: usize = if width >= px(1180.) { 6 } else if width >= px(555.) { 3 } else { 2 };
+        let value_px = if width < px(419.) { 20. } else { 26. };
+        let days = self.daily.as_ref().map(|d| d.rows.as_slice()).unwrap_or_default();
+        let kpi = |family: usize, value: String, label: Div, detail: String, trend: Option<Div>| {
+            let color = general::tool_ink(family);
+            div().flex_1().min_w_0().p(px(13.)).min_h(px(108.)).flex().flex_col().gap(px(4.))
+                .child(div().flex().items_center().gap(px(6.)).min_h(px(19.))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(color))
+                    .child(label))
+                .child(div().flex().flex_wrap().items_center().justify_between().gap(px(4.))
+                    .child(div().text_size(px(value_px)).font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(ink()).child(value)).children(trend))
+                .child(div().text_size(px(12.)).text_color(muted()).line_height(px(17.)).child(detail))
+        };
+        let trends = width >= px(cols as f32 * 238.);
         let mut tiles: Vec<Div> = Vec::new();
         let session_value = details_ref.as_ref().map(|d| full(d.session_count)).unwrap_or_else(|| "—".into());
         let session_detail = match details_ref.as_ref() {
             Some(d) if d.session_count > 0 => uf("config.usage.dashboard.session-percentiles", &[("median", compact(d.median)), ("p90", compact(d.p90))]),
             _ => u("config.usage.dashboard.no-session-detail"),
         };
-        tiles.push(kpi_tile(session_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.sessions")), session_detail, value_px));
+        tiles.push(kpi(0, session_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.sessions")), session_detail,
+            if trends && details_ref.is_some() { spark(days, general::tool_ink(0), |r| Some(r.sessions as f64)) } else { None }));
         let token_label = u(if self.include_cache { "config.usage.dashboard.with-cache" } else { "config.usage.dashboard.without-cache" });
         let token_button = div().id("usage-kpi-token").role(Role::Button).aria_label(token_label.clone()).aria_toggled(if self.include_cache { Toggled::True } else { Toggled::False }).tab_index(0)
             .flex().items_center().gap(px(4.)).cursor_pointer().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).hover(|d| d.text_color(accent()))
@@ -518,7 +550,8 @@ impl Usage {
             ("input", compact(totals.input_tokens.saturating_add(totals.cache_creation_input_tokens))),
             ("output", compact(totals.output_tokens)), ("cache", compact(totals.cached_input_tokens)),
         ]);
-        tiles.push(kpi_tile(compact(display_tokens(&totals, self.include_cache)), div().child(token_button), token_detail, value_px));
+        tiles.push(kpi(2, compact(display_tokens(&totals, self.include_cache)), div().child(token_button), token_detail,
+            if trends { spark(days, general::tool_ink(2), |r| Some(display_tokens(&r.totals, self.include_cache) as f64)) } else { None }));
         let cost_value = if summary.totals.cost_cny.is_none() { u("config.usage.dashboard.unpriced") } else {
             let mut value = cost_amount(summary.totals.cost_cny.unwrap_or(0.0));
             if summary.totals.unpriced_models > 0 { value.push('+'); } value
@@ -526,12 +559,15 @@ impl Usage {
         let cost_detail = if summary.totals.unpriced_models > 0 {
             uf("config.usage.dashboard.unpriced-models", &[("count", summary.totals.unpriced_models.to_string())])
         } else { u("config.usage.dashboard.price-unit") };
-        tiles.push(kpi_tile(cost_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.estimated-cost")), cost_detail, value_px));
+        tiles.push(kpi(3, cost_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.estimated-cost")), cost_detail,
+            if trends { spark(days, general::tool_ink(3), |r| r.cost_cny.filter(|_| r.unpriced_models == 0)) } else { None }));
         let rate = cache_rate(&totals);
-        tiles.push(kpi_tile(compact(totals.cached_input_tokens), div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.cache-read")), rate.map(|r| uf("config.usage.dashboard.hit-rate", &[("rate", share_pct(r))])).unwrap_or_else(|| "—".into()), value_px));
+        tiles.push(kpi(1, compact(totals.cached_input_tokens), div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.cache-read")), rate.map(|r| uf("config.usage.dashboard.hit-rate", &[("rate", share_pct(r))])).unwrap_or_else(|| "—".into()),
+            if trends { spark(days, general::tool_ink(1), |r| Some(r.totals.cached_input_tokens as f64)) } else { None }));
         let use_details = details_ref.as_ref().is_some_and(|d| d.session_count > 0);
         let (active_value, active_label) = if use_details { (duration_text(details_ref.as_ref().unwrap().active_seconds), u("config.usage.dashboard.estimated-active")) } else { (uf("config.usage.dashboard.hours", &[("count", full(active_hours))]), u("config.usage.dashboard.recorded-hours")) };
-        tiles.push(kpi_tile(active_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(active_label), uf("config.usage.kpi.active-days", &[("count", active_days.to_string())]), value_px));
+        tiles.push(kpi(5, active_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(active_label), uf("config.usage.kpi.active-days", &[("count", active_days.to_string())]),
+            if trends { spark(days, general::tool_ink(5), |r| Some(if use_details { r.active_seconds } else { r.active_hours as f64 })) } else { None }));
         let (project_value, project_detail) = match details_ref.as_ref() {
             Some(d) => {
                 let value = if self.project_filter.is_some() { if d.projects.iter().any(|p| self.project_filter.as_deref() == Some(p.id.as_str())) { "1".into() } else { "0".into() } } else { full(d.project_count) };
@@ -540,18 +576,17 @@ impl Usage {
             }
             None => ("—".into(), u("config.usage.dashboard.project-directory")),
         };
-        tiles.push(kpi_tile(project_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.project")), project_detail, value_px));
-        let cols = if Self::content_width(w) >= px(460.) { 3 } else { 2 };
-        let mut grid = div().flex().flex_col().gap(px(10.)).w_full();
+        tiles.push(kpi(4, project_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.project")), project_detail,
+            None));
+        let mut grid = card().p(px(0.)).flex().flex_col().w_full().overflow_hidden();
         let mut remaining = tiles.into_iter();
-        loop {
-            let chunk: Vec<Div> = remaining.by_ref().take(cols).collect();
-            if chunk.is_empty() { break; }
-            let mut row = div().flex().items_stretch().gap(px(10.)).w_full();
-            let count = chunk.len();
-            for tile in chunk { row = row.child(div().flex_1().min_w_0().child(tile)); }
-            for _ in count..cols { row = row.child(div().flex_1()); }
-            grid = grid.child(row);
+        for index in 0..(6 / cols) {
+            let mut band = div().flex().items_stretch().w_full()
+                .when(index > 0, |d| d.border_t_1().border_color(line()));
+            for (i, tile) in remaining.by_ref().take(cols).enumerate() {
+                band = band.child(tile.when(i > 0, |d| d.border_l_1().border_color(line())));
+            }
+            grid = grid.child(band);
         }
         grid
     }
