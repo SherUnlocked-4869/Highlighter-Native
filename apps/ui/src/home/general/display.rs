@@ -82,7 +82,7 @@ impl Home {
                 .aria_label(format!("{} #{value:06X}", tr("主色")))
                 .aria_toggled(if selected { Toggled::True } else { Toggled::False })
                 .size(px(32.)).flex().items_center().justify_center().rounded_full().cursor_pointer()
-                .border_2().border_color(if selected { rgb(0x152d47) } else { gpui::transparent_black() })
+                .border_2().border_color(if selected { rgb(0x152d47) } else { gpui::rgba(0) })
                 .focus_visible(|d| d.border_color(field_focus_color()))
                 .child(motion::lift(div().size(px(23.)).rounded_full().bg(ink)
                     .flex().items_center().justify_center()
