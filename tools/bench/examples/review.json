@@ -1,0 +1,22 @@
+{
+  "build": {"version":"0.9.3", "id":"example", "commit":"unknown", "state":"unknown"},
+  "conditions": {
+    "hardware":"fixture", "resolution":"1920x1080", "scale":"125", "power":"AC",
+    "workload":"simulated-page-cycle", "dependencies":"fixture-1",
+    "start":"resident", "profile":"test", "scope":"fixture", "kind":"synthetic"
+  },
+  "warmup": 3,
+  "latency_us": {
+    "page": [
+      100000, 90000, 85000,
+      60000, 62000, 61000, 63000, 64000, 65000, 66000, 67000, 68000, 69000,
+      70000, 71000, 72000, 73000, 74000, 75000, 76000, 77000, 78000, 79000,
+      60000, 62000, 61000, 63000, 64000, 65000, 66000, 67000, 81000, 85000
+    ]
+  },
+  "resources": [
+    {"handles":[20,40,25,21], "unfinished":0},
+    {"handles":[21,44,24,22], "unfinished":0},
+    {"handles":[22,42,26,23], "unfinished":0, "owner":"fixture"}
+  ]
+}

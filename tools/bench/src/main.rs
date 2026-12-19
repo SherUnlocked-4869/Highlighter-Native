@@ -2,6 +2,7 @@ use platform_win::probe;
 mod disk;
 mod gpu;
 mod layout;
+mod review;
 mod soak;
 mod soak_audit;
 use std::{
@@ -276,8 +277,14 @@ fn status(r: usize) -> &'static str {
     }
 }
 fn main() -> io::Result<()> {
-    platform_win::initialize().map_err(io::Error::other)?;
     let args: Vec<_> = std::env::args().skip(1).collect();
+    // Offline review must not initialize the desktop or start any probes.
+    if let [command, paths @ ..] = args.as_slice()
+        && command == "review"
+    {
+        return review::run(paths);
+    }
+    platform_win::initialize().map_err(io::Error::other)?;
     match args.as_slice() {
         [v] if v == "soak" || v == "soak-smoke" => soak::run(v == "soak-smoke"),
         [v, path] if v == "audit-soak" => soak_audit::run(std::path::Path::new(path)),
@@ -302,7 +309,7 @@ fn main() -> io::Result<()> {
             false,
         ),
         _ => Err(io::Error::other(
-            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | warm-boundary | soak | soak-smoke | audit-soak FILE.csv",
+            "launch | idle SECONDS | observe PID SECONDS [.tmp-dir] | layouts N | warm | warm-cycles | warm-boundary | soak | soak-smoke | audit-soak FILE.csv | review CURRENT.json [BASELINE.json]",
         )),
     }
 }
