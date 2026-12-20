@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-translation-setup-20261220"></a>
+## 2026-12-20 14:24 · 截图翻译对照阅读 · Windows 11 x64 Setup
+
+[安装包](../dist/history/0.9.3-20261220.1423.00007/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261220.1423.00007/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261220.1423.00007/build.json) · 文件版本 `0.9.3.7`，构建号 `20261220.1423.00007`。未签名，35,113,550 字节。SHA-256 `6c745127dd96543116e8932e66e31fc88079b02f1d9bc19eb52d4d2a91764386`。
+
+**交付**　基于 `66b5bdd02f59`，构建输入状态 `clean`。包含[截图翻译改动](#capture-translation-reader-20261220)，宿主与主窗同步采用 `HLP2`。首轮 `0.9.3.6` 解包后发现随附说明仍指向旧的段落编号，已更新「对照」「原位」「补译」等操作并重新制包。两次制包之间只改了 `docs/tools-guide.txt`。保留 `0.9.3.5` 和首轮包的归档。
+
+**制包与复核**　`tools/setup/test-build-info.ps1` 通过。`pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 完成离线 Release 构建和 16 项载荷校验。独立解包核对五个 x64 程序与 Release 文件的哈希、Setup 与宿主及主窗的版本标识、三份 OCR 模型、运行库和随包说明。电量读取器源码压缩包 142 个文件校验通过。下载文件及归档的大小、哈希和校验文件均与构建清单一致。
+
+**待用户实测**　安装后在「关于与更新」核对构建号，用原长文检查两段正文、底部三条可见链接、原图滚动、缺译定位和全文复制。用户自行安装测试，本轮未启动应用、安装、调用模型或推送。
+
 <a id="capture-translation-reader-20261220"></a>
 ## 2026-12-20 · 截图翻译完整性与原图对照
 
