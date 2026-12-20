@@ -1,5 +1,6 @@
-//! Inherited pipes carry text and local paragraph numbers, never image
-//! pixels, model credentials, executable commands or destination paths.
+//! A single review window owns both panes. The pipe carries text, paragraph
+//! bounds and a read-only child-local mapping handle, never image bytes.
+pub mod image;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -7,6 +8,8 @@ use std::io::{self, Read, Write};
 pub struct Row {
     /// First immutable OCR line. Unlike the display order, this survives a rescan.
     pub id: usize,
+    /// Source image coordinates [left, top, width, height] before zoom.
+    pub bounds: [i32; 4],
     pub kind: String,
     pub source: String,
     pub translation: String,
@@ -23,12 +26,22 @@ pub struct ReadingPosition {
     pub offset: f32,
     pub font: u8,
     pub source: bool,
+    pub split: f32,
+    /// 0 fits the width, -1 fits the entire image, otherwise physical percent.
+    pub zoom: i32,
+    pub origin: [f32; 2],
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
-    Focus(usize),
-    Scroll(usize),
+    /// Do not hide the native pin until the first frame is available.
+    Ready(usize),
+    Return {
+        original: bool,
+        position: ReadingPosition,
+        rect: [i32; 4],
+        draft: bool,
+    },
     RetryMissing,
     Hidden(ReadingPosition),
     Edit(usize, String),
@@ -40,6 +53,7 @@ pub enum Request {
 pub enum Update {
     Open {
         owner: usize,
+        image: image::ImageRef,
         activate: bool,
         resume: Option<ReadingPosition>,
         rect: [i32; 4],
@@ -98,6 +112,7 @@ mod tests {
     fn paragraph(id: usize) -> Row {
         Row {
             id,
+            bounds: [24, id as i32 * 50, 303, 48],
             kind: "list-link".to_owned(),
             source: format!("Item {id}"),
             translation: format!("条目 {id}"),
@@ -116,6 +131,9 @@ mod tests {
             offset: 46.5,
             font: 20,
             source: true,
+            split: 0.45,
+            zoom: 125,
+            origin: [15., 820.5],
         };
         Request::Hidden(state).send(&mut data).unwrap();
         let Request::Hidden(restored) = Request::receive(&mut data.as_slice()).unwrap() else {
@@ -131,6 +149,36 @@ mod tests {
             ),
             (8, 4, 46.5, 20, true)
         );
+        let mut replies = Vec::new();
+        Request::Ready(123).send(&mut replies).unwrap();
+        Request::Return {
+            original: true,
+            position: restored,
+            rect: [-1800, 20, -820, 810],
+            draft: true,
+        }
+        .send(&mut replies)
+        .unwrap();
+        let mut pipe = replies.as_slice();
+        assert!(matches!(
+            Request::receive(&mut pipe).unwrap(),
+            Request::Ready(123)
+        ));
+        let Request::Return {
+            original,
+            position,
+            rect,
+            draft,
+        } = Request::receive(&mut pipe).unwrap()
+        else {
+            panic!()
+        };
+        assert!(original && draft && pipe.is_empty());
+        assert_eq!(rect, [-1800, 20, -820, 810]);
+        assert_eq!(
+            (position.split, position.zoom, position.origin),
+            (0.45, 125, [15., 820.5])
+        );
     }
 
     #[test]
@@ -139,6 +187,11 @@ mod tests {
         let rect = [-920, 40, -520, 760];
         Update::Open {
             owner: 17,
+            image: image::ImageRef {
+                handle: 0x1_0000_0020,
+                width: 520,
+                height: 19800,
+            },
             activate: false,
             resume: None,
             rect,
@@ -157,12 +210,14 @@ mod tests {
         Update::Hide.send(&mut pipe).unwrap();
         let mut input = pipe.as_slice();
         assert!(
-            matches!(Update::receive(&mut input).unwrap(),Update::Open{activate:false,active:4,rect:r,..} if r==rect)
+            matches!(Update::receive(&mut input).unwrap(),Update::Open{image,activate:false,active:4,rect:r,..}
+                if r == rect && image.handle == 0x1_0000_0020 && image.height == 19800)
         );
         let Update::Rows { items, .. } = Update::receive(&mut input).unwrap() else {
             panic!()
         };
         assert_eq!(items[2].id, 4);
+        assert_eq!(items[2].bounds, [24, 200, 303, 48]);
         assert_eq!(items[2].kind, "list-link");
         assert!(matches!(
             Update::receive(&mut input).unwrap(),

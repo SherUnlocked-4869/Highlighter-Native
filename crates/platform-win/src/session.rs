@@ -210,9 +210,9 @@ pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4], Pipe)> {
     Ok((action, text, bounds, pipe))
 }
 
-/// Version two addresses a paragraph by its first OCR line, never by its
-/// display position. Reject mismatched host/editor installations.
-pub const PARAGRAPH_PROTOCOL: &[u8; 4] = b"HLP2";
+/// Version three adds the child-local image mapping and first-frame handoff.
+/// Reject mismatched installs before accepting handles or hiding the pin.
+pub const PARAGRAPH_PROTOCOL: &[u8; 4] = b"HLP3";
 
 /// Reuse the authenticated, inherited host pipes for a transient
 /// paragraph editor. No path, named endpoint or text appears in argv.

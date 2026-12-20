@@ -1,6 +1,10 @@
 //! Captions for the translated text pane. OCR and model text bypass lookup.
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "调整分栏比例" => ("Resize panes", "調整分欄比例"),
+        "原图显示失败" => ("Could not display the original image", "原圖顯示失敗"),
+        "缩小" => ("Zoom out", "縮小"),
+        "放大" => ("Zoom in", "放大"),
         "展开原文" => ("Show source", "展開原文"),
         "收起原文" => ("Hide source", "收起原文"),
         "重译" => ("Retry", "重譯"),
