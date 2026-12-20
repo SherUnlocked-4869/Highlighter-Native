@@ -1,10 +1,14 @@
 # Highlighter Native 新会话交接
 
-2026-12-19 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
+2026-12-20 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
 
 ## 新会话从这里接手
 
-**2026-12-19 20:45 · A 至 D 四批产品改动已制成 [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json)。** 基于 `12ac079c172f`，构建号 **`20261219.2044.00001`**，文件版本 `0.9.3.1`，未签名。16 项载荷、五个 x64 程序、宿主和主窗及 Setup 的版本资源、下载与归档校验值均已核对。见[交付记录](progress.md#review-setup-20261219)。用户自行安装，未启动应用、安装或推送。下方各批“未打包”均为当时的开发记录。
+**2026-12-20 10:32 · 已交付首次复制前的划词修复。** [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261220.1030.00002/build.json)。文件版本 `0.9.3.2`，构建号 **`20261220.1030.00002`**，未签名。已核对 16 项载荷和版本资源，用户自行安装。见[定位、验证和交付记录](progress.md#selection-startup-20261220)。
+
+**实机反馈与待确认项**　用户确认旧版登录后多个应用划词无反应，按一次 Ctrl+C 再划词即可恢复。原逻辑丢弃剪贴板序号为 0 的选区。新版在确认剪贴板为空且无所有者时允许首次划词，继续校验焦点和后续变化。下次登录后请在复制任何内容之前先试拖选，再试工具栏首次复制。新版开机表现尚待确认。
+
+**2026-12-19 20:45 · A 至 D 四批产品改动已制成 [0.9.3 x64 安装包](../dist/history/0.9.3-20261219.2044.00001/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261219.2044.00001/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json)。** 基于 `12ac079c172f`，构建号 **`20261219.2044.00001`**，文件版本 `0.9.3.1`，未签名。16 项载荷、五个 x64 程序、宿主和主窗及 Setup 的版本资源、下载与归档校验值均已核对。见[交付记录](progress.md#review-setup-20261219)。用户自行安装，未启动应用、安装或推送。下方各批“未打包”均为当时的开发记录。
 
 **安装与反馈**　先保存工作并从托盘退出旧版 Highlighter Native。安装时仍可手动选择目录。安装后可在「关于与更新」查看构建号，或在本地诊断预览查看 `build.number`。排查时先核对具体构建和实机现象。18:00 旧包已归档，不含本轮四批改动。下一次明确要求制包时，按[归档步骤](progress.md#build-id-d1)核对同版本修订号递增。
 
@@ -500,7 +504,7 @@
 
 ## 后续优先级
 
-**A 至 D 四批的产品改动已随 `20261219.2044.00001` 入包，实机待确认。** 下次收到明确开发指令后先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。0.9.3 的旧包不含本次四批改动，先核对构建号。
+**最新交付为 `20261220.1030.00002`，含首次复制前的划词修复和 A 至 D 四批改动。** 下次收到明确开发指令后先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。0.9.3 的各次交付以构建号区分。
 
 1. [A 数据可靠性](review-optimization-plan.md#batch-a)　已完成，保留[待实机确认项](progress.md#review-batch-a-20261219)。修复回归时注意分轨静音、旧库兼容和恢复重试去重。
 2. [B 界面响应与内存](review-optimization-plan.md#batch-b)　已完成。核对[合成数据与未测项](progress.md#review-batch-b-20261219)，实机仍需确认托盘唤起和快捷键录入、连续切图和关闭、录屏联动与草稿失败重试。
@@ -746,7 +750,10 @@
 
 以下按各版本交付时的范围保留记录。旧版的 12 项统计包含当时列入计划的设备电量页，后续开发按[当前范围](#新会话从这里接手)执行。
 
-- [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json) · **2026-12-19 20:45** · `20261219.2044.00001` · 未签名，**34,947,022 字节**，SHA-256 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`。
+- [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261220.1030.00002/build.json) · **2026-12-20 10:32** · `20261220.1030.00002` · 未签名，**34,978,244 字节**，SHA-256 `46e1aa5a61b7f412e626d03e5049cdaa5612c98c815eb25f70e59db31a095062`。
+- 基于 `c6bfa2add2e2`，修复登录后首次复制前无法自动划词。见[实机反馈和验证记录](progress.md#selection-startup-20261220)。
+
+- [0.9.3 x64 安装包](../dist/history/0.9.3-20261219.2044.00001/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261219.2044.00001/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json) · **2026-12-19 20:45** · `20261219.2044.00001` · 未签名，**34,947,022 字节**，SHA-256 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`。
 - 基于 `12ac079c172f`，合并四批产品改动。手动选择安装目录，用户自行安装。见[包内核验和未测项](progress.md#review-setup-20261219)。
 
 - [0.9.3 归档安装包](../dist/history/0.9.3-d6c7265/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-d6c7265/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · **2026-12-19 18:00** · 未签名，**34,687,368 字节**，SHA-256 `e973c1dce53ec6a13298ae4d167c0a63a6a7de2543f1352e3a2a4d0d9fa6716c`。

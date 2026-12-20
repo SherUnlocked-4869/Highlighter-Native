@@ -1,9 +1,24 @@
 # 开发进度 · Windows 11 x64
 
+<a id="selection-startup-20261220"></a>
+## 2026-12-20 10:32 · 登录后首次复制前自动划词失效 · Windows 11 x64 Setup
+
+[0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261220.1030.00002/build.json) · **2026-12-20 10:32** · `20261220.1030.00002` · 未签名，**34,978,244 字节**，SHA-256 `46e1aa5a61b7f412e626d03e5049cdaa5612c98c815eb25f70e59db31a095062`。
+
+**交付**　基于 `c6bfa2add2e2`，源码状态 `clean`，文件版本 `0.9.3.2`。构建标识脚本检查通过，运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 进行锁定离线构建，解包核对 16 项载荷。独立复核五个 x64 程序与 Release 一致，宿主、主窗和划词工具栏已更新，宿主、主窗与 Setup 的构建号和版本一致。下载与归档匹配，上一版归档及清单哈希未变。保留手动安装目录。
+
+**用户实机反馈与定位**　安装版 `0.9.3.1`（`20261219.2044.00001`）登录后在多个应用拖选都没有浮条。用户用真实鼠标做同一段文字的对照，确认复制前不弹、按一次 Ctrl+C 后重新拖选能弹。宿主一直是登录时以 `--start-to-tray` 启动的同一实例。自动划词已开，游戏模式未开，划词快捷键未配置。复制前 `selection-input` 线程有活动，剪贴板序号为 0，进程采样未见工具栏。复制后序号变为 9，随后观测到 `selection-toolbar.exe`。不读取剪贴板正文。程序忽略模拟鼠标事件，所以只将真实拖选计为交互证据。
+
+**修复**　`01b99f8`。原 [Target](../crates/platform-win/src/selection.rs) 要求剪贴板序号非零，导致[鼠标手势](../apps/host/src/tools/gesture.rs)在启动工具栏前被拒绝。首次复制前可出现零序号，[系统也会在无访问权限时返回零](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber)。划词仅在无所有者、[格式计数](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-countclipboardformats)成功且为零、复核时序号和所有者仍未变的情况下接受初始状态。保留前台窗口、焦点和控件校验。中途发生复制则旧请求失效。首次从工具栏复制仍须在清空后确认发布者与非零新序号，[自动粘贴](../apps/ui/src/clipboard/paste.rs)保持非零限制。没有新增后台轮询、启动时写剪贴板或修改自启设置。
+
+**验证**　新宿主回归测试在修复前失败，修复后通过。`c6bfa2a` 同步原有 5 项划词测试的启动参数、按钮布局和命中区域，另将会话测试中的未知消息与缺失正文的“查历史”消息分开检查。工作区 `cargo check --workspace --locked --offline` 通过。定向单测共 53 项通过，0 失败，平台库 6、宿主工具 5、剪贴板 31、划词工具栏 11。另有 1 项可见副屏 UIA 测试按原标记跳过。独立窗口站创建返回错误 5 和 183，未在该环境进行真实零序号验证，未切换桌面或清空用户剪贴板。未跑 CI。
+
+**新版待确认**　用户自行安装，重新登录后在首次复制前拖选普通文本，应直接出现工具栏。再用工具栏完成首次复制并重新划词，确认能继续使用。未安装、未启动新版、未重启系统、未推送。
+
 <a id="review-setup-20261219"></a>
 ## 2026-12-19 20:45 · 评审优化 A 至 D 批合并交付 · Windows 11 x64 Setup
 
-- [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json)。成品时间 20:45:49，34,947,022 字节，未签名。SHA-256 为 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`。
+- [0.9.3 x64 安装包](../dist/history/0.9.3-20261219.2044.00001/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261219.2044.00001/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261219.2044.00001/build.json)。成品时间 20:45:49，34,947,022 字节，未签名。SHA-256 为 `f3fde65666ec5190bce7854216018adc9be1b31da301e78215a85d8e414e66d3`。
 - 基于 `main` 的 `12ac079c172f`，源码状态 `clean`。产品版本 `0.9.3`，文件版本 `0.9.3.1`。首次用 D1 正式编号，构建号 `20261219.2044.00001` 中的 20:44 是开始构建时间。归档目录为 `dist/history/0.9.3-20261219.2044.00001/`，包含 Setup、校验文件和 `build.json`。已核对下载与归档两份成品、两份校验文件和清单一致，`payloadVerified` 为真。原 [18:00 版](#capture-regressions-setup-20261219)的程序和校验文件核验后移至 `dist/history/0.9.3-d6c7265/`，归档前后哈希未变。
 - 合并[第一批](#review-batch-a-20261219)分轨、剪贴板隔离和恢复重试，[第二批](#review-batch-b-20261219)主窗刷新、搜索预览和录屏工作台，[第三批](#review-batch-c-20261219)截图历史、划词取消和录屏项目存储，[第四批](#review-batch-d-20261219)构建识别和录屏、搜索模块调整。D2 性能工具仅在仓库中使用。随包保留本机 OCR、设备电量读取器和手动安装目录。FFmpeg 与 Everything 需另行提供。
 - 先运行 [D1 脚本检查](../tools/setup/test-build-info.ps1)，再以 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload` 锁定离线编译及制包。根工作区 Release 用时 44.88 秒，独立 OCR 0.19 秒。第三方声明包含 294 个 crate、214 份去重文本。7-Zip 解包核对 16 项载荷哈希通过。
