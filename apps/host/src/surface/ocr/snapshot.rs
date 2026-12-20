@@ -131,6 +131,8 @@ fn draw(canvas: &Canvas, mapping: HANDLE, offset: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comparison::{Request, Update};
+    use std::io::{Read, Write};
     use std::os::windows::io::IntoRawHandle;
 
     // Synthetic pixels only. Neither a desktop DC nor a window is opened.
@@ -199,6 +201,78 @@ mod tests {
             height: snapshot.height,
         })
         .unwrap()
+    }
+
+    // Exercise DuplicateHandle into a second process and the byte stream
+    // without starting a desktop UI. The test binary is not a product host,
+    // so this tests framing and pixels, not the installed peer identity.
+    #[test]
+    #[ignore = "only spawned as the subprocess of review_mapping_crosses_processes"]
+    fn read_synthetic_review() {
+        if !std::env::args().any(|v| v == "--exact") {
+            return;
+        }
+        let mut input = io::stdin().lock();
+        let mut header = [0u8; 4];
+        input.read_exact(&mut header).unwrap();
+        assert_eq!(&header, platform_win::session::PARAGRAPH_PROTOCOL);
+        let Update::Open { image, rect, .. } = Update::receive(&mut input).unwrap() else {
+            panic!()
+        };
+        assert_eq!(rect, [-1400, 100, -300, 890]);
+        let image = image::Image::open(image).unwrap();
+        assert_eq!(&image.pixels()[..4], &[5, 25, 45, 255]);
+        assert_eq!(&image.pixels()[12..], &[10, 30, 50, 255]);
+        Request::Ready(12345)
+            .send(&mut io::stdout().lock())
+            .unwrap();
+    }
+
+    #[test]
+    fn review_mapping_crosses_processes() {
+        let mut child = UiChild::spawn(
+            &std::env::current_exe().unwrap(),
+            &[
+                "--exact",
+                "surface::ocr::snapshot::tests::read_synthetic_review",
+                "--ignored",
+            ],
+            true,
+        )
+        .unwrap();
+        let snapshot = capture_pin(&sample(false)).unwrap();
+        let image = snapshot.share(&child).unwrap();
+        drop(snapshot);
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(platform_win::session::PARAGRAPH_PROTOCOL)
+            .unwrap();
+        Update::Open {
+            owner: 1,
+            image,
+            rect: [-1400, 100, -300, 890],
+            activate: false,
+            resume: None,
+            active: 0,
+            items: vec![],
+        }
+        .send(&mut pipe)
+        .unwrap();
+        drop(pipe);
+        assert!(child.wait_ms(10000));
+        let mut output = Vec::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut output)
+            .unwrap();
+        let mut expected = Vec::new();
+        Request::Ready(12345).send(&mut expected).unwrap();
+        assert!(
+            output.windows(expected.len()).any(|w| w == expected),
+            "{}",
+            String::from_utf8_lossy(&output)
+        );
     }
 
     #[test]
