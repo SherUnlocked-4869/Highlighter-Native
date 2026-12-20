@@ -107,6 +107,84 @@ fn apply_indices(text: &str, indices: &[usize], out: &mut [String]) {
         out[index] = line.to_owned();
     }
 }
+// Only apply length/echo heuristics to recognizable English prose. Short UI
+// labels, URLs, names, code, formulae and already-Chinese text are often valid
+// unchanged, especially on mixed-language screenshots.
+fn prose_letters(text: &str) -> Option<usize> {
+    if text.contains("://")
+        || text.contains("www.")
+        || text
+            .chars()
+            .any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
+    {
+        return None;
+    }
+    let (mut letters, mut words, mut lower, mut connectors) = (0, 0, 0, 0);
+    for word in text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+    {
+        letters += word.len();
+        words += 1;
+        if word.as_bytes()[0].is_ascii_lowercase() {
+            lower += 1;
+        }
+        if matches!(
+            word,
+            "a" | "the"
+                | "and"
+                | "or"
+                | "of"
+                | "in"
+                | "to"
+                | "at"
+                | "for"
+                | "is"
+                | "are"
+                | "on"
+                | "with"
+                | "that"
+                | "from"
+        ) {
+            connectors += 1;
+        }
+    }
+    (letters >= 60 && words >= 10 && lower >= 8 && connectors >= 2).then_some(letters)
+}
+
+fn suspect(source: &str, translation: &str) -> bool {
+    let Some(letters) = prose_letters(source) else {
+        return false;
+    };
+    let output = translation.trim();
+    let echo = source.split_whitespace().eq(output.split_whitespace());
+    let readable = output.chars().filter(|c| c.is_alphanumeric()).count();
+    echo || letters > 14 * readable
+}
+
+// Two long unrelated passages rarely have the exact same long translation.
+// Request a second opinion within the existing repair budget, but keep the
+// original on failure. Repeated text alone cannot prove a translation is bad.
+fn repeated_passages(lines: &[String], indices: &[usize], out: &[String]) -> HashSet<usize> {
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut repeated = HashSet::new();
+    for &i in indices {
+        let text = out[i].trim();
+        if text.chars().take(24).count() < 24 || prose_letters(&lines[i]).is_none() {
+            continue;
+        }
+        if let Some(&j) = seen.get(text) {
+            if !lines[i].eq_ignore_ascii_case(&lines[j]) {
+                repeated.insert(i);
+                repeated.insert(j);
+            }
+        } else {
+            seen.insert(text, i);
+        }
+    }
+    repeated
+}
+
 struct Translation<'a> {
     provider: &'a Provider,
     model: &'a Model,
@@ -341,18 +419,25 @@ pub fn translate_ocr(
             error = Some(e);
             break;
         }
+        let repeated = repeated_passages(lines, &indices, &out);
         for index in indices {
             if cancel.load(Ordering::Acquire) {
                 return Err("已取消翻译".into());
             }
-            if out[index].is_empty()
+            if suspect(&lines[index], &out[index]) {
+                out[index].clear();
+            }
+            if (out[index].is_empty() || repeated.contains(&index))
                 && repairs_left > 0
                 && translation.started.elapsed() < TIME_LIMIT
             {
                 progress(index, &out);
                 repairs_left -= 1;
                 match translation.repair(lines, index) {
-                    Ok(value) => out[index] = value,
+                    Ok(value) if !value.is_empty() && !suspect(&lines[index], &value) => {
+                        out[index] = value
+                    }
+                    Ok(_) => {}
                     Err(reason) => {
                         // Leave the unresolved slots blank, keeping every
                         // successfully matched index in this and later batches.
@@ -378,3 +463,6 @@ pub fn translate_ocr(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;
