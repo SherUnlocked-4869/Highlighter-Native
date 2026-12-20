@@ -7,13 +7,18 @@ use gpui::{FontWeight, MouseButton};
 struct Totals {
     translated: usize,
     missing: usize,
+    skipped: usize,
     busy: usize,
 }
 
 fn totals(items: &[Row]) -> Totals {
     let mut totals = Totals::default();
     for row in items {
-        if row.translation.is_empty() {
+        if row.skipped {
+            totals.skipped += 1;
+            continue;
+        }
+        if row.missing() {
             totals.missing += 1;
         } else {
             totals.translated += 1;
@@ -142,7 +147,8 @@ impl Review {
 
     pub(super) fn progress(&self, owner: &WeakEntity<Self>, palette: Palette) -> gpui::Div {
         let id = self.active;
-        let (count, all) = (totals(&self.items), self.items.len());
+        let count = totals(&self.items);
+        let all = self.items.len() - count.skipped;
         let (done, lost) = (count.translated, count.missing);
         let summary = tr_format!(
             "已译 {done}/{all} 段",
@@ -156,8 +162,12 @@ impl Review {
             .gap(px(6.))
             .text_size(px(13.))
             .text_color(palette.muted)
-            .child(summary)
-            .when(lost > 0, |v| {
+            .when(all > 0, |v| v.child(summary))
+            .when(count.skipped > 0 && count.busy == 0, |v| {
+                let n = count.skipped;
+                v.child(tr_format!("已跳过 {n} 段", "{n} skipped", "已跳過 {n} 段"))
+            })
+            .when(count.busy == 0 && lost > 0, |v| {
                 let owner = owner.clone();
                 v.child(
                     div()
@@ -174,11 +184,25 @@ impl Review {
                         }),
                 )
             })
-            .when(count.busy > 0, |v| v.child(tr("正在翻译…")))
+            .when(count.busy > 0, |v| {
+                let n = count.busy;
+                v.child(tr_format!(
+                    "翻译中 {n} 段",
+                    "Translating {n}",
+                    "翻譯中 {n} 段"
+                ))
+            })
             .when(count.busy == 0 && lost > 0, |v| {
                 v.child(
-                    button(owner, id, "补译", Op::RetryMissing, false, true)
-                        .aria_label(tr("补译缺失段落")),
+                    button(
+                        owner,
+                        id,
+                        "补译",
+                        Op::RetryMissing,
+                        false,
+                        !self.batch.pending && self.batch.count() == 0,
+                    )
+                    .aria_label(tr("补译缺失段落")),
                 )
             })
     }
@@ -235,6 +259,64 @@ impl Review {
         let Some(item) = self.items.iter().find(|p| p.id == id) else {
             return bar;
         };
+        let enabled = !self.batch.locked(&self.items);
+        let n = self.batch.count();
+        if n > 0 {
+            let skipped = self
+                .items
+                .iter()
+                .filter(|r| r.skipped && self.batch.contains(r.id))
+                .count();
+            return bar.child(
+                group
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .child(tr_format!("已选 {n} 段", "{n} selected", "已選 {n} 段"))
+                    .child(button(
+                        owner,
+                        id,
+                        "不译",
+                        Op::SetSkipped(true),
+                        n > skipped,
+                        enabled && n > skipped,
+                    ))
+                    .when(skipped > 0, |v| {
+                        v.child(button(
+                            owner,
+                            id,
+                            "恢复翻译",
+                            Op::SetSkipped(false),
+                            n == skipped,
+                            enabled,
+                        ))
+                    })
+                    .child(button(
+                        owner,
+                        id,
+                        "取消选择",
+                        Op::ClearChecks,
+                        false,
+                        !self.batch.pending,
+                    )),
+            );
+        }
+        let group = group.when(batch::visible(&self.items), |v| {
+            v.child(button(
+                owner,
+                id,
+                "不译",
+                Op::SetSkipped(true),
+                false,
+                false,
+            ))
+        });
+        if item.skipped {
+            return bar.child(
+                group
+                    .child(button(owner, id, "复制本段原文", Op::Source, false, true))
+                    .child(button(owner, id, "恢复翻译", Op::Resume, false, enabled)),
+            );
+        }
         bar.child(
             group
                 .child(button(
@@ -243,11 +325,11 @@ impl Review {
                     "复制本段译文",
                     Op::Translation,
                     false,
-                    !item.translation.is_empty(),
+                    !item.missing(),
                 ))
                 .child(button(owner, id, "复制本段原文", Op::Source, false, true))
-                .child(button(owner, id, "编辑", Op::Edit, false, !item.busy))
-                .child(button(owner, id, "重译", Op::Retry, false, !item.busy))
+                .child(button(owner, id, "编辑", Op::Edit, false, enabled))
+                .child(button(owner, id, "重译", Op::Retry, false, enabled))
                 .when(item.restorable, |v| {
                     v.child(button(
                         owner,
@@ -255,20 +337,87 @@ impl Review {
                         "恢复手改译文",
                         Op::Restore,
                         false,
-                        !item.busy,
+                        enabled,
                     ))
                 }),
         )
     }
 
-    fn paragraph(&self, i: usize, owner: &WeakEntity<Self>, p: Palette) -> AnyElement {
+    // A separate hit target outside the paragraph prevents a check from
+    // changing the active row, clearing text selection or moving the picture.
+    fn checkbox(
+        &self,
+        i: usize,
+        owner: &WeakEntity<Self>,
+        p: Palette,
+        enabled: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let id = self.items[i].id;
+        let checked = self.batch.contains(id);
+        let owner = owner.clone();
+        let n = i + 1;
+        div()
+            .id(("review-check", id))
+            .role(Role::CheckBox)
+            .aria_label(tr_format!(
+                "勾选第 {n} 段",
+                "Select paragraph {n}",
+                "勾選第 {n} 段"
+            ))
+            .aria_toggled(checked.into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .mt(px(6.))
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(5.))
+            .when(enabled, |v| {
+                v.cursor_pointer()
+                    .tab_index(0)
+                    .hover(move |v| v.bg(p.soft))
+                    .on_click(move |_, w, cx| {
+                        let _ = owner.update(cx, |this, cx| this.act(id, Op::Check, w, cx));
+                    })
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(17.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if checked {
+                        p.primary
+                    } else if enabled {
+                        p.muted
+                    } else {
+                        p.outline
+                    })
+                    .bg(if checked { p.primary } else { p.surface })
+                    .text_color(p.on_primary)
+                    .text_size(px(13.))
+                    .line_height(px(15.))
+                    .when(checked, |v| v.child("✓")),
+            )
+    }
+
+    fn paragraph(
+        &self,
+        i: usize,
+        owner: &WeakEntity<Self>,
+        p: Palette,
+        checks: Option<bool>,
+    ) -> AnyElement {
         let Some(row) = self.items.get(i) else {
             return div().into_any_element();
         };
         let id = row.id;
         let active = self.edit.as_ref().map_or(self.active, |edit| edit.id) == id;
         let link = is_link(row);
-        let missing = row.translation.is_empty();
+        let missing = row.missing();
         let font = self.font as f32;
         let size = match row.kind.as_str() {
             "heading" => font + 4.,
@@ -276,7 +425,7 @@ impl Review {
             _ => font,
         };
         let title = row.kind == "heading";
-        let show_source = self.source || missing;
+        let show_source = !row.skipped && (self.source || missing);
         let source_color = if active { p.on_soft } else { p.muted };
         let color = if missing {
             p.danger
@@ -309,21 +458,27 @@ impl Review {
                 .when(title, |v| v.font_weight(FontWeight::SEMIBOLD))
                 .when(link && !missing, |v| v.underline()),
         );
-        if row.edited || row.busy {
+        if row.skipped || row.edited || row.busy {
             body = body.child(div().text_size(px(12.)).text_color(source_color).child(tr(
-                if row.busy {
+                if row.skipped {
+                    "已跳过"
+                } else if row.busy {
                     "正在翻译…"
                 } else {
                     "已编辑"
                 },
             )));
         }
+        let display = if row.skipped {
+            &row.source
+        } else {
+            &row.translation
+        };
         let marker = matches!(row.kind.as_str(), "list" | "list-link")
-            && !row
-                .translation
+            && !display
                 .trim_start()
                 .starts_with(['•', '●', '▪', '◦', '*', '-', '–', '—'])
-            && !row.translation.starts_with(|c: char| c.is_ascii_digit());
+            && !display.starts_with(|c: char| c.is_ascii_digit());
         let weak = owner.clone();
         let paragraph = div()
             .id(("paragraph", id))
@@ -335,7 +490,8 @@ impl Review {
             ))
             .cursor_pointer()
             .flex()
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .items_start()
             .py(px(7.))
             .px(px(10.))
@@ -368,8 +524,13 @@ impl Review {
             });
         div()
             .w_full()
+            .flex()
+            .items_start()
             .px(px(8.))
             .py(px(2.))
+            .when_some(checks, |v, enabled| {
+                v.child(self.checkbox(i, owner, p, enabled))
+            })
             .child(paragraph)
             .into_any_element()
     }
@@ -383,11 +544,13 @@ impl Review {
         self.selection.new_frame();
         let weak = cx.entity().downgrade();
         let owner = weak.clone();
+        let checks = batch::visible(&self.items)
+            .then(|| self.edit.is_none() && !self.batch.locked(&self.items));
         let rows = list(self.list.clone(), move |i, _, cx| {
             let Some(view) = owner.upgrade() else {
                 return div().into_any_element();
             };
-            view.read(cx).paragraph(i, &owner, p)
+            view.read(cx).paragraph(i, &owner, p, checks)
         })
         .size_full();
         div()
@@ -417,6 +580,49 @@ mod tests {
     use super::*;
     use crate::review::tests::sample;
     #[test]
+    fn excluded_rows_leave_progress_on_only_the_requested_work() {
+        let mut rows = vec![
+            sample(5, "title", "标题"),
+            sample(7, "link", ""),
+            sample(2, "body", ""),
+            sample(6, "footer", ""),
+        ];
+        rows[0].skipped = true;
+        rows[1].skipped = true;
+        rows[2].busy = true;
+        rows[3].busy = true;
+        assert_eq!(
+            totals(&rows),
+            Totals {
+                translated: 0,
+                missing: 2,
+                skipped: 2,
+                busy: 2
+            }
+        );
+        rows[2].busy = false;
+        rows[2].translation = "正文".into();
+        assert_eq!(
+            totals(&rows),
+            Totals {
+                translated: 1,
+                missing: 1,
+                skipped: 2,
+                busy: 1
+            }
+        );
+        rows[3].busy = false;
+        assert_eq!(
+            totals(&rows),
+            Totals {
+                translated: 1,
+                missing: 1,
+                skipped: 2,
+                busy: 0
+            }
+        );
+    }
+    #[test]
     fn retrying_a_good_row_still_counts_as_translated() {
         let mut items = vec![
             sample(2, "text", "正文"),
@@ -430,6 +636,7 @@ mod tests {
             Totals {
                 translated: 1,
                 missing: 2,
+                skipped: 0,
                 busy: 2
             }
         );

@@ -36,7 +36,7 @@ fn prefer_comparison(t: &paragraphs::Translation, layout: &overlay::Layout, long
         || t.paragraphs
             .iter()
             .any(|p| p.bounds.w <= 0 || p.bounds.h <= 0)
-        || (t.failed > 0 && t.failed < t.paragraphs.len())
+        || t.failed > 0
 }
 
 pub(super) fn translation_ready(hwnd: HWND) {
@@ -60,7 +60,7 @@ pub(super) fn translation_ready(hwnd: HWND) {
                 && !v.marks.active()
                 && !c.editor.busy()
                 && !v.loading
-                && t.failed < t.paragraphs.len()
+                && !t.paragraphs.is_empty()
                 && prefer_comparison(t, &v.layout.borrow(), c.editor.pin.long.is_some()),
         )
     });
@@ -615,6 +615,8 @@ mod tests {
     fn compact_translation_stays_inline_until_content_needs_a_reader() {
         let mut t = article();
         t.paragraphs.truncate(1);
+        t.apply(vec![]);
+        assert!(prefer_comparison(&t, &overlay::Layout::default(), false));
         t.apply(vec![(0, "日期".to_owned())]);
         let mut layout = overlay::Layout::default();
         layout.visible_count = 1;

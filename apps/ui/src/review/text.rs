@@ -18,15 +18,17 @@ pub(super) struct Selection {
 }
 
 fn content(row: &Row) -> Cow<'_, str> {
-    if row.translation.is_empty() {
-        format!("[{}]", tr("待翻译")).into()
-    } else if row.translation.contains('\r') {
-        row.translation
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .into()
+    let value = if row.skipped {
+        &row.source
     } else {
-        row.translation.as_str().into()
+        &row.translation
+    };
+    if row.missing() {
+        format!("[{}]", tr("待翻译")).into()
+    } else if value.contains('\r') {
+        value.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        value.as_str().into()
     }
 }
 
@@ -195,6 +197,23 @@ impl Review {
 mod tests {
     use super::*;
     use crate::review::tests::sample;
+
+    #[test]
+    fn selection_on_skipped_rows_uses_only_the_original() {
+        let mut items = vec![
+            sample(7, "one", "一"),
+            sample(2, "two", ""),
+            sample(1, "three", "三"),
+        ];
+        items[0].skipped = true;
+        items[1].skipped = true;
+        let mut selected = Selection::default();
+        selected.all(&items);
+        assert_eq!(selected.copy(&items).unwrap(), "one\r\n\r\ntwo\r\n\r\n三");
+        selected.start(0, 1..1, Unit::Character);
+        selected.extend(1, 2..2);
+        assert_eq!(selected.copy(&items).unwrap(), "ne\r\n\r\ntw");
+    }
 
     #[test]
     fn reverse_selection_crosses_a_missing_translation() {

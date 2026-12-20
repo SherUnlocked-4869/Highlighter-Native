@@ -12,6 +12,7 @@ use windows_sys::Win32::{
     System::DataExchange::GetClipboardSequenceNumber,
     UI::WindowsAndMessaging::*,
 };
+mod batch;
 mod layout;
 mod picture;
 mod reader;
@@ -26,7 +27,7 @@ fn next_missing(items: &[Row], active: usize) -> Option<usize> {
     items[start..]
         .iter()
         .chain(&items[..start])
-        .find(|row| row.translation.is_empty())
+        .find(|row| row.missing())
         .map(|row| row.id)
 }
 
@@ -162,6 +163,7 @@ pub(super) fn launch() {
         rect,
         active,
         items,
+        error,
     }) = Update::receive(&mut input)
     else {
         return;
@@ -320,7 +322,8 @@ pub(super) fn launch() {
                     items,
                     commands,
                     edit: None,
-                    status: String::new(),
+                    status: error.unwrap_or_default(),
+                    batch: batch::Batch::default(),
                     font: resume.map_or(16, |s| s.font.clamp(14, 26)),
                     source: resume.is_some_and(|s| s.source),
                     pending_scroll: false,
@@ -371,6 +374,7 @@ struct Review {
     commands: async_channel::Sender<Request>,
     edit: Option<Edit>,
     status: String,
+    batch: batch::Batch,
     font: u8,
     source: bool,
     pending_scroll: bool,
@@ -393,6 +397,10 @@ enum Op {
     Cancel,
     Retry,
     Restore,
+    Check,
+    ClearChecks,
+    SetSkipped(bool),
+    Resume,
     RetryMissing,
     NextMissing,
     ToggleSource,
@@ -413,6 +421,12 @@ fn copy_document(items: &[Row], which: CopyMode) -> String {
         if i != 0 {
             out.push_str("\r\n\r\n");
         }
+        // Excluded paragraphs still occupy their original place. A bilingual
+        // copy includes the source just once, even if a saved translation exists.
+        if item.skipped {
+            out.push_str(&item.source);
+            continue;
+        }
         if matches!(which, CopyMode::Source | CopyMode::Both) {
             out.push_str(&item.source);
         }
@@ -420,7 +434,7 @@ fn copy_document(items: &[Row], which: CopyMode) -> String {
             out.push_str("\r\n");
         }
         if !matches!(which, CopyMode::Source) {
-            if item.translation.is_empty() {
+            if item.missing() {
                 out.push('[');
                 out.push_str(tr("待翻译"));
                 out.push(']');
@@ -511,7 +525,7 @@ impl Review {
             }
             Update::Rows { items, error } if !items.is_empty() && items.len() <= 2048 => {
                 self.pending_scroll = false;
-                self.selection.clear();
+                self.batch.refresh(&items, error.is_none());
                 let mut top = self.list.logical_scroll_top();
                 let anchor = self.items.get(top.item_ix).map(|r| r.id);
                 if row_index(&items, self.active).is_none() {
@@ -523,8 +537,16 @@ impl Review {
                     .map(|r| r.id)
                     .eq(items.iter().map(|r| r.id));
                 if same_order {
+                    if self.items.iter().zip(&items).any(|(a, b)| {
+                        a.skipped != b.skipped
+                            || a.source != b.source
+                            || a.translation != b.translation
+                    }) {
+                        self.selection.clear();
+                    }
                     self.list.remeasure();
                 } else {
+                    self.selection.clear();
                     self.list.reset(items.len());
                     top.item_ix = anchor.and_then(|id| row_index(&items, id)).unwrap_or(0);
                     self.list.scroll_to(top);
@@ -541,11 +563,19 @@ impl Review {
                 let Some(i) = row_index(&self.items, id) else {
                     return;
                 };
-                if self.items[i].translation != item.translation {
+                let checks = batch::visible(&self.items);
+                if self.items[i].translation != item.translation
+                    || self.items[i].skipped != item.skipped
+                {
                     self.selection.clear();
                 }
                 self.items[i] = item;
-                self.list.remeasure_items(i..i + 1);
+                self.batch.refresh(&self.items, error.is_none());
+                if checks == batch::visible(&self.items) {
+                    self.list.remeasure_items(i..i + 1);
+                } else {
+                    self.list.remeasure();
+                }
                 self.status = error.unwrap_or_default();
                 if let Some(edit) = self.edit.as_mut().filter(|e| e.id == id && e.saving) {
                     if saved {
@@ -690,11 +720,31 @@ impl Review {
         };
         let item = &self.items[i];
         let editing = self.edit.is_some();
+        let can_change = !editing && self.batch.count() == 0 && !self.batch.locked(&self.items);
         match op {
             Op::Copy(which) => self.copy(copy_document(&self.items, which), cx),
             Op::Source => self.copy(item.source.clone(), cx),
-            Op::Translation if !item.translation.is_empty() => {
-                self.copy(item.translation.clone(), cx)
+            Op::Translation if item.skipped => self.copy(item.source.clone(), cx),
+            Op::Translation if !item.missing() => self.copy(item.translation.clone(), cx),
+            Op::Check if !editing => {
+                self.batch.toggle(&self.items, id);
+                w.focus(&self.focus, cx);
+            }
+            Op::ClearChecks if !self.batch.pending => {
+                self.batch.clear();
+                w.focus(&self.focus, cx);
+            }
+            Op::SetSkipped(skipped) if !editing => {
+                let ids = self.batch.targets(&self.items, skipped);
+                if !ids.is_empty() {
+                    self.batch.pending = self.submit(Request::SetSkipped { ids, skipped });
+                }
+            }
+            Op::Resume if can_change && item.skipped => {
+                self.batch.pending = self.submit(Request::SetSkipped {
+                    ids: vec![id],
+                    skipped: false,
+                });
             }
             Op::ToggleSource => {
                 self.source = !self.source;
@@ -704,7 +754,7 @@ impl Review {
                 self.font = self.font.saturating_add_signed(delta).clamp(14, 26);
                 self.list.remeasure();
             }
-            Op::Edit if !item.busy && !editing => {
+            Op::Edit if can_change && !item.skipped => {
                 let text = item.translation.clone();
                 self.selection.clear();
                 self.pending_scroll = false;
@@ -741,14 +791,15 @@ impl Review {
                 }
             }
             Op::Cancel if self.edit.as_ref().is_some_and(|e| !e.saving) => self.dismiss(w, cx),
-            Op::Retry if !item.busy && !editing => {
+            Op::Retry if can_change && !item.skipped => {
                 if self.submit(Request::Retry(id)) {
+                    self.batch.pending = true;
                     self.items[i].busy = true;
                     self.list.remeasure_items(i..i + 1);
                 }
             }
-            Op::RetryMissing if !editing && !self.items.iter().any(|r| r.busy) => {
-                self.submit(Request::RetryMissing);
+            Op::RetryMissing if can_change && self.items.iter().any(Row::missing) => {
+                self.batch.pending = self.submit(Request::RetryMissing);
             }
             Op::NextMissing if !editing => {
                 if let Some(next) = next_missing(&self.items, id) {
@@ -757,8 +808,8 @@ impl Review {
                     self.reveal(next);
                 }
             }
-            Op::Restore if !item.busy && !editing => {
-                self.submit(Request::Restore(id));
+            Op::Restore if can_change && !item.skipped && item.restorable => {
+                self.batch.pending = self.submit(Request::Restore(id));
             }
             _ => return,
         }
@@ -796,7 +847,7 @@ impl Review {
                 _ => return,
             }
         } else if key == "escape" {
-            if self.selection.clear() {
+            if self.selection.clear() || (!self.batch.pending && self.batch.clear()) {
                 cx.notify()
             } else {
                 self.close_to_pin(w, cx)
@@ -834,6 +885,7 @@ mod tests {
             source: source.into(),
             translation: translation.into(),
             busy: false,
+            skipped: false,
             edited: false,
             restorable: false,
         }
@@ -897,6 +949,40 @@ mod tests {
         assert_eq!(
             copy_document(&rows, CopyMode::Both),
             format!("A\r\n甲\r\n\r\nB\r\n{missing}\r\n\r\nC\r\n丙")
+        );
+    }
+
+    #[test]
+    fn excluded_rows_do_not_participate_in_missing_navigation_or_duplicate_in_copy() {
+        let mut rows = vec![
+            sample(3, "first", "首段"),
+            sample(9, "other", ""),
+            sample(7, "last", ""),
+        ];
+        rows[0].skipped = true;
+        rows[1].skipped = true;
+        assert_eq!(next_missing(&rows, 3), Some(7));
+        let missing = format!("[{}]", tr("待翻译"));
+        assert_eq!(
+            copy_document(&rows, CopyMode::Translation),
+            format!("first\r\n\r\nother\r\n\r\n{missing}")
+        );
+        assert_eq!(
+            copy_document(&rows, CopyMode::Both),
+            format!("first\r\n\r\nother\r\n\r\nlast\r\n{missing}")
+        );
+        rows[2].skipped = true;
+        assert_eq!(next_missing(&rows, 9), None);
+        assert_eq!(
+            copy_document(&rows, CopyMode::Both),
+            copy_document(&rows, CopyMode::Source)
+        );
+        rows[0].skipped = false;
+        rows[1].skipped = false;
+        assert_eq!(next_missing(&rows, 3), Some(9));
+        assert_eq!(
+            copy_document(&rows, CopyMode::Translation),
+            format!("首段\r\n\r\n{missing}\r\n\r\nlast")
         );
     }
 

@@ -33,10 +33,15 @@ fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
         }
         .into(),
         source: p.source.clone(),
-        translation: String::from_utf16_lossy(&p.translated),
-        edited: p.edited,
+        translation: if p.skipped {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&p.translated)
+        },
+        skipped: p.skipped,
+        edited: !p.skipped && p.edited,
         busy: p.busy,
-        restorable: p.manual.is_some() && !p.edited,
+        restorable: !p.skipped && p.manual.is_some() && !p.edited,
     }
 }
 
@@ -129,7 +134,7 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
         let i = paragraph
             .or(t.active)
             .or(v.layout.borrow().overflow)
-            .or_else(|| t.paragraphs.iter().position(|p| p.translated.is_empty()))
+            .or_else(|| t.paragraphs.iter().position(|p| p.missing()))
             .unwrap_or(0);
         let existing = v
             .review
@@ -170,12 +175,13 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
             return notice(hwnd, "双语对照窗口暂时忙碌");
         }
     } else {
-        let Some((resume, items)) = CANVASES.with_borrow(|all| {
+        let Some((resume, items, error)) = CANVASES.with_borrow(|all| {
             let c = all.get(&hwnd)?;
             let t = c.editor.recognition.translated.as_ref()?;
             Some((
                 reading::resume_position(c, key, paragraph.is_some()),
                 t.paragraphs.iter().map(|p| row(c, p)).collect(),
+                c.editor.recognition.translation_issue.map(str::to_owned),
             ))
         }) else {
             return;
@@ -192,6 +198,7 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
                 rect,
                 active: key,
                 items,
+                error,
             })
         }) else {
             return notice(hwnd, "无法打开双语对照窗口");
@@ -449,7 +456,7 @@ fn revise(hwnd: HWND, index: usize, text: Option<String>) {
         let Some(t) = &mut c.editor.recognition.translated else {
             return;
         };
-        let Some(p) = t.paragraphs.get(index).filter(|p| !p.busy) else {
+        let Some(p) = t.paragraphs.get(index).filter(|p| !p.busy && !p.skipped) else {
             return;
         };
         let Some(value) = text.or_else(|| p.manual.clone()) else {
@@ -457,6 +464,9 @@ fn revise(hwnd: HWND, index: usize, text: Option<String>) {
         };
         if value.encode_utf16().count() <= 24_000 {
             saved = t.revise(index, value.trim(), true);
+            if saved {
+                c.editor.recognition.translation_issue = None;
+            }
         }
     });
     if saved {
@@ -468,6 +478,34 @@ fn revise(hwnd: HWND, index: usize, text: Option<String>) {
         (!saved).then_some("无法保存，请检查译文长度或稍后重试"),
         saved,
     );
+}
+
+// Resolve every stable OCR id before changing anything. A supplementary
+// scan can reorder the list between checking a row and submitting the set.
+fn set_skipped(
+    t: &mut paragraphs::Translation,
+    ids: &[usize],
+    skipped: bool,
+) -> Result<(), &'static str> {
+    const STALE: &str = "段落已变化，请重新选择";
+    if ids.is_empty() || ids.len() > t.paragraphs.len() {
+        return Err(STALE);
+    }
+    if t.paragraphs.iter().any(|p| p.busy) {
+        return Err("正在翻译，请稍后再试");
+    }
+    let mut keys: std::collections::HashSet<_> = ids.iter().copied().collect();
+    let indices: Vec<_> = t
+        .paragraphs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| keys.remove(&p.lines[0]).then_some(i))
+        .collect();
+    if !keys.is_empty() || indices.len() != ids.len() {
+        return Err(STALE);
+    }
+    t.set_skipped(&indices, skipped);
+    Ok(())
 }
 
 pub(super) fn poll() {
@@ -528,6 +566,25 @@ pub(super) fn poll() {
                 }
                 continue;
             }
+            Request::SetSkipped { ids, skipped } => {
+                let mut outcome = Err("段落已变化，请重新选择");
+                update(hwnd, |c| {
+                    let view = &mut c.editor.recognition;
+                    if !view.translating
+                        && let Some(t) = &mut view.translated
+                    {
+                        outcome = set_skipped(t, ids, *skipped);
+                        if outcome.is_ok() {
+                            view.translation_issue = None;
+                        }
+                    }
+                });
+                if outcome.is_ok() {
+                    refresh_text(hwnd);
+                }
+                refresh(hwnd, outcome.err());
+                continue;
+            }
             Request::Restore(i) | Request::Edit(i, _) | Request::Retry(i) => *i,
         };
         // Requests may be queued across a supplemental scan. Resolve by the
@@ -542,12 +599,14 @@ pub(super) fn poll() {
                 .iter()
                 .position(|p| p.lines.first() == Some(&key))
         }) else {
+            refresh(hwnd, Some("段落已变化，请重新选择"));
             continue;
         };
         match request {
             Request::Hidden(_)
             | Request::Ready(_)
             | Request::Return { .. }
+            | Request::SetSkipped { .. }
             | Request::RetryMissing => unreachable!(),
             Request::Edit(_, value) => revise(hwnd, index, Some(value)),
             Request::Restore(_) => revise(hwnd, index, None),
@@ -556,5 +615,43 @@ pub(super) fn poll() {
                 notify(hwnd, Some(index), error, false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_by_line_id_is_atomic_and_survives_visual_reordering() {
+        let source = (0..5)
+            .map(|i| {
+                (
+                    Area {
+                        x: 5,
+                        y: i * 70,
+                        w: 100,
+                        h: 18,
+                    },
+                    format!("Label {i}").encode_utf16().collect(),
+                )
+            })
+            .collect();
+        let (_, mut t) = paragraphs::Plan::new(source, 0);
+        t.paragraphs.swap(1, 4);
+        assert!(set_skipped(&mut t, &[1, 1], true).is_err());
+        assert!(set_skipped(&mut t, &[1, 99], true).is_err());
+        assert!(set_skipped(&mut t, &[], true).is_err());
+        t.paragraphs[3].busy = true;
+        assert!(set_skipped(&mut t, &[1, 3], true).is_err());
+        assert!(t.paragraphs.iter().all(|p| !p.skipped));
+        t.paragraphs[3].busy = false;
+        set_skipped(&mut t, &[1, 3], true).unwrap();
+        assert!(t.paragraphs[4].skipped && t.paragraphs[3].skipped);
+        assert!(!t.paragraphs[1].skipped);
+        assert_eq!(t.failed, 3);
+        set_skipped(&mut t, &[1], false).unwrap();
+        assert!(t.paragraphs[4].missing());
+        assert_eq!(t.failed, 4);
     }
 }

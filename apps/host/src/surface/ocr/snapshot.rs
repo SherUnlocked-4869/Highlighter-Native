@@ -254,6 +254,7 @@ mod tests {
             resume: None,
             active: 0,
             items: vec![],
+            error: None,
         }
         .send(&mut pipe)
         .unwrap();

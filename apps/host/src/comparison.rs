@@ -13,9 +13,15 @@ pub struct Row {
     pub kind: String,
     pub source: String,
     pub translation: String,
+    pub skipped: bool,
     pub busy: bool,
     pub edited: bool,
     pub restorable: bool,
+}
+impl Row {
+    pub fn missing(&self) -> bool {
+        !self.skipped && self.translation.is_empty()
+    }
 }
 
 /// Only in memory for the life of a pin. No text or pixels are persisted.
@@ -43,6 +49,10 @@ pub enum Request {
         draft: bool,
     },
     RetryMissing,
+    SetSkipped {
+        ids: Vec<usize>,
+        skipped: bool,
+    },
     Hidden(ReadingPosition),
     Edit(usize, String),
     Restore(usize),
@@ -59,6 +69,7 @@ pub enum Update {
         rect: [i32; 4],
         active: usize,
         items: Vec<Row>,
+        error: Option<String>,
     },
     Focus(usize, Option<ReadingPosition>),
     Scroll(usize),
@@ -116,6 +127,7 @@ mod tests {
             kind: "list-link".to_owned(),
             source: format!("Item {id}"),
             translation: format!("条目 {id}"),
+            skipped: false,
             busy: false,
             edited: false,
             restorable: false,
@@ -197,6 +209,7 @@ mod tests {
             rect,
             active: 4,
             items: vec![paragraph(0), paragraph(4)],
+            error: Some("翻译超时，已保留原文".into()),
         }
         .send(&mut pipe)
         .unwrap();
@@ -210,8 +223,8 @@ mod tests {
         Update::Hide.send(&mut pipe).unwrap();
         let mut input = pipe.as_slice();
         assert!(
-            matches!(Update::receive(&mut input).unwrap(),Update::Open{image,activate:false,active:4,rect:r,..}
-                if r == rect && image.handle == 0x1_0000_0020 && image.height == 19800)
+            matches!(Update::receive(&mut input).unwrap(),Update::Open{image,activate:false,active:4,rect:r,error:Some(e),..}
+                if r == rect && image.handle == 0x1_0000_0020 && image.height == 19800 && e.contains("超时"))
         );
         let Update::Rows { items, .. } = Update::receive(&mut input).unwrap() else {
             panic!()
@@ -230,5 +243,32 @@ mod tests {
         assert!(
             matches!(Request::receive(&mut reply.as_slice()).unwrap(), Request::Edit(id,_) if id==items[2].id)
         );
+    }
+
+    #[test]
+    fn skip_and_restore_keep_immutable_ids_over_the_pipe() {
+        for skipped in [true, false] {
+            let mut req = Vec::new();
+            Request::SetSkipped {
+                ids: vec![8, 2, 4],
+                skipped,
+            }
+            .send(&mut req)
+            .unwrap();
+            assert!(matches!(Request::receive(&mut req.as_slice()).unwrap(),
+                Request::SetSkipped { ids, skipped:s } if s == skipped && ids == [8,2,4]));
+            let mut row = paragraph(8);
+            row.translation.clear();
+            row.skipped = skipped;
+            let mut reply = Vec::new();
+            Update::Rows {
+                items: vec![row],
+                error: None,
+            }
+            .send(&mut reply)
+            .unwrap();
+            assert!(matches!(Update::receive(&mut reply.as_slice()).unwrap(),
+                Update::Rows { items, .. } if items[0].skipped == skipped && items[0].missing() != skipped));
+        }
     }
 }

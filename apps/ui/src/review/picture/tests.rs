@@ -14,6 +14,7 @@ fn sample(id: usize, bounds: [i32; 4]) -> Row {
         busy: false,
         edited: false,
         restorable: false,
+        skipped: false,
     }
 }
 

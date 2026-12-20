@@ -44,6 +44,12 @@ impl Sender {
         if matches!(queue.back(), Some(Update::Scroll(_))) {
             queue.pop_back();
         }
+        // Each Rows message is a complete snapshot. Fast local models can
+        // finish several batches before the reader finishes a single frame.
+        if matches!(event, Update::Rows { .. }) && matches!(queue.back(), Some(Update::Rows { .. }))
+        {
+            queue.pop_back();
+        }
         if matches!(event, Update::Hide) {
             if matches!(queue.back(), Some(Update::Hide)) {
                 return Ok(());
@@ -81,6 +87,35 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_snapshots_coalesce_without_crossing_other_commands() {
+        let (tx, rx) = channel();
+        for i in 0..100 {
+            if i == 30 {
+                tx.try_send(Update::Focus(2, None)).unwrap();
+            }
+            tx.try_send(Update::Rows {
+                items: vec![],
+                error: Some(i.to_string()),
+            })
+            .unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        rx.write_to(&mut bytes).unwrap();
+        let mut input = bytes.as_slice();
+        assert!(
+            matches!(Update::receive(&mut input).unwrap(), Update::Rows { error: Some(e), .. } if e == "29")
+        );
+        assert!(matches!(
+            Update::receive(&mut input).unwrap(),
+            Update::Focus(2, None)
+        ));
+        assert!(
+            matches!(Update::receive(&mut input).unwrap(), Update::Rows { error: Some(e), .. } if e == "99")
+        );
+        assert!(input.is_empty());
+    }
     #[test]
     fn handoff_has_room_for_a_draft_even_if_the_writer_is_blocked() {
         let (tx, rx) = channel();
