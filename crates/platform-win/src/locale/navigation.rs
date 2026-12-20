@@ -53,7 +53,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "退出全部贴图穿透" => ("Exit click-through for all pins", "結束所有貼圖的點擊穿透"),
         "呼出划词工具栏" => ("Show selection toolbar", "叫出劃詞工具列"),
         "打开本地搜索" => ("Open local search", "開啟本機搜尋"),
-        "打开录屏工作台" => ("Open recording workspace", "開啟錄影工作區"),
         "停止翻译代理" => ("Stop translation proxy", "停止翻譯代理"),
         "启动翻译代理" => ("Start translation proxy", "啟動翻譯代理"),
         "启用自动划词" => ("Show toolbar on text selection", "選取文字時自動顯示工具列"),

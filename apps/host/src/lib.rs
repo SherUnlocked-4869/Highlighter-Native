@@ -61,8 +61,7 @@ const KEY: i32 = 1;
 const RECOVER_PINS: usize = 9;
 const RESTORE_ANSWER: usize = 101;
 const STOP_PROXY: usize = 102;
-const RECORDING_MENU: usize = 201;
-const RECORDING_PAGE_MENU: usize = 202;
+const RECORDING_STOP_MENU: usize = 201;
 const RECORDING_PAUSE_MENU: usize = 203;
 const RECORDING_SHOW_BAR_MENU: usize = 204;
 
@@ -337,23 +336,18 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
             && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
-            && AppendMenuW(
-                m,
-                if game { MF_GRAYED } else { MF_STRING },
-                home::LOCAL_SEARCH,
-                caption("打开本地搜索").as_ptr(),
-            ) != 0
-            && AppendMenuW(
-                m,
-                if recording.phase == crate::recording::PHASE_STOPPING { MF_GRAYED } else { MF_STRING },
-                if recording.phase == crate::recording::PHASE_STOPPING { 0 } else { RECORDING_MENU },
-                caption(match recording.phase {
-                    crate::recording::PHASE_STARTING => "取消录制",
-                    crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED => "停止录制",
-                    crate::recording::PHASE_STOPPING => "正在停止录制...",
-                    _ => "开始全屏录制",
-                }).as_ptr(),
-            ) != 0
+            && match recording.phase {
+                crate::recording::PHASE_STARTING => {
+                    AppendMenuW(m, MF_STRING, RECORDING_STOP_MENU, caption("取消录制").as_ptr()) != 0
+                }
+                crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED => {
+                    AppendMenuW(m, MF_STRING, RECORDING_STOP_MENU, caption("停止录制").as_ptr()) != 0
+                }
+                crate::recording::PHASE_STOPPING => {
+                    AppendMenuW(m, MF_GRAYED, 0, caption("正在停止录制...").as_ptr()) != 0
+                }
+                _ => true,
+            }
             && (!matches!(recording.phase, crate::recording::PHASE_RECORDING | crate::recording::PHASE_PAUSED)
                 || AppendMenuW(
                     m,
@@ -372,12 +366,6 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 RECORDING_SHOW_BAR_MENU,
                 caption("显示录屏控制条").as_ptr(),
             ) != 0)
-            && AppendMenuW(
-                m,
-                MF_STRING,
-                RECORDING_PAGE_MENU,
-                caption("打开录屏工作台").as_ptr(),
-            ) != 0
             && match proxy::status() {
                 proxy::Status::Running { .. } => AppendMenuW(
                     m, MF_STRING, STOP_PROXY, caption("停止翻译代理").as_ptr()
@@ -385,16 +373,6 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 proxy::Status::Error(reason) => AppendMenuW(m, MF_GRAYED, 0, caption(reason).as_ptr()) != 0,
                 proxy::Status::Idle => true,
             }
-            && AppendMenuW(
-                m,
-                if STATE.with_borrow(|s| s.fast_save) {
-                    MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                13,
-                caption("保存时使用导出目录").as_ptr(),
-            ) != 0
             && AppendMenuW(
                 m,
                 if STATE.with_borrow(|s| s.include_home) {
@@ -445,10 +423,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 home::set_game(hwnd, !game);
             }
             11 => preferences::capture_option(home::INCLUDE_HOME),
-            13 => preferences::capture_option(home::FAST_SAVE),
-            home::LOCAL_SEARCH if !game => crate::local_search::open(hwnd),
-            RECORDING_MENU => crate::recording::toggle(),
-            RECORDING_PAGE_MENU => home::open_route(hwnd, home::OPEN_RECORDING),
+            RECORDING_STOP_MENU => crate::recording::stop(),
             RECORDING_PAUSE_MENU => crate::recording::toggle_pause(),
             RECORDING_SHOW_BAR_MENU => {
                 crate::recording::show_bar();
