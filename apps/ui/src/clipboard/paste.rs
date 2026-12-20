@@ -13,6 +13,11 @@ pub(super) const COPIED: &str = "已复制，无法自动粘贴。请在目标�
 pub(super) const CANCELLED: &str = "粘贴已取消：剪贴板内容已变化，请重新选择记录。";
 pub(super) const SENT: &str = "已发送粘贴，请在目标应用查看。";
 
+// A selection may precede the first copy. Pasting always follows a publish.
+fn current_paste_target() -> Option<Target> {
+    Target::current().filter(|target| target.sequence != 0)
+}
+
 fn dispatch(destination: Destination, receipt: &native::Published) -> &'static str {
     let held = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
     if [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_V]
@@ -43,7 +48,7 @@ fn dispatch(destination: Destination, receipt: &native::Published) -> &'static s
         &input[..]
     };
     if !destination.valid()
-        || !Target::current().is_some_and(|t| {
+        || !current_paste_target().is_some_and(|t| {
             t.window == destination.window
                 && t.focus == destination.focus
                 && t.thread == destination.thread
@@ -180,7 +185,7 @@ impl Panel {
                     break COPIED;
                 }
                 if active == dest.window {
-                    if let Some(now) = Target::current() {
+                    if let Some(now) = current_paste_target() {
                         if now.focus != dest.focus {
                             break COPIED;
                         }

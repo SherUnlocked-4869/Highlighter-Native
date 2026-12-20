@@ -510,6 +510,29 @@ impl Tools {
 }
 
 #[test]
+fn first_selection_before_copy_can_launch_but_never_survives_a_copy() {
+    let now = Instant::now();
+    let first = Target {
+        window: 40,
+        pid: 2,
+        thread: 3,
+        focus: 4,
+        sequence: 0,
+        owner: 0,
+    };
+    let drag = || NextToolbar::Replace(first, now + RESELECT_LIMIT, Some([2, 8, 72, 8]));
+    assert!(first.external(10));
+    for mut pending in [drag(), NextToolbar::hotkey(Some(first), now)] {
+        assert!(pending.take_fresh(true, now, || Some(first)) == Some(first));
+    }
+    let copied = Target {
+        sequence: 9,
+        ..first
+    };
+    assert!(drag().take_fresh(true, now, || Some(copied)).is_none());
+}
+
+#[test]
 fn live_tools_reselection_consumes_only_the_latest_valid_hotkey_once() {
     let start = Instant::now();
     let original = Target {

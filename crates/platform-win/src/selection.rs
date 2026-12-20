@@ -1,7 +1,8 @@
 //! Pin the originating native control at hotkey dispatch. Handles and revision
 //! numbers are only metadata, never a request for a control's value or text.
 use windows_sys::Win32::{
-    System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber},
+    Foundation::{ERROR_SUCCESS, GetLastError, SetLastError},
+    System::DataExchange::{CountClipboardFormats, GetClipboardOwner, GetClipboardSequenceNumber},
     UI::WindowsAndMessaging::*,
 };
 
@@ -12,6 +13,15 @@ pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
 pub const COPY_IN_PROGRESS: *const u16 = windows_sys::core::w!("Highlighter.Native.Selection.Copy");
 pub const RESTORED_SEQUENCE: *const u16 =
     windows_sys::core::w!("Highlighter.Native.Selection.Restored");
+
+fn clipboard_format_count() -> Option<i32> {
+    unsafe {
+        // CountClipboardFormats returns zero for both failure and an empty clipboard.
+        SetLastError(ERROR_SUCCESS);
+        let count = CountClipboardFormats();
+        (GetLastError() == ERROR_SUCCESS).then_some(count)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
@@ -24,17 +34,27 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn external(self, host: u32) -> bool {
+    fn well_formed(self) -> bool {
         self.window != 0
             && self.pid != 0
-            && self.pid != host
             && self.thread != 0
             && self.focus != 0
-            && self.sequence != 0
+            && (self.sequence != 0 || self.owner == 0)
+    }
+
+    pub fn external(self, host: u32) -> bool {
+        self.well_formed() && self.pid != host
+    }
+
+    // A fresh sign-in can have revision zero until the first copy. Zero
+    // can also mean access denied. Only accept an ownerless, verifiably
+    // empty clipboard. Never open it here (publish may already hold it).
+    fn verified(self, host: u32, formats: impl FnOnce() -> Option<i32>) -> bool {
+        self.external(host) && (self.sequence != 0 || formats() == Some(0))
     }
 
     pub fn accepts(self, current: Option<Self>) -> bool {
-        self.sequence != 0 && current == Some(self)
+        self.well_formed() && current == Some(self)
     }
 
     // EmptyClipboard has transferred ownership and may have synchronously
@@ -45,7 +65,7 @@ impl Target {
             publisher != 0
                 && now.owner == publisher
                 && now.sequence != 0
-                && self.sequence != 0
+                && self.well_formed()
                 && now.window == self.window
                 && now.pid == self.pid
                 && now.thread == self.thread
@@ -145,7 +165,8 @@ impl Target {
                 sequence,
                 owner,
             };
-            (snapshot.external(std::process::id())
+            (snapshot.verified(std::process::id(), clipboard_format_count)
+                && (sequence != 0 || GetClipboardOwner().is_null())
                 && GetClipboardSequenceNumber() == sequence
                 && GetForegroundWindow() == window)
                 .then_some(snapshot)
@@ -172,6 +193,50 @@ impl Target {
             "--session-pipe".into(),
         ]
     }
+}
+
+#[test]
+fn first_selection_requires_verified_empty_clipboard_and_stable_focus() {
+    let first = Target {
+        window: 3,
+        pid: 10,
+        thread: 2,
+        focus: 4,
+        sequence: 0,
+        owner: 0,
+    };
+    assert!(first.verified(12, || Some(0)));
+    assert!(!first.verified(12, || None));
+    assert!(!first.verified(12, || Some(1)));
+    assert!(!first.verified(10, || Some(0)));
+    let owned = Target { owner: 11, ..first };
+    assert!(!owned.verified(12, || Some(0)));
+    assert!(!owned.accepts(Some(owned)));
+    assert!(first.accepts(Some(first)));
+    assert!(!first.accepts(Some(Target { focus: 7, ..first })));
+    assert!(!first.accepts(Some(owned)));
+    assert!(!first.accepts(None));
+    let copied = Target {
+        sequence: 9,
+        ..first
+    };
+    assert!(copied.verified(12, || panic!("no format probe after the first copy")));
+    assert!(!first.accepts(Some(copied)));
+    assert!(!copied.accepts(Some(first)));
+    assert!(!first.accepts_after_clear(Some(owned), 11));
+    let published = Target {
+        owner: 11,
+        ..copied
+    };
+    assert!(first.accepts_after_clear(Some(published), 11));
+    assert!(!first.accepts_after_clear(Some(published), 12));
+    assert!(!first.accepts_after_clear(
+        Some(Target {
+            focus: 7,
+            ..published
+        }),
+        11
+    ));
 }
 
 #[test]
