@@ -1,5 +1,5 @@
 //! Stable header and paragraph actions keep text positions unchanged when
-//! hover, selection or a remote scroll changes the active paragraph.
+//! hover, selection or picture scrolling changes the active paragraph.
 use super::*;
 use gpui::{FontWeight, MouseButton};
 
@@ -59,15 +59,8 @@ fn is_link(row: &Row) -> bool {
 }
 
 impl Review {
-    fn header(&self, owner: &WeakEntity<Self>, palette: Palette) -> gpui::Div {
+    fn header(&self, owner: &WeakEntity<Self>, palette: Palette, compact: bool) -> gpui::Div {
         let id = self.active;
-        let (count, all) = (totals(&self.items), self.items.len());
-        let (done, lost) = (count.translated, count.missing);
-        let summary = tr_format!(
-            "已译 {done}/{all} 段",
-            "{done}/{all} translated",
-            "已譯 {done}/{all} 段"
-        );
         let copy = div()
             .flex()
             .flex_wrap()
@@ -131,7 +124,32 @@ impl Review {
                 true,
             ))
             .child(size);
-        let summary = div()
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(6.))
+            .bg(palette.surface)
+            .border_b_1()
+            .border_color(palette.line)
+            .justify_between()
+            .child(copy)
+            .child(tools)
+            .when(compact, |v| v.child(self.progress(owner, palette)))
+    }
+
+    pub(super) fn progress(&self, owner: &WeakEntity<Self>, palette: Palette) -> gpui::Div {
+        let id = self.active;
+        let (count, all) = (totals(&self.items), self.items.len());
+        let (done, lost) = (count.translated, count.missing);
+        let summary = tr_format!(
+            "已译 {done}/{all} 段",
+            "{done}/{all} translated",
+            "已譯 {done}/{all} 段"
+        );
+        div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -162,27 +180,7 @@ impl Review {
                     button(owner, id, "补译", Op::RetryMissing, false, true)
                         .aria_label(tr("补译缺失段落")),
                 )
-            });
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .px(px(12.))
-            .py(px(9.))
-            .bg(palette.panel)
-            .border_b_1()
-            .border_color(palette.divider)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .justify_between()
-                    .child(copy)
-                    .child(tools),
-            )
-            .child(summary)
+            })
     }
 
     fn footer(&self, owner: &WeakEntity<Self>, palette: Palette) -> gpui::Div {
@@ -375,11 +373,13 @@ impl Review {
             .child(paragraph)
             .into_any_element()
     }
-}
 
-impl Render for Review {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::current(w);
+    pub(super) fn text_panel(
+        &mut self,
+        p: Palette,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         self.selection.new_frame();
         let weak = cx.entity().downgrade();
         let owner = weak.clone();
@@ -394,14 +394,9 @@ impl Render for Review {
             .size_full()
             .flex()
             .flex_col()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
-            .font_family("Segoe UI Variable Text")
-            .text_size(px(14.))
-            .text_color(p.text)
             .bg(p.surface)
             .when(self.edit.is_none(), |root| {
-                root.child(self.header(&weak, p))
+                root.child(self.header(&weak, p, compact))
             })
             .child(
                 div()

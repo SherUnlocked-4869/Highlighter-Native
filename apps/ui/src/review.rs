@@ -1,17 +1,19 @@
-//! The text half of a paired translation. The pin keeps the image and its
-//! geometry. Only stable OCR line IDs and text cross the inherited pipes.
+//! A single, ordinary GPUI window owns the picture and the virtualized
+//! translation. The pin stays available until the first image is painted.
 use super::*;
 use crate::palette::Palette;
-use gpui::{AnyElement, KeyDownEvent, ListOffset, Task, WeakEntity};
-use highlighter_host::comparison::{ReadingPosition, Request, Row, Update};
+use gpui::{AnyElement, KeyDownEvent, ListOffset, WeakEntity};
+use highlighter_host::comparison::{ReadingPosition, Request, Row, Update, image::Image};
+use picture::Picture;
 use platform_win::{locale::tr, tr_format};
-use std::time::Duration;
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::*,
     System::DataExchange::GetClipboardSequenceNumber,
     UI::WindowsAndMessaging::*,
 };
+mod layout;
+mod picture;
 mod reader;
 mod text;
 
@@ -36,20 +38,61 @@ fn dimensions([left, top, right, bottom]: [i32; 4]) -> Option<(i32, i32)> {
 
 // Resize only after releasing the GPUI entity borrow. SetWindowPos can
 // dispatch WM_SIZE and WM_DPICHANGED synchronously on this thread.
-fn place(hwnd: HWND, rect: [i32; 4]) {
+fn place(hwnd: HWND, rect: [i32; 4], raise: bool) {
     if let Some((width, height)) = dimensions(rect) {
         unsafe {
             SetWindowPos(
                 hwnd,
-                std::ptr::null_mut(),
+                if raise {
+                    HWND_TOPMOST
+                } else {
+                    std::ptr::null_mut()
+                },
                 rect[0],
                 rect[1],
                 width,
                 height,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | if raise { 0 } else { SWP_NOZORDER },
             );
         }
     }
+}
+
+// The host expects screen coordinates. For a maximized window Windows
+// maintains the restored frame in workspace coordinates, including after
+// Win+Shift+Arrow moves it to a monitor with a different DPI.
+fn normal_rect(w: &Window) -> Option<[i32; 4]> {
+    let hwnd = home::handle(w)?;
+    let mut r = RECT::default();
+    if unsafe { IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 } {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetWindowPlacement(hwnd, &mut placement) == 0
+                || GetMonitorInfoW(monitor, &mut info) == 0
+            {
+                return None;
+            }
+        }
+        let dx = info.rcWork.left - info.rcMonitor.left;
+        let dy = info.rcWork.top - info.rcMonitor.top;
+        r = placement.rcNormalPosition;
+        r.left += dx;
+        r.right += dx;
+        r.top += dy;
+        r.bottom += dy;
+    } else if unsafe { GetWindowRect(hwnd, &mut r) == 0 } {
+        return None;
+    }
+    let rect = [r.left, r.top, r.right, r.bottom];
+    dimensions(rect).map(|_| rect)
 }
 
 fn options(
@@ -93,7 +136,12 @@ fn options(
             size(width, height),
         ))),
         focus: activate,
-        window_min_size: Some(size(px(300.).min(width), px(280.).min(height))),
+        is_minimizable: true,
+        is_resizable: true,
+        window_min_size: Some(size(
+            px(350.).min(area.size.width),
+            px(500.).min(area.size.height),
+        )),
         titlebar: Some(TitlebarOptions {
             title: Some("双语对照".into()),
             ..Default::default()
@@ -108,6 +156,7 @@ pub(super) fn launch() {
     };
     let Ok(Update::Open {
         owner,
+        image,
         activate,
         resume,
         rect,
@@ -123,6 +172,10 @@ pub(super) fn launch() {
     if items.len() > 2048 || unsafe { IsWindow(owner as HWND) } == 0 {
         return;
     }
+    let Ok(image) = Image::open(image) else {
+        return;
+    };
+    let topmost = unsafe { GetWindowLongW(owner as HWND, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 };
     let (commands, queue) = async_channel::bounded::<Request>(8);
     let (send, updates) = async_channel::bounded::<Update>(8);
     if std::thread::Builder::new()
@@ -159,26 +212,13 @@ pub(super) fn launch() {
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let window = cx.open_window(options, move |w, cx| {
-            if let Some(hwnd) = home::handle(w) {
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner as isize);
-                    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                    SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_MAXIMIZEBOX) as i32);
-                    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                    SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as i32);
-                }
-            }
             cx.new(|cx: &mut Context<Review>| {
                 window_frame::install(w, cx, Some("双语对照"));
                 let view = cx.weak_entity();
-                w.on_window_should_close(cx, move |_, cx| {
+                w.on_window_should_close(cx, move |w, cx| {
                     view.update(cx, |this, cx| {
-                        if this.edit.is_some() {
-                            this.status = "请先保存或取消本段修改".into();
-                            cx.notify();
-                            return false;
-                        }
-                        true
+                        this.close_to_pin(w, cx);
+                        false
                     })
                     .unwrap_or(true)
                 });
@@ -201,6 +241,7 @@ pub(super) fn launch() {
                         Palette::load(w);
                         cx.notify();
                     } else {
+                        view.split_drag = None;
                         view.selection.release();
                     }
                 })
@@ -220,16 +261,20 @@ pub(super) fn launch() {
                 }));
                 let weak = cx.entity().downgrade();
                 list.set_scroll_handler(move |_, _, cx| {
-                    // The handler runs before ListState releases its borrow.
+                    // ListState is still borrowed here. Read the latest scroll
+                    // position once per draw, after any other wheel events.
                     let weak = weak.clone();
                     cx.defer(move |cx| {
-                        let _ = weak.update(cx, |this, cx| this.queue_scroll(cx));
+                        let _ = weak.update(cx, |this, cx| {
+                            this.pending_scroll = true;
+                            cx.notify();
+                        });
                     });
                 });
                 let hwnd = home::handle(w).map(|h| h as usize);
                 cx.spawn_in(w, async move |this, cx| {
                     if let Some(hwnd) = hwnd {
-                        place(hwnd as HWND, rect);
+                        place(hwnd as HWND, rect, topmost);
                     }
                     while let Ok(event) = updates.recv().await {
                         if let Some(handle) = hwnd {
@@ -238,10 +283,10 @@ pub(super) fn launch() {
                             // window. Never issue them inside view.update_in.
                             match event {
                                 Update::Place(target) => {
-                                    place(handle, target);
+                                    place(handle, target, false);
                                     continue;
                                 }
-                                Update::Focus(_) => unsafe {
+                                Update::Focus(..) => unsafe {
                                     if IsIconic(handle) != 0 {
                                         ShowWindow(handle, SW_RESTORE);
                                     } else if IsWindowVisible(handle) == 0 {
@@ -264,6 +309,10 @@ pub(super) fn launch() {
                     let _ = this.update_in(cx, |_, w, _| w.remove_window());
                 })
                 .detach();
+                let mut picture = Picture::new(image, resume);
+                if top.is_none() && (first != 0 || resume.is_some()) {
+                    picture.reveal(items[first].bounds);
+                }
                 Review {
                     focus,
                     list,
@@ -274,9 +323,15 @@ pub(super) fn launch() {
                     status: String::new(),
                     font: resume.map_or(16, |s| s.font.clamp(14, 26)),
                     source: resume.is_some_and(|s| s.source),
-                    pending_scroll: None,
+                    pending_scroll: false,
                     selection: text::Selection::default(),
                     hidden: false,
+                    initial_rect: rect,
+                    split: resume.map_or(0.5, |p| p.split.clamp(0.15, 0.85)),
+                    split_drag: None,
+                    picture,
+                    announced: false,
+                    returning: false,
                 }
             })
         });
@@ -294,7 +349,7 @@ pub(super) fn launch() {
 }
 
 fn edit_lines(w: &Window) -> usize {
-    if w.viewport_size().height < px(370.) {
+    if layout::panes(w, 0.5).stacked || w.viewport_size().height < px(410.) {
         3
     } else {
         5
@@ -318,9 +373,15 @@ struct Review {
     status: String,
     font: u8,
     source: bool,
-    pending_scroll: Option<Task<()>>,
+    pending_scroll: bool,
     selection: text::Selection,
     hidden: bool,
+    initial_rect: [i32; 4],
+    split: f32,
+    split_drag: Option<layout::DividerDrag>,
+    picture: Picture,
+    announced: bool,
+    returning: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -372,11 +433,25 @@ fn copy_document(items: &[Row], which: CopyMode) -> String {
 }
 
 impl Review {
+    fn from_picture(&mut self, id: usize, cx: &mut Context<Self>) {
+        if self.edit.is_none() && !self.returning && !self.hidden {
+            self.reveal(id);
+            cx.notify();
+        }
+    }
+
+    fn point_to_image(&mut self, id: usize) {
+        if let Some(index) = row_index(&self.items, id) {
+            self.active = id;
+            self.picture.reveal(self.items[index].bounds);
+        }
+    }
+
     fn reveal(&mut self, id: usize) {
         let Some(i) = row_index(&self.items, id) else {
             return;
         };
-        self.pending_scroll = None;
+        self.pending_scroll = false;
         self.active = id;
         let viewport = self.list.viewport_bounds();
         // scroll_to_reveal_item uses measured heights. A jump to a far,
@@ -395,26 +470,47 @@ impl Review {
 
     fn receive(&mut self, event: Update, w: &mut Window, cx: &mut Context<Self>) {
         match event {
-            Update::Focus(id) => {
-                if !self.hidden || self.active != id {
-                    self.reveal(id);
+            Update::Focus(id, position) => {
+                if self.hidden
+                    && let Some(pos) = position
+                {
+                    self.picture.resume(pos.zoom, pos.origin);
                 }
+                if self.edit.is_none() && (!self.hidden || self.active != id) {
+                    self.reveal(id);
+                    self.point_to_image(id);
+                }
+                if self.hidden {
+                    self.announced = false;
+                }
+                self.returning = false;
                 self.hidden = false;
                 w.activate_window();
+                if let Some(edit) = self.edit.as_ref().filter(|e| !e.saving) {
+                    w.focus(&edit.input.focus_handle(cx), cx);
+                } else {
+                    w.focus(&self.focus, cx);
+                }
+                w.refresh();
             }
             Update::Scroll(id) if !self.hidden && self.edit.is_none() => {
                 self.reveal(id);
+                self.point_to_image(id);
             }
             Update::Hide => {
                 self.hidden = true;
-                self.pending_scroll = None;
+                self.announced = false;
+                self.returning = false;
+                self.split_drag = None;
+                self.picture.release(w, cx);
+                self.pending_scroll = false;
                 self.selection.release();
                 if self.edit.is_none() {
                     self.acknowledge_hide(cx);
                 }
             }
             Update::Rows { items, error } if !items.is_empty() && items.len() <= 2048 => {
-                self.pending_scroll = None;
+                self.pending_scroll = false;
                 self.selection.clear();
                 let mut top = self.list.logical_scroll_top();
                 let anchor = self.items.get(top.item_ix).map(|r| r.id);
@@ -468,56 +564,81 @@ impl Review {
         cx.notify();
     }
 
-    fn acknowledge_hide(&self, cx: &mut Context<Self>) {
-        // Do not lose this handshake to a momentarily full outgoing queue.
-        let commands = self.commands.clone();
+    fn position(&self) -> ReadingPosition {
         let top = self.list.logical_scroll_top();
-        let position = ReadingPosition {
+        let (zoom, origin) = self.picture.position();
+        ReadingPosition {
             active: self.active,
             first: self.items.get(top.item_ix).map_or(self.active, |r| r.id),
             offset: f32::from(top.offset_in_item),
             font: self.font,
             source: self.source,
+            split: self.split,
+            zoom,
+            origin,
+        }
+    }
+
+    fn close_to_pin(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            self.status = "请先保存或取消本段修改".into();
+            cx.notify();
+        } else {
+            self.return_to_pin(false, w, cx);
+        }
+    }
+
+    fn return_to_pin(&mut self, original: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.returning || self.hidden {
+            return;
+        }
+        self.pending_scroll = false;
+        let request = Request::Return {
+            original,
+            position: self.position(),
+            rect: normal_rect(w).unwrap_or(self.initial_rect),
+            draft: self.edit.is_some(),
         };
+        // Keep the only visible surface until the host has brought back
+        // its pin. A live editor is parked and can later rejoin the session.
+        self.returning = self.submit(request);
+        cx.notify();
+    }
+
+    fn acknowledge_hide(&self, cx: &mut Context<Self>) {
+        // Do not lose this handshake to a momentarily full outgoing queue.
+        let commands = self.commands.clone();
+        let position = self.position();
         cx.spawn(async move |_, _| {
             let _ = commands.send(Request::Hidden(position)).await;
         })
         .detach();
     }
 
-    fn queue_scroll(&mut self, cx: &mut Context<Self>) {
-        if self.pending_scroll.is_some() || self.hidden || self.edit.is_some() {
-            return;
+    fn apply_scroll(&mut self) {
+        if std::mem::take(&mut self.pending_scroll)
+            && self.edit.is_none()
+            && !self.returning
+            && let Some(i) = Self::scroll_anchor(&self.list, self.items.len())
+            && self.items[i].id != self.active
+        {
+            self.point_to_image(self.items[i].id);
         }
-        let timer = cx.background_executor().timer(Duration::from_millis(48));
-        self.pending_scroll = Some(cx.spawn(async move |view, cx| {
-            timer.await;
-            let _ = view.update(cx, |this, cx| {
-                this.pending_scroll = None;
-                let Some(i) = this.scroll_anchor() else {
-                    return;
-                };
-                let id = this.items[i].id;
-                if id != this.active && this.commands.try_send(Request::Scroll(id)).is_ok() {
-                    this.active = id;
-                    cx.notify();
-                }
-            });
-        }));
     }
 
-    fn scroll_anchor(&self) -> Option<usize> {
-        let top = self.list.logical_scroll_top();
-        if top.item_ix >= self.items.len() {
-            return None;
+    fn scroll_anchor(list: &ListState, count: usize) -> Option<usize> {
+        let top = list.logical_scroll_top();
+        if top.item_ix >= count {
+            // ListState::scroll_to_end uses the index just past the last
+            // paragraph until the list is measured again.
+            return count.checked_sub(1);
         }
         if top.item_ix == 0 && top.offset_in_item <= px(1.) {
             return Some(0);
         }
-        let viewport = self.list.viewport_bounds();
-        let last = self.items.len() - 1;
-        if self
-            .list
+        let viewport = list.viewport_bounds();
+        let last = count - 1;
+        if list
             .bounds_for_item(last)
             .is_some_and(|b| b.bottom() <= viewport.bottom() + px(1.))
         {
@@ -525,12 +646,7 @@ impl Review {
         }
         let marker = viewport.top() + viewport.size.height * 0.28;
         let mut i = top.item_ix;
-        while i < last
-            && self
-                .list
-                .bounds_for_item(i)
-                .is_some_and(|b| b.bottom() < marker)
-        {
+        while i < last && list.bounds_for_item(i).is_some_and(|b| b.bottom() < marker) {
             i += 1;
         }
         Some(i)
@@ -566,6 +682,9 @@ impl Review {
     }
 
     fn act(&mut self, id: usize, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if self.returning || self.hidden {
+            return;
+        }
         let Some(i) = row_index(&self.items, id) else {
             return;
         };
@@ -588,7 +707,7 @@ impl Review {
             Op::Edit if !item.busy && !editing => {
                 let text = item.translation.clone();
                 self.selection.clear();
-                self.pending_scroll = None;
+                self.pending_scroll = false;
                 let input = input::field(cx, w, "编辑译文", "", 1, text);
                 input.update(cx, |field, _| field.multiline(edit_lines(w)));
                 w.focus(&input.focus_handle(cx), cx);
@@ -655,7 +774,7 @@ impl Review {
             }
             let id = edit.id;
             match key {
-                "escape" => self.act(id, Op::Cancel, w, cx),
+                "escape" => self.close_to_pin(w, cx),
                 "enter" if mods.control => self.act(id, Op::Save, w, cx),
                 _ => return,
             }
@@ -680,7 +799,7 @@ impl Review {
             if self.selection.clear() {
                 cx.notify()
             } else {
-                w.remove_window()
+                self.close_to_pin(w, cx)
             }
         } else {
             let page = (self.list.viewport_bounds().size.height - px(28.)).max(px(24.));
@@ -696,7 +815,7 @@ impl Review {
                 "end" => self.list.scroll_to_end(),
                 _ => return,
             }
-            self.queue_scroll(cx);
+            self.pending_scroll = true;
             cx.notify();
         }
         cx.stop_propagation();
@@ -710,6 +829,7 @@ mod tests {
     pub(super) fn sample(id: usize, source: &str, translation: &str) -> Row {
         Row {
             id,
+            bounds: [0, 0, 120, 24],
             kind: "body".into(),
             source: source.into(),
             translation: translation.into(),
@@ -717,6 +837,21 @@ mod tests {
             edited: false,
             restorable: false,
         }
+    }
+
+    #[test]
+    fn keyboard_jumps_locate_paragraphs_before_layout() {
+        let list = ListState::new(8, ListAlignment::Top, px(180.));
+        assert_eq!(Review::scroll_anchor(&list, 8), Some(0));
+        list.scroll_to(ListOffset {
+            item_ix: 4,
+            offset_in_item: px(0.),
+        });
+        assert_eq!(Review::scroll_anchor(&list, 8), Some(4));
+        list.scroll_to_end();
+        assert_eq!(Review::scroll_anchor(&list, 8), Some(7));
+        list.reset(0);
+        assert_eq!(Review::scroll_anchor(&list, 0), None);
     }
 
     #[test]

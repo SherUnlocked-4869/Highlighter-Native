@@ -154,10 +154,9 @@ impl Review {
         if self.edit.is_some() {
             return;
         }
-        self.pending_scroll = None;
-        if self.submit(Request::Focus(id)) {
-            self.active = id;
-        }
+        self.pending_scroll = false;
+        self.status.clear();
+        self.point_to_image(id);
         w.focus(&self.focus, cx);
         cx.notify();
     }
