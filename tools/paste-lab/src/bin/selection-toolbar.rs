@@ -360,16 +360,33 @@ fn main() {
 fn workflow_a_history_lookup_is_connected_explicit_and_never_truncated() {
     use bar::Choice;
     use model::Layout;
-    let plain = Layout::new(144, false);
-    let connected = Layout::new(144, true);
+    use platform_win::selection::{Tool, ToolbarSettings};
+    let mut settings = ToolbarSettings::default();
+    assert!(!settings.enabled(Tool::Lookup));
+    settings.toggle(Tool::Lookup);
+    let plain = Layout::new(144, false).with_options(settings.encode() as usize);
+    let connected = Layout::new(144, true).with_options(settings.encode() as usize);
     assert!(!plain.buttons().any(|(action, ..)| action.uses_panel()));
-    assert_eq!(connected.width(), connected.px(344));
+    let (action, lookup, _) = connected.buttons().last().unwrap();
+    assert_eq!(action, Action::Lookup);
+    // The trailing inset and the button edge round separately at 150% DPI.
+    assert_eq!(
+        lookup.2,
+        connected.px(platform_win::locale::pick(451, 601, 451))
+    );
+    assert_eq!(connected.width(), lookup.2 + connected.px(7));
+    assert_eq!(lookup.1, connected.px(5));
+    assert_eq!(lookup.3, connected.px(35));
     let work = Area(-960, -80, 0, 1120);
     let selected = Area(-20, -76, -3, -48);
     let bar = connected.position(work, selected).unwrap();
     assert!(work.contains(bar) && !intersects(bar, selected));
-    let hit = connected.hit(connected.px(230), connected.px(21));
+    let x = (lookup.0 + lookup.2) / 2;
+    let hit = connected.hit(x, connected.px(21));
     assert_eq!(hit, Some(Action::Lookup));
+    assert_eq!(plain.hit(x, plain.px(21)), None);
+    assert_eq!(connected.hit(lookup.0 - 1, lookup.1), None);
+    assert_eq!(connected.hit(lookup.2, lookup.1), None);
     let shifted = Choice {
         action: Action::Lookup,
         private: true,
@@ -408,12 +425,23 @@ fn intent_guard_toolbar_requires_the_complete_hotkey_snapshot() {
         sequence: 5,
         owner: 0,
     };
-    let command = "--secondary --target-hwnd 17 --target-pid 21 --target-thread 3 --target-focus 4 --target-sequence 5 --target-owner 0 --session-pipe";
+    let command = "--selection-display --target-hwnd 17 --target-pid 21 --target-thread 3 --target-focus 4 --target-sequence 5 --target-owner 0 --session-pipe";
     let args = command
         .split_ascii_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert_eq!(launch(&args, target), Some(Launch::Session));
+    let first = Target {
+        sequence: 0,
+        ..target
+    };
+    let initial_args = first.session_args();
+    assert_eq!(launch(&initial_args, first), Some(Launch::Session));
+    assert_eq!(launch(&initial_args, target), None);
+    assert_eq!(launch(&args, first), None);
+    let mut manual = args.clone();
+    manual[0] = "--secondary".into();
+    assert_eq!(launch(&manual, target), None);
     for changed in [
         Target {
             window: 18,
@@ -442,6 +470,7 @@ fn intent_guard_toolbar_requires_the_complete_hotkey_snapshot() {
 fn session_pipe_toolbar_requires_host_click_and_ack() {
     use bar::Choice;
     use model::Layout;
+    use platform_win::selection::{Tool, ToolbarSettings};
     let target = Target {
         window: 41,
         pid: 8,
@@ -469,13 +498,22 @@ fn session_pipe_toolbar_requires_host_click_and_ack() {
     );
     assert_eq!(mode(&format!("{session_command} --session-pipe")), None);
 
-    let plain = Layout::new(120, false);
-    let session = Layout::new(120, true);
-    let hit = |layout: Layout, x| layout.hit(layout.px(x), layout.px(20));
-    assert_eq!(hit(plain, 260), Some(Action::Close));
-    assert_eq!(hit(plain, 290), None);
-    assert_eq!(hit(session, 290), Some(Action::Collect));
-    assert_eq!(hit(session, 320), Some(Action::Close));
+    let mut settings = ToolbarSettings::default();
+    assert!(!settings.enabled(Tool::Collect));
+    settings.toggle(Tool::Collect);
+    let plain = Layout::new(120, false).with_options(settings.encode() as usize);
+    let session = Layout::new(120, true).with_options(settings.encode() as usize);
+    let (action, rect, _) = session.buttons().last().unwrap();
+    assert_eq!(action, Action::Collect);
+    let hit = |layout: Layout| layout.hit((rect.0 + rect.2) / 2, layout.px(20));
+    assert_eq!(hit(plain), None);
+    assert_eq!(hit(Layout::new(120, true)), None);
+    assert_eq!(hit(session), Some(Action::Collect));
+    // Close is a cancellation result, not a clickable trailing button.
+    for layout in [plain, session] {
+        assert!(!layout.buttons().any(|(action, ..)| action == Action::Close));
+        assert_eq!(layout.hit(layout.width() - 1, layout.px(20)), None);
+    }
     assert!(session.width() > plain.width());
     let collect = Choice {
         action: Action::Collect,
@@ -485,8 +523,7 @@ fn session_pipe_toolbar_requires_host_click_and_ack() {
         private: true,
         ..collect
     };
-    let release =
-        |choice: Choice, private| choice.released(hit(session, 290), private).unwrap().action;
+    let release = |choice: Choice, private| choice.released(hit(session), private).unwrap().action;
     assert_eq!(release(collect, false), Action::Collect);
     assert_eq!(release(shifted, true), Action::Close);
     assert_eq!(release(shifted, false), Action::Close);

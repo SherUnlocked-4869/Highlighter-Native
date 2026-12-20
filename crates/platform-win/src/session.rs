@@ -777,6 +777,7 @@ fn session_pixels_split_frame_releases_source_before_panel_receipt() {
 #[test]
 fn session_pipe_rejects_crossed_roles_wrong_receipts_and_oversized_frames() {
     use io::Cursor;
+    use io::ErrorKind::{InvalidData, UnexpectedEof};
     let host = |data: &[u8], kind| Pipe::host(Cursor::new(data.to_vec()), io::sink(), kind);
     assert!(host(b"OK\x01\x01", Kind::Panel).is_err());
     let mut panel = host(b"OK\x01\x02\x02\0\0\0\x01", Kind::Panel).unwrap();
@@ -784,15 +785,17 @@ fn session_pipe_rejects_crossed_roles_wrong_receipts_and_oversized_frames() {
     assert!(!valid_text("a\0b"));
     assert!(panel.offer_text("内容").is_err());
     assert!(panel.serial.is_none());
-    for frame in [
-        b"\x02\x2c\0\0\0",
-        b"\x01\xff\xff\xff\xff",
-        b"\x03\x01\0\0\0",
+    for (frame, expected) in [
+        ([DIB, 44, 0, 0, 0], InvalidData),
+        ([TEXT, 255, 255, 255, 255], InvalidData),
+        ([0xff, 1, 0, 0, 0], InvalidData),
+        // A toolbar may request a lookup, but this frame omits the query.
+        ([LOOKUP, 1, 0, 0, 0], UnexpectedEof),
     ] {
         let mut data = b"OK\x01\x01\x01\0\0\0".to_vec();
-        data.extend_from_slice(frame);
+        data.extend_from_slice(&frame);
         let mut source = host(&data, Kind::Text).unwrap();
-        assert!(matches!(source.receive(), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+        assert!(matches!(source.receive(), Err(e) if e.kind() == expected));
         assert!(source.respond(Ack::Stored).is_err());
     }
     let (r1, w1) = io::pipe().unwrap();

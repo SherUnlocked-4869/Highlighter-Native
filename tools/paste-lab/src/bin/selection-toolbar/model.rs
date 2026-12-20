@@ -306,17 +306,37 @@ mod tests {
 
         let narrow = Area(-520, -120, 0, 1080);
         let top = Area(-120, -115, -8, -65);
+        assert!(layout.position(narrow, top).is_none());
         let (compact, bar) = layout.fit(narrow, top).unwrap();
         assert!(narrow.contains(bar) && bar.1 == top.3 + layout.px(8));
-        assert_eq!((bar.2 - bar.0, bar.3 - bar.1), (412, 156));
+        // The two longer English labels each need a separate row at this width.
+        let size = platform_win::locale::pick((378, 148), (426, 216), (378, 148));
+        assert_eq!((bar.2 - bar.0, bar.3 - bar.1), size);
         let client = Area(0, 0, compact.width(), compact.height());
-        assert_eq!(compact.buttons().count(), 5);
+        assert_eq!(
+            compact
+                .buttons()
+                .map(|(action, ..)| action)
+                .collect::<Vec<_>>(),
+            [
+                Action::Copy,
+                Action::Search,
+                Action::Translate,
+                Action::Explain
+            ]
+        );
         for (action, rect, _) in compact.buttons() {
             assert!(client.contains(rect));
             assert_eq!(compact.hit(rect.0, rect.1), Some(action));
             assert_eq!(compact.hit(rect.2 - 1, rect.3 - 1), Some(action));
+            assert_eq!(compact.hit(rect.2, rect.1), None);
+            assert_eq!(compact.hit(rect.0, rect.3), None);
         }
-        assert_eq!(compact.hit(compact.px(95), compact.px(39)), None);
+        assert_eq!(compact.hit(compact.px(50), compact.px(37)), None);
+        assert_eq!(
+            compact.hit(compact.px(50), compact.px(39)),
+            Some(Action::Translate)
+        );
         assert!(layout.fit(narrow, narrow).is_none());
     }
 
@@ -379,14 +399,23 @@ mod tests {
         let b = layout.position(work, bottom).unwrap();
         assert!(work.contains(a) && a.1 > top.3 && work.contains(b) && b.3 < bottom.1);
         assert_eq!(layout.position(work, screen), None);
-        assert_eq!(
-            layout.hit(layout.px(116), layout.px(20)),
-            Some(Action::Copy)
-        );
+        let buttons = layout.buttons().collect::<Vec<_>>();
+        assert_eq!(buttons.len(), 2);
+        let [(Action::Copy, copy, _), (Action::SingleLine, single, _)] = buttons.as_slice() else {
+            panic!("unexpected standalone toolbar: {buttons:?}");
+        };
+        assert_eq!(copy.0, layout.px(23));
+        assert_eq!(copy.1, layout.px(5));
+        assert_eq!(copy.3, layout.px(35));
+        assert!(copy.2 < single.0);
+        assert_eq!(layout.hit(layout.px(70), layout.px(20)), Some(Action::Copy));
         assert_eq!(
             layout.hit(layout.px(168), layout.px(20)),
             Some(Action::SingleLine)
         );
-        assert_eq!(layout.hit(layout.px(70), layout.px(20)), None);
+        assert_eq!(layout.hit(copy.0 - 1, copy.1), None);
+        assert_eq!(layout.hit(copy.2, copy.1), None);
+        assert_eq!(layout.hit(single.0 - 1, single.1), None);
+        assert_eq!(layout.hit(single.2, single.1), None);
     }
 }
