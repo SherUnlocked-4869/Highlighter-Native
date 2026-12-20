@@ -7,7 +7,10 @@ mod profile;
 use std::{
     ffi::OsString,
     io::Read,
-    os::windows::ffi::OsStringExt,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{FromRawHandle, OwnedHandle},
+    },
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -26,6 +29,46 @@ pub(crate) enum Change {
     Reset,
 }
 static REQUEST: Mutex<Option<(u32, Instant, Change)>> = Mutex::new(None);
+
+// The home child owns backup I/O. A host-only busy flag would miss it and
+// would also leave a gap between accepting Setup and closing the child.
+pub fn try_operation() -> Result<OwnedHandle, &'static str> {
+    #[cfg(test)]
+    return reserve(&format!("Local\\Highlighter.Test.Setup.{}", std::process::id()));
+    #[cfg(not(test))]
+    reserve("Local\\Highlighter.Native.DataOperation")
+}
+
+fn reserve(name: &str) -> Result<OwnedHandle, &'static str> {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        // Object lifetime, not thread ownership, is the lock. It can be
+        // handed to a worker and is also released if that process exits.
+        let name = platform_win::wide(name);
+        let handle = CreateMutexW(null_mut(), 0, name.as_ptr());
+        if handle.is_null() {
+            return Err("无法确认数据操作状态，请稍后重试。");
+        }
+        let existed = GetLastError() == ERROR_ALREADY_EXISTS;
+        let guard = OwnedHandle::from_raw_handle(handle);
+        if existed {
+            return Err("正在处理数据或安装更新，请稍后重试。");
+        }
+        Ok(guard)
+    }
+}
+
+#[test]
+fn backup_and_setup_cannot_both_begin() {
+    let name = format!("Local\\Highlighter.Test.Operation.{}", std::process::id());
+    let backup = reserve(&name).unwrap();
+    assert!(reserve(&name).is_err());
+    std::thread::spawn(move || drop(backup)).join().unwrap();
+    let setup = reserve(&name).unwrap();
+    assert!(reserve(&name).is_err());
+    drop(setup);
+    assert!(reserve(&name).is_ok());
+}
 
 fn decode(bytes: &[u8]) -> io::Result<PathBuf> {
     if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > LIMIT {

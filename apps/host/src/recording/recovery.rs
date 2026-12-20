@@ -194,6 +194,9 @@ pub(crate) fn recovery_status() -> usize {
 }
 
 pub(crate) fn begin_recovery() -> bool {
+    if crate::setup_exit::exiting() {
+        return false;
+    }
     if recovery_status() == RECOVERY_BUSY {
         return true;
     }

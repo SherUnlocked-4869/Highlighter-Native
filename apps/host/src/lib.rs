@@ -10,6 +10,7 @@ mod isolated_edit;
 mod preferences;
 pub mod proxy;
 pub mod recording;
+mod setup_exit;
 pub mod settings;
 mod sha256;
 mod surface;
@@ -198,6 +199,7 @@ struct Host {
     show_tray: bool,
     change: Option<settings::data::Change>,
     installer: Option<std::path::PathBuf>,
+    setup_guard: Option<std::os::windows::io::OwnedHandle>,
     include_home: bool,
     home_route: usize,
     hide_picker: bool,
@@ -533,6 +535,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 home::open_route(hwnd, wp);
             }
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
+            setup_exit::REQUEST => return setup_exit::request(wp, lp),
             UI_MAINTENANCE => {
                 if let Some(change) = settings::data::take() {
                     STATE.with_borrow_mut(|s| s.change = Some(change));
@@ -541,17 +544,15 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             UI_UPDATE => {
                 if let Some(release) = crate::update::take() {
-                    let recording = crate::recording::status().active();
-                    let blocked = settings::data::pending()
-                        || STATE.with_borrow(|s| s.change.is_some() || s.installer.is_some());
-                    if recording {
-                        tools::surface_notice("正在录制，已暂缓安装更新");
-                    } else if blocked {
-                        tools::surface_notice("正在处理数据或迁移，已暂缓安装更新");
-                    } else {
-                        match crate::update::verify_release(&release) {
+                    match STATE.with_borrow(setup_exit::reserve) {
+                        Err(setup_exit::RECORDING) => tools::surface_notice("正在录制，已暂缓安装更新"),
+                        Err(_) => tools::surface_notice("正在处理数据或迁移，已暂缓安装更新"),
+                        Ok(guard) => match crate::update::verify_release(&release) {
                             Ok(path) => {
-                                STATE.with_borrow_mut(|s| s.installer = Some(path));
+                                STATE.with_borrow_mut(|s| {
+                                    s.installer = Some(path);
+                                    s.setup_guard = Some(guard);
+                                });
                                 PostQuitMessage(0);
                             }
                             Err(message) => tools::surface_notice(message),
@@ -816,6 +817,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             game_mode: false,
             change: None,
             installer: None,
+            setup_guard: None,
             show_tray: !real_tray || settings::enabled(settings::TRAY),
             include_home: false,
             home_route: if show_home { settings::data::startup_route() } else { 0 },

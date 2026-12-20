@@ -4,7 +4,7 @@ use platform_win::locale::tr;
 use super::*;
 use general::label;
 use highlighter_host::settings::{self, data, diagnostics};
-use std::path::PathBuf;
+use std::{os::windows::io::OwnedHandle, path::PathBuf};
 mod backups;
 mod bridge;
 
@@ -14,9 +14,21 @@ pub(super) struct System {
     root: Option<gpui::SharedString>,
     preview: Option<gpui::SharedString>,
     pending: bool,
+    restart_guard: Option<OwnedHandle>,
     backups: backups::Backups,
     bridge: Option<bridge::Form>,
 }
+
+// Block Setup before writing to the pipe. The window holds the guard until
+// the host closes it for migration, restore or reset.
+fn submit_restart(
+    request: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<OwnedHandle, &'static str> {
+    let guard = data::try_operation()?;
+    request()?;
+    Ok(guard)
+}
+
 impl System {
     pub(super) fn allow_close(&mut self) -> bool {
         self.backups.allow_close()
@@ -97,8 +109,9 @@ impl Home {
             let _ = home.update_in(cx, |this, _, cx| {
                 this.system.pending = false;
                 if yes {
-                    match data::request_restart(path.as_deref()) {
-                        Ok(()) => {
+                    match submit_restart(|| data::request_restart(path.as_deref())) {
+                        Ok(guard) => {
+                            this.system.restart_guard = Some(guard);
                             this.system.pending = true;
                             this.message = Some("正在处理，请等待应用重启。");
                         }

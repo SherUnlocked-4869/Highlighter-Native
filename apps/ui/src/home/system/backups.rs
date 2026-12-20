@@ -359,10 +359,22 @@ impl Home {
         self.start_backup(job, None, w, cx)
     }
 
+    fn backup_guard(&mut self, cx: &mut Context<Self>) -> Option<OwnedHandle> {
+        match data::try_operation() {
+            Ok(guard) => Some(guard),
+            Err(reason) => {
+                self.message = Some(reason);
+                cx.notify();
+                None
+            }
+        }
+    }
+
     fn start_legacy_preview(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
         if self.system.pending {
             return;
         }
+        let Some(guard) = self.backup_guard(cx) else { return };
         self.system.pending = true;
         self.message = None;
         let state = &mut self.system.backups;
@@ -371,7 +383,10 @@ impl Home {
         state.preview = None;
         state.interrupted = None;
         cx.spawn_in(w, async move |home, cx| {
-            let result = cx.background_spawn(async move { legacy::preview(&path) }).await;
+            let result = cx.background_spawn(async move {
+                let _guard = guard;
+                legacy::preview(&path)
+            }).await;
             let _ = home.update_in(cx, |this, _, cx| {
                 this.system.pending = false;
                 let state = &mut this.system.backups;
@@ -432,6 +447,10 @@ impl Home {
                     cx.notify();
                     return;
                 }
+                let Some(guard) = this.backup_guard(cx) else {
+                    this.system.pending = false;
+                    return;
+                };
                 let state = &mut this.system.backups;
                 let Some(path) = state.source.clone() else {
                     this.system.pending = false;
@@ -442,7 +461,10 @@ impl Home {
                 let cancel = Arc::new(AtomicBool::new(false));
                 state.cancel = Some(cancel.clone());
                 cx.spawn_in(w, async move |home, cx| {
-                    let result = cx.background_spawn(async move { legacy::import(&path, &cancel) }).await;
+                    let result = cx.background_spawn(async move {
+                        let _guard = guard;
+                        legacy::import(&path, &cancel)
+                    }).await;
                     let _ = home.update_in(cx, |this, w, cx| {
                         if this.system.backups.closing {
                             w.remove_window();
@@ -483,6 +505,7 @@ impl Home {
         if self.system.pending {
             return;
         }
+        let Some(guard) = self.backup_guard(cx) else { return };
         let state = &mut self.system.backups;
         let create = matches!(job, Job::Create | Job::Export);
         if matches!(job, Job::Create | Job::Inspect | Job::Import) {
@@ -555,6 +578,7 @@ impl Home {
         cx.spawn_in(w, async move |home, cx| {
             let result = cx
                 .background_spawn(async move {
+                    let _guard = guard;
                     if let Some(info) = remove {
                         info.remove(&cancel).map(|_| None)
                     } else if job == Job::Export {
@@ -764,8 +788,9 @@ impl Home {
         let Some(info) = &self.system.backups.preview else {
             return;
         };
-        self.message = Some(match backup::request_restore(info, dest) {
-            Ok(()) => {
+        self.message = Some(match submit_restart(|| backup::request_restore(info, dest)) {
+            Ok(guard) => {
+                self.system.restart_guard = Some(guard);
                 self.system.pending = true;
                 "正在恢复备份，请等待应用重启。"
             }

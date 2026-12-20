@@ -26,6 +26,9 @@ pub fn packed_status() -> usize {
     pack(&status())
 }
 fn begin_recording(rec: &'static Recorder) -> Result<(), &'static str> {
+    if crate::setup_exit::exiting() {
+        return Err("正在退出以安装更新");
+    }
     if recovery_status() == RECOVERY_BUSY {
         return Err("正在恢复录制，请稍候");
     }
