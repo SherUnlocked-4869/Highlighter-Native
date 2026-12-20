@@ -107,9 +107,9 @@ impl Review {
                 .bg(palette.soft)
                 .child(tr("对照")),
         )
+        .child(window_frame::title_region().flex_1().h_full())
         .when(!compact && self.edit.is_none(), |v| {
-            v.child(div().flex_1())
-                .child(self.progress(&cx.weak_entity(), palette))
+            v.child(self.progress(&cx.weak_entity(), palette))
         })
     }
 

@@ -433,7 +433,7 @@ fn copy_document(items: &[Row], which: CopyMode) -> String {
 }
 
 impl Review {
-    fn from_picture(&mut self, id: usize, cx: &mut Context<Self>) {
+    fn follow_picture(&mut self, id: usize, cx: &mut Context<Self>) {
         if self.edit.is_none() && !self.returning && !self.hidden {
             self.reveal(id);
             cx.notify();

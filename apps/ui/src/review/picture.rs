@@ -282,7 +282,7 @@ impl Picture {
         let id = port.nearest(&this.items);
         drop(s);
         if let Some(id) = id.filter(|i| *i != this.active) {
-            this.from_picture(id, cx);
+            this.follow_picture(id, cx);
         }
         cx.stop_propagation();
         cx.notify();
@@ -315,7 +315,7 @@ impl Picture {
         let next = thumb.and_then(|_| port.nearest(&this.items));
         drop(s);
         if let Some(id) = next {
-            this.from_picture(id, cx);
+            this.follow_picture(id, cx);
         }
         cx.stop_propagation();
         cx.notify();
@@ -350,7 +350,7 @@ impl Picture {
             let id = port.nearest(&this.items);
             drop(s);
             if let Some(id) = id.filter(|i| *i != this.active) {
-                this.from_picture(id, cx);
+                this.follow_picture(id, cx);
             }
             cx.notify();
         }
@@ -368,7 +368,7 @@ impl Picture {
                 s.port.clicked(&this.items, pos)
             };
             if let Some(id) = id {
-                this.from_picture(id, cx);
+                this.follow_picture(id, cx);
             }
         }
         cx.stop_propagation();
