@@ -46,9 +46,13 @@ fn wide(s: &str) -> Vec<u16> {
 fn network_error() -> String {
     network_error_code(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32)
 }
+pub(super) const CONNECTION_TIMEOUT: &str = "连接超时，请稍后重试";
+pub(super) const RESPONSE_TIMEOUT: &str = "模型服务响应超时";
+pub(super) const REQUEST_TIMEOUT: &str = "模型服务返回 HTTP 408，请检查协议、模型和请求参数";
+pub(super) const GATEWAY_TIMEOUT: &str = "模型服务返回 HTTP 504，请检查协议、模型和请求参数";
 fn network_error_code(code: u32) -> String {
     match code {
-        12002 => "连接超时，请稍后重试".into(),
+        12002 => CONNECTION_TIMEOUT.into(),
         12007 => "无法解析供应商地址".into(),
         12175 => "供应商连接的安全证书无效".into(),
         _ => format!("无法连接模型服务，请检查 API 地址和网络（{code}）"),
@@ -59,7 +63,7 @@ fn check(cancel: &AtomicBool, start: Instant, limit: Duration) -> Result<(), Str
         return Err("已停止生成".into());
     }
     if start.elapsed() > limit {
-        return Err("模型服务响应超时".into());
+        return Err(RESPONSE_TIMEOUT.into());
     }
     Ok(())
 }
@@ -109,7 +113,19 @@ pub(super) fn request(
     payload: impl Fn(bool) -> Option<serde_json::Value>,
     read: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<(), String> {
-    request_bounded(provider, cancel, payload, read, false)
+    request_bounded(provider, cancel, payload, read, false, None)
+}
+
+// OCR shares a single deadline across all batches. Enforce it even during
+// WinHTTP waits, before the first response chunk has arrived.
+pub(super) fn request_until(
+    provider: &Provider,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    payload: impl Fn(bool) -> Option<serde_json::Value>,
+    read: impl FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<(), String> {
+    request_bounded(provider, cancel, payload, read, false, Some(deadline))
 }
 
 pub(super) fn image_request(
@@ -124,6 +140,7 @@ pub(super) fn image_request(
         |responses| Some(payload(responses)),
         read,
         true,
+        None,
     )
 }
 
@@ -133,6 +150,7 @@ fn request_bounded(
     payload: impl Fn(bool) -> Option<serde_json::Value>,
     mut read: impl FnMut(&[u8]) -> Result<bool, String>,
     image: bool,
+    deadline: Option<Instant>,
 ) -> Result<(), String> {
     if !provider.enabled {
         return Err("该模型供应商已禁用，请前往“模型与翻译”启用".into());
@@ -146,6 +164,7 @@ fn request_bounded(
     let limit = Duration::from_secs(timeout.unwrap_or(180) as u64);
     let ms = timeout.map(|s| (s * 1000) as i32);
     let start = Instant::now();
+    let limit = deadline.map_or(limit, |end| limit.min(end.saturating_duration_since(start)));
     check(cancel, start, limit)?;
     let access = if local(&base) {
         WINHTTP_ACCESS_TYPE_NO_PROXY
@@ -247,7 +266,9 @@ fn request_bounded(
                 404 if custom.is_empty() => continue,
                 300..=399 => return Err("供应商地址发生重定向，请填写最终 API 地址".into()),
                 401 | 403 => return Err("模型服务拒绝访问，请检查 API 密钥和模型权限".into()),
+                408 => return Err(REQUEST_TIMEOUT.into()),
                 429 => return Err("模型服务额度不足或请求频繁，请稍后重试".into()),
+                504 => return Err(GATEWAY_TIMEOUT.into()),
                 _ => {
                     return Err(format!(
                         "模型服务返回 HTTP {status}，请检查协议、模型和请求参数"

@@ -73,6 +73,37 @@ fn existing_multi_column_vertical_and_unpositioned_order_survives() {
 }
 
 #[test]
+fn segments_prefer_whole_sentences_and_enforce_the_utf16_budget() {
+    let a = format!("{}.", "Alpha ".repeat(75).trim_end());
+    let b = format!("{}.", "Bravo ".repeat(55).trim_end());
+    let mut pieces = Vec::new();
+    let sentences = segment(&format!("{a} {b}"), &mut pieces);
+    assert_eq!(&pieces[sentences], &[a, b]);
+    let words = "flower ".repeat(120);
+    let split = segment(&words, &mut pieces);
+    assert!(split.len() > 1);
+    assert_eq!(pieces[split].join(" "), words.trim_end());
+    for grapheme in ["😀", "e\u{301}", "𠮷\u{301}"] {
+        let input = grapheme.repeat(650);
+        let split = segment(&input, &mut pieces);
+        assert!(split.len() > 1);
+        assert_eq!(pieces[split.clone()].concat(), input);
+        assert!(pieces[split].iter().all(|s| s.ends_with(grapheme)));
+    }
+    assert!(
+        pieces
+            .iter()
+            .all(|s| (1..=640).contains(&s.encode_utf16().count()))
+    );
+
+    // Never send an incomplete paragraph if a single grapheme cannot fit.
+    let before = pieces.len();
+    let input = format!("First sentence. A{}", "\u{301}".repeat(640));
+    assert!(segment(&input, &mut pieces).is_empty());
+    assert_eq!(pieces.len(), before);
+}
+
+#[test]
 fn one_missing_piece_keeps_a_placeholder_and_preserves_all_later_ids() {
     let long = "Quiet morning in the park. ".repeat(90);
     let (plan, mut t) = Plan::new(
@@ -91,6 +122,58 @@ fn one_missing_piece_keeps_a_placeholder_and_preserves_all_later_ids() {
     assert_eq!(t.failed, 1);
     assert_eq!(t.text, format!("[{}]\r\n\r\n第二行", tr("待翻译")));
     assert!(t.original.contains("Quiet morning"));
+}
+
+#[test]
+fn skipped_paragraphs_use_source_ignore_late_results_and_restore_edits() {
+    let input = ["A", "B", "C", "D"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| line(0, i as i32 * 60, 200, 20, s))
+        .collect();
+    let (_, mut t) = Plan::new(input, 0);
+    assert!(t.revise(0, "校订", true));
+    assert!(t.revise(0, "机译", false));
+    assert!(t.revise(2, "人工", true));
+    let revision = t.revision;
+    t.set_skipped(&[0, 1, 2], true);
+    assert_eq!(t.revision, revision + 1);
+    assert_eq!(t.failed, 1);
+    assert!(!t.paragraphs[1].missing());
+    assert!(t.paragraphs[3].missing());
+    assert!(!t.revise(0, "过期重译", false));
+    t.apply(vec![(1, "过期结果".into()), (3, "第四段".into())]);
+    assert_eq!(t.text, "A\r\n\r\nB\r\n\r\nC\r\n\r\n第四段");
+    assert_eq!(t.failed, 0);
+    t.set_skipped(&[0, 1, 2], false);
+    assert_eq!(t.failed, 1);
+    assert!(t.paragraphs[1].missing());
+    assert_eq!(t.paragraphs[0].manual.as_deref(), Some("校订"));
+    assert!(!t.paragraphs[0].edited);
+    assert!(t.paragraphs[2].edited);
+    assert_eq!(
+        t.text,
+        format!("机译\r\n\r\n[{}]\r\n\r\n人工\r\n\r\n第四段", tr("待翻译"))
+    );
+}
+
+#[test]
+fn skipped_state_follows_the_ocr_id_when_a_rescan_inserts_an_earlier_row() {
+    let mut input = vec![line(0, 120, 240, 20, "Bottom")];
+    let (_, mut t) = Plan::new(input.clone(), 0);
+    assert!(t.revise(0, "人工校对", true));
+    t.active = Some(0);
+    t.set_skipped(&[0], true);
+    input.push(line(0, 0, 240, 20, "Top"));
+    supplement(&input, 1, 1, Some(&mut t)).unwrap();
+    assert_eq!(t.active, Some(1));
+    assert_eq!(t.failed, 1);
+    assert!(t.paragraphs[0].missing());
+    assert_eq!(t.paragraphs[1].lines, [0]);
+    assert!(t.paragraphs[1].skipped);
+    assert!(t.text.ends_with("Bottom"));
+    t.set_skipped(&[1], false);
+    assert!(t.text.ends_with("人工校对"));
 }
 
 fn result(lines: Vec<(Area, Vec<u16>)>) -> ResultText {
@@ -170,6 +253,8 @@ fn rejected_supplement_keeps_all_source_ids_and_manual_edit_reservations() {
         assert!(t.revise(i, &"甲".repeat(24_000), true));
         assert!(t.revise(i, "精简", false));
     }
+    t.set_skipped(&[0, 1, 2, 3], true);
+    assert!(!t.revise(4, &"乙".repeat(2300), true));
     assert!(t.revise(4, &"乙".repeat(2280), true));
     let mut view = View {
         result: Some(result(input)),

@@ -6,7 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_BLOCKS: usize = 2000;
 pub(super) const MAX_PARAGRAPHS: usize = 500;
-const MAX_SEGMENT: usize = 1200;
+const MAX_SEGMENT: usize = crate::ai::OCR_BATCH_UNITS;
 const PENDING_UNITS: usize = "[Pending translation]".len();
 
 pub(super) struct Paragraph {
@@ -18,9 +18,14 @@ pub(super) struct Paragraph {
     pub manual: Option<String>,
     pub edited: bool,
     pub busy: bool,
+    pub skipped: bool,
     kind: Kind,
 }
 impl Paragraph {
+    pub fn missing(&self) -> bool {
+        !self.skipped && self.translated.is_empty()
+    }
+
     pub fn role(&self) -> &'static str {
         match self.kind {
             Kind::Heading => "heading",
@@ -206,6 +211,7 @@ fn groups(lines: &[Line], order: &[usize]) -> Vec<Paragraph> {
             manual: None,
             edited: false,
             busy: false,
+            skipped: false,
             kind,
         });
     }
@@ -280,8 +286,10 @@ pub(super) fn segment(text: &str, out: &mut Vec<String>) -> Range<usize> {
     let mut units = 0;
     for sentence in text.split_sentence_bounds() {
         let size = sentence.encode_utf16().count();
-        if units + size > MAX_SEGMENT && !pending.trim().is_empty() {
-            out.push(pending.trim().to_owned());
+        if units + size > MAX_SEGMENT {
+            if !pending.trim().is_empty() {
+                out.push(pending.trim().to_owned());
+            }
             pending.clear();
             units = 0;
         }
@@ -363,7 +371,7 @@ fn original_text(paragraphs: &[Paragraph], lines: &[Line]) -> String {
 }
 
 // A rescan is local. Only new rows enter the pending queue; old paragraphs,
-// including hand edits and their stable first-line IDs, remain indivisible.
+// including hand edits, skip flags and stable first-line IDs, move as a unit.
 pub(super) fn supplement(
     source: &[(Area, Vec<u16>)],
     count: usize,
@@ -452,10 +460,30 @@ pub(super) fn joined(pieces: &[String]) -> Option<String> {
 impl Translation {
     const MAX: usize = 96 * 1024;
 
+    // Preserve both the last translation and the restorable manual edit.
+    // Their space stays reserved while the original text is displayed.
+    pub fn set_skipped(&mut self, indices: &[usize], skipped: bool) {
+        let mut changed = false;
+        for &index in indices {
+            if let Some(p) = self.paragraphs.get_mut(index)
+                && p.skipped != skipped
+            {
+                p.skipped = skipped;
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild();
+        }
+    }
+
     // Each failed block keeps its space. Edits cannot crowd another
     // paragraph or the copyable text of a later untranslated block out.
     pub fn revise(&mut self, index: usize, value: &str, manual: bool) -> bool {
-        if value.trim().is_empty() || value.contains('\0') || index >= self.paragraphs.len() {
+        if value.trim().is_empty()
+            || value.contains('\0')
+            || self.paragraphs.get(index).is_none_or(|p| p.skipped)
+        {
             return false;
         }
         let units = value.encode_utf16().count();
@@ -504,11 +532,11 @@ impl Translation {
             .saturating_sub(4);
         let mut free = Self::MAX.saturating_sub(used);
         for (i, text) in changes {
-            let Some(p) = self.paragraphs.get_mut(i) else {
+            let Some(p) = self.paragraphs.get_mut(i).filter(|p| p.missing()) else {
                 continue;
             };
             let extra = text.encode_utf16().count().saturating_sub(p.reserve());
-            if extra <= free && p.translated.is_empty() {
+            if extra <= free {
                 free -= extra;
                 p.translated = text.encode_utf16().collect();
             }
@@ -525,7 +553,9 @@ impl Translation {
             if i != 0 {
                 self.text.push_str("\r\n\r\n");
             }
-            if p.translated.is_empty() {
+            if p.skipped {
+                self.text.push_str(&p.source);
+            } else if p.missing() {
                 self.text.push_str(&pending);
                 self.failed += 1;
             } else {

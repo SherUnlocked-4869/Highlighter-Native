@@ -86,6 +86,7 @@ pub(super) struct View {
     show_translation: bool,
     translating: bool,
     progress: Option<(usize, usize)>,
+    translation_issue: Option<&'static str>,
     review: Option<review::Session>,
     visible: bool,
     plain: HWND,
@@ -163,7 +164,7 @@ impl View {
         if full == 0 && missing == 0 {
             return None;
         }
-        let total = t.paragraphs.len();
+        let total = t.paragraphs.iter().filter(|p| !p.skipped).count();
         let done = total.saturating_sub(missing);
         let label = if screen.w >= 358 {
             platform_win::tr_format!(
@@ -865,7 +866,7 @@ pub(super) fn action(hwnd: HWND, action: Action) {
                     .as_ref()?
                     .paragraphs
                     .iter()
-                    .position(|p| p.translated.is_empty())
+                    .position(|p| p.missing())
             })
         });
         return review::open(hwnd, index);

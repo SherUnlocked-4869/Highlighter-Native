@@ -5,7 +5,7 @@ mod inference;
 use inference::LEVELS;
 pub use inference::{Connection, Effort, ReasoningMode, Thinking, ThinkingOptions};
 mod ocr;
-pub(crate) use ocr::translate_ocr;
+pub(crate) use ocr::{CHARS as OCR_BATCH_UNITS, translate_ocr};
 mod store;
 mod stream;
 pub mod transcript;

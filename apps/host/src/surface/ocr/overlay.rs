@@ -394,7 +394,9 @@ impl Layout {
             let r = boxes[i];
             let mut body = r;
             let mut fit = None;
-            let translating = !p.translated.is_empty() && visible(screen, r);
+            // Skipped boxes still protect the original pixels from neighbouring
+            // text expansion and overflow tags, even with a cached translation.
+            let translating = !p.skipped && !p.translated.is_empty() && visible(screen, r);
             if translating {
                 self.visible_count += 1;
             }

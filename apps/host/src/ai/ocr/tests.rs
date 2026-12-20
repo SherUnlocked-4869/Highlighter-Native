@@ -48,3 +48,209 @@ fn late_duplicates_and_unknown_ids_never_shift_valid_replies() {
     );
     assert_eq!(result, ["", "开头", "", "", "最后"]);
 }
+
+fn translated(ids: &[usize]) -> String {
+    if let [id] = ids {
+        return format!("译{id}");
+    }
+    Value::Array(
+        ids.iter()
+            .map(|i| json!({"i": i, "t": format!("译{i}")}))
+            .collect(),
+    )
+    .to_string()
+}
+
+#[test]
+fn batches_limit_both_items_and_utf16_units() {
+    let mut lines = vec!["line".to_owned(); 4];
+    lines.extend([
+        "🌐".repeat(320),
+        "🌐".repeat(319),
+        "ab".to_owned(),
+        "end".to_owned(),
+    ]);
+    let mut groups = Vec::new();
+    let mut output = Vec::new();
+    batches(
+        &lines,
+        &AtomicBool::new(false),
+        Instant::now(),
+        |ids| {
+            groups.push(ids.to_vec());
+            Ok(translated(ids))
+        },
+        |end, out, status| {
+            assert!(status.is_none());
+            output = out[..end].to_vec();
+        },
+    )
+    .unwrap();
+    assert_eq!(groups, [vec![0, 1, 2, 3], vec![4], vec![5, 6], vec![7]]);
+    assert_eq!(
+        output,
+        ["译0", "译1", "译2", "译3", "译4", "译5", "译6", "译7"]
+    );
+}
+
+#[test]
+fn smaller_requests_keep_settled_prefix_and_subsequent_successes() {
+    let mut groups = Vec::new();
+    let mut prefixes = Vec::new();
+    let mut output = Vec::new();
+    let result = batches(
+        &vec!["line".into(); 5],
+        &AtomicBool::new(false),
+        Instant::now(),
+        |ids| {
+            groups.push(ids.to_vec());
+            match ids {
+                [0, 1, 2, 3] => Err(http::RESPONSE_TIMEOUT.into()),
+                [0, 1] | [1] => Err(http::GATEWAY_TIMEOUT.into()),
+                [2, 3] => decode(
+                    br#"{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}"#,
+                ),
+                [2] => Ok("见文献 [1]".into()),
+                _ => Ok(translated(ids)),
+            }
+        },
+        |end, out, status| {
+            assert_eq!(out[..output.len()], output);
+            prefixes.push((end, status));
+            output = out[..end].to_vec();
+        },
+    );
+    assert_eq!(result.unwrap_err(), http::GATEWAY_TIMEOUT);
+    assert_eq!(
+        groups,
+        [
+            vec![0, 1, 2, 3],
+            vec![0, 1],
+            vec![0],
+            vec![1],
+            vec![2, 3],
+            vec![2],
+            vec![3],
+            vec![4]
+        ]
+    );
+    assert_eq!(
+        prefixes,
+        [
+            (0, Some(RETRYING)),
+            (0, Some(RETRYING)),
+            (1, None),
+            (2, None),
+            (3, None),
+            (4, None),
+            (5, None)
+        ]
+    );
+    assert_eq!(output, ["译0", "", "见文献 [1]", "译3", "译4"]);
+}
+
+#[test]
+fn full_recovery_after_truncation_returns_success_and_no_partial_reply() {
+    let mut output = Vec::new();
+    batches(
+        &["one".into(), "two".into()],
+        &AtomicBool::new(false),
+        Instant::now(),
+        |ids| if ids.len() == 2 {
+            decode(br#"{"incomplete_details":{"reason":"max_output_tokens"},"output_text":"partial"}"#)
+        } else {
+            Ok(translated(ids))
+        },
+        |end, out, _| output = out[..end].to_vec(),
+    ).unwrap();
+    assert_eq!(output, ["译0", "译1"]);
+}
+
+#[test]
+fn no_fan_out_on_auth_or_quota_even_during_repairs() {
+    for error in [
+        "模型服务拒绝访问，请检查 API 密钥和模型权限",
+        "模型服务额度不足或请求频繁，请稍后重试",
+    ] {
+        for repair in [false, true] {
+            let mut calls = 0;
+            let mut output = Vec::new();
+            let result = batches(
+                &vec!["line".to_owned(); 8],
+                &AtomicBool::new(false),
+                Instant::now(),
+                |_| {
+                    calls += 1;
+                    if calls == 1 && repair {
+                        Ok(translated(&[0, 3]))
+                    } else {
+                        Err(error.into())
+                    }
+                },
+                |end, out, _| output = out[..end].to_vec(),
+            );
+            assert_eq!(result.unwrap_err(), error);
+            assert_eq!(calls, if repair { 2 } else { 1 });
+            if repair {
+                assert_eq!(output, ["译0", "", "", "译3"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn retries_are_bounded_on_single_item_outages_and_bad_replies() {
+    for (count, error, expected) in [
+        (1, http::GATEWAY_TIMEOUT, 1),
+        (100, http::GATEWAY_TIMEOUT, 8),
+        (100, UNREADABLE, 25 + EXTRA_REQUESTS),
+    ] {
+        let mut calls = 0;
+        let result = batches(
+            &vec!["line".to_owned(); count],
+            &AtomicBool::new(false),
+            Instant::now(),
+            |_| {
+                calls += 1;
+                if error == UNREADABLE {
+                    Ok("[]".into())
+                } else {
+                    Err(error.into())
+                }
+            },
+            |_, _, _| {},
+        );
+        assert_eq!(result.unwrap_err(), error);
+        assert_eq!(calls, expected);
+    }
+}
+
+#[test]
+fn cancellation_while_splitting_and_expired_deadline_stop_requests() {
+    let cancel = AtomicBool::new(false);
+    let mut calls = 0;
+    let lines = ["first".into(), "second".into()];
+    let result = batches(
+        &lines,
+        &cancel,
+        Instant::now(),
+        |_| {
+            calls += 1;
+            Err(http::CONNECTION_TIMEOUT.into())
+        },
+        |_, _, status| {
+            assert_eq!(status, Some(RETRYING));
+            cancel.store(true, Ordering::Release);
+        },
+    );
+    assert_eq!(result.unwrap_err(), "已取消翻译");
+    assert_eq!(calls, 1);
+    let result = batches(
+        &lines,
+        &AtomicBool::new(false),
+        Instant::now() - TIME_LIMIT,
+        |_| panic!("deadline already expired"),
+        |_, _, _| panic!("no further request"),
+    );
+    assert_eq!(result.unwrap_err(), TIMEOUT);
+}

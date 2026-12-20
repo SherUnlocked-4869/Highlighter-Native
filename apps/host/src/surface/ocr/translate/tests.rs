@@ -56,3 +56,88 @@ fn explicit_retry_preserves_previous_translation_and_manual_restore_point() {
     assert!(!t.paragraphs[1].edited);
     assert!(t.text.contains("重译"));
 }
+
+#[test]
+fn first_five_excluded_from_sixteen_before_retry_and_later_timeout() {
+    let source = (0..16)
+        .map(|i| {
+            (
+                Area {
+                    x: 0,
+                    y: i * 60,
+                    w: 260,
+                    h: 20,
+                },
+                format!("Line {i}").encode_utf16().collect(),
+            )
+        })
+        .collect();
+    let (_, mut t) = paragraphs::Plan::new(source, 0);
+    t.apply(vec![(0, "标题".into()), (5, "正文".into())]);
+    assert!(t.revise(1, "保留手改".into(), true));
+    assert_eq!(t.failed, 13);
+    t.set_skipped(&[0, 1, 2, 3, 4], true);
+    assert_eq!(t.failed, 10);
+    for i in 0..5 {
+        assert!(candidates(&t, Some(i)).is_empty());
+    }
+    let indices = candidates(&t, None);
+    assert_eq!(indices, (6..16).collect::<Vec<_>>());
+    let (segments, ranges) = retry_input(&t, &indices);
+    assert_eq!(
+        segments,
+        (6..16).map(|i| format!("Line {i}")).collect::<Vec<_>>()
+    );
+    for &i in &indices {
+        t.paragraphs[i].busy = true;
+    }
+    let retry = Retry::Missing(indices);
+    let mut next = 0;
+    let partial = vec!["甲".into(), "乙".into(), "丙".into(), "丁".into()];
+    let changes = settled(&ranges, &mut next, 4, &partial);
+    apply_progress(&mut t, Some(&retry), next, changes);
+    assert_eq!(t.failed, 6);
+    assert!(t.text.contains("正文\r\n\r\n甲\r\n\r\n乙"));
+    assert_eq!(t.paragraphs.iter().filter(|p| p.busy).count(), 6);
+    let timeout = describe("模型服务返回 HTTP 504，请检查协议、模型和请求参数");
+    assert!(timeout.contains("网关超时"));
+    assert_eq!(finish_retry(&mut t, &retry, Err(timeout)), Some(timeout));
+    assert_eq!(candidates(&t, None), (10..16).collect::<Vec<_>>());
+    assert!(t.paragraphs.iter().all(|p| !p.busy));
+    t.set_skipped(&[0, 1, 2, 3, 4], false);
+    assert_eq!(t.failed, 9);
+    assert!(t.text.starts_with("标题\r\n\r\n保留手改"));
+}
+
+#[test]
+fn fragment_prefixes_only_publish_whole_paragraphs_once() {
+    let spans = [(7, 0..2), (13, 2..3), (16, 3..5)];
+    let parts = ["前", "后", "正文", "", "后半"].map(str::to_owned);
+    let mut next = 0;
+    assert!(settled(&spans, &mut next, 1, &parts).is_empty());
+    assert_eq!(
+        settled(&spans, &mut next, 2, &parts),
+        [(7, "前后".to_owned())]
+    );
+    assert!(settled(&spans, &mut next, 2, &parts).is_empty());
+    assert_eq!(
+        settled(&spans, &mut next, 5, &parts),
+        [(13, "正文".to_owned())]
+    );
+    assert_eq!(next, 3);
+}
+
+#[test]
+fn error_messages_are_actionable_without_raw_response_data() {
+    for msg in [
+        "翻译超时，已保留原文",
+        "模型服务拒绝访问，请检查 API 密钥和模型权限",
+        "模型服务额度不足或请求频繁，请稍后重试",
+        "译文被截断，已保留原文",
+        "译文无法与识别文字对应，已保留原文",
+    ] {
+        assert_eq!(describe(msg), msg);
+    }
+    assert_eq!(describe("请在功能模型配置 OCR"), UNCONFIGURED);
+    assert_eq!(describe("<html>unexpected response</html>"), FAILED);
+}

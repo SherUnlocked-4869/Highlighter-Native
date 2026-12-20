@@ -8,11 +8,15 @@ use std::{
 
 const NO_MODEL: &str = "请在“模型 → 功能模型”配置截图 OCR 翻译";
 const UNREADABLE: &str = "译文无法与识别文字对应，已保留原文";
-const BATCH: usize = 24;
-const CHARS: usize = 5000;
-// A malformed response from every batch must not turn a single translation
-// into hundreds of requests. Repairs share the pin's existing worker.
-const REPAIRS: usize = BATCH;
+const TIMEOUT: &str = "翻译超时，已保留原文";
+const RETRYING: &str = "翻译服务响应超时，正在分批重试";
+const TRUNCATED: &str = "译文被截断，已保留原文";
+const OUTPUT_LIMIT: &str = "翻译结果过大，已保留原文";
+const INPUT_LIMIT: &str = "识别内容过长，已保留原文";
+const BATCH: usize = 4;
+pub(crate) const CHARS: usize = 640;
+// Splits and individual repairs share this budget across the whole capture.
+const EXTRA_REQUESTS: usize = 24;
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 const OUTPUT_UNITS: usize = 96 * 1024;
 
@@ -195,41 +199,42 @@ impl Translation<'_> {
     // Neighbouring snippets only come from this translation request. A
     // single-paragraph retry cannot pull in unrelated text from the pin.
     fn context(&self, lines: &[String], first: usize, last: usize) -> String {
-        if self.model.translation_only() || (first == 0 && last + 1 == lines.len()) {
+        let count = last - first + 1;
+        if self.model.translation_only() || count == BATCH || count == lines.len() {
+            return String::new();
+        }
+        // Context must fit the same four-entry, 640 UTF-16 unit budget.
+        // Reserve two units per scalar so cuts never split a surrogate pair.
+        let used: usize = lines[first..=last]
+            .iter()
+            .map(|v| v.trim().encode_utf16().count())
+            .sum();
+        let chars = CHARS.saturating_sub(used) / 4;
+        if chars == 0 {
             return String::new();
         }
         let before = first
             .checked_sub(1)
             .and_then(|n| lines.get(n))
             .map_or("", |v| {
-                let start = v.char_indices().rev().nth(159).map_or(0, |(i, _)| i);
+                let start = v.char_indices().rev().nth(chars - 1).map_or(0, |(i, _)| i);
                 &v[start..]
             });
-        let after = lines.get(last + 1).map_or("", |v| {
-            &v[..v.char_indices().nth(160).map_or(v.len(), |(i, _)| i)]
-        });
+        let after = lines
+            .get(last + 1)
+            .filter(|_| count + 1 < BATCH || before.is_empty())
+            .map_or("", |v| {
+                &v[..v.char_indices().nth(chars).map_or(v.len(), |(i, _)| i)]
+            });
         format!(
             "Adjacent source text for context only. Never translate or repeat it in the response.\n{}\n",
             json!({"before":before,"after":after})
         )
     }
 
-    fn batch(&self, lines: &[String], indices: &[usize], out: &mut [String]) -> Result<(), String> {
-        self.group(lines, indices, out, true)
-    }
-
-    fn group(
-        &self,
-        lines: &[String],
-        indices: &[usize],
-        out: &mut [String],
-        can_split: bool,
-    ) -> Result<(), String> {
-        if let [index] = indices
-            && self.model.translation_only()
-        {
-            out[*index] = self.repair(lines, *index)?;
-            return Ok(());
+    fn request(&self, lines: &[String], indices: &[usize]) -> Result<String, String> {
+        if let [index] = indices {
+            return self.single(lines, *index);
         }
         let items: Vec<_> = indices
             .iter()
@@ -245,19 +250,10 @@ impl Translation<'_> {
             messages.push(json!({"role":"system","content":"你负责翻译同一张截图里按阅读顺序排列的文字。先通读相邻段落，再按各段编号翻译。结合标题、前后句和界面场景消除歧义，统一术语、指代和语气。还原被换行打断的单词和明显的 OCR 空格错误。正文忠实流畅，按钮、菜单、表头用自然简短的目标语言。保留数字、单位、专名、快捷键、路径、代码及占位符，不改写已有的目标语言内容。不要补造原文没有的信息。只返回指定 JSON。"}));
         }
         messages.push(json!({"role":"user","content":prompt}));
-        if let Some(text) = self.complete(&messages)? {
-            apply_indices(&text, indices, out);
-        } else if can_split && indices.len() > 1 {
-            // Never place a cropped model reply on the screenshot. A single
-            // split retains paragraph IDs and avoids retrying the same size.
-            let (first, second) = indices.split_at(indices.len() / 2);
-            self.group(lines, first, out, false)?;
-            self.group(lines, second, out, false)?;
-        }
-        Ok(())
+        self.complete(&messages)
     }
 
-    fn repair(&self, lines: &[String], index: usize) -> Result<String, String> {
+    fn single(&self, lines: &[String], index: usize) -> Result<String, String> {
         let line = &lines[index];
         let context = self.context(lines, index, index);
         let mut messages = Vec::new();
@@ -277,22 +273,10 @@ impl Translation<'_> {
             )
         };
         messages.push(json!({"role":"user","content":prompt}));
-        let Some(value) = self.complete(&messages)? else {
-            return Ok(String::new());
-        };
-        let value = value.trim();
-        if value.is_empty()
-            || value.len() > 32768
-            || value.contains('\0')
-            || value.starts_with("\x60\x60\x60")
-            || parse_array(value).is_some_and(|v| v.is_object() || v.is_array())
-        {
-            return Ok(String::new());
-        }
-        Ok(value.to_owned())
+        self.complete(&messages)
     }
 
-    fn complete(&self, messages: &[Value]) -> Result<Option<String>, String> {
+    fn complete(&self, messages: &[Value]) -> Result<String, String> {
         use crate::settings::{OCR, TRANSLATION, enabled};
         if !enabled(OCR) {
             return Err("文字识别已关闭，请在「设置 → 文字识别」启用".into());
@@ -300,20 +284,18 @@ impl Translation<'_> {
         if !enabled(TRANSLATION) {
             return Err("翻译已关闭，请在「设置 → 模型与翻译」启用".into());
         }
-        if self.cancel.load(Ordering::Acquire) || self.started.elapsed() > TIME_LIMIT {
-            return Err(UNREADABLE.into());
-        }
         let cost: usize = messages
             .iter()
             .map(|v| inference::tokens(v["content"].as_str().unwrap_or("")) + 4)
             .sum();
         if cost > self.model.budget(Some(AUTO_OUTPUT_TOKENS)) {
-            return Ok(None);
+            return Err(INPUT_LIMIT.into());
         }
         let mut bytes = Vec::new();
-        http::request(
+        http::request_until(
             self.provider,
             self.cancel,
+            self.started + TIME_LIMIT,
             |responses| {
                 Some(stream::payload(
                     self.provider,
@@ -325,43 +307,212 @@ impl Translation<'_> {
                 ))
             },
             |chunk| {
-                if self.started.elapsed() > TIME_LIMIT {
-                    return Err("翻译超时，已保留原文".into());
-                }
                 if bytes.len() + chunk.len() > 1024 * 1024 {
-                    return Err("翻译结果过大，已保留原文".into());
+                    return Err(OUTPUT_LIMIT.into());
                 }
                 bytes.extend_from_slice(chunk);
                 Ok(false)
             },
         )?;
-        let body: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
-        let reason = body["choices"][0]["finish_reason"].as_str();
-        if reason == Some("length") || body["incomplete_details"]["reason"] == "max_output_tokens" {
-            return Ok(None);
-        }
-        if reason == Some("content_filter")
-            || !body["error"].is_null()
-            || matches!(
-                body["status"].as_str(),
-                Some("failed" | "cancelled" | "incomplete")
-            )
-        {
-            return Err(UNREADABLE.to_owned());
-        }
-        extract(&body)
-            .map(Some)
-            .ok_or_else(|| UNREADABLE.to_owned())
+        decode(&bytes)
     }
+}
+
+fn decode(bytes: &[u8]) -> Result<String, String> {
+    let body: Value = serde_json::from_slice(bytes).map_err(|_| UNREADABLE)?;
+    let reason = body["choices"][0]["finish_reason"].as_str();
+    if reason == Some("length") || body["incomplete_details"]["reason"] == "max_output_tokens" {
+        return Err(TRUNCATED.into());
+    }
+    if reason == Some("content_filter")
+        || !body["error"].is_null()
+        || matches!(
+            body["status"].as_str(),
+            Some("failed" | "cancelled" | "incomplete")
+        )
+    {
+        return Err(UNREADABLE.to_owned());
+    }
+    extract(&body).ok_or_else(|| UNREADABLE.to_owned())
+}
+
+// Single requests use plain text. A citation such as "见文献 [1]" is
+// ordinary prose, even though a substring would parse as a JSON array.
+fn single_text<'a>(source: &str, value: &'a str) -> Option<&'a str> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.len() <= 32768
+        && !value.contains('\0')
+        && !value.starts_with("\x60\x60\x60")
+        && !serde_json::from_str::<Value>(value).is_ok_and(|v| v.is_object() || v.is_array())
+        && !suspect(source, value))
+    .then_some(value)
+}
+
+// Route only known size and timeout faults to smaller requests. In particular
+// a permissions, quota or protocol failure must stop the entire job.
+fn splittable(reason: &str) -> bool {
+    matches!(
+        reason,
+        TIMEOUT | http::GATEWAY_TIMEOUT | TRUNCATED | INPUT_LIMIT | OUTPUT_LIMIT
+    )
+}
+
+fn batches(
+    lines: &[String],
+    cancel: &AtomicBool,
+    started: Instant,
+    mut request: impl FnMut(&[usize]) -> Result<String, String>,
+    mut progress: impl FnMut(usize, &[String], Option<&'static str>),
+) -> Result<(), String> {
+    let mut send = |indices: &[usize]| {
+        if cancel.load(Ordering::Acquire) {
+            return Err("已取消翻译".to_owned());
+        }
+        if started.elapsed() >= TIME_LIMIT {
+            return Err(TIMEOUT.to_owned());
+        }
+        let reply = request(indices);
+        if cancel.load(Ordering::Acquire) {
+            return Err("已取消翻译".to_owned());
+        }
+        match reply {
+            Err(e)
+                if matches!(
+                    e.as_str(),
+                    http::CONNECTION_TIMEOUT | http::RESPONSE_TIMEOUT | http::REQUEST_TIMEOUT
+                ) =>
+            {
+                Err(TIMEOUT.to_owned())
+            }
+            other => other,
+        }
+    };
+
+    let mut out = vec![String::new(); lines.len()];
+    let mut cursor = 0;
+    let mut extra = EXTRA_REQUESTS;
+    let mut space = OUTPUT_UNITS;
+    let mut failure = None;
+    let mut timeouts = 0;
+    while cursor < lines.len() {
+        let mut units = 0;
+        let mut indices = Vec::with_capacity(BATCH);
+        while cursor < lines.len() && indices.len() < BATCH {
+            let n = lines[cursor].trim().encode_utf16().count();
+            if n > CHARS {
+                return Err(INPUT_LIMIT.into());
+            }
+            if n + units > CHARS {
+                break;
+            }
+            indices.push(cursor);
+            units += n;
+            cursor += 1;
+        }
+
+        // Left halves settle first. Never publish a prefix which a later
+        // repair or the other half of the split can change.
+        let mut stack = vec![indices.as_slice()];
+        while let Some(group) = stack.pop() {
+            let end = group[group.len() - 1] + 1;
+            let reply = match send(group) {
+                Ok(reply) => {
+                    timeouts = 0;
+                    reply
+                }
+                Err(e) if splittable(&e) => {
+                    let timed_out = matches!(e.as_str(), TIMEOUT | http::GATEWAY_TIMEOUT);
+                    // Give a fully failed four-item tree (seven calls) one
+                    // fresh batch before stopping a persistent outage.
+                    timeouts = if timed_out { timeouts + 1 } else { 0 };
+                    if started.elapsed() >= TIME_LIMIT || timeouts >= 2 * BATCH {
+                        return Err(e);
+                    }
+                    if group.len() > 1 && extra >= 2 {
+                        if timed_out {
+                            progress(group[0], &out, Some(RETRYING));
+                        }
+                        extra -= 2;
+                        let (left, right) = group.split_at(group.len() / 2);
+                        stack.push(right);
+                        stack.push(left);
+                    } else {
+                        failure = Some(e);
+                        progress(end, &out, None);
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+
+            if let [i] = group {
+                if let Some(text) = single_text(&lines[*i], &reply) {
+                    out[*i] = text.to_owned();
+                }
+            } else {
+                apply_indices(&reply, group, &mut out);
+            }
+            let repeated = repeated_passages(lines, group, &out);
+            let mut stop = None;
+            for &i in group {
+                if suspect(&lines[i], &out[i]) {
+                    out[i].clear();
+                }
+                if group.len() > 1
+                    && extra > 0
+                    && stop.is_none()
+                    && (out[i].is_empty() || repeated.contains(&i))
+                {
+                    progress(i, &out, None);
+                    extra -= 1;
+                    match send(&[i]) {
+                        Ok(text) => {
+                            if let Some(text) = single_text(&lines[i], &text) {
+                                out[i] = text.to_owned();
+                            }
+                        }
+                        Err(e) if splittable(&e) => {
+                            if out[i].is_empty() {
+                                failure = Some(e);
+                            }
+                        }
+                        // Keep valid replies later in this same batch, but
+                        // never issue another request after a fatal fault.
+                        Err(e) => stop = Some(e),
+                    }
+                }
+                let n = out[i].encode_utf16().count();
+                if n > space {
+                    out[i].clear();
+                    failure = Some(OUTPUT_LIMIT.to_owned());
+                } else {
+                    space -= n;
+                }
+                if out[i].is_empty() {
+                    failure.get_or_insert_with(|| UNREADABLE.to_owned());
+                }
+            }
+            progress(end, &out, None);
+            if let Some(e) = stop {
+                return Err(e);
+            }
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消翻译".into());
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 /// Report only settled prefixes. A paragraph split across batches must
 /// keep its original text until every one of its segments has arrived.
+/// Successful prefixes have already been delivered even on partial error.
 pub fn translate_ocr(
     lines: &[String],
     cancel: &AtomicBool,
-    mut progress: impl FnMut(usize, &[String]),
-) -> Result<Vec<String>, String> {
+    progress: impl FnMut(usize, &[String], Option<&'static str>),
+) -> Result<(), String> {
     if lines.len() > 2048
         || lines
             .iter()
@@ -369,7 +520,7 @@ pub fn translate_ocr(
             .sum::<usize>()
             > 32768
     {
-        return Err("识别内容过长，已保留原文".into());
+        return Err(INPUT_LIMIT.into());
     }
     let saved = Secrets::load()?;
     let (provider, model) = saved
@@ -383,85 +534,13 @@ pub fn translate_ocr(
         cancel,
         started: Instant::now(),
     };
-    let mut out = vec![String::new(); lines.len()];
-    let mut cursor = 0;
-    let mut repairs_left = REPAIRS;
-    let mut units_left = OUTPUT_UNITS;
-    let mut error = None;
-    while cursor < lines.len() {
-        if cancel.load(Ordering::Acquire) {
-            return Err("已取消翻译".into());
-        }
-        if translation.started.elapsed() > TIME_LIMIT {
-            error = Some("翻译超时，已保留原文".into());
-            break;
-        }
-        let mut chars = 0;
-        let mut indices = Vec::with_capacity(BATCH);
-        while cursor < lines.len() && indices.len() < BATCH {
-            let text = lines[cursor].trim();
-            let n = text.encode_utf16().count();
-            if chars + n > CHARS && !indices.is_empty() {
-                break;
-            }
-            if n > 0 && n <= CHARS {
-                indices.push(cursor);
-                chars += n;
-            }
-            cursor += 1;
-        }
-        if indices.is_empty() {
-            continue;
-        }
-        if let Err(e) = translation.batch(lines, &indices, &mut out) {
-            // A transport/authentication failure is not an index mismatch.
-            // Never fan it out into one new request for each segment.
-            error = Some(e);
-            break;
-        }
-        let repeated = repeated_passages(lines, &indices, &out);
-        for index in indices {
-            if cancel.load(Ordering::Acquire) {
-                return Err("已取消翻译".into());
-            }
-            if suspect(&lines[index], &out[index]) {
-                out[index].clear();
-            }
-            if (out[index].is_empty() || repeated.contains(&index))
-                && repairs_left > 0
-                && translation.started.elapsed() < TIME_LIMIT
-            {
-                progress(index, &out);
-                repairs_left -= 1;
-                match translation.repair(lines, index) {
-                    Ok(value) if !value.is_empty() && !suspect(&lines[index], &value) => {
-                        out[index] = value
-                    }
-                    Ok(_) => {}
-                    Err(reason) => {
-                        // Leave the unresolved slots blank, keeping every
-                        // successfully matched index in this and later batches.
-                        repairs_left = 0;
-                        error = Some(reason);
-                    }
-                }
-            }
-            let units = out[index].encode_utf16().count();
-            if units > units_left {
-                out[index] = String::new();
-            } else {
-                units_left -= units;
-            }
-        }
-        progress(cursor, &out);
-    }
-    if cancel.load(Ordering::Acquire) {
-        return Err("已取消翻译".into());
-    }
-    if out.iter().all(String::is_empty) {
-        return Err(error.unwrap_or_else(|| UNREADABLE.into()));
-    }
-    Ok(out)
+    batches(
+        lines,
+        cancel,
+        translation.started,
+        |indices| translation.request(lines, indices),
+        progress,
+    )
 }
 
 #[cfg(test)]

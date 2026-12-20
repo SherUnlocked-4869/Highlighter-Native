@@ -239,6 +239,46 @@ fn stream_accepts_done_but_not_disconnect_or_cancel_on_final_chunk() {
 }
 
 #[test]
+fn ocr_gateway_timeout_is_classified_before_reading_html() {
+    let (provider, server) = connect();
+    let relay = thread::spawn(move || {
+        let mut socket = accept(server);
+        socket.write_all(b"HTTP/1.1 504 Gateway Time-out\r\nContent-Type: text/html\r\nContent-Length: 7\r\nConnection: close\r\n\r\n<html/>").unwrap();
+    });
+    let result = request_until(
+        &provider,
+        &AtomicBool::new(false),
+        Instant::now() + WAIT,
+        |_| Some(serde_json::json!({})),
+        |_| panic!("gateway HTML is not an OCR translation"),
+    );
+    relay.join().unwrap();
+    assert_eq!(result.unwrap_err(), GATEWAY_TIMEOUT);
+    await_release(transfer::released());
+}
+
+#[test]
+fn ocr_deadline_caps_a_slow_reply_before_headers() {
+    let (provider, server) = connect();
+    let start = Instant::now();
+    let worker = thread::spawn(move || {
+        let result = request_until(
+            &provider,
+            &AtomicBool::new(false),
+            start + Duration::from_millis(650),
+            |_| Some(serde_json::json!({})),
+            |_| Ok(false),
+        );
+        (result, transfer::released())
+    });
+    let _socket = accept(server);
+    let (result, released) = worker.join().unwrap();
+    assert_eq!(result.unwrap_err(), RESPONSE_TIMEOUT);
+    assert!(start.elapsed() < WAIT);
+    await_release(released);
+}
+
+#[test]
 fn provider_timeout_still_applies_while_waiting_for_headers() {
     let (mut provider, server) = connect();
     provider.connection.timeout_secs = Some(1);

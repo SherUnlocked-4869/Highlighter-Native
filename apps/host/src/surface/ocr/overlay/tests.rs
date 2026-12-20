@@ -181,11 +181,38 @@ fn only_visible_nonempty_translations_count_and_only_overflow_has_a_tag() {
 }
 
 #[test]
+fn skipping_removes_fitted_text_and_overflow_tags_until_restored() {
+    let long = "过长译文".repeat(200);
+    let mut v = sample(&[(FIRST, "第一段"), (Area { y: 175, ..FIRST }, &long)]);
+    for skipped in [false, true, false] {
+        v.translated.as_mut().unwrap().set_skipped(&[0, 1], skipped);
+        let page = draw_page(&v, 0);
+        let layout = v.layout.borrow();
+        assert_eq!(layout.visible_count, if skipped { 0 } else { 2 });
+        assert_eq!(layout.overflow_count, usize::from(!skipped));
+        assert_eq!(layout.slots[0].fit.is_some(), !skipped);
+        assert_eq!(layout.slots[1].tag.is_some(), !skipped);
+        assert_eq!(
+            hit(VIEWPORT, PAGE, PAGE, &v, (100, 189), false),
+            (!skipped).then_some(1)
+        );
+        if skipped {
+            assert_eq!(unsafe { GetPixel(page.dc, 100, 111) }, 0x0c0c0c);
+            assert_eq!(hit(VIEWPORT, PAGE, PAGE, &v, (100, 111), true), Some(0));
+        }
+    }
+}
+
+#[test]
 fn collision_keeps_source_and_compare_only_frames_the_selected_block() {
     let mut v = sample(&[(FIRST, "一"), (Area { y: 125, ..FIRST }, "二")]);
     let overlay = draw_page(&v, 0);
     assert_eq!(v.layout.borrow().overflow_count, 2);
     assert_eq!(unsafe { GetPixel(overlay.dc, 100, 111) }, 0x0c0c0c);
+    v.translated.as_mut().unwrap().set_skipped(&[0], true);
+    let _page = draw_page(&v, 0);
+    assert_eq!(v.layout.borrow().overflow, Some(1));
+    assert_eq!(v.layout.borrow().overflow_count, 1);
     v.mode = DisplayMode::Compare;
     v.translated.as_mut().unwrap().active = Some(1);
     let compare = draw_page(&v, 0);
