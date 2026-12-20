@@ -1,16 +1,22 @@
-//! Sidecars are placeholders. Only the visible, settled viewport may request
-//! a PNG scan. One worker serves both paths, without a background work queue.
+//! Only settled, visible cards can read the HD cache or decode a missing tile.
+//! Sidecars, HD tiles and hover crops share one worker without a work queue.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(super) const HEIGHT: f32 = 158.;
 pub(super) const GAP: f32 = 16.;
-const CACHE_BYTES: usize = 20 * 1024 * 1024;
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const CACHE_COUNT: usize = 48;
 const MAX_VISIBLE: usize = CACHE_COUNT;
 const _: () = assert!(280 * 160 * 4 * MAX_VISIBLE <= CACHE_BYTES);
 const SETTLE: Duration = Duration::from_millis(140);
+
+fn card_image((w, h, bytes): (u32, u32, Vec<u8>)) -> Option<image::RgbaImage> {
+    // An overallocated file buffer can exceed the tile's share even when
+    // every pixel fits. Release its spare capacity on the worker thread.
+    image::RgbaImage::from_raw(w, h, bytes.into_boxed_slice().into_vec())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Target(u32, u32);
@@ -35,8 +41,8 @@ struct Entry {
     token: u64,
     tile: Option<Tile>,
     bytes: usize,
-    // None until we try the actual PNG. Remember failures to avoid retrying
-    // a malformed image on every paint, without losing its sidecar.
+    // Remember a failed upgrade too. Keep the sidecar without retrying a
+    // malformed image on every paint.
     tried: Option<Target>,
 }
 
@@ -102,6 +108,17 @@ impl Thumbnails {
             })
     }
 
+    fn pending_upgrade(&self) -> Option<usize> {
+        self.visible.iter().find_map(|&(i, id)| {
+            let tried = self
+                .cache
+                .iter()
+                .find(|e| e.token == id)
+                .and_then(|e| e.tried);
+            (tried != Some(self.target)).then_some(i)
+        })
+    }
+
     fn next(&self) -> (Option<Target>, Vec<usize>) {
         let missing: Vec<_> = self
             .visible
@@ -113,12 +130,10 @@ impl Thumbnails {
         if !missing.is_empty() || self.settling.is_some() {
             return (None, missing);
         }
-        // One original at a time. Do not enqueue PNGs from overscan rows.
-        let next = self.visible.iter().find_map(|&(i, id)| {
-            let entry = self.cache.iter().find(|e| e.token == id)?;
-            (entry.tried != Some(self.target)).then_some(i)
-        });
-        (Some(self.target), next.into_iter().collect())
+        (
+            Some(self.target),
+            self.pending_upgrade().into_iter().collect(),
+        )
     }
 
     fn accept(
@@ -127,17 +142,17 @@ impl Thumbnails {
         target: Option<Target>,
         data: Option<image::RgbaImage>,
         cx: &mut App,
-    ) {
+    ) -> bool {
         if !self.visible(id) || target.is_some_and(|t| t != self.target) {
-            return;
+            return false;
         }
         if let Some(entry) = self.cache.iter_mut().find(|e| e.token == id) {
             if target.is_none() {
-                return;
+                return false;
             }
             if data.is_none() {
                 entry.tried = target;
-                return;
+                return false;
             }
         }
         self.retain(|token| token != id, cx);
@@ -152,12 +167,13 @@ impl Thumbnails {
                 cx.drop_image(t, None);
             }
         }
+        true
     }
 }
 
 impl Gallery {
     pub(super) fn request_visible(&mut self, dpi: f32, cx: &mut Context<Self>) {
-        if self.busy || self.preview.is_some() || self.rows.is_empty() {
+        if self.busy || self.departing.is_some() || self.preview.is_some() || self.rows.is_empty() {
             return;
         }
         let bounds = self.list.viewport_bounds();
@@ -194,7 +210,8 @@ impl Gallery {
         state.top = top;
         state.visible = visible;
         state.target = target;
-        if state.visible.is_empty() {
+        // A scroll within an already upgraded viewport needs no timer or I/O.
+        if state.pending_upgrade().is_none() {
             return;
         }
         state.settling = Some(cx.spawn(async move |this, cx| {
@@ -258,6 +275,7 @@ impl Gallery {
                 .background_spawn(async move {
                     items
                         .into_iter()
+                        .take_while(|_| !flag.load(Ordering::Relaxed))
                         .map(|item| {
                             let pixels = match target {
                                 None => item.thumbnail(),
@@ -265,8 +283,7 @@ impl Gallery {
                                     item.scaled_thumbnail(w, h, || flag.load(Ordering::Relaxed))
                                 }
                             };
-                            let image = pixels
-                                .and_then(|(w, h, bytes)| image::RgbaImage::from_raw(w, h, bytes));
+                            let image = pixels.and_then(card_image);
                             (item.thumbnail_token(), image)
                         })
                         .collect::<Vec<_>>()
@@ -274,13 +291,16 @@ impl Gallery {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.thumbs.reading = None;
-                // Sidecars are reusable across scale changes. A cancelled PNG
+                // Sidecars are reusable across scale changes. A cancelled read
                 // must never mark the new target as attempted.
                 if target.is_none() || !cancel.load(Ordering::Relaxed) {
+                    let mut changed = false;
                     for (id, image) in images {
-                        this.thumbs.accept(id, target, image, cx);
+                        changed |= this.thumbs.accept(id, target, image, cx);
                     }
-                    cx.notify();
+                    if changed {
+                        cx.notify();
+                    }
                 }
                 this.read_thumbnails(cx);
             });
@@ -338,6 +358,44 @@ mod tests {
         assert_eq!(s.next(), (Some(s.target), vec![3]));
         s.visible = vec![(3, 101)]; // revision changed in the same slot
         assert_eq!(s.next(), (None, vec![3]));
+    }
+
+    #[test]
+    fn cached_tokens_survive_viewport_changes_but_replacements_start_with_sidecars() {
+        let target = Target(450, 237);
+        let mut s = Thumbnails {
+            target,
+            visible: vec![(0, 41), (1, 42)],
+            cache: [entry(41, 2048, Some(target)), entry(42, 2048, Some(target))].into(),
+            ..Default::default()
+        };
+        s.pause();
+        s.visible = vec![(0, 42)];
+        assert_eq!(s.pending_upgrade(), None);
+        assert!(s.next().1.is_empty());
+        s.visible.push((1, 43));
+        assert_eq!(s.pending_upgrade(), Some(1));
+        assert_eq!(s.next(), (None, vec![1]));
+    }
+
+    #[test]
+    fn spare_file_capacity_cannot_evict_a_fully_visible_viewport() {
+        let target = Target::card(988., 2, 4., MAX_VISIBLE);
+        let mut pixels = Vec::with_capacity(CACHE_BYTES / MAX_VISIBLE + 4096);
+        pixels.resize((target.0 * target.1 * 4) as usize, 0);
+        let image = card_image((target.0, target.1, pixels)).unwrap();
+        let bytes = image.as_raw().capacity();
+        assert_eq!(bytes, image.as_raw().len());
+        let state = Thumbnails {
+            target,
+            visible: (0..MAX_VISIBLE).map(|i| (i, i as u64)).collect(),
+            cache: (0..MAX_VISIBLE)
+                .map(|i| entry(i as u64, bytes, Some(target)))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(state.eviction(), None);
+        assert_eq!(state.pending_upgrade(), None);
     }
 
     #[test]

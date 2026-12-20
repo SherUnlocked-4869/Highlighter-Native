@@ -260,7 +260,7 @@ impl Gallery {
             if let Some(&i) = self.shown().get(n * self.cols + k) {
                 let card = self.card(i, owner, w.scale_factor());
                 let pos = n * self.cols + k;
-                if let Some((id, at)) = &self.departing && self.items[i].document_id() == id.as_str() {
+                if let Some((token, at)) = self.departing && self.items[i].thumbnail_token() == token {
                     let t = at.elapsed().as_secs_f32() / 0.09;
                     let alpha = if t < 1. && !cx.reduce_motion() && motion::frame(w) {
                         1. - t * t

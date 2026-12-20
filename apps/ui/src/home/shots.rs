@@ -54,7 +54,7 @@ pub(super) struct Gallery {
     changed: motion::Pulse,
     changed_from: usize,
     waiting: motion::Waiting,
-    departing: Option<(String, std::time::Instant)>,
+    departing: Option<(u64, std::time::Instant)>,
     loaded: usize,
     cols: usize,
     list: ListState,
@@ -289,11 +289,8 @@ impl Gallery {
                         }
                     }
                     Err(e) => {
-                        if let Some((id, _)) = removed {
-                            this.items.retain(|item| item.document_id() != id.as_str());
-                            this.selected.remove(id.as_str());
-                            this.tag.take_if(|(key, _)| *key == id);
-                            this.filter_items(false);
+                        if let Some((token, _)) = removed {
+                            this.forget_removed(&HashSet::from([token]), cx);
                         }
                         this.message = e.into();
                     }
@@ -621,6 +618,20 @@ impl Gallery {
             .cloned()
             .collect()
     }
+    // A following catalog refresh can fail. Forget confirmed deletions
+    // independently so those tiles cannot be displayed or requested again.
+    fn forget_removed(&mut self, removed: &HashSet<u64>, cx: &mut Context<Self>) {
+        self.thumbs.retain(|token| !removed.contains(&token), cx);
+        self.items.retain(|item| {
+            if !removed.contains(&item.thumbnail_token()) {
+                return true;
+            }
+            self.selected.remove(item.document_id());
+            self.tag.take_if(|(id, _)| id.as_str() == item.document_id());
+            false
+        });
+        self.filter_items(false);
+    }
     fn remove(&mut self, scope: Removal, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.loading {
             return;
@@ -632,8 +643,8 @@ impl Gallery {
             Removal::Items(items) => (items, false),
         };
         if items.is_empty() { return; }
-        let single = (!clear_history && items.len() == 1)
-            .then(|| items[0].document_id().to_owned());
+        let total = items.len();
+        let single = (!clear_history && total == 1).then(|| items[0].thumbnail_token());
         let question = if clear_history {
             platform_win::tr_format!(
                 "确定清空全部 {} 条截图历史？包括筛选和分页未显示的记录。",
@@ -649,6 +660,7 @@ impl Gallery {
                 items.len()
             )
         };
+        self.thumbs.pause();
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
             &question,
@@ -661,20 +673,26 @@ impl Gallery {
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let yes = matches!(answer.await, Ok(0));
-            let failed = if yes && this.upgrade().is_some() {
-                cx.background_spawn(async move { items.iter().filter(|i| !i.remove()).count() })
-                    .await
+            let removed = if yes && this.upgrade().is_some() {
+                cx.background_spawn(async move {
+                    items.iter()
+                        .filter(|i| i.remove())
+                        .map(Item::thumbnail_token)
+                        .collect::<HashSet<_>>()
+                })
+                .await
             } else {
-                0
+                HashSet::new()
             };
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if yes {
+                    let failed = total - removed.len();
                     this.message = if failed == 0 {
-                        if !cx.reduce_motion() && let Some(id) = single
-                            && this.shown().iter().any(|&i| this.items[i].document_id() == id.as_str())
+                        if !cx.reduce_motion() && let Some(token) = single
+                            && this.shown().iter().any(|&i| this.items[i].thumbnail_token() == token)
                         {
-                            this.departing = Some((id, std::time::Instant::now()));
+                            this.departing = Some((token, std::time::Instant::now()));
                         }
                         "已删除".into()
                     } else {
@@ -684,6 +702,11 @@ impl Gallery {
                             "{failed} 筆未能刪除"
                         )
                     };
+                    // A single fading card keeps its existing tile until the
+                    // layout switches. It cannot start another thumbnail read.
+                    if this.departing.is_none() && !removed.is_empty() {
+                        this.forget_removed(&removed, cx);
+                    }
                     this.refresh(false, cx);
                 }
                 cx.notify();
