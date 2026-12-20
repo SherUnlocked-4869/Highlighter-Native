@@ -51,6 +51,39 @@ fn offset(horizontal: bool, a: Area) -> i32 {
 }
 
 impl View {
+    // The same viewport can present an ordinary bottom-up pin in the reader.
+    // Never change the bitmap orientation used by save/copy.
+    pub(super) fn reader(image: Area, window: Area, existing: Option<&Self>, dpi: i32) -> Self {
+        Self {
+            image,
+            horizontal: match (image.w > window.w, image.h > window.h) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => existing.map_or(image.w > image.h, |v| v.horizontal),
+            },
+            original: false,
+            drag: None,
+            remainder: [0, 0],
+            dpi,
+            sizing: false,
+            top_down: existing.is_some_and(|v| v.top_down),
+        }
+    }
+    pub(super) fn reveal(&mut self, window: Area, source: Area, target: Area) {
+        for horizontal in [false, true] {
+            let full = length(horizontal, source).max(1);
+            let scaled = length(horizontal, self.image);
+            let start = ratio(axis(horizontal, (target.x, target.y)), scaled, full);
+            let extent = ratio(length(horizontal, target), scaled, full);
+            let page = length(horizontal, window);
+            let pos = start - offset(horizontal, self.image);
+            if pos < 0 || pos + extent > page {
+                let pad = ((page - extent) / 3).clamp(0, page / 4);
+                self.scroll_to(window, horizontal, start - pad);
+            }
+        }
+    }
+
     pub(super) fn interrupt(&mut self) {
         self.drag = None;
         self.remainder = [0, 0];
@@ -361,6 +394,72 @@ fn current(hwnd: HWND) -> Option<(u64, Area, View)> {
     })
 }
 
+#[test]
+fn reader_uses_the_only_scrollable_axis_after_resizing() {
+    let window = Area {
+        x: 0,
+        y: 0,
+        w: 620,
+        h: 760,
+    };
+    let wide = View::reader(Area { w: 700, ..window }, window, None, 96);
+    assert!(wide.horizontal);
+    let mut tall = View::reader(Area { h: 850, ..window }, window, Some(&wide), 96);
+    assert!(!tall.horizontal);
+    assert_eq!(key(&mut tall, window, VK_END, false), Some(true));
+    assert_eq!(tall.image.y, -90);
+}
+
+#[test]
+fn reader_reveals_text_without_rescrolling_visible_paragraphs() {
+    let src = Area {
+        x: 0,
+        y: 0,
+        w: 920,
+        h: 3000,
+    };
+    let window = Area {
+        x: -1000,
+        y: 48,
+        w: 460,
+        h: 480,
+    };
+    let mut view = View::reader(
+        Area {
+            x: 0,
+            y: 0,
+            w: 460,
+            h: 1500,
+        },
+        window,
+        None,
+        144,
+    );
+    assert!(!view.top_down);
+    let last = Area {
+        x: 75,
+        y: 2850,
+        w: 600,
+        h: 145,
+    };
+    view.reveal(window, src, last);
+    assert_eq!(view.image.y, -1020);
+    view.reveal(window, src, Area { y: 2400, ..last });
+    assert_eq!(view.image.y, -1020);
+    view.reveal(window, src, Area { y: 0, ..last });
+    assert_eq!(view.image.y, 0);
+    view.reveal(
+        window,
+        src,
+        Area {
+            y: 1200,
+            h: 1300,
+            ..last
+        },
+    );
+    assert_eq!(view.image.y, -600);
+}
+
 pub(super) fn cursor(hwnd: HWND) -> bool {
     let Some((_, window, view)) = current(hwnd) else {
         return false;
@@ -536,6 +635,9 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
         }
         if before != view.image || dragged != view.drag.is_some() {
             InvalidateRect(hwnd, null_mut(), 0);
+            if before != view.image {
+                ocr::scrolled(hwnd);
+            }
         }
     }
     true
@@ -548,6 +650,9 @@ pub(super) fn reset(hwnd: HWND) {
     }
     if pin::focused(hwnd) && unsafe { GetCapture().is_null() } && current(hwnd).is_some() {
         session::changed(hwnd);
+        if ocr::original_size(hwnd) {
+            return;
+        }
         arrange(hwnd, None, true);
     }
 }

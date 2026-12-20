@@ -205,6 +205,9 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }) {
             if let Some((action, label)) = switch {
                 item(if action == Action::Ocr { 15 } else { 16 }, label);
+                item(20, "原图");
+                item(21, "原位翻译");
+                item(22, "缩放");
             }
             item(9, "复制全部文字");
             item(10, if switch.is_some() { "查看完整译文" } else { "纯文本" });
@@ -266,6 +269,9 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }
         match command {
             19 => execute(hwnd, Action::Annotate),
+            20 => execute(hwnd, Action::OriginalImage),
+            21 => execute(hwnd, Action::InlineTranslation),
+            22 => execute(hwnd, Action::ImageScale),
             17 if live::freeze(hwnd) => reannotate::open(hwnd),
             200..=207 => live::command(hwnd, command as usize),
             1 => execute(hwnd, Action::Copy),

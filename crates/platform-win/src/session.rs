@@ -210,13 +210,17 @@ pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4], Pipe)> {
     Ok((action, text, bounds, pipe))
 }
 
+/// Version two addresses a paragraph by its first OCR line, never by its
+/// display position. Reject mismatched host/editor installations.
+pub const PARAGRAPH_PROTOCOL: &[u8; 4] = b"HLP2";
+
 /// Reuse the authenticated, inherited host pipes for a transient
 /// paragraph editor. No path, named endpoint or text appears in argv.
 pub fn paragraph_editor() -> io::Result<(File, File)> {
     let (mut input, output, _) = inherited()?;
     let mut header = [0; 4];
     input.read_exact(&mut header)?;
-    if &header != b"HLP1" {
+    if &header != PARAGRAPH_PROTOCOL {
         return Err(invalid());
     }
     Ok((input, output))

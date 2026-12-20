@@ -3,7 +3,7 @@
 use super::*;
 use crate::palette::Palette;
 use gpui::{AnyElement, KeyDownEvent, ListOffset, Task, WeakEntity};
-use highlighter_host::comparison::{Request, Row, Update};
+use highlighter_host::comparison::{ReadingPosition, Request, Row, Update};
 use platform_win::{locale::tr, tr_format};
 use std::time::Duration;
 use windows_sys::Win32::{
@@ -109,6 +109,7 @@ pub(super) fn launch() {
     let Ok(Update::Open {
         owner,
         activate,
+        resume,
         rect,
         active,
         items,
@@ -207,10 +208,16 @@ pub(super) fn launch() {
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
                 let list = ListState::new(items.len(), ListAlignment::Top, px(180.));
-                list.scroll_to(ListOffset {
+                let top = resume.filter(|s| s.active == active).and_then(|s| {
+                    Some(ListOffset {
+                        item_ix: row_index(&items, s.first)?,
+                        offset_in_item: px(s.offset.clamp(0., 1_000_000.)),
+                    })
+                });
+                list.scroll_to(top.unwrap_or(ListOffset {
                     item_ix: first,
                     offset_in_item: px(0.),
-                });
+                }));
                 let weak = cx.entity().downgrade();
                 list.set_scroll_handler(move |_, _, cx| {
                     // The handler runs before ListState releases its borrow.
@@ -265,8 +272,8 @@ pub(super) fn launch() {
                     commands,
                     edit: None,
                     status: String::new(),
-                    font: 16,
-                    source: false,
+                    font: resume.map_or(16, |s| s.font.clamp(14, 26)),
+                    source: resume.is_some_and(|s| s.source),
                     pending_scroll: None,
                     selection: text::Selection::default(),
                     hidden: false,
@@ -464,8 +471,16 @@ impl Review {
     fn acknowledge_hide(&self, cx: &mut Context<Self>) {
         // Do not lose this handshake to a momentarily full outgoing queue.
         let commands = self.commands.clone();
+        let top = self.list.logical_scroll_top();
+        let position = ReadingPosition {
+            active: self.active,
+            first: self.items.get(top.item_ix).map_or(self.active, |r| r.id),
+            offset: f32::from(top.offset_in_item),
+            font: self.font,
+            source: self.source,
+        };
         cx.spawn(async move |_, _| {
-            let _ = commands.send(Request::Hidden).await;
+            let _ = commands.send(Request::Hidden(position)).await;
         })
         .detach();
     }

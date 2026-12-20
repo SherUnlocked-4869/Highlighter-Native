@@ -362,10 +362,9 @@ impl Layout {
         image: Area,
         source: Area,
         view: &View,
-        result: &ResultText,
         fonts: &Fonts,
     ) {
-        let Some(t) = view.translated.as_ref() else {
+        let (Some(t), Some(result)) = (view.translated.as_ref(), view.result.as_ref()) else {
             return;
         };
         let key = LayoutKey::new(screen, image, source, view, t.revision, result.lines.len());
@@ -603,7 +602,7 @@ pub(super) fn paint(
             *cache = Some(Fonts::new(sizes));
         }
         let fonts = cache.as_ref().unwrap();
-        layout.prepare(dc, screen, image, source, view, result, fonts);
+        layout.prepare(dc, screen, image, source, view, fonts);
         let Layout { slots, colors, .. } = &mut *layout;
         // Missing, pending and overflowing translations retain the source pixels.
         for (p, slot) in t.paragraphs.iter().zip(slots.iter()) {

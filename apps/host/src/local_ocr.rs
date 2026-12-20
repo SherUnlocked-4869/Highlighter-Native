@@ -10,6 +10,10 @@ mod resources;
 mod windows_ocr;
 
 pub use image::Image;
+#[cfg(test)]
+pub(crate) fn ordered_sample(lines: Vec<Line>) -> Vec<Line> {
+    order::finalize(lines)
+}
 pub(crate) use options::KEY;
 pub use options::Options;
 pub(crate) use paddle::{refresh, status};

@@ -2,6 +2,16 @@
 //! source window titles and recognition results must bypass lookup.
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "对照" => ("Compare", "對照"),
+        "原位" => ("Inline", "原位"),
+        "原位翻译" => ("Inline translation", "原位翻譯"),
+        "适应宽度" => ("Fit width", "適應寬度"),
+        "显示整图" => ("Fit image", "顯示整圖"),
+        "缩放" => ("Zoom", "縮放"),
+        "已复制译文，缺译段已标记" => ("Copied with untranslated paragraphs marked", "已複製譯文，缺譯段已標記"),
+        "没有待翻译的段落" => ("No untranslated paragraphs", "沒有待翻譯的段落"),
+        "重译失败，已保留原内容" => ("Retry failed. Previous text kept.", "重譯失敗，已保留原內容"),
+        "补识别后文字过长，已保留原内容" => ("Rescan exceeds text limit. Previous text kept.", "補識別後文字過長，已保留原內容"),
         // Selection toolbar
         "划词工具" => ("Selection tools", "劃詞工具"),
         "复制" => ("Copy", "複製"),

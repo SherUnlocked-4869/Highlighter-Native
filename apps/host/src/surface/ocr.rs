@@ -5,10 +5,13 @@ use std::sync::mpsc::{self, Receiver};
 mod marks;
 mod overlay;
 mod paragraphs;
+mod reading;
 mod review;
 mod scan;
 mod translate;
 use crate::local_ocr::Image;
+use reading::translation_ready;
+pub(super) use reading::{original_size, reflow, scrolled};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -59,8 +62,22 @@ struct Job {
 }
 thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum DisplayMode {
+    #[default]
+    Overlay,
+    Compare,
+    Image,
+}
+
 #[derive(Default)]
 pub(super) struct View {
+    pub(super) dpi: i32,
+    mode: DisplayMode,
+    peek: Option<std::time::Instant>,
+    reader: Option<Box<reading::Reader>>,
+    position: Option<crate::comparison::ReadingPosition>,
+    manual_mode: bool,
     result: Option<ResultText>,
     translated: Option<paragraphs::Translation>,
     layout: RefCell<overlay::Layout>,
@@ -84,11 +101,13 @@ impl View {
     }
     fn displayed(&self) -> Option<&str> {
         if let Some(translation) = &self.translated {
-            return Some(if self.show_translation {
-                &translation.text
-            } else {
-                &translation.original
-            });
+            return Some(
+                if self.show_translation && self.mode != DisplayMode::Image {
+                    &translation.text
+                } else {
+                    &translation.original
+                },
+            );
         }
         Some(&self.result.as_ref()?.text)
     }
@@ -100,10 +119,122 @@ impl View {
             (Action::Translate, "查看译文")
         })
     }
-    fn buttons(&self, width: i32) -> [(Action, &'static str, i32); 4] {
-        if self.translated.is_none() && !self.translating {
-            // Preserve the original OCR controls and their click targets.
-            return [
+    pub(super) fn peek(&mut self) {
+        self.peek = Some(std::time::Instant::now());
+    }
+
+    pub(super) fn cancel_peek(&mut self) -> bool {
+        self.peek
+            .take()
+            .is_some_and(|t| t.elapsed().as_millis() >= 250)
+    }
+
+    fn selected(&self, action: Action) -> bool {
+        self.translated.is_some()
+            && !self.marks.active()
+            && match action {
+                Action::OriginalImage => self.mode == DisplayMode::Image,
+                Action::InlineTranslation => {
+                    self.mode == DisplayMode::Overlay && self.show_translation
+                }
+                Action::PlainText => self.mode == DisplayMode::Compare,
+                _ => false,
+            }
+    }
+
+    fn summary(&self, screen: Area) -> Option<(RECT, String)> {
+        if !self.hovered
+            || !self.show_translation
+            || self.mode != DisplayMode::Overlay
+            || self.translating
+            || self.marks.active()
+            || !self.plain.is_null()
+            || screen.w < 164
+            || screen.h < 120
+        {
+            return None;
+        }
+        let t = self.translated.as_ref()?;
+        let layout = self.layout.try_borrow().ok()?;
+        let full = layout.overflow_count;
+        let missing = t.failed;
+        if full == 0 && missing == 0 {
+            return None;
+        }
+        let total = t.paragraphs.len();
+        let done = total.saturating_sub(missing);
+        let label = if screen.w >= 358 {
+            platform_win::tr_format!(
+                "已译 {done}/{total} · 缺译 {missing} · 未展开 {full}  ›",
+                "{done}/{total} · {missing} missing · {full} collapsed  ›",
+                "已譯 {done}/{total} · 缺譯 {missing} · 未展開 {full}  ›"
+            )
+        } else {
+            platform_win::tr_format!(
+                "已译 {done}/{total} · 对照",
+                "{done}/{total} · Compare",
+                "已譯 {done}/{total} · 對照"
+            )
+        };
+        let bottom = screen.h - 10;
+        Some((
+            RECT {
+                left: 0,
+                right: if screen.w >= 358 { 348 } else { 154 },
+                top: bottom - 28,
+                bottom,
+            },
+            label,
+        ))
+    }
+
+    fn controls(&self, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
+        let compact = screen.w < 380;
+        let marking = self.marks.active();
+        let ready = self.translated.is_some() && !self.translating && self.plain.is_null();
+        let mut buttons = [(Action::HideText, "", 0); 7];
+        if marking {
+            buttons[..4].copy_from_slice(if compact && screen.h < 120 {
+                &[
+                    (Action::Annotate, "退出", 46),
+                    (Action::ScanText, "补识别", 58),
+                    (Action::CopyMarked, "复制", 46),
+                    (Action::SaveMarked, "保存", 46),
+                ]
+            } else {
+                &[
+                    (Action::Annotate, "退出文字标注", 104),
+                    (Action::ScanText, "局部补识别", 92),
+                    (Action::CopyMarked, "复制标注图", 92),
+                    (Action::SaveMarked, "保存标注图", 92),
+                ]
+            });
+        } else if ready {
+            // Keep the full reader first even on a one-button pin.
+            let w = if compact { 48 } else { 64 };
+            buttons = [
+                (
+                    Action::PlainText,
+                    if screen.w < 40 { "…" } else { "对照" },
+                    w,
+                ),
+                (Action::InlineTranslation, "原位", w),
+                (Action::OriginalImage, "原图", w),
+                (
+                    Action::CopyText,
+                    if self.show_translation && self.mode != DisplayMode::Image {
+                        "复制译文"
+                    } else {
+                        "复制原文"
+                    },
+                    84,
+                ),
+                (Action::ImageScale, "缩放", w),
+                (Action::HideText, "隐藏", 48),
+                (Action::Annotate, "文字标注", 80),
+            ];
+        } else {
+            buttons[..5].copy_from_slice(&[
                 (Action::CopyText, "复制全部", 84),
                 (
                     Action::PlainText,
@@ -115,107 +246,28 @@ impl View {
                     68,
                 ),
                 (Action::HideText, "隐藏", 48),
-                (Action::Translate, "翻译", 52),
-            ];
-        }
-        let (switch, label) = self.switch_label().unwrap_or((
-            Action::Translate,
-            if self.translating {
-                "正在翻译…"
-            } else {
-                "翻译"
-            },
-        ));
-        let compact = width < 324;
-        let label = if !compact {
-            label
-        } else if self.translating {
-            "翻译中"
-        } else if self.show_translation {
-            "原文"
-        } else if self.translated.is_some() {
-            "译文"
-        } else {
-            "翻译"
-        };
-        let plain = if !self.plain.is_null() {
-            "原图"
-        } else if self.translated.is_some() && !self.translating {
-            if compact {
-                "全文"
-            } else {
-                "查看完整译文"
-            }
-        } else {
-            "纯文本"
-        };
-        [
-            (switch, label, if compact { 60 } else { 92 }),
-            (
-                Action::CopyText,
-                if compact { "复制" } else { "复制全部" },
-                if compact { 48 } else { 84 },
-            ),
-            (Action::PlainText, plain, if compact { 60 } else { 100 }),
-            (Action::HideText, "隐藏", 48),
-        ]
-    }
-    fn controls(&self, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
-        let marking = self.marks.active();
-        let review =
-            !marking && self.translated.is_some() && !self.translating && self.plain.is_null();
-        let buttons = if marking && screen.w < 380 && screen.h < 120 {
-            [
-                (Action::Annotate, "退出", 46),
-                (Action::ScanText, "补识别", 58),
-                (Action::CopyMarked, "复制", 46),
-                (Action::SaveMarked, "保存", 46),
-            ]
-        } else if marking {
-            [
-                (Action::Annotate, "退出文字标注", 104),
-                (Action::ScanText, "局部补识别", 92),
-                (Action::CopyMarked, "复制标注图", 92),
-                (Action::SaveMarked, "保存标注图", 92),
-            ]
-        } else if review && screen.w < 168 && (screen.h < 90 || screen.w < 40) {
-            // Keep the same actions in their normal order wherever they
-            // fit. Always leave a reachable full-text target on a tiny pin.
-            let (switch, _) = self.switch_label().unwrap();
-            let toggle = (
-                switch,
-                if self.show_translation {
-                    "原文"
+                if self.translating {
+                    if self.show_translation {
+                        (Action::Ocr, "原文", 54)
+                    } else {
+                        (Action::Translate, "译文", 54)
+                    }
                 } else {
-                    "译文"
+                    (Action::Translate, "翻译", 52)
                 },
-                40,
-            );
-            let copy = (Action::CopyText, "复制", 40);
-            let full = (
-                Action::PlainText,
-                if screen.w < 32 { "…" } else { "全文" },
-                40,
-            );
-            let hide = (Action::HideText, "隐藏", 40);
-            if screen.w < 80 {
-                [full, toggle, copy, hide]
-            } else if screen.w < 120 {
-                [toggle, full, copy, hide]
-            } else {
-                [toggle, copy, full, hide]
-            }
-        } else {
-            self.buttons(screen.w)
-        };
+                (Action::Annotate, "文字标注", 80),
+            ]);
+        }
         let mut left = 0;
         let mut top = 0;
         buttons
             .into_iter()
-            .chain((!marking).then_some((Action::Annotate, "文字标注", 80)))
             .filter_map(move |(action, label, width)| {
+                if width == 0 {
+                    return None;
+                }
                 if left + width > screen.w && left != 0 {
-                    if screen.h < 90 {
+                    if screen.h < 90 || top + 60 > screen.h / 2 {
                         return None;
                     }
                     top += 30;
@@ -236,13 +288,20 @@ impl View {
         if !self.visible || !self.ready() || self.loading || self.scan.is_some() {
             return None;
         }
-        self.controls(screen).find_map(|(action, _, r)| {
-            ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
-        })
+        self.controls(screen)
+            .find_map(|(action, _, r)| {
+                ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
+            })
+            .or_else(|| {
+                self.summary(screen).and_then(|(r, _)| {
+                    ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y))
+                        .then_some(Action::UnshownText)
+                })
+            })
     }
 
-    pub(super) fn paint(&self, dc: HDC, screen: Area, source: Area, image: Area) {
-        if !self.visible && !self.loading {
+    pub(super) fn paint(&self, dc: HDC, screen: Area, source: Area, image: Area, source_dc: HDC) {
+        if (!self.visible && !self.loading) || self.peek.is_some() {
             return;
         }
         unsafe {
@@ -264,8 +323,8 @@ impl View {
                     SetTextColor(dc, 0x582d15);
                     if !self.show_translation && (self.marks.active() || self.marks.has_marks()) {
                         marks::paint(dc, screen, image, source, result, self);
-                    } else {
-                        overlay::paint(dc, screen, image, source, result, self);
+                    } else if self.mode != DisplayMode::Image {
+                        overlay::paint(dc, screen, image, source, result, self, source_dc);
                     }
                 }
                 if let Some(scan) = &self.scan {
@@ -276,7 +335,8 @@ impl View {
                 let tools = self.hovered || !self.plain.is_null();
                 // Compact controls keep the same hit targets at every zoom.
                 // The recognition layer above always uses its own text size.
-                let english = platform_win::locale::current() == platform_win::locale::Language::English;
+                let english =
+                    platform_win::locale::current() == platform_win::locale::Language::English;
                 if english {
                     SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
                 }
@@ -289,7 +349,9 @@ impl View {
                         r.top += 3;
                         r.bottom -= 3;
                     }
-                    let fill = if self.hot == Some(action) {
+                    let fill = if self.selected(action) {
+                        0xa55e18
+                    } else if self.hot == Some(action) {
                         0x886449
                     } else {
                         0x433735
@@ -302,7 +364,11 @@ impl View {
                     SetTextColor(dc, 0xffffff);
                     let caption = match label {
                         "退出" => pick("退出", "Exit", "退出"),
-                        "查看完整译文" if english => "Full translation",
+                        "对照" if english => "Pair",
+                        "原位" if english => "Inline",
+                        "原图" if english => "Image",
+                        "复制原文" if english => "Copy source",
+                        "复制译文" if english => "Copy target",
                         "文字标注" if english => "Annotate",
                         "翻译" if english && r.right - r.left < 60 => "Trans.",
                         "原文" if english && r.right - r.left < 40 => "Src",
@@ -316,11 +382,30 @@ impl View {
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
                 }
-                if let Some((done, total)) = self.progress {
+                if let Some((mut bounds, label)) = self.summary(screen) {
+                    SetDCBrushColor(dc, 0x55351c);
+                    SetTextColor(dc, 0xffffff);
+                    FillRect(dc, &bounds, GetStockObject(DC_BRUSH));
+                    DrawTextW(
+                        dc,
+                        wide(&label).as_mut_ptr(),
+                        -1,
+                        &mut bounds,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                } else if let Some((done, total)) = self.progress {
                     let label = if screen.w < 166 {
-                        platform_win::tr_format!("{done}/{total} 段", "{done}/{total}", "{done}/{total} 段")
+                        platform_win::tr_format!(
+                            "{done}/{total} 段",
+                            "{done}/{total}",
+                            "{done}/{total} 段"
+                        )
                     } else {
-                        platform_win::tr_format!("正在翻译 · {done}/{total} 段", "Translating · {done}/{total}", "正在翻譯 · {done}/{total} 段")
+                        platform_win::tr_format!(
+                            "正在翻译 · {done}/{total} 段",
+                            "Translating · {done}/{total}",
+                            "正在翻譯 · {done}/{total} 段"
+                        )
                     };
                     let mut bounds = RECT {
                         left: 0,
@@ -452,6 +537,7 @@ pub(super) fn retry_failed(hwnd: HWND) {
             })
         {
             view.translated = None;
+            view.position = None;
             view.show_translation = false;
         }
     });
@@ -485,12 +571,12 @@ fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
         return;
     };
     if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready())) {
-        if annotate
-            || translate
-                && CANVASES.with_borrow(|all| {
-                    all.get(&hwnd)
-                        .is_some_and(|c| !c.editor.recognition.plain.is_null())
-                })
+        review::hide(hwnd);
+        if (annotate || translate)
+            && CANVASES.with_borrow(|all| {
+                all.get(&hwnd)
+                    .is_some_and(|c| !c.editor.recognition.plain.is_null())
+            })
         {
             close_text(hwnd);
         }
@@ -499,7 +585,9 @@ fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
         update(hwnd, |c| {
             let view = &mut c.editor.recognition;
             view.visible = true;
-            view.show_translation = translate && (view.translated.is_some() || view.translating);
+            view.mode = DisplayMode::Overlay;
+            view.manual_mode = view.translated.is_some() || view.translating;
+            view.show_translation = translate && view.manual_mode;
             view.scan = None;
             if annotate && !view.marks.active() {
                 view.marks.enable();
@@ -612,10 +700,11 @@ pub(crate) fn complete() {
         if let Some(area) = job.region {
             // Keep stable indices for marks, translation and open review
             // cards. A local rescan must not resend the existing document.
-            if view.visible && view.marks.active() {
-                if let Err(reason) = scan::merge(view, area, result) {
-                    error = Some(reason);
-                }
+            if view.visible
+                && view.marks.active()
+                && let Err(reason) = scan::merge(view, area, result)
+            {
+                error = Some(reason);
             }
             return;
         }
@@ -641,6 +730,8 @@ pub(crate) fn complete() {
     });
     if let Some(reason) = error {
         notice(job.pin, reason);
+    } else if job.region.is_some() {
+        review::refresh(job.pin, None);
     } else if job.translate {
         translate::start(job.pin, job.id);
     } else if let Some(after) = job.after {
@@ -691,6 +782,10 @@ pub(super) fn detach(hwnd: HWND) {
 
 pub(super) fn close_text(hwnd: HWND) {
     review::close(hwnd);
+    close_plain(hwnd);
+}
+
+fn close_plain(hwnd: HWND) {
     let mut edit = null_mut();
     update(hwnd, |c| {
         c.editor.recognition.scan = None;
@@ -727,6 +822,7 @@ pub(super) fn review_hit(hwnd: HWND, point: Pt, double: bool) -> bool {
         let c = all.get(&hwnd)?;
         let view = &c.editor.recognition;
         if !view.visible
+            || view.mode == DisplayMode::Image
             || !view.plain.is_null()
             || view.translating
             || view.marks.active()
@@ -746,12 +842,32 @@ pub(super) fn action(hwnd: HWND, action: Action) {
     if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() {
         return;
     }
-    let Some((text, edit, translated)) = CANVASES.with_borrow(|all| {
+    if matches!(action, Action::OriginalImage | Action::InlineTranslation) {
+        return reading::switch(hwnd, action);
+    }
+    if action == Action::ImageScale {
+        return reading::scale_menu(hwnd);
+    }
+    if action == Action::UnshownText {
+        let index = CANVASES.with_borrow(|all| {
+            let view = &all.get(&hwnd)?.editor.recognition;
+            view.layout.borrow().overflow.or_else(|| {
+                view.translated
+                    .as_ref()?
+                    .paragraphs
+                    .iter()
+                    .position(|p| p.translated.is_empty())
+            })
+        });
+        return review::open(hwnd, index);
+    }
+    let Some((text, edit, translated, missing)) = CANVASES.with_borrow(|all| {
         let view = &all.get(&hwnd)?.editor.recognition;
         Some((
             view.displayed()?.to_owned(),
             view.plain,
-            view.show_translation,
+            view.show_translation && view.mode != DisplayMode::Image,
+            view.translated.as_ref().is_some_and(|t| t.failed > 0),
         ))
     }) else {
         return;
@@ -761,7 +877,9 @@ pub(super) fn action(hwnd: HWND, action: Action) {
             hwnd,
             dib::Packed::text(hwnd, &text)
                 .err()
-                .unwrap_or(if translated {
+                .unwrap_or(if translated && missing {
+                    "已复制译文，缺译段已标记"
+                } else if translated {
                     "已复制译文"
                 } else {
                     "已复制识别文字"
@@ -769,9 +887,16 @@ pub(super) fn action(hwnd: HWND, action: Action) {
         ),
         Action::HideText => {
             update(hwnd, |c| c.editor.recognition.marks.disable());
+            review::hide(hwnd);
             translate::cancel(hwnd);
-            close_text(hwnd);
-            update(hwnd, |c| c.editor.recognition.visible = false);
+            close_plain(hwnd);
+            review::refresh(hwnd, None);
+            reading::restore(hwnd);
+            update(hwnd, |c| {
+                let v = &mut c.editor.recognition;
+                v.visible = false;
+                v.mode = DisplayMode::Overlay;
+            });
         }
         Action::PlainText if !edit.is_null() => close_text(hwnd),
         Action::PlainText

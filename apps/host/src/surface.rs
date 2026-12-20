@@ -268,9 +268,11 @@ impl Canvas {
                 panel.paint(dc, self);
             }
             if self.pinned && self.pass.interactive() {
+                self.editor.recognition.dpi =
+                    windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
                 self.editor
                     .recognition
-                    .paint(dc, self.screen, self.selection, self.pin_view());
+                    .paint(dc, self.screen, self.selection, self.pin_view(), self.dc);
             }
             if self.pinned {
                 pin::paint_frame(hwnd, dc, self.screen);
@@ -501,6 +503,7 @@ fn interrupt(hwnd: HWND, msg: u32) {
     }
     update(hwnd, |c| {
         c.zoom.interrupt();
+        c.editor.recognition.cancel_peek();
         if let Some(view) = c.editor.pin.long.as_mut() {
             view.interrupt();
         }
@@ -556,6 +559,10 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             | Action::Qr
                             | Action::CopyText
                             | Action::PlainText
+                            | Action::OriginalImage
+                            | Action::InlineTranslation
+                            | Action::ImageScale
+                            | Action::UnshownText
                             | Action::HideText
                     )
                     || transfer(action))
@@ -779,7 +786,13 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             Action::ScanText | Action::CopyMarked | Action::SaveMarked => {
                 ocr::mark_action(hwnd, action)
             }
-            Action::CopyText | Action::PlainText | Action::HideText => ocr::action(hwnd, action),
+            Action::CopyText
+            | Action::PlainText
+            | Action::HideText
+            | Action::OriginalImage
+            | Action::InlineTranslation
+            | Action::UnshownText
+            | Action::ImageScale => ocr::action(hwnd, action),
             Action::Pin
             | Action::PinCopy
             | Action::Ocr
@@ -1104,7 +1117,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 0;
             }
             WM_LBUTTONDBLCLK if pin::interactive_id(hwnd).is_some() => {
-                DestroyWindow(hwnd);
+                if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.button(p).is_none())) {
+                    DestroyWindow(hwnd);
+                }
             }
             WM_LBUTTONDBLCLK
                 if CANVASES.with_borrow(|all| {
@@ -1162,6 +1177,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             c.invalidate_hover(hwnd, Some(action));
                         }
                         c.editor.pressed = Some(action);
+                        if action == Action::OriginalImage {
+                            c.editor.recognition.peek();
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
                         if action == Action::Pin {
                             c.editor.pin_press = Some(std::time::Instant::now());
                             SetTimer(hwnd, PIN_PRESS, 450, None);
@@ -1318,6 +1337,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         let action = c.editor.pressed.take();
                         run = action.filter(|&a| c.button(p) == Some(a));
+                        if action == Some(Action::OriginalImage) {
+                            if c.editor.recognition.cancel_peek() {
+                                run = None;
+                            }
+                            redraw = true;
+                        }
                         if !c.pinned {
                             c.invalidate_hover(hwnd, action);
                             c.hover_button(hwnd, p);
@@ -1608,10 +1633,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else {
                         None
                     };
-                    if !long_view::arrange(hwnd, suggested, false) {
+                    if !ocr::reflow(hwnd, suggested) && !long_view::arrange(hwnd, suggested, false) {
                         placement::display_changed(hwnd, a, pinned, suggested);
                     }
                 }
+            }
+            WM_EXITSIZEMOVE => {
+                ocr::reflow(hwnd, None);
+                return DefWindowProcW(hwnd, msg, wp, lp);
             }
             WM_WINDOWPOSCHANGING if lp != 0 => {
                 let result = DefWindowProcW(hwnd, msg, wp, lp);

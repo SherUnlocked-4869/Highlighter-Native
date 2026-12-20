@@ -100,12 +100,10 @@ fn submit(
             };
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&stop, &emit)))
-                    .unwrap_or_else(|_| {
-                        if is_retry {
-                            Event::Retry(Err(FAILED))
-                        } else {
-                            Event::Finish(Err(FAILED))
-                        }
+                    .unwrap_or(if is_retry {
+                        Event::Retry(Err(FAILED))
+                    } else {
+                        Event::Finish(Err(FAILED))
                     });
             emit(result);
         })
