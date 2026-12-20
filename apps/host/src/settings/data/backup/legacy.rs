@@ -560,60 +560,13 @@ fn decode_thumbnail(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), &'static str> {
         ColorType::GrayscaleAlpha => 2,
         _ => return Err(INVALID_PNG),
     };
-    let ratio = (280.0 / width as f64).min(160.0 / height as f64).min(1.);
-    let dw = ((width as f64 * ratio).round() as usize).max(1);
-    let dh = ((height as f64 * ratio).round() as usize).max(1);
-    let mut thumb = Vec::with_capacity(8 + dw * dh * 4);
-    thumb.extend((dw as u32).to_le_bytes());
-    thumb.extend((dh as u32).to_le_bytes());
-    thumb.resize(8 + dw * dh * 4, 0);
-    let mut next_row = 0usize;
-    let mut y = 0u32;
-    while y < height {
+    let mut builder = gallery::ThumbnailBuilder::new(width as usize, height as usize);
+    for _ in 0..height {
         let row = reader.next_row().map_err(|_| INVALID_PNG)?.ok_or(INVALID_PNG)?;
-        let data = row.data();
-        if data.len() != width as usize * channels {
-            return Err(INVALID_PNG);
-        }
-        while next_row < dh && (next_row * height as usize / dh) as u32 == y {
-            let base = 8 + next_row * dw * 4;
-            for x in 0..dw {
-                let sx = x * width as usize / dw;
-                let (r, g, b, a) = match channels {
-                    1 => {
-                        let v = data[sx];
-                        (v, v, v, 255u32)
-                    }
-                    2 => {
-                        let v = data[sx * 2];
-                        (v, v, v, u32::from(data[sx * 2 + 1]))
-                    }
-                    3 => {
-                        let i = sx * 3;
-                        (data[i], data[i + 1], data[i + 2], 255u32)
-                    }
-                    _ => {
-                        let i = sx * 4;
-                        (data[i], data[i + 1], data[i + 2], u32::from(data[i + 3]))
-                    }
-                };
-                let mix = |c: u8, a: u32| -> u8 {
-                    (255 - (255 - u32::from(c)) * a / 255) as u8
-                };
-                let p = base + x * 4;
-                thumb[p] = mix(r, a);
-                thumb[p + 1] = mix(g, a);
-                thumb[p + 2] = mix(b, a);
-                thumb[p + 3] = 255;
-            }
-            next_row += 1;
-        }
-        y += 1;
+        builder.push_png(row.data(), channels).ok_or(INVALID_PNG)?;
     }
     reader.finish().map_err(|_| INVALID_PNG)?;
-    if next_row != dh {
-        return Err(INVALID_PNG);
-    }
+    let thumb = builder.finish().ok_or(INVALID_PNG)?;
     Ok((width, height, thumb))
 }
 
@@ -718,6 +671,16 @@ mod tests {
             writer.write_image_data(&data).unwrap();
         }
         out
+    }
+
+    #[test]
+    fn imported_thumbnail_filters_adjacent_pixels_in_display_order() {
+        let png = png_bytes(560, 2);
+        let (w, h, thumb) = decode_thumbnail(&png).unwrap();
+        assert_eq!((w, h), (560, 2));
+        assert_eq!(&thumb[..8], &[24, 1, 0, 0, 1, 0, 0, 0]);
+        // Average of two adjacent columns and both rows, as opaque BGRA.
+        assert_eq!(&thumb[8..12], &[128, 30, 20, 255]);
     }
 
     fn make_zip(entries: &[(&str, &[u8], bool, bool)]) -> Vec<u8> {

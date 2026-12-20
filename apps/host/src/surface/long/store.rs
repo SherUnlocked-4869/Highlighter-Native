@@ -316,7 +316,13 @@ impl Roll {
             return Err("没有可保存的画面");
         }
         self.source.read(|bytes| {
-            let encode = |output: io::BufWriter<&File>| -> io::Result<()> {
+            // Use the exact trimmed scanlines during the first encode. The
+            // live stitch preview has already discarded most of the detail.
+            let history = gallery::enabled();
+            let mut thumbnail =
+                (history && w * h <= 33_554_432).then(|| gallery::ThumbnailBuilder::new(w, h));
+            let encode = |output: io::BufWriter<&File>,
+                          mut thumb: Option<&mut gallery::ThumbnailBuilder>| -> io::Result<()> {
                 let mut encoder = png::Encoder::new(output, w as u32, h as u32);
                 encoder.set_color(png::ColorType::Rgb);
                 encoder.set_depth(png::BitDepth::Eight);
@@ -325,8 +331,12 @@ impl Roll {
                 let mut stream = writer.stream_writer().map_err(io::Error::other)?;
                 let mut rgb = Vec::with_capacity(w * 3);
                 self.rows(bytes, |row| {
+                    if let Some(builder) = thumb.as_mut() {
+                        // An optional thumbnail cannot veto the user's export.
+                        let _ = builder.push_bgra(row, false);
+                    }
                     rgb.clear();
-                    for p in row.chunks_exact(4) {
+                    for p in row.as_chunks::<4>().0 {
                         rgb.extend_from_slice(&[p[2], p[1], p[0]]);
                     }
                     stream.write_all(&rgb)
@@ -334,15 +344,52 @@ impl Roll {
                 stream.finish().map_err(io::Error::other)?;
                 writer.finish().map_err(io::Error::other)
             };
+            let encode_export = |output: io::BufWriter<&File>| encode(output, thumbnail.as_mut());
             match path {
-                Some(path) => export::file::write_to(path, encode),
-                None => save::quick_png(&export::directory()?, true, encode).map(|_| ()),
+                Some(path) => export::file::write_to(path, encode_export),
+                None => save::quick_png(&export::directory()?, true, encode_export).map(|_| ()),
             }?;
-            if gallery::enabled() {
-                let p = self.preview();
-                gallery::long_saved(w, h, (p.width as usize, p.height as usize, &p.bgra), encode);
+            if history {
+                let small = thumbnail.and_then(gallery::ThumbnailBuilder::finish);
+                gallery::long_saved(w, h, small, |output| encode(output, None));
             }
             Ok(())
         })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_uses_trimmed_strips_on_both_axes() {
+        for horizontal in [false, true] {
+            let mut roll = Roll::default();
+            let (w, h) = if horizontal { (282, 2) } else { (2, 162) };
+            let length = w.max(h);
+            let mut pixels = [0, 0, 0, 255].repeat(w * h);
+            for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let pos = if horizontal { i % w } else { i / w };
+                if pos % 2 == 0 {
+                    pixel[0] = 200;
+                }
+            }
+            for _ in 0..2 {
+                roll.extend(w, h, &pixels, horizontal, 0..length, false)
+                    .unwrap();
+            }
+            roll.trim([2, 2]).unwrap();
+            let (width, height) = roll.size();
+            let mut builder = gallery::ThumbnailBuilder::new(width, height);
+            roll.rows(&roll.source.data, |row| {
+                builder.push_bgra(row, false).unwrap();
+                Ok(())
+            })
+            .unwrap();
+            let thumb = builder.finish().unwrap();
+            let count = if horizontal { 280 } else { 160 };
+            assert_eq!(&thumb[8..], [100, 0, 0, 255].repeat(count));
+        }
     }
 }

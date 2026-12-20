@@ -12,10 +12,13 @@ mod index;
 use identity::{Identity, stamp};
 mod layers;
 mod location;
+mod region;
 mod revision;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod thumbnail;
+pub(crate) use thumbnail::ThumbnailBuilder;
 pub use index::{Ocr, index_access, matches_text};
 pub(super) use layers::Base;
 pub(crate) use layers::MAX_LAYERS;
@@ -528,40 +531,25 @@ fn new_path(dir: &Folder, source: Source, w: usize, h: usize) -> Result<PathBuf,
 }
 
 fn thumbnail(w: usize, h: usize, bytes: &[u8], alpha: bool, top: bool) -> Vec<u8> {
-    let ratio = (280.0 / w as f64).min(160.0 / h as f64).min(1.);
-    let dw = ((w as f64 * ratio).round() as usize).max(1);
-    let dh = ((h as f64 * ratio).round() as usize).max(1);
-    let mut small = Vec::with_capacity(8 + dw * dh * 4);
-    small.extend((dw as u32).to_le_bytes());
-    small.extend((dh as u32).to_le_bytes());
-    for y in 0..dh {
-        let row = y * h / dh;
-        let row = if top { row } else { h - 1 - row };
-        for x in 0..dw {
-            let i = 4 * (row * w + x * w / dw);
-            small.extend([
-                bytes[i],
-                bytes[i + 1],
-                bytes[i + 2],
-                if alpha { bytes[i + 3] } else { 255 },
-            ]);
-        }
+    let mut small = ThumbnailBuilder::new(w, h);
+    for y in 0..h {
+        let row = if top { y } else { h - 1 - y };
+        small.push_bgra(&bytes[row * w * 4..(row + 1) * w * 4], alpha)
+            .expect("validated capture row");
     }
-    small
+    small.finish().expect("complete capture frame")
 }
 
 pub(super) fn long_saved(
     w: usize,
     h: usize,
-    preview: (usize, usize, &[u8]),
+    thumbnail: Option<Vec<u8>>,
     encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
 ) {
-    let (pw, ph, pixels) = preview;
-    if w * h > 33_554_432 || pw == 0 || ph == 0 || pixels.len() != pw * ph * 4 {
+    let Some(small) = thumbnail else {
         failure();
         return;
-    }
-    let small = thumbnail(pw, ph, pixels, false, true);
+    };
     if publish(Source::Long, w, h, &small, encode).is_err() {
         failure()
     }
