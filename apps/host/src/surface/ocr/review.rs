@@ -2,16 +2,19 @@
 //! view tears down both pipe endpoints and the child job in one step.
 use super::*;
 use crate::{
-    comparison::{Request, Row, Update},
+    comparison::{ReadingPosition, Request, Row, Update},
     ui_process::UiChild,
 };
 use std::io::Write;
-use std::sync::mpsc::SyncSender;
+mod outbox;
 
 pub(super) struct Session {
     child: UiChild,
-    send: SyncSender<Update>,
+    send: outbox::Sender,
     inbox: Receiver<Request>,
+    // Set only once the reader has painted and this session has hidden the
+    // original. A failed start must never reveal a pin hidden by another tool.
+    presented: Option<HWND>,
 }
 
 fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
@@ -22,6 +25,7 @@ fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
         && c.editor.recognition.layout.borrow_mut().is_link(c.dc, p);
     Row {
         id: p.lines[0],
+        bounds: [p.bounds.x, p.bounds.y, p.bounds.w, p.bounds.h],
         kind: match (link, p.role()) {
             (true, "list") => "list-link",
             (true, _) => "link",
@@ -37,9 +41,13 @@ fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
 }
 
 impl Session {
-    fn spawn(host: HWND, start: Update) -> std::io::Result<Self> {
+    fn spawn(
+        host: HWND,
+        open: impl FnOnce(&UiChild) -> std::io::Result<Update>,
+    ) -> std::io::Result<Self> {
         let program = std::env::current_exe()?.with_file_name("highlighter-native.exe");
         let mut child = UiChild::spawn(&program, &["--paragraph-review"], true)?;
+        let start = open(&child)?;
         let mut output = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
         let mut input = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
         let dest = host as usize;
@@ -48,7 +56,7 @@ impl Session {
                 AllowSetForegroundWindow(child.id());
             }
         }
-        let (send, outgoing) = mpsc::sync_channel::<Update>(8);
+        let (send, outgoing) = outbox::channel();
         let (commands, inbox) = mpsc::sync_channel::<Request>(8);
         std::thread::Builder::new()
             .name("paragraph-display".into())
@@ -60,11 +68,7 @@ impl Session {
                 {
                     return;
                 }
-                for event in outgoing {
-                    if event.send(&mut output).is_err() {
-                        break;
-                    }
-                }
+                let _ = outgoing.write_to(&mut output);
             })?;
         std::thread::Builder::new()
             .name("paragraph-edits".into())
@@ -82,13 +86,17 @@ impl Session {
                     PostMessageW(dest as HWND, READY, 0, 0);
                 }
             })?;
-        Ok(Self { child, send, inbox })
+        Ok(Self {
+            child,
+            send,
+            inbox,
+            presented: None,
+        })
     }
 }
 
 pub(super) fn open(hwnd: HWND, paragraph: Option<usize>) {
-    // An ordinary click on the image must not keep resizing or activating
-    // the reader while the user is comparing several passages.
+    // The source pin remains interactive during the first frame handoff.
     if let Some(i) = paragraph
         && CANVASES.with_borrow(|all| {
             all.get(&hwnd).is_some_and(|c| {
@@ -111,7 +119,7 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };
-    let Some((active, key, existing, limit, previous)) = CANVASES.with_borrow(|all| {
+    let Some((active, key, existing, limit)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let v = &c.editor.recognition;
         if !v.visible || v.translating || !v.plain.is_null() || v.marks.active() {
@@ -127,7 +135,7 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
             .review
             .as_ref()
             .filter(|s| !s.child.exited())
-            .map(|s| (s.child.id(), s.send.clone()));
+            .map(|s| (s.child.id(), s.send.clone(), v.position));
         let limit = existing.is_none()
             && all
                 .values()
@@ -140,51 +148,52 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
                 })
                 .count()
                 >= 3;
-        Some((
-            i,
-            t.paragraphs.get(i)?.lines[0],
-            existing,
-            limit,
-            v.reader.is_some(),
-        ))
+        Some((i, t.paragraphs.get(i)?.lines[0], existing, limit))
     }) else {
         return;
     };
     if limit {
         return notice(hwnd, "请先关闭其他双语对照窗口");
     }
-    let Some(rect) = reading::arrange(hwnd, None, None) else {
+    let Some(rect) = reading::window(hwnd) else {
         return notice(hwnd, "无法打开双语对照窗口");
     };
-    if let Some((pid, send)) = existing {
+    if let Some((pid, send, position)) = existing {
         if activate {
             unsafe {
                 AllowSetForegroundWindow(pid);
             }
         }
-        if send.try_send(Update::Place(rect)).is_err() || send.try_send(Update::Focus(key)).is_err()
+        if send.try_send(Update::Place(rect)).is_err()
+            || send.try_send(Update::Focus(key, position)).is_err()
         {
             return notice(hwnd, "双语对照窗口暂时忙碌");
         }
     } else {
-        let Some(start) = CANVASES.with_borrow(|all| {
+        let Some((resume, items)) = CANVASES.with_borrow(|all| {
             let c = all.get(&hwnd)?;
             let t = c.editor.recognition.translated.as_ref()?;
-            Some(Update::Open {
-                owner: hwnd as usize,
-                activate,
-                resume: c.editor.recognition.position,
-                rect,
-                active: key,
-                items: t.paragraphs.iter().map(|p| row(c, p)).collect(),
-            })
+            Some((
+                reading::resume_position(c, key, paragraph.is_some()),
+                t.paragraphs.iter().map(|p| row(c, p)).collect(),
+            ))
         }) else {
             return;
         };
-        let Ok(session) = Session::spawn(unsafe { GetWindow(hwnd, GW_OWNER) }, start) else {
-            if !previous {
-                reading::restore(hwnd)
-            }
+        let Ok(snapshot) = snapshot::capture(hwnd) else {
+            return notice(hwnd, "原图显示失败");
+        };
+        let Ok(session) = Session::spawn(unsafe { GetWindow(hwnd, GW_OWNER) }, |child| {
+            Ok(Update::Open {
+                owner: hwnd as usize,
+                image: snapshot.share(child)?,
+                activate,
+                resume,
+                rect,
+                active: key,
+                items,
+            })
+        }) else {
             return notice(hwnd, "无法打开双语对照窗口");
         };
         update(hwnd, |c| {
@@ -199,26 +208,19 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
         v.manual_mode |= activate;
         v.mode = DisplayMode::Compare;
     });
-    focus(hwnd, active, paragraph.is_some() || !previous);
+    focus(hwnd, active);
 }
 
-fn focus(hwnd: HWND, active: usize, reveal: bool) {
+fn focus(hwnd: HWND, active: usize) {
     update(hwnd, |c| {
         let v = &mut c.editor.recognition;
         if v.mode != DisplayMode::Compare {
             return;
         }
         if let Some(t) = &mut v.translated
-            && let Some(p) = t.paragraphs.get(active)
+            && active < t.paragraphs.len()
         {
             t.active = Some(active);
-            if reveal
-                && p.bounds.w > 0
-                && p.bounds.h > 0
-                && let Some(view) = &mut c.editor.pin.long
-            {
-                view.reveal(c.screen, c.selection, p.bounds);
-            }
         }
     });
     unsafe {
@@ -233,39 +235,144 @@ pub(super) fn scroll(hwnd: HWND, index: usize) {
         v.review.as_ref()?.send.try_send(Update::Scroll(key)).ok()
     });
     if sent.is_some() {
-        focus(hwnd, index, false)
+        focus(hwnd, index)
     }
 }
 
-pub(super) fn moved(hwnd: HWND, rect: [i32; 4]) {
-    CANVASES.with_borrow(|all| {
-        if let Some(v) = all.get(&hwnd).map(|c| &c.editor.recognition)
-            && v.mode == DisplayMode::Compare
-            && let Some(s) = &v.review
-        {
-            let _ = s.send.try_send(Update::Place(rect));
+fn belongs_to_child(window: HWND, child: &UiChild) -> bool {
+    let mut pid = 0;
+    unsafe {
+        !window.is_null()
+            && !child.exited()
+            && GetWindowThreadProcessId(window, &mut pid) != 0
+            && pid == child.id()
+            && GetAncestor(window, GA_ROOT) == window
+    }
+}
+
+impl View {
+    pub(in crate::surface) fn review_window(&self) -> Option<HWND> {
+        let s = self.review.as_ref()?;
+        let hwnd = s.presented?;
+        (self.mode == DisplayMode::Compare && belongs_to_child(hwnd, &s.child)).then_some(hwnd)
+    }
+}
+
+fn batch_hidden(hwnd: HWND) -> bool {
+    CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.pin.batch_hidden))
+}
+
+fn ready(hwnd: HWND, window: HWND) {
+    let pending = CANVASES.with_borrow(|all| {
+        let v = &all.get(&hwnd)?.editor.recognition;
+        let s = v.review.as_ref()?;
+        (v.mode == DisplayMode::Compare && s.presented.is_none())
+            .then_some(v.visible && belongs_to_child(window, &s.child))
+    });
+    let Some(valid) = pending else { return };
+    let hidden = batch_hidden(hwnd);
+    if !valid
+        || session::hidden(hwnd)
+        || unsafe { (!hidden && IsWindowVisible(hwnd) == 0) || IsWindowVisible(window) == 0 }
+    {
+        return close(hwnd);
+    }
+    // ShowWindow can dispatch nested messages. Do not hold a canvas borrow.
+    update(hwnd, |c| {
+        if let Some(s) = &mut c.editor.recognition.review {
+            s.presented = Some(window);
         }
     });
+    unsafe {
+        if hidden {
+            ShowWindowAsync(window, SW_HIDE);
+        } else {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn reveal_pin(hwnd: HWND) {
+    if !session::hidden(hwnd) && !batch_hidden(hwnd) && pin::interactive_id(hwnd).is_some() {
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNA);
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    }
+}
+
+fn return_to_pin(
+    hwnd: HWND,
+    original: bool,
+    position: ReadingPosition,
+    rect: [i32; 4],
+    draft: bool,
+) {
+    let mut window = None;
+    let mut keep = None;
+    update(hwnd, |c| {
+        let v = &mut c.editor.recognition;
+        if v.mode != DisplayMode::Compare {
+            return;
+        }
+        let Some(s) = &mut v.review else { return };
+        window = s.presented.take();
+        v.position = Some(position);
+        v.manual_mode = true;
+        v.show_translation = true;
+        v.mode = if original {
+            DisplayMode::Image
+        } else {
+            DisplayMode::Overlay
+        };
+        if let Some(t) = &mut v.translated {
+            t.active = t
+                .paragraphs
+                .iter()
+                .position(|p| p.lines.first() == Some(&position.active));
+        }
+        keep = Some(draft && s.send.try_send(Update::Hide).is_ok());
+    });
+    if let Some(reader) = window {
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(reader) };
+        reading::resume_pin(hwnd, rect, dpi as i32, position);
+        reveal_pin(hwnd);
+    }
+    if keep == Some(false) {
+        close(hwnd)
+    }
 }
 
 pub(super) fn hide(hwnd: HWND) {
     let mut failed = false;
+    let mut reveal = false;
     update(hwnd, |c| {
         let v = &mut c.editor.recognition;
         if v.mode == DisplayMode::Compare {
             v.mode = DisplayMode::Overlay;
-            failed = v
-                .review
-                .as_ref()
-                .is_some_and(|s| s.send.try_send(Update::Hide).is_err());
+            if let Some(s) = &mut v.review {
+                reveal = s.presented.take().is_some();
+                failed = s.send.try_send(Update::Hide).is_err();
+            }
         }
     });
     if failed {
         close(hwnd)
     }
+    if reveal {
+        reveal_pin(hwnd)
+    }
 }
 
 pub(super) fn close(hwnd: HWND) {
+    release(hwnd, true)
+}
+
+pub(super) fn detach(hwnd: HWND) {
+    release(hwnd, false)
+}
+
+fn release(hwnd: HWND, restore: bool) {
     let mut child = None;
     update(hwnd, |c| {
         let view = &mut c.editor.recognition;
@@ -274,7 +381,11 @@ pub(super) fn close(hwnd: HWND) {
             view.mode = DisplayMode::Overlay
         }
     });
+    let reveal = restore && child.as_ref().is_some_and(|s| s.presented.is_some());
     drop(child);
+    if reveal {
+        reveal_pin(hwnd);
+    }
     unsafe {
         InvalidateRect(hwnd, null_mut(), 0);
     }
@@ -377,11 +488,26 @@ pub(super) fn poll() {
             close(hwnd);
             continue;
         };
-        if pin::interactive_id(hwnd) != Some(id) {
-            close(hwnd);
+        if pin::interactive_id(hwnd) != Some(id) && !matches!(request, Request::Hidden(_)) {
+            // A click-through pin cannot accept new commands. Its parked
+            // reader still owns the draft until the pin is interactive.
+            hide(hwnd);
             continue;
         }
         let key = match &request {
+            Request::Ready(window) => {
+                ready(hwnd, *window as HWND);
+                continue;
+            }
+            Request::Return {
+                original,
+                position,
+                rect,
+                draft,
+            } => {
+                return_to_pin(hwnd, *original, *position, *rect, *draft);
+                continue;
+            }
             Request::Hidden(position) => {
                 let mut hidden = false;
                 update(hwnd, |c| {
@@ -402,11 +528,7 @@ pub(super) fn poll() {
                 }
                 continue;
             }
-            Request::Focus(i)
-            | Request::Scroll(i)
-            | Request::Restore(i)
-            | Request::Edit(i, _)
-            | Request::Retry(i) => *i,
+            Request::Restore(i) | Request::Edit(i, _) | Request::Retry(i) => *i,
         };
         // Requests may be queued across a supplemental scan. Resolve by the
         // immutable first OCR line, never by a stale visual row number.
@@ -423,8 +545,10 @@ pub(super) fn poll() {
             continue;
         };
         match request {
-            Request::Hidden(_) | Request::RetryMissing => unreachable!(),
-            Request::Focus(_) | Request::Scroll(_) => focus(hwnd, index, true),
+            Request::Hidden(_)
+            | Request::Ready(_)
+            | Request::Return { .. }
+            | Request::RetryMissing => unreachable!(),
             Request::Edit(_, value) => revise(hwnd, index, Some(value)),
             Request::Restore(_) => revise(hwnd, index, None),
             Request::Retry(_) => {

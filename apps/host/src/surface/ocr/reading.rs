@@ -1,6 +1,7 @@
-//! Coordinate the pin viewport and its optional text-only GPUI companion.
-//! Only the viewport changes. Recognition, copy and save keep source pixels.
+//! The pin and comparison window are alternative presentations of the same
+//! source. Only transfer geometry when switching between them.
 use super::*;
+use crate::comparison::ReadingPosition;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,27 +104,51 @@ fn scaled(value: i32, numerator: i32, denominator: i32) -> i32 {
     .clamp(0, i64::from(i32::MAX)) as i32
 }
 
-struct Pair {
+struct Viewport {
     pin: Area,
-    text: [i32; 4],
     image: Area,
 }
 
-fn layout(work: RECT, dpi: i32, anchor: Area, src: Area, prev: Area, scale: Scale) -> Pair {
+fn window_bounds(work: RECT, dpi: i32, anchor: Area, size: Option<[i32; 2]>) -> [i32; 4] {
+    let [width, height] = size.unwrap_or([1080, 790]);
+    let w = scaled(width.max(350), dpi, 96).min((work.right - work.left).max(1));
+    let h = scaled(height.max(500), dpi, 96).min((work.bottom - work.top).max(1));
+    let x = anchor.x.clamp(work.left, (work.right - w).max(work.left));
+    let y = anchor.y.clamp(work.top, (work.bottom - h).max(work.top));
+    [x, y, x + w, y + h]
+}
+
+/// Opening a comparison must not resize the pin or move it to make room
+/// for a second top-level window. It stays usable until the first frame.
+pub(super) fn window(hwnd: HWND) -> Option<[i32; 4]> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let dpi = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        GetDpiForWindow(hwnd).max(96) as i32
+    };
+    CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        Some(window_bounds(
+            info.rcWork,
+            dpi,
+            c.screen,
+            c.editor.recognition.review_size,
+        ))
+    })
+}
+
+fn layout(work: RECT, dpi: i32, anchor: Area, src: Area, prev: Area, scale: Scale) -> Viewport {
     let px = |v| scaled(v, dpi, 96);
     let width = (work.right - work.left).max(1);
     let height = (work.bottom - work.top).max(1);
-    let gap = px(8).min(width / 8).min(height / 8);
-    let stack = width < px(740);
-    let room_w = if stack { width } else { (width - gap) / 2 }
-        .max(1)
-        .min(px(620));
-    let room_h = if stack {
-        ((height - gap) / 2).min(height - gap - px(280)).max(1)
-    } else {
-        height
-    }
-    .min(px(860));
+    let room_w = width.min(px(620));
+    let room_h = height.min(px(860));
     let (num, den) = match scale {
         Scale::Percent(n) => (n, 100),
         Scale::Whole
@@ -137,37 +162,16 @@ fn layout(work: RECT, dpi: i32, anchor: Area, src: Area, prev: Area, scale: Scal
     let h = scaled(src.h, num, den).max(1);
     let pw = w.min(room_w);
     let ph = h.min(room_h);
-    let tw = if stack {
-        pw.max(px(420)).min(width)
-    } else {
-        pw.clamp(px(370), px(540)).min(width - pw - gap)
-    }
-    .max(1);
-    let th = if stack {
-        (height - ph - gap).min(px(560))
-    } else {
-        ph.max(px(460)).min(height)
-    }
-    .max(1);
-    let whole_w = if stack { pw.max(tw) } else { pw + gap + tw };
-    let whole_h = if stack { ph + gap + th } else { ph.max(th) };
-    let x = anchor
-        .x
-        .clamp(work.left, (work.right - whole_w).max(work.left));
-    let y = anchor
-        .y
-        .clamp(work.top, (work.bottom - whole_h).max(work.top));
-    let tx = if stack { x } else { x + pw + gap };
-    let ty = if stack { y + ph + gap } else { y };
+    let x = anchor.x.clamp(work.left, (work.right - pw).max(work.left));
+    let y = anchor.y.clamp(work.top, (work.bottom - ph).max(work.top));
     let image = Area {
         x: -scaled(-prev.x, w, prev.w).min(w - pw),
         y: -scaled(-prev.y, h, prev.h).min(h - ph),
         w,
         h,
     };
-    Pair {
+    Viewport {
         pin: Area { x, y, w: pw, h: ph },
-        text: [tx, ty, tx + tw, ty + th],
         image,
     }
 }
@@ -186,7 +190,12 @@ fn place(hwnd: HWND, a: Area) -> bool {
     }
 }
 
-pub(super) fn arrange(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) -> Option<[i32; 4]> {
+fn arrange(
+    hwnd: HWND,
+    suggested: Option<RECT>,
+    scale: Option<i32>,
+    returning: Option<(ReadingPosition, i32)>,
+) -> Option<()> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -199,7 +208,7 @@ pub(super) fn arrange(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) -
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             return None;
         }
-        GetDpiForWindow(hwnd).max(96) as i32
+        returning.map_or_else(|| GetDpiForWindow(hwnd).max(96) as i32, |(_, dpi)| dpi)
     };
     let (id, old, pair) = CANVASES.with_borrow_mut(|all| {
         let c = all.get_mut(&hwnd)?;
@@ -211,7 +220,10 @@ pub(super) fn arrange(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) -
             c.editor.pin.long.as_deref().copied(),
             c.editor.recognition.reader.as_deref().copied(),
         );
-        let prev = c.pin_view();
+        let prev = returning.map_or_else(
+            || c.pin_view(),
+            |(position, _)| source_origin(c.selection, position.origin),
+        );
         let v = &mut c.editor.recognition;
         let reader = v.reader.get_or_insert_with(|| {
             Box::new(Reader {
@@ -232,7 +244,7 @@ pub(super) fn arrange(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) -
             reader.scale = match value {
                 -1 => Scale::Whole,
                 0 => Scale::Width,
-                x => Scale::Percent(x.clamp(10, 400)),
+                x => Scale::Percent(x.clamp(1, 400)),
             };
         }
         let anchor = suggested.map_or(c.screen, |r| Area {
@@ -240,15 +252,20 @@ pub(super) fn arrange(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) -
             y: r.top,
             ..c.screen
         });
-        let pair = layout(info.rcWork, dpi, anchor, c.selection, prev, reader.scale);
-        c.screen = pair.pin;
-        c.editor.pin.long = Some(Box::new(long_view::View::reader(
-            pair.image,
-            pair.pin,
-            old.1.as_ref(),
-            dpi,
-        )));
-        Some((c.editor.pin.id, old, pair))
+        let viewport = layout(info.rcWork, dpi, anchor, c.selection, prev, reader.scale);
+        c.screen = viewport.pin;
+        let mut view = long_view::View::reader(viewport.image, viewport.pin, old.1.as_ref(), dpi);
+        // A tall or wide source may fit the maximized reader but extend
+        // outside the smaller pin. Keep the selected passage reachable.
+        if returning.is_some()
+            && let Some(t) = v.translated.as_ref()
+            && let Some(p) = t.active.and_then(|i| t.paragraphs.get(i))
+            && outside(&viewport, c.selection, p.bounds)
+        {
+            view.reveal(viewport.pin, c.selection, p.bounds);
+        }
+        c.editor.pin.long = Some(Box::new(view));
+        Some((c.editor.pin.id, old, viewport))
     })?;
     let placed = pair.pin == old.0 || place(hwnd, pair.pin);
     update(hwnd, |c| {
@@ -266,7 +283,79 @@ pub(super) fn arrange(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) -
     unsafe {
         InvalidateRect(hwnd, null_mut(), 0);
     }
-    (placed && pin::interactive_id(hwnd) == Some(id)).then_some(pair.text)
+    (placed && pin::interactive_id(hwnd) == Some(id)).then_some(())
+}
+
+fn outside(viewport: &Viewport, src: Area, rect: Area) -> bool {
+    if rect.w <= 0 || rect.h <= 0 {
+        return false;
+    }
+    let image = viewport.image;
+    let left = scaled(rect.x, image.w, src.w) + image.x;
+    let top = scaled(rect.y, image.h, src.h) + image.y;
+    left >= viewport.pin.w
+        || top >= viewport.pin.h
+        || left + scaled(rect.w, image.w, src.w) <= 0
+        || top + scaled(rect.h, image.h, src.h) <= 0
+}
+
+fn source_origin(source: Area, origin: [f32; 2]) -> Area {
+    Area {
+        x: -(origin[0].round() as i32).clamp(0, source.w),
+        y: -(origin[1].round() as i32).clamp(0, source.h),
+        ..source
+    }
+}
+
+pub(super) fn resume_position(c: &Canvas, key: usize, explicit: bool) -> Option<ReadingPosition> {
+    let v = &c.editor.recognition;
+    let mut pos = v.position?;
+    // A click on an overflow paragraph is an explicit jump, not a request
+    // to restore the previously scrolled paragraph with the same id.
+    if explicit || pos.active != key {
+        // Force a fresh reveal in both panes without discarding text size,
+        // panel split or zoom. OCR line IDs are strictly below 2048.
+        pos.first = usize::MAX;
+    }
+    Some(pos)
+}
+
+fn remember_viewport(c: &mut Canvas) {
+    let image = c.pin_view();
+    let v = &mut c.editor.recognition;
+    let (Some(reader), Some(position)) = (&v.reader, &mut v.position) else {
+        return;
+    };
+    position.zoom = match reader.scale {
+        Scale::Width => 0,
+        Scale::Whole => -1,
+        Scale::Percent(z) => z,
+    };
+    position.origin = [
+        scaled(-image.x, c.selection.w, image.w) as f32,
+        scaled(-image.y, c.selection.h, image.h) as f32,
+    ];
+}
+
+pub(super) fn resume_pin(hwnd: HWND, rect: [i32; 4], dpi: i32, position: ReadingPosition) {
+    let [left, top, right, bottom] = rect;
+    let Some(w) = right.checked_sub(left).filter(|n| (1..=131072).contains(n)) else {
+        return;
+    };
+    let Some(h) = bottom.checked_sub(top).filter(|n| (1..=131072).contains(n)) else {
+        return;
+    };
+    let rect = RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let dpi = dpi.clamp(96, 960);
+    update(hwnd, |c| {
+        c.editor.recognition.review_size = Some([scaled(w, 96, dpi), scaled(h, 96, dpi)]);
+    });
+    let _ = arrange(hwnd, Some(rect), Some(position.zoom), Some((position, dpi)));
 }
 
 pub(super) fn restore(hwnd: HWND) {
@@ -298,8 +387,7 @@ pub(super) fn restore(hwnd: HWND) {
 }
 
 fn resize(hwnd: HWND, suggested: Option<RECT>, scale: Option<i32>) {
-    if let Some(rect) = arrange(hwnd, suggested, scale) {
-        review::moved(hwnd, rect);
+    if arrange(hwnd, suggested, scale, None).is_some() {
         scrolled(hwnd);
     }
 }
@@ -386,6 +474,7 @@ pub(super) fn scale_menu(hwnd: HWND) {
 }
 
 pub(in crate::surface) fn scrolled(hwnd: HWND) {
+    update(hwnd, remember_viewport);
     let index = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let v = &c.editor.recognition;
@@ -595,7 +684,75 @@ mod tests {
     }
 
     #[test]
-    fn pairs_fit_work_areas_with_negative_origins_and_dpi() {
+    fn returning_from_maximized_preserves_source_pixels_and_keeps_a_visible_anchor() {
+        let work = RECT {
+            left: -1920,
+            top: -120,
+            right: 0,
+            bottom: 960,
+        };
+        let src = Area {
+            x: 0,
+            y: 0,
+            w: 1024,
+            h: 20_000,
+        };
+        let prev = source_origin(src, [154., 5432.]);
+        let p = layout(work, 96, src, src, prev, Scale::Percent(100));
+        assert_eq!((p.image.x, p.image.y), (-154, -5432));
+        assert!(!outside(
+            &p,
+            src,
+            Area {
+                x: 145,
+                y: 5200,
+                w: 500,
+                h: 400
+            }
+        ));
+        assert!(outside(
+            &p,
+            src,
+            Area {
+                x: 145,
+                y: 7200,
+                w: 500,
+                h: 400
+            }
+        ));
+        assert!(!outside(&p, src, Area::default()));
+        let clipped = source_origin(src, [-200., f32::MAX]);
+        let bottom = layout(work, 96, src, src, clipped, Scale::Percent(100));
+        assert_eq!((bottom.image.x, bottom.image.y), (0, bottom.pin.h - src.h));
+    }
+
+    #[test]
+    fn single_reader_remembers_logical_size_and_clamps_after_display_removal() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let pin = Area {
+            x: -1620,
+            y: -99,
+            w: 900,
+            h: 1350,
+        };
+        assert_eq!(window_bounds(work, 96, pin, None), [0, 0, 1080, 790]);
+        assert_eq!(
+            window_bounds(work, 144, pin, Some([800, 620])),
+            [0, 0, 1200, 930]
+        );
+        assert_eq!(
+            window_bounds(work, 192, pin, Some([1600, 900])),
+            [0, 0, 1920, 1040]
+        );
+    }
+
+    #[test]
+    fn pin_and_single_window_fit_negative_origins_and_dpi() {
         for (width, height, dpi) in [
             (1920, 1040, 96),
             (1280, 680, 144),
@@ -619,9 +776,12 @@ mod tests {
                 ] {
                     let pair = layout(work, dpi, src, src, src, scale);
                     let a = pair.pin;
-                    let [l, t, r, b] = pair.text;
-                    assert!(a.x >= work.left && a.y >= work.top && r <= 0 && b <= 0);
-                    assert!(l >= a.x + a.w || t >= a.y + a.h);
+                    let [l, t, r, b] = window_bounds(work, dpi, src, None);
+                    assert!(l >= work.left && t >= work.top && r <= 0 && b <= 0);
+                    assert!(r > l && b > t);
+                    assert!(
+                        a.x >= work.left && a.y >= work.top && a.x + a.w <= 0 && a.y + a.h <= 0
+                    );
                     assert!(a.w <= pair.image.w && a.h <= pair.image.h);
                     if scale == Scale::Whole {
                         assert_eq!((a.w, a.h), (pair.image.w, pair.image.h))

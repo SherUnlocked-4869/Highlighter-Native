@@ -13,7 +13,7 @@ pub(super) struct Info {
     opacity: u8,
     wheel: i32,
     pub(super) badge: HWND,
-    batch_hidden: bool,
+    pub(super) batch_hidden: bool,
     frame: Option<frame::Shape>,
 }
 
@@ -66,7 +66,25 @@ pub(crate) fn toggle_pins(host: HWND) {
                 })
             })
         };
-        if !current() || !owned(hwnd) || session::hidden(hwnd) || visible(hwnd) == show {
+        if !current() || !owned(hwnd) || session::hidden(hwnd) {
+            continue;
+        }
+        // The visible surface may now be the single review window. Leave
+        // its source pin hidden, including while the asynchronous show is
+        // still queued on the reader thread.
+        let reader = CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.recognition.review_window());
+        if let Some(reader) = reader {
+            if hidden == show {
+                let command = if show { SW_SHOWNA } else { SW_HIDE };
+                if unsafe { ShowWindowAsync(reader, command) } != 0 {
+                    update(hwnd, |c| c.editor.pin.batch_hidden = !show);
+                } else {
+                    crate::tools::surface_notice("部分贴图未能切换显示状态");
+                }
+            }
+            continue;
+        }
+        if visible(hwnd) == show {
             continue;
         }
         if show {
@@ -503,7 +521,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
         if let Some(mode) = result {
             update(hwnd, |c| c.pass = mode);
             if mode == Mode::Through {
-                ocr::close_text(hwnd);
+                ocr::suspend_text(hwnd);
                 badge::show(hwnd);
             } else {
                 badge::hide(hwnd);

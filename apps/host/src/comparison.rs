@@ -60,7 +60,7 @@ pub enum Update {
         active: usize,
         items: Vec<Row>,
     },
-    Focus(usize),
+    Focus(usize, Option<ReadingPosition>),
     Scroll(usize),
     Place([i32; 4]),
     Hide,

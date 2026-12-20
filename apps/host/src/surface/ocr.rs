@@ -1,5 +1,5 @@
 //! One on-demand local OCR job. The host receives only a wake-up message.
-//! Geometry stays bound to the pin. Its optional review child receives text only.
+//! The native pin retains the DIB while a comparison window displays a read-only snapshot.
 use super::*;
 use std::sync::mpsc::{self, Receiver};
 mod marks;
@@ -8,6 +8,7 @@ mod paragraphs;
 mod reading;
 mod review;
 mod scan;
+mod snapshot;
 mod translate;
 use crate::local_ocr::Image;
 use reading::translation_ready;
@@ -77,6 +78,7 @@ pub(super) struct View {
     peek: Option<std::time::Instant>,
     reader: Option<Box<reading::Reader>>,
     position: Option<crate::comparison::ReadingPosition>,
+    review_size: Option<[i32; 2]>,
     manual_mode: bool,
     result: Option<ResultText>,
     translated: Option<paragraphs::Translation>,
@@ -776,12 +778,19 @@ pub(super) fn detach(hwnd: HWND) {
             *slot = None;
         }
     });
-    review::close(hwnd);
+    review::detach(hwnd);
     translate::cancel(hwnd);
 }
 
 pub(super) fn close_text(hwnd: HWND) {
     review::close(hwnd);
+    close_plain(hwnd);
+}
+
+// Click-through changes input handling, not the contents of this pin.
+// A parked editor can own the only copy of an unsaved draft.
+pub(super) fn suspend_text(hwnd: HWND) {
+    review::hide(hwnd);
     close_plain(hwnd);
 }
 
