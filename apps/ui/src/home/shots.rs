@@ -1,5 +1,5 @@
 //! The history page exists only while the user is on it. The virtual list
-//! reads thumbnail tiles for visible rows, never decodes originals at startup.
+//! reads sidecars first, then improves visible tiles once scrolling settles.
 use super::*;
 use gpui::{RenderImage, WeakEntity};
 use highlighter_host::{
@@ -13,6 +13,8 @@ use std::{
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod index;
+mod peek;
+mod thumbnails;
 mod view;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
@@ -60,10 +62,7 @@ pub(super) struct Gallery {
     filter: Option<String>,
     filters: filter_popup::Picker,
     tag: Option<(String, Field)>,
-    thumbs: VecDeque<(u64, Option<Tile>)>,
-    queue: VecDeque<Item>,
-    reading: bool,
-    resizing: bool,
+    thumbs: thumbnails::Thumbnails,
     loading: bool,
     refresh_pending: bool,
     force_refresh: bool,
@@ -149,6 +148,14 @@ impl Gallery {
             }
         })
         .detach();
+        cx.observe_window_visibility(w, |this, visibility, _, cx| {
+            if visibility.is_visible() {
+                cx.notify();
+            } else {
+                this.thumbs.pause();
+            }
+        })
+        .detach();
         updates::listen(
             w,
             highlighter_host::image_pin::HISTORY_CHANGED,
@@ -160,11 +167,8 @@ impl Gallery {
         );
         cx.on_release(|this, cx| {
             this.index.cancel_search();
-            for (_, t) in this.thumbs.drain(..) {
-                if let Some(t) = t {
-                    cx.drop_image(t, None);
-                }
-            }
+            this.thumbs.pause();
+            this.thumbs.retain(|_| false, cx);
             if let Some(p) = this.preview.take() {
                 cx.drop_image(p.image, None);
             }
@@ -187,10 +191,7 @@ impl Gallery {
             filter: None,
             filters: filter_popup::Picker::new(w, cx),
             tag: None,
-            thumbs: VecDeque::new(),
-            queue: VecDeque::new(),
-            reading: false,
-            resizing: false,
+            thumbs: Default::default(),
             loading: false,
             refresh_pending: false,
             force_refresh: false,
@@ -269,15 +270,7 @@ impl Gallery {
                         this.selected.retain(|id| documents.contains(id.as_str()));
                         this.tag.take_if(|(id, _)| !documents.contains(id.as_str()));
                         let keep: HashSet<_> = items.iter().map(Item::thumbnail_token).collect();
-                        this.thumbs.retain_mut(|(id, t)| {
-                            if keep.contains(id) {
-                                return true;
-                            }
-                            if let Some(t) = t.take() {
-                                cx.drop_image(t, None);
-                            }
-                            false
-                        });
+                        this.thumbs.retain(|id| keep.contains(&id), cx);
                         this.items = items;
                         this.search_ocr(cx);
                         this.filter_items(false);
@@ -347,7 +340,7 @@ impl Gallery {
             })
             .map(|(i, _)| i)
             .collect();
-        self.queue.clear();
+        self.thumbs.pause();
         self.layout(!reset);
     }
     fn shown(&self) -> &[usize] {
@@ -360,60 +353,6 @@ impl Gallery {
         if keep && old.item_ix < n {
             self.list.scroll_to(old);
         }
-    }
-    fn request(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
-        if self.resizing {
-            return;
-        }
-        for item in items {
-            if self.queue.len() < 32
-                && !self.queue.iter().any(|i| i.thumbnail_token() == item.thumbnail_token())
-                && !self.thumbs.iter().any(|(id, _)| *id == item.thumbnail_token())
-            {
-                self.queue.push_back(item);
-            }
-        }
-        if self.reading || self.queue.is_empty() {
-            return;
-        }
-        self.reading = true;
-        let batch = self
-            .queue
-            .drain(..self.queue.len().min(6))
-            .collect::<Vec<_>>();
-        cx.spawn(async move |this, cx| {
-            let images = cx
-                .background_spawn(async move {
-                    batch
-                        .into_iter()
-                        .map(|item| {
-                            let data = item
-                                .thumbnail()
-                                .and_then(|(w, h, data)| image::RgbaImage::from_raw(w, h, data));
-                            (item.thumbnail_token(), data)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.reading = false;
-                for (id, data) in images {
-                    if this.items.iter().any(|item| item.thumbnail_token() == id)
-                        && !this.thumbs.iter().any(|(key, _)| *key == id)
-                    {
-                        this.thumbs.push_back((id, data.map(tile)));
-                    }
-                }
-                while this.thumbs.len() > 48 {
-                    if let Some((_, Some(image))) = this.thumbs.pop_front() {
-                        cx.drop_image(image, None);
-                    }
-                }
-                this.request(Vec::new(), cx);
-                cx.notify();
-            });
-        })
-        .detach();
     }
     fn change_tags(&mut self, index: usize, tags: Vec<String>, cx: &mut Context<Self>) {
         let item = &mut self.items[index];

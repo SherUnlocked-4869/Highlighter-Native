@@ -18,18 +18,20 @@ fn handler(
     }
 }
 impl Gallery {
-    fn card(&self, i: usize, owner: &WeakEntity<Self>) -> Div {
+    fn card(&self, i: usize, owner: &WeakEntity<Self>, dpi: f32) -> Div {
         let item = &self.items[i];
         let checked = self.selected.contains(item.document_id());
-        let thumb = self.thumbs.iter().find(|(id, _)| *id == item.thumbnail_token());
+        let token = item.thumbnail_token();
+        let thumb = self.thumbs.get(token);
+        let gallery = owner.clone();
         let pending = self.index.queued(item);
         let failed = item.ocr == gallery::Ocr::Failed && !pending;
         let image = div()
-            .id(("capture-preview", i))
+            .id(("capture-preview", token))
             .relative()
             .role(Role::Button)
             .aria_label(tr("预览原图"))
-            .h(px(158.))
+            .h(px(thumbnails::HEIGHT))
             .w_full()
             .bg(rgb(0xeaf0f6))
             .overflow_hidden()
@@ -37,10 +39,16 @@ impl Gallery {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when_some(thumb, |v, (_, image)| match image {
+            .when(!self.busy && self.preview.is_none() && thumb.is_some_and(Option::is_some), |v| {
+                v.tooltip_show_delay(std::time::Duration::from_millis(650))
+                    .tooltip(move |w, cx| peek::show(&gallery, i, token, w, cx))
+            })
+            .when_some(thumb, |v, image| match image {
                 Some(t) => v.child(
                     gpui::img(t.clone())
                         .size_full()
+                        .max_w(px(item.width as f32 / dpi))
+                        .max_h(px(item.height as f32 / dpi))
                         .object_fit(gpui::ObjectFit::Contain),
                 ),
                 None => v.child(note("点击查看原图")),
@@ -245,12 +253,12 @@ impl Gallery {
                     .on_click(handler(owner, item, Action::Select)),
             )
     }
-    fn line(&self, n: usize, owner: &WeakEntity<Self>, needed: &mut Vec<Item>,
+    fn line(&self, n: usize, owner: &WeakEntity<Self>,
         w: &Window, cx: &App) -> Div {
-        let mut row = div().w_full().flex().gap(px(16.)).pb(px(16.));
+        let mut row = div().w_full().flex().gap(px(thumbnails::GAP)).pb(px(16.));
         for k in 0..self.cols {
             if let Some(&i) = self.shown().get(n * self.cols + k) {
-                let card = self.card(i, owner);
+                let card = self.card(i, owner, w.scale_factor());
                 let pos = n * self.cols + k;
                 if let Some((id, at)) = &self.departing && self.items[i].document_id() == id.as_str() {
                     let t = at.elapsed().as_secs_f32() / 0.09;
@@ -265,9 +273,6 @@ impl Gallery {
                 } else {
                     row.child(card)
                 };
-                if !self.resizing && !self.thumbs.iter().any(|(key, _)| *key == self.items[i].thumbnail_token()) {
-                    needed.push(self.items[i].clone());
-                }
             } else {
                 row = row.child(div().flex_1())
             }
@@ -462,12 +467,16 @@ impl Render for Gallery {
             self.refresh(false, cx);
         }
         let resizing = crate::window_frame::resizing(w);
-        if resizing && !self.resizing {
-            // Rows in this queue belong to the previous viewport. After
-            // release the visible rows request exactly the missing tiles.
-            self.queue.clear();
+        if !w.is_visible() || resizing || self.busy || self.preview.is_some() || self.rows.is_empty() {
+            self.thumbs.pause();
+        } else {
+            // ListState has the current row measurements after this layout pass.
+            let owner = cx.weak_entity();
+            let dpi = w.scale_factor();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |view, cx| view.request_visible(dpi, cx));
+            });
         }
-        self.resizing = resizing;
         // Cards flex with the live viewport. Regroup them once on release
         // so crossing several column thresholds cannot repeatedly round the
         // anchor down to an earlier item or reset a partly scrolled row.
@@ -727,16 +736,7 @@ impl Render for Gallery {
                                 let Some(gallery) = owner.upgrade() else {
                                     return div().into_any_element();
                                 };
-                                let view = gallery.read(cx);
-                                let mut needed = vec![];
-                                let line = view.line(n, &owner, &mut needed, w, cx);
-                                if !needed.is_empty() {
-                                    let target = owner.clone();
-                                    cx.defer(move |cx| {
-                                        let _ = target.update(cx, |g, cx| g.request(needed, cx));
-                                    });
-                                }
-                                line.into_any_element()
+                                gallery.read(cx).line(n, &owner, w, cx).into_any_element()
                             })
                             .size_full(),
                         )
