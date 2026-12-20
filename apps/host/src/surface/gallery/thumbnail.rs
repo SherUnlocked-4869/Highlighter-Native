@@ -158,16 +158,22 @@ impl ThumbnailBuilder {
     }
 }
 
+fn card_bounds(max_width: u32, max_height: u32) -> (u32, u32) {
+    (max_width.min(960), max_height.min(480))
+}
+
 impl Item {
-    /// Only the on-demand grid tile is persisted. Leave legacy sidecars alone.
-    pub fn scaled_thumbnail(
+    /// A first-paint lookup may validate PNG metadata but must never read
+    /// original pixels, fall back to a legacy sidecar or create a cache file.
+    pub fn cached_thumbnail(
         &self,
         max_width: u32,
         max_height: u32,
         cancelled: impl Fn() -> bool,
     ) -> Option<(u32, u32, Vec<u8>)> {
-        let (mw, mh) = (max_width.min(960), max_height.min(480));
-        if mw == 0 || mh == 0 || self.damaged || cancelled() {
+        let (mw, mh) = card_bounds(max_width, max_height);
+        if mw == 0 || mh == 0 || self.width == 0 || self.height == 0 || self.damaged || cancelled()
+        {
             return None;
         }
         let (w, h) = fit(
@@ -177,12 +183,31 @@ impl Item {
             mh as usize,
         );
         let (w, h) = (w as u32, h as u32);
-        if let Some(pixels) = cache::read(self, w, h, &cancelled) {
-            return Some((w, h, pixels));
-        }
+        Some((w, h, cache::read(self, w, h, &cancelled)?))
+    }
+
+    /// Generate a known miss once the viewport settles, without a second lookup.
+    pub fn generate_thumbnail(
+        &self,
+        max_width: u32,
+        max_height: u32,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let (mw, mh) = card_bounds(max_width, max_height);
         let mut tile = self.scaled_png(mw, mh, &cancelled)?;
-        let stored = cache::store(self, w, h, &mut tile.2, &cancelled).is_some();
+        let stored = cache::store(self, tile.0, tile.1, &mut tile.2, &cancelled).is_some();
         (!cancelled() && (stored || self.original().is_some())).then_some(tile)
+    }
+
+    /// Settled cards that haven't been checked yet can take either path.
+    pub fn scaled_thumbnail(
+        &self,
+        max_width: u32,
+        max_height: u32,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        self.cached_thumbnail(max_width, max_height, &cancelled)
+            .or_else(|| self.generate_thumbnail(max_width, max_height, cancelled))
     }
 
     pub fn preview_overview(

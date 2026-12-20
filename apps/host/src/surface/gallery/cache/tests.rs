@@ -29,6 +29,31 @@ fn list() -> Vec<Item> {
 }
 
 #[test]
+fn first_paint_miss_leaves_generation_and_sidecars_to_the_caller() {
+    let f = sample();
+    let file = path(&f.item);
+    let small = f.path.with_extension("thumb");
+    let sidecar = thumbnail(1, 1, &[1, 2, 3, 255], false, true);
+    fs::write(&small, &sidecar).unwrap();
+    assert!(f.item.thumbnail().is_some());
+    assert!(f.item.cached_thumbnail(8, 4, || false).is_none());
+    assert!(f.item.generate_thumbnail(8, 4, || true).is_none());
+    assert!(!file.parent().unwrap().exists());
+
+    let tile = f.item.generate_thumbnail(8, 4, || false).unwrap();
+    let original = stamp(&file).unwrap();
+    assert!(f.item.cached_thumbnail(8, 4, || true).is_none());
+    assert!(f.item.cached_thumbnail(4, 2, || false).is_none());
+    assert_eq!(f.item.cached_thumbnail(12, 4, || false).unwrap(), tile);
+    assert_eq!(stamp(&file).unwrap(), original);
+
+    fs::write(&file, b"invalid").unwrap();
+    assert!(f.item.cached_thumbnail(8, 4, || false).is_none());
+    assert_eq!(fs::read(&file).unwrap(), b"invalid");
+    assert_eq!(fs::read(small).unwrap(), sidecar);
+}
+
+#[test]
 fn reopening_needs_no_png_pixels_and_never_rewrites_a_hit() {
     let f = sample();
     assert!(!path(&f.item).exists());
@@ -45,6 +70,8 @@ fn reopening_needs_no_png_pixels_and_never_rewrites_a_hit() {
         .open(&f.path)
         .unwrap();
     assert!(reloaded.preview_overview(8, || false).is_none());
+    assert!(reloaded.generate_thumbnail(8, 4, || false).is_none());
+    assert_eq!(reloaded.cached_thumbnail(8, 4, || false).unwrap(), cold);
     assert_eq!(reloaded.scaled_thumbnail(8, 4, || false).unwrap(), cold);
     assert_eq!(stamp(&path(&f.item)).unwrap(), original);
     drop(lock);
@@ -92,6 +119,8 @@ fn invalid_entries_and_same_name_replacement_are_never_displayed() {
     fs::write(&f.path, &png).unwrap();
     let next = list().pop().unwrap();
     assert!(read(&next, 8, 4, &|| false).is_none());
+    assert!(next.cached_thumbnail(8, 4, || false).is_none());
+    assert!(f.item.cached_thumbnail(8, 4, || false).is_none());
     assert!(f.item.scaled_thumbnail(8, 4, || false).is_none());
     assert_ne!(next.scaled_thumbnail(8, 4, || false).unwrap(), good);
     assert!(!f.item.remove());
@@ -262,6 +291,70 @@ fn cache_name_collision_never_blocks_preview_or_deletion() {
     assert_eq!(fs::read(foreign).unwrap(), b"user file");
 }
 
+fn grid_pixels(w: usize, h: usize) -> Vec<u8> {
+    let mut pixels = vec![255; w * h * 4];
+    for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        if x % 96 == 4 || y % 28 == 2 || ((x / 100 + y / 28) % 5 <= 2 && x % 11 < 3 && y % 28 < 17)
+        {
+            *p = [18, 22, 29, 255];
+        }
+    }
+    pixels
+}
+
+#[test]
+#[ignore = "synthetic release timing, run separately"]
+fn first_view_cost() {
+    const COUNT: usize = 12;
+    let (w, h) = (1920, 1080);
+    let pixels = grid_pixels(w, h);
+    let small = thumbnail(w, h, &pixels, false, true);
+    let mut png = vec![];
+    save::encode_frame((w as u32, h as u32, &pixels), false, true, &mut png).unwrap();
+    drop(pixels);
+    let f = PngFixture::new(w as u32, h as u32, &png);
+    fs::write(f.path.with_extension("thumb"), &small).unwrap();
+    for i in 2..=COUNT {
+        let name = format!("HN1-{i:020}-20261220000000-region-{w}-{h}.png");
+        let file = f.path.with_file_name(name);
+        fs::write(&file, &png).unwrap();
+        fs::write(file.with_extension("thumb"), &small).unwrap();
+    }
+    let items = list();
+    assert_eq!(items.len(), COUNT);
+    for item in &items {
+        item.generate_thumbnail(456, 237, || false).unwrap();
+    }
+    // Compare the two file-read sequences only. No GPUI timers, paints or uploads.
+    let mut stats = [vec![], vec![]];
+    for n in 0..32 {
+        for pass in 0..2 {
+            let old = (pass + n) % 2 == 1;
+            let start = Instant::now();
+            if old {
+                for item in &items {
+                    std::hint::black_box(item.thumbnail().unwrap());
+                }
+            }
+            for item in &items {
+                std::hint::black_box(item.cached_thumbnail(456, 237, || false).unwrap());
+            }
+            if n >= 2 {
+                stats[usize::from(old)].push(start.elapsed().as_micros());
+            }
+        }
+    }
+    for (label, mut us) in ["cache first", "sidecars then cache"]
+        .into_iter()
+        .zip(stats)
+    {
+        us.sort_unstable();
+        eprintln!("{label}: {COUNT} tiles, us p50={} p95={}", us[14], us[28]);
+    }
+    eprintln!("sidecar bytes avoided: {}", small.len() * COUNT);
+}
+
 #[test]
 #[ignore = "synthetic release timing, run separately"]
 fn tile_reopen_cost() {
@@ -289,16 +382,7 @@ fn tile_reopen_cost() {
         (ticks(kernel) + ticks(user)) / 10
     }
     for (w, h) in [(1920, 1080), (3840, 2160)] {
-        let mut pixels = vec![255; (w * h * 4) as usize];
-        for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (x, y) = (i % w as usize, i / w as usize);
-            if x % 96 == 4
-                || y % 28 == 2
-                || ((x / 100 + y / 28) % 5 <= 2 && x % 11 < 3 && y % 28 < 17)
-            {
-                p.copy_from_slice(&[18, 22, 29, 255]);
-            }
-        }
+        let pixels = grid_pixels(w as usize, h as usize);
         let mut png = vec![];
         save::encode_frame((w, h, &pixels), false, true, &mut png).unwrap();
         drop(pixels);
