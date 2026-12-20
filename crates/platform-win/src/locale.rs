@@ -9,6 +9,7 @@ mod navigation;
 mod pages;
 mod panels;
 mod recording;
+mod review;
 mod search;
 mod shell;
 mod tray;
@@ -171,6 +172,7 @@ fn common(key: &str) -> Option<(&'static str, &'static str)> {
         .or_else(|| usage::lookup(key))
         .or_else(|| search::lookup(key))
         .or_else(|| recording::lookup(key))
+        .or_else(|| review::lookup(key))
         .or_else(|| update::lookup(key))
 }
 

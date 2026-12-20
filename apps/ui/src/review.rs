@@ -1,18 +1,63 @@
-//! A short-lived, virtualized paragraph editor owned by a single pin.
-//! Pipe readers sleep until an action or a new paragraph arrives.
+//! The text half of a paired translation. The pin keeps the image and its
+//! geometry. Only stable OCR line IDs and text cross the inherited pipes.
 use super::*;
-use crate::home::panel_color as rgb;
-use platform_win::{locale::tr, tr_format};
-use gpui::{AnyElement, KeyDownEvent, ListOffset, WeakEntity};
+use crate::palette::Palette;
+use gpui::{AnyElement, KeyDownEvent, ListOffset, Task, WeakEntity};
 use highlighter_host::comparison::{Request, Row, Update};
+use platform_win::{locale::tr, tr_format};
+use std::time::Duration;
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::*,
     System::DataExchange::GetClipboardSequenceNumber,
     UI::WindowsAndMessaging::*,
 };
+mod reader;
+mod text;
 
-fn options(cx: &App, [left, top, right, bottom]: [i32; 4]) -> Option<WindowOptions> {
+fn row_index(items: &[Row], id: usize) -> Option<usize> {
+    items.iter().position(|item| item.id == id)
+}
+
+fn next_missing(items: &[Row], active: usize) -> Option<usize> {
+    let start = row_index(items, active).map_or(0, |i| i + 1);
+    items[start..]
+        .iter()
+        .chain(&items[..start])
+        .find(|row| row.translation.is_empty())
+        .map(|row| row.id)
+}
+
+fn dimensions([left, top, right, bottom]: [i32; 4]) -> Option<(i32, i32)> {
+    let width = right.checked_sub(left)?;
+    let height = bottom.checked_sub(top)?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+// Resize only after releasing the GPUI entity borrow. SetWindowPos can
+// dispatch WM_SIZE and WM_DPICHANGED synchronously on this thread.
+fn place(hwnd: HWND, rect: [i32; 4]) {
+    if let Some((width, height)) = dimensions(rect) {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                rect[0],
+                rect[1],
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+}
+
+fn options(
+    cx: &App,
+    [left, top, right, bottom]: [i32; 4],
+    activate: bool,
+) -> Option<WindowOptions> {
+    let (width, height) = dimensions([left, top, right, bottom])?;
     let rect = RECT {
         left,
         top,
@@ -35,17 +80,9 @@ fn options(cx: &App, [left, top, right, bottom]: [i32; 4]) -> Option<WindowOptio
         1.
     };
     let area = display.visible_bounds();
-    let width = px(380.).min(area.size.width);
-    let height = px(660.).min(area.size.height);
-    let after = px(right as f32 / scale) + px(8.);
-    let before = px(left as f32 / scale) - width - px(8.);
-    let x = if after + width <= area.right() {
-        after
-    } else if before >= area.left() {
-        before
-    } else {
-        area.right() - width
-    };
+    let width = px(width as f32 / scale).min(area.size.width);
+    let height = px(height as f32 / scale).min(area.size.height);
+    let x = px(left as f32 / scale);
     let y = px(top as f32 / scale)
         .max(area.top())
         .min(area.bottom() - height);
@@ -55,7 +92,8 @@ fn options(cx: &App, [left, top, right, bottom]: [i32; 4]) -> Option<WindowOptio
             gpui::point(x.max(area.left()).min(area.right() - width), y),
             size(width, height),
         ))),
-        window_min_size: Some(size(px(318.).min(width), px(280.).min(height))),
+        focus: activate,
+        window_min_size: Some(size(px(300.).min(width), px(280.).min(height))),
         titlebar: Some(TitlebarOptions {
             title: Some("双语对照".into()),
             ..Default::default()
@@ -70,6 +108,7 @@ pub(super) fn launch() {
     };
     let Ok(Update::Open {
         owner,
+        activate,
         rect,
         active,
         items,
@@ -77,7 +116,10 @@ pub(super) fn launch() {
     else {
         return;
     };
-    if items.len() > 2048 || active >= items.len() || unsafe { IsWindow(owner as HWND) } == 0 {
+    let Some(first) = row_index(&items, active) else {
+        return;
+    };
+    if items.len() > 2048 || unsafe { IsWindow(owner as HWND) } == 0 {
         return;
     }
     let (commands, queue) = async_channel::bounded::<Request>(8);
@@ -110,7 +152,7 @@ pub(super) fn launch() {
     }
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
-        let Some(options) = options(cx, rect) else {
+        let Some(options) = options(cx, rect, activate) else {
             cx.quit();
             return;
         };
@@ -127,15 +169,84 @@ pub(super) fn launch() {
             }
             cx.new(|cx: &mut Context<Review>| {
                 window_frame::install(w, cx, Some("双语对照"));
+                let view = cx.weak_entity();
+                w.on_window_should_close(cx, move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        if this.edit.is_some() {
+                            this.status = "请先保存或取消本段修改".into();
+                            cx.notify();
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(true)
+                });
+                cx.observe_window_bounds(w, |view, w, cx| {
+                    if let Some(edit) = &view.edit {
+                        edit.input.update(cx, |input, cx| {
+                            input.set_rows(edit_lines(w));
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+                cx.observe_window_appearance(w, |_, w, cx| {
+                    Palette::load(w);
+                    cx.notify();
+                })
+                .detach();
+                cx.observe_window_activation(w, |view, w, cx| {
+                    if w.is_window_active() {
+                        Palette::load(w);
+                        cx.notify();
+                    } else {
+                        view.selection.release();
+                    }
+                })
+                .detach();
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
                 let list = ListState::new(items.len(), ListAlignment::Top, px(180.));
                 list.scroll_to(ListOffset {
-                    item_ix: active,
+                    item_ix: first,
                     offset_in_item: px(0.),
                 });
+                let weak = cx.entity().downgrade();
+                list.set_scroll_handler(move |_, _, cx| {
+                    // The handler runs before ListState releases its borrow.
+                    let weak = weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| this.queue_scroll(cx));
+                    });
+                });
+                let hwnd = home::handle(w).map(|h| h as usize);
                 cx.spawn_in(w, async move |this, cx| {
+                    if let Some(hwnd) = hwnd {
+                        place(hwnd as HWND, rect);
+                    }
                     while let Ok(event) = updates.recv().await {
+                        if let Some(handle) = hwnd {
+                            let handle = handle as HWND;
+                            // Move and visibility changes may re-enter the
+                            // window. Never issue them inside view.update_in.
+                            match event {
+                                Update::Place(target) => {
+                                    place(handle, target);
+                                    continue;
+                                }
+                                Update::Focus(_) => unsafe {
+                                    if IsIconic(handle) != 0 {
+                                        ShowWindow(handle, SW_RESTORE);
+                                    } else if IsWindowVisible(handle) == 0 {
+                                        ShowWindow(handle, SW_SHOWNA);
+                                    }
+                                },
+                                Update::Hide => unsafe {
+                                    ShowWindow(handle, SW_HIDE);
+                                },
+                                _ => {}
+                            }
+                        }
                         if this
                             .update_in(cx, |view, w, cx| view.receive(event, w, cx))
                             .is_err()
@@ -154,12 +265,19 @@ pub(super) fn launch() {
                     commands,
                     edit: None,
                     status: String::new(),
+                    font: 16,
+                    source: false,
+                    pending_scroll: None,
+                    selection: text::Selection::default(),
+                    hidden: false,
                 }
             })
         });
         cx.spawn(async move |cx| {
             if window.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
+                if activate {
+                    cx.update(|cx| cx.activate(true));
+                }
             } else {
                 cx.update(|cx| cx.quit());
             }
@@ -168,23 +286,38 @@ pub(super) fn launch() {
     });
 }
 
+fn edit_lines(w: &Window) -> usize {
+    if w.viewport_size().height < px(370.) {
+        3
+    } else {
+        5
+    }
+}
+
 struct Edit {
-    index: usize,
+    id: usize,
     input: Entity<input::TextInput>,
     saving: bool,
 }
+
 struct Review {
     focus: FocusHandle,
     list: ListState,
+    // Active and edited IDs intentionally survive insertion ahead of them.
     active: usize,
     items: Vec<Row>,
     commands: async_channel::Sender<Request>,
     edit: Option<Edit>,
     status: String,
+    font: u8,
+    source: bool,
+    pending_scroll: Option<Task<()>>,
+    selection: text::Selection,
+    hidden: bool,
 }
+
 #[derive(Clone, Copy)]
 enum Op {
-    Focus,
     Source,
     Translation,
     Edit,
@@ -192,39 +325,132 @@ enum Op {
     Cancel,
     Retry,
     Restore,
+    RetryMissing,
+    NextMissing,
+    ToggleSource,
+    Font(i8),
+    Copy(CopyMode),
 }
+
+#[derive(Clone, Copy)]
+enum CopyMode {
+    Source,
+    Translation,
+    Both,
+}
+
+fn copy_document(items: &[Row], which: CopyMode) -> String {
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i != 0 {
+            out.push_str("\r\n\r\n");
+        }
+        if matches!(which, CopyMode::Source | CopyMode::Both) {
+            out.push_str(&item.source);
+        }
+        if matches!(which, CopyMode::Both) {
+            out.push_str("\r\n");
+        }
+        if !matches!(which, CopyMode::Source) {
+            if item.translation.is_empty() {
+                out.push('[');
+                out.push_str(tr("待翻译"));
+                out.push(']');
+            } else {
+                out.push_str(&item.translation);
+            }
+        }
+    }
+    out
+}
+
 impl Review {
+    fn reveal(&mut self, id: usize) {
+        let Some(i) = row_index(&self.items, id) else {
+            return;
+        };
+        self.pending_scroll = None;
+        self.active = id;
+        let viewport = self.list.viewport_bounds();
+        // scroll_to_reveal_item uses measured heights. A jump to a far,
+        // unmeasured or taller-than-window paragraph must start at its top.
+        if !self
+            .list
+            .bounds_for_item(i)
+            .is_some_and(|b| b.top() >= viewport.top() && b.bottom() <= viewport.bottom())
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix: i,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
     fn receive(&mut self, event: Update, w: &mut Window, cx: &mut Context<Self>) {
         match event {
-            Update::Focus(index) if index < self.items.len() => {
-                self.active = index;
-                self.list.scroll_to_reveal_item(index);
-                if let Some(hwnd) = home::handle(w) {
-                    unsafe {
-                        if IsIconic(hwnd) != 0 {
-                            ShowWindow(hwnd, SW_RESTORE);
-                        }
-                    }
+            Update::Focus(id) => {
+                if !self.hidden || self.active != id {
+                    self.reveal(id);
                 }
+                self.hidden = false;
                 w.activate_window();
             }
+            Update::Scroll(id) if !self.hidden && self.edit.is_none() => {
+                self.reveal(id);
+            }
+            Update::Hide => {
+                self.hidden = true;
+                self.pending_scroll = None;
+                self.selection.release();
+                if self.edit.is_none() {
+                    self.acknowledge_hide(cx);
+                }
+            }
+            Update::Rows { items, error } if !items.is_empty() && items.len() <= 2048 => {
+                self.pending_scroll = None;
+                self.selection.clear();
+                let mut top = self.list.logical_scroll_top();
+                let anchor = self.items.get(top.item_ix).map(|r| r.id);
+                if row_index(&items, self.active).is_none() {
+                    self.active = items[0].id;
+                }
+                let same_order = self
+                    .items
+                    .iter()
+                    .map(|r| r.id)
+                    .eq(items.iter().map(|r| r.id));
+                if same_order {
+                    self.list.remeasure();
+                } else {
+                    self.list.reset(items.len());
+                    top.item_ix = anchor.and_then(|id| row_index(&items, id)).unwrap_or(0);
+                    self.list.scroll_to(top);
+                }
+                self.items = items;
+                self.status = error.unwrap_or_default();
+            }
             Update::Changed {
-                index,
+                index: id,
                 item,
                 error,
                 saved,
-            } if index < self.items.len() => {
-                self.items[index] = item;
-                self.list.remeasure_items(index..index + 1);
+            } if id == item.id => {
+                let Some(i) = row_index(&self.items, id) else {
+                    return;
+                };
+                if self.items[i].translation != item.translation {
+                    self.selection.clear();
+                }
+                self.items[i] = item;
+                self.list.remeasure_items(i..i + 1);
                 self.status = error.unwrap_or_default();
-                if self
-                    .edit
-                    .as_ref()
-                    .is_some_and(|e| e.index == index && e.saving)
-                {
+                if let Some(edit) = self.edit.as_mut().filter(|e| e.id == id && e.saving) {
                     if saved {
                         self.dismiss(w, cx);
-                    } else if let Some(edit) = &mut self.edit {
+                        if self.hidden {
+                            self.acknowledge_hide(cx);
+                        }
+                    } else {
                         edit.saving = false;
                         w.focus(&edit.input.focus_handle(cx), cx);
                     }
@@ -233,6 +459,66 @@ impl Review {
             _ => return,
         }
         cx.notify();
+    }
+
+    fn acknowledge_hide(&self, cx: &mut Context<Self>) {
+        // Do not lose this handshake to a momentarily full outgoing queue.
+        let commands = self.commands.clone();
+        cx.spawn(async move |_, _| {
+            let _ = commands.send(Request::Hidden).await;
+        })
+        .detach();
+    }
+
+    fn queue_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.pending_scroll.is_some() || self.hidden || self.edit.is_some() {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_millis(48));
+        self.pending_scroll = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |this, cx| {
+                this.pending_scroll = None;
+                let Some(i) = this.scroll_anchor() else {
+                    return;
+                };
+                let id = this.items[i].id;
+                if id != this.active && this.commands.try_send(Request::Scroll(id)).is_ok() {
+                    this.active = id;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn scroll_anchor(&self) -> Option<usize> {
+        let top = self.list.logical_scroll_top();
+        if top.item_ix >= self.items.len() {
+            return None;
+        }
+        if top.item_ix == 0 && top.offset_in_item <= px(1.) {
+            return Some(0);
+        }
+        let viewport = self.list.viewport_bounds();
+        let last = self.items.len() - 1;
+        if self
+            .list
+            .bounds_for_item(last)
+            .is_some_and(|b| b.bottom() <= viewport.bottom() + px(1.))
+        {
+            return Some(last);
+        }
+        let marker = viewport.top() + viewport.size.height * 0.28;
+        let mut i = top.item_ix;
+        while i < last
+            && self
+                .list
+                .bounds_for_item(i)
+                .is_some_and(|b| b.bottom() < marker)
+        {
+            i += 1;
+        }
+        Some(i)
     }
 
     fn submit(&mut self, action: Request) -> bool {
@@ -258,67 +544,49 @@ impl Review {
         cx.notify();
     }
 
-    fn all(&mut self, which: usize, cx: &mut Context<Self>) {
-        let blocks: Vec<String> = self
-            .items
-            .iter()
-            .map(|row| match which {
-                0 => row.source.clone(),
-                1 => row.translation.clone(),
-                _ => format!(
-                    "{}\r\n{}",
-                    row.source,
-                    if row.translation.is_empty() {
-                        tr("待翻译")
-                    } else {
-                        &row.translation
-                    }
-                ),
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
-        self.copy(blocks.join("\r\n\r\n"), cx);
-    }
-
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = self.edit.take() {
-            self.list.remeasure_items(edit.index..edit.index + 1);
-        }
+        self.edit = None;
         w.focus(&self.focus, cx);
         cx.notify();
     }
 
-    fn act(&mut self, index: usize, op: Op, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(index) else {
+    fn act(&mut self, id: usize, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = row_index(&self.items, id) else {
             return;
         };
-        let locked = self.edit.as_ref().is_some_and(|e| e.saving);
+        let item = &self.items[i];
+        let editing = self.edit.is_some();
         match op {
-            Op::Focus => {
-                if self.submit(Request::Focus(index)) {
-                    self.active = index;
-                }
-            }
+            Op::Copy(which) => self.copy(copy_document(&self.items, which), cx),
             Op::Source => self.copy(item.source.clone(), cx),
             Op::Translation if !item.translation.is_empty() => {
                 self.copy(item.translation.clone(), cx)
             }
-            Op::Edit if !item.busy && !locked => {
+            Op::ToggleSource => {
+                self.source = !self.source;
+                self.list.remeasure();
+            }
+            Op::Font(delta) => {
+                self.font = self.font.saturating_add_signed(delta).clamp(14, 26);
+                self.list.remeasure();
+            }
+            Op::Edit if !item.busy && !editing => {
                 let text = item.translation.clone();
-                self.dismiss(w, cx);
+                self.selection.clear();
+                self.pending_scroll = None;
                 let input = input::field(cx, w, "编辑译文", "", 1, text);
-                input.update(cx, |field, _| field.multiline(5));
+                input.update(cx, |field, _| field.multiline(edit_lines(w)));
                 w.focus(&input.focus_handle(cx), cx);
                 self.edit = Some(Edit {
-                    index,
+                    id,
                     input,
                     saving: false,
                 });
-                self.list.remeasure_items(index..index + 1);
                 self.status.clear();
+                self.reveal(id);
             }
-            Op::Save if !locked => {
-                let Some(edit) = self.edit.as_ref().filter(|e| e.index == index) else {
+            Op::Save => {
+                let Some(edit) = self.edit.as_ref().filter(|e| e.id == id && !e.saving) else {
                     return;
                 };
                 let field = edit.input.read(cx);
@@ -331,21 +599,32 @@ impl Review {
                     || text.contains('\0')
                 {
                     self.status = "请输入 1 至 24000 个字符的译文".into();
-                } else if self.submit(Request::Edit(index, text)) {
+                } else if self.submit(Request::Edit(id, text)) {
                     if let Some(edit) = &mut self.edit {
                         edit.saving = true;
                     }
                     w.focus(&self.focus, cx);
                 }
             }
-            Op::Cancel if !locked => self.dismiss(w, cx),
-            Op::Retry if !item.busy => {
-                if self.submit(Request::Retry(index)) {
-                    self.items[index].busy = true;
+            Op::Cancel if self.edit.as_ref().is_some_and(|e| !e.saving) => self.dismiss(w, cx),
+            Op::Retry if !item.busy && !editing => {
+                if self.submit(Request::Retry(id)) {
+                    self.items[i].busy = true;
+                    self.list.remeasure_items(i..i + 1);
                 }
             }
-            Op::Restore if !item.busy => {
-                self.submit(Request::Restore(index));
+            Op::RetryMissing if !editing && !self.items.iter().any(|r| r.busy) => {
+                self.submit(Request::RetryMissing);
+            }
+            Op::NextMissing if !editing => {
+                if let Some(next) = next_missing(&self.items, id) {
+                    self.selection.clear();
+                    self.focus_row(next, w, cx);
+                    self.reveal(next);
+                }
+            }
+            Op::Restore if !item.busy && !editing => {
+                self.submit(Request::Restore(id));
             }
             _ => return,
         }
@@ -354,198 +633,127 @@ impl Review {
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let mods = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
         if let Some(edit) = &self.edit {
             if edit.input.read(cx).composing() {
                 return;
             }
-            let index = edit.index;
-            match e.keystroke.key.as_str() {
-                "escape" => self.act(index, Op::Cancel, w, cx),
-                "enter" if mods.control => self.act(index, Op::Save, w, cx),
+            let id = edit.id;
+            match key {
+                "escape" => self.act(id, Op::Cancel, w, cx),
+                "enter" if mods.control => self.act(id, Op::Save, w, cx),
                 _ => return,
             }
-        } else if e.keystroke.key == "escape" {
-            w.remove_window();
+        } else if mods.control {
+            match key {
+                "c" => {
+                    if let Some(text) = self.selection.copy(&self.items) {
+                        self.copy(text, cx);
+                    } else {
+                        self.act(self.active, Op::Translation, w, cx);
+                    }
+                }
+                "a" => {
+                    self.selection.all(&self.items);
+                    cx.notify();
+                }
+                "+" | "=" => self.act(self.active, Op::Font(1), w, cx),
+                "-" => self.act(self.active, Op::Font(-1), w, cx),
+                _ => return,
+            }
+        } else if key == "escape" {
+            if self.selection.clear() {
+                cx.notify()
+            } else {
+                w.remove_window()
+            }
         } else {
-            return;
+            let page = (self.list.viewport_bounds().size.height - px(28.)).max(px(24.));
+            match key {
+                "up" => self.list.scroll_by(-px(38.)),
+                "down" => self.list.scroll_by(px(38.)),
+                "pageup" => self.list.scroll_by(-page),
+                "pagedown" => self.list.scroll_by(page),
+                "home" => self.list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                }),
+                "end" => self.list.scroll_to_end(),
+                _ => return,
+            }
+            self.queue_scroll(cx);
+            cx.notify();
         }
         cx.stop_propagation();
     }
-
-    fn card(&self, i: usize, owner: &WeakEntity<Self>) -> AnyElement {
-        let Some(item) = self.items.get(i) else {
-            return div().into_any_element();
-        };
-        let button = |label: &'static str, op: Op, enabled: bool| {
-            let weak = owner.clone();
-            home::control((label, i), label, false)
-                .h(px(25.))
-                .px(px(7.))
-                .rounded_sm()
-                .when(!enabled, |v| v.opacity(0.5).cursor_default())
-                .when(enabled, |v| {
-                    v.on_click(move |_, w, cx| {
-                        let _ = weak.update(cx, |this, cx| this.act(i, op, w, cx));
-                    })
-                })
-        };
-        let weak = owner.clone();
-        let number = div()
-            .id(("paragraph", i))
-            .role(Role::Button)
-            .aria_label(tr_format!("查看第 {} 段", "Show paragraph {}", "檢視第 {} 段", i + 1))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .min_w(px(26.))
-            .h(px(25.))
-            .px(px(5.))
-            .rounded_sm()
-            .bg(rgb(if self.active == i { 0xe5f1ff } else { 0xf4f6f9 }))
-            .text_color(if self.active == i { home::selected_text() } else { rgb(0x154e87) })
-            .border_1()
-            .border_color(rgb(0xc5d8ee))
-            .text_size(px(13.))
-            .child((i + 1).to_string())
-            .on_click(move |_, w, cx| {
-                let _ = weak.update(cx, |this, cx| this.act(i, Op::Focus, w, cx));
-            });
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .p(px(10.))
-            .gap(px(8.))
-            .border_1()
-            .border_color(rgb(if self.active == i { 0x1686e5 } else { 0xd5dce5 }))
-            .rounded_md()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(number)
-                    .when(item.edited, |v| v.child(home::note("已编辑"))),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .child(item.source.clone()),
-            );
-        let mut actions = div().flex().flex_wrap().gap(px(5.));
-        if let Some(editor) = self.edit.as_ref().filter(|e| e.index == i) {
-            card = card.child(editor.input.clone());
-            actions = actions
-                .child(button("保存修改", Op::Save, !editor.saving))
-                .child(button("取消修改", Op::Cancel, !editor.saving));
-        } else {
-            let text = if item.translation.is_empty() {
-                tr("待翻译").to_owned()
-            } else {
-                item.translation.clone()
-            };
-            card = card.child(
-                div()
-                    .w_full()
-                    .text_size(px(16.))
-                    .line_height(px(25.6))
-                    .when(item.translation.is_empty(), |v| v.text_color(rgb(0x64748b)))
-                    .child(text),
-            );
-            actions = actions
-                .child(button("复制原文", Op::Source, true))
-                .child(button(
-                    "复制译文",
-                    Op::Translation,
-                    !item.translation.is_empty(),
-                ))
-                .child(button("编辑译文", Op::Edit, !item.busy));
-            if item.edited || item.translation.is_empty() {
-                actions = actions.child(button("翻译此段", Op::Retry, !item.busy));
-            }
-            if item.restorable {
-                actions = actions.child(button("恢复手改译文", Op::Restore, !item.busy));
-            }
-        }
-        div()
-            .w_full()
-            .px(px(12.))
-            .pb(px(12.))
-            .child(card.child(actions))
-            .into_any_element()
-    }
 }
 
-impl Render for Review {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::palette::Palette::current(w);
-        let weak = cx.entity().downgrade();
-        let mut toolbar = div().flex().flex_wrap().gap(px(5.));
-        for (i, label) in ["全部原文", "全部译文", "复制双语", "关闭"]
-            .into_iter()
-            .enumerate()
-        {
-            toolbar = toolbar.child(
-                home::control(("all", i), label, false)
-                    .px(px(8.))
-                    .h(px(26.))
-                    .rounded_sm()
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if i == 3 {
-                            w.remove_window();
-                        } else {
-                            this.all(i, cx);
-                        }
-                    })),
-            );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn sample(id: usize, source: &str, translation: &str) -> Row {
+        Row {
+            id,
+            kind: "body".into(),
+            source: source.into(),
+            translation: translation.into(),
+            busy: false,
+            edited: false,
+            restorable: false,
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
-            .font_family("Microsoft YaHei UI")
-            .bg(rgb(0xffffff))
-            .font_family("Segoe UI Variable Text")
-            .text_color(rgb(0x192330))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .p(px(12.))
-                    .gap(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(0xd3dae4))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(tr("双语对照")),
-                    )
-                    .child(toolbar)
-                    .child(
-                        div()
-                            .h(px(18.))
-                            .text_size(px(13.))
-                            .text_color(rgb(0x465d79))
-                            .child(tr(&self.status).to_owned()),
-                    ),
-            )
-            .child(
-                div().flex_1().min_h_0().pt(px(12.)).child(
-                    list(self.list.clone(), move |i, _, cx| {
-                        let Some(view) = weak.upgrade() else {
-                            return div().into_any_element();
-                        };
-                        view.read(cx).card(i, &weak)
-                    })
-                    .size_full(),
-                ),
-            )
+    }
+
+    #[test]
+    fn insertions_preserve_ids_after_reordering() {
+        let rows = vec![
+            sample(3, "A", "甲"),
+            sample(16, "B", "乙"),
+            sample(0, "C", "丙"),
+        ];
+        assert_eq!(row_index(&rows, 0), Some(2));
+        assert_eq!(row_index(&rows, 16), Some(1));
+        assert_eq!(row_index(&rows, 1), None);
+    }
+
+    #[test]
+    fn missing_navigation_follows_reading_order_and_wraps() {
+        let rows = vec![
+            sample(19, "A", ""),
+            sample(2, "B", "乙"),
+            sample(16, "C", ""),
+        ];
+        assert_eq!(next_missing(&rows, 19), Some(16));
+        assert_eq!(next_missing(&rows, 16), Some(19));
+        assert_eq!(next_missing(&rows[1..2], 2), None);
+    }
+
+    #[test]
+    fn copy_retains_missing_slots_in_order() {
+        let rows = vec![
+            sample(5, "A", "甲"),
+            sample(2, "B", ""),
+            sample(16, "C", "丙"),
+        ];
+        let missing = format!("[{}]", tr("待翻译"));
+        assert_eq!(
+            copy_document(&rows, CopyMode::Translation),
+            format!("甲\r\n\r\n{missing}\r\n\r\n丙")
+        );
+        assert_eq!(
+            copy_document(&rows, CopyMode::Source),
+            "A\r\n\r\nB\r\n\r\nC"
+        );
+        assert_eq!(
+            copy_document(&rows, CopyMode::Both),
+            format!("A\r\n甲\r\n\r\nB\r\n{missing}\r\n\r\nC\r\n丙")
+        );
+    }
+
+    #[test]
+    fn physical_target_can_have_negative_origin_but_not_negative_size() {
+        assert_eq!(dimensions([-1300, -870, -900, -270]), Some((400, 600)));
+        assert_eq!(dimensions([-100, 50, -101, 800]), None);
+        assert_eq!(dimensions([i32::MIN, 0, i32::MAX, 100]), None);
     }
 }
