@@ -1,5 +1,5 @@
 //! The history page exists only while the user is on it. The virtual list
-//! reads sidecars first, then improves visible tiles once scrolling settles.
+//! prefers cached HD tiles on entry and defers PNG work until scrolling settles.
 use super::*;
 use gpui::{RenderImage, WeakEntity};
 use highlighter_host::{
