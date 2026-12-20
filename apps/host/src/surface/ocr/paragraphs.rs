@@ -5,8 +5,9 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_BLOCKS: usize = 2000;
-const MAX_PARAGRAPHS: usize = 500;
+pub(super) const MAX_PARAGRAPHS: usize = 500;
 const MAX_SEGMENT: usize = 1200;
+const PENDING_UNITS: usize = "[Pending translation]".len();
 
 pub(super) struct Paragraph {
     pub lines: Vec<usize>,
@@ -17,6 +18,26 @@ pub(super) struct Paragraph {
     pub manual: Option<String>,
     pub edited: bool,
     pub busy: bool,
+    kind: Kind,
+}
+impl Paragraph {
+    pub fn role(&self) -> &'static str {
+        match self.kind {
+            Kind::Heading => "heading",
+            Kind::Body => "body",
+            Kind::List => "list",
+            Kind::Caption => "caption",
+        }
+    }
+    fn reserve(&self) -> usize {
+        // Reserve enough for any localized placeholder and for restoring an edit.
+        self.source
+            .encode_utf16()
+            .count()
+            .max(PENDING_UNITS)
+            .max(self.manual.as_ref().map_or(0, |s| s.encode_utf16().count()))
+            .max(self.translated.len())
+    }
 }
 pub(super) struct Translation {
     pub paragraphs: Vec<Paragraph>,
@@ -78,7 +99,8 @@ impl Line {
         let tail = &text[first.len_utf8()..];
         let number = text.strip_prefix('(').unwrap_or(text);
         let rest = number.trim_start_matches(|c: char| c.is_ascii_digit());
-        if ("•●▪◦*–—-".contains(first) && tail.starts_with(char::is_whitespace))
+        if "•●▪◦".contains(first)
+            || ("*–—-".contains(first) && tail.starts_with(char::is_whitespace))
             || ("一二三四五六七八九十".contains(first) && tail.starts_with(['、', '．']))
             || ((1..=4).contains(&(number.len() - rest.len()))
                 && rest.starts_with(['.', ')', '、']))
@@ -107,129 +129,121 @@ fn union(a: Area, b: Area) -> Area {
     }
 }
 
-fn columns(lines: &[Line], mut order: Vec<usize>, vertical: bool, typical: f32) -> Vec<Vec<usize>> {
-    order.sort_by_key(|&i| {
-        let r = lines[i].area;
-        if vertical { -(r.x + r.w) } else { r.x }
-    });
-    let mut columns: Vec<Vec<usize>> = Vec::new();
-    for i in order {
-        let r = lines[i].area;
-        let column = columns.iter_mut().find(|col| {
-            let start = lines[col[0]].area;
-            let overlap = (r.x + r.w).min(start.x + start.w) - r.x.max(start.x);
-            if vertical {
-                return overlap * 5 >= r.w.min(start.w) * 3;
-            }
-            overlap * 2 > r.w.min(start.w)
-                && (r.x - start.x) as f32 <= typical * 2.25
-                && !col.iter().any(|&j| {
-                    let prev = lines[j].area;
-                    ((r.y + r.h).min(prev.y + prev.h) - r.y.max(prev.y)) as f32 > typical * 0.35
-                })
-        });
-        if let Some(col) = column {
-            col.push(i);
-        } else {
-            columns.push(vec![i]);
-        }
-    }
-    columns
-}
-
-fn groups(lines: &[Line]) -> Vec<Paragraph> {
+// local_ocr::order has already resolved spanning rows, columns and vertical
+// layout. Group only consecutive lines. Re-clustering by x here would turn a
+// small indent or two touching line boxes into another column.
+fn groups(lines: &[Line], order: &[usize]) -> Vec<Paragraph> {
+    let mut sides: Vec<_> = lines.iter().map(Line::side).filter(|&s| s > 0).collect();
+    sides.sort_unstable();
+    let typical = sides.get(sides.len() / 2).copied().unwrap_or(1) as f32;
     let mut groups: Vec<Paragraph> = Vec::new();
-    let make = |i: usize| Paragraph {
-        lines: vec![i],
-        bounds: lines[i].area,
-        vertical: lines[i].vertical(),
-        source: String::new(),
-        translated: Vec::new(),
-        manual: None,
-        edited: false,
-        busy: false,
-    };
-    for vertical in [false, true] {
-        let order = lines
-            .iter()
-            .take(MAX_BLOCKS)
-            .enumerate()
-            .filter(|(_, l)| l.side() > 0 && l.vertical() == vertical)
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        if order.is_empty() {
-            continue;
-        }
-        let mut sides = order.iter().map(|&i| lines[i].side()).collect::<Vec<_>>();
-        sides.sort_unstable();
-        let typical = (sides[(sides.len() - 1) / 2] + sides[sides.len() / 2]) as f32 * 0.5;
-        for mut col in columns(lines, order, vertical, typical) {
-            col.sort_by_key(|&i| (lines[i].area.y, lines[i].area.x));
-            let mut previous = None::<usize>;
-            let mut kind = Kind::Body;
-            let mut first = false;
-            for i in col {
-                let next = &lines[i];
-                let r = next.area;
-                let next_kind = next.kind(typical);
-                let continuation = previous.is_some_and(|prev| {
-                    let p = lines[prev].area;
-                    let tail = lines[prev].text.trim_end();
-                    let gap = (r.y - p.y - p.h) as f32;
-                    let indent = (p.x - r.x) as f32;
-                    let baseline = if vertical {
-                        typical
-                    } else {
-                        ((r.h + p.h) as f32 * 0.5).clamp(typical * 0.7, typical * 1.3)
-                    };
-                    let punctuation =
-                        tail.ends_with(['。', '！', '？', '!', '?', '.', ':', '：', ';', '；']);
-                    let short = p.w * 5 < r.w * 3 || (p.w as f32) < baseline * 4.;
-                    let sentence_continues = !vertical
-                        && !punctuation
-                        && (tail.ends_with(['-', '‐', '\u{ad}', ',', '，', '、', '('])
-                            || (!short && next.text.trim_start().starts_with(char::is_lowercase))
-                            || (!short && tail.chars().next_back().is_some_and(cjk)));
-                    if !vertical
-                        && ((short && punctuation)
-                            || (short && gap > baseline * 0.5 && !sentence_continues))
-                    {
-                        return false;
-                    }
-                    next_kind == Kind::Body
-                        && matches!(kind, Kind::Body | Kind::List)
-                        && gap >= -baseline * 0.25
-                        && gap <= baseline * if sentence_continues { 1.18 } else { 0.8 }
-                        && (indent.abs() <= baseline * if sentence_continues { 0.85 } else { 0.5 }
-                            || (!vertical
-                                && first
-                                && if kind == Kind::List {
-                                    indent < 0. && -indent <= baseline * 2.25
-                                } else {
-                                    indent > 0. && indent <= baseline * 2.25
-                                }))
-                });
-                if continuation && let Some(group) = groups.last_mut() {
-                    group.lines.push(i);
-                    group.bounds = union(group.bounds, r);
-                    first = false;
-                } else {
-                    groups.push(make(i));
-                    kind = next_kind;
-                    first = true;
-                }
-                previous = Some(i);
+    let mut row = Area::default();
+    let mut first = true;
+    for &i in order {
+        let next = &lines[i];
+        let r = next.area;
+        let kind = next.kind(typical);
+        if let Some(group) = groups.last_mut()
+            && let Some(&prev) = group.lines.last()
+            && i < MAX_BLOCKS
+            && prev < MAX_BLOCKS
+            && next.side() > 0
+            && lines[prev].side() > 0
+            && group.vertical == next.vertical()
+        {
+            let baseline = if group.vertical {
+                typical
+            } else {
+                ((r.h + row.h) as f32 * 0.5).clamp(typical * 0.7, typical * 1.3)
+            };
+            let gap = (r.y - row.y - row.h) as f32;
+            let indent = (row.x - r.x) as f32;
+            let tail = lines[prev].text.trim_end();
+            let punctuation =
+                tail.ends_with(['。', '！', '？', '!', '?', '.', ':', '：', ';', '；']);
+            let short = row.w * 5 < r.w * 3 || (row.w as f32) < baseline * 4.;
+            let continues = !group.vertical
+                && !punctuation
+                && (tail.ends_with(['-', '‐', '\u{ad}', ',', '，', '、', '('])
+                    || (!short && next.text.trim_start().starts_with(char::is_lowercase))
+                    || (!short && tail.chars().next_back().is_some_and(cjk)));
+            // OCR can split a link or a bullet from its text on one baseline.
+            let distance = (r.x - row.x - row.w) as f32;
+            let inline = !group.vertical
+                && ((r.y * 2 + r.h) - (row.y * 2 + row.h)).abs() as f32 <= baseline * 0.55
+                && distance >= -baseline * 0.15
+                && distance <= baseline * if group.kind == Kind::List { 1.1 } else { 0.6 };
+            let wrapped = matches!(group.kind, Kind::Body | Kind::List)
+                && (group.vertical
+                    || !short
+                    || (!punctuation && (gap <= baseline * 0.5 || continues)))
+                && gap >= -baseline * 0.4
+                && gap <= baseline * if continues { 1.18 } else { 0.8 }
+                && (indent.abs() <= baseline * if continues { 0.85 } else { 0.5 }
+                    || (!group.vertical
+                        && first
+                        && if group.kind == Kind::List {
+                            indent < 0. && -indent <= baseline * 2.25
+                        } else {
+                            indent > 0. && indent <= baseline * 2.25
+                        }));
+            if kind == Kind::Body && (inline || wrapped) {
+                group.lines.push(i);
+                group.bounds = union(group.bounds, r);
+                row = if inline { union(row, r) } else { r };
+                first &= inline;
+                continue;
             }
         }
+        row = r;
+        first = true;
+        groups.push(Paragraph {
+            lines: vec![i],
+            bounds: r,
+            vertical: next.vertical(),
+            source: String::new(),
+            translated: Vec::new(),
+            manual: None,
+            edited: false,
+            busy: false,
+            kind,
+        });
     }
-    // Unpositioned lines remain available to plain text. Over-budget lines
-    // are never dropped or allowed to change the index of a later line.
-    for (i, line) in lines.iter().enumerate() {
-        if i >= MAX_BLOCKS || line.side() <= 0 {
-            groups.push(make(i));
-        }
+    for group in &mut groups {
+        group.source = combine(group, lines);
     }
     groups
+}
+
+// A local crop has its own reading order. Insert only those additional IDs
+// next to the closest line of the same column. Keep the old sequence intact,
+// including the line indices used by selection, annotations and undo.
+fn reading_order(lines: &[Line], supplements: usize) -> Vec<usize> {
+    let base = lines.len().saturating_sub(supplements);
+    let mut order: Vec<_> = (0..base).collect();
+    for i in base..lines.len() {
+        let a = lines[i].area;
+        let center = a.y * 2 + a.h;
+        let nearest = order
+            .iter()
+            .enumerate()
+            .filter(|&(_, &j)| lines[j].area.w > 0 && lines[j].area.h > 0)
+            .min_by_key(|&(_, &j)| {
+                let b = lines[j].area;
+                let shared = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+                (
+                    shared * 3 < a.w.min(b.w),
+                    (center - (b.y * 2 + b.h)).abs(),
+                    (a.x - b.x).abs(),
+                )
+            });
+        let index = nearest.map_or(order.len(), |(slot, &j)| {
+            let b = lines[j].area;
+            slot + usize::from((center, a.x) >= (b.y * 2 + b.h, b.x))
+        });
+        order.insert(index, i);
+    }
+    order
 }
 
 fn cjk(c: char) -> bool {
@@ -322,30 +336,83 @@ pub(super) struct Plan {
     pub segments: Vec<String>,
 }
 
+fn decoded(source: &[(Area, Vec<u16>)]) -> Vec<Line> {
+    source
+        .iter()
+        .map(|(area, text)| Line {
+            area: *area,
+            text: String::from_utf16_lossy(text),
+        })
+        .collect()
+}
+
+fn original_text(paragraphs: &[Paragraph], lines: &[Line]) -> String {
+    let mut raw = String::new();
+    for (i, p) in paragraphs.iter().enumerate() {
+        if i != 0 {
+            raw.push_str("\r\n\r\n");
+        }
+        for (j, &line) in p.lines.iter().enumerate() {
+            if j != 0 {
+                raw.push_str("\r\n");
+            }
+            raw.push_str(&lines[line].text);
+        }
+    }
+    raw
+}
+
+// A rescan is local. Only new rows enter the pending queue; old paragraphs,
+// including hand edits and their stable first-line IDs, remain indivisible.
+pub(super) fn supplement(
+    source: &[(Area, Vec<u16>)],
+    count: usize,
+    first_new: usize,
+    translated: Option<&mut Translation>,
+) -> Result<String, &'static str> {
+    let lines = decoded(source);
+    let order = reading_order(&lines, count);
+    if let Some(t) = translated {
+        let new_ids: Vec<_> = order.iter().copied().filter(|&i| i >= first_new).collect();
+        let new = groups(&lines, &new_ids);
+        let size: usize = t
+            .paragraphs
+            .iter()
+            .chain(&new)
+            .map(|p| p.reserve() + 4)
+            .sum();
+        if size.saturating_sub(4) > Translation::MAX {
+            return Err("补识别后文字过长，已保留原内容");
+        }
+        let active = t
+            .active
+            .and_then(|i| t.paragraphs.get(i))
+            .map(|p| p.lines[0]);
+        let mut rank = vec![0; lines.len()];
+        for (pos, &i) in order.iter().enumerate() {
+            rank[i] = pos;
+        }
+        t.paragraphs.extend(new);
+        t.paragraphs.sort_by_key(|p| rank[p.lines[0]]);
+        t.active = active.and_then(|id| t.paragraphs.iter().position(|p| p.lines[0] == id));
+        t.original = original_text(&t.paragraphs, &lines);
+        t.rebuild();
+    }
+    Ok(order
+        .iter()
+        .map(|&i| lines[i].text.as_str())
+        .collect::<Vec<_>>()
+        .join("\r\n"))
+}
+
 impl Plan {
-    pub fn new(source: Vec<(Area, Vec<u16>)>) -> (Self, Translation) {
-        let lines = source
-            .into_iter()
-            .map(|(area, text)| Line {
-                area,
-                text: String::from_utf16_lossy(&text),
-            })
-            .collect::<Vec<_>>();
-        let mut paragraphs = groups(&lines);
-        let mut original = String::new();
+    pub fn new(source: Vec<(Area, Vec<u16>)>, supplements: usize) -> (Self, Translation) {
+        let lines = decoded(&source);
+        let paragraphs = groups(&lines, &reading_order(&lines, supplements));
+        let original = original_text(&paragraphs, &lines);
         let mut segments = Vec::new();
         let mut ranges = Vec::with_capacity(paragraphs.len());
-        for (i, group) in paragraphs.iter_mut().enumerate() {
-            if i != 0 {
-                original.push_str("\r\n\r\n");
-            }
-            for (j, &line) in group.lines.iter().enumerate() {
-                if j != 0 {
-                    original.push_str("\r\n");
-                }
-                original.push_str(&lines[line].text);
-            }
-            group.source = combine(group, &lines);
+        for (i, group) in paragraphs.iter().enumerate() {
             ranges.push(if i < MAX_PARAGRAPHS && group.lines[0] < MAX_BLOCKS {
                 segment(&group.source, &mut segments)
             } else {
@@ -409,7 +476,10 @@ impl Translation {
             } else {
                 p.manual.as_ref().map_or(0, |s| s.encode_utf16().count())
             };
-            total += size.max(p.source.encode_utf16().count()).max(reserved);
+            total += size
+                .max(p.source.encode_utf16().count())
+                .max(reserved)
+                .max(PENDING_UNITS);
         }
         if total > Self::MAX {
             return false;
@@ -425,22 +495,19 @@ impl Translation {
     }
 
     pub fn apply(&mut self, changes: Vec<(usize, String)>) {
-        // Batch output is ordered. Reserve the source fallback for every
-        // remaining paragraph even if a provider returns a very long answer.
+        // Reserve the placeholder and any earlier manual edits on bulk retry.
         let used = self
             .paragraphs
             .iter()
-            .map(|p| p.source.encode_utf16().count().max(p.translated.len()) + 4)
-            .sum::<usize>();
+            .map(|p| p.reserve() + 4)
+            .sum::<usize>()
+            .saturating_sub(4);
         let mut free = Self::MAX.saturating_sub(used);
         for (i, text) in changes {
             let Some(p) = self.paragraphs.get_mut(i) else {
                 continue;
             };
-            let extra = text
-                .encode_utf16()
-                .count()
-                .saturating_sub(p.source.encode_utf16().count());
+            let extra = text.encode_utf16().count().saturating_sub(p.reserve());
             if extra <= free && p.translated.is_empty() {
                 free -= extra;
                 p.translated = text.encode_utf16().collect();
@@ -453,12 +520,13 @@ impl Translation {
         self.revision = self.revision.wrapping_add(1);
         self.text.clear();
         self.failed = 0;
+        let pending = format!("[{}]", tr("待翻译"));
         for (i, p) in self.paragraphs.iter().enumerate() {
             if i != 0 {
                 self.text.push_str("\r\n\r\n");
             }
             if p.translated.is_empty() {
-                self.text.push_str(&p.source);
+                self.text.push_str(&pending);
                 self.failed += 1;
             } else {
                 self.text.push_str(&String::from_utf16_lossy(&p.translated));
@@ -466,3 +534,6 @@ impl Translation {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

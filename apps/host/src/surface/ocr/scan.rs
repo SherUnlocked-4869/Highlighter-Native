@@ -34,6 +34,14 @@ impl Frame {
     }
 }
 
+fn translating(view: &View) -> bool {
+    view.translating
+        || view
+            .translated
+            .as_ref()
+            .is_some_and(|t| t.paragraphs.iter().any(|p| p.busy))
+}
+
 pub(super) fn begin(hwnd: HWND) {
     if !permit(hwnd, false) {
         return;
@@ -45,7 +53,7 @@ pub(super) fn begin(hwnd: HWND) {
     let mut error = None;
     update(hwnd, |c| {
         let view = &mut c.editor.recognition;
-        if view.translating {
+        if translating(view) {
             error = Some("请等当前翻译完成");
         } else if view.supplements >= LIMIT {
             error = Some("本图补识别已达上限");
@@ -163,6 +171,11 @@ fn duplicate(a: Area, b: Area) -> bool {
 }
 
 pub(super) fn merge(view: &mut View, region: Area, result: Answer) -> Result<(), &'static str> {
+    // A retry may have started while the asynchronous crop was being read.
+    // Do not move a pending reply to a different paragraph.
+    if translating(view) {
+        return Err("请等当前翻译完成");
+    }
     let text = result.map_err(|why| {
         if why.starts_with("没有识别到文字") {
             "所选区域未识别到文字"
@@ -172,9 +185,9 @@ pub(super) fn merge(view: &mut View, region: Area, result: Answer) -> Result<(),
     })?;
     let base = view.result.as_mut().ok_or(ERROR)?;
     let mut units = base.text.encode_utf16().count();
-    let before = view.supplements;
-    for (mut r, line) in text.lines.into_iter().take(LIMIT) {
-        if r.w <= 0 || r.h <= 0 || line.len() > 1000 {
+    let first_new = base.lines.len();
+    for (mut r, line) in text.lines {
+        if r.w <= 0 || r.h <= 0 {
             continue;
         }
         r.x += region.x;
@@ -186,24 +199,31 @@ pub(super) fn merge(view: &mut View, region: Area, result: Answer) -> Result<(),
         {
             continue;
         }
-        if view.supplements == LIMIT || base.lines.len() >= 2048 || units + 2 + line.len() > 32768 {
-            break;
-        }
-        let word = String::from_utf16_lossy(&line);
-        if !base.text.is_empty() {
-            base.text.push_str("\r\n");
-        }
-        base.text.push_str(&word);
-        if let Some(t) = &mut view.translated {
-            t.original.push_str("\r\n");
-            t.original.push_str(&word);
+        if line.len() > 1000
+            || view.supplements + base.lines.len() - first_new >= LIMIT
+            || base.lines.len() >= 2048
+            || units + 2 + line.len() > 32768
+        {
+            // Never report a partial crop as successfully recognized.
+            base.lines.truncate(first_new);
+            return Err("补识别后文字过长，已保留原内容");
         }
         units += line.len() + 2;
         base.lines.push((r, line));
-        view.supplements += 1;
     }
-    if view.supplements == before {
+    if base.lines.len() == first_new {
         return Err("所选区域未识别到新文字");
     }
-    Ok(())
+    let count = view.supplements + base.lines.len() - first_new;
+    match paragraphs::supplement(&base.lines, count, first_new, view.translated.as_mut()) {
+        Ok(text) => {
+            base.text = text;
+            view.supplements = count;
+            Ok(())
+        }
+        Err(reason) => {
+            base.lines.truncate(first_new);
+            Err(reason)
+        }
+    }
 }

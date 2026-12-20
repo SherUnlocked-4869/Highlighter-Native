@@ -14,14 +14,19 @@ enum Event {
     Begin(paragraphs::Translation),
     Blocks(usize, Vec<(usize, String)>),
     Finish(Result<(), Fault>),
-    Retry(Result<String, Fault>),
+    Retry(Result<Vec<(usize, String)>, Fault>),
+}
+#[derive(Clone)]
+enum Retry {
+    One(usize),
+    Missing(Vec<usize>),
 }
 struct Pending {
     hwnd: HWND,
     id: u64,
     cancelled: Arc<AtomicBool>,
     reply: Receiver<Event>,
-    retry: Option<usize>,
+    retry: Option<Retry>,
 }
 thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
@@ -40,13 +45,14 @@ fn reason(message: String) -> Fault {
 
 fn translate(
     source: Vec<(Area, Vec<u16>)>,
+    supplements: usize,
     cancelled: &AtomicBool,
     emit: &impl Fn(Event),
 ) -> Result<(), Fault> {
     if cancelled.load(Ordering::Acquire) {
         return Err(FAILED);
     }
-    let (plan, initial) = paragraphs::Plan::new(source);
+    let (plan, initial) = paragraphs::Plan::new(source, supplements);
     emit(Event::Begin(initial));
     if plan.segments.is_empty() {
         return Err(FAILED);
@@ -72,7 +78,7 @@ fn translate(
 fn submit(
     hwnd: HWND,
     id: u64,
-    retry: Option<usize>,
+    retry: Option<Retry>,
     work: impl FnOnce(&AtomicBool, &dyn Fn(Event)) -> Event + Send + 'static,
 ) -> Result<(), Fault> {
     // Even a cancelled request owns a slot until its transport exits.
@@ -83,6 +89,7 @@ fn submit(
     let (send, reply) = mpsc::sync_channel(4);
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
+    let is_retry = retry.is_some();
     std::thread::Builder::new()
         .name("pin-translation".into())
         .spawn(move || {
@@ -94,7 +101,7 @@ fn submit(
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&stop, &emit)))
                     .unwrap_or_else(|_| {
-                        if retry.is_some() {
+                        if is_retry {
                             Event::Retry(Err(FAILED))
                         } else {
                             Event::Finish(Err(FAILED))
@@ -119,7 +126,7 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     if !permit(hwnd, true) {
         return;
     }
-    let Some(source) = CANVASES.with_borrow(|all| {
+    let Some((source, supplements)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let view = &c.editor.recognition;
         if !c.pinned
@@ -130,12 +137,12 @@ pub(super) fn start(hwnd: HWND, id: u64) {
         {
             return None;
         }
-        Some(view.result.as_ref()?.lines.clone())
+        Some((view.result.as_ref()?.lines.clone(), view.supplements))
     }) else {
         return;
     };
     if let Err(message) = submit(hwnd, id, None, move |cancelled, emit| {
-        Event::Finish(translate(source, cancelled, &emit))
+        Event::Finish(translate(source, supplements, cancelled, &emit))
     }) {
         return notice(hwnd, message);
     }
@@ -150,8 +157,28 @@ pub(super) fn start(hwnd: HWND, id: u64) {
 }
 
 pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
+    start_retry(hwnd, id, Some(index))
+}
+
+pub(super) fn retry_missing(hwnd: HWND, id: u64) -> Result<(), Fault> {
+    start_retry(hwnd, id, None)
+}
+
+fn candidates(t: &paragraphs::Translation, requested: Option<usize>) -> Vec<usize> {
+    t.paragraphs
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !p.busy && requested.map_or(p.translated.is_empty(), |n| n == *i))
+        .map(|(i, _)| i)
+        .take(paragraphs::MAX_PARAGRAPHS)
+        .collect()
+}
+
+fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Fault> {
     allowed(true)?;
-    let text = CANVASES
+    // A single explicit retry may replace a successful translation. A bulk
+    // retry sends only missing text; never include old edits as context.
+    let (indices, segments, ranges) = CANVASES
         .with_borrow(|all| {
             let c = all.get(&hwnd)?;
             let view = &c.editor.recognition;
@@ -159,33 +186,97 @@ pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
                 return None;
             }
             let t = view.translated.as_ref()?;
-            let p = t.paragraphs.get(index)?;
-            (!p.busy && (p.translated.is_empty() || p.edited)).then(|| p.source.clone())
+            let indices = candidates(t, requested);
+            let mut segments = Vec::new();
+            let ranges = indices
+                .iter()
+                .map(|&index| {
+                    (
+                        index,
+                        paragraphs::segment(&t.paragraphs[index].source, &mut segments),
+                    )
+                })
+                .collect::<Vec<_>>();
+            Some((indices, segments, ranges))
         })
         .ok_or("无法翻译此段")?;
-    let mut segments = Vec::new();
-    if paragraphs::segment(&text, &mut segments).is_empty() {
+    if indices.is_empty() {
+        return Err(if requested.is_some() {
+            "无法翻译此段"
+        } else {
+            "没有待翻译的段落"
+        });
+    }
+    if segments.is_empty() {
         return Err("段落过长，请手动编辑译文");
     }
-    submit(hwnd, id, Some(index), move |cancelled, _| {
-        Event::Retry(
-            crate::ai::translate_ocr(&segments, cancelled, |_, _| {})
-                .map_err(reason)
-                .and_then(|parts| paragraphs::joined(&parts).ok_or(FAILED)),
-        )
+    let retry = requested
+        .map(Retry::One)
+        .unwrap_or_else(|| Retry::Missing(indices.clone()));
+    submit(hwnd, id, Some(retry), move |cancelled, _| {
+        let outcome = crate::ai::translate_ocr(&segments, cancelled, |_, _| {})
+            .map_err(reason)
+            .map(|parts| {
+                ranges
+                    .into_iter()
+                    .filter_map(|(i, range)| {
+                        let text = paragraphs::joined(parts.get(range)?)?;
+                        Some((i, text))
+                    })
+                    .collect()
+            });
+        Event::Retry(outcome)
     })?;
     update(hwnd, |c| {
-        if let Some(p) = c
-            .editor
-            .recognition
-            .translated
-            .as_mut()
-            .and_then(|t| t.paragraphs.get_mut(index))
-        {
-            p.busy = true;
+        if let Some(t) = c.editor.recognition.translated.as_mut() {
+            for index in indices {
+                t.paragraphs[index].busy = true;
+            }
         }
     });
+    if requested.is_none() {
+        review::refresh(hwnd, None);
+    }
     Ok(())
+}
+
+fn finish_retry(
+    t: &mut paragraphs::Translation,
+    retry: &Retry,
+    result: Result<Vec<(usize, String)>, Fault>,
+) -> Option<Fault> {
+    match retry {
+        Retry::One(index) => {
+            let index = *index;
+            let p = t.paragraphs.get_mut(index).filter(|p| p.busy)?;
+            p.busy = false;
+            let failed = if p.translated.is_empty() {
+                FAILED
+            } else {
+                "重译失败，已保留原内容"
+            };
+            let mut values = match result {
+                Ok(values) => values,
+                Err(reason) => return Some(if reason == FAILED { failed } else { reason }),
+            };
+            let Some((i, text)) = values.pop().filter(|(i, _)| *i == index) else {
+                return Some(failed);
+            };
+            (!t.revise(i, &text, false)).then_some("译文过长，已保留原内容")
+        }
+        Retry::Missing(indices) => {
+            for &i in indices {
+                if let Some(p) = t.paragraphs.get_mut(i) {
+                    p.busy = false;
+                }
+            }
+            match result {
+                Ok(changes) => t.apply(changes),
+                Err(reason) => return Some(reason),
+            }
+            (t.failed != 0).then_some("部分段落未能翻译，已保留原文")
+        }
+    }
 }
 
 pub(super) fn cancel(hwnd: HWND) {
@@ -228,7 +319,7 @@ pub(super) fn poll() {
             let item = (
                 job.hwnd,
                 job.id,
-                job.retry,
+                job.retry.clone(),
                 job.cancelled.load(Ordering::Acquire),
                 event,
             );
@@ -242,6 +333,7 @@ pub(super) fn poll() {
         if cancelled {
             continue;
         }
+        let initial_finished = matches!(event, Event::Finish(_));
         let mut failure = None;
         let mut applied = false;
         update(hwnd, |c| {
@@ -277,30 +369,24 @@ pub(super) fn poll() {
                     }
                 }
                 Event::Retry(result) => {
-                    let Some(index) = retry else { return };
+                    let Some(retry) = &retry else {
+                        return;
+                    };
                     let Some(t) = &mut view.translated else {
                         return;
                     };
-                    let Some(p) = t.paragraphs.get_mut(index).filter(|p| p.busy) else {
-                        return;
-                    };
-                    p.busy = false;
-                    match result {
-                        Ok(text) => {
-                            if !t.revise(index, &text, false) {
-                                failure = Some("译文过长，已保留原内容");
-                            }
-                        }
-                        Err(message) => failure = Some(message),
-                    }
+                    failure = finish_retry(t, retry, result);
                 }
             }
             applied = true;
         });
         if applied {
             refresh_text(hwnd);
-            if retry.is_some() {
-                review::notify(hwnd, retry, failure, false);
+            match retry {
+                Some(Retry::One(index)) => review::notify(hwnd, Some(index), failure, false),
+                Some(Retry::Missing(_)) => review::refresh(hwnd, failure),
+                None if initial_finished => super::translation_ready(hwnd),
+                None => {}
             }
             if let Some(reason) = failure {
                 notice(hwnd, reason);
@@ -308,3 +394,6 @@ pub(super) fn poll() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
