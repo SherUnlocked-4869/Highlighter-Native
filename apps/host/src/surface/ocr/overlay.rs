@@ -5,11 +5,47 @@ use paragraphs::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod flow;
+mod ink;
+#[cfg(test)]
+mod tests;
+
+// The OCR inspection view still fits individual source lines. Translations
+// use a separate scale so a narrow box never quietly drops below 14 DIP.
 const SIZES: [i32; 10] = [26, 22, 19, 17, 15, 14, 13, 12, 11, 10];
-struct Fonts([HFONT; SIZES.len()]);
+const TRANSLATION: [i32; 10] = [32, 28, 25, 22, 20, 18, 17, 16, 15, 14];
+fn pixels(dip: i32, dpi: i32) -> i32 {
+    (dip * dpi.clamp(96, 480) + 95) / 96
+}
+struct Fonts {
+    sizes: [i32; SIZES.len()],
+    handles: [HFONT; SIZES.len()],
+}
+impl Fonts {
+    fn new(sizes: [i32; SIZES.len()]) -> Self {
+        let handles = sizes.map(|size| unsafe {
+            CreateFontW(
+                -size,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.into(),
+                0,
+                0,
+                ANTIALIASED_QUALITY.into(),
+                0,
+                w!("Microsoft YaHei UI"),
+            )
+        });
+        Self { sizes, handles }
+    }
+}
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for font in self.0 {
+        for font in self.handles {
             if !font.is_null() {
                 unsafe {
                     DeleteObject(font);
@@ -19,10 +55,8 @@ impl Drop for Fonts {
     }
 }
 thread_local! {
-    static FONTS:Fonts=Fonts(SIZES.map(|size|unsafe{
-        CreateFontW(-size,0,0,0,400,0,0,0,DEFAULT_CHARSET.into(),0,0,
-            ANTIALIASED_QUALITY.into(),0,w!("Microsoft YaHei UI"))
-    }));
+    static FONTS: Fonts = Fonts::new(SIZES);
+    static SCALED: RefCell<Option<Fonts>> = const { RefCell::new(None) };
 }
 
 fn draw(dc: HDC, rect: &mut RECT, text: &[u16], flags: u32) -> i32 {
@@ -87,7 +121,7 @@ fn original(dc: HDC, mut r: RECT, text: &[u16]) {
             if size >= 18 {
                 continue;
             }
-            let font = fonts.0[index];
+            let font = fonts.handles[index];
             if font.is_null() {
                 continue;
             }
@@ -153,11 +187,46 @@ fn vertical(dc: HDC, r: RECT, inner: RECT, step: i32, text: &[u16]) -> bool {
     true
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LayoutKey {
+    viewport: (i32, i32),
+    image: Area,
+    source: Area,
+    revision: u64,
+    lines: usize,
+    dpi: i32,
+    translating: bool,
+}
+
+impl LayoutKey {
+    fn new(
+        screen: Area,
+        image: Area,
+        source: Area,
+        view: &View,
+        revision: u64,
+        lines: usize,
+    ) -> Self {
+        Self {
+            viewport: (screen.w, screen.h),
+            image,
+            source,
+            revision,
+            lines,
+            dpi: view.dpi,
+            translating: view.translating,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Layout {
-    key: Option<(Area, Area, Area, u64, usize, bool)>,
+    key: Option<LayoutKey>,
     slots: Vec<Slot>,
+    colors: Vec<Option<ink::Ink>>,
     pub(super) overflow: Option<usize>,
+    pub(super) overflow_count: usize,
+    pub(super) visible_count: usize,
 }
 struct Slot {
     body: RECT,
@@ -188,48 +257,104 @@ fn visible(screen: Area, r: RECT) -> bool {
         && r.bottom > r.top
 }
 
-fn marker(
-    screen: Area,
-    r: RECT,
-    index: usize,
-    top_limit: i32,
-    overflow: bool,
-    occupied: &[RECT],
-) -> Option<RECT> {
-    let width = if overflow {
-        40
-    } else if index >= 999 {
-        38
-    } else if index >= 99 {
-        30
-    } else {
-        24
-    };
-    if !visible(screen, r) || screen.h < top_limit + 24 || screen.w < width {
+fn is_prose(p: &Paragraph) -> bool {
+    !p.vertical && matches!(p.role(), "body" | "list")
+}
+
+// Use the whole page, including pending and offscreen lines. Neither a late
+// translation nor scrolling the viewport should change adjacent body sizes.
+fn body_pitch(
+    paragraphs: &[Paragraph],
+    result: &ResultText,
+    image: Area,
+    source: Area,
+) -> Option<i32> {
+    let mut heights = paragraphs
+        .iter()
+        .filter(|p| is_prose(p))
+        .flat_map(|p| &p.lines)
+        .map(|&i| result.lines[i].0.h)
+        .filter(|&h| h > 0)
+        .collect::<Vec<_>>();
+    if heights.len() < 3 {
         return None;
     }
-    let y = r.top.clamp(top_limit, screen.h - 24);
+    let middle = heights.len() / 2;
+    let median = *heights.select_nth_unstable(middle).1;
+    Some((i64::from(median) * i64::from(image.h) / i64::from(source.h.max(1))) as i32)
+}
+
+fn font_range(fonts: &Fonts, p: &Paragraph, r: RECT, body: Option<i32>) -> std::ops::Range<usize> {
+    let common = body.filter(|_| is_prose(p));
+    let pitch = common.unwrap_or_else(|| {
+        if p.vertical {
+            r.right - r.left
+        } else {
+            (r.bottom - r.top) / p.lines.len().max(1) as i32
+        }
+    });
+    let n = fonts.sizes.len();
+    let start = fonts
+        .sizes
+        .iter()
+        .position(|&size| size <= pitch * 4 / 5)
+        .unwrap_or(n - 1);
+    // Allow at most two smaller steps in running prose. If that still fails,
+    // leave the source intact and offer the full translation in the reader.
+    start..if common.is_some() {
+        (start + 3).min(n)
+    } else {
+        n
+    }
+}
+
+fn marker(screen: Area, r: RECT, top_limit: i32, dpi: i32, occupied: &[RECT]) -> Option<RECT> {
+    let width = pixels(46, dpi);
+    let height = pixels(24, dpi);
+    let gap = pixels(3, dpi);
+    if !visible(screen, r) || screen.h < top_limit + height || screen.w < width {
+        return None;
+    }
+    let y = r.top.clamp(top_limit, screen.h - height);
     let x = r.left.clamp(0, screen.w - width);
     [
-        (r.left - width - 2, y),
-        (r.right + 2, y),
-        (x, r.bottom + 1),
-        (x, r.top - 25),
+        (r.left - width - gap, y),
+        (r.right + gap, y),
+        (x, r.bottom + gap),
+        (x, r.top - height - gap),
     ]
     .into_iter()
     .filter(|&(left, top)| {
-        left >= 0 && top >= top_limit && left + width <= screen.w && top + 24 <= screen.h
+        left >= 0 && top >= top_limit && left + width <= screen.w && top + height <= screen.h
     })
     .map(|(left, top)| RECT {
         left,
         top,
         right: left + width,
-        bottom: top + 24,
+        bottom: top + height,
     })
     .find(|&tag| !occupied.iter().any(|&other| flow::overlaps(tag, other)))
 }
 
 impl Layout {
+    pub(super) fn is_link(&mut self, source_dc: HDC, p: &Paragraph) -> bool {
+        let id = p.lines[0];
+        if id >= self.colors.len() {
+            self.colors.resize(id + 1, None);
+        }
+        self.colors[id]
+            .get_or_insert_with(|| ink::Ink::sample(source_dc, p.bounds))
+            .link
+    }
+
+    fn clear(&mut self) {
+        self.key = None;
+        self.overflow = None;
+        self.overflow_count = 0;
+        self.visible_count = 0;
+        self.slots.clear();
+    }
+
     fn prepare(
         &mut self,
         dc: HDC,
@@ -243,24 +368,15 @@ impl Layout {
         let Some(t) = view.translated.as_ref() else {
             return;
         };
-        let key = (
-            Area {
-                x: 0,
-                y: 0,
-                ..screen
-            },
-            image,
-            source,
-            t.revision,
-            result.lines.len(),
-            view.show_translation,
-        );
+        let key = LayoutKey::new(screen, image, source, view, t.revision, result.lines.len());
         if self.key == Some(key) {
             return;
         }
+        self.clear();
         self.key = Some(key);
-        self.overflow = None;
-        self.slots.clear();
+        // Local rescans can insert paragraphs anywhere in reading order. The
+        // first immutable OCR line ID, unlike the paragraph index, stays put.
+        self.colors.resize(result.lines.len(), None);
         let mut boxes = t
             .paragraphs
             .iter()
@@ -274,12 +390,15 @@ impl Layout {
                 .skip(covered)
                 .map(|(a, _)| bounds(image, source, *a)),
         );
+        let common = body_pitch(&t.paragraphs, result, image, source);
         for (i, p) in t.paragraphs.iter().enumerate() {
             let r = boxes[i];
             let mut body = r;
             let mut fit = None;
-            let translating =
-                view.show_translation && !p.translated.is_empty() && visible(screen, r);
+            let translating = !p.translated.is_empty() && visible(screen, r);
+            if translating {
+                self.visible_count += 1;
+            }
             // Do not paint through a neighbouring source when two OCR
             // unions overlap. Both paragraphs remain accessible in review.
             if translating
@@ -288,25 +407,20 @@ impl Layout {
                     .enumerate()
                     .any(|(j, &b)| i != j && flow::overlaps(r, b))
             {
-                let pitch = if p.vertical {
-                    r.right - r.left
-                } else {
-                    (r.bottom - r.top) / p.lines.len().max(1) as i32
-                };
-                let preferred = (pitch * 4 / 5).clamp(14, 26);
-                fit = flow::Fit::measure(dc, r, p, fonts, preferred);
+                let sizes = font_range(fonts, p, r, common);
+                fit = flow::Fit::measure(dc, r, p, fonts, &sizes);
                 if fit.is_none() {
-                    let room = flow::room(screen, r, i, &boxes);
+                    let room = flow::room(screen, r, i, &boxes, view.dpi);
+                    let extra = pixels(3, view.dpi);
                     let tight = RECT {
-                        top: room.top.max(r.top - 3),
-                        bottom: room.bottom.min(r.bottom + 3),
+                        top: room.top.max(r.top - extra),
+                        bottom: room.bottom.min(r.bottom + extra),
                         ..r
                     };
                     for area in [tight, room] {
-                        if let Some(measured) = flow::Fit::measure(dc, area, p, fonts, preferred) {
+                        if let Some(measured) = flow::Fit::measure(dc, area, p, fonts, &sizes) {
                             let compact = measured.compact(r, area);
-                            if let Some(smaller) =
-                                flow::Fit::measure(dc, compact, p, fonts, preferred)
+                            if let Some(smaller) = flow::Fit::measure(dc, compact, p, fonts, &sizes)
                             {
                                 body = compact;
                                 fit = Some(smaller);
@@ -323,6 +437,7 @@ impl Layout {
             let overflow = translating && fit.is_none();
             if overflow {
                 self.overflow.get_or_insert(i);
+                self.overflow_count += 1;
             }
             self.slots.push(Slot {
                 body,
@@ -331,13 +446,16 @@ impl Layout {
                 overflow,
             });
         }
+        if self.overflow.is_none() || view.translating {
+            return;
+        }
         let top = view
             .controls(screen)
             .map(|(_, _, r)| r.bottom + 2)
             .max()
             .unwrap_or(32);
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            slot.tag = marker(screen, slot.body, i, top, slot.overflow, &boxes);
+        for slot in self.slots.iter_mut().filter(|s| s.overflow) {
+            slot.tag = marker(screen, slot.body, top, view.dpi, &boxes);
             if let Some(tag) = slot.tag {
                 boxes.push(tag);
             }
@@ -353,83 +471,89 @@ pub(super) fn hit(
     (x, y): Pt,
     double: bool,
 ) -> Option<usize> {
+    if matches!(view.mode, DisplayMode::Image) {
+        return None;
+    }
     let result = view.result.as_ref()?;
     let translation = view.translated.as_ref()?;
     let layout = view.layout.borrow();
-    let current = layout.key
-        == Some((
-            Area {
-                x: 0,
-                y: 0,
-                ..screen
-            },
-            image,
-            source,
-            translation.revision,
-            result.lines.len(),
-            view.show_translation,
-        ));
+    let current = view.mode == DisplayMode::Overlay
+        && view.show_translation
+        && layout.key
+            == Some(LayoutKey::new(
+                screen,
+                image,
+                source,
+                view,
+                translation.revision,
+                result.lines.len(),
+            ));
     let contains = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
     if current
-        && let Some(index) = layout
+        && let Some(i) = layout
             .slots
             .iter()
-            .rposition(|slot| slot.tag.is_some_and(contains))
+            .position(|slot| slot.tag.is_some_and(contains))
     {
-        return Some(index);
+        return Some(i);
     }
-    if double {
-        for (i, p) in translation.paragraphs.iter().enumerate().rev() {
-            if view.show_translation
-                && !p.translated.is_empty()
-                && contains(if current {
-                    layout.slots[i].body
-                } else {
-                    bounds(image, source, p.bounds)
-                })
-                || p.lines
-                    .iter()
-                    .any(|&n| contains(bounds(image, source, result.lines[n].0)))
-            {
-                return Some(i);
-            }
+    // A tag may have no free space. Its paragraph is always clickable. Where
+    // two paragraph unions overlap, prefer an actual source line to whitespace.
+    let selectable = |i: usize| {
+        double || matches!(view.mode, DisplayMode::Compare) || (current && layout.slots[i].overflow)
+    };
+    let mut fallback = None;
+    for (i, p) in translation.paragraphs.iter().enumerate() {
+        if !selectable(i) {
+            continue;
         }
+        let body = if current {
+            layout.slots[i].body
+        } else {
+            bounds(image, source, p.bounds)
+        };
+        if !contains(body) {
+            continue;
+        }
+        if p.lines
+            .iter()
+            .any(|&n| contains(bounds(image, source, result.lines[n].0)))
+        {
+            return Some(i);
+        }
+        fallback.get_or_insert(i);
     }
-    None
+    fallback
 }
 
-fn decorate(dc: HDC, slot: &Slot, i: usize, active: bool) {
-    let r = slot.body;
+fn outline(dc: HDC, body: RECT, dpi: i32) {
+    // Place the frame outside the text, especially for tightly cropped glyphs.
     unsafe {
-        if active {
-            SetDCBrushColor(dc, 0xe58616);
-            let brush = GetStockObject(DC_BRUSH);
-            FrameRect(dc, &r, brush);
-            let inner = RECT {
-                left: r.left + 1,
-                top: r.top + 1,
-                right: r.right - 1,
-                bottom: r.bottom - 1,
+        SetDCBrushColor(dc, 0xe58616);
+        let brush = GetStockObject(DC_BRUSH);
+        for n in 1..=pixels(2, dpi) {
+            let edge = RECT {
+                left: body.left - n,
+                right: body.right + n,
+                top: body.top - n,
+                bottom: body.bottom + n,
             };
-            FrameRect(dc, &inner, brush);
+            FrameRect(dc, &edge, brush);
         }
-        let Some(mut tag) = slot.tag else {
-            return;
-        };
-        SetDCPenColor(dc, 0x9e5d14);
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, if active { 0xa95a14 } else { 0xfff3e9 });
+    }
+}
+
+fn badge(dc: HDC, mut tag: RECT, dpi: i32) {
+    unsafe {
+        let radius = pixels(9, dpi);
+        SetDCBrushColor(dc, 0x9e5d14);
+        SelectObject(dc, GetStockObject(NULL_PEN));
         SelectObject(dc, GetStockObject(DC_BRUSH));
-        RoundRect(dc, tag.left, tag.top, tag.right, tag.bottom, 10, 10);
-        SetTextColor(dc, if active { 0xffffff } else { 0x583614 });
-        let label = if slot.overflow {
-            tr("全文").to_owned()
-        } else {
-            (i + 1).to_string()
-        };
+        RoundRect(dc, tag.left, tag.top, tag.right, tag.bottom, radius, radius);
+        SetTextColor(dc, 0xffffff);
         DrawTextW(
             dc,
-            wide(&label).as_mut_ptr(),
+            wide(tr("全文")).as_mut_ptr(),
             -1,
             &mut tag,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
@@ -444,40 +568,68 @@ pub(super) fn paint(
     source: Area,
     result: &ResultText,
     view: &View,
+    source_dc: HDC,
 ) {
-    let rect = |a| bounds(image, source, a);
-    let line = |i: usize| {
-        let (area, text) = &result.lines[i];
-        let r = rect(*area);
-        if visible(screen, r) {
-            original(dc, r, text);
-        }
-    };
-    if !view.show_translation || view.translated.is_none() {
-        for i in 0..result.lines.len() {
-            line(i);
-        }
-    }
-    let Some(t) = &view.translated else {
-        return;
-    };
     let mut layout = view.layout.borrow_mut();
-    FONTS.with(|fonts| {
-        layout.prepare(dc, screen, image, source, view, result, fonts);
-        if view.show_translation {
-            // The immutable pin has already been painted. Leave its original
-            // pixels intact for missing, pending and over-budget translations.
-            for (p, slot) in t.paragraphs.iter().zip(layout.slots.iter()) {
-                if let Some(fit) = &slot.fit {
-                    fit.paint(dc, slot.body, p, fonts);
+    let overlay = matches!(view.mode, DisplayMode::Overlay);
+    let Some(t) = view
+        .translated
+        .as_ref()
+        .filter(|_| overlay && view.show_translation)
+    else {
+        layout.clear();
+        if overlay && !view.show_translation {
+            for (area, text) in &result.lines {
+                let r = bounds(image, source, *area);
+                if visible(screen, r) {
+                    original(dc, r, text);
                 }
             }
         }
-    });
-    dib::select_caption_font(dc);
-    if !view.translating {
-        for (i, slot) in layout.slots.iter().enumerate() {
-            decorate(dc, slot, i, t.active == Some(i));
+        if !matches!(view.mode, DisplayMode::Image)
+            && let Some(t) = &view.translated
+            && let Some(p) = t.active.and_then(|i| t.paragraphs.get(i))
+        {
+            let r = bounds(image, source, p.bounds);
+            if visible(screen, r) {
+                outline(dc, r, view.dpi);
+            }
         }
-    }
+        return;
+    };
+    SCALED.with_borrow_mut(|cache| {
+        let sizes = TRANSLATION.map(|size| pixels(size, view.dpi));
+        if cache.as_ref().is_none_or(|fonts| fonts.sizes != sizes) {
+            *cache = Some(Fonts::new(sizes));
+        }
+        let fonts = cache.as_ref().unwrap();
+        layout.prepare(dc, screen, image, source, view, result, fonts);
+        let Layout { slots, colors, .. } = &mut *layout;
+        // Missing, pending and overflowing translations retain the source pixels.
+        for (p, slot) in t.paragraphs.iter().zip(slots.iter()) {
+            if let Some(fit) = &slot.fit {
+                let ink =
+                    colors[p.lines[0]].get_or_insert_with(|| ink::Ink::sample(source_dc, p.bounds));
+                unsafe {
+                    SetDCBrushColor(dc, ink.background);
+                    SetTextColor(dc, ink.foreground);
+                }
+                fit.paint(dc, slot.body, p, fonts);
+            }
+        }
+        if !view.translating {
+            unsafe {
+                SelectObject(dc, fonts.handles[TRANSLATION.len() - 1]);
+            }
+            for tag in slots.iter().filter_map(|s| s.tag) {
+                badge(dc, tag, view.dpi);
+            }
+        }
+        if let Some(slot) = t.active.and_then(|i| slots.get(i))
+            && visible(screen, slot.body)
+        {
+            outline(dc, slot.body, view.dpi);
+        }
+        dib::select_caption_font(dc);
+    });
 }

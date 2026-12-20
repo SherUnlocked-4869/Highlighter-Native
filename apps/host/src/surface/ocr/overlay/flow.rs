@@ -61,10 +61,10 @@ impl Fit {
         r: RECT,
         p: &Paragraph,
         fonts: &Fonts,
-        preferred: i32,
+        sizes: &std::ops::Range<usize>,
     ) -> Option<Self> {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if w < 1 || h < 10 || p.translated.is_empty() {
+        if w < 1 || h < fonts.sizes[sizes.end - 1] || p.translated.is_empty() {
             return None;
         }
         let px = if w >= 90 {
@@ -74,13 +74,10 @@ impl Fit {
         } else {
             0
         };
-        for (index, size) in SIZES.into_iter().enumerate() {
-            let font = fonts.0[index];
-            if size > preferred
-                || size > h
-                || font.is_null()
-                || unsafe { SelectObject(dc, font) }.is_null()
-            {
+        for index in sizes.clone() {
+            let size = fonts.sizes[index];
+            let font = fonts.handles[index];
+            if size > h || font.is_null() || unsafe { SelectObject(dc, font) }.is_null() {
                 continue;
             }
             let mut m = TEXTMETRICW::default();
@@ -94,10 +91,24 @@ impl Fit {
                 ..r
             };
             if p.vertical {
-                let count = String::from_utf16_lossy(&p.translated)
-                    .graphemes(true)
-                    .count();
+                let text = String::from_utf16_lossy(&p.translated);
+                let count = text.graphemes(true).count();
                 if count > ((w - 2 * px) / step * (h / step)) as usize {
+                    continue;
+                }
+                let mut start = 0;
+                if text.graphemes(true).any(|cluster| {
+                    let end = start + cluster.encode_utf16().count();
+                    let mut cell = RECT::default();
+                    let height = draw(
+                        dc,
+                        &mut cell,
+                        &p.translated[start..end],
+                        DT_SINGLELINE | DT_CALCRECT,
+                    );
+                    start = end;
+                    height <= 0 || height > step || cell.right > step
+                }) {
                     continue;
                 }
                 return Some(Self {
@@ -129,7 +140,14 @@ impl Fit {
             {
                 continue;
             }
-            inner.top += (h - used) / 2;
+            // Keep labels centered. Anchor a paragraph near its first source
+            // line instead of stranding short translations in a tall blank box.
+            let extra = (h - used) / 2;
+            inner.top += if p.lines.len() > 1 {
+                extra.min(step / 4)
+            } else {
+                extra
+            };
             return Some(Self {
                 font: index,
                 inner,
@@ -164,7 +182,7 @@ impl Fit {
 
     pub(super) fn paint(&self, dc: HDC, body: RECT, p: &Paragraph, fonts: &Fonts) {
         let mut inner = self.inner;
-        if unsafe { SelectObject(dc, fonts.0[self.font]) }.is_null() {
+        if unsafe { SelectObject(dc, fonts.handles[self.font]) }.is_null() {
             return;
         }
         if p.vertical {
@@ -194,12 +212,12 @@ pub(super) fn overlaps(a: RECT, b: RECT) -> bool {
 
 // Borrow nearby whitespace only when the original box is too small. Keep
 // all original lines and already placed translations out of the extension.
-pub(super) fn room(screen: Area, r: RECT, index: usize, boxes: &[RECT]) -> RECT {
+pub(super) fn room(screen: Area, r: RECT, index: usize, boxes: &[RECT], dpi: i32) -> RECT {
     if r.left < 0 || r.top < 0 || r.right > screen.w || r.bottom > screen.h {
         return r;
     }
-    let dx = (r.right - r.left + 24).clamp(36, 96);
-    let dy = ((r.bottom - r.top) / 2 + 12).clamp(12, 36);
+    let dx = (r.right - r.left + pixels(24, dpi)).clamp(pixels(36, dpi), pixels(96, dpi));
+    let dy = ((r.bottom - r.top) / 2 + pixels(12, dpi)).clamp(pixels(12, dpi), pixels(36, dpi));
     let mut out = RECT {
         left: (r.left - dx / 2).max(0),
         right: (r.right + dx).min(screen.w),
