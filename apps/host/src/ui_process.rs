@@ -244,6 +244,27 @@ impl UiChild {
         self.pid
     }
 
+    /// The returned handle belongs to this job's child, never to the host.
+    /// Use the original process handle so PID reuse cannot redirect the crop.
+    pub fn share_readonly_mapping(&self, mapping: &OwnedHandle) -> io::Result<usize> {
+        let mut remote = null_mut();
+        if unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                mapping.as_raw_handle(),
+                self.process.as_raw_handle(),
+                &mut remote,
+                windows_sys::Win32::System::Memory::FILE_MAP_READ,
+                0,
+                0,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(remote as usize)
+    }
+
     #[cfg(feature = "session-probe")]
     pub fn counters_handle(&self) -> HANDLE {
         self.process.as_raw_handle()
@@ -311,6 +332,41 @@ mod tests {
     };
 
     const OWNER: &str = "HL_TEST_UI_JOB_OWNER";
+
+    #[test]
+    fn review_mapping_handle_is_readonly_and_not_inherited() {
+        use crate::comparison::image::{self, Image, ImageRef};
+        use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, MapViewOfFile};
+        // Duplicate into our own process for a synthetic handoff. No UI runs.
+        let pid = unsafe { GetCurrentProcessId() };
+        let raw = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
+        assert!(!raw.is_null());
+        let target = UiChild {
+            pid,
+            process: unsafe { OwnedHandle::from_raw_handle(raw) },
+            job: create_job().unwrap(),
+            stdin: None,
+            stdout: None,
+        };
+        let section = image::create(1, 1, |_, _| Ok(())).unwrap();
+        let handle = target.share_readonly_mapping(&section).unwrap();
+        drop(section);
+        let mut flags = 0;
+        assert_ne!(
+            unsafe { GetHandleInformation(handle as HANDLE, &mut flags) },
+            0
+        );
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+        let view = unsafe { MapViewOfFile(handle as HANDLE, FILE_MAP_WRITE, 0, 0, 1) };
+        assert!(view.Value.is_null());
+        let image = Image::open(ImageRef {
+            handle,
+            width: 1,
+            height: 1,
+        })
+        .unwrap();
+        assert_eq!(image.pixels().len(), 4);
+    }
 
     // Only invoked as the isolated stand-in below. A finite lifetime also
     // protects the runner if it discovers a broken ownership contract.
