@@ -35,11 +35,11 @@ VIAddVersionKey "OriginalFilename" "Highlighter-Native-Setup-${VERSION}-x64.exe"
 !define MUI_UNICON "${ICONFILE}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 Highlighter Native"
-!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · v${VERSION}$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n更新前请保存内容，并从托盘退出已运行的 Native 版本。"
+!define MUI_WELCOMEPAGE_TEXT "截图贴图、划词与剪贴板 · v${VERSION}$\r$\n$\r$\n仅为当前账户安装。下一步可选择快捷方式，再指定安装位置。$\r$\n$\r$\n不会替换原版 Highlighter 或导入旧数据。快捷键、剪贴板记录和开机启动默认关闭。$\r$\n$\r$\n点击「安装」后会自动退出已安装的 Native，关闭贴图和编辑窗口。请先保存工作。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
-!define MUI_DIRECTORYPAGE_TEXT_TOP "直接输入完整路径，或点击「浏览」选择位置。请使用有写入权限的独立文件夹，例如 D:\应用\Highlighter Native。$\r$\n$\r$\n快速保存的截图会放在安装目录下的 Screenshots 文件夹。更换位置时，旧截图仍保留在原处。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "输入完整路径或点击「浏览」，选择可写入的独立文件夹。更换位置时，Screenshots 中的旧截图仍保留在原处。$\r$\n$\r$\n请先保存工作。点击「安装」会退出已安装的 Native，关闭贴图和编辑窗口。"
 !define MUI_DIRECTORYPAGE_TEXT_DESTINATION "安装到"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
 !insertmacro MUI_PAGE_DIRECTORY
@@ -76,21 +76,15 @@ Var OldSize
   Abort
 !macroend
 
-; Use the same named object as the real tray host. Never terminate a user's
-; process or replace a running session's binaries from under it.
-!macro reserve_host
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\Highlighter.Native.A.Host") p .r0 ?e'
-  Pop $1
-  StrCpy $HostLock $0
-  ${If} $0 == 0
-  ${OrIf} $1 == 183
-    !insertmacro fail "请先保存需要的内容，并从托盘退出 Highlighter Native 或关闭其他安装程序。"
-  ${EndIf}
-!macroend
-
 !include "Directory.nsh"
 !insertmacro directory_functions ""
 !insertmacro directory_functions "un."
+!define HL_HOST_MUTEX "Local\Highlighter.Native.A.Host"
+!define HL_HOST_CLASS "Highlighter.Native.StageA.Host"
+!define HL_RECORD_CLASS "Highlighter.Native.RecordingControls"
+!define HL_HOST_FILE "highlighter-host.exe"
+!define HL_UI_FILE "highlighter-native.exe"
+!include "HostExit.nsh"
 
 !macro current_user
   SetShellVarContext current
@@ -312,9 +306,7 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-Section "Highlighter Native · 截图、划词和剪贴板" Main
-  SectionIn RO
-  !insertmacro reserve_host
+Function VerifyInstall
   !insertmacro current_user
   Call CheckDestination
   ${If} $Problem != ""
@@ -330,6 +322,24 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
     ReadRegStr $OldVersion HKCU "${UNKEY}" "DisplayVersion"
     ReadRegDWORD $OldSize HKCU "${UNKEY}" "EstimatedSize"
   ${EndIf}
+FunctionEnd
+
+Section "Highlighter Native · 截图、划词和剪贴板" Main
+  SectionIn RO
+  ; Interactive approval only. Revalidate after any wait for another installer.
+  retry_host:
+    Call VerifyInstall
+    ${If} ${Silent}
+      !insertmacro try_host_lock
+    ${Else}
+      Call TryReserveForInstall
+    ${EndIf}
+    ${If} $HostLock == 0
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$Problem$\r$\n$\r$\n点击「重试」继续安装，或取消并保留现有版本。" /SD IDCANCEL IDRETRY retry_host
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  Call VerifyInstall
   ClearErrors
   CreateDirectory "$INSTDIR"
   IfErrors cannot_stage
@@ -442,7 +452,10 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
-  !insertmacro reserve_host
+  !insertmacro try_host_lock
+  ${If} $HostLock == 0
+    !insertmacro fail "请先保存需要的内容，并从托盘退出 Highlighter Native 或关闭其他安装程序。"
+  ${EndIf}
   Call un.VerifyDirectory
   SetOutPath "$LOCALAPPDATA"
   ClearErrors
