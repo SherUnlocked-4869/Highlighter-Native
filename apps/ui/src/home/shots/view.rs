@@ -283,11 +283,16 @@ impl Gallery {
         let v = w.viewport_size();
         let index = p.index;
         let count = p.document.version_count();
-        let fit = ((f32::from(v.width) - 96.) / p.width as f32)
-            .min((f32::from(v.height) - 154.) / p.height as f32)
-            .min(1.)
-            .max(0.0001);
-        let scale = if p.zoom { 1. } else { fit };
+        let dpi = w.scale_factor();
+        let previous = p.scroll_dpi.replace(dpi);
+        if p.zoom && previous != dpi {
+            // Preserve the top-left source pixel on a move to another monitor.
+            p.scroll.set_offset(p.scroll.offset().map(|v| v * (previous / dpi)));
+        }
+        let source = (p.item.width, p.item.height);
+        let large = (p.width, p.height) != source;
+        let detail = large && p.zoom;
+        let layout = viewer::layout(source, (p.width, p.height), v, dpi, p.zoom);
         let versions: Vec<(Option<String>, String)> = (0..count)
             .rev()
             .map(|i| {
@@ -321,33 +326,46 @@ impl Gallery {
         );
         let capture = div()
             .id("history-image-zoom")
+            .relative()
             .flex_none()
             .cursor_pointer()
-            .w(px(scale * p.width as f32))
-            .h(px(scale * p.height as f32))
-            .child(gpui::img(p.image.clone()).size_full())
-            .on_click(cx.listener(|this, _, _, cx| {
+            .w(layout.size.width)
+            .h(layout.size.height)
+            .child(gpui::img(p.image.clone()).size_full().object_fit(gpui::ObjectFit::Fill))
+            .when(detail, |v| v.child(self.viewer.overlay(p, cx)))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                 cx.stop_propagation();
-                if let Some(preview) = this.preview.as_mut() {
-                    preview.zoom = !preview.zoom;
-                    cx.notify();
-                }
+                this.toggle_zoom(e.position(), layout.size, w, cx);
             }));
-        let stage = div()
+        let viewport = div()
             .id("history-viewport")
-            .flex_1()
+            .size_full()
             .min_h_0()
             .min_w_0()
             .overflow_scroll()
+            .track_scroll(&p.scroll)
             .flex()
+            .when(detail, |v| {
+                v.max_w(layout.limit.width).max_h(layout.limit.height)
+            })
+            .child(
+                // Center only in spare space. A negative top margin would make
+                // the start of a tall capture unreachable by scrolling.
+                div().flex_none()
+                    .min_w(gpui::relative(1.)).min_h(gpui::relative(1.))
+                    .w(layout.size.width).h(layout.size.height)
+                    .flex().items_center().justify_center()
+                    .child(capture),
+            );
+        let stage = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_center()
             .bg(rgb(0xe9eff6))
-            .when(!p.zoom || px(p.width as f32) < v.width - px(96.), |v| {
-                v.justify_center()
-            })
-            .when(!p.zoom || px(p.height as f32) < v.height - px(154.), |v| {
-                v.items_center()
-            })
-            .child(capture);
+            .child(viewport);
         let root =
             div()
                 .id("capture-viewer")
@@ -433,16 +451,18 @@ impl Gallery {
                         .child(stage)
                         .child(note(if self.message.is_empty() {
                             platform_win::tr_format!(
-                                "单击图片切换缩放，{}Esc 关闭    {:.0}%{}",
-                                "Click image to zoom, {}Esc to close    {:.0}%{}",
-                                "按一下圖片切換縮放，{}Esc 關閉    {:.0}%{}",
+                                "单击图片切换缩放，{}Esc 关闭    {}%{}",
+                                "Click image to zoom, {}Esc to close    {}%{}",
+                                "按一下圖片切換縮放，{}Esc 關閉    {}%{}",
                                 if count > 1 {
                                     tr("← → 切换版本，")
                                 } else {
                                     ""
                                 },
-                                100. * scale,
-                                if p.width != p.item.width || p.height != p.item.height {
+                                layout.percent(),
+                                if detail {
+                                    self.viewer.status()
+                                } else if large {
                                     tr(" · 大图缩小预览")
                                 } else {
                                     ""

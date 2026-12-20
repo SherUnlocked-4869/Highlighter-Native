@@ -16,6 +16,7 @@ mod index;
 mod peek;
 mod thumbnails;
 mod view;
+mod viewer;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
 type Field = Entity<input::TextInput>;
@@ -44,6 +45,8 @@ struct Preview {
     zoom: bool,
     width: u32,
     height: u32,
+    scroll: gpui::ScrollHandle,
+    scroll_dpi: std::cell::Cell<f32>,
 }
 pub(super) struct Gallery {
     items: Vec<Item>,
@@ -71,6 +74,7 @@ pub(super) struct Gallery {
     focus: FocusHandle,
     target: Option<search::Highlight>,
     preview: Option<Preview>,
+    viewer: viewer::Viewer,
     trail: motion::Trail,
     message: String,
 }
@@ -169,9 +173,7 @@ impl Gallery {
             this.index.cancel_search();
             this.thumbs.pause();
             this.thumbs.retain(|_| false, cx);
-            if let Some(p) = this.preview.take() {
-                cx.drop_image(p.image, None);
-            }
+            this.clear_preview(None, cx);
         })
         .detach();
         let mut result = Self {
@@ -200,6 +202,7 @@ impl Gallery {
             focus: cx.focus_handle(),
             target: None,
             preview: None,
+            viewer: Default::default(),
             trail: Default::default(),
             message: String::new(),
         };
@@ -380,6 +383,11 @@ impl Gallery {
             return;
         }
         let key = e.keystroke.key.as_str();
+        if key == "escape" && self.viewer.opening.is_some() {
+            self.close(w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(p) = self.preview.as_ref() {
             let index = p.index;
             match key {
@@ -422,10 +430,8 @@ impl Gallery {
         }
     }
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.preview.take() {
-            cx.drop_image(p.image, Some(&mut *w));
-            self.message.clear();
-        }
+        self.clear_preview(Some(&mut *w), cx);
+        self.message.clear();
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -510,6 +516,8 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) {
         let from_viewer = self.preview.is_some();
+        let opening = (action == Action::Preview).then(|| self.viewer.begin());
+        let edge = viewer::overview_edge(w.viewport_size(), w.scale_factor());
         enum Loaded {
             Edit(ImagePin, bool),
             Pixels(image::RgbaImage),
@@ -518,6 +526,7 @@ impl Gallery {
         self.busy = true;
         self.message = "正在读取图片…".into();
         cx.spawn_in(w, async move |this, cx| {
+            let stop = opening.clone();
             let result = cx
                 .background_spawn(async move {
                     let item = document
@@ -529,19 +538,24 @@ impl Gallery {
                         })?;
                         return Ok((document, item, Loaded::Edit(job, degraded)));
                     }
-                    let mut image = decode(&item)?;
-                    if action == Action::Preview
-                        && (item.width.max(item.height) > 8192
-                            || u64::from(item.width) * u64::from(item.height) > 12_000_000)
+                    let image = if let Some(stop) = stop
+                        && viewer::oversized(item.width, item.height)
                     {
-                        image = image::imageops::thumbnail(&image, 4096, 4096);
-                    }
+                        item.preview_overview(edge, || stop.load(std::sync::atomic::Ordering::Relaxed))
+                            .and_then(|(w, h, data)| image::RgbaImage::from_raw(w, h, data))
+                            .ok_or("图片解码失败")?
+                    } else {
+                        decode(&item)?
+                    };
                     Ok::<_, &'static str>((document, item, Loaded::Pixels(image)))
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
                 this.busy = false;
-                if from_viewer && this.preview.is_none() {
+                this.viewer.opening = None;
+                if (from_viewer && this.preview.is_none())
+                    || opening.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                {
                     // Escape while decoding must not reopen the viewer or
                     // finish a clipboard action from a dismissed dialog.
                     cx.notify();
@@ -574,12 +588,9 @@ impl Gallery {
                                 Err(e) => e.into(),
                             }
                         } else {
-                            // Exactly one preview image stays resident. Drop
-                            // the previous GPU image only after decoding succeeds.
+                            // Keep the previous version visible until the next one is ready.
                             let (width, height) = image.dimensions();
-                            if let Some(old) = this.preview.take() {
-                                cx.drop_image(old.image, Some(&mut *w));
-                            }
+                            this.clear_preview(Some(&mut *w), cx);
                             this.preview = Some(Preview {
                                 document,
                                 index,
@@ -588,12 +599,15 @@ impl Gallery {
                                 height,
                                 image: tile(image),
                                 zoom: false,
+                                scroll: Default::default(),
+                                scroll_dpi: std::cell::Cell::new(w.scale_factor()),
                             });
                             w.focus(&this.focus, cx);
                             String::new()
                         }
                     }
                 };
+                this.load_region(cx);
                 cx.notify();
             });
         })
