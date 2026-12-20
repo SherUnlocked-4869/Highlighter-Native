@@ -621,8 +621,17 @@ fn import_with_target(
         })
     })();
     if result.is_err() {
+        let mut incomplete = false;
         for path in created.into_iter().rev() {
-            let _ = fs::remove_file(path);
+            let removed = if path.extension().is_some_and(|ext| ext == "png") {
+                gallery::remove_png_and_preview(&path, prefix)
+            } else {
+                fs::remove_file(&path)
+            };
+            incomplete |= removed.is_err();
+        }
+        if incomplete {
+            return Err("导入未完成，部分文件无法回退，请检查截图历史目录。");
         }
     }
     result
@@ -770,6 +779,31 @@ mod tests {
         fs::write(&legacy, b"PK\x05\x06").unwrap();
         assert_eq!(classify(&legacy), SourceKind::LegacyZip);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_import_rolls_back_published_png_and_preview() {
+        let root = temp_dir("rollback");
+        let target = root.join("captures");
+        let cache = target.join(".highlighter-native-previews-v1");
+        fs::create_dir_all(&cache).unwrap();
+        let png = png_bytes(8, 6);
+        let zip = make_zip(&[
+            ("first.png", &png, false, false),
+            ("broken.png", &png[..33], false, false),
+        ]);
+        let path = root.join("backup.zip");
+        fs::write(&path, zip).unwrap();
+        let info = (target.clone(), "HN1-".to_owned());
+        let plan = build_plan(&path, Some(&info)).unwrap();
+        assert_eq!(plan.preview.supported, 2);
+        let key = plan.items[0].key.as_ref().unwrap();
+        let tile = cache.join(format!("HN1-{key}.hnp"));
+        fs::write(&tile, b"disposable preview").unwrap();
+        assert!(import_with_target(&path, Some(&info), &AtomicBool::new(false)).is_err());
+        assert!(!tile.exists());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -157,15 +157,24 @@ impl View {
                 *thumb |= ext == "thumb";
             }
             self.root = root;
+            let mut removed = false;
             for (doc, thumb) in changed {
                 if let Some(mut item) = document(&self.dir, &doc)? {
                     if self.details {
-                        item.load_details(self.items.get(&doc), thumb);
+                        let old = self.items.get(&doc);
+                        removed |= old.is_some_and(|prior| {
+                            prior.version_count() > item.version_count()
+                                || prior.version > item.version
+                        });
+                        item.load_details(old, thumb);
                     }
                     self.items.insert(doc, item);
                 } else {
-                    self.items.remove(&doc);
+                    removed |= self.items.remove(&doc).is_some();
                 }
+            }
+            if removed && self.details {
+                prune_missing(&self.dir, &self.items);
             }
             if Identity::directory(&self.dir.path)? == self.root && directory(false)? == *self.dir {
                 return Ok(());
@@ -200,7 +209,19 @@ fn scan(dir: &Arc<Folder>, details: bool, prior: Option<&View>) -> io::Result<Do
         }
         items.insert(item.document_id().to_owned(), item);
     }
+    if details {
+        prune_missing(dir, &items);
+    }
     Ok(items)
+}
+
+fn prune_missing(dir: &Folder, items: &Documents) {
+    let _ = cache::prune(dir, |id| {
+        let doc = id.split_once("-v").map_or(id, |(stem, _)| stem);
+        items
+            .get(doc)
+            .is_some_and(|head| head.id() == id || head.previous.iter().any(|old| old.id() == id))
+    });
 }
 
 // A single document may have a missing original or a gap after revision

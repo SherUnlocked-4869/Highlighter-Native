@@ -100,6 +100,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "无法读取原版 ZIP 文件。" => ("Could not read the original ZIP file.", "無法讀取原版 ZIP 檔案。"),
         "导入原版备份失败，已回退本次新建文件。" => ("Importing the original backup failed. New files from this run were rolled back.", "匯入原版備份失敗，已還原本次新建檔案。"),
         "导入已取消，已回退本次新建文件。" => ("Import cancelled. New files from this run were rolled back.", "匯入已取消，已還原本次新建檔案。"),
+        "导入未完成，部分文件无法回退，请检查截图历史目录。" => ("Import incomplete. Some files could not be rolled back. Check the capture history folder.", "匯入未完成，部分檔案無法還原，請檢查截圖歷史目錄。"),
         "截图历史目录不可用，无法导入原版截图。" => ("The capture history folder is unavailable; original screenshots cannot be imported.", "截圖歷史目錄無法使用，無法匯入原版截圖。"),
         "无法写入截图历史" => ("Could not write capture history.", "無法寫入截圖歷史。"),
         "无法写入截图历史，目标文件可能已存在" => ("Could not write capture history; the target may already exist.", "無法寫入截圖歷史，目標檔案可能已存在。"),

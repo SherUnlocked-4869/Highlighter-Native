@@ -4,13 +4,13 @@ use super::*;
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use windows_sys::Win32::Foundation::GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-    FileDispositionInfo, SetFileInformationByHandle,
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
 };
 
 const KEEP: u32 = 20;
 const MAX_VERSION: u32 = 99_999_999;
-const ITEM_ID: usize = 160;
+pub(super) const ITEM_ID: usize = 160;
 pub(crate) const IDENTITY: usize = 2 * ITEM_ID + 32 + 4;
 const CHANGED: &str = "原截图已变更或被占用，请刷新截图历史后重试";
 
@@ -242,7 +242,7 @@ impl Item {
             keep.push(version);
         }
         for &old in versions.iter().rev() {
-            if !keep.contains(&old) && !remove_file(&self.path_for(old)) {
+            if !keep.contains(&old) && !remove_file(&self.path_for(old), &self.folder.prefix) {
                 // Retry on the next save. Leave earlier dependencies intact.
                 break;
             }
@@ -270,16 +270,12 @@ impl Item {
             return false;
         }
         previous.push((self, head));
-        let mark = |file: &fs::File, delete| {
-            let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
-            unsafe {
-                SetFileInformationByHandle(
-                    file.as_raw_handle(),
-                    FileDispositionInfo,
-                    (&raw const disposition).cast(),
-                    size_of_val(&disposition) as u32,
-                ) != 0
-            }
+        let Ok(_guard) = cache::purge(
+            &self.folder.path,
+            &self.folder.prefix,
+            previous.iter().map(|(item, _)| item.id()),
+        ) else {
+            return false;
         };
         for (index, (_, file)) in previous.iter().enumerate() {
             if !mark(file, true) {
@@ -298,12 +294,14 @@ impl Item {
                     .with_extension("png"),
             );
         }
+        // Close the delete-pending handles before releasing the cache mutex.
+        drop(previous);
         true
     }
 
     // The edit mapping carries a validated, namespace-relative identity,
     // never a filesystem path. Reject files changed since the grid was read.
-    fn identity(&self) -> Option<[u8; ITEM_ID]> {
+    pub(super) fn identity(&self) -> Option<[u8; ITEM_ID]> {
         self.original()?;
         let mut data = [0; ITEM_ID];
         data[..8].copy_from_slice(&self.bytes.to_le_bytes());
@@ -397,8 +395,43 @@ impl EditInput {
     }
 }
 
-fn remove_file(path: &Path) -> bool {
-    if regular(path).is_err() || fs::remove_file(path).is_err() {
+fn mark(file: &fs::File, delete: bool) -> bool {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            size_of_val(&disposition) as u32,
+        ) != 0
+    }
+}
+
+// Revision trimming and import rollback have a path, not an Item. Pin that
+// exact file before waiting for a writer, just like a confirmed UI deletion.
+pub(crate) fn remove_png_and_preview(path: &Path, prefix: &str) -> io::Result<()> {
+    let root = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let id = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".png"))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let file = fs::File::options()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    Identity::read(&file, false)?;
+    let _guard = cache::purge(root, prefix, [id])?;
+    if !mark(&file, true) {
+        return Err(io::Error::last_os_error());
+    }
+    drop(file);
+    Ok(())
+}
+
+fn remove_file(path: &Path, prefix: &str) -> bool {
+    if remove_png_and_preview(path, prefix).is_err() {
         return false;
     }
     remove_sides(path);

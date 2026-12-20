@@ -3,6 +3,7 @@
 //! Filenames are authoritative. The per-process catalog is always disposable.
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
+mod cache;
 mod catalog;
 mod change;
 mod copy;
@@ -18,6 +19,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 mod thumbnail;
+pub(crate) use revision::remove_png_and_preview;
 pub(crate) use thumbnail::ThumbnailBuilder;
 pub use index::{Ocr, index_access, matches_text};
 pub(super) use layers::Base;

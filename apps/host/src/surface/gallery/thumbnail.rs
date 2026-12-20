@@ -1,6 +1,6 @@
 //! One-pass area filtering for the card, its on-disk fallback and the viewer.
 //! Keep only one line of sums in addition to the output and the PNG reader.
-use super::{Identity, Item, fs, io};
+use super::{Identity, Item, cache, fs, io};
 use std::ops::Range;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
@@ -159,14 +159,30 @@ impl ThumbnailBuilder {
 }
 
 impl Item {
-    /// On-demand grid tile. Never change a sidecar while browsing history.
+    /// Only the on-demand grid tile is persisted. Leave legacy sidecars alone.
     pub fn scaled_thumbnail(
         &self,
         max_width: u32,
         max_height: u32,
         cancelled: impl Fn() -> bool,
     ) -> Option<(u32, u32, Vec<u8>)> {
-        self.scaled_png(max_width.min(960), max_height.min(480), cancelled)
+        let (mw, mh) = (max_width.min(960), max_height.min(480));
+        if mw == 0 || mh == 0 || self.damaged || cancelled() {
+            return None;
+        }
+        let (w, h) = fit(
+            self.width as usize,
+            self.height as usize,
+            mw as usize,
+            mh as usize,
+        );
+        let (w, h) = (w as u32, h as u32);
+        if let Some(pixels) = cache::read(self, w, h, &cancelled) {
+            return Some((w, h, pixels));
+        }
+        let mut tile = self.scaled_png(mw, mh, &cancelled)?;
+        let stored = cache::store(self, w, h, &mut tile.2, &cancelled).is_some();
+        (!cancelled() && (stored || self.original().is_some())).then_some(tile)
     }
 
     pub fn preview_overview(
@@ -311,9 +327,7 @@ impl PngFixture {
 impl Drop for PngFixture {
     fn drop(&mut self) {
         super::tests::ROOT.set(None);
-        let _ = fs::remove_file(&self.path);
-        let _ = fs::remove_file(self.path.with_extension("thumb"));
-        fs::remove_dir(self.path.parent().unwrap()).unwrap();
+        fs::remove_dir_all(self.path.parent().unwrap()).unwrap();
     }
 }
 
