@@ -3,11 +3,13 @@ pub mod data;
 pub mod diagnostics;
 pub mod mask;
 pub mod output;
+mod privacy;
 pub mod recording;
 pub mod search;
 pub mod skin;
 pub mod watermark;
 use crate::preferences;
+pub use privacy::PrivacyRules;
 use std::{
     fs,
     io::{self, Write},

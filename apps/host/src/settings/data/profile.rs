@@ -30,6 +30,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         "LongCaptureHorizontal",
         "AfterOcr",
         crate::local_ocr::KEY,
+        PrivacyRules::KEY,
         "PinZoomStep",
         TRAY.0,
         GAME.0,
@@ -109,6 +110,10 @@ pub(super) fn valid(values: &Profile) -> bool {
                         <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
                             crate::local_ocr::Options::valid(u32::from_le_bytes(bytes))
                         })
+                    } else if name == PrivacyRules::KEY {
+                        <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
+                            PrivacyRules::decode(u32::from_le_bytes(bytes)).is_some()
+                        })
                     } else if limit == 4 {
                         v.len() == 4
                     } else {
@@ -117,6 +122,22 @@ pub(super) fn valid(values: &Profile) -> bool {
                 })
             })
         })
+}
+
+#[test]
+fn privacy_backup_accepts_older_profiles_and_rejects_invalid_switches() {
+    let mut profile = Profile::from([("Theme".to_owned(), None)]);
+    assert!(valid(&profile));
+    for (value, expected) in [
+        (None, true),
+        (Some(vec![0; 4]), true),
+        (Some(63u32.to_le_bytes().to_vec()), true),
+        (Some(64u32.to_le_bytes().to_vec()), false),
+        (Some(vec![0; 3]), false),
+    ] {
+        profile.insert(PrivacyRules::KEY.to_owned(), value);
+        assert_eq!(valid(&profile), expected);
+    }
 }
 
 fn set_value(key: HKEY, name: &str, kind: u32, data: Option<&[u8]>) -> bool {
