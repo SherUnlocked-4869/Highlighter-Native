@@ -1,5 +1,27 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-privacy-20261221"></a>
+## 2026-12-21 19:52 · 截图马赛克与一键隐私涂抹 · 0.9.3 源码，未制包
+
+**用户反馈和源码现状**　用户反馈手动画笔效果不佳，希望按设置自动找出并涂抹敏感信息。旧画笔按单笔外接框缩小再拉伸，笔迹延长时采样起点和实际块宽都可能变化，不同笔宽共用约 12 像素的颗粒。用户实机上的具体表现及安装构建未确认。
+
+**参考项目**　对照了 [ShareX 的像素化处理](https://github.com/ShareX/ShareX/blob/9a806cad31da045b8d474f406a2ddc20280a86df/ShareX.ImageEditor/Core/Annotations/Effects/PixelateAnnotation.cs)中的交互缓存与近邻放大、[kImageAnnotator 的强度控制](https://github.com/ksnip/kImageAnnotator/blob/4bd6c3afb39b3397b18ce5c8823c31b32551f949/src/annotations/items/AnnotationPixelate.cpp)以及 [Flameshot 的伪像素化](https://github.com/flameshot-org/flameshot/blob/ef602a517080ba08ac98bdde43a44e9989b19105/src/tools/pixelate/pixelatetool.cpp)。Flameshot 提供仅从边缘采色的路径。这里手动画笔直接计算原图块均值，隐私涂抹使用固定色板，完全不取被遮区域或周围像素。独立实现，未引入上述项目源码。
+
+![合成原文、中号手动画笔和 Windows OCR 一键隐私涂抹](capture-toolbar/mosaic-sample.png)
+
+图中使用内存位图和实际编辑器渲染。中栏每行画了两笔，右栏是本机 Windows OCR 自动定位的结果。合成数据仅用于回归测试。
+
+**实现范围**
+
+- `f7b0cee` 的[手动画笔](../apps/host/src/surface/editor/mosaic.rs)以选区左上角为固定原点。100% 缩放下细、中、粗对应 8、12、18 像素格，随 DPI 调整。只对重绘范围所需的格子计算均值，按原笔迹形状裁剪。延长笔迹优先刷新笔尖，涉及放大镜时同步刷新关联区域。碰到实心遮挡的格子不取底图颜色。
+- `4d74bc6`、`5850f62` 接入[六类设置](../apps/ui/src/home/capture.rs)、设置搜索、简中、繁中、英文和偏好备份。点击时读取当前值。新版本可读取旧设置备份，旧版本的字段白名单会拒绝含 `CapturePrivacyV1` 的新备份。
+- `4e11eea`、`f933d53` 的[识别规则](../apps/host/src/local_ocr/privacy.rs)在本机处理全角字符、空格、连字符及同一行相邻词框。默认识别中国大陆手机号、15/18 位居民身份证号、常见密钥前缀和带标签的密钥或令牌、邮箱。身份证按地区和日期结构筛选，不强求末位校验，避免一处错字导致漏遮。可选银行卡号检查长度、首位和 Luhn 校验，IPv4 检查四段范围。单个 OCR 块内命中时遮住整块。
+- `cc76357` 的[截图操作](../apps/host/src/surface/privacy.rs)只在点击时扫描当前选区可见内容，包含已绘制文字，不含工具栏或成品边框。沿用本地 OCR 引擎和输入预算，最多运行一个隐私任务。后台只回传坐标或固定错误信息，不触发翻译、自动复制或新历史。等待时拦截当前编辑器的误操作，Esc 可取消。核对画布、选区和标注后扩边裁切并一次提交，缺坐标、结果过期、超限时不部分涂抹。可单独调整或删除，整批可撤销重做。后续识字、放大镜、贴图和历史沿用实心遮挡保护。
+
+**离线核验**　`cargo check --workspace --locked --offline` 通过。宿主 43 项定向单测通过，覆盖画笔、工具栏布局、规则、配置、取消和失效、贴图和 PNG 等。另行显式运行 [Windows OCR 合成图测试](../apps/host/src/surface/privacy/tests.rs)通过。初次运行发现 Windows OCR 将示例密钥中的字母拆成独立符号，修正后手机号、身份证号、密钥和邮箱四行的深色字迹覆盖检查通过。主窗隐私开关的独立性和本地化单测 1 项通过。
+
+**待确认与限制**　未运行产品、随包 Paddle 进程或实际桌面截图，未安装、制包或推送。请用脱敏样本复核工具栏操作、多屏缩放、误遮和漏遮。普通马赛克仍保留颜色信息，敏感值宜用隐私涂抹或 F5 补遮。小字、OCR 误读、换行和无特征令牌可能漏识别。旧历史和已保存文件不会随新图改写。0.9.3.13 及更早安装包不含本轮改动。
+
 <a id="license-mitnc-20261221"></a>
 ## 2026-12-21 10:29 · 项目许可协议改为 MITNC-1.0 · 源码已改，未制包
 
