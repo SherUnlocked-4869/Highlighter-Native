@@ -4,6 +4,8 @@
 
 ## 新会话从这里接手
 
+**2026-12-21 10:29 · 项目许可协议已改为 MITNC-1.0（源码，未入新包）。** 新增 [LICENSE](../LICENSE)（MIT + NO CLAUDE License，`LicenseRef-MITNC-1.0`），版权行为 `Highlighter Native contributors`；[README](../README.md) 增加徽章和许可说明；根 [Cargo.toml](../Cargo.toml)、自有 crates 与 [OCR 工作区](../apps/ocr/Cargo.toml) 指向根 `LICENSE`；安装包的 [载荷表](../tools/setup/build.ps1) 与 [NSIS 清单](../tools/setup/HighlighterNative.nsi) 已加入 `LICENSE`。`GPL-3.0-only` 电量读取器、`LICENSE-GPUI`、供应商图标和第三方声明保持原许可；MITNC-1.0 是 source-available 而非 OSI 开源。根/OCR `cargo metadata`、`tools/setup/test-build-info.ps1`、脚本解析和 `git diff --check` 通过，详见[变更与验证](progress.md#license-mitnc-20261221)。**现有 0.9.3.13 及更早安装包未重制，不含根 LICENSE；本轮未制包、未启动应用或安装，待下次制包核对载荷及安装/升级/卸载中的 LICENSE。**
+
 **2026-12-21 09:17 · 含每日明细独立滚动与滚动条修复的 0.9.3 x64 Setup 已制包，用户自行安装。** [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261221.0917.00013/build.json)。文件版本 `0.9.3.13`，构建号 **`20261221.0917.00013`**，基于 `565d7800fc21`，未签名，35,206,433 字节。包含 `4793661` 的每日明细独立滚动与可拖动细滚动条；见[制包与核验](progress.md#usage-daily-scroll-setup-20261221)。
 
 **待实机确认**　先保存工作并从托盘退出旧版 Native，再运行安装包（可手动选择目录），在「关于与更新」核对构建号 `20261221.0917.00013`。重点确认：在用量统计 → 每日明细列表内滚轮时先只移动列表、到顶或到底后才带动页面；内容超出约 330px 视口时卡片右侧出现细滚动条，可拖动滑块、点击轨道翻页；Shift+滚轮横向浏览表格仍可用。未安装、启动产品或推送。

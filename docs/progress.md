@@ -1,5 +1,23 @@
 # 开发进度 · Windows 11 x64
 
+<a id="license-mitnc-20261221"></a>
+## 2026-12-21 10:29 · 项目许可协议改为 MITNC-1.0 · 源码已改，未制包
+
+**用户要求**　将项目协议改为 <https://github.com/the-shop/mitnc/tree/main>。
+
+**已实现**　按上游「How to Apply `MITNC-1.0` to Your Repo」应用 MIT + NO CLAUDE License：
+
+- [根 LICENSE](../LICENSE) 逐字复制上游全文，仅把版权行 `The Shop` 换为与安装器 LegalCopyright 一致的 `Highlighter Native contributors`；88 行、5,191 字节、UTF-8 无 BOM、LF。SPDX 标识为 `LicenseRef-MITNC-1.0`。
+- [README](../README.md) 标题下加入 MITNC-1.0 徽章，文末新增「许可协议」说明这是基于 MIT 条款的 source-available 许可，并非 OSI 认可的开源许可，并列出不适用的第三方部分。
+- [Cargo.toml](../Cargo.toml) 的 `[workspace.package]` 增加 `license-file = "LICENSE"`；自有成员 [highlighter-native](../apps/ui/Cargo.toml)、[highlighter-host](../apps/host/Cargo.toml)、[platform-win](../crates/platform-win/Cargo.toml)、[hl-recorder](../apps/recorder/Cargo.toml)、[hl-bench](../tools/bench/Cargo.toml)、[paste-lab](../tools/paste-lab/Cargo.toml) 继承该字段；独立工作区的 [highlighter-ocr](../apps/ocr/Cargo.toml) 显式指向 `../../LICENSE`。[highlighter-battery](../apps/battery-reader/Cargo.toml) 保留 `GPL-3.0-only`，不改其 GPL 源码和许可。
+- [build.ps1](../tools/setup/build.ps1) 的载荷表加入根 `LICENSE`，[HighlighterNative.nsi](../tools/setup/HighlighterNative.nsi) 的 `files` 宏加入同名条目以覆盖安装、升级、迁移回滚与卸载；[test-build-info.ps1](../tools/setup/test-build-info.ps1) 增加静态检查，防止两处漏掉许可文件。
+
+**保留边界**　GPUI 衍生示例的 `LICENSE-GPUI`、供应商图标 `LICENSE-LobeHub.txt`、`tools/setup/licenses/` 与安装器 `THIRD-PARTY-NOTICES` 中的第三方依赖许可全部原样保留。本轮未重写任何第三方版权声明，也未改应用内「关于与更新」界面。
+
+**离线验证**　根工作区与 OCR 工作区的 `cargo metadata --offline --locked --no-deps --format-version 1` 核验：六个自有成员与 `highlighter-ocr` 的 `license_file` 均解析到根 `LICENSE` 且文件存在；`highlighter-battery` 仍为 `GPL-3.0-only` 且无 `license_file`；`Cargo.lock` 未变。`pwsh -NoProfile -File tools/setup/test-build-info.ps1` 通过；`build.ps1` PowerShell 解析与 `git diff --check` 通过。未改 Rust 源码，未运行编译、UI/全仓测试、安装包构建、应用或安装程序。
+
+**未完成 / 待确认**　现有 0.9.3.13 及更早安装包均未重制，不包含根 `LICENSE`。下次制包时应确认无 FFmpeg 时载荷为 17 项（原 16 项加 `LICENSE`），并实机核对安装目录出现 `LICENSE`、升级后保留、迁移和卸载时删除；本轮未构建安装包，未做这些确认。许可合规影响由用户自行判断；本记录不构成法律意见。
+
 <a id="usage-daily-scroll-setup-20261221"></a>
 ## 2026-12-21 09:17 · 每日明细独立滚动与滚动条修复版 · Windows 11 x64 Setup
 
