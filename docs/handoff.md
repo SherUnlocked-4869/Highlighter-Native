@@ -4,6 +4,10 @@
 
 ## 新会话从这里接手
 
+**2026-12-21 20:27 · 截图马赛克和一键隐私涂抹已交付 Setup，用户自行安装。** [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261221.2026.00014/build.json)。文件版本 `0.9.3.14`，构建号 **`20261221.2026.00014`**，源码 `d327903f075f`，未签名。包含手动画笔、六类隐私设置、PaddleOCR 行内定位和根目录 LICENSE。17 项载荷校验通过，详见[制包记录](progress.md#privacy-setup-20261221)。
+
+**待用户实机确认**　安装后在「关于与更新」核对构建号。用脱敏样本试画笔粗细、折返和盾牌按钮，检查同一行多个敏感值、标签和后缀，再试撤销和导出。未运行安装包或启动产品。
+
 **2026-12-21 20:21 · 已用内置 PaddleOCR 实测隐私涂抹，0.9.3 源码已改，未制包。** 默认横排文字按敏感值左右边界涂抹，同一行可以生成多个独立遮挡。只允许 Paddle 的离线回归覆盖 5 张合成图，30 处敏感值的有效字迹全部盖住，未发现误遮其他有效字迹。见[实际渲染对照图](capture-toolbar/paddle-privacy-comparison.png)、[同一行多字段](capture-toolbar/paddle-privacy-inline.png)和[测试范围](progress.md#paddle-privacy-20261221)。文字方向检测开启或图像依据不足时保留较宽遮挡，仍需用户复核真实截图。
 
 **2026-12-21 19:52 · 截图马赛克和一键隐私涂抹已修改 0.9.3 源码，未入包。** 用户反馈马赛克画笔效果不佳，并要求按配置在本机识别隐私信息。现有画笔改用固定网格和三档均色颗粒，在工具栏「遮挡」旁新增盾牌「一键隐私涂抹」。设置位于「设置 → 截图与保存」，默认开启中国大陆手机号、身份证号、API 密钥与令牌、邮箱，银行卡号和 IPv4 可选。详见[合成样本对照图](capture-toolbar/mosaic-sample.png)及[实现、验证与兼容性](progress.md#capture-privacy-20261221)。已有 0.9.3.13 安装包不含这些改动，新版设置备份含旧版无法识别的字段。
@@ -12,7 +16,7 @@
 
 **2026-12-21 10:29 · 项目许可协议已改为 MITNC-1.0（源码，未入新包）。** 新增 [LICENSE](../LICENSE)（MIT + NO CLAUDE License，`LicenseRef-MITNC-1.0`），版权行为 `Highlighter Native contributors`；[README](../README.md) 增加徽章和许可说明；根 [Cargo.toml](../Cargo.toml)、自有 crates 与 [OCR 工作区](../apps/ocr/Cargo.toml) 指向根 `LICENSE`；安装包的 [载荷表](../tools/setup/build.ps1) 与 [NSIS 清单](../tools/setup/HighlighterNative.nsi) 已加入 `LICENSE`。`GPL-3.0-only` 电量读取器、`LICENSE-GPUI`、供应商图标和第三方声明保持原许可；MITNC-1.0 是 source-available 而非 OSI 开源。根/OCR `cargo metadata`、`tools/setup/test-build-info.ps1`、脚本解析和 `git diff --check` 通过，详见[变更与验证](progress.md#license-mitnc-20261221)。**现有 0.9.3.13 及更早安装包未重制，不含根 LICENSE；本轮未制包、未启动应用或安装，待下次制包核对载荷及安装/升级/卸载中的 LICENSE。**
 
-**2026-12-21 09:17 · 含每日明细独立滚动与滚动条修复的 0.9.3 x64 Setup 已制包，用户自行安装。** [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261221.0917.00013/build.json)。文件版本 `0.9.3.13`，构建号 **`20261221.0917.00013`**，基于 `565d7800fc21`，未签名，35,206,433 字节。包含 `4793661` 的每日明细独立滚动与可拖动细滚动条；见[制包与核验](progress.md#usage-daily-scroll-setup-20261221)。
+**2026-12-21 09:17 · 含每日明细独立滚动与滚动条修复的 0.9.3 x64 Setup 已制包，用户自行安装。** 本机缺少该版本归档，见[修订号保留说明](../dist/history/0.9.3-20261221.0917.00013/REVISION-RESERVED.txt)。文件版本 `0.9.3.13`，构建号 **`20261221.0917.00013`**，基于 `565d7800fc21`，未签名，35,206,433 字节。包含 `4793661` 的每日明细独立滚动与可拖动细滚动条；见[制包与核验](progress.md#usage-daily-scroll-setup-20261221)。
 
 **待实机确认**　先保存工作并从托盘退出旧版 Native，再运行安装包（可手动选择目录），在「关于与更新」核对构建号 `20261221.0917.00013`。重点确认：在用量统计 → 每日明细列表内滚轮时先只移动列表、到顶或到底后才带动页面；内容超出约 330px 视口时卡片右侧出现细滚动条，可拖动滑块、点击轨道翻页；Shift+滚轮横向浏览表格仍可用。未安装、启动产品或推送。
 
