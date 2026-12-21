@@ -4,9 +4,11 @@
 
 ## 新会话从这里接手
 
+**2026-12-21 20:21 · 已用内置 PaddleOCR 实测隐私涂抹，0.9.3 源码已改，未制包。** 默认横排文字按敏感值左右边界涂抹，同一行可以生成多个独立遮挡。只允许 Paddle 的离线回归覆盖 5 张合成图，30 处敏感值的有效字迹全部盖住，未发现误遮其他有效字迹。见[实际渲染对照图](capture-toolbar/paddle-privacy-comparison.png)、[同一行多字段](capture-toolbar/paddle-privacy-inline.png)和[测试范围](progress.md#paddle-privacy-20261221)。文字方向检测开启或图像依据不足时保留较宽遮挡，仍需用户复核真实截图。
+
 **2026-12-21 19:52 · 截图马赛克和一键隐私涂抹已修改 0.9.3 源码，未入包。** 用户反馈马赛克画笔效果不佳，并要求按配置在本机识别隐私信息。现有画笔改用固定网格和三档均色颗粒，在工具栏「遮挡」旁新增盾牌「一键隐私涂抹」。设置位于「设置 → 截图与保存」，默认开启中国大陆手机号、身份证号、API 密钥与令牌、邮箱，银行卡号和 IPv4 可选。详见[合成样本对照图](capture-toolbar/mosaic-sample.png)及[实现、验证与兼容性](progress.md#capture-privacy-20261221)。已有 0.9.3.13 安装包不含这些改动，新版设置备份含旧版无法识别的字段。
 
-**待用户实机确认**　下次制包后，用脱敏样本核对长笔画、折返和滚轮切档。点击盾牌后检查覆盖和误遮，试单块调整、整批撤销重做、取消扫描及复制成品。重点核对随包 Paddle 的整行框、跨屏 DPI 和缩放重标注。离线合成测试已覆盖 Windows OCR，未启动产品、安装或推送。
+**待用户实机确认**　下次制包后，用脱敏样本核对长笔画、折返和滚轮切档。点击盾牌后检查覆盖和误遮，试单块调整、整批撤销重做、取消扫描及复制成品。重点核对复杂背景、跨屏 DPI 和缩放重标注。离线合成测试已分别覆盖 PaddleOCR 和 Windows OCR，未启动产品主程序、安装或推送。
 
 **2026-12-21 10:29 · 项目许可协议已改为 MITNC-1.0（源码，未入新包）。** 新增 [LICENSE](../LICENSE)（MIT + NO CLAUDE License，`LicenseRef-MITNC-1.0`），版权行为 `Highlighter Native contributors`；[README](../README.md) 增加徽章和许可说明；根 [Cargo.toml](../Cargo.toml)、自有 crates 与 [OCR 工作区](../apps/ocr/Cargo.toml) 指向根 `LICENSE`；安装包的 [载荷表](../tools/setup/build.ps1) 与 [NSIS 清单](../tools/setup/HighlighterNative.nsi) 已加入 `LICENSE`。`GPL-3.0-only` 电量读取器、`LICENSE-GPUI`、供应商图标和第三方声明保持原许可；MITNC-1.0 是 source-available 而非 OSI 开源。根/OCR `cargo metadata`、`tools/setup/test-build-info.ps1`、脚本解析和 `git diff --check` 通过，详见[变更与验证](progress.md#license-mitnc-20261221)。**现有 0.9.3.13 及更早安装包未重制，不含根 LICENSE；本轮未制包、未启动应用或安装，待下次制包核对载荷及安装/升级/卸载中的 LICENSE。**
 
