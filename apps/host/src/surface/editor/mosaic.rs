@@ -100,6 +100,31 @@ impl Grid {
     }
 }
 
+// A decorative pixel pattern, independent of the covered image. Generate
+// the same cells when a tile is repainted, a pin is created or OCR reruns.
+pub(super) fn privacy(dc: HDC, r: Area) -> bool {
+    match unsafe { IntersectClipRect(dc, r.x, r.y, r.x + r.w, r.y + r.h) } {
+        0 => return false,
+        NULLREGION => return true,
+        _ => {}
+    }
+    let grid = match Grid::visible(dc, r, (r.h / 3).clamp(6, 14)) {
+        Ok(Some(grid)) => grid,
+        Ok(None) => return true,
+        Err(()) => return false,
+    };
+    let palette = [0xff485564, 0xff667383, 0xff586474, 0xff778493, 0xff526070];
+    let colors: Vec<_> = (0..grid.cols * grid.rows)
+        .map(|i| {
+            let x = (grid.x - r.x) / grid.step + i % grid.cols;
+            let y = (grid.y - r.y) / grid.step + i / grid.cols;
+            let cell = (x as u32).wrapping_mul(73856093) ^ (y as u32).wrapping_mul(19349663);
+            palette[cell as usize % palette.len()]
+        })
+        .collect();
+    grid.draw(dc, &colors)
+}
+
 pub(super) fn brush(editor: &Editor, dc: HDC, source: HDC, crop: Area, style: Style) -> bool {
     let grid = match Grid::visible(dc, crop, block(style)) {
         Ok(Some(grid)) => grid,

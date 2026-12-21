@@ -26,6 +26,7 @@ pub(super) use pin::{
 };
 mod pointer;
 mod precision;
+mod privacy;
 pub(super) mod qr;
 mod reannotate;
 mod record;
@@ -399,6 +400,7 @@ impl Canvas {
 struct Notices {
     save_error: Option<&'static str>,
     forwarded: Option<&'static str>,
+    redactions: usize,
 }
 
 impl Notices {
@@ -415,7 +417,16 @@ impl Notices {
     ) -> Option<&'static str> {
         let mut fallback = None;
         for text in [self.save_error, status].into_iter().flatten() {
-            let label = wide(tr(text));
+            let label = if text == privacy::APPLIED {
+                let count = self.redactions;
+                wide(&platform_win::tr_format!(
+                    "已涂抹 {count} 处，请复核 · Ctrl+Z 撤销",
+                    "Redacted {count} regions. Review before sharing · Ctrl+Z to undo",
+                    "已塗抹 {count} 處，請複核 · Ctrl+Z 復原"
+                ))
+            } else {
+                wide(tr(text))
+            };
             let n = label.len() as i32 - 1;
             let mut size = SIZE::default();
             unsafe {
@@ -463,6 +474,7 @@ fn output(action: Action) -> bool {
             | Action::Long
             | Action::RecordRegion
             | Action::Document
+            | Action::Privacy
             | Action::Annotate
             | Action::CopyMarked
             | Action::SaveMarked
@@ -659,6 +671,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 c.editor.sampling = !c.editor.sampling;
                 c.editor.sample = None;
             }),
+            Action::Privacy => {
+                if session::foreground(hwnd) {
+                    privacy::start(hwnd);
+                }
+                return;
+            }
             Action::Split => {
                 if session::foreground(hwnd) {
                     split::start(hwnd);
@@ -937,6 +955,9 @@ fn update(hwnd: HWND, f: impl FnOnce(&mut Canvas)) {
     })
 }
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if privacy::event(hwnd, msg, wp, lp) {
+        return 0;
+    }
     if matches!(
         msg,
         WM_LBUTTONDOWN
@@ -2093,6 +2114,7 @@ fn intent_guard_capture_commands() {
         Action::Save,
         Action::Collect,
         Action::Recognize,
+        Action::Privacy,
         Action::Pin,
     ] {
         assert!(allow_press(action, WM_LBUTTONDOWN, true));

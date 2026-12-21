@@ -442,6 +442,7 @@ impl Editor {
                         && Rectangle(dc, x, y, right, bottom) != 0
                         && Rectangle(dc, l.x, l.y, l.x + l.w, l.y + l.h) != 0
                 }
+                Tool::Mask if item.privacy => mosaic::privacy(dc, r),
                 Tool::Mask => FillRect(dc, &rect(r), GetStockObject(BLACK_BRUSH)) != 0,
                 Tool::Select => false,
             }

@@ -13,6 +13,7 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Highlight), "高亮"),
     (Action::Pick(Tool::Mosaic), "马赛克"),
     (Action::Pick(Tool::Mask), "遮挡"),
+    (Action::Privacy, "一键隐私涂抹"),
     (Action::Pick(Tool::Text), "文字"),
     (Action::Pick(Tool::Serial), "序号"),
     (Action::Pick(Tool::Watermark), "水印"),
@@ -345,6 +346,7 @@ fn wrapped_strip_and_history_fit_and_hit_at_fractional_dpi() {
                     if w == 1280 {
                         assert_eq!(c.toolbar_dpi(), dpi);
                         assert!(visible(Action::Palette));
+                        assert!(visible(Action::Privacy));
                     }
                 }
             }
@@ -409,6 +411,7 @@ impl Editor {
         match action {
             Action::Pick(t) => !self.sampling && self.tool == t,
             Action::Sample => self.sampling,
+            Action::Privacy => self.privacy.is_some(),
             Action::OutputStyle => self.output.enabled,
             Action::Palette => self.palette.is_some(),
             Action::Width(w) => style.width == w,
@@ -419,11 +422,15 @@ impl Editor {
     }
 
     fn disabled(&self, action: Action) -> bool {
+        if self.privacy.is_some() {
+            return action != Action::Privacy;
+        }
         match action {
             Action::Undo => self.cursor == 0,
             Action::Redo => self.redo.is_empty(),
             Action::Arrange | Action::Delete => self.selected.is_none(),
             Action::RecordRegion => self.whiteboard || self.reedit.is_some(),
+            Action::Privacy => self.tool == Tool::Watermark,
             _ => transfer(action) && session::waiting(),
         }
     }

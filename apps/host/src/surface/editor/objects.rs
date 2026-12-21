@@ -164,6 +164,10 @@ impl Style {
 #[serde(deny_unknown_fields)]
 pub(super) struct Shape {
     pub tool: Tool,
+    // Patterned privacy blocks remain solid masks for hit testing, lenses,
+    // subsequent OCR and flattening. No mask can enter editable history.
+    #[serde(skip)]
+    pub privacy: bool,
     pub style: Style,
     #[serde(with = "super::layers::path")]
     pub path: Rc<Vec<Pt>>,
@@ -210,6 +214,7 @@ impl Shape {
     pub(super) fn new(tool: Tool, style: Style, p: Pt) -> Self {
         Self {
             tool,
+            privacy: false,
             style,
             path: Rc::new(vec![p, p]),
             base: dot(p),

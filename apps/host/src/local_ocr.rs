@@ -66,6 +66,17 @@ pub fn regions_bgra(
 }
 
 impl Image {
+    // Exercise the Windows fallback on a synthetic single-frame sample
+    // without loading preferences or launching the optional Paddle worker.
+    #[cfg(test)]
+    pub(crate) fn windows_privacy_sample(&self) -> Result<Vec<Line>> {
+        windows_ocr::request(
+            &self.frames([0; 2])[0],
+            &AtomicBool::new(false),
+            Output::Privacy,
+        )
+    }
+
     pub(crate) fn privacy_regions(
         &self,
         cancel: &AtomicBool,

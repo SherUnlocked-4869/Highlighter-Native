@@ -265,6 +265,23 @@ impl Drawing {
         match action {
             Action::Param(p) => self.parameter(p),
             Action::Pick(tool) => self.tool(tool),
+            Action::Privacy => {
+                self.path(&[
+                    (8, 1),
+                    (15, 4),
+                    (15, 8),
+                    (14, 11),
+                    (12, 14),
+                    (8, 16),
+                    (4, 14),
+                    (2, 11),
+                    (1, 8),
+                    (1, 4),
+                    (8, 1),
+                ]);
+                self.stroke((5, 8), (11, 8), 2.8, 1);
+                self.stroke((8, 7), (8, 9), 1.1, 0);
+            }
             Action::Palette | Action::Color(_) => {
                 self.dot((8, 8), 14.5, 1);
                 self.dot((8, 8), 12.4, 2);

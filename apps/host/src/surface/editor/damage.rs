@@ -259,7 +259,10 @@ impl Canvas {
         };
         let full = self.output_panel.is_some()
             || self.editor.tool == Tool::Watermark
-            || matches!(edit, Some(Edit::Finish(_)));
+            || matches!(
+                edit,
+                Some(Edit::Finish(_) | Edit::Append(_) | Edit::Truncate(_))
+            );
         // A revision can replace or remove an object other than the current
         // selection. Repaint its original position too, including any lens
         // whose source the old redaction used to cover.

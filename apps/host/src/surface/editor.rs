@@ -81,6 +81,7 @@ pub(super) enum Action {
     Convert(bool),
     Collect,
     Recognize,
+    Privacy,
     Ocr,
     Translate,
     Annotate,
@@ -116,6 +117,8 @@ pub(super) enum Action {
 // original path. Only a new path consumes the point budget.
 enum Edit {
     Insert(usize, Shape),
+    Append(Vec<Shape>),
+    Truncate(usize),
     Remove(usize),
     Replace(usize, Shape),
     Layer(usize, usize),
@@ -130,6 +133,12 @@ impl Edit {
     ) -> (Self, Option<usize>) {
         match self {
             Self::Finish(next) => (Self::Finish(std::mem::replace(output, next)), selected),
+            Self::Append(batch) => {
+                let start = objects.len();
+                objects.extend(batch);
+                (Self::Truncate(start), None)
+            }
+            Self::Truncate(start) => (Self::Append(objects.split_off(start)), None),
             Self::Insert(i, item) => {
                 objects.insert(i, item);
                 (Self::Remove(i), Some(i))
@@ -189,6 +198,7 @@ pub(super) struct Editor {
     pub pin_gesture: Option<pin::Gesture>,
     pub pin: pin::Info,
     pub recognition: ocr::View,
+    pub(super) privacy: Option<Box<privacy::Job>>,
     pub copy_start: Option<CopyPress>,
     pub hide_tools: bool,
     pub composing: bool,
@@ -259,7 +269,8 @@ impl Editor {
     }
 
     pub fn busy(&self) -> bool {
-        self.draft.is_some()
+        self.privacy.is_some()
+            || self.draft.is_some()
             || self.drag.is_some()
             || self.placing.is_some()
             || self.pressed.is_some()
@@ -294,6 +305,35 @@ impl Editor {
         self.cursor = self.undo.len();
         self.status = None;
         true
+    }
+
+    pub(super) fn redact(&mut self, regions: &[Area]) -> Result<(), &'static str> {
+        if regions.is_empty() {
+            return Err("未发现匹配项，请手动复核");
+        }
+        if regions.len() > MAX_EDITS - self.items.len()
+            || self.points + 2 * regions.len() > MAX_POINTS
+            || self.undo.len() >= MAX_EDITS
+        {
+            return Err(FULL);
+        }
+        let batch = regions
+            .iter()
+            .map(|&r| {
+                let mut item = Shape::new(Tool::Mask, Style::default(), (r.x, r.y));
+                item.privacy = true;
+                item.rect = r;
+                item.base = r;
+                Rc::make_mut(&mut item.path)[1] = (r.x + r.w - 1, r.y + r.h - 1);
+                item
+            })
+            .collect();
+        if !self.commit(Edit::Append(batch)) {
+            return Err(FULL);
+        }
+        self.points += 2 * regions.len();
+        self.pick(Tool::Select);
+        Ok(())
     }
 
     pub fn start_watermark(&mut self, crop: Area) {
@@ -550,6 +590,15 @@ impl Editor {
         // Deleting an object retains its path for undo. Only reversing or
         // replaying the original creation changes the retained point budget.
         match &edit {
+            Edit::Append(batch) => {
+                self.points += batch.iter().map(Shape::point_cost).sum::<usize>()
+            }
+            Edit::Truncate(start) => {
+                self.points -= self.items[*start..]
+                    .iter()
+                    .map(Shape::point_cost)
+                    .sum::<usize>()
+            }
             Edit::Insert(_, item) if redo => self.points += item.point_cost(),
             Edit::Remove(i) if !redo => {
                 self.points = self.points.saturating_sub(self.items[*i].point_cost())

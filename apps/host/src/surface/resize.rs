@@ -207,6 +207,9 @@ pub(super) fn refresh_editor_cursor(hwnd: HWND) {
 
 fn cursor_at(c: &Canvas, point: Pt, ctrl: bool, foreground: bool) -> Option<HCURSOR> {
     let shared = |id| Some(unsafe { LoadCursorW(null_mut(), id) });
+    if c.editor.privacy.is_some() {
+        return shared(IDC_APPSTARTING);
+    }
     if let Some(pointer) = c.control_cursor(point) {
         return shared(pointer);
     }
