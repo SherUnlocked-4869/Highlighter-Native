@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[path = "detail.rs"]
 mod detail;
+#[path = "daily_scroll.rs"]
+mod daily_scroll;
 #[path = "heatmap.rs"]
 mod heatmap;
 #[path = "trend.rs"]
@@ -923,7 +925,16 @@ impl Usage {
         }
         let body = self.sorted.row(body, chart_accent(), 100.);
         let table = div().w_full().min_w(px(if narrow { 760. } else { 720. })).flex().flex_col().child(hrow).child(body);
-        card().flex().flex_col().gap(px(6.)).child(head).child(div().id("usage-daily-scroll").w_full().max_h(px(330.)).overflow_scroll().child(table))
+        // The list scrolls on its own wheel handler; the page only receives
+        // the wheel once this list reaches an end. The scrollbar track sits in
+        // the card's right padding so it stays clear of the last numeric column.
+        let viewport = div().id("usage-daily-scroll").w_full().min_w_0()
+            .max_h(px(daily_scroll::MAX_HEIGHT)).overflow_hidden()
+            .track_scroll(&self.daily_scroll).child(table);
+        let list = div().id("usage-daily-body").relative().w_full().min_w_0()
+            .child(viewport).child(self.daily_track(cx));
+        card().flex().flex_col().gap(px(6.)).child(head).child(list)
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| this.wheel_daily(event, cx)))
     }
 }
 impl Usage {

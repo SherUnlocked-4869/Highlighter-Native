@@ -137,6 +137,9 @@ pub(super) struct Usage {
     close_focus: FocusHandle,
     heat_view: HeatView,
     daily_desc: bool,
+    daily_scroll: gpui::ScrollHandle,
+    daily_drag: Option<f32>,
+    daily_bar_hover: bool,
     session_sort: SessionSort,
     session_search: Entity<input::TextInput>,
     session_expanded: bool,
@@ -233,7 +236,9 @@ impl Usage {
             expand_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             dialog_focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true, session_sort: SessionSort::Token,
+            trend_hover: None, heat_view: HeatView::Hourly, daily_desc: true,
+            daily_scroll: gpui::ScrollHandle::new(), daily_drag: None, daily_bar_hover: false,
+            session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
             waiting: Default::default(), sorted: Default::default(),
@@ -435,6 +440,8 @@ impl Usage {
         self.visible = false;
         self.heat_drag = None;
         self.heat_hover = None;
+        self.daily_drag = None;
+        self.daily_bar_hover = false;
         self.price_receipt.clear();
         self.waiting = Default::default();
         self.trail.clear();
