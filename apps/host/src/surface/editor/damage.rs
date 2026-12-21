@@ -30,7 +30,7 @@ impl Shape {
         let r = match self.tool {
             Tool::Select | Tool::Text | Tool::Serial => return None,
             Tool::Watermark => return Some(self.rect),
-            Tool::Pen | Tool::Highlight if drawing => {
+            Tool::Pen | Tool::Highlight | Tool::Mosaic if drawing => {
                 // Extending a freehand path leaves all earlier points fixed.
                 let [.., a, b] = self.path.as_slice() else {
                     return None;
@@ -41,8 +41,7 @@ impl Shape {
                 pad = (width * 3).max(10) + 2;
                 self.rect
             }
-            // Moving or resizing transforms the whole stroke. Mosaic also
-            // reanchors its sampling grid whenever the stroke bounds change.
+            // Moving or resizing transforms the whole stroke.
             _ => self.rect,
         };
         let mut damage = padded(r, pad);
@@ -80,7 +79,20 @@ impl Editor {
         if matches!(item.tool, Tool::Mask | Tool::Mosaic) {
             // A redaction covering even part of a lens source switches the
             // entire remote image to black, independently of drawing order.
-            let mask = damage;
+            // The lens checks the stroke's full bounding box, including
+            // empty space between distant turns, even on a tip-only repaint.
+            let mask = item.paint_bounds(crop, false)?;
+            if item.tool == Tool::Mask {
+                // A touching mosaic block also stops sampling this mask.
+                let block = self
+                    .items
+                    .iter()
+                    .filter(|s| s.tool == Tool::Mosaic)
+                    .map(|s| mosaic::block(s.style))
+                    .max()
+                    .unwrap_or(0);
+                damage = padded(damage, block);
+            }
             for lens in self.items.iter().filter(|v| v.tool == Tool::Lens) {
                 let a = lens.rect;
                 if mask.x < a.x + a.w

@@ -20,6 +20,7 @@ mod tests;
 mod brush_cursor;
 mod damage;
 mod layers;
+mod mosaic;
 mod objects;
 mod paint;
 mod patch;

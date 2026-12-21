@@ -164,7 +164,7 @@ fn outline_pen(item: &Shape) -> HPEN {
     }
 }
 
-fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
+fn stroke(editor: &Editor, dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
     let mut points: Vec<POINT> = item
         .path
         .iter()
@@ -208,16 +208,7 @@ fn stroke(dc: HDC, item: &Shape, source: HDC, crop: Area) -> bool {
         if item.tool == Tool::Highlight {
             return tint(dc, Area { x, y, w, h }, item.style.color, item.style.alpha);
         }
-        let block = item.style.scaled(12).max(1);
-        let (pw, ph) = ((w / block).max(1), (h / block).max(1));
-        !source.is_null()
-            && with_bitmap(dc, pw, ph, |patch| {
-                SetStretchBltMode(patch, HALFTONE) != 0
-                    && SetBrushOrgEx(patch, 0, 0, null_mut()) != 0
-                    && StretchBlt(patch, 0, 0, pw, ph, source, x, y, w, h, SRCCOPY) != 0
-                    && SetStretchBltMode(dc, COLORONCOLOR) != 0
-                    && StretchBlt(dc, x, y, w, h, patch, 0, 0, pw, ph, SRCCOPY) != 0
-            })
+        mosaic::brush(editor, dc, source, crop, item.style)
     }
 }
 
@@ -413,7 +404,7 @@ impl Editor {
         unsafe {
             match item.tool {
                 Tool::Box | Tool::Ellipse => shape(dc, item),
-                Tool::Pen | Tool::Highlight | Tool::Mosaic => stroke(dc, item, source, crop),
+                Tool::Pen | Tool::Highlight | Tool::Mosaic => stroke(self, dc, item, source, crop),
                 Tool::Line | Tool::Arrow => line(dc, item, p, q),
                 Tool::Text | Tool::Serial | Tool::Watermark => label(dc, item),
                 Tool::Lens => {
