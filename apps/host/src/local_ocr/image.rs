@@ -2,6 +2,7 @@
 //! All bounds use physical pixels with an exclusive right and bottom edge.
 use super::{Result, protocol::MAX_INPUT};
 use std::sync::atomic::{AtomicBool, Ordering};
+mod projection;
 
 const MAX_SIDE: u32 = super::protocol::MAX_SIDE;
 const BAND: u32 = 1800;

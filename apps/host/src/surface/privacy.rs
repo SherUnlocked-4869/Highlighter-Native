@@ -3,7 +3,10 @@
 use super::*;
 #[cfg(test)]
 mod tests;
-use crate::{local_ocr::Image, settings::PrivacyRules};
+use crate::{
+    local_ocr::{Image, privacy::Mask},
+    settings::PrivacyRules,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,7 +20,7 @@ const CHANGED: &str = "截图已变化，请重新识别隐私信息";
 const RUNNING: &str = "正在本地识别隐私信息，Esc 取消";
 pub(super) const APPLIED: &str = "已涂抹匹配区域，请复核 · Ctrl+Z 撤销";
 
-type Answer = Result<Vec<[u32; 4]>, &'static str>;
+type Answer = Result<Vec<Mask>, &'static str>;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 // Cancellation of a native engine can take time. Do not queue snapshots
@@ -109,19 +112,20 @@ pub(super) fn start(hwnd: HWND) {
     });
 }
 
-fn region(crop: Area, [l, t, r, b]: [u32; 4]) -> Result<Area, &'static str> {
+fn region(crop: Area, mask: Mask) -> Result<Area, &'static str> {
+    let [l, t, r, b] = mask.bounds;
     if l >= r || t >= b || r > crop.w as u32 || b > crop.h as u32 {
         return Err(MISSING);
     }
     // OCR boxes are often tight around the ink. Pad for antialiasing and
     // coordinate rounding, staying inside the actual crop.
     let pad = (b - t).div_ceil(8).clamp(2, 12);
-    let left = l.saturating_sub(pad);
+    let left = l.saturating_sub(pad.min(mask.max_pad[0]));
     let top = t.saturating_sub(pad);
     Ok(Area {
         x: crop.x + left as i32,
         y: crop.y + top as i32,
-        w: ((r + pad).min(crop.w as u32) - left) as i32,
+        w: ((r + pad.min(mask.max_pad[1])).min(crop.w as u32) - left) as i32,
         h: ((b + pad).min(crop.h as u32) - top) as i32,
     })
 }

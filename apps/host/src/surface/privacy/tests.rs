@@ -1,5 +1,10 @@
 use super::*;
-use crate::local_ocr::{Line, privacy::detect};
+use crate::local_ocr::{Line, privacy::locate};
+mod paddle;
+
+fn detect(lines: &[Line], rules: PrivacyRules) -> Answer {
+    locate(lines, rules, None, &AtomicBool::new(false))
+}
 
 fn canvas(value: u8) -> Canvas {
     let screen = Area {
@@ -38,9 +43,12 @@ fn pixels(c: &Canvas) -> Vec<u8> {
 #[test]
 fn offset_crop_and_padding_are_clamped_on_all_sides() {
     let c = canvas(255);
-    assert_eq!(region(c.selection, [0, 1, 206, 126]).unwrap(), c.selection);
     assert_eq!(
-        region(c.selection, [30, 10, 45, 34]).unwrap(),
+        region(c.selection, [0, 1, 206, 126].into()).unwrap(),
+        c.selection
+    );
+    assert_eq!(
+        region(c.selection, [30, 10, 45, 34].into()).unwrap(),
         Area {
             x: 50,
             y: 24,
@@ -54,7 +62,7 @@ fn offset_crop_and_padding_are_clamped_on_all_sides() {
         [0, 0, 209, 1],
         [0, 0, 2, u32::MAX],
     ] {
-        assert_eq!(region(c.selection, b), Err(MISSING));
+        assert_eq!(region(c.selection, b.into()), Err(MISSING));
     }
 }
 
@@ -107,7 +115,7 @@ fn opaque_pattern_is_independent_of_source_and_survives_later_strokes_and_ocr() 
     for value in [0, 255] {
         let mut c = canvas(value);
         let scan = job(&c);
-        apply(&mut c, &scan, Ok(vec![[30, 20, 150, 42]])).unwrap();
+        apply(&mut c, &scan, Ok(vec![[30, 20, 150, 42].into()])).unwrap();
         c.editor.tool = Tool::Mosaic;
         c.editor.begin((40, 50));
         c.editor.extend((202, 50), true);
@@ -137,7 +145,7 @@ fn opaque_pattern_is_independent_of_source_and_survives_later_strokes_and_ocr() 
 fn cancellation_stale_replies_invalid_boxes_and_limits_make_no_partial_edits() {
     let mut c = canvas(255);
     let before = c.editor.content_key();
-    let b = [0, 0, 10, 10];
+    let b = Mask::from([0, 0, 10, 10]);
     let scan = job(&c);
     let disabled = PrivacyRules {
         phone: false,
@@ -150,7 +158,7 @@ fn cancellation_stale_replies_invalid_boxes_and_limits_make_no_partial_edits() {
     for answer in [
         Err(FAILED),
         Ok(vec![]),
-        Ok(vec![b, [0, 0, 300, 5]]),
+        Ok(vec![b, [0, 0, 300, 5].into()]),
         Ok(vec![b; 2049]),
     ] {
         assert!(apply(&mut c, &scan, answer).is_err());

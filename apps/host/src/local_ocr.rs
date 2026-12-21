@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_ocr::Output;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
+const BACKENDS: &[Backend] = &[Backend::Paddle, Backend::Windows];
 
 #[derive(Clone)]
 pub struct Line {
@@ -81,13 +82,24 @@ impl Image {
         &self,
         cancel: &AtomicBool,
         rules: crate::settings::PrivacyRules,
-    ) -> Result<Vec<[u32; 4]>> {
+    ) -> Result<Vec<privacy::Mask>> {
+        self.privacy_regions_with(cancel, rules, Options::load(), BACKENDS)
+    }
+
+    pub(crate) fn privacy_regions_with(
+        &self,
+        cancel: &AtomicBool,
+        rules: crate::settings::PrivacyRules,
+        options: Options,
+        engines: &[Backend],
+    ) -> Result<Vec<privacy::Mask>> {
         use zeroize::Zeroize;
-        let mut lines = self.read(cancel, Output::Privacy)?;
+        let (mut lines, layout) =
+            self.read_with_layout(cancel, Output::Privacy, options, engines)?;
         let result = if lines.is_empty() {
             Err("没有识别到文字，原图已保留")
         } else {
-            privacy::detect(&lines, rules)
+            privacy::locate(&lines, rules, layout, cancel)
         };
         for line in &mut lines {
             line.text.zeroize();
@@ -101,11 +113,23 @@ impl Image {
     }
 
     fn read(&self, cancel: &AtomicBool, output: Output) -> Result<Vec<Line>> {
+        self.read_with_layout(cancel, output, Options::load(), BACKENDS)
+            .map(|(lines, _)| lines)
+    }
+
+    fn read_with_layout(
+        &self,
+        cancel: &AtomicBool,
+        output: Output,
+        options: Options,
+        engines: &[Backend],
+    ) -> Result<(Vec<Line>, Option<&Self>)> {
         allowed(cancel)?;
-        let frames = self.frames(Options::load().recognition_key());
+        let frames = self.frames(options.recognition_key());
         // Keep the engine, options and output budget consistent across the
         // whole crop. Never append a Windows suffix to partial Paddle output.
-        'engine: for windows in [false, true] {
+        'engine: for &engine in engines {
+            let windows = engine == Backend::Windows;
             let (count, limit, error) = match output {
                 Output::Words | Output::Privacy if windows => (
                     windows_ocr::MAX_WORDS,
@@ -153,7 +177,11 @@ impl Image {
             } else {
                 lines
             };
-            return Ok(lines);
+            // Windows already supplies word boxes. When Paddle may have
+            // rotated a line, its bounding box alone cannot tell us which
+            // end of the source image contains the first character.
+            let layout = (!windows && !options.detect_angle).then_some(self);
+            return Ok((lines, layout));
         }
         Err("识字失败，原图已保留")
     }

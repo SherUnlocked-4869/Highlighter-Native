@@ -1,8 +1,9 @@
 //! Match locally and retain only source rectangles for the editor. Windows
-//! returns words, Paddle may return a whole line. Never guess character widths.
-use super::{Line, windows_ocr};
+//! returns words. Paddle may return several fields in a single text block.
+use super::{Image, Line, windows_ocr};
 use crate::settings::PrivacyRules;
 use regex::Regex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{ops::Range, sync::LazyLock};
 use zeroize::Zeroizing;
 
@@ -10,7 +11,44 @@ type Bounds = [u32; 4];
 const LIMIT: &str = "文字过多，请缩小识字范围";
 const MISSING: &str = "缺少文字位置，请手动涂抹";
 
-pub(crate) fn detect(lines: &[Line], rules: PrivacyRules) -> Result<Vec<Bounds>, &'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mask {
+    pub bounds: Bounds,
+    // A cut inside a line may have only a couple of blank pixels
+    // between the value and the neighbouring label.
+    pub max_pad: [u32; 2],
+}
+
+impl From<Bounds> for Mask {
+    fn from(bounds: Bounds) -> Self {
+        Self {
+            bounds,
+            max_pad: [u32::MAX; 2],
+        }
+    }
+}
+
+impl Mask {
+    fn extend(&mut self, other: Self) {
+        if other.bounds[0] < self.bounds[0] {
+            self.bounds[0] = other.bounds[0];
+            self.max_pad[0] = other.max_pad[0];
+        }
+        if other.bounds[2] > self.bounds[2] {
+            self.bounds[2] = other.bounds[2];
+            self.max_pad[1] = other.max_pad[1];
+        }
+        self.bounds[1] = self.bounds[1].min(other.bounds[1]);
+        self.bounds[3] = self.bounds[3].max(other.bounds[3]);
+    }
+}
+
+pub(crate) fn locate(
+    lines: &[Line],
+    rules: PrivacyRules,
+    image: Option<&Image>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Mask>, &'static str> {
     if !rules.any() {
         return Ok(Vec::new());
     }
@@ -37,7 +75,13 @@ pub(crate) fn detect(lines: &[Line], rules: PrivacyRules) -> Result<Vec<Bounds>,
     words.sort_unstable_by_key(|&(b, _)| (centre(b), b[0]));
     let mut pending = words.as_mut_slice();
     let mut result = Vec::new();
+    // Overlapping boxes must not turn a single scan into repeated reads of
+    // the entire crop. Retain the original box when the budget runs out.
+    let mut pixels_left = 2 * super::protocol::MAX_INPUT;
     while let Some(&(first, _)) = pending.first() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(super::image::CANCELLED);
+        }
         let count = pending.partition_point(|&(b, _)| centre(b) < first[3]);
         let (row, rest) = pending.split_at_mut(count);
         pending = rest;
@@ -45,33 +89,83 @@ pub(crate) fn detect(lines: &[Line], rules: PrivacyRules) -> Result<Vec<Bounds>,
         for run in row.chunk_by(|&(a, _), &(b, _)| {
             b[0].saturating_sub(a[2]) <= (a[3] - a[1]).max(b[3] - b[1])
         }) {
-            match_run(run, rules, &mut result);
+            match_run(run, rules, &mut result, image, &mut pixels_left);
         }
     }
     Ok(result)
 }
 
-fn normalize(text: &mut String, part: &str) {
-    for ch in part.trim().chars() {
-        let ch = match ch {
-            '\u{ff01}'..='\u{ff5e}' => (ch as u32 - 0xfee0) as u8 as char,
+// Relative advances are only a prior for the gap search. Keep the original
+// full-width punctuation and case even though matching folds both.
+fn advance(ch: char) -> u32 {
+    match ch {
+        ' ' => 40,
+        'i' | 'l' | 'I' | '.' | ':' | ';' | ',' | '!' | '\'' | '|' => 28,
+        't' | 'f' | 'r' | '(' | ')' | '[' | ']' | '/' | '-' => 38,
+        'm' | 'w' | 'W' | 'M' | '@' => 88,
+        'A'..='Z' => 66,
+        '0'..='9' => 59,
+        c if c.is_ascii() => 54,
+        _ => 100,
+    }
+}
+
+// A space inside a Paddle block may be an OCR artefact in a key. Keep
+// mixed-case or alphanumeric fragments, stopping at normal prose and
+// separators. This is only consulted after a key label or known prefix.
+fn key_fragment(s: &str) -> bool {
+    let mut upper = 0;
+    let mut lower = 0;
+    let mut digits = 0;
+    for c in s.bytes().take(64) {
+        match c {
+            b'A'..=b'Z' => upper += 1,
+            b'a'..=b'z' => lower += 1,
+            b'0'..=b'9' => digits += 1,
+            b'-' | b'_' => (),
+            _ => break,
+        }
+    }
+    upper + lower + digits >= 4 && ((digits > 0 && upper + lower > 0) || (upper >= 2 && lower > 0))
+}
+
+fn normalize(text: &mut String, part: &str, widths: &mut Vec<u32>, tight: &mut Vec<usize>) {
+    let part = part.trim();
+    for (i, original) in part.char_indices() {
+        let ch = match original {
+            '\u{ff01}'..='\u{ff5e}' => (original as u32 - 0xfee0) as u8 as char,
             '‐' | '‑' | '–' | '—' | '−' => '-',
             '“' | '”' => '"',
             '。' => '.',
             '\u{200b}' | '\u{feff}' => continue,
             c if c.is_whitespace() && text.ends_with(' ') => continue,
-            c if c.is_whitespace() => ' ',
+            c if c.is_whitespace() => {
+                if key_fragment(&part[i + c.len_utf8()..]) {
+                    tight.push(text.len());
+                }
+                ' '
+            }
             c => c,
         };
+        let next = widths.last().unwrap() + advance(original);
         text.push(ch.to_ascii_lowercase());
+        widths.resize(text.len() + 1, next);
     }
 }
 
-fn match_run(run: &[(Bounds, &str)], rules: PrivacyRules, result: &mut Vec<Bounds>) {
+fn match_run(
+    run: &[(Bounds, &str)],
+    rules: PrivacyRules,
+    result: &mut Vec<Mask>,
+    image: Option<&Image>,
+    pixels_left: &mut u32,
+) {
     let size = run.iter().map(|(_, s)| s.len() + 1).sum();
     let mut text = Zeroizing::new(String::with_capacity(size));
     let mut spans = Vec::with_capacity(run.len());
     let mut tight = Vec::new();
+    let mut widths = Zeroizing::new(Vec::with_capacity(size + 1));
+    widths.push(0);
     for (i, &(b, part)) in run.iter().enumerate() {
         if !text.is_empty() {
             let a = run[i - 1].0;
@@ -79,33 +173,58 @@ fn match_run(run: &[(Bounds, &str)], rules: PrivacyRules, result: &mut Vec<Bound
                 tight.push(text.len());
             }
             text.push(' ');
+            let previous = *widths.last().unwrap();
+            widths.push(previous);
         }
         let start = text.len();
-        normalize(&mut text, part);
-        spans.push((start..text.len(), false));
+        normalize(&mut text, part, &mut widths, &mut tight);
+        spans.push(start..text.len());
     }
-    scan(&text, rules, &tight, |hit| {
-        let start = spans.partition_point(|(r, _)| r.end <= hit.start);
-        for (span, marked) in &mut spans[start..] {
-            if span.start >= hit.end {
-                break;
-            }
-            *marked = true;
+    let mut hits = Vec::new();
+    scan(&text, rules, &tight, |hit| hits.push(hit));
+    hits.sort_unstable_by_key(|h| h.start);
+    // A hit can cross word boxes. Conversely, two hits may share one box
+    // with an ordinary label between them. Keep both byte boundaries.
+    let mut previous = None;
+    let mut hits = hits.into_iter().peekable();
+    while let Some(mut hit) = hits.next() {
+        while let Some(other) = hits.next_if(|other| other.start <= hit.end) {
+            hit.end = hit.end.max(other.end);
         }
-    });
-    // Include the seams between consecutive fragments of a redacted value.
-    let mut prev = false;
-    for (&(b, _), (_, marked)) in run.iter().zip(spans) {
-        if marked {
-            if prev && let Some(a) = result.last_mut() {
-                a[1] = a[1].min(b[1]);
-                a[2] = a[2].max(b[2]);
-                a[3] = a[3].max(b[3]);
+        let start = spans.partition_point(|s| s.end <= hit.start);
+        for (i, s) in spans
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, s)| s.start < hit.end)
+        {
+            let b = run[i].0;
+            let part = s.start.max(hit.start)..s.end.min(hit.end);
+            let region = if part == *s || part.is_empty() {
+                b.into()
             } else {
-                result.push(b);
+                image
+                    .and_then(|img| {
+                        img.inline_bounds(
+                            b,
+                            &widths[s.start..=s.end],
+                            part.start - s.start..part.end - s.start,
+                            pixels_left,
+                        )
+                    })
+                    .unwrap_or_else(|| b.into())
+            };
+            if let Some((last, at_end)) = previous
+                && let Some(a) = result.last_mut()
+                && ((last + 1 == i && at_end && part.start == s.start)
+                    || (last == i && region.bounds[0] <= a.bounds[2]))
+            {
+                a.extend(region);
+            } else {
+                result.push(region);
             }
+            previous = Some((i, part.end == s.end));
         }
-        prev = marked;
     }
 }
 
@@ -316,6 +435,11 @@ fn bank_card(d: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    fn detect(lines: &[Line], rules: PrivacyRules) -> Result<Vec<Bounds>, &'static str> {
+        locate(lines, rules, None, &AtomicBool::new(false))
+            .map(|regions| regions.into_iter().map(|m| m.bounds).collect())
+    }
+
     const ALL: PrivacyRules = PrivacyRules {
         phone: true,
         id_card: true,
@@ -336,6 +460,61 @@ mod tests {
         !detect(&[word(s, [1, 2, 200, 20])], rules)
             .unwrap()
             .is_empty()
+    }
+
+    #[test]
+    fn keep_labels_between_two_values_in_one_or_two_paddle_blocks() {
+        let mut pixels = vec![240; 400 * 20];
+        for row in pixels.chunks_exact_mut(400).skip(2).take(16).step_by(3) {
+            for offset in [0, 200] {
+                for r in [3..39, 48..152, 164..197] {
+                    row[offset + r.start..offset + r.end].fill(20);
+                }
+            }
+        }
+        let image = Image::gray(400, 20, pixels).unwrap();
+        let cancel = AtomicBool::new(false);
+        let pair = [
+            word("电话：13800000000已绑定", [0, 0, 200, 20]),
+            word("电话：13900000000已绑定", [200, 0, 400, 20]),
+        ];
+        let combined = [word(
+            "电话：13800000000已绑定电话：13900000000已绑定",
+            [0, 0, 400, 20],
+        )];
+        for lines in [&pair[..], &combined[..]] {
+            let masks = locate(lines, ALL, Some(&image), &cancel).unwrap();
+            assert_eq!(masks.len(), 2);
+            assert_eq!(masks[0].bounds, [48, 1, 152, 19]);
+            assert_eq!(masks[1].bounds, [248, 1, 352, 19]);
+            assert_eq!(masks[0].max_pad, [9, 12]);
+        }
+        let blank = Image::gray(400, 20, vec![255; 400 * 20]).unwrap();
+        let fallback = locate(&combined, ALL, Some(&blank), &cancel).unwrap();
+        assert_eq!(fallback, [Mask::from([0, 0, 400, 20])]);
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            locate(&pair, ALL, Some(&image), &cancel),
+            Err(super::super::image::CANCELLED)
+        );
+    }
+
+    #[test]
+    fn keep_split_key_tail_and_byte_offsets_after_normalization() {
+        let mut text = String::new();
+        let mut widths = vec![0];
+        let mut tight = Vec::new();
+        normalize(
+            &mut text,
+            "密钥：abcdef012345 QWERasdf AB12 / sandbox",
+            &mut widths,
+            &mut tight,
+        );
+        assert_eq!(widths.len(), text.len() + 1);
+        assert_eq!(widths["密钥:".len()], 300);
+        let mut hits = vec![];
+        scan(&text, ALL, &tight, |r| hits.push(&text[r]));
+        assert_eq!(hits, ["abcdef012345 qwerasdf ab12"]);
     }
 
     #[test]
