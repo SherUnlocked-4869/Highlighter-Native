@@ -4,6 +4,7 @@ mod image;
 mod options;
 mod order;
 mod paddle;
+pub(crate) mod privacy;
 #[path = "../../ocr/src/protocol.rs"]
 mod protocol;
 mod resources;
@@ -65,6 +66,25 @@ pub fn regions_bgra(
 }
 
 impl Image {
+    pub(crate) fn privacy_regions(
+        &self,
+        cancel: &AtomicBool,
+        rules: crate::settings::PrivacyRules,
+    ) -> Result<Vec<[u32; 4]>> {
+        use zeroize::Zeroize;
+        let mut lines = self.read(cancel, Output::Privacy)?;
+        let result = if lines.is_empty() {
+            Err("没有识别到文字，原图已保留")
+        } else {
+            privacy::detect(&lines, rules)
+        };
+        for line in &mut lines {
+            line.text.zeroize();
+        }
+        allowed(cancel)?;
+        result
+    }
+
     pub fn recognize(&self, cancel: &AtomicBool) -> Result<Vec<Line>> {
         self.read(cancel, Output::Lines)
     }
@@ -76,10 +96,14 @@ impl Image {
         // whole crop. Never append a Windows suffix to partial Paddle output.
         'engine: for windows in [false, true] {
             let (count, limit, error) = match output {
-                Output::Words if windows => (
+                Output::Words | Output::Privacy if windows => (
                     windows_ocr::MAX_WORDS,
                     windows_ocr::MAX_WORD_BYTES,
-                    "表格过大，请缩小识别范围",
+                    if matches!(output, Output::Privacy) {
+                        "文字过多，请缩小识字范围"
+                    } else {
+                        "表格过大，请缩小识别范围"
+                    },
                 ),
                 _ => (
                     protocol::MAX_LINES,
@@ -103,7 +127,7 @@ impl Image {
                         continue;
                     }
                     bytes += line.text.len();
-                    if !lines.is_empty() && !(windows && matches!(output, Output::Words)) {
+                    if !lines.is_empty() && (!windows || matches!(output, Output::Lines)) {
                         bytes += 2;
                     }
                     if lines.len() >= count || bytes > limit {

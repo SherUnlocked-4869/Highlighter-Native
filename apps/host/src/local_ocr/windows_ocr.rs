@@ -32,6 +32,7 @@ pub(super) const MAX_WORD_BYTES: usize = 262_144;
 pub(super) enum Output {
     Lines,
     Words,
+    Privacy,
 }
 
 struct Apartment;
@@ -51,7 +52,7 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 
 pub(super) fn request(image: &Frame<'_>, cancel: &AtomicBool, output: Output) -> Result<Vec<Line>> {
     let (failed, too_large) = match output {
-        Output::Lines => (FAILED, "超过本机识别尺寸限制"),
+        Output::Lines | Output::Privacy => (FAILED, "超过本机识别尺寸限制"),
         Output::Words => (TABLE_FAILED, TABLE_LIMIT),
     };
     check(cancel)?;
@@ -129,7 +130,7 @@ pub(super) fn request(image: &Frame<'_>, cancel: &AtomicBool, output: Output) ->
     // Consume all WinRT objects before the worker leaves its apartment.
     let lines = match output {
         Output::Lines => collect_lines(&result, image, cancel)?,
-        Output::Words => collect_words(&result, image, cancel)?,
+        Output::Words | Output::Privacy => collect_words(&result, image, cancel, output)?,
     };
     check(cancel)?;
     Ok(lines)
@@ -171,26 +172,38 @@ fn collect_lines(result: &OcrResult, image: &Frame<'_>, cancel: &AtomicBool) -> 
 }
 
 // Both table columns and split points rely on gaps within a single OCR line.
-fn collect_words(result: &OcrResult, image: &Frame<'_>, cancel: &AtomicBool) -> Result<Vec<Line>> {
-    let lines = result.Lines().map_err(|_| TABLE_FAILED)?;
+fn collect_words(
+    result: &OcrResult,
+    image: &Frame<'_>,
+    cancel: &AtomicBool,
+    mode: Output,
+) -> Result<Vec<Line>> {
+    let privacy = matches!(mode, Output::Privacy);
+    let (failed, limit) = if privacy {
+        (FAILED, LIMIT)
+    } else {
+        (TABLE_FAILED, TABLE_LIMIT)
+    };
+    let lines = result.Lines().map_err(|_| failed)?;
     let mut output = Vec::new();
     let mut bytes = 0usize;
-    for i in 0..lines.Size().map_err(|_| TABLE_FAILED)? {
+    for i in 0..lines.Size().map_err(|_| failed)? {
         check(cancel)?;
         let words = lines
             .GetAt(i)
             .and_then(|line| line.Words())
-            .map_err(|_| TABLE_FAILED)?;
-        for j in 0..words.Size().map_err(|_| TABLE_FAILED)? {
+            .map_err(|_| failed)?;
+        for j in 0..words.Size().map_err(|_| failed)? {
             check(cancel)?;
-            let word = words.GetAt(j).map_err(|_| TABLE_FAILED)?;
-            let rect = word.BoundingRect().map_err(|_| TABLE_FAILED)?;
-            let Some(bounds) = word_bounds(rect, image) else {
+            let word = words.GetAt(j).map_err(|_| failed)?;
+            let rect = word.BoundingRect().map_err(|_| failed)?;
+            let bounds = word_bounds(rect, image);
+            if bounds.is_none() && !privacy {
                 continue;
-            };
-            let text = word.Text().map_err(|_| TABLE_FAILED)?;
+            }
+            let text = word.Text().map_err(|_| failed)?;
             if text.len() > MAX_WORD_BYTES {
-                return Err(TABLE_LIMIT);
+                return Err(limit);
             }
             let text = text.to_string();
             if text.trim().is_empty() {
@@ -198,12 +211,9 @@ fn collect_words(result: &OcrResult, image: &Frame<'_>, cancel: &AtomicBool) -> 
             }
             bytes += text.len();
             if bytes > MAX_WORD_BYTES || output.len() >= MAX_WORDS {
-                return Err(TABLE_LIMIT);
+                return Err(limit);
             }
-            output.push(Line {
-                text,
-                bounds: Some(bounds),
-            });
+            output.push(Line { text, bounds });
         }
     }
     Ok(output)
