@@ -71,15 +71,20 @@ fn match_run(run: &[(Bounds, &str)], rules: PrivacyRules, result: &mut Vec<Bound
     let size = run.iter().map(|(_, s)| s.len() + 1).sum();
     let mut text = Zeroizing::new(String::with_capacity(size));
     let mut spans = Vec::with_capacity(run.len());
-    for &(_, part) in run {
+    let mut tight = Vec::new();
+    for (i, &(b, part)) in run.iter().enumerate() {
         if !text.is_empty() {
+            let a = run[i - 1].0;
+            if b[0].saturating_sub(a[2]) <= ((a[3] - a[1]).max(b[3] - b[1]) / 3).max(2) {
+                tight.push(text.len());
+            }
             text.push(' ');
         }
         let start = text.len();
         normalize(&mut text, part);
         spans.push((start..text.len(), false));
     }
-    scan(&text, rules, |hit| {
+    scan(&text, rules, &tight, |hit| {
         let start = spans.partition_point(|(r, _)| r.end <= hit.start);
         for (span, marked) in &mut spans[start..] {
             if span.start >= hit.end {
@@ -122,7 +127,7 @@ static KEY: LazyLock<Regex> = LazyLock::new(|| {
     )).unwrap()
 });
 
-fn scan(text: &str, rules: PrivacyRules, mut hit: impl FnMut(Range<usize>)) {
+fn scan(text: &str, rules: PrivacyRules, tight: &[usize], mut hit: impl FnMut(Range<usize>)) {
     let bytes = text.as_bytes();
     if rules.phone || rules.id_card || rules.bank_card {
         numbers(bytes, rules, &mut hit);
@@ -179,9 +184,22 @@ fn scan(text: &str, rules: PrivacyRules, mut hit: impl FnMut(Range<usize>)) {
                     .bytes()
                     .take_while(|c| c.is_ascii_alphanumeric() || b"._~+/-=".contains(c))
                     .count();
-                let is_word = chunk.as_bytes()[..len].iter().all(u8::is_ascii_alphabetic);
+                let adjacent = tight.binary_search(&end).is_ok();
+                // Windows OCR can split a Latin letter into its own CJK
+                // symbol. Bridge only a single glyph touching both fragments
+                // of an already labelled or prefixed value.
+                if len == 0
+                    && count > 0
+                    && adjacent
+                    && !chunk.is_ascii()
+                    && chunk.chars().count() == 1
+                    && tight.binary_search(&(end + 1 + chunk.len())).is_ok()
+                {
+                    end += 1 + chunk.len();
+                    continue;
+                }
                 let joined = matches!(bytes[end - 1], b'-' | b'_' | b'/' | b'.');
-                if len == 0 || (count >= minimum && is_word && !joined) {
+                if len == 0 || (count >= minimum && !adjacent && !joined) {
                     break;
                 }
                 if count != 0 {
@@ -424,6 +442,27 @@ mod tests {
             word("00000000", [10, 45, 75, 61]),
         ];
         assert_eq!(detect(&words, ALL).unwrap(), [[28, 0, 125, 19]]);
+    }
+
+    #[test]
+    fn fragmented_key_includes_touching_suffixes_but_stops_at_another_field() {
+        let words = [
+            word("API_KEY", [38, 173, 185, 206]),
+            word("samp", [206, 180, 292, 206]),
+            word("《", [296, 173, 299, 199]),
+            word("e123456", [303, 173, 439, 199]),
+            word("sk-proj-a12bc345def", [5, 230, 128, 246]),
+            word("QWERasdf", [131, 230, 197, 246]),
+            word("13800000000", [209, 230, 310, 246]),
+        ];
+        let rules = PrivacyRules {
+            phone: false,
+            ..ALL
+        };
+        assert_eq!(
+            detect(&words, rules).unwrap(),
+            [[206, 173, 439, 206], [5, 230, 197, 246]]
+        );
     }
 
     #[test]
