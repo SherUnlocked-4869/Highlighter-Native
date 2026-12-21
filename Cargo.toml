@@ -7,6 +7,7 @@ resolver = "3"
 version = "0.9.3"
 edition = "2024"
 publish = false
+license-file = "LICENSE"
 
 [workspace.dependencies]
 embed-resource = "=3.0.12"

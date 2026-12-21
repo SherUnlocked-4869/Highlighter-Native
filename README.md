@@ -1,5 +1,7 @@
 # Highlighter Native
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 **最近交付为 0.9.3 Windows x64 安装包（2026-12-20 15:30）。** 构建号 `20261220.1529.00008`，文件版本 `0.9.3.8`，基于 `eaf130d302b5`。支持[升级时自动请求退出](docs/progress.md#setup-host-exit-20261220)，可在「关于与更新」核对构建号。
@@ -81,3 +83,9 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 | 平台与录制 | [Windows 适配](crates/platform-win)、[录制模块](apps/recorder) |
 
 [历史报告](docs/benchmarks/README.md)仅供追溯。旧版测试命令及副屏限制已退出日常开发流程。
+
+## 许可协议
+
+本项目自有代码采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)，上游说明见 <https://github.com/the-shop/mitnc/tree/main>。该协议以 MIT 条款为基础，明确排除 Anthropic, PBC 及其关联方；它属于 source-available 许可，不是 OSI 认可的开源许可。
+
+第三方依赖、[GPUI 衍生示例](apps/ui/LICENSE-GPUI)、[供应商图标](apps/ui/assets/providers/LICENSE-LobeHub.txt)，以及[设备电量读取器](apps/battery-reader/Cargo.toml)中来自 Octans / X-Battery 的 GPL-3.0-only 部分仍适用各自原有许可，不在本次变更范围内。

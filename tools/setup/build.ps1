@@ -185,6 +185,7 @@ try {
         'Highlighter-Native.ico' = 'apps/host/assets/Highlighter-Native.ico'
         '使用说明.txt' = 'docs/tools-guide.txt'
         'LICENSE-GPUI' = 'apps/ui/LICENSE-GPUI'
+        'LICENSE' = 'LICENSE'
     }
     foreach ($file in $files.GetEnumerator()) {
         $source = Join-Path $repo $file.Value

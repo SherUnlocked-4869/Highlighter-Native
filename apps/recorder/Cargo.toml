@@ -3,6 +3,7 @@ name="hl-recorder"
 version.workspace=true
 edition.workspace=true
 publish.workspace=true
+license-file.workspace=true
 
 [dependencies]
 platform-win.workspace=true

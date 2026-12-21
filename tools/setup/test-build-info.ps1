@@ -69,4 +69,6 @@ Assert-Condition ($entry.Contains('"/DBUILD_STAMP=$($build.stamp)"') -and
     $installer.Contains('VIAddVersionKey "Comments" "${BUILD_STAMP}"') -and
     $installer.Contains('VIAddVersionKey "ProductVersion" "${VERSION}"') -and
     $installer.Contains('!insertmacro MUI_PAGE_DIRECTORY')) 'NSIS metadata or directory page changed.'
+Assert-Condition ($entry.Contains("'LICENSE' = 'LICENSE'") -and
+    $installer.Contains('!insertmacro ${OP} "LICENSE"')) 'Project LICENSE is missing from the Setup payload or file macro.'
 'Build identity, revision bounds, mismatch rejection, receipt and static setup checks passed.'

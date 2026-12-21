@@ -166,6 +166,7 @@ FunctionEnd
   !insertmacro ${OP} "使用说明.txt"
   !insertmacro ${OP} "THIRD-PARTY-NOTICES.txt"
   !insertmacro ${OP} "LICENSE-GPUI"
+  !insertmacro ${OP} "LICENSE"
   !if "${OP}" == "retire"
     ${If} $HadBattery == 1
       !insertmacro battery_files ${OP}
