@@ -1,7 +1,7 @@
 use platform_win::locale::tr;
 use super::toolbar::{entry, group};
 use super::*;
-use highlighter_host::settings::{self as prefs, watermark::Watermark};
+use highlighter_host::settings::{self as prefs, PrivacyRules, watermark::Watermark};
 
 pub(super) const SECTION_COUNT: usize = 3;
 
@@ -13,9 +13,20 @@ pub(super) struct CaptureForm {
     cursor: bool,
     auto_save: bool,
     serial: bool,
+    privacy: PrivacyRules,
     pin_step: u32,
 }
 const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
+
+type PrivacyField = fn(&mut PrivacyRules) -> &mut bool;
+const PRIVACY_FIELDS: [(&str, PrivacyField); 6] = [
+    ("中国大陆手机号", |r| &mut r.phone),
+    ("中国大陆身份证号", |r| &mut r.id_card),
+    ("API 密钥与令牌", |r| &mut r.api_key),
+    ("电子邮箱", |r| &mut r.email),
+    ("银行卡号", |r| &mut r.bank_card),
+    ("IPv4 地址", |r| &mut r.ipv4),
+];
 
 impl CaptureForm {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
@@ -43,6 +54,7 @@ impl CaptureForm {
             cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
+            privacy: PrivacyRules::load(),
             pin_step: prefs::pin_zoom_step(),
         }
     }
@@ -238,6 +250,8 @@ impl Home {
                     true,
                 ))
             )
+            .child(self.spot("一键隐私涂抹", title("一键隐私涂抹")))
+            .child(self.privacy_settings(cx))
             .child(title("历史"))
             .child(group()
                 .child(toggle(
@@ -255,6 +269,52 @@ impl Home {
                 ))
                 .child(self.spot("截图历史存储目录", self.output_row(Folder::History, cx)))
             )
+    }
+
+    fn privacy_settings(&self, cx: &Context<Self>) -> Div {
+        let mut rules = self.capture_form.privacy;
+        let mut card = group().child(note(
+            "点击截图工具栏的「一键隐私涂抹」时，用本地 OCR 识别并遮挡所选信息。分享前请检查有无遗漏或误遮。",
+        ));
+        if !self.general.ocr_enabled() {
+            card = card.child(note("文字识别已关闭，请在「设置 → 文字识别」启用"));
+        } else if !rules.any() {
+            card = card.child(note("请至少开启一类信息，才能使用一键隐私涂抹。"));
+        }
+        // Two columns on wide pages. Wrap each pair at smaller widths or high zoom.
+        for (i, pair) in PRIVACY_FIELDS.chunks(2).enumerate() {
+            let mut row = entry(i + 1 == PRIVACY_FIELDS.len().div_ceil(2))
+                .flex_wrap()
+                .gap_x(px(24.))
+                .gap_y(px(8.));
+            for &(name, field) in pair {
+                let toggle = switch(name, name, *field(&mut rules)).on_click(
+                    cx.listener(move |home, _, _, cx| {
+                        let mut next = home.capture_form.privacy;
+                        let value = field(&mut next);
+                        *value = !*value;
+                        if next.save() {
+                            home.capture_form.privacy = next;
+                            home.message = None;
+                        } else {
+                            home.message = Some("无法保存截图设置");
+                        }
+                        cx.notify();
+                    }),
+                );
+                let cell = div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .flex_grow_1()
+                    .flex_basis(px(212.))
+                    .child(general::label(name, ""))
+                    .child(toggle);
+                row = row.child(self.spot(name, cell));
+            }
+            card = card.child(row);
+        }
+        card
     }
 
     fn pin_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -292,6 +352,27 @@ impl Home {
                 "贴图窗口内按住 Ctrl 滚动滚轮，点击穿透时不可用。",
             )))
     }
+}
+
+#[test]
+fn privacy_controls_are_independent_and_localized() {
+    let mut rules = PrivacyRules::default();
+    for (name, field) in PRIVACY_FIELDS {
+        assert!(platform_win::locale::search_names(name).is_some(), "{name}");
+        let enabled = field(&mut rules);
+        *enabled = !*enabled;
+    }
+    assert_eq!(
+        rules,
+        PrivacyRules {
+            phone: false,
+            id_card: false,
+            api_key: false,
+            email: false,
+            bank_card: true,
+            ipv4: true,
+        }
+    );
 }
 
 impl Home {
