@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="setup-rebuild-20261222"></a>
+## 2026-12-22 15:42 · 按用户要求重新构建 0.9.3 Setup
+
+[0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1538.00015/build.json)。文件版本 `0.9.3.15`，构建号 `20261222.1538.00015`，源码 `2ad6364b2762`，构建输入 `clean`。未签名，35,617,578 字节。SHA-256 `62d71dcedc410a54b9461edb8638f1d54014faec00aff303c9bbd8ea81c41b5d`。
+
+**修订号与归档**　交接文档来自另一台设备，其中记录的 0.9.3.14 归档与下载件不在本机；本机 `dist` 原先的顶层下载件和归档均对应 0.9.3.13（摘要一致），核对后移出重复件。已在 `dist/history/0.9.3-20261221.2026.00014/REVISION-RESERVED.txt` 记录并保留修订号 14，本次从 15 开始。0.9.3.13 及更早归档未变，0.8.0 文件保留。
+
+**制包与核验**　`tools/setup/test-build-info.ps1` 通过。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload`：根工作区锁定离线 Release 编译 2 分 13 秒，独立 OCR 1.10 秒；17 项载荷解包哈希全部通过，第三方声明 294 个 crate、214 份去重文本。7-Zip 完整性测试通过。Setup、宿主与主窗均为 `ProductVersion 0.9.3` / `FileVersion 0.9.3.15` / `FilePrivatePart 15` / `Comments 0.9.3|20261222.1538.00015|2ad6364b2762|clean`。顶级下载件与归档副本摘要一致，`.sha256` 与 `build.json` 一致，`payloadVerified` 为 `true`。未启动安装程序或产品，未推送。
+
 <a id="privacy-setup-20261221"></a>
 ## 2026-12-21 20:27 · 截图隐私涂抹与马赛克画笔已制包
 
