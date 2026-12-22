@@ -291,12 +291,16 @@ impl Canvas {
                     return notice;
                 }
             } else {
-                return self.notices.paint(
+                let notice = self.notices.paint(
                     dc,
                     self.screen,
                     if self.pinned { 4 } else { 48 },
                     self.editor.status,
                 );
+                if self.pinned {
+                    zoom::paint_badge(hwnd, dc, self);
+                }
+                return notice;
             }
             None
         }
@@ -1067,6 +1071,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     }
                 });
             }
+            WM_TIMER if wp == zoom::BADGE_TIMER => zoom::expire(hwnd),
             WM_TIMER if wp == FEEDBACK => {
                 KillTimer(hwnd, FEEDBACK);
                 update(hwnd, |c| {
