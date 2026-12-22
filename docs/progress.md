@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+<a id="pin-zoom-badge-setup-20261222"></a>
+## 2026-12-22 18:27 · 贴图缩放倍率角标已制包
+
+[0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1824.00016/build.json)。文件版本 `0.9.3.16`，构建号 `20261222.1824.00016`，源码 `356e94cca230`，构建输入 `clean`。未签名，35,627,616 字节。SHA-256 `38199d640788545c596cf478bc28f29be2388bd626022e207f85782b380ba28b`。
+
+**交付范围**　基于 `356e94c`（程序改动 `b1e0800`），包含贴图滚轮缩放和 `Ctrl+0` 时的顶部居中倍率角标、说明文档，以及此前全部 0.9.3 改动。保留手动选择安装目录。上一版 0.9.3.15 的归档与摘要复核未变，0.8.0 文件保留。用户自行安装，未运行安装程序或产品，未推送。
+
+**制包与核验**　`tools/setup/test-build-info.ps1` 通过。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload`：根工作区锁定离线 Release 编译 1 分 15 秒，独立 OCR 15.81 秒；17 项载荷解包哈希全部通过，第三方声明 294 个 crate、214 份去重文本。7-Zip 完整性测试通过。独立解包确认 5 个 x64 程序与 Release 产物逐字节一致，`使用说明.txt` 与 `docs/tools-guide.txt` 一致并含倍率说明；Setup、宿主与主窗均为 `ProductVersion 0.9.3` / `FileVersion 0.9.3.16` / `FilePrivatePart 16` / `Comments 0.9.3|20261222.1824.00016|356e94cca230|clean`。顶级下载件与归档副本摘要一致，`.sha256` 与 `build.json` 一致，`payloadVerified` 为 `true`。
+
+**待实机确认**　安装后在「关于与更新」核对构建号 `20261222.1824.00016`，再试贴图滚轮缩放时顶部居中的百分比角标、连续滚轮与 `Ctrl+0` 恢复原尺寸的显示，以及过小贴图跳过角标、复制或保存不写入角标。
+
 <a id="pin-zoom-badge-20261222"></a>
 ## 2026-12-22 18:16 · 贴图滚轮缩放显示当前倍率 · 0.9.3 源码，未制包
 

@@ -4,6 +4,10 @@
 
 ## 新会话从这里接手
 
+**2026-12-22 18:27 · 贴图缩放倍率角标已交付 0.9.3 x64 Setup，用户自行安装。** [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1824.00016/build.json)。文件版本 `0.9.3.16`，构建号 **`20261222.1824.00016`**，源码 `356e94cca230`，构建输入 `clean`，未签名，35,627,616 字节，SHA-256 `38199d640788545c596cf478bc28f29be2388bd626022e207f85782b380ba28b`。包含贴图滚轮缩放和 `Ctrl+0` 时的顶部居中倍率角标及说明更新；17 项载荷校验通过，详见[制包与核验](progress.md#pin-zoom-badge-setup-20261222)。
+
+**待实机确认**　安装后在「关于与更新」核对构建号 `20261222.1824.00016`。用贴图测试滚轮放大缩小时顶部居中是否显示 `110%` 等百分比、连续滚动是否刷新并约 0.55 秒后隐藏、`Ctrl+0` 是否显示 `100%`；同时确认小贴图跳过、跨屏 DPI 和复制/保存不含角标。未启动安装程序或产品，未推送。
+
 **2026-12-22 18:16 · 贴图滚轮缩放已增加当前倍率角标，0.9.3 源码已改，未制包。** 对照[原版 `pin.css`](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/pin/pin.css#L29-L32) 和 [`pin.js`](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/pin/pin.js#L1196-L1201)，在贴图顶部居中短暂显示整数倍率（如 `110%`），白字、深色 76% 圆角底，约 0.55 秒后自动隐藏，不写入复制/保存/导出。滚轮缩放和 `Ctrl+0` 改变尺寸时更新，小到放不下时跳过；原版 0.15 秒淡出未照搬。`cargo check -p highlighter-host --lib --offline --locked` 通过，`surface::zoom::` 4 项与 `surface::pin::` 3 项离线测试通过。未启动产品、安装或制包，实机显示效果待确认；0.9.3.15 Setup 不含此次改动。详见[实现与验证](progress.md#pin-zoom-badge-20261222)。
 
 **2026-12-22 15:42 · 已按用户要求重新构建 0.9.3 x64 Setup，用户自行安装。** [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1538.00015/build.json)。文件版本 `0.9.3.15`，构建号 **`20261222.1538.00015`**，源码 `2ad6364b2762`，构建输入 `clean`，未签名，35,617,578 字节，SHA-256 `62d71dcedc410a54b9461edb8638f1d54014faec00aff303c9bbd8ea81c41b5d`。包含 0.9.3 源码中已提交的截图隐私涂抹和马赛克、根目录 LICENSE 等全部改动；17 项载荷校验通过，详见[重建与核验](progress.md#setup-rebuild-20261222)。
