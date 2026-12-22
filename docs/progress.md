@@ -5,7 +5,9 @@
 
 [0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1824.00016/build.json)。文件版本 `0.9.3.16`，构建号 `20261222.1824.00016`，源码 `356e94cca230`，构建输入 `clean`。未签名，35,627,616 字节。SHA-256 `38199d640788545c596cf478bc28f29be2388bd626022e207f85782b380ba28b`。
 
-**交付范围**　基于 `356e94c`（程序改动 `b1e0800`），包含贴图滚轮缩放和 `Ctrl+0` 时的顶部居中倍率角标、说明文档，以及此前全部 0.9.3 改动。保留手动选择安装目录。上一版 0.9.3.15 的归档与摘要复核未变，0.8.0 文件保留。用户自行安装，未运行安装程序或产品，未推送。
+**交付范围**　基于 `356e94c`（程序改动 `b1e0800`），包含贴图滚轮缩放和 `Ctrl+0` 时的顶部居中倍率角标、说明文档，以及此前全部 0.9.3 改动。保留手动选择安装目录。上一版 0.9.3.15 的归档与摘要复核未变，0.8.0 文件保留。用户自行安装，未运行安装程序或产品。
+
+**推送与发布**　2026-12-22 按用户指令将 `2ad6364..9c86735` 推送至 [GitHub main](https://github.com/SherUnlocked-4869/Highlighter-Native/tree/main)，创建并推送标签 [`v0.9.3.16`](https://github.com/SherUnlocked-4869/Highlighter-Native/releases/tag/v0.9.3.16)，发布 [GitHub Release v0.9.3.16](https://github.com/SherUnlocked-4869/Highlighter-Native/releases/tag/v0.9.3.16)，上传安装包、`.sha256` 和 `build.json`。重新下载 Release 资源核对，安装包 SHA-256 与本地一致，三个资源状态均为 `uploaded`。
 
 **制包与核验**　`tools/setup/test-build-info.ps1` 通过。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload`：根工作区锁定离线 Release 编译 1 分 15 秒，独立 OCR 15.81 秒；17 项载荷解包哈希全部通过，第三方声明 294 个 crate、214 份去重文本。7-Zip 完整性测试通过。独立解包确认 5 个 x64 程序与 Release 产物逐字节一致，`使用说明.txt` 与 `docs/tools-guide.txt` 一致并含倍率说明；Setup、宿主与主窗均为 `ProductVersion 0.9.3` / `FileVersion 0.9.3.16` / `FilePrivatePart 16` / `Comments 0.9.3|20261222.1824.00016|356e94cca230|clean`。顶级下载件与归档副本摘要一致，`.sha256` 与 `build.json` 一致，`payloadVerified` 为 `true`。
 
