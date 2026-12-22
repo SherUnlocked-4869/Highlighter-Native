@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="pin-zoom-badge-20261222"></a>
+## 2026-12-22 18:16 · 贴图滚轮缩放显示当前倍率 · 0.9.3 源码，未制包
+
+**用户反馈与参考**　用户反馈贴图滚轮缩放正常，但看不到当前缩放倍率。对照[原版 Highlighter 的 `pin.css`](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/pin/pin.css#L29-L32)与 [`pin.js`](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/pin/pin.js#L1196-L1201)：缩放变化时在贴图顶部居中显示 `#zoomBadge`，文本为整数百分比加 `%`，12px Consolas 白字、`rgba(20,20,22,.76)` 圆角背景；最近一次变化约 0.55 秒后隐藏，角标不拦截鼠标，也不进入复制、保存或导出。
+
+**实现范围**　修改 [zoom.rs](../apps/host/src/surface/zoom.rs) 与 [surface.rs](../apps/host/src/surface.rs)。`Zoom` 记录当前可见缩放百分比，在滚轮缩放和 `Ctrl+0` 恢复原尺寸使窗口尺寸改变时更新；新贴图配置或图片适配时清除。贴图画布在图像、识别层和边框之后绘制角标：按窗口 DPI 取 12 DIP Consolas，顶部 10 DIP 居中，8×4 DIP 内边距、5 DIP 圆角，背景 76% 不透明并与白字预乘后一次性 AlphaBlend；窗口过小放不下时跳过。每次缩放成功后重置 550 毫秒的 `BADGE_TIMER`，到时应清除角标并重绘。原版的 0.15 秒淡出未实现，Native 采用到点直接隐藏。
+
+**离线验证**　`cargo check -p highlighter-host --lib --offline --locked` 通过。`cargo test -p highlighter-host --lib --offline --locked surface::zoom:: -- --test-threads=1` 4 项通过，含新增的百分比/清除逻辑和合成 DIB 渲染测试（校验顶部居中背景色、白字和过小贴图不绘制）；`surface::pin::` 3 项通过。未启动产品、安装、制包或推送，实机效果待用户确认。
+
 <a id="setup-rebuild-20261222"></a>
 ## 2026-12-22 15:42 · 按用户要求重新构建 0.9.3 Setup
 
