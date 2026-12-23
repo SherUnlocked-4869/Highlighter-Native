@@ -1,5 +1,5 @@
 //! Direct UIA selection first. An opted-in host may service one bounded
-//! standard edit selection when UIA cannot expose its text.
+//! standard edit selection or local Winc OCR when UIA cannot expose text.
 use super::model::{Anchor, Area, Target, selected};
 use std::time::{Duration, Instant};
 use windows::Win32::{
@@ -24,6 +24,8 @@ mod owned_edit;
 #[path = "discovery.rs"]
 mod discovery;
 use discovery::{Probe, chromium_window, discover};
+#[path = "winc.rs"]
+mod winc;
 
 #[derive(Clone, Copy)]
 pub(super) struct Gesture {
@@ -455,6 +457,7 @@ fn locate(
 enum Source {
     Direct(Span),
     Copied([u32; 2]),
+    Optical(Gesture, winc::Sample),
 }
 
 pub(super) struct Selection {
@@ -480,6 +483,33 @@ fn guarded_text(
 }
 
 impl Selection {
+    pub fn is_optical(&self) -> bool {
+        matches!(&self.source, Source::Optical(..))
+    }
+
+    pub fn from_winc(
+        client: &IUIAutomation2,
+        target: Target,
+        screen: Area,
+        gesture: Gesture,
+        allowed: impl Fn() -> bool,
+    ) -> Option<Self> {
+        if !winc::editor(target) {
+            return None;
+        }
+        let (element, sample) = winc::sample(client, target, screen, gesture, None, &allowed)?;
+        let text = sample.recognize()?;
+        let selection = Self {
+            element,
+            bounds: sample.bounds,
+            source: Source::Optical(gesture, sample),
+            text,
+        };
+        selection
+            .unchanged(client, target, screen, allowed)
+            .then_some(selection)
+    }
+
     pub fn toolbar_anchor(&self) -> Option<Anchor> {
         let Source::Direct(span) = &self.source else {
             return None;
@@ -694,15 +724,33 @@ impl Selection {
             text,
         };
         selection
-            .unchanged(client, next, screen)
+            .unchanged(client, next, screen, || false)
             .then_some((selection, next))
     }
 
-    pub fn unchanged(&self, client: &IUIAutomation2, target: Target, screen: Area) -> bool {
+    pub fn unchanged(
+        &self,
+        client: &IUIAutomation2,
+        target: Target,
+        screen: Area,
+        winc_allowed: impl Fn() -> bool,
+    ) -> bool {
         match &self.source {
             Source::Direct(first) => self
                 .read_matching(client, target, screen, first)
                 .is_some_and(|now| self.text == now.text),
+            Source::Optical(gesture, original) => {
+                winc::sample(
+                    client,
+                    target,
+                    screen,
+                    *gesture,
+                    Some(&self.element),
+                    &winc_allowed,
+                )
+                .is_some_and(|(_, now)| &now == original)
+                    && winc_allowed()
+            }
             Source::Copied(range) => {
                 screen.contains(self.bounds)
                     && target.edit_range().as_ref() == Some(range)

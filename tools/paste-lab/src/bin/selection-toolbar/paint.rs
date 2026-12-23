@@ -181,13 +181,10 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
     }
 }
 
-// SAFETY: bits must point to the entire top-down 32-bit DIB selected in dc.
-unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) -> bool {
-    let px = |n| view.layout.px(n);
-    let radius = px(18).min(width / 2).min(height / 2);
-    let weight = |value| unsafe {
+fn face(layout: Layout, value: i32) -> HFONT {
+    unsafe {
         CreateFontW(
-            -px(12),
+            -layout.px(12),
             0,
             0,
             0,
@@ -202,9 +199,76 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
             0,
             w!("Microsoft YaHei UI"),
         )
-    };
-    let font = weight(FW_MEDIUM as i32);
-    let emphasis = weight(FW_SEMIBOLD as i32);
+    }
+}
+
+// Measure with the same font and DPI used for painting. No action should
+// receive unpreviewed trailing text merely because a line was too long.
+pub(super) fn preview(layout: Layout, text: &str) -> Option<(Vec<String>, i32)> {
+    let limit = (layout.width() - layout.px(68)).clamp(layout.px(310), layout.px(540));
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let font = face(layout, FW_MEDIUM as i32);
+        let old = SelectObject(dc, font);
+        let result = (|| {
+            if old.is_null() || font.is_null() {
+                return None;
+            }
+            let mut lines = Vec::new();
+            let mut widest = 0;
+            for line in text.lines() {
+                let units: Vec<u16> = line.encode_utf16().collect();
+                let mut rest = units.as_slice();
+                while !rest.is_empty() {
+                    let mut n = 0;
+                    let mut size = SIZE::default();
+                    if lines.len() >= 12
+                        || GetTextExtentExPointW(
+                            dc,
+                            rest.as_ptr(),
+                            rest.len() as i32,
+                            limit,
+                            &mut n,
+                            null_mut(),
+                            &mut size,
+                        ) == 0
+                        || n <= 0
+                    {
+                        return None;
+                    }
+                    let mut n = n as usize;
+                    if (0xd800..=0xdbff).contains(&rest[n - 1]) {
+                        n -= 1;
+                    }
+                    if n == 0 {
+                        return None;
+                    }
+                    let (row, next) = rest.split_at(n);
+                    lines.push(String::from_utf16(row).ok()?);
+                    widest = widest.max(size.cx.min(limit));
+                    rest = next;
+                }
+            }
+            (!lines.is_empty()).then_some((lines, widest))
+        })();
+        if !old.is_null() {
+            SelectObject(dc, old);
+        }
+        DeleteObject(font);
+        DeleteDC(dc);
+        result
+    }
+}
+
+// SAFETY: bits must point to the entire top-down 32-bit DIB selected in dc.
+unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) -> bool {
+    let px = |n| view.layout.px(n);
+    let radius = px(18).min(width / 2).min(height / 2);
+    let font = face(view.layout, FW_MEDIUM as i32);
+    let emphasis = face(view.layout, FW_SEMIBOLD as i32);
     let old_font = unsafe { SelectObject(dc, font) };
     let len = width as usize * height as usize;
     let mut labels = Vec::new();
@@ -227,10 +291,34 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
                 Area(px(5), 0, width - px(5), height),
                 0xf3f6fb_u32,
                 font,
+                DT_CENTER,
             ));
         } else {
             canvas.rounded(Area(px(6), px(14), px(18), px(26)), px(4), 0x304946);
             canvas.rounded(Area(px(9), px(17), px(15), px(23)), px(2), 0x79dfd0);
+            if view.layout.preview_height() != 0 {
+                let top = height - view.layout.preview_height();
+                canvas.rounded(Area(px(14), top, width - px(14), top + border), 0, 0x3b4555);
+                labels.push((
+                    platform_win::wide("OCR"),
+                    Area(px(10), top + px(3), px(46), top + px(22)),
+                    0x79dfd0,
+                    emphasis,
+                    DT_CENTER,
+                ));
+                PREVIEW.with_borrow(|lines| {
+                    for (i, line) in lines.iter().enumerate() {
+                        let y = top + px(3 + i as i32 * 19);
+                        labels.push((
+                            platform_win::wide(line),
+                            Area(px(51), y, width - px(12), y + px(19)),
+                            0xe0e9f6,
+                            font,
+                            DT_LEFT,
+                        ));
+                    }
+                });
+            }
             let mut previous = None;
             for (action, area, text) in view.layout.buttons() {
                 let middle = (area.1 + area.3) / 2;
@@ -279,6 +367,7 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
                     Area(text_x, area.1, text_x + label_width, area.3),
                     ink,
                     face,
+                    DT_CENTER,
                 ));
             }
         }
@@ -288,7 +377,7 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
     // antialiasing avoids subpixel color fringes on a composited surface.
     unsafe {
         SetBkMode(dc, TRANSPARENT as _);
-        for (text, Area(left, top, right, bottom), ink, face) in labels {
+        for (text, Area(left, top, right, bottom), ink, face, align) in labels {
             let mut rect = RECT {
                 left,
                 top,
@@ -297,7 +386,7 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
             };
             SelectObject(dc, face);
             SetTextColor(dc, ink.swap_bytes() >> 8);
-            let mut flags = DT_CENTER | DT_NOPREFIX;
+            let mut flags = DT_NOPREFIX | align;
             if bottom - top > px(42) {
                 flags |= DT_WORDBREAK;
                 let mut measure = rect;

@@ -248,6 +248,15 @@ fn run() -> Option<()> {
     let (_apartment, client) = automation()?;
     let direct = uia::Selection::read(&client, target, desktop, gesture, || {
         pipe.as_ref().is_some_and(|p| source.pending(p, 0))
+    })
+    .or_else(|| {
+        if !fallbacks.winc {
+            return None;
+        }
+        uia::Selection::from_winc(&client, target, desktop, gesture?, || {
+            pipe.as_ref()
+                .is_some_and(|p| source.pending(p, platform_win::selection::WINC_READ))
+        })
     });
     let (selection, target) = match direct {
         Some(selection) => {
@@ -294,7 +303,10 @@ fn run() -> Option<()> {
     if choice.action == Action::Close || (choice.action.uses_panel() && choice.private) {
         return None;
     }
-    let unchanged = selection.unchanged(&client, target, monitor);
+    let unchanged = selection.unchanged(&client, target, monitor, || {
+        pipe.as_ref()
+            .is_some_and(|p| source.pending(p, platform_win::selection::WINC_READ))
+    });
     if bar::selection_screen(selection.bounds) != Some(monitor)
         || !bar.confirm(target, until, &source)
     {

@@ -128,6 +128,8 @@ pub(super) struct Layout {
     wrap_at: i32,
     options: usize,
     anchor: Option<Anchor>,
+    preview_lines: usize,
+    preview_width: i32,
 }
 impl Layout {
     pub const fn new(dpi: i32, connected: bool) -> Self {
@@ -137,6 +139,8 @@ impl Layout {
             wrap_at: i32::MAX,
             options: 0,
             anchor: None,
+            preview_lines: 0,
+            preview_width: 0,
         }
     }
 
@@ -151,11 +155,30 @@ impl Layout {
         Self { anchor, ..self }
     }
 
+    pub fn with_preview(self, preview_lines: usize, text_width: i32) -> Self {
+        Self {
+            preview_lines,
+            preview_width: text_width + self.px(68),
+            ..self
+        }
+    }
+
+    pub fn preview_height(self) -> i32 {
+        if self.preview_lines == 0 {
+            0
+        } else {
+            self.px(9 + self.preview_lines as i32 * 19)
+        }
+    }
+
     pub fn width(self) -> i32 {
-        self.buttons().map(|(_, area, _)| area.2).max().unwrap_or(0) + self.px(7)
+        let buttons = self.buttons().map(|(_, area, _)| area.2).max().unwrap_or(0) + self.px(7);
+        buttons.max(self.preview_width)
     }
     pub fn height(self) -> i32 {
-        self.buttons().map(|(_, area, _)| area.3).max().unwrap_or(0) + self.px(5)
+        self.buttons().map(|(_, area, _)| area.3).max().unwrap_or(0)
+            + self.px(5)
+            + self.preview_height()
     }
 
     pub fn fit(self, work: Area, selection: Area) -> Option<(Self, Area)> {

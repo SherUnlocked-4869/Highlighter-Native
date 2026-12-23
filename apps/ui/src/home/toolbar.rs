@@ -248,8 +248,22 @@ impl Home {
                 self.setting(
                     CLIP_FALLBACK,
                     "剪贴板兼容模式",
-                    "仅在无法直接读取选区的应用中启用；可能与远程剪贴板软件冲突",
+                    "仅适用于部分标准 Edit 和 RichEdit 编辑框。临时复制可能与远程剪贴板冲突",
                     21,
+                    cx,
+                )
+                .rounded(px(0.))
+                .border_0()
+                .border_b_1()
+                .px_0()
+                .py(px(6.)),
+            )
+            .child(
+                self.setting(
+                    WINC_OCR,
+                    "Winc 划词识字",
+                    "用 Windows OCR 在本机识别 Winc 选区图像，请先核对预览。需开启自动划词和文字识别",
+                    24,
                     cx,
                 )
                 .rounded(px(0.))

@@ -115,6 +115,7 @@ impl View {
 }
 
 thread_local! {
+    static PREVIEW: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static VIEW: Cell<View> = const { Cell::new(View {
         layout: Layout::new(96, false),
         hover: None,
@@ -330,6 +331,7 @@ impl Tooltips {
 pub(super) struct Bar(pub HWND, Option<Tooltips>);
 impl Drop for Bar {
     fn drop(&mut self) {
+        PREVIEW.with_borrow_mut(Vec::clear);
         unsafe {
             KillTimer(self.0, 1);
             if VIEW.get().pressed.is_some() && GetCapture() == self.0 {
@@ -337,6 +339,37 @@ impl Drop for Bar {
             }
             DestroyWindow(self.0);
         }
+    }
+}
+
+#[test]
+fn ocr_preview_wraps_without_losing_text_or_extending_button_hits() {
+    use platform_win::selection::ToolbarSettings;
+    for dpi in [96, 120, 144, 192] {
+        let base =
+            Layout::new(dpi, true).with_options(ToolbarSettings::default().encode() as usize);
+        let text = "Sample 中文 01234 🚀 ".repeat(6);
+        let (rows, width) = paint::preview(base, &text).unwrap();
+        assert!(rows.len() > 1);
+        assert_eq!(rows.concat(), text);
+        let layout = base.with_preview(rows.len(), width);
+        assert_eq!(
+            base.buttons().collect::<Vec<_>>(),
+            layout.buttons().collect::<Vec<_>>()
+        );
+        assert!(layout.width() >= width + base.px(63));
+        assert_eq!(layout.height(), base.height() + layout.preview_height());
+        assert!(
+            layout
+                .hit(layout.px(55), base.height() + layout.px(8))
+                .is_none()
+        );
+        let work = Area(-1920, -200, 0, 1080);
+        let span = Area(-360, -198, -20, -160);
+        let bar = layout.position(work, span).unwrap();
+        assert!(work.contains(bar) && !crate::intersects(bar, span));
+        assert!(paint::preview(base, "").is_none());
+        assert!(paint::preview(base, &"a\n".repeat(13)).is_none());
     }
 }
 
@@ -384,7 +417,12 @@ impl Bar {
             connected,
             Some(proc),
             selection.toolbar_anchor(),
-        )?;
+            selection.is_optical().then_some(selection.text.as_str()),
+        )
+        .or_else(|| {
+            PREVIEW.with_borrow_mut(Vec::clear);
+            None
+        })?;
         (!bar.cancelled() && source.anchored() && target.accepts(Target::current()))
             .then(|| bar.reveal())
     }
@@ -411,7 +449,7 @@ impl Bar {
         connected: bool,
         procedure: WNDPROC,
     ) -> Option<Self> {
-        Self::prepare_at(monitor, bounds, options, connected, procedure, None)
+        Self::prepare_at(monitor, bounds, options, connected, procedure, None, None)
     }
 
     fn prepare_at(
@@ -421,6 +459,7 @@ impl Bar {
         connected: bool,
         procedure: WNDPROC,
         anchor: Option<Anchor>,
+        preview: Option<&str>,
     ) -> Option<Self> {
         unsafe {
             let handle = MonitorFromPoint(
@@ -443,10 +482,15 @@ impl Bar {
                 return None;
             }
             let w = info.rcWork;
-            let (layout, area) = Layout::new(dx as i32, connected)
+            let mut layout = Layout::new(dx as i32, connected)
                 .with_options(options)
-                .with_anchor(anchor)
-                .fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;
+                .with_anchor(anchor);
+            if let Some(text) = preview {
+                let (lines, width) = paint::preview(layout, text)?;
+                layout = layout.with_preview(lines.len(), width);
+                PREVIEW.set(lines);
+            }
+            let (layout, area) = layout.fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;
             if !monitor.contains(area) {
                 return None;
             }
