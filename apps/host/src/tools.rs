@@ -444,6 +444,25 @@ fn request_selection(request: NextToolbar) {
     });
 }
 
+// A new gesture can already have replaced a reader that has no window yet.
+// This only vetoes delayed reads. It never authorizes an action or supplies text.
+pub(super) fn toolbar_pending(pid: usize) -> bool {
+    STATE.with(|state| {
+        state.try_borrow().is_ok_and(|s| {
+            !s.game_mode
+                && s.tools.as_ref().is_some_and(|tools| {
+                    tools.selection_enabled()
+                        && !tools.automatic.awaiting_gesture()
+                        && tools.toolbar.as_ref().is_some_and(|bar| {
+                            bar.child.pid as usize == pid
+                                && bar.window == 0
+                                && matches!(bar.next, NextToolbar::Idle)
+                        })
+                })
+        })
+    })
+}
+
 pub(super) fn toolbar_ready(window: HWND) {
     STATE.with_borrow_mut(|s| {
         if let Some(bar) = s.tools.as_mut().and_then(|t| t.toolbar.as_mut())

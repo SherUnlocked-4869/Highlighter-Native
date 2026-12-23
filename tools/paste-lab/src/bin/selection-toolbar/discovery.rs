@@ -1,0 +1,126 @@
+//! Bounded discovery for web controls, before any text is requested.
+use super::{Duration, GetClassNameW, HWND};
+
+pub(super) fn chromium_window(hwnd: usize) -> bool {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd as HWND, class.as_mut_ptr(), class.len() as i32) };
+    let name = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+    name.starts_with("Chrome_WidgetWin_") || name == "Chrome_RenderWidgetHostHWND"
+}
+
+pub(super) enum Probe<T> {
+    Ready(T),
+    Missing,
+    Stop,
+}
+
+// The first UIA request can itself start Chromium's web accessibility tree.
+// Keep the same client alive. Never retry GetText, a click, or a clipboard
+// operation. Slow providers consume the retry budget instead of adding to it.
+pub(super) fn discover<T>(
+    retry: bool,
+    mut probe: impl FnMut() -> Probe<T>,
+    pending: impl Fn() -> bool,
+    elapsed: impl Fn() -> Duration,
+    wait: impl Fn(Duration),
+) -> Option<T> {
+    const LIMIT: Duration = Duration::from_millis(1050);
+    for at in [0, 45, 130, 290, 540, 900] {
+        if at != 0 {
+            if !retry || elapsed() >= LIMIT {
+                break;
+            }
+            let delay = Duration::from_millis(at).saturating_sub(elapsed());
+            if delay.is_zero() {
+                continue;
+            }
+            wait(delay);
+            if !pending() || elapsed() >= LIMIT {
+                break;
+            }
+        }
+        match probe() {
+            Probe::Ready(result) => {
+                return (at == 0 || (pending() && elapsed() < LIMIT)).then_some(result);
+            }
+            Probe::Missing => {}
+            Probe::Stop => break,
+        }
+    }
+    None
+}
+
+#[test]
+fn web_discovery_is_immediate_when_ready_and_only_waits_for_missing_ranges() {
+    use std::cell::Cell;
+    for (retry, ready_at, expected) in [
+        (true, 0, Some(0)),
+        (true, 100, Some(130)),
+        (true, 800, Some(900)),
+        (true, 1200, None),
+        (false, 1, None),
+    ] {
+        let ms = Cell::new(0);
+        let mut probes = Vec::new();
+        let found = discover(
+            retry,
+            || {
+                probes.push(ms.get());
+                if ms.get() >= ready_at {
+                    Probe::Ready(ms.get())
+                } else {
+                    Probe::Missing
+                }
+            },
+            || true,
+            || Duration::from_millis(ms.get()),
+            |d| ms.set(ms.get() + d.as_millis() as u64),
+        );
+        assert_eq!(found, expected);
+        assert_eq!(probes[0], 0);
+        assert!(probes.len() <= 6 && ms.get() <= 900);
+        if !retry || ready_at == 0 {
+            assert_eq!(probes, [0]);
+        }
+    }
+}
+
+#[test]
+fn web_discovery_rejects_superseded_denied_and_expired_probes() {
+    use std::cell::Cell;
+    for cancel_after in [0, 1] {
+        let calls = Cell::new(0);
+        let result = discover(
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    Probe::Missing
+                } else {
+                    Probe::Ready(1)
+                }
+            },
+            || calls.get() <= cancel_after,
+            || Duration::ZERO,
+            |_| {},
+        );
+        assert_eq!(result, None);
+        assert_eq!(calls.get(), cancel_after + 1);
+    }
+    for abort in [true, false] {
+        let expired = Cell::new(false);
+        assert!(
+            discover::<()>(
+                true,
+                || {
+                    expired.set(!abort);
+                    if abort { Probe::Stop } else { Probe::Missing }
+                },
+                || true,
+                || Duration::from_millis(if expired.get() { 1080 } else { 0 }),
+                |_| panic!("must not repeat a rejected or slow read"),
+            )
+            .is_none()
+        );
+    }
+}

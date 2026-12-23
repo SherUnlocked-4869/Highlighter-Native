@@ -9,6 +9,8 @@ use windows_sys::Win32::{
 // Lifecycle hints only. Neither message can authorize a selection or a copy.
 pub const TOOLBAR_READY: u32 = WM_APP + 46;
 pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
+// A slow reader may not have created an HWND to dismiss yet.
+pub const TOOLBAR_PENDING: u32 = WM_APP + 143;
 
 pub const COPY_IN_PROGRESS: *const u16 = windows_sys::core::w!("Highlighter.Native.Selection.Copy");
 pub const RESTORED_SEQUENCE: *const u16 =

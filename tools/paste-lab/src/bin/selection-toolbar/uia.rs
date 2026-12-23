@@ -21,6 +21,10 @@ use windows_sys::Win32::{
 #[path = "owned_edit.rs"]
 mod owned_edit;
 
+#[path = "discovery.rs"]
+mod discovery;
+use discovery::{Probe, chromium_window, discover};
+
 #[derive(Clone, Copy)]
 pub(super) struct Gesture {
     start: ScreenPoint,
@@ -482,61 +486,109 @@ impl Selection {
         target: Target,
         screen: Area,
         gesture: Option<Gesture>,
+        pending: impl Fn() -> bool,
     ) -> Option<Self> {
-        if let Some(g) = gesture {
-            let window = Gesture::window_at(g.start);
-            if window as usize != target.focus && !safe_native(window, target) {
-                return None;
-            }
-        }
-        Self::read_matching(client, target, screen, gesture, None)
+        let retry =
+            gesture.is_some() && (chromium_window(target.window) || chromium_window(target.focus));
+        let started = Instant::now();
+        let mut original = None;
+        let (element, span, bounds) = discover(
+            retry,
+            || {
+                if let Some(g) = gesture {
+                    let window = Gesture::window_at(g.start);
+                    if window as usize != target.focus && !safe_native(window, target) {
+                        return Probe::Stop;
+                    }
+                }
+                if !Self::safe_focus(target) {
+                    return Probe::Stop;
+                }
+                let Ok(element) = (unsafe { client.GetFocusedElement() }) else {
+                    return Probe::Missing;
+                };
+                if confirmed(&element, target).is_none() {
+                    return Probe::Stop;
+                }
+                // A new tab may initially expose only a native shell. Once a
+                // virtual document or control exists, never follow a switch
+                // to a different one within the same browser HWND.
+                if retry {
+                    if let Some(first) = &original {
+                        if !unsafe { client.CompareElements(first, &element) }
+                            .is_ok_and(|same| same.as_bool())
+                        {
+                            return Probe::Stop;
+                        }
+                    } else if !unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
+                        kind == UIA_PaneControlTypeId || kind == UIA_WindowControlTypeId
+                    }) {
+                        original = Some(element.clone());
+                    }
+                }
+                match locate(client, &element, target, screen, gesture) {
+                    Some((span, bounds)) => Probe::Ready((element, span, bounds)),
+                    None => Probe::Missing,
+                }
+            },
+            pending,
+            || started.elapsed(),
+            std::thread::sleep,
+        )?;
+        Self::read_span(client, target, element, span, bounds)
+    }
+
+    fn safe_focus(target: Target) -> bool {
+        // The native password probe can wait for another thread.
+        target.accepts(Target::current())
+            && safe_native(target.focus as HWND, target)
+            && target.accepts(Target::current())
     }
 
     fn read_matching(
+        &self,
         client: &IUIAutomation2,
         target: Target,
         screen: Area,
-        gesture: Option<Gesture>,
-        previous: Option<&Self>,
+        first: &Span,
     ) -> Option<Self> {
         unsafe {
-            if !target.accepts(Target::current()) || !safe_native(target.focus as HWND, target) {
-                return None;
-            }
-            // The native password probe can wait for another thread.
-            if !target.accepts(Target::current()) {
+            if !Self::safe_focus(target) {
                 return None;
             }
             let element = client.GetFocusedElement().ok()?;
             confirmed(&element, target)?;
             // Virtual controls can share one Win32 focus HWND. Do not read a
             // different control's selection just to discover the mismatch.
-            let (span, bounds) = if let Some(old) = previous {
-                let Source::Direct(first) = &old.source else {
-                    return None;
-                };
-                if !client
-                    .CompareElements(&old.element, &element)
+            if !client
+                .CompareElements(&self.element, &element)
+                .ok()?
+                .as_bool()
+            {
+                return None;
+            }
+            // Reopen the same provider. The pointer is now on the toolbar.
+            let (span, bounds) = Span::inspect(client, &first.provider, target, screen)?;
+            if !first.matches(&span)
+                || !client
+                    .CompareElements(&first.container, &span.container)
                     .ok()?
                     .as_bool()
-                {
-                    return None;
-                }
-                // A click moves the pointer to the toolbar. Reopen the exact
-                // same selection provider instead of hit-testing again.
-                let (span, bounds) = Span::inspect(client, &first.provider, target, screen)?;
-                if !first.matches(&span)
-                    || !client
-                        .CompareElements(&first.container, &span.container)
-                        .ok()?
-                        .as_bool()
-                {
-                    return None;
-                }
-                (span, bounds)
-            } else {
-                locate(client, &element, target, screen, gesture)?
-            };
+            {
+                return None;
+            }
+            Self::read_span(client, target, element, span, bounds)
+        }
+    }
+
+    fn read_span(
+        client: &IUIAutomation2,
+        target: Target,
+        element: IUIAutomationElement,
+        span: Span,
+        bounds: Area,
+    ) -> Option<Self> {
+        unsafe {
             let text = guarded_text(
                 || {
                     // A document need not own keyboard focus. The actual
@@ -639,7 +691,8 @@ impl Selection {
 
     pub fn unchanged(&self, client: &IUIAutomation2, target: Target, screen: Area) -> bool {
         match &self.source {
-            Source::Direct(_) => Self::read_matching(client, target, screen, None, Some(self))
+            Source::Direct(first) => self
+                .read_matching(client, target, screen, first)
                 .is_some_and(|now| self.text == now.text),
             Source::Copied(range) => {
                 screen.contains(self.bounds)

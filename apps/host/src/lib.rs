@@ -575,6 +575,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 1;
             }
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
+            selection::TOOLBAR_PENDING => return tools::toolbar_pending(wp) as isize,
             recording::REGION_EVENT => {
                 return surface::region_record_event(wp, lp as usize) as isize;
             }

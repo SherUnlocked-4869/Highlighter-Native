@@ -246,7 +246,8 @@ fn run() -> Option<()> {
     };
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
-    let (selection, target) = match uia::Selection::read(&client, target, desktop, gesture) {
+    let direct = uia::Selection::read(&client, target, desktop, gesture, || source.pending());
+    let (selection, target) = match direct {
         Some(selection) => {
             if compatibility {
                 pipe.as_mut()?.selection_source(None).ok()?;

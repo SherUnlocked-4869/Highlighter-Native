@@ -146,6 +146,34 @@ impl Source {
         LIVE.get() == Some(self.target)
     }
 
+    // Before the toolbar exists there is no GetMessage loop. Dispatch queued
+    // out-of-context WinEvents and check for supersession before a slow retry.
+    pub fn pending(&self) -> bool {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+        unsafe {
+            let mut msg = MSG::default();
+            PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+            if !self.anchored() || GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
+                return false;
+            }
+            let host = FindWindowW(platform_win::HOST, std::ptr::null());
+            let mut pending = 0;
+            !host.is_null()
+                && SendMessageTimeoutW(
+                    host,
+                    platform_win::selection::TOOLBAR_PENDING,
+                    std::process::id() as usize,
+                    0,
+                    SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                    60,
+                    &mut pending,
+                ) != 0
+                && pending == 1
+                && self.target.accepts(Target::current())
+        }
+    }
+
     // Providers need not raise every accessibility event. Compare only
     // geometry on the existing expiry timer, never poll UIA for selected text.
     pub fn anchored(&self) -> bool {
