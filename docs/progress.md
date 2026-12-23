@@ -1,9 +1,18 @@
 # 开发进度 · Windows 11 x64
 
+<a id="selection-setup-20261223"></a>
+## 2026-12-23 22:29 · 新网页首次划词与 Winc 兼容已制包
+
+[0.9.3.15 x64 安装包](../dist/history/0.9.3-20261223.2225.00015/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261223.2225.00015/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261223.2225.00015/build.json)。产品版本 `0.9.3`，文件版本 `0.9.3.15`，构建号 `20261223.2225.00015`，源码 `a022811cf1ca`，构建输入 `clean`。未签名，35,648,161 字节。SHA-256 `a8fcdf19bacc085706159309273b409a1c04dd154d914f754c7ed949ff29101a`。
+
+**交付范围**　包含网页首次焦点和嵌入文档核对、选区延迟补查、Winc 划词识字开关和浮条预览。Winc 默认关闭，开启后优先复用内置 PaddleOCR。详见[实测报告和验证边界](benchmarks/selection-first-page-and-winc.md)。保留手动选择安装目录。用户自行安装，安装版的鼠标操作和业务页面待确认。本次制包没有启动安装程序或产品，没有推送。
+
+**核验**　`tools/setup/test-build-info.ps1` 通过。运行 `tools/setup/build.ps1 -VerifyPayload`，主工作区和 OCR 均使用锁定依赖离线编译，17 项载荷解包哈希一致。独立执行 7-Zip 完整性检查并再次解包，五个 x64 程序与 Release 逐件一致，Setup、宿主与主窗的版本字段及构建标识一致。复核四项 OCR 文件、许可、图标、包含新划词说明的使用指南及电量读取器源码压缩包内的 142 个文件。顶级安装包、归档和两份校验文件均符合构建清单，`payloadVerified` 为 `true`。[0.9.3.14 旧版归档](../dist/history/0.9.3-20261221.2026.00014/build.json)及原校验文件保留，哈希未变。
+
 <a id="privacy-setup-20261221"></a>
 ## 2026-12-21 20:27 · 截图隐私涂抹与马赛克画笔已制包
 
-[0.9.3 x64 安装包](../dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261221.2026.00014/build.json)。文件版本 `0.9.3.14`，构建号 `20261221.2026.00014`，源码 `d327903f075f`，构建输入 `clean`。未签名，35,607,161 字节。SHA-256 `3d0f3784c33e2efa352d8efe38042327d9731787921015bac520806a144958a7`。
+[0.9.3 x64 安装包](../dist/history/0.9.3-20261221.2026.00014/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261221.2026.00014/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261221.2026.00014/build.json)。文件版本 `0.9.3.14`，构建号 `20261221.2026.00014`，源码 `d327903f075f`，构建输入 `clean`。未签名，35,607,161 字节。SHA-256 `3d0f3784c33e2efa352d8efe38042327d9731787921015bac520806a144958a7`。
 
 **交付范围**　包含手动马赛克、截图与保存中的六类开关、盾牌按钮、PaddleOCR 行内定位和根目录 LICENSE。保留手动选择安装目录。用户自行安装，待实机确认。没有启动安装程序或产品，没有推送。
 
