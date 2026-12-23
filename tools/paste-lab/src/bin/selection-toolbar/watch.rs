@@ -10,6 +10,37 @@ use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 thread_local! {
     static LIVE: Cell<Option<Target>> = const { Cell::new(None) };
+    static LOADING: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+// Chromium may expose an unfocused shell while it publishes the focused
+// document. Only defer one virtual focus notification on the exact renderer
+// under the gesture. UIA must then bind the document before reading any text.
+pub(super) struct LoadingDocument(pub usize);
+
+impl LoadingDocument {
+    pub fn start(renderer: usize) -> Self {
+        LOADING.set(Some(renderer));
+        Self(renderer)
+    }
+}
+
+impl Drop for LoadingDocument {
+    fn drop(&mut self) {
+        LOADING.set(None);
+    }
+}
+
+fn initial_focus(kind: u32, window: usize, object: i32, child: i32) -> bool {
+    if kind == EVENT_OBJECT_FOCUS
+        && object == OBJID_CLIENT
+        && child < 0
+        && LOADING.get() == Some(window)
+    {
+        LOADING.set(None);
+        return true;
+    }
+    false
 }
 
 fn invalidates(target: Target, event: u32, hwnd: usize, object: i32) -> bool {
@@ -36,18 +67,41 @@ unsafe extern "system" fn event(
     kind: u32,
     window: Window,
     object: i32,
-    _: i32,
+    child: i32,
     _: u32,
     _: u32,
 ) {
     // OUTOFCONTEXT callbacks run on the installing message thread. Keep this
     // one-way so a late notification can never resurrect a dismissed bar.
-    if LIVE
-        .get()
-        .is_some_and(|t| invalidates(t, kind, window.0 as usize, object))
+    if !initial_focus(kind, window.0 as usize, object, child)
+        && LIVE
+            .get()
+            .is_some_and(|t| invalidates(t, kind, window.0 as usize, object))
     {
         LIVE.set(None);
     }
+}
+
+#[test]
+fn only_one_virtual_renderer_focus_can_be_deferred_during_discovery() {
+    let focus = |hwnd, child| initial_focus(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT, child);
+    assert!(!focus(5, -10));
+    {
+        let _guard = LoadingDocument::start(5);
+        assert!(!focus(6, -10));
+        assert!(!focus(5, 0));
+        assert!(!initial_focus(
+            EVENT_SYSTEM_FOREGROUND,
+            5,
+            OBJID_CLIENT,
+            -10
+        ));
+        assert!(!initial_focus(EVENT_OBJECT_FOCUS, 5, OBJID_WINDOW, -10));
+        assert!(focus(5, -10));
+        assert!(!focus(5, -11));
+    }
+    drop(LoadingDocument::start(5));
+    assert!(!focus(5, -12));
 }
 
 #[derive(PartialEq)]

@@ -23,6 +23,8 @@ mod owned_edit;
 
 #[path = "discovery.rs"]
 mod discovery;
+#[path = "web_focus.rs"]
+mod web_focus;
 use discovery::{Probe, chromium_window, discover};
 #[path = "winc.rs"]
 mod winc;
@@ -545,7 +547,7 @@ impl Selection {
         let retry =
             gesture.is_some() && (chromium_window(target.window) || chromium_window(target.focus));
         let started = Instant::now();
-        let mut original = None;
+        let mut web_focus = web_focus::Focus::default();
         let (element, span, bounds) = discover(
             retry,
             || {
@@ -564,23 +566,17 @@ impl Selection {
                 if confirmed(&element, target).is_none() {
                     return Probe::Stop;
                 }
-                // A new tab may initially expose only a native shell. Once a
-                // virtual document or control exists, never follow a switch
-                // to a different one within the same browser HWND.
-                if retry {
-                    if let Some(first) = &original {
-                        if !unsafe { client.CompareElements(first, &element) }
-                            .is_ok_and(|same| same.as_bool())
-                        {
-                            return Probe::Stop;
-                        }
-                    } else if !unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
-                        kind == UIA_PaneControlTypeId || kind == UIA_WindowControlTypeId
-                    }) {
-                        original = Some(element.clone());
+                if retry && let Some(g) = gesture {
+                    match web_focus.observe(client, target, g, &element) {
+                        Probe::Ready(()) => {}
+                        Probe::Missing => return Probe::Missing,
+                        Probe::Stop => return Probe::Stop,
                     }
                 }
                 match locate(client, &element, target, screen, gesture) {
+                    Probe::Ready((span, _)) if !web_focus.accepts(client, &span) => {
+                        Probe::Stop
+                    }
                     Probe::Ready((span, bounds)) => Probe::Ready((element, span, bounds)),
                     Probe::Missing => Probe::Missing,
                     Probe::Stop => Probe::Stop,

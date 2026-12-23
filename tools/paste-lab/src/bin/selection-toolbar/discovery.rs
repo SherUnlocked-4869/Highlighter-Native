@@ -1,10 +1,18 @@
 //! Bounded discovery for web controls, before any text is requested.
 use super::{Duration, GetClassNameW, HWND};
 
-pub(super) fn chromium_window(hwnd: usize) -> bool {
+fn class_name(hwnd: usize) -> String {
     let mut class = [0u16; 64];
     let n = unsafe { GetClassNameW(hwnd as HWND, class.as_mut_ptr(), class.len() as i32) };
-    let name = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+    String::from_utf16_lossy(&class[..n.max(0) as usize])
+}
+
+pub(super) fn renderer(hwnd: usize) -> bool {
+    class_name(hwnd) == "Chrome_RenderWidgetHostHWND"
+}
+
+pub(super) fn chromium_window(hwnd: usize) -> bool {
+    let name = class_name(hwnd);
     name.starts_with("Chrome_WidgetWin_") || name == "Chrome_RenderWidgetHostHWND"
 }
 
