@@ -42,7 +42,33 @@ struct Inbox {
 
 struct Monitor {
     inbox: Arc<Inbox>,
-    selection: Option<(Target, Instant, [i32; 4])>,
+    selection: Option<PendingSelection>,
+}
+
+struct PendingSelection {
+    target: Target,
+    time: Instant,
+    points: [i32; 4],
+    web: bool,
+}
+
+// The low-level hook can run before the source processes button-up. Web
+// controls have bounded discovery in the reader, so start observing focus
+// earlier unless the source still holds mouse capture. A stale timer from
+// a prior gesture must not start a reader immediately on the next release.
+fn settling(age: Duration, web: bool, capture: impl FnOnce() -> bool) -> bool {
+    if !web {
+        return age < Duration::from_millis(50);
+    }
+    age < Duration::from_millis(12) || (age < Duration::from_millis(65) && capture())
+}
+
+fn has_capture(thread: u32) -> bool {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as _,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(thread, &mut info) == 0 || !info.hwndCapture.is_null() }
 }
 
 impl Monitor {
@@ -235,10 +261,17 @@ pub(crate) fn handle(hwnd: HWND) {
                 .is_some_and(|p| p.id() == target.pid)
             && !s.child.as_ref().is_some_and(|p| p.id() == target.pid)
             && !tools.relay.answers.owns(target.pid)
-            && unsafe { SetTimer(hwnd, TIMER, 65, Some(finish)) } != 0
         {
-            monitor.selection = Some((target, time, [start.x, start.y, end.x, end.y]));
-            return;
+            let web = selection::chromium_renderer(unsafe { WindowFromPoint(start) } as usize);
+            if unsafe { SetTimer(hwnd, TIMER, if web { 16 } else { 65 }, Some(finish)) } != 0 {
+                monitor.selection = Some(PendingSelection {
+                    target,
+                    time,
+                    points: [start.x, start.y, end.x, end.y],
+                    web,
+                });
+                return;
+            }
         }
         if let Some(bar) = &mut tools.toolbar {
             bar.next = NextToolbar::Dismiss;
@@ -256,7 +289,8 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
         let monitor = state.tools.as_mut()?.automatic.monitor.as_mut()?;
         if monitor
             .selection
-            .is_some_and(|(_, time, _)| time.elapsed() < Duration::from_millis(50))
+            .as_ref()
+            .is_some_and(|s| settling(s.time.elapsed(), s.web, || has_capture(s.target.thread)))
         {
             return None;
         }
@@ -271,7 +305,12 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
         }
         selected
     });
-    if let Some((target, time, points)) = pending
+    if let Some(PendingSelection {
+        target,
+        time,
+        points,
+        ..
+    }) = pending
         && time.elapsed() < Duration::from_millis(450)
         && target.accepts(Target::current())
     {
@@ -281,4 +320,17 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
             Some(points),
         ));
     }
+}
+
+#[test]
+fn web_gestures_wait_for_release_without_delaying_every_page() {
+    let ms = Duration::from_millis;
+    assert!(settling(ms(8), true, || false));
+    assert!(!settling(ms(16), true, || false));
+    assert!(settling(ms(16), true, || true));
+    assert!(!settling(ms(65), true, || panic!(
+        "the reader checks the final capture state"
+    )));
+    assert!(settling(ms(40), false, || panic!("non-web")));
+    assert!(!settling(ms(50), false, || panic!("non-web")));
 }

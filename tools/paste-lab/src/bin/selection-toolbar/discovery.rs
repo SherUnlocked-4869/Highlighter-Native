@@ -7,9 +7,7 @@ fn class_name(hwnd: usize) -> String {
     String::from_utf16_lossy(&class[..n.max(0) as usize])
 }
 
-pub(super) fn renderer(hwnd: usize) -> bool {
-    class_name(hwnd) == "Chrome_RenderWidgetHostHWND"
-}
+pub(super) use platform_win::selection::chromium_renderer as renderer;
 
 pub(super) fn chromium_window(hwnd: usize) -> bool {
     let name = class_name(hwnd);
@@ -33,7 +31,9 @@ pub(super) fn discover<T>(
     wait: impl Fn(Duration),
 ) -> Option<T> {
     const LIMIT: Duration = Duration::from_millis(1050);
-    for at in [0, 45, 130, 290, 540, 900] {
+    // Web gestures arrive earlier than other selections. Keep the last
+    // two probes available for ranges published near 650 ms and one second.
+    for at in [0, 45, 130, 310, 635, 985] {
         if at != 0 {
             if !retry || elapsed() >= LIMIT {
                 break;
@@ -79,14 +79,14 @@ fn cancellation_during_last_gap_releases_the_reader_before_the_next_probe() {
                 probes.push(ms.get());
                 Probe::Missing
             },
-            || ms.get() < 550,
+            || ms.get() < 640,
             || Duration::from_millis(ms.get()),
             |d| ms.set(ms.get() + d.as_millis() as u64),
         )
         .is_none()
     );
-    assert_eq!(probes, [0, 45, 130, 290, 540]);
-    assert!((550..=640).contains(&ms.get()));
+    assert_eq!(probes, [0, 45, 130, 310, 635]);
+    assert!((640..=730).contains(&ms.get()));
 }
 
 #[test]
@@ -95,7 +95,8 @@ fn web_discovery_is_immediate_when_ready_and_only_waits_for_missing_ranges() {
     for (retry, ready_at, expected) in [
         (true, 0, Some(0)),
         (true, 100, Some(130)),
-        (true, 800, Some(900)),
+        (true, 600, Some(635)),
+        (true, 980, Some(985)),
         (true, 1200, None),
         (false, 1, None),
     ] {
@@ -117,7 +118,7 @@ fn web_discovery_is_immediate_when_ready_and_only_waits_for_missing_ranges() {
         );
         assert_eq!(found, expected);
         assert_eq!(probes[0], 0);
-        assert!(probes.len() <= 6 && ms.get() <= 900);
+        assert!(probes.len() <= 6 && ms.get() <= 985);
         if !retry || ready_at == 0 {
             assert_eq!(probes, [0]);
         }

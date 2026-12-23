@@ -13,6 +13,18 @@ pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
 pub const TOOLBAR_PENDING: u32 = WM_APP + 143;
 pub const WINC_READ: isize = 1;
 
+// A hint for gesture timing and initial web focus discovery only. The
+// foreground, process, control, selection and gesture still need validation.
+pub fn chromium_renderer(window: usize) -> bool {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(window as _, name.as_mut_ptr(), name.len() as i32) };
+    n > 0
+        && name[..n as usize]
+            .iter()
+            .copied()
+            .eq("Chrome_RenderWidgetHostHWND".encode_utf16())
+}
+
 // Bound waits on the UI thread while a reader or an OCR worker is starting.
 // This query can only veto a gesture already authorized over the host pipe.
 pub fn toolbar_pending(host: usize, pid: u32, mode: isize) -> bool {
