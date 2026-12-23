@@ -10,18 +10,44 @@ use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 thread_local! {
     static LIVE: Cell<Option<Target>> = const { Cell::new(None) };
-    static LOADING: Cell<Option<usize>> = const { Cell::new(None) };
+    static LOADING: Cell<Option<Publication>> = const { Cell::new(None) };
 }
 
 // Chromium may expose an unfocused shell while it publishes the focused
-// document. Only defer one virtual focus notification on the exact renderer
-// under the gesture. UIA must then bind the document before reading any text.
+// document. A frame can publish an outer and an inner document together.
+// Keep only identifiers here. No cross-process calls from the event hook.
+#[derive(Clone, Copy)]
+struct Publication {
+    renderer: usize,
+    first_at: u32,
+    children: [i32; 2],
+}
+
 pub(super) struct LoadingDocument(pub usize);
 
 impl LoadingDocument {
     pub fn start(renderer: usize) -> Self {
-        LOADING.set(Some(renderer));
+        LOADING.set(Some(Publication {
+            renderer,
+            first_at: 0,
+            children: [0; 2],
+        }));
         Self(renderer)
+    }
+
+    // On a fast provider the first focus query already returns a Document.
+    // Only consider events already queued by that query. Do not extend the
+    // interval for ordinary focus changes after a stable document was seen.
+    pub fn queued(renderer: usize) -> Option<Self> {
+        let guard = Self::start(renderer);
+        pump_events();
+        (LOADING.get()?.children[0] != 0).then_some(guard)
+    }
+
+    // The caller must prove the second event is a nested document, not
+    // another field. End deferral before any provider calls for that proof.
+    pub fn finish(self) -> [i32; 2] {
+        LOADING.get().map_or([0; 2], |v| v.children)
     }
 }
 
@@ -31,16 +57,29 @@ impl Drop for LoadingDocument {
     }
 }
 
-fn initial_focus(kind: u32, window: usize, object: i32, child: i32) -> bool {
-    if kind == EVENT_OBJECT_FOCUS
-        && object == OBJID_CLIENT
-        && child < 0
-        && LOADING.get() == Some(window)
+fn initial_focus(kind: u32, window: usize, object: i32, child: i32, at: u32) -> bool {
+    let Some(mut loading) = LOADING.get() else {
+        return false;
+    };
+    if kind != EVENT_OBJECT_FOCUS
+        || object != OBJID_CLIENT
+        || child >= 0
+        || loading.renderer != window
     {
-        LOADING.set(None);
-        return true;
+        return false;
     }
-    false
+    match loading.children {
+        [0, 0] => {
+            loading.first_at = at;
+            loading.children[0] = child;
+        }
+        [first, 0] if first != child && at.wrapping_sub(loading.first_at) <= 60 => {
+            loading.children[1] = child;
+        }
+        _ => return false,
+    }
+    LOADING.set(Some(loading));
+    true
 }
 
 fn invalidates(target: Target, event: u32, hwnd: usize, object: i32) -> bool {
@@ -69,11 +108,11 @@ unsafe extern "system" fn event(
     object: i32,
     child: i32,
     _: u32,
-    _: u32,
+    at: u32,
 ) {
     // OUTOFCONTEXT callbacks run on the installing message thread. Keep this
     // one-way so a late notification can never resurrect a dismissed bar.
-    if !initial_focus(kind, window.0 as usize, object, child)
+    if !initial_focus(kind, window.0 as usize, object, child, at)
         && LIVE
             .get()
             .is_some_and(|t| invalidates(t, kind, window.0 as usize, object))
@@ -83,25 +122,31 @@ unsafe extern "system" fn event(
 }
 
 #[test]
-fn only_one_virtual_renderer_focus_can_be_deferred_during_discovery() {
-    let focus = |hwnd, child| initial_focus(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT, child);
-    assert!(!focus(5, -10));
-    {
-        let _guard = LoadingDocument::start(5);
-        assert!(!focus(6, -10));
-        assert!(!focus(5, 0));
-        assert!(!initial_focus(
-            EVENT_SYSTEM_FOREGROUND,
-            5,
-            OBJID_CLIENT,
-            -10
-        ));
-        assert!(!initial_focus(EVENT_OBJECT_FOCUS, 5, OBJID_WINDOW, -10));
-        assert!(focus(5, -10));
-        assert!(!focus(5, -11));
-    }
-    drop(LoadingDocument::start(5));
-    assert!(!focus(5, -12));
+fn defer_only_the_original_renderer_and_a_tightly_paired_distinct_child() {
+    let focus = |hwnd, child, at| initial_focus(EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT, child, at);
+    assert!(!focus(5, -10, 12));
+    let guard = LoadingDocument::start(5);
+    assert!(!focus(6, -10, 12));
+    assert!(!focus(5, 0, 12));
+    assert!(!initial_focus(
+        EVENT_SYSTEM_FOREGROUND,
+        5,
+        OBJID_CLIENT,
+        -10,
+        12
+    ));
+    assert!(!initial_focus(EVENT_OBJECT_FOCUS, 5, OBJID_WINDOW, -10, 12));
+    assert!(focus(5, -10, 12));
+    assert!(!focus(5, -10, 13));
+    assert!(!focus(5, -11, 73));
+    assert_eq!(guard.finish(), [-10, 0]);
+    assert!(!focus(5, -12, 74));
+    let guard = LoadingDocument::start(5);
+    assert!(focus(5, -20, u32::MAX - 10));
+    assert!(focus(5, -22, 8));
+    assert!(!focus(5, -23, 9));
+    assert_eq!(guard.finish(), [-20, -22]);
+    assert!(!focus(5, -24, 10));
 }
 
 #[derive(PartialEq)]
@@ -144,6 +189,13 @@ impl Anchor {
                 Area(r.left, r.top, r.right, r.bottom),
             )),
         })
+    }
+}
+
+fn pump_events() {
+    unsafe {
+        let mut msg = MSG::default();
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
     }
 }
 
@@ -203,11 +255,9 @@ impl Source {
     // Before the toolbar exists there is no GetMessage loop. Dispatch queued
     // out-of-context WinEvents and check for supersession before a slow retry.
     pub fn pending(&self, pipe: &platform_win::session::Pipe, mode: isize) -> bool {
-        use std::ptr::null_mut;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+        pump_events();
         unsafe {
-            let mut msg = MSG::default();
-            PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
             if !self.anchored() || GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
                 return false;
             }

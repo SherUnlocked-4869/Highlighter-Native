@@ -56,7 +56,9 @@ pub(super) fn discover<T>(
         }
         match probe() {
             Probe::Ready(result) => {
-                return (at == 0 || (pending() && elapsed() < LIMIT)).then_some(result);
+                // Even the first hit can dispatch a queued focus change.
+                // Verify the web gesture again before asking for its text.
+                return (!retry || (pending() && (at == 0 || elapsed() < LIMIT))).then_some(result);
             }
             Probe::Missing => {}
             Probe::Stop => break,
@@ -125,6 +127,16 @@ fn web_discovery_is_immediate_when_ready_and_only_waits_for_missing_ranges() {
 #[test]
 fn web_discovery_rejects_superseded_denied_and_expired_probes() {
     use std::cell::Cell;
+    assert_eq!(
+        discover(
+            true,
+            || Probe::Ready(1),
+            || false,
+            || Duration::ZERO,
+            |_| panic!("an invalidated result cannot be retried"),
+        ),
+        None,
+    );
     for cancel_after in [0, 1] {
         let calls = Cell::new(0);
         let result = discover(
