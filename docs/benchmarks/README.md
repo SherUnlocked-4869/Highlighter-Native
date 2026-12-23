@@ -1,5 +1,9 @@
 # 性能对照与历史记录
 
+## 划词工具
+
+[新网页首次划词与 Winc 选区识别](selection-first-page-and-winc.md)记录了用户授权的本机隔离窗口验证、浏览器新页面对照、两种 OCR 引擎的识别结果和资源开销。另附[离线网页样本](selection-web-sample.html)。
+
 ## 0.9.3 评审优化
 
 按[交接文档](../handoff.md)和 [D2 记录方法](../review-optimization-plan.md#metrics)区分合成测量、Release 实机与交付验证。当前只做授权范围内的合成验证。未获用户明确要求，不启动应用做实机测试。两小时录制诊断和八小时托盘核验继续搁置。

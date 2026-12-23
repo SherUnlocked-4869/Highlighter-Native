@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>划词工具 · 离线样本</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+  body { max-width: 46rem; margin: auto; padding: clamp(16px, 4vw, 48px) 20px; }
+  h1 { font-size: 1.5rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 1.4rem 0 .4rem; }
+  p { margin: .5rem 0; }
+  small, output { color: color-mix(in srgb, CanvasText 72%, Canvas); }
+  input, select { box-sizing: border-box; color: inherit; background: Canvas; font: inherit; }
+  input, select, [contenteditable] { border: 1px solid GrayText; border-radius: .4rem; padding: .45rem .65rem; }
+  input { display: block; width: 100%; margin-top: .3rem; }
+  iframe { display: block; width: 100%; height: 6rem; border: 1px solid GrayText; border-radius: .4rem; }
+  label { display: block; margin-top: .9rem; }
+  #sample { font-size: 1.28rem; line-height: 1.9; padding: .7rem 1rem; border-left: 4px solid #22877b; background: color-mix(in srgb, #22877b 9%, Canvas); }
+  output { display: block; min-height: 1.5em; }
+  #fields { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(17rem,100%), 1fr)); }
+</style>
+<main>
+  <h1>划词工具 · 离线样本</h1>
+  <p>用新标签页打开，立即拖选正文或双击英文单词。预期出现一次浮条，网页保持焦点。</p>
+  <small>页面只在本机运行，不访问剪贴板，不保存或发送内容。请使用下方合成文字。</small>
+  <h2>阅读区</h2>
+  <p id="sample">ALPHA BRAVO CHARLIE<br>这是用于划词测试的合成文本。<a href="#fields">选中链接中的文字</a>，再试试跨行拖选。</p>
+  <label>松开鼠标后，正文选区
+    <select id="delay">
+      <option value="0">立即保留</option>
+      <option value="650">650 毫秒后恢复</option>
+      <option value="1000">1000 毫秒后恢复</option>
+      <option value="1800">1800 毫秒后恢复</option>
+      <option value="-1">清除且不恢复</option>
+    </select>
+  </label>
+  <output id="status">选区延迟只模拟文字晚到。浏览器的辅助功能接口仍使用实际状态。</output>
+  <p><small>650 毫秒内重新点按、滚动、切换窗口或按 Esc，旧选区应取消。1800 毫秒或清除模式下不应迟到弹出。</small></p>
+  <h2>编辑区</h2>
+  <div contenteditable="true" spellcheck="false">这里是一段可编辑文字。Select a few words here.</div>
+  <div id="fields">
+    <label>普通输入框<input value="ALPHA BRAVO CHARLIE" autocomplete="off" spellcheck="false"></label>
+    <label>密码框，选中后不应弹出<input type="password" autocomplete="off" value="SAMPLE-ONLY" readonly></label>
+  </div>
+  <h2>嵌入页</h2>
+  <p><small>新开此页，直接拖选框内文字。上方延迟设置只作用于阅读区正文。</small></p>
+  <iframe title="嵌入的本地阅读区" srcdoc="<!doctype html><html lang=zh-CN><meta charset=utf-8><style>:root{color-scheme:light dark;font:18px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif}</style><p>选中这一句里的几个字。ALPHA BRAVO CHARLIE</p></html>"></iframe>
+</main>
+<script>
+  const sample = document.getElementById("sample");
+  const delay = document.getElementById("delay");
+  const status = document.getElementById("status");
+  let timer;
+  function cancel() {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+      status.textContent = "已取消这次恢复。";
+    }
+  }
+  for (const type of ["pointerdown", "keydown", "wheel", "scroll", "blur", "pagehide"]) {
+    window.addEventListener(type, cancel, {capture: true, passive: true});
+  }
+  document.addEventListener("pointerup", event => {
+    if (event.button !== 0) return;
+    const selection = window.getSelection();
+    if (selection.rangeCount !== 1 || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    if (!sample.contains(range.commonAncestorContainer) || !sample.contains(event.target)) return;
+    const ms = Number(delay.value);
+    if (ms === 0) {
+      status.textContent = "正文选区已保留。";
+      return;
+    }
+    selection.removeAllRanges();
+    status.textContent = ms < 0 ? "正文选区已清除。" : "等待恢复选区…";
+    if (ms < 0) return;
+    const start = performance.now();
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!document.hasFocus() || !selection.isCollapsed) {
+        status.textContent = "已取消这次恢复。";
+        return;
+      }
+      selection.addRange(range);
+      status.textContent = "正文选区在 " + Math.round(performance.now() - start) + " 毫秒后恢复。";
+    }, ms);
+  });
+</script>
+</html>
