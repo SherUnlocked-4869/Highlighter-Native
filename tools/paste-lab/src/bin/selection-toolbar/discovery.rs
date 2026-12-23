@@ -30,13 +30,20 @@ pub(super) fn discover<T>(
             if !retry || elapsed() >= LIMIT {
                 break;
             }
-            let delay = Duration::from_millis(at).saturating_sub(elapsed());
+            let at = Duration::from_millis(at);
+            let mut delay = at.saturating_sub(elapsed());
             if delay.is_zero() {
                 continue;
             }
-            wait(delay);
-            if !pending() || elapsed() >= LIMIT {
-                break;
+            // The host serializes readers. During the longer gaps release
+            // this slot promptly for a new gesture without repeating UIA.
+            while !delay.is_zero() {
+                let step = delay.min(Duration::from_millis(90));
+                wait(step);
+                if !pending() || elapsed() >= LIMIT {
+                    return None;
+                }
+                delay = (delay - step).min(at.saturating_sub(elapsed()));
             }
         }
         match probe() {
@@ -48,6 +55,28 @@ pub(super) fn discover<T>(
         }
     }
     None
+}
+
+#[test]
+fn cancellation_during_last_gap_releases_the_reader_before_the_next_probe() {
+    use std::cell::Cell;
+    let ms = Cell::new(0);
+    let mut probes = vec![];
+    assert!(
+        discover::<()>(
+            true,
+            || {
+                probes.push(ms.get());
+                Probe::Missing
+            },
+            || ms.get() < 550,
+            || Duration::from_millis(ms.get()),
+            |d| ms.set(ms.get() + d.as_millis() as u64),
+        )
+        .is_none()
+    );
+    assert_eq!(probes, [0, 45, 130, 290, 540]);
+    assert!((550..=640).contains(&ms.get()));
 }
 
 #[test]

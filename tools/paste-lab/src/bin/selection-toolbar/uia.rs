@@ -281,7 +281,7 @@ fn locate(
     target: Target,
     screen: Area,
     gesture: Option<Gesture>,
-) -> Option<(Span, Area)> {
+) -> Probe<(Span, Area)> {
     let inspect = |node: &IUIAutomationElement| {
         if !target.accepts(Target::current()) {
             return None;
@@ -295,20 +295,28 @@ fn locate(
         // A virtual password field can share the same HWND as the document.
         let hit = if let Some(g) = gesture
             && let Ok(hit) = client.ElementFromPoint(g.start)
-            && !client.CompareElements(&hit, focus).ok()?.as_bool()
         {
-            confirmed(&hit, target)?;
-            Some(hit)
+            let Ok(same) = client.CompareElements(&hit, focus) else {
+                return Probe::Missing;
+            };
+            if same.as_bool() {
+                None
+            } else {
+                if confirmed(&hit, target).is_none() {
+                    return Probe::Stop;
+                }
+                Some(hit)
+            }
         } else {
             None
         };
         if let Some(result) = inspect(focus) {
-            return Some(result);
+            return Probe::Ready(result);
         }
         if let Some(node) = &hit
             && let Some(result) = inspect(node)
         {
-            return Some(result);
+            return Probe::Ready(result);
         }
         // Extra candidates all share the same budget. The release point can
         // belong to the actual document when a drag starts on the gutter.
@@ -325,11 +333,13 @@ fn locate(
             && !same(&node, focus)
             && !hit.as_ref().is_some_and(|h| same(h, &node))
         {
-            confirmed(&node, target)?;
+            if confirmed(&node, target).is_none() {
+                return Probe::Stop;
+            }
             if active()
                 && let Some(result) = inspect(&node)
             {
-                return Some(result);
+                return Probe::Ready(result);
             }
             Some(node)
         } else {
@@ -343,7 +353,7 @@ fn locate(
         for (index, path) in paths.iter_mut().enumerate() {
             let Some(node) = path else { continue };
             if !active() {
-                return None;
+                return Probe::Missing;
             }
             if let Some(child) =
                 pattern::<IUIAutomationTextChildPattern>(node, UIA_TextChildPatternId)
@@ -357,16 +367,16 @@ fn locate(
                     continue;
                 }
                 if Instant::now() >= until {
-                    return None;
+                    return Probe::Missing;
                 }
                 if let Some(result) = inspect(&container) {
-                    return Some(result);
+                    return Probe::Ready(result);
                 }
                 containers[index] = Some(container);
             }
         }
         if paths.iter().all(Option::is_none) {
-            return None;
+            return Probe::Missing;
         }
         // A native editor may expose its TextPattern on the HWND peer
         // outside the virtual control's filtered parent chain. Only use this
@@ -381,7 +391,7 @@ fn locate(
         });
         for hwnd in peers {
             if !active() {
-                return None;
+                return Probe::Missing;
             }
             let Ok(peer) = client.ElementFromHandle(NativeWindow(hwnd as HWND)) else {
                 continue;
@@ -399,13 +409,15 @@ fn locate(
             if active()
                 && let Some(result) = inspect(&peer)
             {
-                return Some(result);
+                return Probe::Ready(result);
             }
         }
         if !active() {
-            return None;
+            return Probe::Missing;
         }
-        let walker = client.ControlViewWalker().ok()?;
+        let Ok(walker) = client.ControlViewWalker() else {
+            return Probe::Missing;
+        };
         // Advance one level at a time. A missing or untrusted parent stops
         // only that path. Once they converge, keep just one walk.
         for _ in 0..16 {
@@ -414,7 +426,7 @@ fn locate(
                     continue;
                 };
                 if !active() {
-                    return None;
+                    return Probe::Missing;
                 }
                 let Ok(parent) = walker.GetParentElement(&node) else {
                     continue;
@@ -425,10 +437,10 @@ fn locate(
                     continue;
                 }
                 if Instant::now() >= until {
-                    return None;
+                    return Probe::Missing;
                 }
                 if let Some(result) = inspect(&parent) {
-                    return Some(result);
+                    return Probe::Ready(result);
                 }
                 paths[index] = Some(parent);
             }
@@ -436,7 +448,7 @@ fn locate(
                 break;
             }
         }
-        None
+        Probe::Missing
     }
 }
 
@@ -527,8 +539,9 @@ impl Selection {
                     }
                 }
                 match locate(client, &element, target, screen, gesture) {
-                    Some((span, bounds)) => Probe::Ready((element, span, bounds)),
-                    None => Probe::Missing,
+                    Probe::Ready((span, bounds)) => Probe::Ready((element, span, bounds)),
+                    Probe::Missing => Probe::Missing,
+                    Probe::Stop => Probe::Stop,
                 }
             },
             pending,
