@@ -1,7 +1,7 @@
 //! Only UI-thread state decides which child receives an item. No HWND message
 //! carries an offer, a pointer, or permission to read the system clipboard.
 use super::*;
-use platform_win::session::{Ack, ImageAction, Kind, Offer, Pipe};
+use platform_win::session::{Ack, ImageAction, Kind, Offer, Pipe, SelectionFallbacks};
 use std::{
     io::{self, PipeReader, PipeWriter},
     os::windows::io::AsRawHandle,
@@ -238,6 +238,7 @@ impl Relay {
         until: Instant,
         target: Target,
         custom: Vec<(Tool, String, usize)>,
+        gesture: bool,
     ) -> io::Result<TimedChild> {
         let handles = Handles::take(&mut child)?;
         let host = host as usize;
@@ -252,12 +253,17 @@ impl Relay {
                 let Ok(mut link) = handles.connect(Kind::Text) else {
                     return;
                 };
-                let fallback = crate::home::clipboard_fallback();
-                if link.send_buttons(&custom, fallback).is_err() {
+                let fallbacks = SelectionFallbacks {
+                    clipboard: crate::home::clipboard_fallback(),
+                    winc: gesture
+                        && target.focus == target.window
+                        && crate::home::winc_ocr_allowed(),
+                };
+                if link.send_buttons(&custom, fallbacks).is_err() {
                     return;
                 }
                 let mut target = target;
-                if fallback
+                if fallbacks.clipboard
                     && link
                         .serve_selection_source(|range| {
                             let (next, text) =

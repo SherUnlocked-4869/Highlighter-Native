@@ -653,10 +653,7 @@ impl Selection {
         use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         let range = target.edit_range()?;
         let element = Self::focused_edit(client, target)?;
-        let host = unsafe { FindWindowW(platform_win::HOST, std::ptr::null()) };
-        if host.is_null() {
-            return None;
-        }
+        let host = pipe.toolbar_window()?;
         let mut info = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
@@ -668,14 +665,13 @@ impl Selection {
             x: info.rcCaret.left,
             y: info.rcCaret.top,
         };
-        if info.hwndCaret as usize != target.focus
-            || unsafe { ClientToScreen(info.hwndCaret, &mut point) } == 0
+        let caret = info.hwndCaret as usize == target.focus
+            && unsafe { ClientToScreen(info.hwndCaret, &mut point) } != 0;
+        if !caret
+            && (unsafe { GetCursorPos(&mut point) } == 0
+                || unsafe { WindowFromPoint(point) } as usize != target.focus)
         {
-            if unsafe { GetCursorPos(&mut point) } == 0
-                || unsafe { WindowFromPoint(point) } as usize != target.focus
-            {
-                return None;
-            }
+            return None;
         }
         let bounds = Area(
             point.x,
@@ -688,7 +684,7 @@ impl Selection {
         }
         let (seq, text) = pipe.selection_source(Some(range)).ok()??;
         let next = Target::current()?;
-        if seq != next.sequence || !target.accepts_after_clear(Some(next), host as usize) {
+        if seq != next.sequence || !target.accepts_after_clear(Some(next), host) {
             return None;
         }
         let selection = Self {

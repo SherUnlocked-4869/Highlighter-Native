@@ -14,7 +14,7 @@ mod uia;
 mod watch;
 use bar::{Bar, screen};
 use model::{Action, Area, Target};
-use platform_win::session::{Ack, Kind, Pipe, valid_lookup};
+use platform_win::session::{Ack, Kind, Pipe, SelectionFallbacks, valid_lookup};
 use std::time::{Duration, Instant};
 use windows::Win32::{
     System::Com::*,
@@ -206,11 +206,11 @@ fn run() -> Option<()> {
         _ => (args, 0),
     };
     let hosted = launch(args, target)? == Launch::Session;
-    let mut compatibility = false;
+    let mut fallbacks = SelectionFallbacks::default();
     let mut pipe = if hosted {
         let mut pipe = Pipe::connect(Kind::Text).ok()?;
         let (custom, enabled) = pipe.read_buttons().ok()?;
-        compatibility = enabled;
+        fallbacks = enabled;
         if actions > 3 {
             let settings =
                 platform_win::selection::ToolbarSettings::decode(u32::try_from(actions).ok()?)?;
@@ -246,15 +246,17 @@ fn run() -> Option<()> {
     };
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
-    let direct = uia::Selection::read(&client, target, desktop, gesture, || source.pending());
+    let direct = uia::Selection::read(&client, target, desktop, gesture, || {
+        pipe.as_ref().is_some_and(|p| source.pending(p, 0))
+    });
     let (selection, target) = match direct {
         Some(selection) => {
-            if compatibility {
+            if fallbacks.clipboard {
                 pipe.as_mut()?.selection_source(None).ok()?;
             }
             (selection, target)
         }
-        None if compatibility
+        None if fallbacks.clipboard
             && gesture.is_none_or(|g| g.starts_in(target.focus))
             && Instant::now() < until
             && source.anchored() =>
@@ -278,17 +280,14 @@ fn run() -> Option<()> {
         pipe.is_some(),
         &source,
     )?;
-    if hosted {
+    if let Some(host) = pipe.as_ref().and_then(Pipe::toolbar_window) {
         unsafe {
-            let host = FindWindowW(platform_win::HOST, std::ptr::null());
-            if !host.is_null() {
-                PostMessageW(
-                    host,
-                    platform_win::selection::TOOLBAR_READY,
-                    bar.0 as usize,
-                    0,
-                );
-            }
+            PostMessageW(
+                host as HWND,
+                platform_win::selection::TOOLBAR_READY,
+                bar.0 as usize,
+                0,
+            );
         }
     }
     let choice = bar.choose(target, until, &source)?;

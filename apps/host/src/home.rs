@@ -25,6 +25,15 @@ pub const RELOAD_CUSTOM: usize = 27;
 pub const PERSIST_ON: usize = 28;
 pub const PERSIST_OFF: usize = 29;
 pub const CLIP_FALLBACK: usize = 30;
+pub const WINC_OCR: usize = 74;
+// Capturing a visible selection is a local opt-in, never enabled by importing a backup.
+const WINC_KEY: &str = "SelectionWincOcr";
+pub(crate) fn winc_ocr() -> bool {
+    preferences::get(WINC_KEY) == Some(1)
+}
+pub(crate) fn winc_ocr_allowed() -> bool {
+    winc_ocr() && settings::enabled(settings::OCR)
+}
 pub(crate) fn clipboard_fallback() -> bool {
     preferences::get("SelectionClipboardFallback") == Some(1)
 }
@@ -545,8 +554,16 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         CLIP_SAVE => tools::sync_clipboard(),
         RELOAD_CUSTOM => return tools::reload_custom(host) as isize,
         PERSIST_ON | PERSIST_OFF => return crate::ai::transcript::toggle(command == PERSIST_ON),
-        CLIP_FALLBACK => {
-            if !preferences::set("SelectionClipboardFallback", (!clipboard_fallback()) as u32) {
+        CLIP_FALLBACK | WINC_OCR => {
+            let (key, enabled) = if command == WINC_OCR {
+                if unsafe { GetForegroundWindow() } != window {
+                    return 0;
+                }
+                (WINC_KEY, winc_ocr())
+            } else {
+                ("SelectionClipboardFallback", clipboard_fallback())
+            };
+            if !preferences::set(key, (!enabled) as u32) {
                 return 0;
             }
             STATE.with_borrow_mut(|s| {
@@ -646,6 +663,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 | ((s.fast_save as isize) << 15)
                 | ((clipboard_options() as isize) << 16)
                 | ((clipboard_fallback() as isize) << 21)
+                | ((winc_ocr() as isize) << 24)
                 | (((preferences::get("LongCaptureHorizontal") == Some(1)) as isize) << 22);
             if command == snapshot::COMMAND_ID {
                 snapshot::publish(t, s.game_mode, states as usize)

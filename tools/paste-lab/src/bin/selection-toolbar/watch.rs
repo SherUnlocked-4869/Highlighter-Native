@@ -148,7 +148,7 @@ impl Source {
 
     // Before the toolbar exists there is no GetMessage loop. Dispatch queued
     // out-of-context WinEvents and check for supersession before a slow retry.
-    pub fn pending(&self) -> bool {
+    pub fn pending(&self, pipe: &platform_win::session::Pipe, mode: isize) -> bool {
         use std::ptr::null_mut;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
         unsafe {
@@ -157,18 +157,19 @@ impl Source {
             if !self.anchored() || GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
                 return false;
             }
-            let host = FindWindowW(platform_win::HOST, std::ptr::null());
+            let Some(host) = pipe.toolbar_window() else {
+                return false;
+            };
             let mut pending = 0;
-            !host.is_null()
-                && SendMessageTimeoutW(
-                    host,
-                    platform_win::selection::TOOLBAR_PENDING,
-                    std::process::id() as usize,
-                    0,
-                    SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-                    60,
-                    &mut pending,
-                ) != 0
+            SendMessageTimeoutW(
+                host as HWND,
+                platform_win::selection::TOOLBAR_PENDING,
+                std::process::id() as usize,
+                mode,
+                SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                60,
+                &mut pending,
+            ) != 0
                 && pending == 1
                 && self.target.accepts(Target::current())
         }

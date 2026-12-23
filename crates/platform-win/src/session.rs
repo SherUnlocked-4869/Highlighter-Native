@@ -24,6 +24,49 @@ pub enum Kind {
     Answer = 3,
 }
 
+pub type ToolbarButton = (Tool, String, usize);
+
+// Flags are delivered on the private host pipe. A window message can veto
+// a pending request but cannot turn either fallback on. Old headers default
+// to no OCR. Old readers reject a header with the new bit as an invalid count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectionFallbacks {
+    pub clipboard: bool,
+    pub winc: bool,
+}
+
+impl SelectionFallbacks {
+    fn header(self, count: u8) -> u8 {
+        count | ((self.clipboard as u8) << 7) | ((self.winc as u8) << 6)
+    }
+
+    fn parse(header: u8) -> Option<(u8, Self)> {
+        let count = header & 63;
+        (count <= 12).then_some((
+            count,
+            Self {
+                clipboard: header & 128 != 0,
+                winc: header & 64 != 0,
+            },
+        ))
+    }
+}
+
+#[test]
+fn selection_fallback_flags_are_independent_and_counts_remain_bounded() {
+    for header in 0..=u8::MAX {
+        let Some((count, flags)) = SelectionFallbacks::parse(header) else {
+            assert!(header & 63 > 12);
+            continue;
+        };
+        assert!(count <= 12);
+        assert_eq!(flags.header(count), header);
+        assert_eq!(flags.clipboard, header & 128 != 0);
+        assert_eq!(flags.winc, header & 64 != 0);
+    }
+    assert_eq!(SelectionFallbacks::default().header(0), 0);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Ack {
@@ -302,6 +345,28 @@ impl Pipe {
         Ok(pipe)
     }
 
+    /// Address only the process that owns both inherited pipes. A different
+    /// installation or a same-named window must not answer a liveness query.
+    pub fn toolbar_window(&self) -> Option<usize> {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, GetWindowThreadProcessId,
+        };
+        let host = self.toolbar_host?;
+        let mut window = null_mut();
+        for _ in 0..8 {
+            window = unsafe { FindWindowExW(null_mut(), window, crate::HOST, null()) };
+            if window.is_null() {
+                break;
+            }
+            let mut pid = 0;
+            if unsafe { GetWindowThreadProcessId(window, &mut pid) } != 0 && pid == host {
+                return Some(window as usize);
+            }
+        }
+        None
+    }
+
     pub fn host(
         input: impl Read + Send + 'static,
         output: impl Write + Send + 'static,
@@ -346,16 +411,16 @@ impl Pipe {
     }
 
     // Send labels and insertion points before the first offer, never prompts.
-    // The high bit requests a direct-read / compatibility decision.
+    // The two high bits configure independent opt-in selection fallbacks.
     pub fn send_buttons(
         &mut self,
-        buttons: &[(Tool, String, usize)],
-        compatibility: bool,
+        buttons: &[ToolbarButton],
+        fallbacks: SelectionFallbacks,
     ) -> io::Result<()> {
         if self.kind != Kind::Text || self.sender || self.serial != Some(1) || buttons.len() > 12 {
             return Err(invalid());
         }
-        let mut data = vec![buttons.len() as u8 | ((compatibility as u8) << 7)];
+        let mut data = vec![fallbacks.header(buttons.len() as u8)];
         let mut seen = 0u16;
         for (tool, label, gap) in buttons {
             let slot = tool.slot().ok_or_else(invalid)?;
@@ -370,20 +435,16 @@ impl Pipe {
         self.output.flush()
     }
 
-    pub fn read_buttons(&mut self) -> io::Result<(Vec<(Tool, String, usize)>, bool)> {
+    pub fn read_buttons(&mut self) -> io::Result<(Vec<ToolbarButton>, SelectionFallbacks)> {
         if self.kind != Kind::Text || !self.sender || self.serial != Some(1) {
             return Err(invalid());
         }
         let mut count = [0u8];
         self.input.read_exact(&mut count)?;
-        let compatibility = count[0] & 128 != 0;
-        count[0] &= 127;
-        if count[0] > 12 {
-            return Err(invalid());
-        }
-        let mut buttons = Vec::with_capacity(count[0] as usize);
+        let (count, fallbacks) = SelectionFallbacks::parse(count[0]).ok_or_else(invalid)?;
+        let mut buttons = Vec::with_capacity(count as usize);
         let mut seen = 0u16;
-        for _ in 0..count[0] {
+        for _ in 0..count {
             let mut header = [0u8; 3];
             self.input.read_exact(&mut header)?;
             let [slot, gap, size] = header;
@@ -400,7 +461,7 @@ impl Pipe {
             seen |= 1 << slot;
             buttons.push((tool, label, gap as usize));
         }
-        Ok((buttons, compatibility))
+        Ok((buttons, fallbacks))
     }
 
     // This one-shot exchange precedes the ordinary click. The trusted host

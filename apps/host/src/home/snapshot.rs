@@ -47,7 +47,7 @@ pub struct Settings {
 impl Values {
     fn decode(self) -> Option<Settings> {
         if self.states & 64 == 0
-            || self.states >> 24 != 0
+            || self.states >> 25 != 0
             || self
                 .keys
                 .iter()
@@ -267,6 +267,15 @@ mod tests {
         ));
         drop(new_host);
         assert!(resolve(restarted, None).is_none());
+    }
+
+    #[test]
+    fn winc_opt_in_round_trips_but_reserved_bits_remain_invalid() {
+        let mut values = sample();
+        values.states |= 1 << 24;
+        assert_eq!(values.decode().unwrap().states, values.states);
+        values.states |= 1 << 25;
+        assert!(values.decode().is_none());
     }
 
     #[test]

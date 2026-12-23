@@ -446,7 +446,7 @@ fn request_selection(request: NextToolbar) {
 
 // A new gesture can already have replaced a reader that has no window yet.
 // This only vetoes delayed reads. It never authorizes an action or supplies text.
-pub(super) fn toolbar_pending(pid: usize) -> bool {
+pub(super) fn toolbar_pending(pid: usize, mode: isize) -> bool {
     STATE.with(|state| {
         state.try_borrow().is_ok_and(|s| {
             !s.game_mode
@@ -455,8 +455,14 @@ pub(super) fn toolbar_pending(pid: usize) -> bool {
                         && !tools.automatic.awaiting_gesture()
                         && tools.toolbar.as_ref().is_some_and(|bar| {
                             bar.child.pid as usize == pid
-                                && bar.window == 0
                                 && matches!(bar.next, NextToolbar::Idle)
+                                && match mode {
+                                    0 => bar.window == 0,
+                                    selection::WINC_READ => {
+                                        tools.automatic.active() && crate::home::winc_ocr_allowed()
+                                    }
+                                    _ => false,
+                                }
                         })
                 })
         })
@@ -516,8 +522,14 @@ impl Tools {
         let launched = child_path("selection-toolbar.exe")
             .and_then(|exe| UiChild::spawn(&exe, &args, true))
             .and_then(|child| {
-                self.relay
-                    .toolbar(host, child, until, target, self.custom.clone())
+                self.relay.toolbar(
+                    host,
+                    child,
+                    until,
+                    target,
+                    self.custom.clone(),
+                    gesture.is_some(),
+                )
             });
         self.notice = launched.is_err().then_some("无法启动划词工具栏");
         self.toolbar = launched.ok().map(|child| Toolbar {

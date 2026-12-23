@@ -125,6 +125,15 @@ pub(super) fn valid(values: &Profile) -> bool {
 }
 
 #[test]
+fn selection_ocr_consent_is_never_restored_from_a_profile() {
+    let profile = Profile::from([(
+        "SelectionWincOcr".to_owned(),
+        Some(1u32.to_le_bytes().to_vec()),
+    )]);
+    assert!(!valid(&profile));
+}
+
+#[test]
 fn privacy_backup_accepts_older_profiles_and_rejects_invalid_switches() {
     let mut profile = Profile::from([("Theme".to_owned(), None)]);
     assert!(valid(&profile));
