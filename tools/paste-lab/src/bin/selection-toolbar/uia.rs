@@ -492,13 +492,25 @@ impl Selection {
         target: Target,
         screen: Area,
         gesture: Gesture,
-        allowed: impl Fn() -> bool,
+        pipe: &mut platform_win::session::Pipe,
+        source: &crate::watch::Source,
     ) -> Option<Self> {
-        if !winc::editor(target) {
+        if !target.is_winc_editor() {
             return None;
         }
-        let (element, sample) = winc::sample(client, target, screen, gesture, None, &allowed)?;
-        let text = sample.recognize()?;
+        let current =
+            |p: &platform_win::session::Pipe| source.pending(p, platform_win::selection::WINC_READ);
+        let (element, sample) =
+            winc::sample(client, target, screen, gesture, None, &|| current(pipe))?;
+        let mask = sample.mask()?;
+        if !current(pipe) {
+            return None;
+        }
+        let text = match pipe.winc_ocr(Some(&mask)).ok()? {
+            Some(text) => text,
+            None if current(pipe) => sample.windows_text()?,
+            None => return None,
+        };
         let selection = Self {
             element,
             bounds: sample.bounds,
@@ -506,7 +518,7 @@ impl Selection {
             text,
         };
         selection
-            .unchanged(client, target, screen, allowed)
+            .unchanged(client, target, screen, || current(pipe))
             .then_some(selection)
     }
 

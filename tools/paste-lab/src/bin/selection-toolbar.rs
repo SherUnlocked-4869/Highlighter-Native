@@ -248,17 +248,23 @@ fn run() -> Option<()> {
     let (_apartment, client) = automation()?;
     let direct = uia::Selection::read(&client, target, desktop, gesture, || {
         pipe.as_ref().is_some_and(|p| source.pending(p, 0))
-    })
-    .or_else(|| {
-        if !fallbacks.winc {
-            return None;
-        }
-        uia::Selection::from_winc(&client, target, desktop, gesture?, || {
-            pipe.as_ref()
-                .is_some_and(|p| source.pending(p, platform_win::selection::WINC_READ))
-        })
     });
-    let (selection, target) = match direct {
+    let resolved = match direct {
+        Some(selection) if fallbacks.winc => {
+            pipe.as_mut()?.winc_ocr(None).ok()?;
+            Some(selection)
+        }
+        None if fallbacks.winc => Some(uia::Selection::from_winc(
+            &client,
+            target,
+            desktop,
+            gesture?,
+            pipe.as_mut()?,
+            &source,
+        )?),
+        direct => direct,
+    };
+    let (selection, target) = match resolved {
         Some(selection) => {
             if fallbacks.clipboard {
                 pipe.as_mut()?.selection_source(None).ok()?;

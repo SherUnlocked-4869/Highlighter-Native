@@ -13,6 +13,24 @@ pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
 pub const TOOLBAR_PENDING: u32 = WM_APP + 143;
 pub const WINC_READ: isize = 1;
 
+// Bound waits on the UI thread while a reader or an OCR worker is starting.
+// This query can only veto a gesture already authorized over the host pipe.
+pub fn toolbar_pending(host: usize, pid: u32, mode: isize) -> bool {
+    let mut pending = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            host as _,
+            TOOLBAR_PENDING,
+            pid as usize,
+            mode,
+            SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            60,
+            &mut pending,
+        ) != 0
+            && pending == 1
+    }
+}
+
 pub const COPY_IN_PROGRESS: *const u16 = windows_sys::core::w!("Highlighter.Native.Selection.Copy");
 pub const RESTORED_SEQUENCE: *const u16 =
     windows_sys::core::w!("Highlighter.Native.Selection.Restored");
@@ -37,6 +55,45 @@ pub struct Target {
 }
 
 impl Target {
+    // The self-drawn editor has no native child. Both hosts verify this
+    // independently before exchanging a Winc selection mask.
+    pub fn is_winc_editor(self) -> bool {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, HWND},
+            System::Threading::*,
+        };
+        if self.window != self.focus {
+            return false;
+        }
+        unsafe {
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(self.window as HWND, name.as_mut_ptr(), name.len() as i32);
+            if n <= 0
+                || !name[..n as usize]
+                    .iter()
+                    .copied()
+                    .eq("Window Class".encode_utf16())
+            {
+                return false;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, self.pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut path = [0u16; 1024];
+            let mut n = path.len() as u32;
+            let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut n);
+            CloseHandle(process);
+            ok != 0
+                && path[..n as usize]
+                    .rsplit(|&ch| ch == b'\\' as u16)
+                    .next()
+                    .is_some_and(|file| {
+                        String::from_utf16_lossy(file).eq_ignore_ascii_case("winc.exe")
+                    })
+        }
+    }
+
     fn well_formed(self) -> bool {
         self.window != 0
             && self.pid != 0

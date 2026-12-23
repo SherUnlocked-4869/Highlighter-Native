@@ -19,6 +19,9 @@ const WARM_IDLE: Duration = Duration::from_secs(300);
 const BATCH_IDLE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(120);
+// A Winc gesture has no queue and a much shorter useful lifetime. The
+// ordinary capture and document jobs retain their original timeouts.
+type Gesture<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
 const FAILED: &str = "识字失败，原图已保留";
 static COLD: AtomicBool = AtomicBool::new(true);
 // At most one prewarm thread may wait behind a running request. Another
@@ -95,7 +98,12 @@ impl Cache {
         }
     }
 
-    fn request(&mut self, image: Option<&Frame<'_>>, cancel: &AtomicBool) -> Option<Reply> {
+    fn request(
+        &mut self,
+        image: Option<&Frame<'_>>,
+        cancel: &AtomicBool,
+        gesture: Gesture<'_>,
+    ) -> Option<Reply> {
         let cached = self
             .idle
             .take()
@@ -106,21 +114,29 @@ impl Cache {
                 publish(home::OCR_LOADING);
                 let package = Package::open(cancel)?;
                 allowed(cancel).ok()?;
+                if gesture.is_some_and(|current| !current()) {
+                    return None;
+                }
                 let child = UiChild::spawn(&package.exe, &[ARG], true).ok()?;
                 (child, Some(package))
             }
         };
-        let (child, response) = exchange(child, package.is_some(), image, cancel)?;
+        let (child, response) = exchange(child, package.is_some(), image, cancel, gesture)?;
         drop(package);
         self.keep(child);
         Some(response)
     }
 
-    fn run(&mut self, image: Option<&Frame<'_>>, cancel: &AtomicBool) -> Option<Reply> {
+    fn run(
+        &mut self,
+        image: Option<&Frame<'_>>,
+        cancel: &AtomicBool,
+        gesture: Gesture<'_>,
+    ) -> Option<Reply> {
         if self.retry_at.is_some_and(|t| Instant::now() < t) {
             return None;
         }
-        let result = self.request(image, cancel);
+        let result = self.request(image, cancel, gesture);
         if result.is_some() {
             self.retry_at = None;
             publish(if self.idle.is_some() {
@@ -128,7 +144,7 @@ impl Cache {
             } else {
                 home::OCR_IDLE
             });
-        } else if !cancel.load(Ordering::Acquire) {
+        } else if !cancel.load(Ordering::Acquire) && gesture.is_none_or(|current| current()) {
             // A failed initialization should not relaunch for every history item.
             self.retry_at = Some(Instant::now() + RETRY);
             publish(home::OCR_FALLBACK);
@@ -150,6 +166,7 @@ fn exchange(
     starting: bool,
     image: Option<&Frame<'_>>,
     cancel: &AtomicBool,
+    gesture: Gesture<'_>,
 ) -> Option<(UiChild, Reply)> {
     if !starting && image.is_none() {
         return Some((child, Reply::Text(Vec::new())));
@@ -170,6 +187,9 @@ fn exchange(
                 }
                 let reply = if let Some(image) = image {
                     allowed(cancel).ok()?;
+                    if gesture.is_some_and(|current| !current()) {
+                        return None;
+                    }
                     input.write_all(&image.w.to_le_bytes()).ok()?;
                     input.write_all(&image.h.to_le_bytes()).ok()?;
                     input.write_all(&image.options).ok()?;
@@ -192,6 +212,7 @@ fn exchange(
             })
             .ok()?;
         let deadline = Instant::now() + TIMEOUT;
+        let mut check_at = Instant::now() + TICK * 3;
         loop {
             match rx.recv_timeout(TICK) {
                 Ok((writer, reader, reply)) => {
@@ -200,7 +221,18 @@ fn exchange(
                     return Some((child, reply));
                 }
                 Err(RecvTimeoutError::Timeout)
-                    if Instant::now() < deadline && !cancel.load(Ordering::Acquire) => {}
+                    if Instant::now() < deadline && !cancel.load(Ordering::Acquire) =>
+                {
+                    if let Some(current) = gesture
+                        && Instant::now() >= check_at
+                    {
+                        if !current() {
+                            child.terminate();
+                            return None;
+                        }
+                        check_at = Instant::now() + TICK * 3;
+                    }
+                }
                 _ => {
                     child.terminate();
                     return None;
@@ -228,7 +260,7 @@ pub(super) fn recognize(image: &Frame<'_>, cancel: &AtomicBool) -> Option<Result
             Err(_) => return Some(Err(FAILED)),
         }
     };
-    let response = cache.run(Some(image), cancel)?;
+    let response = cache.run(Some(image), cancel, None)?;
     drop(cache);
     let Reply::Text(rows) = response else {
         return Some(Err("文字过多，请缩小识字范围"));
@@ -249,6 +281,83 @@ pub(super) fn recognize(image: &Frame<'_>, cancel: &AtomicBool) -> Option<Result
         });
     }
     Some(Ok(lines))
+}
+
+// Polling during worker startup and the final reply can run on different
+// threads. A temporary focus change must invalidate this gesture forever.
+fn still_selected(cancel: &AtomicBool, current: &impl Fn() -> bool) -> bool {
+    if !cancel.load(Ordering::Acquire) && !current() {
+        cancel.store(true, Ordering::Release);
+    }
+    !cancel.load(Ordering::Acquire)
+}
+
+// A gesture never waits behind another OCR job or loads a parallel model.
+// Only a busy or unavailable engine permits local Windows fallback. A
+// confidence-filtered empty result or a cancelled gesture ends the request.
+pub(crate) fn winc(
+    mask: platform_win::session::WincMask,
+    current: impl Fn() -> bool + Sync,
+) -> std::io::Result<Option<String>> {
+    use std::io::ErrorKind;
+    let cancel = AtomicBool::new(false);
+    if !still_selected(&cancel, &current) {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    let Ok(mut cache) = CACHE.try_lock() else {
+        return Ok(None);
+    };
+    let image = super::Image::gray(mask.width, mask.height, mask.gray)
+        .map_err(|_| ErrorKind::InvalidData)?;
+    let options = Options::load();
+    let frames = image.frames([0, options.percent()]);
+    let [frame] = frames.as_slice() else {
+        return Err(ErrorKind::InvalidData.into());
+    };
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let response = cache.run(
+        Some(frame),
+        &cancel,
+        Some(&|| Instant::now() < deadline && still_selected(&cancel, &current)),
+    );
+    drop(cache);
+    if !still_selected(&cancel, &current) {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    match response {
+        None => Ok(None),
+        Some(Reply::Text(rows)) if (1..=6).contains(&rows.len()) => {
+            let mut text = String::new();
+            for row in rows {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&row.text);
+            }
+            Ok(Some(text))
+        }
+        _ => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+#[test]
+fn winc_does_not_launch_a_second_worker_or_resume_a_cancelled_gesture() {
+    use platform_win::session::WincMask;
+    let mask = || WincMask {
+        width: 20,
+        height: 26,
+        gray: vec![255; 520],
+    };
+    let _busy = lock();
+    assert!(winc(mask(), || true).unwrap().is_none());
+    assert_eq!(
+        winc(mask(), || false).unwrap_err().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    let cancel = AtomicBool::new(false);
+    assert!(still_selected(&cancel, &|| true));
+    assert!(!still_selected(&cancel, &|| false));
+    assert!(!still_selected(&cancel, &|| panic!("cancelled")));
 }
 
 // Called only by the production host at startup and on settings changes.
@@ -275,7 +384,7 @@ pub(crate) fn refresh(host: HWND) {
                     publish(home::OCR_IDLE);
                     CHANGED.notify_one();
                 } else {
-                    cache.run(None, &COLD);
+                    cache.run(None, &COLD, None);
                 }
                 if REFRESH
                     .compare_exchange(APPLYING, STOPPED, Ordering::AcqRel, Ordering::Acquire)

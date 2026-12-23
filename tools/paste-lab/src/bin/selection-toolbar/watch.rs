@@ -160,17 +160,7 @@ impl Source {
             let Some(host) = pipe.toolbar_window() else {
                 return false;
             };
-            let mut pending = 0;
-            SendMessageTimeoutW(
-                host as HWND,
-                platform_win::selection::TOOLBAR_PENDING,
-                std::process::id() as usize,
-                mode,
-                SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-                60,
-                &mut pending,
-            ) != 0
-                && pending == 1
+            platform_win::selection::toolbar_pending(host, std::process::id(), mode)
                 && self.target.accepts(Target::current())
         }
     }

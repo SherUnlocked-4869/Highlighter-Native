@@ -262,7 +262,7 @@ impl Home {
                 self.setting(
                     WINC_OCR,
                     "Winc 划词识字",
-                    "用 Windows OCR 在本机识别 Winc 选区图像，请先核对预览。需开启自动划词和文字识别",
+                    "在本机识别 Winc 选区图像，请先核对预览。需开启自动划词和文字识别",
                     24,
                     cx,
                 )

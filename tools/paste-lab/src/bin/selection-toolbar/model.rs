@@ -273,7 +273,9 @@ impl Layout {
                     .copied()
                     .filter(|tool| {
                         if self.connected {
+                            // A single misrecognized character can change the destination.
                             settings.enabled(*tool)
+                                && !(self.preview_lines > 0 && *tool == Tool::Open)
                         } else {
                             matches!(tool, Tool::Copy | Tool::SingleLine)
                         }
@@ -295,11 +297,12 @@ impl Layout {
                 };
                 // Fit the 12 dip font without forcing English actions onto
                 // another row. Custom labels keep their original sizing.
-                let (advance, max_width) = if label.is_ascii() && !matches!(action, Action::Custom(_)) {
-                    (8, 158)
-                } else {
-                    (14, 126)
-                };
+                let (advance, max_width) =
+                    if label.is_ascii() && !matches!(action, Action::Custom(_)) {
+                        (8, 158)
+                    } else {
+                        (14, 126)
+                    };
                 let width = (46 + label.chars().count() as i32 * advance).clamp(70, max_width);
                 if x > 23 && x + width > self.wrap_at {
                     x = 23;

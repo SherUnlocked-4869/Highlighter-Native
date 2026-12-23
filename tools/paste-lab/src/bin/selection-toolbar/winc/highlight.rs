@@ -2,6 +2,7 @@
 //! the edge where a stroke covers the highlight colour. Reject unknown
 //! backgrounds, clipped highlights and gaps between selections.
 use super::{Area, Gesture};
+use platform_win::session::WincMask;
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -213,9 +214,11 @@ impl Drop for Runtime {
 }
 
 impl Sample {
-    pub(in super::super) fn recognize(&self) -> Option<String> {
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED).ok()? };
-        let _runtime = Runtime;
+    pub(in super::super) fn mask(&self) -> Option<WincMask> {
+        self.image(1)
+    }
+
+    fn image(&self, zoom: usize) -> Option<WincMask> {
         let w = (self.bounds.2 - self.bounds.0) as usize;
         let h = (self.bounds.3 - self.bounds.1) as usize;
         // Preserve the edges of thin strokes, suppress isolated low-contrast
@@ -235,10 +238,8 @@ impl Sample {
             }
             ink[i] = 255 - (u16::from(contrast.saturating_sub(15)) * 255 / 185).min(255) as u8;
         }
-        let max = OcrEngine::MaxImageDimension().ok()? as usize;
-        let zoom = (max / (w + 16)).min(if h < 32 { 2 } else { 1 });
         let (cols, lines) = ((w + 16) * zoom, (h + 16) * zoom);
-        if zoom == 0 || lines > max || cols * lines > 2_000_000 {
+        if zoom == 0 || cols * lines > 2_000_000 {
             return None;
         }
         let mut image = vec![255u8; cols * lines];
@@ -259,13 +260,31 @@ impl Sample {
                 image[offset + x] = mix(at(row), at((row + 1).min(h - 1)), y % zoom);
             }
         }
+        Some(WincMask {
+            width: cols as u32,
+            height: lines as u32,
+            gray: image,
+        })
+    }
+
+    pub(in super::super) fn windows_text(&self) -> Option<String> {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED).ok()? };
+        let _runtime = Runtime;
+        let max = OcrEngine::MaxImageDimension().ok()?;
+        let width = (self.bounds.2 - self.bounds.0) as u32;
+        let height = self.bounds.3 - self.bounds.1;
+        let zoom = (max / (width + 16)).min(if height < 32 { 2 } else { 1 });
+        let image = self.image(zoom as usize)?;
+        if image.height > max {
+            return None;
+        }
         let writer = DataWriter::new().ok()?;
-        writer.WriteBytes(&image).ok()?;
+        writer.WriteBytes(&image.gray).ok()?;
         let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
             &writer.DetachBuffer().ok()?,
             BitmapPixelFormat::Gray8,
-            cols as i32,
-            lines as i32,
+            image.width as i32,
+            image.height as i32,
         )
         .ok()?;
 

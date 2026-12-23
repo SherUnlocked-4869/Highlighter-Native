@@ -10,44 +10,12 @@ use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::Threading::*,
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
 
 #[path = "winc/highlight.rs"]
 mod highlight;
 pub(super) use highlight::Sample;
-
-pub(super) fn editor(target: Target) -> bool {
-    if target.window != target.focus {
-        return false;
-    }
-    unsafe {
-        let mut name = [0u16; 64];
-        let n = GetClassNameW(target.window as HWND, name.as_mut_ptr(), name.len() as i32);
-        if n <= 0
-            || !name[..n as usize]
-                .iter()
-                .copied()
-                .eq("Window Class".encode_utf16())
-        {
-            return false;
-        }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, target.pid);
-        if process.is_null() {
-            return false;
-        }
-        let mut path = [0u16; 1024];
-        let mut n = path.len() as u32;
-        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut n);
-        CloseHandle(process);
-        ok != 0
-            && path[..n as usize]
-                .rsplit(|&ch| ch == b'\\' as u16)
-                .next()
-                .is_some_and(|file| String::from_utf16_lossy(file).eq_ignore_ascii_case("winc.exe"))
-    }
-}
 
 fn focus(
     client: &IUIAutomation2,

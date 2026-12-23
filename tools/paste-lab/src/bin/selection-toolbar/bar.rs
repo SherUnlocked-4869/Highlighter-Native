@@ -374,6 +374,25 @@ fn ocr_preview_wraps_without_losing_text_or_extending_button_hits() {
 }
 
 #[test]
+fn a_guessed_address_cannot_be_opened_directly() {
+    use platform_win::selection::ToolbarSettings;
+    let config = ToolbarSettings::from_legacy(true, true, 0).encode();
+    let direct = Layout::new(96, true).with_options(config as usize);
+    let optical = direct.with_preview(1, 260);
+    assert!(
+        direct
+            .buttons()
+            .any(|(action, _, _)| action == Action::Open)
+    );
+    assert!(
+        !optical
+            .buttons()
+            .any(|(action, _, _)| action == Action::Open)
+    );
+    assert_eq!(optical.buttons().count() + 1, direct.buttons().count());
+}
+
+#[test]
 fn interaction_a_interrupted_toolbar_press_cannot_be_rearmed_by_returning() {
     let choice = Choice {
         action: Action::Copy,
@@ -488,6 +507,7 @@ impl Bar {
             if let Some(text) = preview {
                 let (lines, width) = paint::preview(layout, text)?;
                 layout = layout.with_preview(lines.len(), width);
+                layout.buttons().next()?;
                 PREVIEW.set(lines);
             }
             let (layout, area) = layout.fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;

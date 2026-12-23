@@ -17,7 +17,7 @@ pub(crate) fn ordered_sample(lines: Vec<Line>) -> Vec<Line> {
 }
 pub(crate) use options::KEY;
 pub use options::Options;
-pub(crate) use paddle::{refresh, status};
+pub(crate) use paddle::{refresh, status, winc};
 pub use resources::{Backend, backend};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_ocr::Output;

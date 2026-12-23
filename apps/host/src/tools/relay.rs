@@ -246,6 +246,7 @@ impl Relay {
             PostMessageW(host as HWND, TOOLBAR_EXITED, pid as usize, 0);
         })?;
         let running = Box::new(owner.running_check());
+        let pid = owner.pid;
         let (tx, rx) = sync_channel(1);
         thread::Builder::new()
             .name("selection-receipt".into())
@@ -257,9 +258,23 @@ impl Relay {
                     clipboard: crate::home::clipboard_fallback(),
                     winc: gesture
                         && target.focus == target.window
-                        && crate::home::winc_ocr_allowed(),
+                        && crate::home::winc_ocr_allowed()
+                        && target.is_winc_editor(),
                 };
                 if link.send_buttons(&custom, fallbacks).is_err() {
+                    return;
+                }
+                if fallbacks.winc
+                    && link
+                        .serve_winc_ocr(|mask| {
+                            crate::local_ocr::winc(mask, || {
+                                Instant::now() < until
+                                    && target.accepts(Target::current())
+                                    && selection::toolbar_pending(host, pid, selection::WINC_READ)
+                            })
+                        })
+                        .is_err()
+                {
                     return;
                 }
                 let mut target = target;

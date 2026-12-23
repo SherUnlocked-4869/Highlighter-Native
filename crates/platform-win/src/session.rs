@@ -25,6 +25,8 @@ pub enum Kind {
 }
 
 pub type ToolbarButton = (Tool, String, usize);
+mod winc;
+pub use winc::WincMask;
 
 // Flags are delivered on the private host pipe. A window message can veto
 // a pending request but cannot turn either fallback on. Old headers default
