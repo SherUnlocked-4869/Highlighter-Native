@@ -194,6 +194,21 @@ fn dimensions(header: &[u8; HEADER], pixel_len: usize) -> io::Result<(u32, u32)>
         .ok_or_else(invalid)
 }
 
+fn pipe_creator(pipe: &impl std::os::windows::io::AsRawHandle) -> io::Result<u32> {
+    let mut pid = 0;
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    (pid != 0).then_some(pid).ok_or_else(invalid)
+}
+
+#[test]
+fn selection_pipes_identify_their_creator_on_both_ends() {
+    let (reader, writer) = io::pipe().unwrap();
+    assert_eq!(pipe_creator(&reader).unwrap(), std::process::id());
+    assert_eq!(pipe_creator(&writer).unwrap(), std::process::id());
+}
+
 // A command-line switch alone must never route a selection to a terminal,
 // file, or an unrelated process's redirection pipe.
 fn inherited() -> io::Result<(File, File, u32)> {
@@ -211,12 +226,8 @@ fn inherited() -> io::Result<(File, File, u32)> {
     };
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
-    let mut pid = 0;
+    let pid = pipe_creator(&output)?;
     unsafe {
-        use std::os::windows::io::AsRawHandle;
-        if GetNamedPipeServerProcessId(output.as_raw_handle(), &mut pid) == 0 {
-            return Err(io::Error::last_os_error());
-        }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
             return Err(io::Error::last_os_error());
@@ -342,6 +353,11 @@ impl Pipe {
     }
     pub fn connect(kind: Kind) -> io::Result<Self> {
         let (input, output, pid) = inherited()?;
+        // Settings and OCR replies arrive on stdin, while selection masks
+        // and actions leave on stdout. Require the very same host for both.
+        if kind == Kind::Text && pipe_creator(&input)? != pid {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut pipe = Self::open(input, output, kind, false)?;
         pipe.toolbar_host = (kind == Kind::Text).then_some(pid);
         Ok(pipe)
