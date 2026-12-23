@@ -574,9 +574,7 @@ impl Selection {
                     }
                 }
                 match locate(client, &element, target, screen, gesture) {
-                    Probe::Ready((span, _)) if !web_focus.accepts(client, &span) => {
-                        Probe::Stop
-                    }
+                    Probe::Ready((span, _)) if !web_focus.accepts(client, &span) => Probe::Stop,
                     Probe::Ready((span, bounds)) => Probe::Ready((element, span, bounds)),
                     Probe::Missing => Probe::Missing,
                     Probe::Stop => Probe::Stop,

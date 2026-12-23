@@ -201,8 +201,18 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "选中文本后显示已启用的快捷操作" => ("Shows the enabled quick actions after text is selected", "選取文字後顯示已啟用的快捷操作"),
         "剪贴板兼容模式" => ("Clipboard compatibility mode", "剪貼簿相容模式"),
         "Winc 划词识字" => ("Winc selection OCR", "Winc 劃詞識字"),
-        "在本机识别 Winc 选区图像，请先核对预览。需开启自动划词和文字识别" => ("Reads the highlighted area in Winc locally. Check the preview first. Requires automatic selection and OCR.", "在本機辨識 Winc 選取區域的影像，請先核對預覽。需開啟自動劃詞和文字辨識"),
-        "仅适用于部分标准 Edit 和 RichEdit 编辑框。临时复制可能与远程剪贴板冲突" => ("For some standard Edit and RichEdit fields only. Temporary copies may conflict with remote clipboard tools.", "僅適用於部分標準 Edit 和 RichEdit 編輯框。暫時複製可能與遠端剪貼簿衝突"),
+        "在本机识别 Winc 选区图像，请先核对预览。需开启自动划词和文字识别" => {
+            (
+                "Reads the highlighted area in Winc locally. Check the preview first. Requires automatic selection and OCR.",
+                "在本機辨識 Winc 選取區域的影像，請先核對預覽。需開啟自動劃詞和文字辨識",
+            )
+        }
+        "仅适用于部分标准 Edit 和 RichEdit 编辑框。临时复制可能与远程剪贴板冲突" => {
+            (
+                "For some standard Edit and RichEdit fields only. Temporary copies may conflict with remote clipboard tools.",
+                "僅適用於部分標準 Edit 和 RichEdit 編輯框。暫時複製可能與遠端剪貼簿衝突",
+            )
+        }
         "自定义工具栏顺序、内置提示词和你自己的 AI 功能。" => ("Customise the toolbar order, the built-in prompts and your own AI actions.", "自訂工具列順序、內建提示詞和你自己的 AI 功能。"),
         "工具栏" => ("Toolbar", "工具列"),
         "功能与顺序" => ("Actions and order", "功能與順序"),

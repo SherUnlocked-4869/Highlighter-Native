@@ -28,7 +28,10 @@ impl Automatic {
     pub(in crate::tools) fn awaiting_gesture(&self) -> bool {
         self.monitor.as_ref().is_some_and(|m| {
             m.selection.is_some()
-                || m.inbox.pending.try_lock().map_or(true, |slot| slot.is_some())
+                || m.inbox
+                    .pending
+                    .try_lock()
+                    .map_or(true, |slot| slot.is_some())
         })
     }
 
