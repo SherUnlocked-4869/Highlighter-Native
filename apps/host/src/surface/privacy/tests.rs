@@ -30,6 +30,7 @@ fn job(c: &Canvas) -> Job {
         revision: c.editor.content_key(),
         cancel: Arc::new(AtomicBool::new(false)),
         reply: mpsc::channel().1,
+        review: None,
     }
 }
 

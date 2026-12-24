@@ -34,6 +34,7 @@ pub(super) use reannotate::open_history;
 mod resize;
 mod save;
 mod session;
+mod share;
 mod shutter;
 mod smart;
 pub(super) mod split;
@@ -486,6 +487,7 @@ fn output(action: Action) -> bool {
             | Action::RecordRegion
             | Action::Document
             | Action::Privacy
+            | Action::ReviewCopy
             | Action::Annotate
             | Action::CopyMarked
             | Action::SaveMarked
@@ -684,9 +686,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 c.editor.sampling = !c.editor.sampling;
                 c.editor.sample = None;
             }),
-            Action::Privacy => {
+            Action::Privacy | Action::ReviewCopy => {
                 if session::foreground(hwnd) {
-                    privacy::start(hwnd);
+                    privacy::start(hwnd, action == Action::ReviewCopy);
                 }
                 return;
             }
@@ -2231,6 +2233,7 @@ fn intent_guard_capture_commands() {
         Action::Collect,
         Action::Recognize,
         Action::Privacy,
+        Action::ReviewCopy,
         Action::ImageTranslate,
         Action::Pin,
     ] {

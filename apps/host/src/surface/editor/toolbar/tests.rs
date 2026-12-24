@@ -145,6 +145,8 @@ fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
                         for action in normal {
                             assert_eq!(simple.iter().filter(|&&a| a == action).count(), 1);
                         }
+                        assert!(layout.overflow.iter().any(|e| e.0 == Action::ReviewCopy));
+                        assert!(full.overflow.iter().any(|e| e.0 == Action::ReviewCopy));
                         assert_eq!(simple.contains(&Action::Sample), picker);
                         let rect = |action| layout.items.iter().find(|e| e.0 == action).unwrap().2;
                         for action in [Action::More, Action::Copy, Action::Close] {

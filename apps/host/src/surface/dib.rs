@@ -488,6 +488,18 @@ impl Packed {
         self.guarded(owner, prior, private, format, || session::foreground(hwnd))
     }
 
+    // A review owns only the flattened frame. The long-lived host receives
+    // it under the same sequence and foreground checks as an ordinary copy.
+    pub(super) fn publish_review(
+        self,
+        host: HWND,
+        prior: (u32, HWND),
+        valid: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        let format = self.clipboard_format()?;
+        self.guarded(host, prior, true, format, valid)
+    }
+
     pub(super) fn color(hwnd: HWND, color: u32) -> Result<(), &'static str> {
         Self::text(hwnd, &editor::hex(color))
     }

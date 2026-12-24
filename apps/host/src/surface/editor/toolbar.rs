@@ -100,6 +100,7 @@ fn groups(tool: Tool) -> &'static [Group] {
     }
 }
 const EXTRA: &[(Action, &str)] = &[
+    (Action::ReviewCopy, "分享前复核…"),
     (Action::Arrange, "层级"),
     (Action::Delete, "删除"),
     (Action::Collect, "收图"),
@@ -649,6 +650,7 @@ impl Editor {
             Action::Arrange | Action::Delete => self.selected.is_none(),
             Action::RecordRegion => self.whiteboard || self.reedit.is_some(),
             Action::Privacy => self.tool == Tool::Watermark,
+            Action::ReviewCopy => self.whiteboard || self.reedit.is_some() || self.tool == Tool::Watermark,
             _ => transfer(action) && session::waiting(),
         }
     }

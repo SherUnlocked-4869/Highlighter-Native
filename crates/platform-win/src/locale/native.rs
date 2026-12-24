@@ -60,6 +60,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "画笔" => ("Pen", "畫筆"),
         "高亮" => ("Highlight", "醒目提示"),
         "马赛克" => ("Mosaic", "馬賽克"),
+        "分享前复核…" => ("Review before sharing…", "分享前複核…"),
         "一键隐私涂抹" => ("Redact private data", "一鍵隱私塗抹"),
         "隐私识别失败，未涂抹" => ("Privacy scan failed. No changes made.", "隱私辨識失敗，未塗抹"),
         "缺少文字位置，请手动涂抹" => ("Text positions unavailable. Redact manually.", "缺少文字位置，請手動塗抹"),

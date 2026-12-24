@@ -1,6 +1,7 @@
 //! Read-only native viewer. Fit thumbnails and zoomed views are drawn straight
 //! from their owners. Nothing here replaces or resizes the original pin.
 use super::*;
+mod controls;
 mod layout;
 use layout::{Layout, Transform};
 use platform_win::appearance::{ToolbarTheme, colorref};
@@ -14,9 +15,14 @@ pub(super) fn active() -> bool {
     CURRENT.with_borrow(Option::is_some)
 }
 
+enum Content {
+    Compare(Box<Canvas>),
+    Review(controls::Panel),
+}
+
 struct View {
     base: Snapshot,
-    latest: Box<Canvas>,
+    content: Content,
     theme: ToolbarTheme,
     transform: Transform,
     swapped: bool,
@@ -90,9 +96,15 @@ fn preview(dc: HDC, dest: Area, image: &Snapshot) -> bool {
 }
 
 impl View {
+    fn ticket(&self) -> Option<share::Ticket> {
+        match &self.content {
+            Content::Compare(_) => None,
+            Content::Review(panel) => Some(panel.ticket),
+        }
+    }
     fn size(&self, latest: bool) -> Pt {
-        if latest {
-            let a = self.latest.screen;
+        if latest && let Content::Compare(current) = &self.content {
+            let a = current.screen;
             (a.w, a.h)
         } else {
             let (w, h, _) = self.base.frame();
@@ -110,16 +122,30 @@ impl View {
             GetClientRect(hwnd, &mut client);
         }
         let dpi = unsafe { GetDpiForWindow(hwnd) }.clamp(96, 384) as i32;
-        Layout::new((client.right, client.bottom), dpi, !self.single, 46)
+        let review = self.ticket().is_some();
+        let dpi = if review {
+            dpi.min((client.right * 96 / 600).max(96))
+                .min((client.bottom * 96 / 270).max(96))
+        } else {
+            dpi
+        };
+        Layout::new(
+            (client.right, client.bottom),
+            dpi,
+            !self.single && !review,
+            if review { 124 } else { 46 },
+        )
     }
 
     fn pane(&mut self, dc: HDC, l: Layout, pane: Area, latest: bool) -> bool {
         let (w, h) = self.size(latest);
         let dest = self.transform.place(pane, self.extent(), (w, h));
-        let name = if latest {
-            pick("本次重截", "Recaptured", "本次重截")
+        let name = if let Content::Review(panel) = &self.content {
+            panel.title()
+        } else if latest {
+            pick("本次重截", "Recaptured", "本次重截").into()
         } else {
-            pick("原图", "Original", "原圖")
+            pick("原图", "Original", "原圖").into()
         };
         let r = RECT {
             left: pane.x + l.px(2),
@@ -139,22 +165,25 @@ impl View {
                 true
             } else if clip == 0 {
                 false
+            } else if RectVisible(
+                dc,
+                &RECT {
+                    left: dest.x,
+                    top: dest.y,
+                    right: dest.x + dest.w,
+                    bottom: dest.y + dest.h,
+                },
+            ) == 0
+            {
+                // A partial invalidation can hit only the letterbox. GDI
+                // reports zero scanlines when the image lies outside it.
+                true
             } else {
                 SetStretchBltMode(dc, if dest.w < w { HALFTONE } else { COLORONCOLOR });
                 SetBrushOrgEx(dc, 0, 0, null_mut());
-                if latest {
+                if latest && let Content::Compare(current) = &self.content {
                     StretchBlt(
-                        dc,
-                        dest.x,
-                        dest.y,
-                        dest.w,
-                        dest.h,
-                        self.latest.dc,
-                        0,
-                        0,
-                        w,
-                        h,
-                        SRCCOPY,
+                        dc, dest.x, dest.y, dest.w, dest.h, current.dc, 0, 0, w, h, SRCCOPY,
                     ) != 0
                 } else {
                     preview(dc, dest, &self.base)
@@ -185,6 +214,10 @@ impl View {
         let ok = self.pane(dc, l, l.first, self.swapped)
             && l.second.is_none_or(|r| self.pane(dc, l, r, !self.swapped));
         let zoom = (self.transform.scale(l.first, self.extent()) * 100.0).round();
+        if let Content::Review(panel) = &mut self.content {
+            panel.draw(dc, l, self.theme, ok, zoom);
+            return ok;
+        }
         let guide = pick(
             "滚轮缩放 · 拖动平移 · 按住空格切换 · Tab 单图/并排 · 0 适应 · Esc 关闭",
             "Wheel zoom · Drag to pan · Hold Space to swap · Tab single/pair · 0 fit · Esc close",
@@ -213,6 +246,9 @@ impl View {
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    if edit(hwnd, |v| v.ticket()).flatten().is_some() && controls::event(hwnd, msg, wp, lp, p) {
+        return 0;
+    }
     unsafe {
         match msg {
             WM_ERASEBKGND => return 1,
@@ -307,6 +343,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let old = CURRENT.with_borrow_mut(|slot| {
                     (slot.as_ref()?.0 == hwnd).then(|| slot.take()).flatten()
                 });
+                if let Some(ticket) = old.as_ref().and_then(|(_, v)| v.ticket())
+                    && ticket.same_owner()
+                {
+                    EnableWindow(ticket.source, 1);
+                }
                 drop(old);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
@@ -320,7 +361,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 pub(super) fn compare(owner: HWND, screen: Area, before: Snapshot, latest: Canvas) -> bool {
     let view = View {
         base: before,
-        latest: Box::new(latest),
+        content: Content::Compare(Box::new(latest)),
         theme: ToolbarTheme::load(),
         transform: Transform::default(),
         swapped: false,
@@ -331,6 +372,23 @@ pub(super) fn compare(owner: HWND, screen: Area, before: Snapshot, latest: Canva
         screen,
         view,
         pick("贴图对比", "Compare captures", "貼圖對比"),
+    )
+}
+
+pub(super) fn review(screen: Area, ticket: share::Ticket, image: Snapshot) -> bool {
+    let view = View {
+        base: image,
+        content: Content::Review(controls::Panel::new(ticket)),
+        theme: ToolbarTheme::load(),
+        transform: Transform::default(),
+        swapped: false,
+        single: true,
+    };
+    open(
+        ticket.source,
+        screen,
+        view,
+        pick("分享前复核", "Review before sharing", "分享前複核"),
     )
 }
 
@@ -383,9 +441,32 @@ fn open(owner: HWND, screen: Area, view: View, title: &str) -> bool {
             DestroyWindow(hwnd);
             return false;
         }
+        let review = view.ticket();
+        if let Some(ticket) = review
+            && (!ticket.current() || !session::foreground(owner) || IsWindowEnabled(owner) == 0)
+        {
+            DestroyWindow(hwnd);
+            return false;
+        }
         CURRENT.with_borrow_mut(|slot| *slot = Some((hwnd, view)));
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
+        if let Some(ticket) = review {
+            SetFocus(hwnd);
+            if !pin::focused(hwnd) || !ticket.current() {
+                if edit(hwnd, |_| ()).is_some() {
+                    DestroyWindow(hwnd);
+                }
+                return false;
+            }
+            EnableWindow(owner, 0);
+            if IsWindowEnabled(owner) != 0 || !ticket.current() || edit(hwnd, |_| ()).is_none() {
+                if edit(hwnd, |_| ()).is_some() {
+                    DestroyWindow(hwnd);
+                }
+                return false;
+            }
+        }
         UpdateWindow(hwnd);
         edit(hwnd, |_| ()).is_some()
     }
@@ -412,7 +493,7 @@ fn offscreen_original_and_new_have_matching_orientation_and_isolated_pixels() {
     let base = Snapshot::region(&src, a).unwrap();
     let mut view = View {
         base,
-        latest: Box::new(latest),
+        content: Content::Compare(Box::new(latest)),
         theme: ToolbarTheme::default(),
         transform: Transform::default(),
         swapped: false,

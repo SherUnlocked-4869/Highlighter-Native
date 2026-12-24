@@ -46,6 +46,7 @@ pub(super) struct Job {
     revision: u64,
     cancel: Arc<AtomicBool>,
     reply: Receiver<Answer>,
+    review: Option<share::Intent>,
 }
 
 impl Drop for Job {
@@ -87,10 +88,24 @@ fn begin(c: &Canvas, rules: PrivacyRules) -> Result<Box<Job>, &'static str> {
         revision: c.editor.content_key(),
         cancel,
         reply,
+        review: None,
     }))
 }
 
-pub(super) fn start(hwnd: HWND) {
+pub(super) fn start(hwnd: HWND, review: bool) {
+    let rules = PrivacyRules::load();
+    let intent = if review {
+        match share::begin(hwnd, rules) {
+            Ok(intent) => Some(intent),
+            Err(reason) => {
+                update(hwnd, |c| feedback(hwnd, c, reason));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let mut manual = false;
     update(hwnd, |c| {
         if c.pinned || !c.editing || c.editor.busy() || c.editor.tool == Tool::Watermark {
             return;
@@ -98,18 +113,25 @@ pub(super) fn start(hwnd: HWND) {
         unsafe {
             KillTimer(hwnd, FEEDBACK);
         }
-        match begin(c, PrivacyRules::load()) {
-            Ok(job) if unsafe { SetTimer(hwnd, TIMER, 50, None) } != 0 => {
+        match begin(c, rules) {
+            Ok(mut job) if unsafe { SetTimer(hwnd, TIMER, 50, None) } != 0 => {
+                job.review = intent;
                 c.editor.privacy = Some(job);
                 c.editor.status = Some(RUNNING);
                 c.editor.hover_tool = None;
             }
-            result => feedback(hwnd, c, result.err().unwrap_or(FAILED)),
+            result => {
+                manual = review;
+                feedback(hwnd, c, result.err().unwrap_or(FAILED));
+            }
         }
         unsafe {
             InvalidateRect(hwnd, null_mut(), 0);
         }
     });
+    if manual && let Some(intent) = intent {
+        share::preview(hwnd, intent, share::Scan::Manual);
+    }
 }
 
 fn region(crop: Area, mask: Mask) -> Result<Area, &'static str> {
@@ -163,6 +185,7 @@ fn feedback(hwnd: HWND, c: &mut Canvas, message: &'static str) {
 
 fn poll(hwnd: HWND) {
     let mut finished = false;
+    let mut review = None;
     update(hwnd, |c| {
         let Some(job) = c.editor.privacy.as_ref() else {
             unsafe {
@@ -179,13 +202,30 @@ fn poll(hwnd: HWND) {
             KillTimer(hwnd, TIMER);
         }
         if let Some(job) = c.editor.privacy.take() {
-            let message = apply(c, &job, answer).err().unwrap_or(APPLIED);
+            let empty = answer.as_ref().is_ok_and(Vec::is_empty);
+            let result = apply(c, &job, answer);
+            if let Some(intent) = job.review
+                && result != Err(CHANGED)
+            {
+                review = Some((
+                    intent,
+                    match result {
+                        Ok(()) => share::Scan::Applied(c.notices.redactions),
+                        Err(_) if empty => share::Scan::NoMatches,
+                        Err(_) => share::Scan::Manual,
+                    },
+                ));
+            }
+            let message = result.err().unwrap_or(APPLIED);
             feedback(hwnd, c, message);
             finished = true;
         }
     });
     if finished {
         resize::refresh_editor_cursor(hwnd);
+    }
+    if let Some((intent, scan)) = review {
+        share::preview(hwnd, intent, scan);
     }
 }
 
