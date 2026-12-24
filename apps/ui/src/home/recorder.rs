@@ -213,6 +213,7 @@ impl Home {
                 }
                 "enter" if !self.hits.is_empty() => {
                     let hit = self.hits.get(self.active).copied().unwrap_or(self.hits[0]);
+                    let hit = if m.shift { hit.alternate().unwrap_or(hit) } else { hit };
                     self.open_hit(hit.route.0, hit.route.1, hit.target(), w, cx);
                 }
                 _ => return,

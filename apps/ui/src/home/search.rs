@@ -13,6 +13,7 @@ const OCR_TERMS: &str = "文本识别 文字识别 PaddleOCR v4 简体中文 英
 // “运行状态” have different meanings per page. Row order breaks score ties.
 const FIELDS: &[(usize, usize, &str, &str)] = &[
     (0, 1, "桌面工具", "其它 其他 other"),
+    (0, FAVORITES_TAB, "常用", "编辑常用 启动时显示常用 收藏 pinned favorites"),
     (5, 0, "更新源地址", ""),
     (1, 0, "启用自动划词", "启用划词工具栏 自动划词"),
     (1, 0, "剪贴板兼容模式", ""),
@@ -237,6 +238,19 @@ impl Hit {
         }
     }
 
+    pub(super) fn action(self) -> Option<&'static str> {
+        matches!(self.anchor, Anchor::Command(_))
+            .then_some(if self.route.1 == SHORTCUTS_TAB { "改键" } else { "定位" })
+    }
+
+    pub(super) fn alternate(self) -> Option<Self> {
+        let Anchor::Command(id) = self.anchor else { return None };
+        let (group, _) = quick_commands().find(|(_, row)| row.0 == id)?;
+        if group == SHORTCUTS_TAB { return None; }
+        let other = if self.route.1 == SHORTCUTS_TAB { group } else { SHORTCUTS_TAB };
+        Some(Self { route: Route(0, other), ..self })
+    }
+
     pub(super) fn path(self) -> String {
         let route = self.route;
         if matches!(self.anchor, Anchor::Link { .. }) {
@@ -261,6 +275,13 @@ pub(super) fn terms(key: &str) -> String {
 
 impl Home {
     pub(super) fn find_hits(&self, query: &str) -> Vec<Hit> {
+        Self::search_catalog(query, &self.keys, &self.key_labels)
+    }
+
+    fn search_catalog(
+        query: &str, keys: &[usize; KEY_COMMANDS.len()],
+        labels: &[gpui::SharedString; KEY_COMMANDS.len()],
+    ) -> Vec<Hit> {
         let mut tokens = Vec::new();
         for token in query.split_whitespace() {
             if !tokens.contains(&token) { tokens.push(token); }
@@ -316,6 +337,11 @@ impl Home {
             let detail = format!("{} {} {} {keywords}", terms("设置"), terms("工具"), terms(target));
             add(route, Anchor::Link { label, target }, &detail);
         }
+        let edit_query = ["改键", "改鍵", "快捷键", "热键", "快速鍵", "快捷鍵", "熱鍵",
+            "shortcut", "hotkey", "rebind"].iter().any(|term| query.contains(term));
+        let bindings = format!("{} {} {} 快速鍵 快捷鍵 热键 熱鍵 hotkeys shortcuts rebind",
+            terms("设置"), terms("快捷键"), terms("改键"));
+        let tabs = TABS.map(terms);
         for (group, (cmd, _, desc, _)) in quick_commands() {
             let state_labels = match cmd {
                 RECORD_TOGGLE => ["开始全屏录制", "取消录制", "停止录制"],
@@ -326,16 +352,15 @@ impl Home {
             let detail = format!("{} {} {} {}", terms(desc), terms(old_action_name(cmd)),
                 state_labels.map(terms).join(" "),
                 if matches!(cmd, REGION_FAST | REGION_SAVE_AS) { "其它 其他 other" } else { "" });
-            if group != SHORTCUTS_TAB {
-                add(Route(0, group), Anchor::Command(cmd), &detail);
-            }
             let chord: &str = KEY_COMMANDS.iter()
                 .position(|&key| key == cmd)
-                .filter(|&i| self.keys[i] as u32 != 0)
-                .map(|i| self.key_labels[i].as_ref())
+                .filter(|&i| keys[i] as u32 != 0)
+                .map(|i| labels[i].as_ref())
                 .unwrap_or("");
-            add(Route(0, SHORTCUTS_TAB), Anchor::Command(cmd),
-                &format!("{detail} {chord} 快捷键 热键 快速鍵 熱鍵 hotkeys shortcuts"));
+            let edit = edit_query || (!chord.is_empty() && query.contains(&chord.to_lowercase()));
+            let tab = if edit { SHORTCUTS_TAB } else { group };
+            add(Route(0, tab), Anchor::Command(cmd),
+                &format!("{detail} {chord} {} {bindings}", tabs[group]));
         }
         for &(page, tab, name, keywords) in FIELDS {
             add(Route(page, tab), Anchor::Field(name), keywords);
@@ -600,5 +625,60 @@ impl Home {
 
     pub(super) fn spot(&self, label: &str, row: Div) -> Div {
         mark(self.highlight.as_ref(), &[label], row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hits(query: &str) -> Vec<Hit> {
+        let mut keys = [0; KEY_COMMANDS.len()];
+        let mut labels = std::array::from_fn(|_| gpui::SharedString::from("未设置"));
+        let i = KEY_COMMANDS.iter().position(|&id| id == REGION_PIN).unwrap();
+        keys[i] = 42;
+        labels[i] = "Ctrl+Shift+F7".into();
+        Home::search_catalog(&query.to_lowercase(), &keys, &labels)
+    }
+
+    #[test]
+    fn all_commands_have_one_result_and_only_navigable_alternatives() {
+        let mut seen = std::collections::HashSet::new();
+        for (group, (id, name, _, _)) in quick_commands() {
+            let rows: Vec<_> = hits(name).into_iter()
+                .filter(|hit| hit.anchor == Anchor::Command(id)).collect();
+            assert_eq!(rows.len(), 1, "{name}");
+            assert!(seen.insert(id));
+            let hit = rows[0];
+            assert!(hit.route == Route(0, group), "{name}");
+            if id == SELECTION_KEY {
+                assert!(hit.alternate().is_none());
+                assert_eq!(hit.action(), Some("改键"));
+            } else {
+                let alternate = hit.alternate().unwrap();
+                assert!(alternate.route == Route(0, SHORTCUTS_TAB));
+                assert_eq!(alternate.target(), name);
+                assert!(alternate.alternate().unwrap().route == hit.route);
+                assert_eq!(hit.action(), Some("定位"));
+            }
+        }
+        assert_eq!(seen.len(), KEY_COMMANDS.len());
+    }
+
+    #[test]
+    fn shortcut_terms_and_old_names_share_the_same_command() {
+        for (query, tab) in [
+            ("固定到屏幕", 0), ("截图贴图 快捷键", SHORTCUTS_TAB),
+            ("Ctrl+Shift+F7", SHORTCUTS_TAB), ("截图贴图 改键", SHORTCUTS_TAB),
+        ] {
+            let rows: Vec<_> = hits(query).into_iter()
+                .filter(|hit| hit.anchor == Anchor::Command(REGION_PIN)).collect();
+            assert_eq!(rows.len(), 1, "{query}");
+            assert_eq!(rows[0].route.1, tab, "{query}");
+        }
+        let rows = hits("图片翻译");
+        assert!(rows.iter().any(|h| h.anchor == Anchor::Command(REGION_IMAGE_TRANSLATE)));
+        assert!(rows.iter().any(|h| h.anchor == Anchor::Field("图片翻译") && h.route == Route(1, 0)));
+        assert!(hits("编辑常用").iter().any(|h| h.route == Route(0, FAVORITES_TAB)));
     }
 }

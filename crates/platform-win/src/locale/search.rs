@@ -17,6 +17,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "普通关键字同时匹配文件名与完整路径" => ("A plain keyword matches both the file name and the full path", "一般關鍵字同時符合檔案名稱與完整路徑"),
         "单次结果上限" => ("Result limit per query", "單次結果上限"),
         "每次查询最多返回的结果数量（100 - 2000）" => ("The most results a single query returns (100 - 2000)", "每次查詢最多回傳的結果數量（100 - 2000）"),
+        "外接模式 · 仅连接已安装的 Everything" => ("External mode · Uses an installed Everything instance", "外接模式 · 僅連線已安裝的 Everything"),
         "自动启动内置 Everything" => ("Start bundled Everything automatically", "自動啟動內建 Everything"),
         "此版本未随包提供 Everything，请在系统安装并启动 Everything；内置启动暂不可用。" => ("This build does not ship Everything. Install and start Everything on the system; bundled startup is unavailable.", "此版本未隨包提供 Everything，請在系統安裝並啟動 Everything；內建啟動暫時無法使用。"),
         "搜索分类" => ("Search categories", "搜尋分類"),

@@ -43,6 +43,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "识别" => ("Recognition", "辨識"),
         "查找" => ("Find", "尋找"),
         "贴图与画布" => ("Pins & canvas", "貼圖與畫布"),
+        "Enter 打开主要位置，Shift+Enter 打开另一位置" => ("Enter opens the primary location, Shift+Enter the other", "Enter 開啟主要位置，Shift+Enter 開啟另一位置"),
+        "改键" => ("Rebind", "改鍵"),
         "常用" => ("Favorites", "常用"),
         "编辑常用" => ("Edit favorites", "編輯常用"),
         "启动时显示常用" => ("Show favorites at startup", "啟動時顯示常用"),

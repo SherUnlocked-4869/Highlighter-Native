@@ -220,7 +220,7 @@ impl Page {
                 }
                 saved
             }
-            "bundled" => {
+            "bundled" if self.status.as_ref().is_some_and(|s| s.bundled_available) => {
                 let next = !self.settings.use_bundled_everything;
                 let saved = self.settings.save_use_bundled(next);
                 if saved {
@@ -468,6 +468,7 @@ impl Render for Page {
         } else {
             "\u{e946}"
         };
+        let bundled_available = self.status.as_ref().is_some_and(|s| s.bundled_available);
         let status_row = self
             .spot("运行状态", toolbar::entry(false))
             .child(icon(status_icon))
@@ -477,7 +478,10 @@ impl Render for Page {
                     .min_w_0()
                     .text_size(px(14.))
                     .child(tr("运行状态"))
-                    .child(note(detail)),
+                    .child(note(detail))
+                    .when(self.status.is_some() && !bundled_available, |d| {
+                        d.child(note("外接模式 · 仅连接已安装的 Everything"))
+                    }),
             )
             .child(note(state).text_color(rgb(tone)).flex_none())
             .child(
@@ -485,6 +489,11 @@ impl Render for Page {
                     .tab_index(0)
                     .on_click(cx.listener(|this, _, w, cx| this.refresh_status(w, cx))),
             );
+        let status_row = if bundled_available {
+            status_row
+        } else {
+            self.spot("自动启动内置 Everything", status_row)
+        };
         let home = self.home.clone();
         let open_row = self
             .spot("打开本地搜索", toolbar::entry(false))
@@ -549,45 +558,30 @@ impl Render for Page {
                     .child(self.max_results.clone()),
             );
         let max_row = self
-            .spot("单次结果上限", toolbar::entry(false))
+            .spot("单次结果上限", toolbar::entry(!bundled_available))
             .child(icon("\u{e9d9}"))
             .child(general::label(
                 "单次结果上限",
                 "每次查询最多返回的结果数量（100 - 2000）",
             ))
             .child(max_input);
-        let bundled_on = self.settings.use_bundled_everything;
-        let bundled_available = self
-            .status
-            .as_ref()
-            .is_some_and(|status| status.bundled_available);
-        let bundled_detail = if bundled_available {
-            "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。"
-        } else {
-            "当前版本未随包提供 Everything 或缺少许可文件，仅连接系统已有实例（外接模式）；内置启动不可用。"
-        };
-        let bundled_switch = switch("search-bundled", "自动启动内置 Everything", bundled_on);
-        let bundled_switch = if bundled_available {
-            bundled_switch
-                .tab_index(0)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle("bundled", cx)))
-        } else {
-            bundled_switch.tab_stop(false).cursor_default().opacity(0.55)
-        };
-        let bundled_row = self
-            .spot("自动启动内置 Everything", toolbar::entry(true))
-            .child(icon("\u{e7b8}"))
-            .child(general::label(
-                "自动启动内置 Everything",
-                bundled_detail,
-            ))
-            .child(bundled_switch);
+        let bundled_row = bundled_available.then(|| {
+            self.spot("自动启动内置 Everything", toolbar::entry(true))
+                .child(icon("\u{e7b8}"))
+                .child(general::label(
+                    "自动启动内置 Everything",
+                    "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。",
+                ))
+                .child(switch("search-bundled", "自动启动内置 Everything", self.settings.use_bundled_everything)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle("bundled", cx))))
+        });
         let settings_group = toolbar::group()
             .child(status_row)
             .child(open_row)
             .child(match_row)
             .child(max_row)
-            .child(bundled_row);
+            .children(bundled_row);
 
         let category_group = self
             .spot(

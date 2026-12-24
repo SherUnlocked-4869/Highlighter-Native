@@ -1193,7 +1193,7 @@ impl Render for Home {
                                     div()
                                         .id(("result", i))
                                         .role(Role::ListItem)
-                                        .aria_label(format!("{} · {path}", tr(hit.caption)))
+                                        .aria_label(format!("{} · {path} {}", tr(hit.caption), hit.action().map(tr).unwrap_or("")))
                                         .aria_selected(i == self.active)
                                         .aria_position_in_set(i + 1)
                                         .aria_size_of_set(self.hits.len())
@@ -1211,13 +1211,31 @@ impl Render for Home {
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                                         .when(i != self.active, |d| d.hover(|v| v.bg(rgb(0xe8f1fb))))
                                         .child(div().flex_1().min_w_0().text_ellipsis().child(tr(hit.caption)))
-                                        .child(note(path).max_w(px(208.)).text_ellipsis()
+                                        .child(note(path).max_w(px(if hit.action().is_some() { 122. } else { 208. })).text_ellipsis()
                                             .when(i == self.active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))
+                                        .when_some(hit.action(), |d, label| d.child(note(label).flex_none()))
+                                        .when_some(hit.alternate(), |d, other| {
+                                            let action = tr(other.action().unwrap_or("改键"));
+                                            d.child(div().id(("result-other", i))
+                                                .role(Role::Button)
+                                                .aria_label(format!("{action} · {} · Shift+Enter", tr(other.caption)))
+                                                .flex_none().px(px(7.)).py(px(3.)).rounded_md()
+                                                .text_size(px(12.)).text_color(gpui::rgb(general::colors().link))
+                                                .hover(|v| v.bg(rgb(0xd5e7fa)))
+                                                .child(action)
+                                                .on_click(cx.listener(move |this, _, w, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_hit(other.route.0, other.route.1, other.target(), w, cx);
+                                                })))
+                                        })
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             this.open_hit(hit.route.0, hit.route.1, hit.target(), w, cx)
                                         }))
                                 },
                             ))
+                            .when(self.hits.iter().take(self.result_limit).any(|h| h.alternate().is_some()), |v| {
+                                v.child(note("Enter 打开主要位置，Shift+Enter 打开另一位置").px(px(10.)).py(px(5.)).text_size(px(12.)))
+                            })
                             .when(self.hits.len() > self.result_limit, |d| d.child(
                                 control("more-hits", "显示其余结果", false).w_full()
                                     .on_mouse_down(MouseButton::Left, |_, w, cx| {
