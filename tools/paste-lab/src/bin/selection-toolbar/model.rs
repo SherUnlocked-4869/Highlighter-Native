@@ -69,6 +69,18 @@ pub(super) fn selected(units: &[u16]) -> Option<String> {
 }
 
 impl Action {
+    // Keep the user's order. Only mark the boundary between regular actions
+    // and translation / custom assistants when they share a row.
+    pub fn separate_from(self, previous: Self) -> bool {
+        let assistant = |action: Self| {
+            matches!(
+                action,
+                Self::Translate | Self::ImageTranslate | Self::Explain | Self::Custom(_)
+            )
+        };
+        assistant(self) != assistant(previous)
+    }
+
     pub fn answer(self) -> Option<Tool> {
         match self {
             Self::Translate => Some(Tool::Translate),
@@ -128,6 +140,7 @@ pub(super) struct Anchor {
 pub(super) struct Layout {
     dpi: i32,
     connected: bool,
+    button_height: i32,
     wrap_at: i32,
     options: usize,
     anchor: Option<Anchor>,
@@ -135,10 +148,13 @@ pub(super) struct Layout {
     preview_width: i32,
 }
 impl Layout {
+    const INSET: i32 = 6;
+
     pub const fn new(dpi: i32, connected: bool) -> Self {
         Self {
             dpi,
             connected,
+            button_height: 34,
             wrap_at: i32::MAX,
             options: 0,
             anchor: None,
@@ -153,6 +169,12 @@ impl Layout {
 
     pub fn with_options(self, options: usize) -> Self {
         Self { options, ..self }
+    }
+    pub fn with_button_height(self, button_height: i32) -> Self {
+        Self {
+            button_height,
+            ..self
+        }
     }
     pub fn with_anchor(self, anchor: Option<Anchor>) -> Self {
         Self { anchor, ..self }
@@ -170,17 +192,18 @@ impl Layout {
         if self.preview_lines == 0 {
             0
         } else {
-            self.px(9 + self.preview_lines as i32 * 19)
+            self.px(12 + self.preview_lines as i32 * 19)
         }
     }
 
     pub fn width(self) -> i32 {
-        let buttons = self.buttons().map(|(_, area, _)| area.2).max().unwrap_or(0) + self.px(7);
+        let buttons =
+            self.buttons().map(|(_, area, _)| area.2).max().unwrap_or(0) + self.px(Self::INSET);
         buttons.max(self.preview_width)
     }
     pub fn height(self) -> i32 {
         self.buttons().map(|(_, area, _)| area.3).max().unwrap_or(0)
-            + self.px(5)
+            + self.px(Self::INSET)
             + self.preview_height()
     }
 
@@ -261,8 +284,9 @@ impl Layout {
             .get()
             .filter(|_| self.connected)
             .map_or(&[][..], Vec::as_slice);
-        let mut x = 23;
-        let mut y = 5;
+        let mut x = Self::INSET;
+        let mut y = Self::INSET;
+        let mut previous = None;
         // Gaps refer to all eight built-in positions, including hidden ones.
         (0..=settings.order.len())
             .flat_map(move |gap| {
@@ -306,7 +330,7 @@ impl Layout {
                     Tool::Collect => Action::Collect,
                     _ => Action::Custom(tool),
                 };
-                // Fit the 12 dip font without forcing English actions onto
+                // Fit the 13 dip font without forcing English actions onto
                 // another row. Custom labels keep their original sizing.
                 let (advance, max_width) =
                     if label.is_ascii() && !matches!(action, Action::Custom(_)) {
@@ -315,12 +339,21 @@ impl Layout {
                         (14, 126)
                     };
                 let width = (46 + label.chars().count() as i32 * advance).clamp(70, max_width);
-                if x > 23 && x + width > self.wrap_at {
-                    x = 23;
-                    y += 34
+                if let Some(before) = previous {
+                    x += if action.separate_from(before) { 11 } else { 2 };
+                    if x + width > self.wrap_at {
+                        x = Self::INSET;
+                        y += self.button_height + 4;
+                    }
                 }
-                let area = Area(self.px(x), self.px(y), self.px(x + width), self.px(y + 30));
-                x += width + 11;
+                previous = Some(action);
+                let area = Area(
+                    self.px(x),
+                    self.px(y),
+                    self.px(x + width),
+                    self.px(y + self.button_height),
+                );
+                x += width;
                 (action, area, label)
             })
     }
@@ -346,8 +379,7 @@ mod tests {
         assert!(layout.position(narrow, top).is_none());
         let (compact, bar) = layout.fit(narrow, top).unwrap();
         assert!(narrow.contains(bar) && bar.1 == top.3 + layout.px(8));
-        // The two longer English labels each need a separate row at this width.
-        let size = platform_win::locale::pick((378, 148), (426, 216), (378, 148));
+        let size = platform_win::locale::pick((324, 168), (468, 168), (324, 168));
         assert_eq!((bar.2 - bar.0, bar.3 - bar.1), size);
         let client = Area(0, 0, compact.width(), compact.height());
         assert_eq!(
@@ -369,9 +401,9 @@ mod tests {
             assert_eq!(compact.hit(rect.2, rect.1), None);
             assert_eq!(compact.hit(rect.0, rect.3), None);
         }
-        assert_eq!(compact.hit(compact.px(50), compact.px(37)), None);
+        assert_eq!(compact.hit(compact.px(50), compact.px(42)), None);
         assert_eq!(
-            compact.hit(compact.px(50), compact.px(39)),
+            compact.hit(compact.px(50), compact.px(44)),
             Some(Action::Translate)
         );
         assert!(layout.fit(narrow, narrow).is_none());
@@ -441,9 +473,9 @@ mod tests {
         let [(Action::Copy, copy, _), (Action::SingleLine, single, _)] = buttons.as_slice() else {
             panic!("unexpected standalone toolbar: {buttons:?}");
         };
-        assert_eq!(copy.0, layout.px(23));
-        assert_eq!(copy.1, layout.px(5));
-        assert_eq!(copy.3, layout.px(35));
+        assert_eq!(copy.0, layout.px(6));
+        assert_eq!(copy.1, layout.px(6));
+        assert_eq!(copy.3, layout.px(40));
         assert!(copy.2 < single.0);
         assert_eq!(layout.hit(layout.px(70), layout.px(20)), Some(Action::Copy));
         assert_eq!(

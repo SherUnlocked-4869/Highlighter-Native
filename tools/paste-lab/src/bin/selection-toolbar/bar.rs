@@ -1,5 +1,6 @@
 use super::model::{Action, Anchor, Area, Layout, Target};
 use super::watch::Source;
+use platform_win::appearance::ToolbarTheme;
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
@@ -115,6 +116,9 @@ impl View {
 }
 
 thread_local! {
+    // This process owns a single selection. Take one snapshot before layout
+    // and reuse it through every hover, press and feedback frame.
+    static THEME: ToolbarTheme = ToolbarTheme::load();
     static PREVIEW: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static VIEW: Cell<View> = const { Cell::new(View {
         layout: Layout::new(96, false),
@@ -502,6 +506,7 @@ impl Bar {
             }
             let w = info.rcWork;
             let mut layout = Layout::new(dx as i32, connected)
+                .with_button_height(THEME.with(|theme| theme.side))
                 .with_options(options)
                 .with_anchor(anchor);
             if let Some(text) = preview {

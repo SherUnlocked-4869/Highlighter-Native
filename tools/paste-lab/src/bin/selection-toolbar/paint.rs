@@ -134,9 +134,13 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
             .min(stroke(&[(2., 5.), (4., 8.), (7., 10.)]))
             .min(stroke(&[(8., 15.), (11., 6.), (12., 6.), (15., 15.)]))
             .min(stroke(&[(9., 12.), (14., 12.)])),
-        Action::ImageTranslate => frame(8., 8., 7.)
-            .min(ring(5.5, 5.5, 1.4))
-            .min(stroke(&[(1.5, 13.), (5., 9.), (8., 12.), (11., 7.), (15., 12.)])),
+        Action::ImageTranslate => frame(8., 8., 7.).min(ring(5.5, 5.5, 1.4)).min(stroke(&[
+            (1.5, 13.),
+            (5., 9.),
+            (8., 12.),
+            (11., 7.),
+            (15., 12.),
+        ])),
         Action::Explain => {
             let bulb = ring(8., 6., 5.5).max(y - 9.8);
             bulb.min(stroke(&[
@@ -187,7 +191,7 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
 fn face(layout: Layout, value: i32) -> HFONT {
     unsafe {
         CreateFontW(
-            -layout.px(12),
+            -layout.px(13),
             0,
             0,
             0,
@@ -267,9 +271,17 @@ pub(super) fn preview(layout: Layout, text: &str) -> Option<(Vec<String>, i32)> 
 }
 
 // SAFETY: bits must point to the entire top-down 32-bit DIB selected in dc.
-unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) -> bool {
+unsafe fn paint(
+    dc: HDC,
+    bits: *mut u32,
+    width: i32,
+    height: i32,
+    view: View,
+    theme: ToolbarTheme,
+) -> bool {
     let px = |n| view.layout.px(n);
-    let radius = px(18).min(width / 2).min(height / 2);
+    let tones = theme.tones;
+    let radius = px(theme.radius).min(width / 2).min(height / 2);
     let font = face(view.layout, FW_MEDIUM as i32);
     let emphasis = face(view.layout, FW_SEMIBOLD as i32);
     let old_font = unsafe { SelectObject(dc, font) };
@@ -281,73 +293,79 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
             width: width as usize,
         };
         let border = px(1);
-        canvas.pixels.fill(0x536075);
+        canvas.pixels.fill(tones.divider);
         canvas.rounded(
             Area(border, border, width - border, height - border),
             radius - border,
-            0x202632,
+            tones.surface,
         );
-        canvas.rounded(Area(px(13), border, width - px(13), px(2)), 0, 0x3b4555);
         if let Some(status) = view.status {
             labels.push((
                 platform_win::wide(platform_win::locale::tr(status)),
-                Area(px(5), 0, width - px(5), height),
-                0xf3f6fb_u32,
+                Area(px(6), 0, width - px(6), height),
+                tones.ink,
                 font,
                 DT_CENTER,
             ));
         } else {
-            canvas.rounded(Area(px(6), px(14), px(18), px(26)), px(4), 0x304946);
-            canvas.rounded(Area(px(9), px(17), px(15), px(23)), px(2), 0x79dfd0);
             if view.layout.preview_height() != 0 {
                 let top = height - view.layout.preview_height();
-                canvas.rounded(Area(px(14), top, width - px(14), top + border), 0, 0x3b4555);
+                canvas.rounded(
+                    Area(px(10), top, width - px(10), top + border),
+                    0,
+                    tones.divider,
+                );
+                let badge = Area(px(9), top + px(6), px(46), top + px(25));
+                canvas.rounded(badge, px(theme.button_radius.min(5)), tones.selected);
                 labels.push((
                     platform_win::wide("OCR"),
-                    Area(px(10), top + px(3), px(46), top + px(22)),
-                    0x79dfd0,
+                    badge,
+                    tones.selected_ink,
                     emphasis,
                     DT_CENTER,
                 ));
                 PREVIEW.with_borrow(|lines| {
                     for (i, line) in lines.iter().enumerate() {
-                        let y = top + px(3 + i as i32 * 19);
+                        let y = top + px(6 + i as i32 * 19);
                         labels.push((
                             platform_win::wide(line),
-                            Area(px(51), y, width - px(12), y + px(19)),
-                            0xe0e9f6,
+                            Area(px(53), y, width - px(10), y + px(19)),
+                            tones.ink,
                             font,
                             DT_LEFT,
                         ));
                     }
                 });
             }
-            let mut previous = None;
+            let mut previous: Option<(Action, Area)> = None;
             for (action, area, text) in view.layout.buttons() {
                 let middle = (area.1 + area.3) / 2;
-                if previous == Some(area.1) {
-                    let x = area.0 - px(6);
+                if let Some((before, rect)) = previous
+                    && rect.1 == area.1
+                    && action.separate_from(before)
+                {
+                    let x = (area.0 + rect.2 - border) / 2;
                     canvas.rounded(
                         Area(x, middle - px(8), x + border, middle + px(8)),
                         0,
-                        0x465060,
+                        tones.divider,
                     );
                 }
-                previous = Some(area.1);
+                previous = Some((action, area));
                 let hover = view.hover == Some(action);
                 let primary = action == Action::Copy;
                 let pressed = view.pressed.is_some_and(|p| p.action == action);
-                let fill = match (primary, hover, pressed) {
-                    (true, true, true) => 0x58b2ab,
-                    (true, true, false) => 0x9eece1,
-                    (true, _, _) => 0x79dfd0,
-                    (false, true, true) => 0x49566a,
-                    (false, true, false) => 0x394559,
-                    _ => 0x2a323f,
-                };
-                let edge = if hover && !primary { 0x556379 } else { fill };
-                canvas.pill(area, px(10), border, edge, fill);
-                let ink = if primary { 0x102832 } else { 0xf3f6fb };
+                let button = theme.button(primary, false, hover, pressed, false);
+                if button.fill != tones.surface || button.edge != tones.surface {
+                    canvas.pill(
+                        area,
+                        px(theme.button_radius),
+                        border,
+                        button.edge,
+                        button.fill,
+                    );
+                }
+                let ink = button.ink;
                 let face = if primary { emphasis } else { font };
                 let wide = platform_win::wide(text);
                 let mut measured = SIZE::default();
@@ -361,10 +379,10 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
                 } else {
                     available
                 };
-                let left = (area.0 + area.2 - px(20) - label_width) / 2;
-                let top = (area.1 + area.3 - px(15)) / 2;
-                canvas.icon(action, left, top, px(15), ink);
-                let text_x = left + px(20);
+                let left = (area.0 + area.2 - px(22) - label_width) / 2;
+                let top = (area.1 + area.3 - px(16)) / 2;
+                canvas.icon(action, left, top, px(16), ink);
+                let text_x = left + px(22);
                 labels.push((
                     wide,
                     Area(text_x, area.1, text_x + label_width, area.3),
@@ -388,9 +406,9 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
                 bottom,
             };
             SelectObject(dc, face);
-            SetTextColor(dc, ink.swap_bytes() >> 8);
+            SetTextColor(dc, platform_win::appearance::colorref(ink));
             let mut flags = DT_NOPREFIX | align;
-            if bottom - top > px(42) {
+            if view.status.is_some() {
                 flags |= DT_WORDBREAK;
                 let mut measure = rect;
                 let h = DrawTextW(dc, text.as_ptr(), -1, &mut measure, flags | DT_CALCRECT);
@@ -416,12 +434,37 @@ unsafe fn paint(dc: HDC, bits: *mut u32, width: i32, height: i32, view: View) ->
 }
 
 pub(super) fn present(hwnd: HWND, view: View) -> bool {
+    let theme = THEME.with(|theme| *theme);
+    with_bitmap(view, theme, |dc, size, _| unsafe {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            null(),
+            &size,
+            dc,
+            &POINT::default(),
+            0,
+            &blend,
+            ULW_ALPHA,
+        ) != 0
+    })
+}
+
+fn with_bitmap(
+    view: View,
+    theme: ToolbarTheme,
+    consume: impl FnOnce(HDC, SIZE, &[u32]) -> bool,
+) -> bool {
     let width = view.layout.width();
     let height = view.layout.height();
-    // Allow the LED and header only with a real button row. Bound the
-    // temporary bitmap even with a long custom list on a high-DPI display.
-    if width < view.layout.px(30)
-        || height < view.layout.px(35)
+    // Bound the temporary bitmap even with a long custom list at high DPI.
+    if view.layout.buttons().next().is_none()
         || i64::from(width) * i64::from(height) > 8 * 1024 * 1024
     {
         return false;
@@ -450,29 +493,17 @@ pub(super) fn present(hwnd: HWND, view: View) -> bool {
         } else {
             SelectObject(dc, bitmap)
         };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 245,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
         let drawn = !previous.is_null()
             && !bits.is_null()
-            && paint(dc, bits.cast(), width, height, view)
-            && UpdateLayeredWindow(
-                hwnd,
-                null_mut(),
-                null(),
-                &SIZE {
+            && paint(dc, bits.cast(), width, height, view, theme)
+            && consume(
+                dc,
+                SIZE {
                     cx: width,
                     cy: height,
                 },
-                dc,
-                &POINT::default(),
-                0,
-                &blend,
-                ULW_ALPHA,
-            ) != 0;
+                std::slice::from_raw_parts(bits.cast(), width as usize * height as usize),
+            );
         if !previous.is_null() {
             SelectObject(dc, previous);
         }
@@ -481,5 +512,94 @@ pub(super) fn present(hwnd: HWND, view: View) -> bool {
         }
         DeleteDC(dc);
         drawn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_win::appearance::Tones;
+
+    fn pixels(view: View, theme: ToolbarTheme) -> Vec<u32> {
+        let mut frame = Vec::new();
+        assert!(with_bitmap(view, theme, |_, _, buffer| {
+            frame.extend_from_slice(buffer);
+            true
+        }));
+        frame
+    }
+
+    #[test]
+    fn rounded_strip_and_buttons_share_themed_hit_rectangles() {
+        for (dpi, dark, compact) in [(96, false, false), (120, true, true), (192, true, false)] {
+            let tones = Tones::resolve(dark, 0x155fb0);
+            let theme = ToolbarTheme::new(tones, 13, compact);
+            let layout = Layout::new(dpi, true).with_button_height(theme.side);
+            let px = |n| layout.px(n);
+            let mut buttons = layout.buttons();
+            let (_, copy, _) = buttons.next().unwrap();
+            let (_, search, _) = buttons.next().unwrap();
+            let (_, translate, _) = buttons.next().unwrap();
+            assert_eq!(layout.height(), px(6 + theme.side) + px(6));
+            assert_eq!(layout.hit(copy.0, copy.3 - 1), Some(Action::Copy));
+            assert_eq!(layout.hit(copy.0, copy.3), None);
+            let divider = (search.2 + translate.0 - px(1)) / 2;
+            let middle = (copy.1 + copy.3) / 2;
+            assert_eq!(layout.hit(divider, middle), None);
+            for (hover, down, fill) in [
+                (None, false, tones.surface),
+                (Some(Action::Search), false, tones.hover),
+                (Some(Action::Search), true, tones.pressed),
+            ] {
+                let view = View {
+                    layout,
+                    hover,
+                    pressed: down.then_some(Choice {
+                        action: Action::Search,
+                        private: false,
+                    }),
+                    ..VIEW.get()
+                };
+                let frame = pixels(view, theme);
+                let at = |x: i32| frame[(middle * layout.width() + x) as usize];
+                assert_eq!(frame[0], 0);
+                assert!(frame.iter().any(|p| (1..255).contains(&(p >> 24))));
+                assert_eq!(at(0), 0xff000000 | tones.divider);
+                assert_eq!(at(px(3)), 0xff000000 | tones.surface);
+                assert_eq!(at(copy.0 + px(3)), 0xff000000 | tones.primary);
+                assert_eq!(at(search.0 + px(3)), 0xff000000 | fill);
+                assert_eq!(at(divider), 0xff000000 | tones.divider);
+                assert_eq!(at(translate.0 + px(3)), 0xff000000 | tones.surface);
+            }
+        }
+    }
+
+    #[test]
+    fn ocr_and_feedback_use_the_same_surface_as_the_actions() {
+        let tones = Tones::resolve(false, 0x7357bf);
+        let theme = ToolbarTheme::new(tones, 0, false);
+        let layout = Layout::new(120, true).with_button_height(theme.side);
+        let (lines, width) = preview(layout, "验收样例 · Sample 123").unwrap();
+        let extended = layout.with_preview(lines.len(), width);
+        PREVIEW.set(lines);
+        let view = View {
+            layout: extended,
+            ..VIEW.get()
+        };
+        let frame = pixels(view, theme);
+        PREVIEW.with_borrow_mut(Vec::clear);
+        assert_eq!(frame[0], 0xff000000 | tones.divider);
+        let start = (layout.height() * extended.width()) as usize;
+        assert!(frame[start..].contains(&(0xff000000 | tones.selected)));
+        assert!(frame[start..].contains(&(0xff000000 | tones.ink)));
+        let status = pixels(
+            View {
+                status: Some("已收录到面板"),
+                ..view
+            },
+            theme,
+        );
+        assert!(status.contains(&(0xff000000 | tones.ink)));
+        assert!(!status.contains(&(0xff000000 | tones.primary)));
     }
 }

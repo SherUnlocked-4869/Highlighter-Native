@@ -400,11 +400,11 @@ fn workflow_a_history_lookup_is_connected_explicit_and_never_truncated() {
     // The trailing inset and the button edge round separately at 150% DPI.
     assert_eq!(
         lookup.2,
-        connected.px(platform_win::locale::pick(451, 601, 451))
+        connected.px(platform_win::locale::pick(416, 566, 416))
     );
-    assert_eq!(connected.width(), lookup.2 + connected.px(7));
-    assert_eq!(lookup.1, connected.px(5));
-    assert_eq!(lookup.3, connected.px(35));
+    assert_eq!(connected.width(), lookup.2 + connected.px(6));
+    assert_eq!(lookup.1, connected.px(6));
+    assert_eq!(lookup.3, connected.px(40));
     let work = Area(-960, -80, 0, 1120);
     let selected = Area(-20, -76, -3, -48);
     let bar = connected.position(work, selected).unwrap();
