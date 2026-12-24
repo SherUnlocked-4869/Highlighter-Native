@@ -104,42 +104,6 @@ impl Usage {
         cx.notify();
     }
 
-    fn request_hours(&mut self, cx: &mut Context<Self>) {
-        let Some(detail) = &self.modal else { return };
-        if detail.granularity != ModalGranularity::Hour || self.hourly_busy
-            || detail.hours.as_ref().is_some_and(|h| h.day == detail.day)
-        {
-            return;
-        }
-        let (Some(store), Ok(mut spec), Some(days)) =
-            (self.store.clone(), self.make_spec(), self.daily.as_ref()) else { return };
-        // Pin the displayed date range even if midnight has passed since the last refresh.
-        spec.period = Period::Custom;
-        spec.from = Some(days.from.clone());
-        spec.to = Some(days.to.clone());
-        let day = detail.day.clone();
-        let generation = self.hourly_generation;
-        self.hourly_busy = true;
-        cx.spawn(async move |this, cx| {
-            let requested = day.clone();
-            let result = cx.background_spawn(async move {
-                let data = store.load().ok()?;
-                query::hourly(&data, &spec, &requested).ok()
-            }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.hourly_busy = false;
-                let Some(detail) = &mut this.modal else { return };
-                if generation == this.hourly_generation && detail.day == day {
-                    detail.hours = result;
-                } else {
-                    // Several arrow presses coalesce into the last requested date.
-                    this.request_hours(cx);
-                }
-                cx.notify();
-            });
-        }).detach();
-    }
-
     fn detail_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => self.close_detail(w, cx),
@@ -225,7 +189,7 @@ impl Usage {
         let plot = if detail.granularity == ModalGranularity::Hour && rows.is_empty() {
             let mut state = div().h(px(201.)).flex().items_center().justify_center().gap(px(10.))
                 .text_size(px(12.)).text_color(muted());
-            if self.hourly_busy {
+            if self.querying() {
                 state = state.child(u("config.usage.state.loading"));
             } else {
                 state = state.child(u("config.usage.trend.empty-hourly"))

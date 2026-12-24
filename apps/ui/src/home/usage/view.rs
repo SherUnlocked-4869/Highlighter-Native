@@ -119,6 +119,9 @@ impl Usage {
             .child(search::mark(self.hit.as_ref(), &["刷新"], self.consent_refresh_button(cx))));
         let coverage = self.coverage_card(cx, true);
         root = root.child(self.hit_wrap(&["覆盖状态"], coverage));
+        if let Some(message) = self.load_error.as_ref().or(self.message.as_ref()) {
+            root = root.child(div().text_size(px(12.)).text_color(muted()).child(platform_win::locale::tr_error(message)));
+        }
         let mut consent = card().p(px(20.)).flex().flex_col().gap(px(10.))
             .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.consent.title")))
             .child(div().text_size(px(13.)).text_color(muted()).child(u("config.usage.consent.body")));
@@ -135,9 +138,12 @@ impl Usage {
             .on_click(cx.listener(|this, _, _, cx| { this.reload_queries(cx); this.message = None; cx.notify(); }))
     }
 
-    pub(super) fn loading_page(&self) -> Div {
-        div().w_full().child(div().flex().items_center().justify_center().min_h(px(180.)).rounded(px(12.)).border_1().border_color(line()).bg(rgb(0xffffff))
-            .text_size(px(12.5)).text_color(muted()).child(u("config.usage.state.loading")))
+    pub(super) fn loading_page(&mut self, w: &mut Window, cx: &mut Context<Self>, show_wait: bool) -> Div {
+        let offset = (-self.scroll.offset().y).max(px(0.));
+        div().w_full().flex().flex_col().gap(px(10.)).child(self.toolbar(w, cx))
+            .child(div().mt(offset).flex().items_center().justify_center().min_h(px(180.)).rounded(px(12.)).border_1().border_color(line()).bg(rgb(0xffffff))
+                .when(!show_wait, |d| d.opacity(0.))
+                .text_size(px(12.5)).text_color(muted()).child(u("config.usage.state.loading")))
     }
 
     pub(super) fn load_error_page(&mut self, cx: &mut Context<Self>) -> Div {
@@ -212,7 +218,7 @@ impl Usage {
         }
         inner = inner.child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.)).text_color(muted())
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink()).child(u("config.usage.coverage.title")))
-            .child(uf("config.usage.coverage.detected", &[("detected", detected.to_string()), ("total", "3".to_owned())])))
+            .when(!disabled, |d| d.child(uf("config.usage.coverage.detected", &[("detected", detected.to_string()), ("total", "3".to_owned())]))))
             .child(chips);
         if !disabled {
             for status in &self.sources {
@@ -258,7 +264,17 @@ impl Usage {
             }
         }
         let mut wrapper = card();
-        if disabled { wrapper = wrapper.child(heading).child(div().mt(px(8.)).child(inner)); }
+        if disabled {
+            let available = !self.scanning && !self.clearing && self.store.is_some() && self.loaded;
+            let size = if self.loaded { uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]) }
+                else { u("config.usage.state.loading") };
+            let clear = button("usage-clear", u("config.usage.clear"), false, available)
+                .when(available, |d| d.text_color(rgb(0xac4240))
+                    .on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
+            inner = inner.child(div().flex().items_center().justify_between().text_size(px(12.)).text_color(muted())
+                .child(size).child(search::mark(self.hit.as_ref(), &["清除数据"], clear)));
+            wrapper = wrapper.child(heading).child(div().mt(px(8.)).child(inner));
+        }
         else {
             let reveal = self.hit.as_ref().is_some_and(|h| h.matches(&["数据来源与统计设置", "覆盖状态", "清除数据"]));
             let rows = self.sources_open.then(|| div().mt(px(8.)).child(inner));
@@ -276,23 +292,45 @@ impl Usage {
 
     fn confirm_clear(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.scanning { self.message = Some("正在扫描，请稍后再清除".into()); cx.notify(); return; }
+        if self.clearing { return; }
+        let Some(store) = self.store.clone() else { return };
         let message = u("config.usage.clear-confirm");
         let clear_label = u("config.usage.clear");
         let cancel_label = u("取消");
         let answer = w.prompt(gpui::PromptLevel::Warning, message.as_str(), None, &[clear_label.as_str(), cancel_label.as_str()], cx);
         cx.spawn_in(w, async move |this, cx| {
             if let Ok(0) = answer.await {
-                let _ = this.update_in(cx, |this, _w, cx| { this.clear_all(cx); });
+                let _ = this.update_in(cx, |this, _w, cx| {
+                    if this.visible && this.store.as_ref().is_some_and(|s| s.dir() == store.dir()) {
+                        this.clear_all(cx);
+                    }
+                });
             }
         }).detach();
     }
 
     pub(super) fn clear_all(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return; };
-        match store.clear_usage() {
-            Ok(()) => { self.message = Some(u("config.usage.clear-done")); self.summary = None; self.daily = None; self.breakdown_scope = None; self.heatmap = None; self.dismiss_detail(); self.reload_queries(cx); }
-            Err(error) => { self.message = Some(platform_win::tr_format!("{}：{}", "{}: {}", "{}：{}", u("config.usage.clear-failed"), platform_win::locale::tr_error(error.message()))); }
-        }
+        if self.clearing || self.scanning { return; }
+        self.clearing = true;
+        self.forget_page();
+        self.import_preview = None;
+        self.import_text = None;
+        self.message = None;
+        let clear = cx.background_spawn(async move { (store.clear_usage(), store) });
+        cx.spawn(async move |this, cx| {
+            let (result, store) = clear.await;
+            let _ = this.update(cx, |this, cx| {
+                this.clearing = false;
+                if this.store.as_ref().is_some_and(|s| s.dir() == store.dir()) {
+                    this.message = Some(match result {
+                        Ok(()) => u("config.usage.clear-done"),
+                        Err(error) => platform_win::tr_format!("{}：{}", "{}: {}", "{}：{}", u("config.usage.clear-failed"), platform_win::locale::tr_error(error.message())),
+                    });
+                }
+                this.reload_queries(cx);
+            });
+        }).detach();
         cx.notify();
     }
 }
@@ -355,9 +393,10 @@ impl Usage {
         let auto_label = u("config.usage.dashboard.auto");
         let auto_caption = format!("{}  {}", auto_label, Self::interval_label(self.auto_interval_ms));
         let mut right = div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
-        right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"], button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, true)).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false))));
-        right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"], button("usage-export-json", u("config.usage.dashboard.export-json"), false, true)).on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true))));
-        right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"], button("usage-import", u("config.usage.dashboard.import"), false, true)).on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx))));
+        let transfer = self.loaded && !self.clearing;
+        right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"], button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false)))));
+        right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"], button("usage-export-json", u("config.usage.dashboard.export-json"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true)))));
+        right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"], button("usage-import", u("config.usage.dashboard.import"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx)))));
         right = right.child(search::mark(self.hit.as_ref(), &["自动刷新"], self.filters.button(
             "usage-auto", auto_label, auto_caption,
             platform_win::locale::pick(146., 190., 146.), true,
@@ -722,7 +761,7 @@ impl Usage {
             body = body.child(div().flex().items_center().justify_between().gap(px(8.)).child(div().text_size(px(11.)).text_color(muted()).child(peak_text)).child(legend));
         } else {
             match &self.heatmap {
-                None => { body = body.child(div().text_size(px(12.)).text_color(muted()).child(u("config.usage.heatmap.empty"))); }
+                None => { body = body.child(div().text_size(px(12.)).text_color(muted()).child(u(if self.querying() { "config.usage.state.loading" } else { "config.usage.heatmap.empty" }))); }
                 Some(heat) => {
                     if heat.active_days == 0 { body = body.child(div().text_size(px(12.)).text_color(muted()).child(u("config.usage.heatmap.empty"))); }
                     body = body.child(self.year_grid(heat, w, cx));
@@ -997,7 +1036,7 @@ impl Usage {
         self.price_save_error = None;
         self.price_editing = Some(index.unwrap_or(usize::MAX));
         let row = index.and_then(|i| self.prices.get(i).cloned());
-        self.price_origin = row.as_ref().map(|r| (r.model.clone(), r.effective_from.clone()));
+        self.price_origin = row.clone();
         self.price_errors.clear();
         input::sync_text(&self.price_model, model.as_deref().or(row.as_ref().map(|r| r.model.as_str())).unwrap_or(""), w, cx);
         input::sync_text(&self.price_effective, row.as_ref().map(|r| r.effective_from.as_str()).unwrap_or(""), w, cx);
@@ -1029,6 +1068,11 @@ impl Usage {
 
     fn save_price_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = self.price_editing else { return; };
+        if let Some(original) = &self.price_origin && self.prices.get(editing) != Some(original) {
+            self.price_save_error = Some(Self::price_conflict());
+            cx.notify();
+            return;
+        }
         self.price_save_error = None;
         let model = self.price_model.read(cx).query().trim().to_owned();
         let effective = self.price_effective.read(cx).query().trim().to_owned();
@@ -1094,6 +1138,10 @@ impl Usage {
         self.commit_prices(next, cx);
     }
 
+    fn price_conflict() -> String {
+        platform_win::locale::pick("单价已更改，请取消编辑后重新核对。", "Prices changed. Cancel editing and check the latest values.", "單價已變更，請取消編輯後重新核對。").to_owned()
+    }
+
     fn commit_prices(&mut self, next: Vec<husage::PriceVersion>, cx: &mut Context<Self>) {
         self.price_receipt.clear();
         self.price_save_error = None;
@@ -1122,14 +1170,24 @@ impl Usage {
             cx.notify();
             return;
         };
-        if let Err(error) = store.update(|data| { data.prices = validated.clone(); Ok(()) }) {
-            self.price_save_error = Some(error.message().to_owned());
+        let mut conflict = false;
+        if let Err(error) = store.update(|data| {
+            if data.prices != self.prices {
+                conflict = true;
+                return Err(husage::StoreError::Io);
+            }
+            data.prices = validated.clone();
+            Ok(())
+        }) {
+            self.price_save_error = Some(if conflict { Self::price_conflict() } else { error.message().to_owned() });
+            if conflict { self.reload_queries(cx); }
             cx.notify();
             return;
         }
         self.price_editing = None;
         self.price_origin = None;
         self.price_errors.clear();
+        self.prices = validated;
         self.reload_queries(cx);
         self.price_receipt.confirm(if deleted { "模型单价已删除" } else { "模型单价已保存" }, cx);
         cx.notify();
@@ -1316,6 +1374,9 @@ impl Usage {
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.snapshots")))
             .child(div().text_size(px(10.5)).text_color(muted()).child(u("config.usage.dashboard.snapshots-note")));
         let mut body = div().flex().flex_col().gap(px(6.)).w_full().mt(px(8.));
+        if let Some(error) = &self.snapshot_error {
+            body = body.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(platform_win::locale::tr_error(error)));
+        }
         if let Some(error) = &self.import_error {
             body = body.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(platform_win::locale::tr_error(error)));
         }

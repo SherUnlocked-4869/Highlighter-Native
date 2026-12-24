@@ -9,6 +9,7 @@ use husage::Source as UsageSource;
 use std::time::{Duration, Instant};
 
 mod format;
+mod queries;
 mod view;
 
 const RANGE_INVALID: &str = "config.usage.range.invalid";
@@ -158,7 +159,9 @@ pub(super) struct Usage {
     price_save_error: Option<String>,
     folded_sources: motion::Fold,
     folded_prices: motion::Fold,
-    hourly_busy: bool,
+    queries: queries::Queue,
+    clearing: bool,
+    snapshot_error: Option<String>,
     hourly_generation: u64,
     sources: Vec<SourceStatus>,
     last_scan_at: Option<i64>,
@@ -175,7 +178,7 @@ pub(super) struct Usage {
     import_preview: Option<husage::exchange::ImportPreview>,
     import_error: Option<String>,
     price_editing: Option<usize>,
-    price_origin: Option<(String, String)>,
+    price_origin: Option<husage::PriceVersion>,
     price_errors: PriceErrors,
     price_model: Entity<input::TextInput>,
     price_effective: Entity<input::TextInput>,
@@ -210,9 +213,6 @@ impl Usage {
                 }
             }).detach();
         }
-        let store = husage::Store::default_store().ok();
-        let load_error = store.is_none().then(|| husage::StoreError::Io.message().to_owned());
-        let enabled = settings::enabled(settings::USAGE);
         // A date navigation button or an empty chart can disappear on refresh.
         // Keep the keyboard inside the dialog in that case.
         cx.on_focus_lost(w, |this, w, cx| {
@@ -220,8 +220,8 @@ impl Usage {
                 w.focus(&this.close_focus, cx);
             }
         }).detach();
-        let mut usage = Self {
-            store, enabled, loaded: false, load_error, visible: false, scanning: false,
+        Self {
+            store: None, enabled: false, loaded: false, load_error: None, visible: false, scanning: false,
             scan_progress: None, scan_generation: 0, scan_task: None, auto_task: None, auto_generation: 0,
             auto_interval_ms: 60_000, last_auto_request: None, message: None,
             period: Period::Last7, period_before_custom: Period::Last7,
@@ -245,15 +245,13 @@ impl Usage {
             sessions_changed: Default::default(), price_receipt: Default::default(),
             price_save_error: None,
             folded_sources: Default::default(), folded_prices: Default::default(),
-            modal: None, trail: Default::default(), hourly_busy: false, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
+            modal: None, trail: Default::default(), queries: Default::default(), clearing: false, snapshot_error: None, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
             price_origin: None, price_errors: PriceErrors::default(),
             price_model, price_effective, price_input, price_cached, price_write, price_output,
-        };
-        usage.reload_queries(cx);
-        usage
+        }
     }
 
     pub(super) fn enabled(&self) -> bool { self.enabled }
@@ -272,7 +270,7 @@ impl Usage {
         }
         // Revealing an unavailable section must never opt in.
         let name = match (self.enabled, name) {
-            (false, "刷新" | "覆盖状态") => name,
+            (false, "刷新" | "覆盖状态" | "清除数据") => name,
             (false, _) => "开启统计",
             (true, "开启统计") => "数据来源与统计设置",
             _ => name,
@@ -322,90 +320,11 @@ impl Usage {
         (husage::time::add_days(&today, -29), today)
     }
 
-    fn reload_queries(&mut self, cx: &mut Context<Self>) {
-        let Some(store) = self.store.clone() else {
-            self.load_error = Some(husage::StoreError::Io.message().to_owned());
-            return;
-        };
-        self.trend_hover = None;
-        self.trend_cursor = None;
-        self.guide.set(None);
-        self.heat_hover = None;
-        self.hourly_generation = self.hourly_generation.wrapping_add(1);
+    fn change_filter(&mut self, cx: &mut Context<Self>) {
+        // Leave controls available, but never label old totals with new filters.
+        self.loaded = false;
         self.hit = None;
-        let data = match store.load() {
-            Ok(data) => data,
-            Err(error) => {
-                self.dismiss_detail();
-                self.load_error = Some(error.message().to_owned());
-                self.loaded = true;
-                return;
-            }
-        };
-        self.loaded = true;
-        self.load_error = None;
-        self.last_scan_at = data.last_scan_at;
-        self.db_size_bytes = store.data_size_bytes();
-        self.prices = data.prices.clone();
-        if let Some(index) = self.price_editing
-            && index != usize::MAX
-            && let Some((model, effective)) = &self.price_origin
-        {
-            let origin_model = model.clone();
-            let origin_effective = effective.clone();
-            self.price_editing = Some(self.prices.iter()
-                .position(|row| row.model == origin_model && row.effective_from == origin_effective)
-                .unwrap_or(usize::MAX));
-        }
-        self.snapshots = husage::exchange::list_snapshots(&store).unwrap_or_default();
-        self.sources = UsageSource::ALL.iter().map(|&source| {
-            data.sources.get(&source).cloned().unwrap_or_else(|| SourceStatus::new(SourceState::Absent))
-        }).collect();
-        if !self.enabled { self.summary = None; self.daily = None; self.breakdown_scope = None; return; }
-        let spec = match self.make_spec() {
-            Ok(spec) => spec,
-            Err(_) => {
-                self.custom_error = Some(RANGE_INVALID);
-                self.period = Period::Last7;
-                self.custom_range = None;
-                return;
-            }
-        };
-        let summary = query::summary(&data, &spec).ok();
-        let daily = query::daily(&data, &spec).ok();
-        let mut scope = spec.clone();
-        scope.model = None;
-        let breakdown_scope = query::breakdown(&data, &scope).ok();
-        let mut models: Vec<String> = breakdown_scope.as_ref().map(|b| {
-            b.models.iter().filter_map(|m| {
-                let name = m.model.trim();
-                (!name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)).then(|| name.to_owned())
-            }).collect()
-        }).unwrap_or_default();
-        models.sort(); models.dedup();
-        if let Some(current) = &self.model_filter && !models.contains(current) { models.insert(0, current.clone()); }
-        self.models = models;
-        self.projects = summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.projects.clone()).unwrap_or_default();
-        self.summary = summary;
-        self.daily = daily;
-        self.breakdown_scope = breakdown_scope;
-        if self.heat_view == HeatView::Yearly {
-            self.heatmap = query::heatmap(&data, &spec, 52).ok();
-        } else if self.heatmap.is_some() {
-            self.heatmap = None;
-        }
-        // A completed scan can also roll the selected range over midnight.
-        // Do not let an earlier request overwrite the new snapshot.
-        if let (Some(detail), Some(days)) = (&mut self.modal, &self.daily) {
-            detail.day = detail.day.clone().clamp(days.from.clone(), days.to.clone());
-            detail.page = detail.page.min(days.rows.len().saturating_sub(1) / TREND_PAGE_DAYS);
-            detail.hours = if detail.granularity == ModalGranularity::Hour {
-                query::hourly(&data, &spec, &detail.day).ok()
-            } else {
-                None
-            };
-        }
-        cx.notify();
+        self.reload_queries(cx);
     }
 
     fn state(&self) -> ViewState {
@@ -424,9 +343,25 @@ impl Usage {
     }
 
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.visible = true;
+        let store = husage::Store::default_store().ok();
         let enabled = settings::enabled(settings::USAGE);
-        if enabled != self.enabled { self.enabled = enabled; }
+        let root_changed = store.as_ref().map(|s| s.dir()) != self.store.as_ref().map(|s| s.dir());
+        if self.visible && enabled == self.enabled && !root_changed && self.load_error.is_none() { return; }
+        if root_changed {
+            self.last_auto_request = None;
+            self.price_editing = None;
+            self.price_origin = None;
+            self.import_text = None;
+            self.import_preview = None;
+            self.import_error = None;
+            self.model_filter = None;
+            self.project_filter = None;
+            self.project_label.clear();
+        }
+        if enabled != self.enabled || root_changed { self.forget_page(); }
+        self.store = store;
+        self.enabled = enabled;
+        self.visible = true;
         self.reload_queries(cx);
         if self.enabled {
             let auto_due = self.last_auto_request.is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
@@ -438,6 +373,7 @@ impl Usage {
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.forget_page();
         self.heat_drag = None;
         self.heat_hover = None;
         self.daily_drag = None;
@@ -447,7 +383,6 @@ impl Usage {
         self.trail.clear();
         self.stop_auto();
         self.filters.close();
-        self.dismiss_detail();
         self.hit = None;
         cx.notify();
     }
@@ -478,7 +413,7 @@ impl Usage {
     }
 
     fn request_scan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning || !self.enabled { return; }
+        if self.scanning || self.clearing || !self.enabled || !self.visible { return; }
         let Some(store) = self.store.clone() else {
             self.message = Some(husage::StoreError::Io.message().to_owned());
             cx.notify();
@@ -542,6 +477,7 @@ impl Usage {
             return;
         }
         self.enabled = true;
+        self.loaded = false;
         self.last_auto_request = None;
         self.reload_queries(cx);
         self.request_scan(w, cx);
@@ -562,7 +498,7 @@ impl Usage {
             self.custom_error = None;
         }
         self.filters.close();
-        self.reload_queries(cx);
+        self.change_filter(cx);
         cx.notify();
     }
 
@@ -576,7 +512,7 @@ impl Usage {
                 self.period = Period::Custom;
                 self.custom_error = None;
                 self.message = Some("已切换到自定义区间".to_owned());
-                self.reload_queries(cx);
+                self.change_filter(cx);
             }
             Err(error) => {
                 let (key, message) = match error {
@@ -589,7 +525,7 @@ impl Usage {
                 self.message = Some(message.to_owned());
                 self.period = Period::Last7;
                 self.custom_range = None;
-                self.reload_queries(cx);
+                self.change_filter(cx);
             }
         }
         cx.notify();
@@ -599,21 +535,21 @@ impl Usage {
         self.custom_range = None;
         self.custom_error = None;
         self.period = self.period_before_custom;
-        self.reload_queries(cx);
+        self.change_filter(cx);
         cx.notify();
     }
 
     fn set_source(&mut self, source: Option<UsageSource>, cx: &mut Context<Self>) {
         self.source_filter = source;
         self.filters.close();
-        self.reload_queries(cx);
+        self.change_filter(cx);
         cx.notify();
     }
 
     fn set_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
         self.model_filter = model;
         self.filters.close();
-        self.reload_queries(cx);
+        self.change_filter(cx);
         cx.notify();
     }
 
@@ -626,7 +562,7 @@ impl Usage {
             self.project_label.clear();
         }
         self.filters.close();
-        self.reload_queries(cx);
+        self.change_filter(cx);
         cx.notify();
     }
 
@@ -643,9 +579,7 @@ impl Usage {
         self.heat_cursor = None;
         self.heat_drag = None;
         self.reload_queries(cx);
-        if view == HeatView::Yearly && let Some(heat) = &self.heatmap {
-            self.heat_scroll.scroll_to_item(heat.weeks.len().saturating_sub(1));
-        }
+        if view != HeatView::Yearly { self.heatmap = None; }
         cx.notify();
     }
 
@@ -662,7 +596,7 @@ impl Render for Usage {
         let state = self.state();
         let show_wait = self.waiting.visible(state == ViewState::Loading, cx);
         if state == ViewState::Disabled { return self.consent_page(w, cx); }
-        if state == ViewState::Loading { return self.loading_page().when(!show_wait, |d| d.opacity(0.)); }
+        if state == ViewState::Loading { return self.loading_page(w, cx, show_wait); }
         if state == ViewState::LoadError {
             let error = self.load_error_page(cx);
             return if let Some(hit) = &self.hit && hit.label() != "清除数据" {

@@ -530,7 +530,7 @@ impl Home {
         }
         if page == 9 {
             if let Some(usage) = &self.usage {
-                if !usage.read(cx).enabled() && !matches!(name, "开启统计" | "用量统计" | "数据来源与统计设置" | "刷新" | "覆盖状态") {
+                if !usage.read(cx).enabled() && !matches!(name, "开启统计" | "用量统计" | "数据来源与统计设置" | "刷新" | "覆盖状态" | "清除数据") {
                     self.message = Some("统计未开启，开启后可使用此功能。");
                 }
                 usage.update(cx, |usage, cx| usage.focus_hit(name, w, cx));
