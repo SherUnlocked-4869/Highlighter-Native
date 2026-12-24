@@ -251,7 +251,7 @@ impl Canvas {
     fn paint_layers(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) -> Option<&'static str> {
         let notice = self.paint_canvas(hwnd, dc, dirty);
         if let Some(panel) = &mut self.editor.palette {
-            panel.paint(dc);
+            panel.paint(dc, &self.editor.toolbar_theme);
         }
         notice
     }
@@ -2086,6 +2086,9 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
         }
         c.editor.strip_dpi =
             windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).clamp(96, 480) as i32;
+        if !c.pinned {
+            c.editor.toolbar_theme = platform_win::appearance::ToolbarTheme::load();
+        }
         if opening_mask {
             c.smart = Some(smart::Regions::new(hwnd, a, c.editor.strip_dpi));
         }

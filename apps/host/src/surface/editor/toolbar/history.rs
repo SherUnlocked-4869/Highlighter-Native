@@ -35,7 +35,7 @@ impl Canvas {
         let bar = self.strip().outer;
         let dpi = self.toolbar_dpi();
         let px = |n| (n * dpi + 48) / 96;
-        let (width, height) = (px(112), px(25));
+        let (width, height) = (px(118), px(25));
         let x = bar.x.clamp(4, (self.screen.w - width - 4).max(4));
         let y = if bar.y >= px(SPACE) + 4 {
             bar.y - px(SPACE)
@@ -79,17 +79,60 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
     };
     let e = &c.editor;
     let hovered = e.hover_tool == Some(Action::SkipHistory);
-    let color = if e.skip_history {
-        0xcb7029
-    } else if hovered {
-        0x50433a
-    } else {
-        0x201d1c
-    };
+    let theme = &e.toolbar_theme;
+    let t = theme.tones;
+    let px = |v| px(v, c.toolbar_dpi());
+    let disabled = e.disabled(Action::SkipHistory);
+    let state = theme.button(
+        false,
+        e.skip_history,
+        hovered,
+        e.pressed == Some(Action::SkipHistory),
+        disabled,
+    );
+    let diameter = px(theme.button_radius * 2);
     let mut area = rect(toggle);
-    round(dc, area, color, 0x5b514a, toggle.h);
+    let edge = if state.edge != state.fill {
+        state.edge
+    } else {
+        t.divider
+    };
+    round(dc, area, colorref(state.fill), colorref(edge), diameter);
+    let mark = RECT {
+        left: area.left + px(8),
+        top: area.top + px(6),
+        right: area.left + px(21),
+        bottom: area.top + px(19),
+    };
+    let check = theme.button(true, false, false, false, disabled);
+    let (bg, border) = if e.skip_history {
+        (check.fill, check.edge)
+    } else {
+        (t.surface, t.outline)
+    };
+    round(
+        dc,
+        mark,
+        colorref(bg),
+        colorref(border),
+        diameter.min(px(6)),
+    );
     unsafe {
-        SetTextColor(dc, 0xffffff);
+        if e.skip_history {
+            let mut tick = mark;
+            InflateRect(&mut tick, 0, px(3));
+            SetTextColor(dc, colorref(check.ink));
+            DrawTextW(
+                dc,
+                wide("✓").as_mut_ptr(),
+                -1,
+                &mut tick,
+                DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+            );
+        }
+        area.left = mark.right + px(4);
+        area.right -= px(6);
+        SetTextColor(dc, colorref(state.ink));
         DrawTextW(
             dc,
             wide(tr("本次不存历史")).as_mut_ptr(),
@@ -106,8 +149,15 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
                 TIP
             };
             let mut bounds = rect(body);
-            round(dc, bounds, 0x292421, 0x5b514a, 10);
-            InflateRect(&mut bounds, -8, -5);
+            round(
+                dc,
+                bounds,
+                colorref(t.surface),
+                colorref(t.divider),
+                diameter,
+            );
+            InflateRect(&mut bounds, -px(8), -px(5));
+            SetTextColor(dc, colorref(t.ink));
             DrawTextW(
                 dc,
                 wide(tr(label)).as_mut_ptr(),

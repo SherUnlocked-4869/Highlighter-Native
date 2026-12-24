@@ -1,4 +1,5 @@
 use super::*;
+use platform_win::appearance::{ToolbarTheme, colorref};
 
 // Draw into the editor's existing clipped back buffer. Both the hit targets
 // and thumb positions use the same physical endpoints at fractional DPI.
@@ -79,8 +80,11 @@ fn text(dc: HDC, mut r: RECT, label: &str, fg: u32) {
 }
 
 impl Panel {
-    fn presets(&self, dc: HDC) {
+    fn presets(&self, dc: HDC, theme: &ToolbarTheme) {
         let l = self.layout;
+        let tones = &theme.tones;
+        let background = colorref(tones.surface);
+        let diameter = theme.button_radius * 2;
         let current = self.color();
         for i in 0..RGB.len() {
             let r = l.target(Hit::Swatch(i));
@@ -88,60 +92,81 @@ impl Panel {
             let selected = current == Some(color);
             let hover = self.hover == Some(Hit::Swatch(i));
             if selected || hover {
-                let ring = if selected { 0xffffff } else { 0xaaa29b };
-                round(dc, r, ring, ring, l.px(14));
-                round(dc, inset(r, l.px(2)), 0x201d1c, 0x201d1c, l.px(11));
+                let ring = colorref(if selected { tones.link } else { tones.outline });
+                round(dc, r, ring, ring, l.px(diameter));
+                round(
+                    dc,
+                    inset(r, l.px(if selected { 2 } else { 1 })),
+                    background,
+                    background,
+                    l.px((diameter - 2).max(0)),
+                );
             }
-            let edge = if color == 0x111111 { 0x5a5652 } else { color };
-            round(dc, inset(r, l.px(3)), color, edge, l.px(9));
+            // The editor supplies COLORREF swatches. Only convert the UI chrome.
+            let edge = match color {
+                0x111111 | 0xffffff => colorref(tones.outline),
+                _ => color,
+            };
+            round(
+                dc,
+                inset(r, l.px(3)),
+                color,
+                edge,
+                l.px((diameter - 4).max(0)),
+            );
         }
     }
 
-    fn footer(&self, dc: HDC) {
+    fn footer(&self, dc: HDC, theme: &ToolbarTheme) {
         let l = self.layout;
+        let tones = &theme.tones;
+        let diameter = l.px(theme.button_radius * 2);
         let color = self.hsv.color();
         let hover = self.hover == Some(Hit::Apply);
         let valid = self.color().is_some();
         let edge = if self.input.is_some() {
-            0xffb060
+            tones.link
+        } else if self.hover == Some(Hit::Hex) {
+            tones.secondary
         } else {
-            0x524c49
+            tones.outline
         };
-        round(dc, l.rect(12, 217, 29, 28), color, 0x655d58, l.px(10));
+        round(
+            dc,
+            l.rect(12, 217, 29, 28),
+            color,
+            colorref(tones.outline),
+            diameter,
+        );
         let field = l.target(Hit::Hex);
-        round(dc, field, 0x141211, edge, l.px(10));
+        round(dc, field, colorref(tones.surface), colorref(edge), diameter);
         let apply = l.target(Hit::Apply);
-        let button = if !valid {
-            0x423e3b
-        } else if hover {
-            0xdc8029
-        } else {
-            0xb9681c
-        };
-        round(dc, apply, button, button, l.px(10));
+        let button = theme.button(true, false, hover, self.pressed == Some(Hit::Apply), !valid);
+        round(
+            dc,
+            apply,
+            colorref(button.fill),
+            colorref(button.edge),
+            diameter,
+        );
         unsafe {
             SelectObject(dc, self.font);
             SetBkMode(dc, TRANSPARENT as _);
-            text(
-                dc,
-                apply,
-                pick("确定", "OK", "確定"),
-                if valid { 0xffffff } else { 0x948e88 },
-            );
-            let value = match &self.input {
+            text(dc, apply, pick("确定", "OK", "確定"), colorref(button.ink));
+            let (value, ink) = match &self.input {
                 Some(s) if self.select_all => {
-                    SetBkColor(dc, 0x974d14);
+                    SetBkColor(dc, colorref(tones.primary));
                     SetBkMode(dc, OPAQUE as _);
-                    format!("#{s}")
+                    (format!("#{s}"), tones.on_primary)
                 }
-                Some(s) => format!("#{s}|"),
-                None => hex(color),
+                Some(s) => (format!("#{s}|"), tones.ink),
+                None => (hex(color), tones.ink),
             };
-            text(dc, field, &value, 0xffffff);
+            text(dc, field, &value, colorref(ink));
         }
     }
 
-    pub(in crate::surface) fn paint(&mut self, dc: HDC) {
+    pub(in crate::surface) fn paint(&mut self, dc: HDC, theme: &ToolbarTheme) {
         let l = self.layout;
         let r = l.rect(0, 0, W, H);
         unsafe {
@@ -152,10 +177,21 @@ impl Panel {
             if saved == 0 {
                 return;
             }
-            round(dc, r, 0x201d1c, 0x514b47, l.px(22));
-            self.presets(dc);
+            round(
+                dc,
+                r,
+                colorref(theme.tones.surface),
+                colorref(theme.tones.divider),
+                l.px(theme.radius * 2),
+            );
+            self.presets(dc, theme);
             let field = l.target(Hit::Field);
-            gradient(dc, field, self.spectrum.field(self.hsv.h), l.px(10));
+            let diameter = l.px(theme.button_radius.min(6) * 2);
+            // White and black are both part of the spectrum. Keep its
+            // perimeter visible without covering the selectable endpoints.
+            let edge = colorref(theme.tones.divider);
+            round(dc, inset(field, -1), edge, edge, diameter + 2);
+            gradient(dc, field, self.spectrum.field(self.hsv.h), diameter);
             thumb(
                 dc,
                 field,
@@ -165,7 +201,7 @@ impl Panel {
                 self.hsv.color(),
             );
             let hue = l.rect(12, 193, spectrum::WIDTH, 12);
-            gradient(dc, hue, self.spectrum.strip(), l.px(12));
+            gradient(dc, hue, self.spectrum.strip(), diameter);
             thumb(
                 dc,
                 hue,
@@ -179,7 +215,7 @@ impl Panel {
                 }
                 .color(),
             );
-            self.footer(dc);
+            self.footer(dc, theme);
             RestoreDC(dc, saved);
         }
     }

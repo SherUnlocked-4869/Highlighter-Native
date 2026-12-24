@@ -1,7 +1,10 @@
 use super::*;
+use platform_win::appearance::colorref;
 mod history;
 mod icons;
 pub(in crate::surface) mod palette;
+#[cfg(test)]
+mod tests;
 
 const TOOLS: &[(Action, &str)] = &[
     (Action::Pick(Tool::Select), "选择"),
@@ -45,10 +48,10 @@ const OUTPUT: &[(Action, &str)] = &[
     (Action::Copy, "复制"),
     (Action::Close, "关闭"),
 ];
-const EDGE: i32 = 7;
-const SIDE: i32 = 30;
-const GAP: i32 = 3;
+const EDGE: i32 = 6;
+const GAP: i32 = 2;
 const DIVIDER: i32 = 10;
+const PANEL_GAP: i32 = 6;
 const HORIZONTAL_INSET: i32 = 20 + 2 * EDGE;
 const VERTICAL_INSET: i32 = 12 + 2 * EDGE + history::SPACE;
 type Group = &'static [(Action, &'static str)];
@@ -104,27 +107,45 @@ fn separator(a: Action) -> bool {
 }
 
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, Tool, i32),
+    key: (Area, Area, bool, Tool, i32, i32),
     layout: Rc<Strip>,
 }
 
 struct Strip {
+    // The envelope positions adjacent popups. Only the two actual panels
+    // are painted, included in a pin's window region, and own the mouse.
     outer: Area,
+    main: Area,
+    properties: Option<Area>,
+    captions: Vec<(&'static str, RECT)>,
     items: Vec<(Action, &'static str, RECT)>,
     overflow: Vec<(Action, &'static str)>,
     dividers: Vec<RECT>,
 }
 
-// More and the output commands stay directly accessible. Only the row
-// containing Pin needs a divider between those two groups.
-fn output_width(rows: usize) -> i32 {
-    let columns = (OUTPUT.len() + 1).div_ceil(rows) as i32;
-    columns * (SIDE + GAP) - GAP + DIVIDER
+fn caption(action: Action) -> &'static str {
+    use platform_win::locale::pick;
+    match action {
+        Action::Param(Parameter::Fill(_)) => pick("填充", "Fill", "填充"),
+        Action::Param(Parameter::Dash(_)) => pick("线型", "Line", "線型"),
+        Action::Param(Parameter::Radius(_)) => pick("圆角", "Radius", "圓角"),
+        Action::Param(Parameter::StartHead) => pick("端点", "Ends", "端點"),
+        Action::Param(Parameter::Alpha(_)) => pick("浓度", "Opacity", "濃度"),
+        Action::Param(Parameter::Bold) => pick("字重", "Weight", "字重"),
+        _ => "",
+    }
 }
 
-fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
-    let available = (screen.w - HORIZONTAL_INSET).max(SIDE);
-    let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (SIDE + GAP)).max(1) as usize;
+// More and the output commands stay directly accessible. Only the row
+// containing Pin needs a divider between those two groups.
+fn output_width(rows: usize, side: i32) -> i32 {
+    let columns = (OUTPUT.len() + 1).div_ceil(rows) as i32;
+    columns * (side + GAP) - GAP + DIVIDER
+}
+
+fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32) -> Strip {
+    let available = (screen.w - HORIZONTAL_INSET).max(side);
+    let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (side + GAP)).max(1) as usize;
     let mut tools = TOOLS
         .iter()
         .copied()
@@ -136,53 +157,82 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
     let mut separators = Vec::new();
     let (mut left, mut y) = (0, 0);
     let mut options_width = 0;
+    let mut captions = Vec::new();
+    let step = side + GAP;
+    // Add labels only when the entire set still fits in one row.
+    let label_width = platform_win::locale::pick(42, 62, 42);
+    let labeled_width: i32 = groups
+        .iter()
+        .map(|g| label_width + step * g.len() as i32 + DIVIDER)
+        .sum();
+    let labeled = side > 30 && labeled_width - DIVIDER - GAP <= available;
     for &group in groups {
-        let group_width = (SIDE + 2) * group.len() as i32 - 2;
-        if left > 0 && left + 12 + group_width > available {
+        let group_width = step * group.len() as i32 - GAP + if labeled { label_width } else { 0 };
+        if left > 0 && left + DIVIDER + group_width > available {
             left = 0;
-            y += SIDE + GAP;
+            y += side + GAP;
         }
         if left > 0 {
             separators.push(RECT {
                 left: left + 3,
                 right: left + 4,
-                top: y + 4,
-                bottom: y + SIDE - 4,
+                top: y + side / 2 - 8,
+                bottom: y + side / 2 + 8,
             });
-            left += 10;
+            left += DIVIDER;
+        }
+        if labeled {
+            captions.push((
+                caption(group[0].0),
+                RECT {
+                    left,
+                    right: left + label_width,
+                    top: y,
+                    bottom: y + side,
+                },
+            ));
+            left += label_width;
         }
         for &(action, label) in group {
-            if left + SIDE > available {
+            if left + side > available {
                 left = 0;
-                y += SIDE + GAP;
+                y += side + GAP;
             }
             options.push((
                 action,
                 label,
                 RECT {
                     left,
-                    right: left + SIDE,
+                    right: left + side,
                     top: y,
-                    bottom: y + SIDE,
+                    bottom: y + side,
                 },
             ));
-            options_width = options_width.max(left + SIDE);
-            left += SIDE + 2;
+            options_width = options_width.max(left + side);
+            left += step;
         }
     }
-    let option_rows = if options.is_empty() {
-        0
+    let option_height = y + side + 2 * EDGE;
+    let required_rows = if available >= output_width(1, side) {
+        1
     } else {
-        (y / (SIDE + GAP) + 1) as usize
+        2
     };
-    let required_rows = if available >= output_width(1) { 1 } else { 2 };
-    let show_options = option_rows > 0 && option_rows + required_rows <= max_rows;
-    let limit = max_rows - if show_options { option_rows } else { 0 };
-    // Keep the same groups and three-pixel gaps, wrapping on a narrow
-    // display. Only move tools into More when complete rows cannot fit.
+    let option_room = screen.h - VERTICAL_INSET - option_height - PANEL_GAP;
+    let rows_with_options = ((option_room + GAP) / (side + GAP)).max(0) as usize;
+    let show_options = !options.is_empty() && required_rows <= rows_with_options;
+    let limit = if show_options {
+        rows_with_options
+    } else {
+        max_rows
+    };
+    // When a single row is just too wide, break between the editing and
+    // capture groups instead of leaving a few output commands on their own.
+    let full_width = (tools.len() + 1 + OUTPUT.len()) as i32 * step - GAP + 4 * DIVIDER;
+    let balance = limit >= 2 && full_width > available;
     let mut items = Vec::new();
     let mut dividers = Vec::new();
-    let (width, rows) = loop {
+    let (mut width, rows) = loop {
         let (mut left, mut row, mut width) = (0, 0i32, 0);
         items.clear();
         dividers.clear();
@@ -192,45 +242,82 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
             .chain(OUTPUT)
         {
             let sep = left > 0 && (separator(action) || (!picker && action == Action::Palette));
-            if left + SIDE + if sep { DIVIDER } else { 0 } > available {
+            if (balance && row == 0 && action == Action::Long)
+                || left + side + if sep { DIVIDER } else { 0 } > available
+            {
                 row += 1;
                 left = 0;
             }
-            let top = row * (SIDE + GAP);
+            let top = row * (side + GAP);
             if left > 0 && sep {
                 dividers.push(RECT {
                     left: left + 3,
                     right: left + 4,
-                    top: top + 4,
-                    bottom: top + 26,
+                    top: top + side / 2 - 8,
+                    bottom: top + side / 2 + 8,
                 });
                 left += DIVIDER;
             }
             let r = RECT {
                 left,
                 top,
-                right: left + SIDE,
-                bottom: top + SIDE,
+                right: left + side,
+                bottom: top + side,
             };
             width = width.max(r.right);
             items.push((action, label, r));
-            left += SIDE + GAP;
+            left += side + GAP;
         }
-        if row as usize + 1 <= limit || tools.is_empty() {
+        if (row as usize) < limit || tools.is_empty() {
             break (width, row + 1);
         }
         if let Some(t) = tools.pop() {
             overflow.insert(0, t);
         }
     };
+    // Label Copy only if all commands still fit on their original rows.
+    if let [.., (Action::Copy, _, copy), (Action::Close, _, close)] = items.as_mut_slice()
+        && side > 30
+        && copy.top == close.top
+        && close.right + 42 <= available
+    {
+        copy.right += 42;
+        close.left += 42;
+        close.right += 42;
+        width = width.max(close.right);
+    }
+    // Align the output group with the right edge on a balanced two-row bar.
+    if balance
+        && rows == 2
+        && overflow.is_empty()
+        && let Some(outputs) = items.last_chunk_mut::<{ OUTPUT.len() }>()
+        && outputs[0].2.top == step
+    {
+        let dx = width - outputs[OUTPUT.len() - 1].2.right;
+        if let Some(divider) = dividers.last_mut()
+            && divider.top >= step
+        {
+            divider.left += dx;
+            divider.right += dx;
+        }
+        for (_, _, rect) in outputs {
+            rect.left += dx;
+            rect.right += dx;
+        }
+    }
     if !show_options {
+        captions.clear();
         for &group in groups {
             overflow.extend_from_slice(group);
         }
     }
     overflow.extend_from_slice(EXTRA);
-    let extra = if show_options { y + SIDE + 4 } else { 0 };
-    let h = EDGE * 2 + rows * (SIDE + GAP) - GAP + extra;
+    let extra = if show_options {
+        option_height + PANEL_GAP
+    } else {
+        0
+    };
+    let h = EDGE * 2 + rows * (side + GAP) - GAP + extra;
     let w = width.max(if show_options { options_width } else { 0 }) + EDGE * 2;
     let x = (area.x + area.w - w).clamp(6, (screen.w - w - 6).max(6));
     let below = area.y + area.h + 10;
@@ -248,31 +335,46 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool) -> Strip {
     } else {
         y
     };
-    // Flip the second row along with the main strip as in capture.css.
-    let dy = y + EDGE + if above { extra } else { 0 };
+    let main = Area {
+        x,
+        y: if above { y + extra } else { y },
+        w,
+        h: h - extra,
+    };
     for r in items.iter_mut().map(|(_, _, r)| r).chain(&mut dividers) {
-        r.left += x + EDGE;
-        r.right += x + EDGE;
-        r.top += dy;
-        r.bottom += dy;
+        r.left += main.x + EDGE;
+        r.right += main.x + EDGE;
+        r.top += main.y + EDGE;
+        r.bottom += main.y + EDGE;
     }
-    if show_options {
-        let top = if above {
-            y + EDGE
-        } else {
-            y + h - EDGE - extra + 4
+    let properties = show_options.then(|| {
+        let panel_width = options_width + 2 * EDGE;
+        let panel = Area {
+            x: x + (w - panel_width) / 2,
+            y: if above { y } else { y + h - option_height },
+            w: panel_width,
+            h: option_height,
         };
-        for rect in options.iter_mut().map(|(_, _, r)| r).chain(&mut separators) {
-            rect.left += x + EDGE;
-            rect.right += x + EDGE;
-            rect.top += top;
-            rect.bottom += top;
+        for rect in options
+            .iter_mut()
+            .map(|(_, _, r)| r)
+            .chain(&mut separators)
+            .chain(captions.iter_mut().map(|(_, r)| r))
+        {
+            rect.left += panel.x + EDGE;
+            rect.right += panel.x + EDGE;
+            rect.top += panel.y + EDGE;
+            rect.bottom += panel.y + EDGE;
         }
         items.extend(options);
         dividers.extend(separators);
-    }
+        panel
+    });
     Strip {
         outer: Area { x, y, w, h },
+        main,
+        properties,
+        captions,
         items,
         overflow,
         dividers,
@@ -329,8 +431,23 @@ fn wrapped_strip_and_history_fit_and_hit_at_fractional_dpi() {
                     let center = (toggle.x + toggle.w / 2, toggle.y + toggle.h / 2);
                     assert!(c.button(center) == Some(Action::SkipHistory));
                     for &(action, label, r) in &layout.items {
-                        assert!(r.left >= bar.x && r.right <= bar.x + bar.w);
-                        assert!(r.top >= bar.y && r.bottom <= bar.y + bar.h);
+                        let panel = if matches!(action, Action::Param(_)) {
+                            layout.properties.unwrap()
+                        } else {
+                            layout.main
+                        };
+                        assert!(r.left >= panel.x && r.right <= panel.x + panel.w);
+                        assert!(r.top >= panel.y && r.bottom <= panel.y + panel.h);
+                        if let Some(tip) = c.tip_bounds(bar, r, label) {
+                            assert!(tip.top >= 0 && tip.bottom <= h);
+                            assert!(tip.left >= 0 && tip.right <= w);
+                            assert!(
+                                tip.left >= toggle.x + toggle.w
+                                    || tip.right <= toggle.x
+                                    || tip.top >= toggle.y + toggle.h
+                                    || tip.bottom <= toggle.y
+                            );
+                        }
                         let center = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
                         assert!(c.button(center) == Some(action), "{label} at {center:?}");
                     }
@@ -355,49 +472,126 @@ fn wrapped_strip_and_history_fit_and_hit_at_fractional_dpi() {
     }
 }
 
-pub(super) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
+// The caption font is tied to source pixels. These labels scale with the
+// toolbar, including when its DPI is capped to fit a small display.
+struct ToolbarFont(i32, HFONT);
+impl Drop for ToolbarFont {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.1);
+        }
+    }
+}
+
+pub(in crate::surface) fn select_toolbar_font(dc: HDC, dpi: i32) {
+    thread_local! {
+        // Fixed-size style panel and scaled toolbar can be visible together.
+        static FONTS: RefCell<[Option<ToolbarFont>; 2]> = const { RefCell::new([None, None]) };
+    }
+    let size = px(13, dpi);
+    FONTS.with_borrow_mut(|fonts| {
+        let slot = &mut fonts[usize::from(size != 13)];
+        if slot.as_ref().is_none_or(|font| font.0 != size) {
+            *slot = Some(ToolbarFont(size, labels::font(size, false)));
+        }
+        if let Some(font) = slot
+            && !font.1.is_null()
+        {
+            unsafe {
+                SelectObject(dc, font.1);
+            }
+        }
+    });
+}
+
+fn px(dip: i32, dpi: i32) -> i32 {
+    (dip * dpi + 48) / 96
+}
+
+pub(in crate::surface) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) {
     unsafe {
         SelectObject(dc, GetStockObject(DC_PEN));
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc, fill);
         SetDCPenColor(dc, edge);
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
-    }
-}
-
-fn tip_bounds(screen: Area, bar: Area, r: RECT, width: i32) -> RECT {
-    let w = (width + 20).min(screen.w);
-    let left = ((r.left + r.right - w) / 2).clamp(0, (screen.w - w).max(0));
-    let top = if bar.y >= 34 {
-        bar.y - 33
-    } else {
-        (bar.y + bar.h + 5).min(screen.h - 28)
-    };
-    RECT {
-        left,
-        top,
-        right: left + w,
-        bottom: top + 28,
-    }
-}
-
-fn tooltip(dc: HDC, screen: Area, bar: Area, r: RECT, label: &str) {
-    unsafe {
-        let mut label = wide(tr(label));
-        let mut size = windows_sys::Win32::Foundation::SIZE::default();
-        if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
-            return;
+        if diameter <= 1 {
+            Rectangle(dc, r.left, r.top, r.right, r.bottom);
+        } else {
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, diameter, diameter);
         }
-        let mut bounds = tip_bounds(screen, bar, r, size.cx);
-        round(dc, bounds, 0x2b2520, 0x5c5148, 10);
-        SetTextColor(dc, 0xffffff);
-        DrawTextW(
-            dc,
-            label.as_mut_ptr(),
-            -1,
-            &mut bounds,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+    }
+}
+
+impl Canvas {
+    // Reserve a conservative label slot for both paint and damage. Keep the
+    // tooltip off the history switch even on a very short work area.
+    fn tip_bounds(&self, bar: Area, r: RECT, label: &str) -> Option<RECT> {
+        let dpi = self.toolbar_dpi();
+        let w = (tr(label).encode_utf16().count() as i32 * px(16, dpi) + px(20, dpi))
+            .min(self.screen.w);
+        let h = px(28, dpi);
+        let gap = px(5, dpi);
+        let history = self.history_bounds();
+        let ideal = ((r.left + r.right - w) / 2).clamp(0, self.screen.w - w);
+        let mut fallback = None;
+        for top in [bar.y - gap - h, bar.y + bar.h + gap] {
+            if top < 0 || top + h > self.screen.h {
+                continue;
+            }
+            let mut left = ideal;
+            for a in history.into_iter().flatten() {
+                if top < a.y + a.h && top + h > a.y && left + w > a.x && left < a.x + a.w {
+                    left = a.x + a.w + gap;
+                }
+            }
+            let bounds = RECT {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            };
+            if left == ideal {
+                return Some(bounds);
+            }
+            if bounds.right <= self.screen.w {
+                fallback = Some(bounds);
+            }
+        }
+        fallback
+    }
+
+    fn tooltip(&self, dc: HDC, bar: Area, r: RECT, label: &str) {
+        let Some(mut bounds) = self.tip_bounds(bar, r, label) else {
+            return;
+        };
+        let dpi = self.toolbar_dpi();
+        let theme = &self.editor.toolbar_theme;
+        unsafe {
+            let mut label = wide(tr(label));
+            let mut size = windows_sys::Win32::Foundation::SIZE::default();
+            if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
+                return;
+            }
+            let width = (size.cx + px(20, dpi)).min(bounds.right - bounds.left);
+            bounds.left = ((r.left + r.right - width) / 2).clamp(bounds.left, bounds.right - width);
+            bounds.right = bounds.left + width;
+            let t = theme.tones;
+            round(
+                dc,
+                bounds,
+                colorref(t.surface),
+                colorref(t.divider),
+                px(theme.button_radius * 2, dpi),
+            );
+            SetTextColor(dc, colorref(t.ink));
+            DrawTextW(
+                dc,
+                label.as_mut_ptr(),
+                -1,
+                &mut bounds,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
     }
 }
 
@@ -528,12 +722,23 @@ pub(in crate::surface) fn pin_menu(hwnd: HWND) {
 }
 
 impl Canvas {
+    fn toolbar_side(&self) -> i32 {
+        // Preserve the minimum width for More and all output commands.
+        let side = self.editor.toolbar_theme.side;
+        if self.screen.w < HORIZONTAL_INSET + output_width(1, side) {
+            30
+        } else {
+            side
+        }
+    }
+
     fn toolbar_dpi(&self) -> i32 {
+        let side = self.toolbar_side();
         // On a very small work area cap only the controls' scale, never
         // the image or stroke scale. Prefer the larger of the two fits.
         let fit = |rows| {
-            let w = HORIZONTAL_INSET + output_width(rows);
-            let h = VERTICAL_INSET + rows as i32 * (SIDE + GAP) - GAP;
+            let w = HORIZONTAL_INSET + output_width(rows, side);
+            let h = VERTICAL_INSET + rows as i32 * (side + GAP) - GAP;
             (self.screen.w * 96 / w).min(self.screen.h * 96 / h)
         };
         self.editor.strip_dpi.min(fit(1).max(fit(2))).max(96)
@@ -551,6 +756,7 @@ impl Canvas {
             self.editor.show_picker,
             tool,
             dpi,
+            self.toolbar_side(),
         );
         let mut cache = self.editor.strip_cache.borrow_mut();
         if let Some(entry) = cache.as_ref().filter(|entry| entry.key == key) {
@@ -564,26 +770,29 @@ impl Canvas {
             w: r.w * 96 / dpi,
             h: r.h * 96 / dpi,
         };
-        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool);
+        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool, key.5);
         let px = |v: i32| (v * dpi + 48) / 96;
         for rect in layout
             .items
             .iter_mut()
             .map(|(_, _, r)| r)
             .chain(&mut layout.dividers)
+            .chain(layout.captions.iter_mut().map(|(_, r)| r))
         {
             rect.left = px(rect.left);
             rect.top = px(rect.top);
             rect.right = px(rect.right);
             rect.bottom = px(rect.bottom);
         }
-        let a = layout.outer;
-        layout.outer = Area {
+        let scaled = |a: Area| Area {
             x: px(a.x),
             y: px(a.y),
             w: px(a.x + a.w) - px(a.x),
             h: px(a.y + a.h) - px(a.y),
         };
+        layout.outer = scaled(layout.outer);
+        layout.main = scaled(layout.main);
+        layout.properties = layout.properties.map(scaled);
         let layout = Rc::new(layout);
         *cache = Some(CachedStrip {
             key,
@@ -595,6 +804,14 @@ impl Canvas {
     pub(in crate::surface) fn strip_bounds(&self) -> Option<Area> {
         (!self.editor.hide_tools).then(|| self.strip().outer)
     }
+    pub(in crate::surface) fn strip_panels(&self) -> [Option<Area>; 2] {
+        if self.editor.hide_tools {
+            return [None, None];
+        }
+        let layout = self.strip();
+        [Some(layout.main), layout.properties]
+    }
+
     // Buttons, gaps and floating panels all own the mouse. Use the same
     // physical bounds for pointer feedback and for excluding canvas gestures.
     pub(in crate::surface) fn control_cursor(&self, (x, y): Pt) -> Option<*const u16> {
@@ -612,7 +829,7 @@ impl Canvas {
         {
             return Some(IDC_ARROW);
         }
-        if self.strip_bounds().is_some_and(inside)
+        if self.strip_panels().into_iter().flatten().any(inside)
             || self.history_bounds().into_iter().flatten().any(inside)
         {
             return Some(
@@ -698,21 +915,27 @@ impl Canvas {
         let layout = self.strip();
         if let Some(&(_, label, rect)) = layout.items.iter().find(|(a, _, _)| *a == action) {
             dirty(rect);
-            // A conservative bound for the fixed 18 px caption font avoids
-            // acquiring another DC to measure text on every mouse transition.
-            let width = tr(label).chars().count() as i32 * 24;
-            dirty(tip_bounds(self.screen, layout.outer, rect, width));
+            if let Some(tip) = self.tip_bounds(layout.outer, rect, label) {
+                dirty(tip);
+            }
         }
     }
 
     fn sample_bounds(&self, (x, y): Pt) -> RECT {
-        let left = (x + 18).min(self.screen.w - 370).max(0);
-        let top = if y > 50 { y - 34 } else { y + 24 };
+        let dpi = self.toolbar_dpi();
+        let width = px(370, dpi).min(self.screen.w);
+        let height = px(28, dpi);
+        let left = (x + px(18, dpi)).clamp(0, self.screen.w - width);
+        let top = if y > height + px(6, dpi) {
+            y - height - px(6, dpi)
+        } else {
+            y + px(24, dpi)
+        };
         RECT {
             left,
             top,
-            right: left + 520,
-            bottom: top + 32,
+            right: left + width,
+            bottom: top + height,
         }
     }
 
@@ -769,11 +992,11 @@ impl Canvas {
     // The whiteboard opens already selected. Its size chip follows the
     // crop without putting the regular shortcut guide across the drawing.
     pub(in crate::surface) fn size_chip_bounds(&self, area: Area) -> RECT {
-        let dpi = self.editor.strip_dpi.max(96);
+        let dpi = self.toolbar_dpi();
         let px = |v| (v * dpi + 48) / 96;
         let margin = px(4);
         let height = px(25);
-        let width = 160 + px(16);
+        let width = px(150);
         let left = area
             .x
             .clamp(margin, (self.screen.w - width - margin).max(margin));
@@ -793,16 +1016,25 @@ impl Canvas {
             if RectVisible(dc, &bounds) == 0 {
                 return;
             }
-            let dpi = self.editor.strip_dpi.max(96);
-            let dip = |v| (v * 96 + dpi / 2) / dpi;
+            let dpi = self.toolbar_dpi();
+            let image_dpi = self.editor.strip_dpi.max(96);
+            let dip = |v| (v * 96 + image_dpi / 2) / image_dpi;
             let mut label = wide(&format!("{} × {}", dip(area.w), dip(area.h)));
             let mut size = windows_sys::Win32::Foundation::SIZE::default();
             if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
                 return;
             }
             bounds.right = bounds.right.min(bounds.left + size.cx + 16 * dpi / 96);
-            round(dc, bounds, 0x3d3d3d, 0x3d3d3d, 10 * dpi / 96);
-            SetTextColor(dc, 0xffffff);
+            let theme = &self.editor.toolbar_theme;
+            let t = theme.tones;
+            round(
+                dc,
+                bounds,
+                colorref(t.surface),
+                colorref(t.divider),
+                px(theme.button_radius * 2, dpi),
+            );
+            SetTextColor(dc, colorref(t.ink));
             DrawTextW(
                 dc,
                 label.as_mut_ptr(),
@@ -822,7 +1054,10 @@ impl Canvas {
             if saved == 0 {
                 return;
             }
-            dib::select_caption_font(dc);
+            let theme = &self.editor.toolbar_theme;
+            let t = theme.tones;
+            let dpi = self.toolbar_dpi();
+            select_toolbar_font(dc, dpi);
             SetBkMode(dc, TRANSPARENT as _);
             if self.editor.whiteboard {
                 self.size_chip(dc);
@@ -833,24 +1068,37 @@ impl Canvas {
             }
             let layout = self.strip();
             let a = layout.outer;
-            round(
-                dc,
-                RECT {
-                    left: a.x,
-                    top: a.y,
-                    right: a.x + a.w,
-                    bottom: a.y + a.h,
-                },
-                0x201d1c,
-                0x433f3d,
-                18,
-            );
-            SetDCBrushColor(dc, 0x44403f);
+            for panel in [Some(layout.main), layout.properties].into_iter().flatten() {
+                round(
+                    dc,
+                    RECT {
+                        left: panel.x,
+                        top: panel.y,
+                        right: panel.x + panel.w,
+                        bottom: panel.y + panel.h,
+                    },
+                    colorref(t.surface),
+                    colorref(t.divider),
+                    px(theme.radius * 2, dpi),
+                );
+            }
+            SetTextColor(dc, colorref(t.secondary));
+            for &(label, mut r) in &layout.captions {
+                if RectVisible(dc, &r) != 0 {
+                    DrawTextW(
+                        dc,
+                        wide(label).as_mut_ptr(),
+                        -1,
+                        &mut r,
+                        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                    );
+                }
+            }
+            SetDCBrushColor(dc, colorref(t.divider));
             for r in &layout.dividers {
                 FillRect(dc, r, GetStockObject(DC_BRUSH));
             }
-            let accent = self.editor.annotation_color();
-            let dpi = self.toolbar_dpi();
+            let swatch = self.editor.annotation_color();
             let mut hint = None;
             for &(action, label, mut r) in &layout.items {
                 let hover = self.editor.hover_tool == Some(action);
@@ -862,27 +1110,43 @@ impl Canvas {
                 }
                 let selected = self.editor.active(action)
                     || (action == Action::OutputStyle && self.output_panel.is_some());
-                let fill = if action == Action::Copy {
-                    Some(if hover { 0xc27420 } else { 0xaf6218 })
-                } else if selected || self.editor.pressed == Some(action) {
-                    Some(0x514a47)
-                } else if hover {
-                    Some(0x403b39)
-                } else {
-                    None
-                };
-                if let Some(color) = fill {
-                    round(dc, r, color, color, 10);
+                let state = theme.button(
+                    action == Action::Copy,
+                    selected,
+                    hover,
+                    self.editor.pressed == Some(action),
+                    self.editor.disabled(action),
+                );
+                if state.fill != t.surface || state.edge != t.surface {
+                    round(
+                        dc,
+                        r,
+                        colorref(state.fill),
+                        colorref(state.edge),
+                        px(theme.button_radius * 2, dpi),
+                    );
                 }
-                let color = if self.editor.disabled(action) {
-                    0x898481
-                } else if selected || hover {
-                    0xffffff
-                } else {
-                    0xe8e8e8
-                };
-                let drawn = icons::paint(dc, r, action, color, accent, dpi);
-                if !drawn {
+                let color = colorref(state.ink);
+                let mut icon = r;
+                let copy_label = action == Action::Copy && r.right - r.left > px(50, dpi);
+                if copy_label {
+                    icon.left += px(10, dpi);
+                    icon.right = icon.left + px(18, dpi);
+                }
+                let drawn = icons::paint(dc, icon, action, color, swatch, dpi);
+                if drawn && copy_label {
+                    let mut text = wide(tr(label));
+                    r.left = icon.right + px(5, dpi);
+                    r.right -= px(7, dpi);
+                    SetTextColor(dc, color);
+                    DrawTextW(
+                        dc,
+                        text.as_mut_ptr(),
+                        -1,
+                        &mut r,
+                        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                    );
+                } else if !drawn {
                     SetTextColor(dc, color);
                     let mut short = wide(&tr(label).chars().take(2).collect::<String>());
                     DrawTextW(
@@ -896,12 +1160,12 @@ impl Canvas {
             }
             history::paint(self, dc);
             if let Some((r, label)) = hint {
-                tooltip(dc, self.screen, a, r, label);
+                self.tooltip(dc, a, r, label);
             }
             if self.editor.sampling
                 && let Some(((x, y), color)) = self.editor.sample
             {
-                let label = wide(&format!(
+                let mut label = wide(&format!(
                     "{}   RGB({}, {}, {})   Enter {}",
                     hex(color),
                     color & 255,
@@ -909,16 +1173,26 @@ impl Canvas {
                     (color >> 16) & 255,
                     tr("复制")
                 ));
-                SetBkMode(dc, OPAQUE as _);
-                SetBkColor(dc, 0x302118);
-                SetTextColor(dc, 0xffffff);
-                let area = self.sample_bounds((x, y));
-                TextOutW(
+                let mut area = self.sample_bounds((x, y));
+                let mut size = windows_sys::Win32::Foundation::SIZE::default();
+                if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) != 0
+                {
+                    area.right = area.right.min(area.left + size.cx + px(20, dpi));
+                }
+                round(
                     dc,
-                    area.left,
-                    area.top,
-                    label.as_ptr(),
-                    label.len() as i32 - 1,
+                    area,
+                    colorref(t.surface),
+                    colorref(t.divider),
+                    px(theme.button_radius * 2, dpi),
+                );
+                SetTextColor(dc, colorref(t.ink));
+                DrawTextW(
+                    dc,
+                    label.as_mut_ptr(),
+                    -1,
+                    &mut area,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                 );
             }
             RestoreDC(dc, saved);

@@ -94,7 +94,7 @@ pub(super) struct Session {
     prompting: bool,
     view: Area,
     pub(super) header: Option<Area>,
-    region: Option<[Option<Area>; 7]>,
+    region: Option<[Option<Area>; 8]>,
 }
 
 fn scaled(value: i32, num: i32, den: i32) -> i32 {
@@ -705,9 +705,11 @@ pub(super) fn shape(hwnd: HWND) -> bool {
         let c = all.get_mut(&hwnd)?;
         let view = c.editor.reedit.as_ref()?.view;
         let [skip, hint] = c.history_bounds();
+        let [main, properties] = c.strip_panels();
         let next = [
             Some(view),
-            c.strip_bounds(),
+            main,
+            properties,
             c.editor
                 .palette
                 .as_ref()

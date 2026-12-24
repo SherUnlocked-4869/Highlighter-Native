@@ -28,7 +28,7 @@ mod toolbar;
 pub(super) mod watermark;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;
-pub(super) use toolbar::{hex, menu, palette, pin_menu};
+pub(super) use toolbar::{hex, menu, palette, pin_menu, round, select_toolbar_font};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tool {
@@ -187,6 +187,7 @@ pub(super) struct Editor {
     pub pressed: Option<Action>,
     pub hover_tool: Option<Action>,
     pub strip_dpi: i32,
+    pub toolbar_theme: platform_win::appearance::ToolbarTheme,
     pub overlay: crate::settings::mask::Overlay,
     pub(super) hidden_home: Option<crate::home::HiddenHome>,
     pub pointer: Option<pointer::Pointer>,
@@ -248,6 +249,7 @@ impl Editor {
             style: self.style,
             show_picker: self.show_picker,
             strip_dpi: self.strip_dpi,
+            toolbar_theme: self.toolbar_theme,
             output: self.output,
             auto_action: self.auto_action,
             fast_save: self.fast_save,

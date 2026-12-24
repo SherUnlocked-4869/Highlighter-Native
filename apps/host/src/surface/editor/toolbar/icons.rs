@@ -53,14 +53,14 @@ impl Drawing {
     }
     fn path(&mut self, points: &[Point]) {
         for pair in points.windows(2) {
-            self.stroke(pair[0], pair[1], 1.2, 1);
+            self.stroke(pair[0], pair[1], 1.4, 1);
         }
     }
     fn frame(&mut self, l: i32, t: i32, r: i32, b: i32) {
         self.path(&[(l, t), (r, t), (r, b), (l, b), (l, t)]);
     }
     fn bar(&mut self, l: i32, r: i32, y: i32) {
-        self.stroke((l, y), (r, y), 1.2, 1);
+        self.stroke((l, y), (r, y), 1.4, 1);
     }
     fn dot(&mut self, p: Point, size: f32, ink: u8) {
         self.stroke(p, p, size, ink);
@@ -115,7 +115,7 @@ impl Drawing {
             ]),
             Tool::Ellipse => {
                 self.dot((8, 8), 16.5, 1);
-                self.dot((8, 8), 14.1, 0);
+                self.dot((8, 8), 13.7, 0);
             }
             Tool::Arrow => {
                 self.path(&[(2, 15), (15, 2), (8, 2)]);
@@ -347,8 +347,8 @@ impl Drawing {
                     self.frame(x, y, x + 3, y + 3);
                 }
                 self.path(&[(10, 10), (11, 10), (11, 12), (13, 12), (13, 13)]);
-                self.dot((10, 13), 1.2, 1);
-                self.dot((13, 10), 1.2, 1);
+                self.dot((10, 13), 1.4, 1);
+                self.dot((13, 10), 1.4, 1);
             }
             Action::Table => {
                 self.frame(1, 1, 16, 16);
@@ -367,12 +367,12 @@ impl Drawing {
                 self.bar(4, 10, 12);
             }
             Action::Translate => {
-                self.frame(1, 1, 11, 11);
-                self.path(&[(6, 11), (6, 16), (16, 16), (16, 6), (11, 6)]);
-                self.path(&[(3, 9), (6, 3), (9, 9)]);
-                self.bar(4, 8, 7);
-                self.path(&[(11, 8), (14, 8), (13, 11), (9, 14)]);
-                self.path(&[(11, 11), (14, 14)]);
+                self.bar(1, 11, 4);
+                self.path(&[(6, 1), (6, 4)]);
+                self.path(&[(9, 4), (8, 7), (6, 10), (2, 13)]);
+                self.path(&[(3, 6), (5, 9), (8, 11)]);
+                self.path(&[(9, 16), (12, 7), (13, 7), (16, 16)]);
+                self.bar(10, 15, 13);
             }
             Action::ImageTranslate => {
                 self.path(&[(7, 14), (1, 14), (1, 2), (15, 2), (15, 6)]);
@@ -424,8 +424,27 @@ impl Drawing {
                 self.path(&[(8, 1), (8, 11)]);
             }
             Action::Copy => {
-                self.clipboard();
-                self.path(&[(6, 9), (8, 11), (12, 7)]);
+                self.path(&[
+                    (6, 1),
+                    (15, 1),
+                    (16, 2),
+                    (16, 11),
+                    (15, 12),
+                    (6, 12),
+                    (5, 11),
+                    (5, 2),
+                    (6, 1),
+                ]);
+                self.path(&[
+                    (3, 5),
+                    (2, 5),
+                    (1, 6),
+                    (1, 15),
+                    (2, 16),
+                    (11, 16),
+                    (12, 15),
+                    (12, 14),
+                ]);
             }
             Action::Close => {
                 self.path(&[(3, 3), (14, 14)]);
@@ -609,9 +628,9 @@ pub(super) fn paint(
 ) -> bool {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    // Use the same 17 DIP size for every button. Adjacent 30 DIP hit boxes
+    // Use the same 18 DIP size for every button. Adjacent hit boxes
     // can differ by one pixel at fractional scaling (e.g. 125%).
-    let size = (17 * dpi.clamp(96, 480) + 48) / 96;
+    let size = (DESIGN as i32 * dpi.clamp(96, 480) + 48) / 96;
     if width.min(height) < size || dc.is_null() {
         return false;
     }

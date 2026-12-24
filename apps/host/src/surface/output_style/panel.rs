@@ -1,4 +1,5 @@
 use super::*;
+use platform_win::appearance::{Tones, colorref};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
 };
@@ -46,9 +47,6 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
         right: x + w,
         bottom: y + h,
     }
-}
-fn colorref(color: u32) -> u32 {
-    color.swap_bytes() >> 8
 }
 fn fill(dc: HDC, box_: RECT, color: u32) {
     unsafe {
@@ -129,11 +127,14 @@ impl Panel {
         let anchor = c.style_anchor()?;
         let h = H.min(c.screen.h - 16).max(1);
         let x = (anchor.right - W).clamp(8, (c.screen.w - W - 8).max(8));
-        let above = anchor.top - h - 8;
+        // A wrapped toolbar and its tool properties can span more than the
+        // trigger's row. Avoid the whole group when there is room.
+        let strip = c.strip_bounds()?;
+        let above = strip.y - h - 8;
         let y = if above >= 8 {
             above
         } else {
-            (anchor.bottom + 8).min(c.screen.h - h - 8).max(0)
+            (strip.y + strip.h + 8).min(c.screen.h - h - 8).max(0)
         };
         let snapshot = Snapshot::render(c)?;
         let (w, height, data) = snapshot.frame();
@@ -156,7 +157,7 @@ impl Panel {
             focused: None,
         })
     }
-    fn preview(&self, dc: HDC, plan: Plan) {
+    fn preview(&self, dc: HDC, plan: Plan, tones: &Tones) {
         let scale = (PREVIEW_W as f32 / plan.w as f32)
             .min(PREVIEW_H as f32 / plan.h as f32)
             .min(1.);
@@ -168,9 +169,9 @@ impl Panel {
                 let w = (x as f32 + 0.5 - origin_x) / scale;
                 let h = (y as f32 + 0.5 - origin_y) / scale;
                 let checker = if (x / 6 + y / 6) % 2 == 0 {
-                    0x45454a
+                    tones.divider
                 } else {
-                    0x34343a
+                    tones.raised
                 };
                 let [b, g, r, _] = u32::to_le_bytes(checker);
                 let mut pixel = [b, g, r, 255];
@@ -219,6 +220,8 @@ impl Panel {
         }
     }
     pub(in crate::surface) fn paint(&self, dc: HDC, c: &Canvas) {
+        let theme = &c.editor.toolbar_theme;
+        let tones = &theme.tones;
         let mut style = self.drag.map(|(_, s)| s).unwrap_or(c.editor.output);
         let plan = style.plan(c.selection);
         let saved = unsafe { SaveDC(dc) };
@@ -232,95 +235,103 @@ impl Panel {
             }
             OffsetViewportOrgEx(dc, self.x, self.y - self.scroll, null_mut());
             SetBkMode(dc, TRANSPARENT as _);
-            SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
         }
-        fill(dc, rect(0, 0, W, H), 0x45454c);
-        fill(dc, rect(1, 1, W - 2, H - 2), 0x17171a);
-        label(dc, rect(12, 6, 91, 22), "成品样式", DT_LEFT, 0xffffff);
+        // The existing controls and hit targets here use physical pixels.
+        editor::select_toolbar_font(dc, 96);
+        let round = |bounds, fill, edge, radius| {
+            editor::round(dc, bounds, colorref(fill), colorref(edge), 2 * radius)
+        };
+        round(
+            rect(0, self.scroll, W, self.h),
+            tones.surface,
+            tones.divider,
+            theme.radius,
+        );
+        label(dc, rect(12, 6, 91, 22), "成品样式", DT_LEFT, tones.ink);
         label(
             dc,
             rect(104, 6, 169, 22),
             &format!("{} {} × {}", tr("成品尺寸"), plan.w, plan.h),
             DT_RIGHT,
-            0xbcbcc4,
+            tones.secondary,
         );
         for (i, name) in NAMES.iter().enumerate() {
             let active = style == Style::preset(i as u32);
             let x = 13 + i as i32 * 88;
-            fill(
-                dc,
-                rect(x, 33, 84, 26),
-                if active { 0x4ea3ff } else { 0x444449 },
+            let button = theme.button(false, active, false, false, false);
+            let bounds = rect(x, 33, 84, 26);
+            round(
+                bounds,
+                if active { button.fill } else { tones.raised },
+                if active { button.edge } else { tones.divider },
+                theme.button_radius,
             );
-            fill(
-                dc,
-                rect(x + 1, 34, 82, 24),
-                if active { 0x21436a } else { 0x29292e },
-            );
-            label(dc, rect(x, 33, 84, 26), name, DT_CENTER, 0xffffff);
+            label(dc, bounds, name, DT_CENTER, button.ink);
         }
-        self.preview(dc, plan);
+        self.preview(dc, plan, tones);
+        let primary = theme.button(true, false, false, false, false);
         for (i, name) in LABELS.iter().enumerate() {
             let y = TOP + ROW * i as i32;
-            label(dc, rect(13, y, 88, ROW), name, DT_LEFT, 0xccccd2);
+            label(dc, rect(13, y, 88, ROW), name, DT_LEFT, tones.ink);
             if let Some((v, lo, hi)) = slider(&mut style, i) {
                 let x = LEFT + (*v - lo) * (RIGHT - LEFT) / (hi - lo);
-                fill(dc, rect(LEFT, y + 11, RIGHT - LEFT, 3), 0x696971);
-                fill(dc, rect(LEFT, y + 11, x - LEFT, 3), 0x55a1f5);
-                unsafe {
-                    SelectObject(dc, GetStockObject(NULL_PEN));
-                    SelectObject(dc, GetStockObject(DC_BRUSH));
-                    SetDCBrushColor(
-                        dc,
-                        colorref(if self.focused == Some(i) {
-                            0xb9dbff
-                        } else {
-                            0x55a1f5
-                        }),
-                    );
-                    Ellipse(dc, x - 6, y + 6, x + 7, y + 19);
+                fill(dc, rect(LEFT, y + 11, RIGHT - LEFT, 3), tones.divider);
+                fill(dc, rect(LEFT, y + 11, x - LEFT, 3), tones.primary);
+                if self.focused == Some(i) {
+                    round(rect(x - 8, y + 4, 17, 17), tones.surface, tones.link, 9);
                 }
+                round(rect(x - 6, y + 6, 13, 13), primary.fill, primary.edge, 7);
                 let unit = if hi == 100 { "%" } else { "px" };
                 label(
                     dc,
                     rect(225, y, 49, ROW),
                     &format!("{v}{unit}"),
                     DT_RIGHT,
-                    0xccccd2,
+                    tones.secondary,
                 );
             } else if let Some(v) = color(&mut style, i) {
-                fill(dc, rect(LEFT, y + 2, 44, 21), 0x73737a);
-                fill(dc, rect(LEFT + 2, y + 4, 40, 17), *v);
+                round(
+                    rect(LEFT, y + 2, 44, 21),
+                    *v,
+                    tones.outline,
+                    theme.button_radius,
+                );
             } else {
-                fill(
-                    dc,
+                round(
                     rect(LEFT, y + 5, 14, 14),
-                    if style.shadow { 0x418de0 } else { 0x727279 },
+                    if style.shadow {
+                        primary.fill
+                    } else {
+                        tones.surface
+                    },
+                    if style.shadow {
+                        primary.edge
+                    } else {
+                        tones.outline
+                    },
+                    theme.button_radius.min(4),
                 );
                 if style.shadow {
-                    label(dc, rect(LEFT, y + 1, 14, 23), "✓", DT_CENTER, 0xffffff);
-                } else {
-                    fill(dc, rect(LEFT + 1, y + 6, 12, 12), 0x25252b);
+                    label(dc, rect(LEFT, y + 1, 14, 23), "✓", DT_CENTER, primary.ink);
                 }
                 label(
                     dc,
                     rect(LEFT + 21, y, 112, ROW),
                     "启用阴影",
                     DT_LEFT,
-                    0xdadade,
+                    tones.ink,
                 );
             }
         }
         if self.h < H {
-            fill(
-                dc,
-                rect(
-                    W - 4,
-                    self.scroll + self.scroll * self.h / H,
-                    3,
-                    self.h * self.h / H,
-                ),
-                0x96969e,
+            let margin = theme.radius.min(self.h / 4);
+            let track = self.h - 2 * margin;
+            let top = self.scroll + margin + self.scroll * track / H;
+            round(
+                rect(W - 5, top, 3, (track * self.h / H).max(1)),
+                tones.outline,
+                tones.outline,
+                2,
             );
         }
         unsafe {
@@ -336,6 +347,44 @@ impl Panel {
                     / (RIGHT - LEFT);
             s.enabled = true;
         }
+    }
+}
+
+#[test]
+fn themed_panel_preserves_the_output_colors_and_avoids_both_toolbar_rows() {
+    use platform_win::appearance::ToolbarTheme;
+    let screen = Area {
+        w: 1024,
+        h: 800,
+        ..Area::default()
+    };
+    let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(220)).unwrap();
+    let dest = Canvas::allocate_dib(screen, BitmapSource::Fill(0)).unwrap();
+    c.editing = true;
+    c.editor.tool = Tool::Box;
+    c.editor.strip_dpi = 96;
+    c.selection = Area {
+        x: 20,
+        y: 20,
+        w: 900,
+        h: 100,
+    };
+    let strip = c.strip_bounds().unwrap();
+    for dark in [false, true] {
+        let t = Tones::resolve(dark, 0x7357bf);
+        c.editor.toolbar_theme = ToolbarTheme::new(t, 13, false);
+        let style = Style::preset(if dark { 1 } else { 2 });
+        c.editor.output = style;
+        let panel = Panel::new(&c).unwrap();
+        assert!(panel.y > strip.y + strip.h);
+        panel.paint(dest.dc, &c);
+        let at = |x, y| unsafe { GetPixel(dest.dc, panel.x + x, panel.y + y) };
+        assert_eq!(at(6, 80), colorref(t.surface));
+        assert_eq!(
+            at(LEFT + 22, TOP + ROW * 2 + 12),
+            colorref(style.background)
+        );
+        assert!(c.editor.output == style);
     }
 }
 
