@@ -54,6 +54,37 @@
 
 **核验**　`tools/setup/test-build-info.ps1` 通过。运行 `tools/setup/build.ps1 -VerifyPayload`，主工作区和 OCR 均使用锁定依赖离线编译，17 项载荷解包哈希一致。独立执行 7-Zip 完整性检查并再次解包，五个 x64 程序与 Release 逐件一致，Setup、宿主与主窗的版本字段及构建标识一致。复核四项 OCR 文件、许可、图标、包含新划词说明的使用指南及电量读取器源码压缩包内的 142 个文件。顶级安装包、归档和两份校验文件均符合构建清单，`payloadVerified` 为 `true`。[0.9.3.14 旧版归档](../dist/history/0.9.3-20261221.2026.00014/build.json)及原校验文件保留，哈希未变。
 
+<a id="pin-zoom-badge-setup-20261222"></a>
+## 2026-12-22 18:27 · 贴图缩放倍率角标已制包
+
+[0.9.3 x64 安装包](../dist/history/0.9.3-20261222.1824.00016/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261222.1824.00016/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1824.00016/build.json)。文件版本 `0.9.3.16`，构建号 `20261222.1824.00016`，源码 `356e94cca230`，构建输入 `clean`。未签名，35,627,616 字节。SHA-256 `38199d640788545c596cf478bc28f29be2388bd626022e207f85782b380ba28b`。
+
+**交付范围**　基于 `356e94c`（程序改动 `b1e0800`），包含贴图滚轮缩放和 `Ctrl+0` 时的顶部居中倍率角标、说明文档，以及此前全部 0.9.3 改动。保留手动选择安装目录。上一版 0.9.3.15 的归档与摘要复核未变，0.8.0 文件保留。用户自行安装，未运行安装程序或产品。
+
+**推送与发布**　2026-12-22 按用户指令将 `2ad6364..9c86735` 推送至 [GitHub main](https://github.com/SherUnlocked-4869/Highlighter-Native/tree/main)，创建并推送标签 [`v0.9.3.16`](https://github.com/SherUnlocked-4869/Highlighter-Native/releases/tag/v0.9.3.16)，发布 [GitHub Release v0.9.3.16](https://github.com/SherUnlocked-4869/Highlighter-Native/releases/tag/v0.9.3.16)，上传安装包、`.sha256` 和 `build.json`。重新下载 Release 资源核对，安装包 SHA-256 与本地一致，三个资源状态均为 `uploaded`。
+
+**制包与核验**　`tools/setup/test-build-info.ps1` 通过。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload`：根工作区锁定离线 Release 编译 1 分 15 秒，独立 OCR 15.81 秒；17 项载荷解包哈希全部通过，第三方声明 294 个 crate、214 份去重文本。7-Zip 完整性测试通过。独立解包确认 5 个 x64 程序与 Release 产物逐字节一致，`使用说明.txt` 与 `docs/tools-guide.txt` 一致并含倍率说明；Setup、宿主与主窗均为 `ProductVersion 0.9.3` / `FileVersion 0.9.3.16` / `FilePrivatePart 16` / `Comments 0.9.3|20261222.1824.00016|356e94cca230|clean`。顶级下载件与归档副本摘要一致，`.sha256` 与 `build.json` 一致，`payloadVerified` 为 `true`。
+
+**待实机确认**　安装后在「关于与更新」核对构建号 `20261222.1824.00016`，再试贴图滚轮缩放时顶部居中的百分比角标、连续滚轮与 `Ctrl+0` 恢复原尺寸的显示，以及过小贴图跳过角标、复制或保存不写入角标。
+
+<a id="pin-zoom-badge-20261222"></a>
+## 2026-12-22 18:16 · 贴图滚轮缩放显示当前倍率 · 0.9.3 源码，未制包
+
+**用户反馈与参考**　用户反馈贴图滚轮缩放正常，但看不到当前缩放倍率。对照[原版 Highlighter 的 `pin.css`](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/pin/pin.css#L29-L32)与 [`pin.js`](https://github.com/SherUnlocked-4869/Highlighter/blob/620455b6a15295fac8db0a810694a8bf45e6ffc6/pin/pin.js#L1196-L1201)：缩放变化时在贴图顶部居中显示 `#zoomBadge`，文本为整数百分比加 `%`，12px Consolas 白字、`rgba(20,20,22,.76)` 圆角背景；最近一次变化约 0.55 秒后隐藏，角标不拦截鼠标，也不进入复制、保存或导出。
+
+**实现范围**　修改 [zoom.rs](../apps/host/src/surface/zoom.rs) 与 [surface.rs](../apps/host/src/surface.rs)。`Zoom` 记录当前可见缩放百分比，在滚轮缩放和 `Ctrl+0` 恢复原尺寸使窗口尺寸改变时更新；新贴图配置或图片适配时清除。贴图画布在图像、识别层和边框之后绘制角标：按窗口 DPI 取 12 DIP Consolas，顶部 10 DIP 居中，8×4 DIP 内边距、5 DIP 圆角，背景 76% 不透明并与白字预乘后一次性 AlphaBlend；窗口过小放不下时跳过。每次缩放成功后重置 550 毫秒的 `BADGE_TIMER`，到时应清除角标并重绘。原版的 0.15 秒淡出未实现，Native 采用到点直接隐藏。
+
+**离线验证**　`cargo check -p highlighter-host --lib --offline --locked` 通过。`cargo test -p highlighter-host --lib --offline --locked surface::zoom:: -- --test-threads=1` 4 项通过，含新增的百分比/清除逻辑和合成 DIB 渲染测试（校验顶部居中背景色、白字和过小贴图不绘制）；`surface::pin::` 3 项通过。未启动产品、安装、制包或推送，实机效果待用户确认。
+
+<a id="setup-rebuild-20261222"></a>
+## 2026-12-22 15:42 · 按用户要求重新构建 0.9.3 Setup
+
+[0.9.3 x64 安装包](../dist/history/0.9.3-20261222.1538.00015/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261222.1538.00015/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261222.1538.00015/build.json)。文件版本 `0.9.3.15`，构建号 `20261222.1538.00015`，源码 `2ad6364b2762`，构建输入 `clean`。未签名，35,617,578 字节。SHA-256 `62d71dcedc410a54b9461edb8638f1d54014faec00aff303c9bbd8ea81c41b5d`。
+
+**修订号与归档**　交接文档来自另一台设备，其中记录的 0.9.3.14 归档与下载件不在本机；本机 `dist` 原先的顶层下载件和归档均对应 0.9.3.13（摘要一致），核对后移出重复件。已在 `dist/history/0.9.3-20261221.2026.00014/REVISION-RESERVED.txt` 记录并保留修订号 14，本次从 15 开始。0.9.3.13 及更早归档未变，0.8.0 文件保留。
+
+**制包与核验**　`tools/setup/test-build-info.ps1` 通过。运行 `pwsh -NoProfile -File tools/setup/build.ps1 -VerifyPayload`：根工作区锁定离线 Release 编译 2 分 13 秒，独立 OCR 1.10 秒；17 项载荷解包哈希全部通过，第三方声明 294 个 crate、214 份去重文本。7-Zip 完整性测试通过。Setup、宿主与主窗均为 `ProductVersion 0.9.3` / `FileVersion 0.9.3.15` / `FilePrivatePart 15` / `Comments 0.9.3|20261222.1538.00015|2ad6364b2762|clean`。顶级下载件与归档副本摘要一致，`.sha256` 与 `build.json` 一致，`payloadVerified` 为 `true`。未启动安装程序或产品，未推送。
+
 <a id="privacy-setup-20261221"></a>
 ## 2026-12-21 20:27 · 截图隐私涂抹与马赛克画笔已制包
 

@@ -1,8 +1,13 @@
 //! Pin zoom is a view transform. The cropped DIB stays at source resolution.
 use super::*;
+use std::cell::RefCell;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 const MIN_ZOOM: f64 = 0.2;
 const MAX_ZOOM: f64 = 3.;
+pub(super) const BADGE_TIMER: usize = 107;
+const BADGE_HOLD: u32 = 550;
+const BADGE_FONT_DIP: i32 = 12;
 
 #[derive(Clone, Copy)]
 pub(super) struct Zoom {
@@ -11,6 +16,7 @@ pub(super) struct Zoom {
     wheel_factor: f64,
     remainder: i32,
     anchor: Option<(Pt, Area)>,
+    badge: Option<u32>,
     sizing: bool,
 }
 
@@ -22,6 +28,7 @@ impl Default for Zoom {
             wheel_factor: 1.1,
             remainder: 0,
             anchor: None,
+            badge: None,
             sizing: false,
         }
     }
@@ -32,6 +39,7 @@ impl Zoom {
     // Temporary capture canvases never need to read this preference.
     pub(super) fn configure(&mut self, source: Area, view: Area, step_percent: u32) {
         self.wheel_factor = 1. + f64::from(step_percent) / 100.;
+        self.badge = None;
         // Gallery pins inherit the fitted editor viewport without passing
         // through fit_image. Keep any more precise fit we already computed.
         let pixels = |n| (f64::from(n) * self.scale).round() as i32;
@@ -59,6 +67,7 @@ impl Zoom {
             .min(1.);
         self.initial_fit = factor;
         self.scale = factor;
+        self.badge = None;
         self.interrupt();
         let w = ((source.w as f64 * factor).round() as i32).clamp(1, width);
         let h = ((source.h as f64 * factor).round() as i32).clamp(1, height);
@@ -171,6 +180,7 @@ impl Zoom {
                 .clamp(low, high)
         };
         self.anchor = Some((point, base));
+        self.badge = Some(percent(factor));
         Some(Area {
             x: axis(point.0, base.x, base.w, w, work.left, work.right),
             y: axis(point.1, base.y, base.h, h, work.top, work.bottom),
@@ -178,6 +188,10 @@ impl Zoom {
             h,
         })
     }
+}
+
+fn percent(scale: f64) -> u32 {
+    (scale * 100.).round().clamp(0., 9999.) as u32
 }
 
 impl Canvas {
@@ -238,6 +252,219 @@ impl Canvas {
 
 pub(super) fn sizing(hwnd: HWND) -> bool {
     CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.zoom.sizing))
+}
+
+struct BadgeFont {
+    dpi: u32,
+    font: HFONT,
+}
+impl Drop for BadgeFont {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.font);
+        }
+    }
+}
+thread_local! {
+    static BADGE_FONTS: RefCell<Vec<BadgeFont>> = const { RefCell::new(Vec::new()) };
+}
+fn badge_font(dpi: u32) -> HFONT {
+    BADGE_FONTS.with(|fonts| {
+        if let Some(found) = fonts.borrow().iter().find(|f| f.dpi == dpi) {
+            return found.font;
+        }
+        let height = -((BADGE_FONT_DIP * dpi as i32 + 48) / 96).max(1);
+        let font = unsafe {
+            CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.into(),
+                0,
+                0,
+                ANTIALIASED_QUALITY.into(),
+                0,
+                w!("Consolas"),
+            )
+        };
+        let mut fonts = fonts.borrow_mut();
+        if fonts.len() == 4 {
+            fonts.remove(0);
+        }
+        fonts.push(BadgeFont { dpi, font });
+        font
+    })
+}
+
+fn coverage(px: i32, py: i32, w: i32, h: i32, r: f32) -> f32 {
+    let (wf, hf) = (w as f32, h as f32);
+    let mut hits = 0;
+    for sy in 0..4 {
+        let y = py as f32 + (sy as f32 + 0.5) * 0.25;
+        for sx in 0..4 {
+            let x = px as f32 + (sx as f32 + 0.5) * 0.25;
+            let qx = (x - wf * 0.5).abs() - (wf * 0.5 - r);
+            let qy = (y - hf * 0.5).abs() - (hf * 0.5 - r);
+            if qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) <= r {
+                hits += 1;
+            }
+        }
+    }
+    hits as f32 / 16.
+}
+
+// Same placement and colors as the original pin #zoomBadge: top center,
+// 12 DIP Consolas, white on rgba(20,20,22,.76). Display only; never exported.
+pub(super) fn paint_badge(hwnd: HWND, dc: HDC, c: &Canvas) {
+    let Some(value) = c.zoom.badge else { return };
+    if !c.pinned || dc.is_null() {
+        return;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.clamp(96, 480);
+    draw_badge(dc, c.screen, dpi, value);
+}
+
+fn draw_badge(dc: HDC, area: Area, dpi: u32, value: u32) {
+    if area.w <= 0 || area.h <= 0 {
+        return;
+    }
+    let font = badge_font(dpi);
+    if font.is_null() {
+        return;
+    }
+    let label = wide(&format!("{value}%"));
+    let count = label.len() as i32 - 1;
+    let mem = unsafe { CreateCompatibleDC(dc) };
+    if mem.is_null() {
+        return;
+    }
+    let previous = unsafe { SelectObject(mem, font) };
+    let mut size = SIZE::default();
+    if previous.is_null()
+        || unsafe { GetTextExtentPoint32W(mem, label.as_ptr(), count, &mut size) } == 0
+        || size.cx <= 0
+        || size.cy <= 0
+    {
+        unsafe {
+            DeleteDC(mem);
+        }
+        return;
+    }
+    let dpi = dpi as i32;
+    let pad_x = (8 * dpi + 48) / 96;
+    let pad_y = (4 * dpi + 48) / 96;
+    let width = size.cx + 2 * pad_x;
+    let height = size.cy + 2 * pad_y;
+    if width > area.w || height > area.h {
+        unsafe {
+            DeleteDC(mem);
+        }
+        return;
+    }
+    let radius = ((5 * dpi + 48) / 96).clamp(0, width.min(height) / 2) as f32;
+    let top = ((10 * dpi + 48) / 96).min(area.h - height);
+    let left = (area.w - width) / 2;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = null_mut();
+    let bmp = unsafe { CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
+    if bmp.is_null() || bits.is_null() {
+        unsafe {
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            DeleteDC(mem);
+        }
+        return;
+    }
+    let old = unsafe { SelectObject(mem, bmp) };
+    if old.is_null() {
+        unsafe {
+            DeleteObject(bmp);
+            DeleteDC(mem);
+        }
+        return;
+    }
+    unsafe {
+        let pixels = bits.cast::<u32>();
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        SetBkMode(mem, TRANSPARENT as i32);
+        SetTextColor(mem, 0xffffff);
+        DrawTextW(
+            mem,
+            label.as_ptr().cast_mut(),
+            count,
+            &mut rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        GdiFlush();
+        for py in 0..height {
+            for px in 0..width {
+                let index = (py * width + px) as usize;
+                let glyph = (*pixels.add(index) >> 16 & 0xff) as f32 / 255.;
+                let shape = coverage(px, py, width, height, radius);
+                let backdrop = 0.76 * shape;
+                let alpha = glyph + backdrop * (1. - glyph);
+                let mix = |channel: f32| {
+                    (255. * glyph + channel * backdrop * (1. - glyph))
+                        .round()
+                        .clamp(0., 255.) as u32
+                };
+                *pixels.add(index) = ((alpha * 255.).round().clamp(0., 255.) as u32) << 24
+                    | mix(20.) << 16
+                    | mix(20.) << 8
+                    | mix(22.);
+            }
+        }
+        GdiFlush();
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        };
+        AlphaBlend(
+            dc, left, top, width, height, mem, 0, 0, width, height, blend,
+        );
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
+}
+
+pub(super) fn expire(hwnd: HWND) {
+    unsafe {
+        KillTimer(hwnd, BADGE_TIMER);
+    }
+    let mut changed = false;
+    update(hwnd, |c| {
+        changed = c.zoom.badge.take().is_some();
+    });
+    if changed {
+        unsafe {
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    }
 }
 
 pub(super) fn wheel(hwnd: HWND, (x, y): Pt, delta: i16) {
@@ -368,6 +595,12 @@ fn apply(hwnd: HWND, pointer: Option<POINT>, delta: Option<i16>) {
                 c.zoom.sizing = false;
             }
         });
+        if unsafe { SetTimer(hwnd, BADGE_TIMER, BADGE_HOLD, None) } == 0 {
+            update(hwnd, |c| c.zoom.badge = None);
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }
     }
 }
 
@@ -435,6 +668,88 @@ fn trial_a_pin_zoom() {
     let fit = a.next(source, view, p, Some(1200), narrow, true).unwrap();
     assert_eq!((fit.w, fit.h), (narrow.right - narrow.left, 253));
     assert_eq!(fit.x + fit.w, narrow.right);
+}
+
+#[test]
+fn zoom_badge_tracks_visible_percent_and_clears_on_new_pin() {
+    let work = RECT {
+        left: 0,
+        top: 0,
+        right: 1000,
+        bottom: 600,
+    };
+    let source = Area {
+        x: 0,
+        y: 0,
+        w: 400,
+        h: 200,
+    };
+    let view = Area {
+        x: 200,
+        y: 100,
+        ..source
+    };
+    let p = Some(POINT { x: 300, y: 200 });
+    let mut zoom = Zoom::default();
+    zoom.configure(source, view, 10);
+    assert_eq!(zoom.badge, None);
+    let larger = zoom.next(source, view, p, Some(120), work, false).unwrap();
+    assert_eq!(zoom.badge, Some(110));
+    let restored = zoom.next(source, larger, p, Some(-120), work, false).unwrap();
+    assert_eq!(zoom.badge, Some(100));
+    assert!(zoom.next(source, restored, p, Some(60), work, false).is_none());
+    assert_eq!(zoom.badge, Some(100));
+    let mut reset = Zoom::default();
+    reset.configure(source, view, 25);
+    let larger = reset.next(source, view, p, Some(120), work, false).unwrap();
+    assert_eq!(reset.badge, Some(125));
+    let restored = reset.next(source, larger, p, None, work, false).unwrap();
+    assert_eq!((restored.w, restored.h), (source.w, source.h));
+    assert_eq!(reset.badge, Some(100));
+    zoom.configure(source, source, 10);
+    assert_eq!(zoom.badge, None);
+    zoom.next(source, view, p, Some(120), work, false);
+    zoom.fit_image(source, work);
+    assert_eq!(zoom.badge, None);
+}
+
+#[test]
+fn zoom_badge_paints_centered_rounded_overlay() {
+    let area = Area {
+        x: 0,
+        y: 0,
+        w: 320,
+        h: 160,
+    };
+    let c = Canvas::allocate_dib(area, BitmapSource::Fill(200)).unwrap();
+    draw_badge(c.dc, area, 96, 110);
+    unsafe {
+        assert_eq!(GetPixel(c.dc, 0, 0), 200 * 0x010101);
+        assert_eq!(GetPixel(c.dc, area.w - 1, area.h - 1), 200 * 0x010101);
+        let mid = area.w / 2;
+        let backdrop = GetPixel(c.dc, mid, 11) & 0xff;
+        assert!((50..=90).contains(&backdrop), "backdrop {backdrop:#x}");
+        let mut text = 0;
+        for y in 11..44.min(area.h) {
+            for x in (mid - 40).max(0)..(mid + 40).min(area.w) {
+                text = text.max(GetPixel(c.dc, x, y) & 0xff);
+            }
+        }
+        assert!(text > 220, "missing badge text: {text:#x}");
+    }
+    let tiny = Area {
+        x: 0,
+        y: 0,
+        w: 24,
+        h: 12,
+    };
+    let c = Canvas::allocate_dib(tiny, BitmapSource::Fill(200)).unwrap();
+    draw_badge(c.dc, tiny, 96, 110);
+    for y in 0..tiny.h {
+        for x in 0..tiny.w {
+            assert_eq!(unsafe { GetPixel(c.dc, x, y) }, 200 * 0x010101);
+        }
+    }
 }
 
 #[test]
