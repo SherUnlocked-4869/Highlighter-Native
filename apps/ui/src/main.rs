@@ -701,6 +701,10 @@ fn main() {
         file_pin::open();
         return;
     }
+    if std::env::args_os().skip(1).eq(["--image-translation"]) {
+        review::image_translation::launch();
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--paragraph-review")

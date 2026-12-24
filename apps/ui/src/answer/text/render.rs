@@ -323,12 +323,12 @@ impl Layout<'_> {
 }
 
 impl Document {
-    pub(super) fn render(
+    pub(super) fn render<T: scroll::Owner>(
         &self,
         selected: Option<Range<usize>>,
         viewport: &Viewport,
         palette: Palette,
-        cx: &Context<Answer>,
+        cx: &Context<T>,
     ) -> (Div, Rc<[Region]>) {
         let retain = self.text.len() >= 256 || self.blocks.len() >= 8;
         let mut previous = None;

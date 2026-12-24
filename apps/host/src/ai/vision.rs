@@ -82,12 +82,24 @@ impl Write for Buffer {
 // Rows are converted directly into the encoder. In particular, no byte from
 // outside the confirmed rectangle is ever copied into the wire image.
 pub fn write_png(
+    out: impl Write,
+    w: u32,
+    h: u32,
+    bgra: &[u8],
+    rect: [u32; 4],
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    write_rows(out, w, h, bgra, rect, cancel, false)
+}
+
+fn write_rows(
     mut out: impl Write,
     w: u32,
     h: u32,
     bgra: &[u8],
     [x, y, r, b]: [u32; 4],
     cancel: &AtomicBool,
+    top_down: bool,
 ) -> Result<(), String> {
     if x >= r
         || y >= b
@@ -137,7 +149,8 @@ pub fn write_png(
             if cancel.load(Ordering::Acquire) {
                 return Err(CANCELLED.into());
             }
-            let start = ((h - 1 - j) * w + x) as usize * 4;
+            let row_index = if top_down { j } else { h - 1 - j };
+            let start = (row_index * w + x) as usize * 4;
             let bytes = &bgra[start..start + (r - x) as usize * 4];
             for (pixel, &[blue, green, red, _]) in row
                 .as_chunks_mut::<3>()
@@ -161,9 +174,10 @@ pub(super) fn encode(
     bgra: &[u8],
     rect: [u32; 4],
     cancel: &AtomicBool,
+    top_down: bool,
 ) -> Result<String, String> {
     let mut png = Buffer(Vec::new());
-    write_png(&mut png, w, h, bgra, rect, cancel)?;
+    write_rows(&mut png, w, h, bgra, rect, cancel, top_down)?;
     let mut url = String::with_capacity(24 + png.0.len().div_ceil(3) * 4);
     url.push_str("data:image/png;base64,");
     STANDARD.encode_string(&png.0, &mut url);
@@ -271,7 +285,7 @@ pub fn recognize(
     rect: [u32; 4],
     cancel: &AtomicBool,
 ) -> Result<Vec<Block>, String> {
-    let image = encode(width, height, bottom_up_bgra, rect, cancel)?;
+    let image = encode(width, height, bottom_up_bgra, rect, cancel, false)?;
     let text = call(dest, image, Output::Layout, cancel)?;
     layout::parse(&text, rect)
 }
@@ -283,7 +297,7 @@ pub(crate) fn convert(
 ) -> Result<String, String> {
     let dest = destination()?;
     let (w, h, bytes) = source.frame();
-    let url = encode(w, h, bytes, [0, 0, w, h], cancel)?;
+    let url = encode(w, h, bytes, [0, 0, w, h], cancel, false)?;
     drop(source);
     call(
         &dest,

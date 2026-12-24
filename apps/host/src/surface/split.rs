@@ -25,6 +25,17 @@ enum Kind {
     Split,
     Qr,
     Document,
+    ImageTranslation,
+}
+impl Kind {
+    fn snapshot(self, canvas: &Canvas) -> Option<Snapshot> {
+        match self {
+            // A user may cover information using ordinary ink as well as
+            // masks. Keep both in the one flattened crop sent for translation.
+            Self::ImageTranslation | Self::Split => Snapshot::render(canvas),
+            Self::Document | Self::Qr => Snapshot::recognition(canvas),
+        }
+    }
 }
 struct EditorProcess {
     child: UiChild,
@@ -52,6 +63,16 @@ pub(super) fn qr(hwnd: HWND) {
 }
 pub(super) fn document(hwnd: HWND) {
     launch(hwnd, Kind::Document);
+}
+pub(super) fn image_translation(hwnd: HWND) {
+    launch(hwnd, Kind::ImageTranslation);
+}
+pub(crate) fn owns_translation(pid: u32) -> bool {
+    EDITORS.with_borrow(|editors| {
+        editors.iter().any(|p| {
+            p.kind == Kind::ImageTranslation && p.opened && p.child.id() == pid && !p.child.exited()
+        })
+    })
 }
 
 fn document_pipes(child: &UiChild) -> Option<(std::io::PipeWriter, std::io::PipeReader)> {
@@ -125,6 +146,17 @@ fn append(hwnd: HWND, host: HWND, image: Snapshot, bitmap: HBITMAP, pinned: bool
 }
 
 fn launch(hwnd: HWND, kind: Kind) {
+    if kind == Kind::ImageTranslation
+        && CANVASES.with_borrow(|all| {
+            all.get(&hwnd).is_some_and(|c| {
+                let Area { w, h, .. } = c.selection;
+                // A very long strip would shrink small text beyond recognition.
+                w.max(h) > 4096 && w.max(h) > w.min(h).saturating_mul(4)
+            })
+        })
+    {
+        return failure(hwnd, "图片过长，请分段框选翻译");
+    }
     let (pending, existing) = EDITORS.with_borrow_mut(|editors| {
         editors.retain(|p| p.pending.is_some() || !p.child.exited());
         (
@@ -139,17 +171,14 @@ fn launch(hwnd: HWND, kind: Kind) {
                 Kind::Qr => "请先关闭已打开的二维码识别窗口",
                 Kind::Document => "图片正在传输，请稍后再试",
                 Kind::Split => "请先关闭已打开的拆图编辑器",
+                Kind::ImageTranslation => "请先关闭已打开的图片翻译窗口",
             },
         );
         return;
     }
     let Some((image, bitmap, pinned)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        let image = if kind != Kind::Split {
-            Snapshot::recognition(c)
-        } else {
-            Snapshot::render(c)
-        }?;
+        let image = kind.snapshot(c)?;
         Some((image, c.bmp, c.pinned))
     }) else {
         failure(hwnd, "无法生成选区图片");
@@ -167,6 +196,7 @@ fn launch(hwnd: HWND, kind: Kind) {
                 Kind::Qr => "--qr-ui",
                 Kind::Document => "--document-ui",
                 Kind::Split => "--split-ui",
+                Kind::ImageTranslation => "--image-translation",
             }],
             true,
         )
@@ -386,4 +416,39 @@ pub fn write_block(
         );
     }
     Err("PNG 写入失败")
+}
+
+#[test]
+fn image_translation_transfers_only_visible_crop_with_ink_and_masks() {
+    let screen = Area {
+        x: 0,
+        y: 0,
+        w: 120,
+        h: 90,
+    };
+    let mut canvas = Canvas::allocate_dib(screen, BitmapSource::Fill(255)).unwrap();
+    canvas.selection = Area {
+        x: 10,
+        y: 10,
+        w: 80,
+        h: 50,
+    };
+    canvas.editing = true;
+    canvas.editor.tool = Tool::Pen;
+    canvas.editor.begin((15, 20));
+    canvas.editor.extend((60, 20), true);
+    canvas.editor.tool = Tool::Mask;
+    canvas.editor.begin((36, 30));
+    canvas.editor.extend((62, 45), true);
+    let image = Kind::ImageTranslation.snapshot(&canvas).unwrap();
+    let (w, h, data) = image.frame();
+    assert_eq!((w, h, data.len()), (80, 50, 80 * 50 * 4));
+    let rgb = |x: usize, y: usize| {
+        let at = ((49 - y) * 80 + x) * 4;
+        &data[at..at + 3]
+    };
+    assert_eq!(rgb(0, 0), &[255; 3]);
+    assert_ne!(rgb(20, 10), &[255; 3]);
+    assert_eq!(rgb(30, 25), &[0; 3]);
+    assert_ne!(data, Kind::Document.snapshot(&canvas).unwrap().frame().2);
 }

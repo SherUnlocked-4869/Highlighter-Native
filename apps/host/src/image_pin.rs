@@ -7,6 +7,7 @@ pub(super) mod file;
 
 pub(super) const REQUEST: u32 = WM_APP + 52;
 pub(super) const EDIT_REQUEST: u32 = WM_APP + 105;
+pub(super) const OCR_REQUEST: u32 = WM_APP + 144;
 // A completion hint only. The home UI always reloads its own library.
 pub const HISTORY_CHANGED: u32 = WM_APP + 130;
 const PROPERTY: *const u16 = w!("Highlighter.Panel.ImagePin");
@@ -113,10 +114,18 @@ impl ImagePin {
         }
     }
     pub fn send(self, panel: HWND) -> bool {
+        self.submit(panel, false)
+    }
+    pub fn translate_ocr(self, panel: HWND) -> bool {
+        !self.edit && self.submit(panel, true)
+    }
+    fn submit(self, panel: HWND, ocr: bool) -> bool {
         unsafe {
             let host = FindWindowW(HOST, std::ptr::null());
             let (message, property) = if self.edit {
                 (EDIT_REQUEST, EDIT_PROPERTY)
+            } else if ocr {
+                (OCR_REQUEST, PROPERTY)
             } else {
                 (REQUEST, PROPERTY)
             };
@@ -142,7 +151,9 @@ impl ImagePin {
     }
 }
 
-pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) -> bool {
+pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, message: u32) -> bool {
+    let edit = message == EDIT_REQUEST;
+    let ocr = message == OCR_REQUEST;
     let (width, height) = ((dimensions >> 32) as u32, dimensions as u32);
     let Some(len) = bytes(width, height, edit) else {
         return false;
@@ -154,6 +165,10 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) ->
             || GetWindowThreadProcessId(panel, &mut pid) == 0
             || !(if edit {
                 home::owns(pid) && IsWindowVisible(panel) != 0 && IsIconic(panel) == 0
+            } else if ocr {
+                surface::split::owns_translation(pid)
+                    && IsWindowVisible(panel) != 0
+                    && IsIconic(panel) == 0
             } else {
                 tools::owns_clipboard(pid)
                     || (home::owns(pid) && IsWindowVisible(panel) != 0 && IsIconic(panel) == 0)
@@ -227,6 +242,13 @@ pub(super) fn receive(host: HWND, panel: HWND, dimensions: usize, edit: bool) ->
                 layers,
             );
         }
-        surface::pin_image(host, panel, width as i32, height as i32, &data[HEADER..])
+        surface::pin_image(
+            host,
+            panel,
+            width as i32,
+            height as i32,
+            &data[HEADER..],
+            ocr,
+        )
     }
 }

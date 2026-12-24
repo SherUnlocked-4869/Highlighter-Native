@@ -31,6 +31,7 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::Table, "表格"),
     (Action::Ocr, "识字"),
     (Action::Translate, "翻译"),
+    (Action::ImageTranslate, "图片翻译"),
     (Action::Document, "文档识别…"),
     (Action::Annotate, "文字标注"),
     (Action::ConvertMenu, "图片转文档"),

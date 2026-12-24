@@ -16,7 +16,7 @@ pub(super) struct DividerDrag {
 pub(super) struct Panes {
     pub(super) stacked: bool,
     available: f32,
-    first: f32,
+    pub(super) first: f32,
     min: f32,
     max: f32,
 }
@@ -52,7 +52,7 @@ impl Panes {
         }
     }
 
-    fn moved(self, drag: DividerDrag, point: Point<Pixels>) -> Option<f32> {
+    pub(super) fn moved(self, drag: DividerDrag, point: Point<Pixels>) -> Option<f32> {
         if self.stacked != drag.stacked || self.available == 0. {
             return None;
         }
@@ -114,53 +114,12 @@ impl Review {
     }
 
     fn divider(&self, layout: Panes, p: Palette, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let cursor = if layout.stacked {
-            CursorStyle::ResizeUpDown
-        } else {
-            CursorStyle::ResizeLeftRight
-        };
-        div()
-            .id("review-divider")
-            .aria_label(tr("调整分栏比例"))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(cursor)
-            .bg(if self.split_drag.is_some() {
-                p.soft
-            } else {
-                p.panel
-            })
-            .hover(move |d| d.bg(p.soft))
-            .when(layout.stacked, |d| d.w_full().h(px(DIVIDER)))
-            .when(!layout.stacked, |d| d.h_full().w(px(DIVIDER)))
-            .child(
-                div()
-                    .rounded(px(2.))
-                    .bg(if self.split_drag.is_some() {
-                        p.accent
-                    } else {
-                        p.outline
-                    })
-                    .when(layout.stacked, |d| d.w(px(36.)).h(px(3.)))
-                    .when(!layout.stacked, |d| d.w(px(3.)).h(px(36.))),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    if e.click_count == 2 {
-                        this.split = 0.5;
-                        this.split_drag = None;
-                    } else {
-                        this.split_drag = Some(DividerDrag {
-                            stacked: layout.stacked,
-                            grab: layout.axis(e.position) - layout.first,
-                        });
-                    }
-                    cx.notify();
-                }),
-            )
+        layout.divider(self.split_drag.is_some(), p, cx, |this, drag| {
+            this.split_drag = drag;
+            if drag.is_none() {
+                this.split = 0.5;
+            }
+        })
     }
 
     fn drag_divider(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -205,6 +164,54 @@ impl Review {
                 Err(async_channel::TrySendError::Closed(_)) => self.status = "操作未完成".into(),
             }
         }
+    }
+}
+
+impl Panes {
+    pub(super) fn divider<T: 'static>(
+        self,
+        active: bool,
+        p: Palette,
+        cx: &Context<T>,
+        grab: impl Fn(&mut T, Option<DividerDrag>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let cursor = if self.stacked {
+            CursorStyle::ResizeUpDown
+        } else {
+            CursorStyle::ResizeLeftRight
+        };
+        div()
+            .id("review-divider")
+            .aria_label(tr("调整分栏比例"))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(cursor)
+            .bg(if active { p.soft } else { p.panel })
+            .hover(move |d| d.bg(p.soft))
+            .when(self.stacked, |d| d.w_full().h(px(DIVIDER)))
+            .when(!self.stacked, |d| d.h_full().w(px(DIVIDER)))
+            .child(
+                div()
+                    .rounded(px(2.))
+                    .bg(if active { p.accent } else { p.outline })
+                    .when(self.stacked, |d| d.w(px(36.)).h(px(3.)))
+                    .when(!self.stacked, |d| d.w(px(3.)).h(px(36.))),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    grab(
+                        this,
+                        (e.click_count != 2).then(|| DividerDrag {
+                            stacked: self.stacked,
+                            grab: self.axis(e.position) - self.first,
+                        }),
+                    );
+                    cx.notify();
+                }),
+            )
     }
 }
 

@@ -323,6 +323,7 @@ impl Canvas {
             let action = tr(match self.editor.auto_action {
                 Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
                 Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
+                Some(Action::ImageTranslate) => "拖动框选后发送图片翻译    Esc 取消",
                 Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
                 Some(Action::Qr) => "拖动框选后识别二维码    Esc 取消",
                 Some(Action::Long) => "拖动框选后开始长截图    Esc 取消",
@@ -481,6 +482,7 @@ fn output(action: Action) -> bool {
             | Action::Convert(_)
             | Action::Ocr
             | Action::Translate
+            | Action::ImageTranslate
             | Action::CopyText
             | Action::Pdf
             | Action::Table
@@ -562,6 +564,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             | Action::Save
                             | Action::Ocr
                             | Action::Translate
+                            | Action::ImageTranslate
                             | Action::Table
                             | Action::Annotate
                             | Action::ScanText
@@ -680,6 +683,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             Action::Split => {
                 if session::foreground(hwnd) {
                     split::start(hwnd);
+                }
+                return;
+            }
+            Action::ImageTranslate => {
+                if session::foreground(hwnd) {
+                    split::image_translation(hwnd);
                 }
                 return;
             }
@@ -1818,6 +1827,7 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
             REGION_PIN => Some(Action::Pin),
             REGION_OCR => Some(Action::Ocr),
             REGION_TRANSLATE => Some(Action::Translate),
+            REGION_IMAGE_TRANSLATE => Some(Action::ImageTranslate),
             REGION_TABLE => Some(Action::Table),
             REGION_QR => Some(Action::Qr),
             REGION_LONG => Some(Action::Long),
@@ -1849,8 +1859,15 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
         crate::tools::surface_notice("无法截取当前屏幕");
     }
 }
-pub(super) fn pin_image(owner: HWND, panel: HWND, width: i32, height: i32, pixels: &[u8]) -> bool {
-    pin_pixels(owner, panel, width, height, pixels, None, false)
+pub(super) fn pin_image(
+    owner: HWND,
+    panel: HWND,
+    width: i32,
+    height: i32,
+    pixels: &[u8],
+    translate: bool,
+) -> bool {
+    pin_pixels(owner, panel, width, height, pixels, None, translate)
 }
 
 // File pins use the monitor under the pointer after the picker closes. The
@@ -1923,7 +1940,7 @@ fn pin_pixels(
     height: i32,
     pixels: &[u8],
     long: Option<(Area, bool)>,
-    skip: bool,
+    translate: bool,
 ) -> bool {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as _,
@@ -1957,7 +1974,7 @@ fn pin_pixels(
     canvas.selection = source;
     canvas.pinned = true;
     canvas.editing = true;
-    canvas.editor.skip_history = skip;
+    canvas.editor.skip_history = translate;
     if let Some((anchor, horizontal)) = long {
         long_view::place(&mut canvas, anchor, info.rcWork, horizontal, panel);
     } else {
@@ -1972,7 +1989,13 @@ fn pin_pixels(
         return false;
     }
     pin::change(hwnd, pin::Request::Place(screen));
-    pin::interactive_id(hwnd).is_some()
+    if pin::interactive_id(hwnd).is_none() {
+        return false;
+    }
+    if translate {
+        ocr::run(hwnd, Action::Translate);
+    }
+    true
 }
 
 fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
@@ -2115,6 +2138,7 @@ fn intent_guard_capture_commands() {
         Action::Collect,
         Action::Recognize,
         Action::Privacy,
+        Action::ImageTranslate,
         Action::Pin,
     ] {
         assert!(allow_press(action, WM_LBUTTONDOWN, true));

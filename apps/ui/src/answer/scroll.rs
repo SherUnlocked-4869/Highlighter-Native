@@ -71,10 +71,39 @@ fn track(scroll: &ScrollHandle, axis: Axis) -> Option<Track> {
     })
 }
 
-pub(super) fn wide(
+impl Drag {
+    pub(super) fn move_to(&self, pos: Point<Pixels>) {
+        let axis = self.axis;
+        if let Some(track) = track(&self.scroll, axis) {
+            let top = axis.at(pos) - axis.at(self.scroll.bounds().origin) - self.grab;
+            let ratio = (top / track.travel).clamp(0., 1.);
+            axis.move_to(&self.scroll, axis.at(self.scroll.max_offset()) * ratio);
+        }
+    }
+}
+
+pub(super) trait Owner: 'static {
+    fn user_scroll(&mut self);
+    fn scroll_focus(&self) -> &FocusHandle;
+    fn start_drag(&mut self, drag: Drag);
+}
+
+impl Owner for Answer {
+    fn user_scroll(&mut self) {
+        self.follow_stream = false;
+    }
+    fn scroll_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+    fn start_drag(&mut self, drag: Drag) {
+        self.scrollbar = Some(drag);
+    }
+}
+
+pub(super) fn wide<T: Owner>(
     scroll: &ScrollHandle,
     color: gpui::Rgba,
-    cx: &Context<Answer>,
+    cx: &Context<T>,
     body: gpui::Stateful<gpui::Div>,
 ) -> gpui::Div {
     let wheel = scroll.clone();
@@ -93,18 +122,27 @@ pub(super) fn wide(
             let delta = e.delta.pixel_delta(px(23.8));
             if e.modifiers.shift && delta.x == px(0.) && wheel.max_offset().x > px(0.) {
                 Axis::X.move_to(&wheel, -wheel.offset().x - delta.y);
-                this.follow_stream = false;
+                this.user_scroll();
                 cx.stop_propagation();
                 cx.notify();
             }
         }))
 }
 
-pub(super) fn bar(scroll: &ScrollHandle, color: gpui::Rgba, cx: &Context<Answer>) -> gpui::Div {
+pub(super) fn bar<T: Owner>(
+    scroll: &ScrollHandle,
+    color: gpui::Rgba,
+    cx: &Context<T>,
+) -> gpui::Div {
     rail(scroll, Axis::Y, color, cx)
 }
 
-fn rail(scroll: &ScrollHandle, axis: Axis, color: gpui::Rgba, cx: &Context<Answer>) -> gpui::Div {
+fn rail<T: Owner>(
+    scroll: &ScrollHandle,
+    axis: Axis,
+    color: gpui::Rgba,
+    cx: &Context<T>,
+) -> gpui::Div {
     let paint = scroll.clone();
     let press = scroll.clone();
     let wheel = scroll.clone();
@@ -132,11 +170,11 @@ fn rail(scroll: &ScrollHandle, axis: Axis, color: gpui::Rgba, cx: &Context<Answe
                 let Some(track) = track(&press, axis) else {
                     return;
                 };
-                this.follow_stream = false;
-                w.focus(&this.focus, cx);
+                this.user_scroll();
+                w.focus(this.scroll_focus(), cx);
                 let grab = axis.at(e.position) - axis.at(track.thumb.origin);
                 if grab >= px(0.) && grab <= axis.length(track.thumb) {
-                    this.scrollbar = Some(Drag {
+                    this.start_drag(Drag {
                         scroll: press.clone(),
                         grab,
                         axis,
@@ -155,7 +193,7 @@ fn rail(scroll: &ScrollHandle, axis: Axis, color: gpui::Rgba, cx: &Context<Answe
             let old = axis.at(wheel.offset());
             axis.move_to(&wheel, -old - delta);
             if axis.at(wheel.offset()) != old {
-                this.follow_stream = false;
+                this.user_scroll();
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -224,12 +262,7 @@ impl Answer {
             self.extend(pos, released, cx);
             return;
         };
-        let axis = drag.axis;
-        if let Some(track) = track(&drag.scroll, axis) {
-            let top = axis.at(pos) - axis.at(drag.scroll.bounds().origin) - drag.grab;
-            let ratio = (top / track.travel).clamp(0., 1.);
-            axis.move_to(&drag.scroll, axis.at(drag.scroll.max_offset()) * ratio);
-        }
+        drag.move_to(pos);
         if released {
             self.scrollbar = None;
         }

@@ -2,7 +2,7 @@
 //! final GPUI draw calls cross the logical/physical pixel boundary.
 use super::*;
 
-pub(super) struct Viewport {
+pub(in crate::review) struct Viewport {
     pub dim: [u32; 2],
     pub zoom: i32,
     pub origin: [f32; 2],

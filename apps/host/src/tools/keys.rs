@@ -30,6 +30,7 @@ const IDS: [i32; N] = [
     85,
     86,
     87,
+    88,
 ];
 const LOCAL_SEARCH_CHORD: u32 = ((VK_F as u32) << 16) | MOD_ALT;
 fn default_chord(i: usize) -> u32 {
@@ -278,6 +279,7 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
                 unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
             relay::explain_clipboard(hwnd, sequence);
         }
+        Some(home::REGION_IMAGE_TRANSLATE) if !pressed(lp) => {}
         Some(command) => surface::region(hwnd, command),
         None => {}
     }

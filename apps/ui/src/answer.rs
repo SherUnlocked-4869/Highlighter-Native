@@ -24,6 +24,7 @@ mod requests;
 mod scroll;
 mod surface;
 mod text;
+pub(crate) use text::reading::Reading;
 
 struct Start {
     id: String,

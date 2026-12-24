@@ -369,7 +369,7 @@ impl Home {
             REGION_FULL | REGION_OCR | REGION_COPY | LOCAL_SEARCH | FULL_SCREEN_DRAW => 1,
             REGION_FOCUS | REGION_TRANSLATE | REGION_PIN | EXPLAIN_CLIPBOARD | TOGGLE_PINS => 2,
             REGION_DELAY | REGION_FAST | CLIPBOARD | OPEN_PICTURES | TOGGLE_PROXY => 3,
-            REGION_LONG | REGION_QR | RECORD_TOGGLE | RECORD_TOGGLE_PAUSE => 4,
+            REGION_LONG | REGION_QR | REGION_IMAGE_TRANSLATE | RECORD_TOGGLE | RECORD_TOGGLE_PAUSE => 4,
             REGION_TABLE | REGION_SAVE_AS | OPEN_GALLERY => 5,
             _ => 0,
         });
@@ -481,7 +481,7 @@ impl Home {
         ].into_iter().enumerate() {
             if !shortcuts && tab != self.tab { continue; }
             let (scope, rest) = QUICK_GROUPS[tab].split_at(5);
-            let (tools, output) = rest.split_at(4);
+            let (tools, output) = rest.split_at(if tab == 0 { 5 } else { 4 });
             if shortcuts { page = page.child(title(TABS[tab])); }
             let band = !shortcuts && available >= platform_win::locale::pick(625., 820., 625.);
             page = page.child(self.quick_group(labels[0], scope, band, cx).flex_none());

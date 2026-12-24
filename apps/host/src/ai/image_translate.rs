@@ -232,7 +232,7 @@ pub fn translate(
     on_delta: impl FnMut(&str),
 ) -> Result<String, String> {
     let (w, h, bgra) = frame;
-    let image = vision::encode(w, h, bgra, [0, 0, w, h], cancel)?;
+    let image = vision::encode(w, h, bgra, [0, 0, w, h], cancel, true)?;
     if cancel.load(Ordering::Acquire) {
         return Err("已停止生成".into());
     }

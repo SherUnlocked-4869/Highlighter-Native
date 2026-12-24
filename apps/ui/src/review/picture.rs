@@ -10,10 +10,10 @@ use std::{cell::RefCell, rc::Rc};
 mod tests;
 mod tiles;
 mod viewport;
-use viewport::Viewport;
+pub(super) use viewport::Viewport;
 
 #[derive(Clone, Copy)]
-enum Zoom {
+pub(super) enum Zoom {
     Set(i32),
     Step(i32),
 }

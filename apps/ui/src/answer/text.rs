@@ -8,6 +8,7 @@ use gpui::{
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Instant};
 use crate::selection::Unit;
 mod blocks;
+pub(super) mod reading;
 mod render;
 use blocks::Block;
 use render::Region;

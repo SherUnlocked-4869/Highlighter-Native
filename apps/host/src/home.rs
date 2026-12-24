@@ -267,6 +267,7 @@ pub const TOOLBAR_GET: usize = 1 << 34;
 pub const TOOLBAR_SET: usize = 2 << 34;
 pub const REGION_TABLE: usize = 18;
 pub const REGION_TRANSLATE: usize = 26;
+pub const REGION_IMAGE_TRANSLATE: usize = 75;
 pub const REGION_QR: usize = 31;
 pub const REGION_LONG: usize = 32;
 pub const REGION_FULL: usize = 33;
@@ -325,7 +326,7 @@ pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
-pub const KEY_COMMANDS: [usize; 26] = [
+pub const KEY_COMMANDS: [usize; 27] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -352,6 +353,7 @@ pub const KEY_COMMANDS: [usize; 26] = [
     LOCAL_SEARCH,
     RECORD_TOGGLE,
     RECORD_TOGGLE_PAUSE,
+    REGION_IMAGE_TRANSLATE,
 ];
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
@@ -408,10 +410,11 @@ pub fn chord(code: u32) -> String {
     }
     label
 }
-pub const REGION_ACTIONS: [(usize, &str); 12] = [
+pub const REGION_ACTIONS: [(usize, &str); 13] = [
     (REGION_PIN, "截图贴图"),
     (REGION_OCR, "截图识字"),
     (REGION_TRANSLATE, "截图翻译"),
+    (REGION_IMAGE_TRANSLATE, "图片翻译"),
     (REGION_TABLE, "截图表格识别"),
     (REGION_QR, "二维码识别"),
     (REGION_LONG, "长截图"),
@@ -605,6 +608,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         | REGION_PIN..=REGION_SAVE_AS
         | REGION_TABLE
         | REGION_TRANSLATE
+        | REGION_IMAGE_TRANSLATE
         | REGION_QR
         | REGION_LONG
         | REGION_FULL

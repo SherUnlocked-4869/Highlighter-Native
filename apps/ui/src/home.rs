@@ -127,6 +127,7 @@ const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
         (REGION_LONG, "长截图", "框选滚动区域并自动拼接", "\u{e74b}"),
         (REGION_OCR, "文字识别", "截图后提取中文、英文等文字", "\u{e8d2}"),
         (REGION_TRANSLATE, "截图翻译", "识别选区文字并在贴图原位显示译文", "\u{e8c1}"),
+        (REGION_IMAGE_TRANSLATE, "图片翻译", "将选区图片直接发送给多模态模型翻译", "\u{eb9f}"),
         (REGION_TABLE, "表格识别", "恢复截图中的行列并保存到 Excel", "\u{e80a}"),
         (REGION_QR, "二维码识别", "扫描二维码内容或打开其中的链接", "\u{ed14}"),
         (REGION_PIN, "截图贴图", "截图完成后直接贴到桌面", "\u{e718}"),
@@ -677,6 +678,7 @@ impl Home {
                     | REGION_PIN..=REGION_SAVE_AS
                     | REGION_TABLE
                     | REGION_TRANSLATE
+                    | REGION_IMAGE_TRANSLATE
                     | REGION_QR
                     | REGION_LONG
                     | REGION_FULL

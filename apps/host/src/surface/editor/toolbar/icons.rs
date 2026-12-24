@@ -374,6 +374,13 @@ impl Drawing {
                 self.path(&[(11, 8), (14, 8), (13, 11), (9, 14)]);
                 self.path(&[(11, 11), (14, 14)]);
             }
+            Action::ImageTranslate => {
+                self.path(&[(7, 14), (1, 14), (1, 2), (15, 2), (15, 6)]);
+                self.dot((5, 6), 1.35, 1);
+                self.path(&[(1, 12), (6, 9), (8, 10), (11, 6)]);
+                self.path(&[(9, 16), (12, 8), (13, 8), (16, 16)]);
+                self.bar(10, 15, 13);
+            }
             Action::Document => {
                 self.page();
                 for y in [7, 10] {

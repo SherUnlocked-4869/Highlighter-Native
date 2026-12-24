@@ -13,6 +13,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 mod batch;
+pub(crate) mod image_translation;
 mod layout;
 mod picture;
 mod reader;

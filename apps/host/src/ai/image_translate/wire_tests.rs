@@ -13,7 +13,13 @@ fn sample() -> String {
     let pixels = [
         255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0,
     ];
-    vision::encode(3, 2, &pixels, [1, 0, 2, 2], &AtomicBool::new(false)).unwrap()
+    let url = vision::encode(3, 2, &pixels, [1, 0, 2, 2], &AtomicBool::new(false), false).unwrap();
+    let preview = [0, 0, 255, 255, 0, 255, 0, 255];
+    assert_eq!(
+        vision::encode(1, 2, &preview, [0, 0, 1, 2], &AtomicBool::new(false), true).unwrap(),
+        url
+    );
+    url
 }
 
 #[test]
