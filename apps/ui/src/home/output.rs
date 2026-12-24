@@ -107,7 +107,9 @@ impl Home {
             Ok(()) => {
                 if kind == Folder::History {
                     // Discard any selection or decoded thumbnails from the old root.
-                    self.shots = (self.page == 6).then(|| cx.new(|cx| shots::Gallery::new(w, cx)));
+                    self.shots_mark = None;
+                    self.shots =
+                        (self.page == 6).then(|| cx.new(|cx| shots::Gallery::new(w, cx, None)));
                     self.message = Some("已切换截图历史目录，原有文件留在原目录");
                 }
                 folder.display(&value, w, cx);

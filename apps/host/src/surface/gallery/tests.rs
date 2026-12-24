@@ -252,6 +252,7 @@ fn same_length_and_mtime_replacement_is_not_the_selected_image() {
     assert!(!indexed.matches_ocr("abc"));
     assert_eq!(replacement.ocr, Ocr::Missing);
     assert!(!original.same_document(&replacement));
+    assert!(!replacement.matches_key(&original.document_key()));
     assert!(original.original().is_none());
     assert!(!original.remove());
     assert_ne!(original.thumbnail_token(), replacement.thumbnail_token());
@@ -406,4 +407,28 @@ fn writer_notifies_only_the_registered_process() {
         register_home(null_mut(), 0);
         DestroyWindow(hwnd);
     }
+}
+
+#[test]
+fn session_bookmark_tracks_versions_and_rejects_replacement_roots() {
+    let first = Sample::new();
+    let orig = first.add(1);
+    let mut catalog = catalog::Catalog::default();
+    let page = catalog.listing(directory(false).unwrap(), false).unwrap();
+    let key = page.items[0].document_key();
+    first.add(2);
+    fs::write(version(&orig, 2), &first.1).unwrap();
+    let next = catalog.listing(directory(false).unwrap(), false).unwrap();
+    assert_eq!(page.directory, next.directory);
+    assert_eq!(next.items.len(), 2);
+    assert!(!next.items[0].matches_key(&key));
+    assert!(next.items[1].matches_key(&key));
+    let restored = catalog.listing(directory(false).unwrap(), true).unwrap();
+    assert_eq!(restored.directory, next.directory);
+    assert!(restored.items[1].matches_key(&key));
+    let second = Sample::new();
+    second.add(1);
+    let other = catalog.listing(directory(false).unwrap(), false).unwrap();
+    assert_ne!(other.directory, next.directory);
+    assert!(!other.items[0].matches_key(&key));
 }

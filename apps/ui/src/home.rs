@@ -197,6 +197,7 @@ struct Home {
     mask: Entity<input::TextInput>,
     double_copy: bool,
     shots: Option<Entity<shots::Gallery>>,
+    shots_mark: Option<shots::Bookmark>,
     keep_shots: bool,
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
@@ -599,6 +600,7 @@ impl Home {
                 highlighter_host::settings::DOUBLE_COPY,
             ),
             shots: None,
+            shots_mark: None,
             keep_shots: gallery::enabled(),
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
@@ -834,10 +836,11 @@ impl Home {
         }
         if page == 6 {
             if self.shots.is_none() {
-                self.shots = Some(cx.new(|cx| shots::Gallery::new(w, cx)));
+                let mark = self.shots_mark.take();
+                self.shots = Some(cx.new(|cx| shots::Gallery::new(w, cx, mark)));
             }
-        } else {
-            self.shots = None;
+        } else if let Some(shots) = self.shots.take() {
+            self.shots_mark = shots.read(cx).bookmark(cx);
         }
         let next = Route(page, tab);
         self.favorite_draft = None;

@@ -483,6 +483,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.sync_query.take() {
+            input::sync_text(&self.query, &text, w, cx);
+        }
         if self.refresh_pending && self.preview.is_none() {
             self.refresh(false, cx);
         }
@@ -774,6 +777,7 @@ impl Render for Gallery {
             .when(self.rows.len() > self.loaded, |v| {
                 v.child(
                     button("more-shots", "加载更多").on_click(cx.listener(|this, _, _, cx| {
+                        this.position = None;
                         this.changed_from = this.loaded;
                         this.changed.start(cx);
                         this.loaded += PAGE;

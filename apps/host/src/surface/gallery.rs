@@ -325,17 +325,62 @@ pub(crate) fn managed_capture(name: &str) -> bool {
     stem.strip_prefix("HN1-").and_then(parse_id).is_some()
 }
 
+/// Stable across a new file, timestamp change or watcher rebuild. The
+/// namespace distinguishes a newly initialized custom folder on the same disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryId {
+    volume: u32,
+    index: u64,
+    namespace: String,
+}
+
+#[derive(Clone)]
+pub struct DocumentKey {
+    id: String,
+    base: Identity,
+    head: Identity,
+    version: u32,
+}
+
+impl Item {
+    /// A bookmark never retains a path, version list, image, or file handle.
+    pub fn document_key(&self) -> DocumentKey {
+        DocumentKey {
+            id: self.document_id().to_owned(),
+            base: self.previous.first().unwrap_or(self).file,
+            head: self.file,
+            version: self.version,
+        }
+    }
+
+    pub fn matches_key(&self, key: &DocumentKey) -> bool {
+        self.document_id() == key.id
+            && self.previous.first().unwrap_or(self).file == key.base
+            && (self.version != key.version || self.file == key.head)
+    }
+}
+
+#[derive(Default)]
+pub struct Listing {
+    pub directory: Option<DirectoryId>,
+    pub items: Vec<Item>,
+}
+
 pub fn list() -> Result<Vec<Item>, &'static str> {
     list_with_refresh(false)
 }
 pub fn list_with_refresh(force: bool) -> Result<Vec<Item>, &'static str> {
+    listing(force).map(|page| page.items)
+}
+
+pub fn listing(force: bool) -> Result<Listing, &'static str> {
     let dir = match directory(false) {
         Ok(dir) => dir,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Listing::default()),
         Err(_) => return Err("无法读取截图历史目录"),
     };
-    match catalog::list(dir, force) {
-        Ok(items) => Ok(items),
+    match catalog::listing(dir, force) {
+        Ok(page) => Ok(page),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("截图历史目录已切换，请刷新"),
         Err(_) => Err("无法读取截图历史目录"),
     }

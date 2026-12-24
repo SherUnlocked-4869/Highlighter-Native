@@ -12,11 +12,13 @@ use std::{
     sync::Arc,
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+mod bookmark;
 mod index;
 mod peek;
 mod thumbnails;
 mod view;
 mod viewer;
+pub(super) use bookmark::Bookmark;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
 type Field = Entity<input::TextInput>;
@@ -49,6 +51,10 @@ struct Preview {
     scroll_dpi: std::cell::Cell<f32>,
 }
 pub(super) struct Gallery {
+    directory: Option<gallery::DirectoryId>,
+    resume: Option<Bookmark>,
+    position: Option<bookmark::Position>,
+    sync_query: Option<String>,
     items: Vec<Item>,
     rows: Vec<usize>,
     changed: motion::Pulse,
@@ -116,7 +122,7 @@ fn decode(item: &Item) -> Result<image::RgbaImage, &'static str> {
 }
 
 impl Gallery {
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, resume: Option<Bookmark>) -> Self {
         let query = input::field(
             cx,
             w,
@@ -129,6 +135,8 @@ impl Gallery {
         cx.observe(&query, |this, field, cx| {
             let field = field.read(cx);
             if field.composing() {
+                this.resume = None;
+                this.position = None;
                 return;
             }
             let text = field.query().trim().to_lowercase();
@@ -175,7 +183,17 @@ impl Gallery {
             this.clear_preview(None, cx);
         })
         .detach();
+        let list = ListState::new(0, ListAlignment::Top, px(50.));
+        let owner = cx.weak_entity();
+        list.set_scroll_handler(move |_, _, cx| {
+            // A late OCR match must never move the list after a manual scroll.
+            let _ = owner.update(cx, |this, _| this.position = None);
+        });
         let mut result = Self {
+            directory: None,
+            resume,
+            position: None,
+            sync_query: None,
             items: vec![],
             rows: vec![],
             changed: Default::default(),
@@ -184,7 +202,7 @@ impl Gallery {
             departing: None,
             loaded: PAGE,
             cols: 1,
-            list: ListState::new(0, ListAlignment::Top, px(50.)),
+            list,
             selected: HashSet::new(),
             query,
             search: String::new(),
@@ -244,7 +262,7 @@ impl Gallery {
             }
             let (result, warning, disabled) = cx
                 .background_spawn(async move {
-                    let result = gallery::list_with_refresh(force);
+                    let result = gallery::listing(force);
                     let warning = result.is_ok().then(gallery::take_warning).flatten();
                     (result, warning, gallery::index_access().err())
                 })
@@ -260,9 +278,10 @@ impl Gallery {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 let removed = this.departing.take();
-                this.index.disabled = disabled;
                 match result {
-                    Ok(items) => {
+                    Ok(gallery::Listing { directory, items }) => {
+                        this.restore_filters(directory);
+                        this.index.disabled = disabled;
                         let previous: HashMap<_, _> = this.items.iter()
                             .map(|i| (i.document_id(), i)).collect();
                         let documents: HashSet<_> = items.iter()
@@ -288,6 +307,7 @@ impl Gallery {
                         }
                     }
                     Err(e) => {
+                        this.index.disabled = disabled;
                         if let Some((token, _)) = removed {
                             this.forget_removed(&HashSet::from([token]), cx);
                         }
@@ -307,6 +327,8 @@ impl Gallery {
 
     fn filter_items(&mut self, reset: bool) {
         if reset {
+            self.resume = None;
+            self.position = None;
             self.loaded = PAGE;
             self.selected.clear();
             self.tag = None;
@@ -340,7 +362,7 @@ impl Gallery {
             .map(|(i, _)| i)
             .collect();
         self.thumbs.pause();
-        self.layout(!reset);
+        self.resume_layout(!reset);
     }
     fn shown(&self) -> &[usize] {
         &self.rows[..self.rows.len().min(self.loaded)]
@@ -438,6 +460,7 @@ impl Gallery {
         let Some(i) = self.items.iter().position(|item| item.id() == id) else {
             return;
         };
+        self.position = None;
         let item = self.items[i].clone();
         self.message.clear();
         match action {

@@ -30,8 +30,8 @@ fn current() -> std::sync::MutexGuard<'static, Catalog> {
     })
 }
 
-pub(super) fn list(dir: Folder, force: bool) -> io::Result<Vec<Item>> {
-    current().list(dir, force)
+pub(super) fn listing(dir: Folder, force: bool) -> io::Result<Listing> {
+    current().listing(dir, force)
 }
 
 pub(super) fn published(dir: Folder, path: &Path, protect: Option<&str>) -> io::Result<()> {
@@ -39,15 +39,29 @@ pub(super) fn published(dir: Folder, path: &Path, protect: Option<&str>) -> io::
 }
 
 impl Catalog {
+    #[cfg(test)]
     pub(super) fn list(&mut self, dir: Folder, force: bool) -> io::Result<Vec<Item>> {
+        self.listing(dir, force).map(|page| page.items)
+    }
+
+    pub(super) fn listing(&mut self, dir: Folder, force: bool) -> io::Result<Listing> {
         let view = self.refresh(dir, true, force, None)?;
+        // Capture the identity under the same catalog lock as the items.
+        let directory = Some(DirectoryId {
+            volume: view.root.volume,
+            index: view.root.index,
+            namespace: view.dir.prefix.clone(),
+        });
         let rows: Vec<_> = view.items.values().rev().cloned().collect();
         // An external restore may exceed the product's normal capacity.
         // Keep all documents visible, but don't retain an unbounded cache.
         if rows.len() > 1000 || rows.iter().map(Item::version_count).sum::<usize>() > 20_000 {
             self.0 = None;
         }
-        Ok(rows)
+        Ok(Listing {
+            directory,
+            items: rows,
+        })
     }
 
     pub(super) fn retain(
