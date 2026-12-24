@@ -12,6 +12,7 @@ pub(super) struct CaptureForm {
     shutter: bool,
     cursor: bool,
     auto_save: bool,
+    simple_toolbar: bool,
     serial: bool,
     privacy: PrivacyRules,
     pin_step: u32,
@@ -53,6 +54,7 @@ impl CaptureForm {
             shutter: prefs::enabled(prefs::SHUTTER),
             cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
+            simple_toolbar: prefs::enabled(prefs::SIMPLE_TOOLBAR),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
             privacy: PrivacyRules::load(),
             pin_step: prefs::pin_zoom_step(),
@@ -153,6 +155,8 @@ impl Home {
                                 let cmd = if next { HIDE_HOME_ON } else { HIDE_HOME_OFF };
                                 return home.send(cmd, w, cx);
                             }
+                            "精简截图工具栏" => prefs::set(prefs::SIMPLE_TOOLBAR, next)
+                                .then(|| home.capture_form.simple_toolbar = next),
                             "截图工具栏显示取色" => return home.send(SHOW_PICKER, w, cx),
                             "序号跨截图保留" => prefs::set(prefs::KEEP_SERIAL, next)
                                 .then(|| home.capture_form.serial = next),
@@ -206,6 +210,12 @@ impl Home {
                     cx,
                 ))
                 .child(toggle("双击复制截图", "", self.double_copy, false))
+                .child(toggle(
+                    "精简截图工具栏",
+                    "保留常用标注、识字和输出。其余操作从「更多」进入，下次截图生效。",
+                    self.capture_form.simple_toolbar,
+                    false,
+                ))
                 .child(toggle(
                     "截图工具栏显示取色",
                     "在选区工具栏中显示取色工具。",

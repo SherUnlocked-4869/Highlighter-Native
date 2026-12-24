@@ -95,3 +95,111 @@ fn themed_buttons_use_rgb_without_tinting_the_stroke_or_export() {
         assert_eq!(c.editor.toolbar_theme.side, if compact { 30 } else { 34 });
     }
 }
+
+#[test]
+fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
+    let mut c = canvas();
+    let mut seen = 0;
+    for (w, h) in [(320, 100), (320, 160), (480, 250), (720, 480), (1366, 768)] {
+        c.screen = Area {
+            x: -w,
+            y: -100,
+            w,
+            h,
+        };
+        c.selection = Area {
+            x: 20,
+            y: 10,
+            w: w - 30,
+            h: h / 2,
+        };
+        for dpi in [96, 120, 144, 192] {
+            c.editor.strip_dpi = dpi;
+            for compact in [false, true] {
+                c.editor.toolbar_theme =
+                    ToolbarTheme::new(Tones::resolve(compact, 0x155fb0), 13, compact);
+                for picker in [false, true] {
+                    c.editor.show_picker = picker;
+                    for tool in [
+                        Tool::Select,
+                        Tool::Box,
+                        Tool::Arrow,
+                        Tool::Text,
+                        Tool::Highlight,
+                        Tool::Pen,
+                    ] {
+                        c.editor.tool = tool;
+                        c.editor.simple_toolbar = false;
+                        let full = c.strip();
+                        c.editor.simple_toolbar = true;
+                        let layout = c.strip();
+                        assert!(!Rc::ptr_eq(&full, &layout));
+                        let available = |layout: &Strip| {
+                            let mut items = layout.items.iter().map(|e| e.0).collect::<Vec<_>>();
+                            items.extend(layout.overflow.iter().map(|e| e.0));
+                            items
+                        };
+                        let normal = available(&full);
+                        let simple = available(&layout);
+                        assert_eq!(simple.len(), normal.len());
+                        for action in normal {
+                            assert_eq!(simple.iter().filter(|&&a| a == action).count(), 1);
+                        }
+                        assert_eq!(simple.contains(&Action::Sample), picker);
+                        let rect = |action| layout.items.iter().find(|e| e.0 == action).unwrap().2;
+                        for action in [Action::More, Action::Copy, Action::Close] {
+                            let r = rect(action);
+                            assert!(
+                                c.button(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+                                    == Some(action)
+                            );
+                        }
+                        let anchor = c.style_anchor().unwrap();
+                        let more = rect(Action::More);
+                        assert_eq!((anchor.left, anchor.top), (more.left, more.top));
+                        if w == 1366 {
+                            let visible: Vec<_> = layout
+                                .items
+                                .iter()
+                                .map(|e| e.0)
+                                .filter(|a| !matches!(a, Action::Param(_)))
+                                .collect();
+                            let expected = SIMPLE_TOOLS
+                                .into_iter()
+                                .chain([Action::More])
+                                .chain(SIMPLE_OUTPUT);
+                            assert!(visible.into_iter().eq(expected));
+                        }
+                        for (i, &(action, label, r)) in layout.items.iter().enumerate() {
+                            assert!(
+                                r.left >= 0 && r.right <= w && r.top >= 0 && r.bottom <= h,
+                                "{label} {w}x{h}@{dpi}"
+                            );
+                            assert!(
+                                c.button(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+                                    == Some(action),
+                                "{label}"
+                            );
+                            for (_, _, other) in &layout.items[..i] {
+                                assert!(
+                                    r.left >= other.right
+                                        || r.right <= other.left
+                                        || r.top >= other.bottom
+                                        || r.bottom <= other.top
+                                );
+                            }
+                        }
+                        let toggle = c.history_bounds()[0].unwrap();
+                        assert!(
+                            c.button((toggle.x + 1, toggle.y + 1)) == Some(Action::SkipHistory)
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 480);
+    c.editor.new_selection();
+    assert!(c.editor.simple_toolbar);
+}

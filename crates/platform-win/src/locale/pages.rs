@@ -34,6 +34,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "截图快门音" => ("Capture shutter sound", "截圖快門音"),
         "截图带光标" => ("Include the cursor in captures", "截圖含游標"),
         "截图时隐藏主界面" => ("Hide the main window while capturing", "截圖時隱藏主介面"),
+        "精简截图工具栏" => ("Simplified capture toolbar", "精簡截圖工具列"),
+        "保留常用标注、识字和输出。其余操作从「更多」进入，下次截图生效。" => ("Keep frequent annotations, OCR and output on the bar. Other actions move to More on the next capture.", "保留常用標註、識字與輸出。其餘操作從「更多」進入，下次截圖生效。"),
         "截图工具栏显示取色" => ("Show color picker on capture toolbar", "截圖工具列顯示取色"),
         "序号跨截图保留" => ("Keep the serial across captures", "序號跨截圖保留"),
         "点击截图工具栏的「一键隐私涂抹」时，用本地 OCR 识别并遮挡所选信息。分享前请检查有无遗漏或误遮。" => ("Choose “Redact private data” on the capture toolbar to find and cover the selected types with local OCR. Check for missed or incorrect redactions before sharing.", "按一下截圖工具列的「一鍵隱私塗抹」時，使用本機 OCR 辨識並遮擋所選資訊。分享前請檢查有無遺漏或誤遮。"),

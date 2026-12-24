@@ -40,6 +40,7 @@ pub const OCR: Switch = Switch("EnableOcr", true);
 pub const TRANSLATION: Switch = Switch("EnableTranslation", true);
 pub const AI: Switch = Switch("EnableAi", true);
 pub const DOUBLE_COPY: Switch = Switch("DoubleClickCopy", true);
+pub const SIMPLE_TOOLBAR: Switch = Switch("SimpleScreenshotToolbar", false);
 pub const SHUTTER: Switch = Switch("ShutterSound", true);
 pub const CAPTURE_CURSOR: Switch = Switch("CaptureCursor", false);
 pub const AUTO_SAVE_COPY: Switch = Switch("AutoSaveOnCopy", false);

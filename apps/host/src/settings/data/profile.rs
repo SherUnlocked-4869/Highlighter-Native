@@ -40,6 +40,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         AI.0,
         TRANSLATION.0,
         DOUBLE_COPY.0,
+        SIMPLE_TOOLBAR.0,
         COMPACT.0,
         SHUTTER.0,
         CAPTURE_CURSOR.0,
@@ -114,7 +115,7 @@ pub(super) fn valid(values: &Profile) -> bool {
                         })
                     } else if name == favorites::KEY {
                         favorites::Favorites::decode(v).is_some()
-                    } else if name == TRAY_INSTANT.0 {
+                    } else if name == TRAY_INSTANT.0 || name == SIMPLE_TOOLBAR.0 {
                         <[u8; 4]>::try_from(v.as_slice())
                             .is_ok_and(|bytes| u32::from_le_bytes(bytes) <= 1)
                     } else if name == PrivacyRules::KEY {

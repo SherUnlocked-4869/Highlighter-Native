@@ -48,6 +48,14 @@ const OUTPUT: &[(Action, &str)] = &[
     (Action::Copy, "复制"),
     (Action::Close, "关闭"),
 ];
+// Keep the actual labels in TOOLS and OUTPUT so hover, hit testing and
+// menu items cannot diverge between layouts.
+const SIMPLE_TOOLS: [Action; 7] = [
+    Action::Pick(Tool::Select), Action::Pick(Tool::Box), Action::Pick(Tool::Arrow),
+    Action::Pick(Tool::Text), Action::Pick(Tool::Mask), Action::Undo, Action::Ocr,
+];
+const SIMPLE_OUTPUT: [Action; 4] = [Action::Pin, Action::Save, Action::Copy, Action::Close];
+
 const EDGE: i32 = 6;
 const GAP: i32 = 2;
 const DIVIDER: i32 = 10;
@@ -107,7 +115,7 @@ fn separator(a: Action) -> bool {
 }
 
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, Tool, i32, i32),
+    key: (Area, Area, bool, Tool, i32, i32, bool),
     layout: Rc<Strip>,
 }
 
@@ -143,15 +151,28 @@ fn output_width(rows: usize, side: i32) -> i32 {
     columns * (side + GAP) - GAP + DIVIDER
 }
 
-fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32) -> Strip {
+fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: bool) -> Strip {
     let available = (screen.w - HORIZONTAL_INSET).max(side);
     let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (side + GAP)).max(1) as usize;
-    let mut tools = TOOLS
-        .iter()
-        .copied()
-        .filter(|(a, _)| picker || *a != Action::Sample)
-        .collect::<Vec<_>>();
     let mut overflow = Vec::new();
+    let simple_output;
+    let output;
+    let mut tools;
+    if simple {
+        let direct = |action: &Action| {
+            TOOLS.iter().chain(OUTPUT).find(|(a, _)| a == action).copied()
+        };
+        tools = SIMPLE_TOOLS.iter().filter_map(direct).collect::<Vec<_>>();
+        simple_output = SIMPLE_OUTPUT.iter().filter_map(direct).collect::<Vec<_>>();
+        output = simple_output.as_slice();
+        overflow.extend(TOOLS.iter().chain(OUTPUT).copied().filter(|(a, _)| {
+            (picker || *a != Action::Sample)
+                && !SIMPLE_TOOLS.contains(a) && !SIMPLE_OUTPUT.contains(a)
+        }));
+    } else {
+        tools = TOOLS.iter().copied().filter(|(a, _)| picker || *a != Action::Sample).collect();
+        output = OUTPUT;
+    }
     let groups = groups(tool);
     let mut options = Vec::new();
     let mut separators = Vec::new();
@@ -228,8 +249,8 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32) -> Strip
     };
     // When a single row is just too wide, break between the editing and
     // capture groups instead of leaving a few output commands on their own.
-    let full_width = (tools.len() + 1 + OUTPUT.len()) as i32 * step - GAP + 4 * DIVIDER;
-    let balance = limit >= 2 && full_width > available;
+    let full_width = (tools.len() + 1 + output.len()) as i32 * step - GAP + 4 * DIVIDER;
+    let balance = !simple && limit >= 2 && full_width > available;
     let mut items = Vec::new();
     let mut dividers = Vec::new();
     let (mut width, rows) = loop {
@@ -239,7 +260,7 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32) -> Strip
         for &(action, label) in tools
             .iter()
             .chain(std::iter::once(&(Action::More, "更多")))
-            .chain(OUTPUT)
+            .chain(output)
         {
             let sep = left > 0 && (separator(action) || (!picker && action == Action::Palette));
             if (balance && row == 0 && action == Action::Long)
@@ -757,6 +778,7 @@ impl Canvas {
             tool,
             dpi,
             self.toolbar_side(),
+            self.editor.simple_toolbar,
         );
         let mut cache = self.editor.strip_cache.borrow_mut();
         if let Some(entry) = cache.as_ref().filter(|entry| entry.key == key) {
@@ -770,7 +792,7 @@ impl Canvas {
             w: r.w * 96 / dpi,
             h: r.h * 96 / dpi,
         };
-        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool, key.5);
+        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool, key.5, key.6);
         let px = |v: i32| (v * dpi + 48) / 96;
         for rect in layout
             .items
@@ -851,11 +873,9 @@ impl Canvas {
             .map(|_| IDC_ARROW)
     }
     pub(in crate::surface) fn style_anchor(&self) -> Option<RECT> {
-        self.strip()
-            .items
-            .iter()
-            .copied()
-            .find_map(|(a, _, r)| (a == Action::OutputStyle).then_some(r))
+        let layout = self.strip();
+        let find = |action| layout.items.iter().find_map(|&(a, _, r)| (a == action).then_some(r));
+        find(Action::OutputStyle).or_else(|| find(Action::More))
     }
     pub(in crate::surface) fn button(&self, (x, y): Pt) -> Option<Action> {
         if self.pinned {
