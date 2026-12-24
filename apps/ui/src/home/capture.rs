@@ -131,7 +131,7 @@ impl Home {
         match self.tab {
             1 => return container.child(self.module_row(0, cx)).child(self.ocr_settings(cx)),
             2 => return container.child(self.pin_settings(cx))
-                .child(note("在单张贴图的右键菜单开启点击穿透。按 Ctrl+Shift+F10 可让全部贴图退出穿透。")),
+                .child(note("右键贴图开启穿透。在托盘菜单中指向编号可定位，单击恢复该贴图。按 Ctrl+Shift+F10 恢复全部。")),
             _ => {}
         }
         let direction = self.direction(cx);

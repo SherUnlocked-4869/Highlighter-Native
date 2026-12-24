@@ -2,6 +2,7 @@
 use super::*;
 mod badge;
 mod frame;
+pub(crate) mod locate;
 pub(super) mod recovery;
 pub(super) use badge::move_badge;
 pub(super) use frame::{paint_frame, shape};
@@ -42,6 +43,7 @@ pub(super) fn interactive_id(hwnd: HWND) -> Option<u64> {
 // A hidden original may belong to the re-annotation editor or the clipboard
 // hand-off. Only bring back windows this command actually hid.
 pub(crate) fn toggle_pins(host: HWND) {
+    locate::end();
     let pins = CANVASES.with_borrow(|all| {
         all.iter()
             .filter_map(|(&hwnd, c)| {
@@ -471,6 +473,7 @@ fn style(hwnd: HWND, transparent: bool) -> bool {
 }
 
 pub(super) fn change(hwnd: HWND, request: Request) {
+    locate::detach(hwnd, false);
     let before = CANVASES.with_borrow_mut(|all| {
         let pin = all.get_mut(&hwnd)?;
         (pin.pinned && pin.pass != Mode::Changing)

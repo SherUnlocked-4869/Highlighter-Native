@@ -20,7 +20,7 @@ pub(crate) mod overlap;
 mod pin;
 pub(super) use ocr::{READY as OCR_READY, complete as complete_ocr};
 pub(super) use pin::{
-    RECOVER as PIN_RECOVER,
+    RECOVER as PIN_RECOVER, locate,
     recovery::{active as recovery_active, recover_all, recover_one, through_pins},
     toggle_pins,
 };
@@ -250,6 +250,9 @@ impl Canvas {
     // after the source, dimming, redactions and controls have all been drawn.
     fn paint_layers(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) -> Option<&'static str> {
         let notice = self.paint_canvas(hwnd, dc, dirty);
+        if self.pinned && self.pass == pin::Mode::Through {
+            locate::paint(hwnd, dc, self);
+        }
         if let Some(panel) = &mut self.editor.palette {
             panel.paint(dc, &self.editor.toolbar_theme);
         }
@@ -1730,6 +1733,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 export::detach(hwnd);
                 convert::detach(hwnd);
                 pin::recovery::release(hwnd, true);
+                locate::detach(hwnd, true);
                 reannotate::detach(hwnd);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),

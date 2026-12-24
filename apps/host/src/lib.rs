@@ -325,14 +325,14 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                     "Pin #{id}  ·  {w} × {h}    Exit click-through",
                     "貼圖 #{id}  ·  {w} × {h}    結束穿透"
                 ));
-                AppendMenuW(m, MF_STRING, 1000 + index, label.as_ptr()) != 0
+                AppendMenuW(m, MF_STRING, surface::locate::FIRST + index, label.as_ptr()) != 0
             })
             && (!surface::recovery_active(hwnd)
                 || AppendMenuW(
                     m,
                     MF_STRING,
                     RECOVER_PINS,
-                    caption("退出全部贴图穿透").as_ptr(),
+                    wide(&format!("{}\tCtrl+Shift+F10", locale::tr("退出全部贴图穿透"))).as_ptr(),
                 ) != 0)
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
@@ -400,6 +400,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             let (point, alignment) = tray::menu_position(point);
             previous = tools::Foreground::current();
             SetForegroundWindow(hwnd);
+            surface::locate::begin(m, &pins);
             action = TrackPopupMenu(
                 m,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_WORKAREA | alignment,
@@ -409,6 +410,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 hwnd,
                 std::ptr::null(),
             );
+            surface::locate::end();
             PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         DestroyMenu(m);
@@ -433,8 +435,8 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
             STOP_PROXY => proxy::from_host(proxy::Action::Stop),
-            n if n >= 1000 => {
-                if let Some(&(id, pin, _, _)) = pins.get(n - 1000) {
+            n if n >= surface::locate::FIRST => {
+                if let Some(&(id, pin, _, _)) = pins.get(n - surface::locate::FIRST) {
                     surface::recover_one(hwnd, pin, id);
                 }
             }
@@ -506,6 +508,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         .unwrap_or_else(std::process::id) as _
                 });
             }
+            WM_MENUSELECT => surface::locate::select(wp, lp),
             TRAY => return tray::event(hwnd, wp, lp),
             WM_TIMER if wp == tray::TIMER => tray::fire(hwnd),
             REOPEN if wp == home::OPEN_MODELS => {

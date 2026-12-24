@@ -71,7 +71,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "文件与输出" => ("Files & output", "檔案與輸出"),
         "标注与水印" => ("Annotations & watermark", "標註與浮水印"),
         "历史" => ("History", "歷史記錄"),
-        "在单张贴图的右键菜单开启点击穿透。按 Ctrl+Shift+F10 可让全部贴图退出穿透。" => ("Right-click a pin to enable click-through. Press Ctrl+Shift+F10 to exit click-through for all pins.", "在單張貼圖的右鍵選單開啟點擊穿透。按 Ctrl+Shift+F10 可讓所有貼圖結束穿透。"),
+        "右键贴图开启穿透。在托盘菜单中指向编号可定位，单击恢复该贴图。按 Ctrl+Shift+F10 恢复全部。" => ("Right-click a pin to enable click-through. Highlight its number in the tray menu to locate it or click to restore it. Ctrl+Shift+F10 restores all.", "右鍵貼圖開啟穿透。在系統匣選單中指向編號可定位，按一下還原該貼圖。按 Ctrl+Shift+F10 還原全部。"),
         "启用文字识别" => ("Enable text recognition", "啟用文字辨識"),
         "启用翻译" => ("Enable translation", "啟用翻譯"),
         "启用 AI" => ("Enable AI", "啟用 AI"),
