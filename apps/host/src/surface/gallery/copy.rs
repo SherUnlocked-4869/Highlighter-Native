@@ -90,7 +90,7 @@ impl Writes {
         match thread::Builder::new()
             .name("capture-write".into())
             .spawn(move || match &frame {
-                Frame::Image(image) => plan.write(image.frame(), image.alpha, false),
+                Frame::Image(image) => plan.write(image.frame(), image.alpha(), false),
                 Frame::Bytes(w, h, b, top) => plan.write((*w, *h, b), false, *top),
             }) {
             Ok(job) => pending.push((bytes, job)),

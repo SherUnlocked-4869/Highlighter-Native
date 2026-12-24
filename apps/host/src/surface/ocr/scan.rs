@@ -146,7 +146,7 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
             }
             let source = CANVASES.with_borrow(|all| Snapshot::region(all.get(&hwnd)?, rect?));
             if let Some(image) = source {
-                launch(hwnd, id, image, false, false, rect, None);
+                launch(hwnd, id, image.into(), false, false, rect, None);
             } else {
                 notice(hwnd, "请框选大小合适的文字区域");
             }

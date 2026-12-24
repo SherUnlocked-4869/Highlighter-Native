@@ -219,6 +219,18 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn flat_pin(&self) -> bool {
+        self.items.is_empty()
+            && self.watermark.is_none()
+            && !self.output.enabled
+            && !self.whiteboard
+            && !self.composing
+            && !self.busy()
+            && self.pointer.is_none()
+            && self.reedit.is_none()
+            && self.document.is_none()
+    }
+
     pub fn can_restore_objects(&self) -> bool {
         self.items.len() + usize::from(self.watermark.is_some()) <= 2000
             && !self

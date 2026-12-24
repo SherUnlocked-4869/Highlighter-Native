@@ -157,7 +157,7 @@ pub(crate) fn run(host: HWND, cmd: usize, anchor: Option<POINT>, focus: HWND) {
                 if let Err(e) = data.copy_capture(host, prior, || unsafe { IsWindow(host) != 0 }) {
                     crate::tools::surface_notice(e);
                 } else {
-                    plan.submit(gallery::Frame::Image(frame));
+                    plan.submit(gallery::Frame::Image(frame.into()));
                 }
             }
         }

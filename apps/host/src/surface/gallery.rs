@@ -645,7 +645,7 @@ pub(super) fn saved(
 }
 
 pub(super) enum Frame {
-    Image(Snapshot),
+    Image(super::pin_snapshot::Input),
     Bytes(u32, u32, Vec<u8>, bool),
 }
 impl Frame {

@@ -462,7 +462,7 @@ pub(super) fn history_text(
     Ok(text)
 }
 
-fn recognize(image: Snapshot, cancel: &AtomicBool) -> Answer {
+fn recognize(image: pin_snapshot::Input, cancel: &AtomicBool) -> Answer {
     let (w, h, bytes) = image.frame();
     let source = Image::bgra(w, h, bytes, true, [0, 0, w, h], cancel)?;
     drop(image);
@@ -548,7 +548,12 @@ pub(super) fn retry_failed(hwnd: HWND) {
 
 // Only a new capture may request automatic clipboard output. Reopening OCR
 // on an existing pin, rescanning or switching views must never dismiss it.
-pub(super) fn run_capture(hwnd: HWND, prior: (u32, HWND), private: bool) {
+pub(super) fn run_capture(
+    hwnd: HWND,
+    prior: (u32, HWND),
+    private: bool,
+    initial: Option<pin_snapshot::Initial>,
+) {
     use crate::settings::AfterOcr;
     let mode = AfterOcr::load();
     let after = (mode != AfterOcr::Show).then_some(AutoCopy {
@@ -556,14 +561,19 @@ pub(super) fn run_capture(hwnd: HWND, prior: (u32, HWND), private: bool) {
         private,
         close: mode == AfterOcr::CopyClose,
     });
-    start(hwnd, Action::Ocr, after);
+    start(hwnd, Action::Ocr, after, initial);
 }
 
 pub(super) fn run(hwnd: HWND, action: Action) {
-    start(hwnd, action, None);
+    start(hwnd, action, None, None);
 }
 
-fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
+fn start(
+    hwnd: HWND,
+    action: Action,
+    after: Option<AutoCopy>,
+    initial: Option<pin_snapshot::Initial>,
+) {
     let translate = action == Action::Translate;
     if !permit(hwnd, translate) {
         return;
@@ -621,7 +631,13 @@ fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
     }
     // Snapshot already bounds the original DIB. The worker reduces the
     // recognition buffer to at most 3000 x 3000, even on larger monitors.
-    let image = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::render));
+    let image = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        match initial {
+            Some(first) => first.resolve(c),
+            None => Snapshot::render(c).map(Into::into),
+        }
+    });
     let Some(image) = image else {
         return notice(hwnd, "无法生成识字图片");
     };
@@ -631,7 +647,7 @@ fn start(hwnd: HWND, action: Action, after: Option<AutoCopy>) {
 fn launch(
     hwnd: HWND,
     id: u64,
-    image: Snapshot,
+    image: pin_snapshot::Input,
     translate: bool,
     annotate: bool,
     region: Option<Area>,

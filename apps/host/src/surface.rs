@@ -18,6 +18,7 @@ mod output_style;
 #[cfg(feature = "session-probe")]
 pub(crate) mod overlap;
 mod pin;
+mod pin_snapshot;
 pub(super) use ocr::{READY as OCR_READY, complete as complete_ocr};
 pub(super) use pin::{
     RECOVER as PIN_RECOVER, locate,
@@ -792,7 +793,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                             }
                             let image = Snapshot::finished(c)?;
                             let packed = dib::Packed::pack_ref(&image)?;
-                            write = Some((plan, gallery::Frame::Image(image)));
+                            write = Some((plan, gallery::Frame::Image(image.into())));
                             Some(packed)
                         })
                         .ok_or("未复制，无法生成图片")
@@ -938,12 +939,20 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     }
                     pin::change(hwnd, pin::Request::Place(area));
+                    let mut first_ocr = None;
                     if !skip
                         && action != Action::LivePin
                         && gallery::enabled()
-                        && let Some(image) =
-                            CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::finished))
+                        && let Some((image, initial)) = CANVASES.with_borrow(|all| {
+                            pin_snapshot::archive(
+                                all.get(&hwnd)?,
+                                action,
+                                source,
+                                revision.is_some(),
+                            )
+                        })
                     {
+                        first_ocr = initial;
                         gallery::Writes::history(source)
                             .with_revision(revision)
                             .submit(gallery::Frame::Image(image));
@@ -959,7 +968,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         InvalidateRect(hwnd, null_mut(), 0);
                         UpdateWindow(hwnd);
                         if action == Action::Ocr && !history_edit {
-                            ocr::run_capture(hwnd, prior, private_copy);
+                            ocr::run_capture(hwnd, prior, private_copy, first_ocr);
                         } else {
                             ocr::run(hwnd, action);
                         }
