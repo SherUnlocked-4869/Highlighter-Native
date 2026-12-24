@@ -84,6 +84,7 @@ impl Source {
 pub(super) struct Region {
     pub(super) source: usize,
     pub(super) rect: Rect,
+    pub(super) automatic: bool,
 }
 
 impl Document {
@@ -115,10 +116,7 @@ impl Document {
                 height,
                 pixels: Arc::new(pixels),
             });
-            self.regions.push(Region {
-                source,
-                rect: [0, 0, width, height],
-            });
+            self.regions.push(Region::full(source, [0, 0, width, height]));
             self.set_region(self.regions.len() - 1, cx);
             self.scroll.scroll_to_bottom();
             self.show_result = false;
@@ -178,7 +176,7 @@ impl Document {
     }
 
     pub(super) fn set_region(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(&Region { source, rect }) = self.regions.get(index) else {
+        let Some(&Region { source, rect, .. }) = self.regions.get(index) else {
             return;
         };
         self.region = index;

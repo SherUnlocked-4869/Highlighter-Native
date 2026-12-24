@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum Draw {
-    Region,
+    Region(regions::Crop),
     Replace(usize),
     Insert(usize),
 }
@@ -204,33 +204,24 @@ impl Document {
         cx.notify();
         if self.review {
             self.draft = None;
-            let new = self.draw.take().is_some();
-            let image = &self.sources[self.source];
-            if width < 8 || height < 8 || width * 100 < image.width || height * 100 < image.height {
-                self.status = "选区太小，请重新框选".into();
-                return;
-            }
-            let next = Region {
-                source: self.source,
-                rect: r,
+            let action = match self.draw {
+                Some(Draw::Region(action)) => action,
+                None => regions::Crop::Adjust(self.region),
+                _ => return,
             };
-            if self
-                .regions
-                .iter()
-                .enumerate()
-                .any(|(i, region)| (new || i != self.region) && *region == next)
-            {
-                self.status = "该源图已有相同选区".into();
-                return;
-            }
-            self.status.clear();
-            if new && self.regions.len() < MAX_REGIONS {
-                self.region = self.regions.len();
-                self.regions.push(next);
-                self.scroll.scroll_to_bottom();
-                self.show_result = true;
-            } else if !new && let Some(region) = self.regions.get_mut(self.region) {
-                *region = next;
+            let full = self.full();
+            let previous = self.regions.len();
+            match regions::crop(&mut self.regions, self.source, full, r, action) {
+                Ok(index) => {
+                    self.draw = None;
+                    self.region = index;
+                    self.status.clear();
+                    if index == previous {
+                        self.scroll.scroll_to_bottom();
+                    }
+                    self.show_result = true;
+                }
+                Err(reason) => self.status = reason.into(),
             }
             return;
         }

@@ -3,6 +3,7 @@
 mod export;
 mod formula;
 mod local;
+mod regions;
 mod results;
 mod sources;
 mod stage;
@@ -174,10 +175,7 @@ impl Document {
             list: ListState::new(0, ListAlignment::Top, px(140.)),
             picture_cache: VecDeque::new(),
             review: true,
-            regions: vec![Region {
-                source: 0,
-                rect: full,
-            }],
+            regions: vec![Region::full(0, full)],
             region: 0,
             selected: None,
             draw: None,
@@ -264,7 +262,7 @@ impl Document {
         self.active = Some(index);
         self.status.clear();
         cx.notify();
-        let Region { source, rect } = self.regions[index];
+        let Region { source, rect, .. } = self.regions[index];
         let Source {
             width,
             height,
@@ -381,20 +379,54 @@ impl Document {
         cx.notify();
     }
 
+    fn scope(&self) -> String {
+        let whole = self.regions.iter()
+            .filter(|r| r.rect == self.sources[r.source].full()).count();
+        let local = self.regions.len() - whole;
+        tr_format!(
+            "整图 {whole} 张 · 局部 {local} 块",
+            "{whole} full images · {local} crops",
+            "整圖 {whole} 張 · 局部 {local} 塊"
+        )
+    }
+
+    fn crop_button(&self, keep: bool, label: &'static str, enabled: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let source = self.source;
+        button(if keep { "doc-append" } else { "doc-add" }, label, enabled)
+            .when(enabled, |b| b.on_click(cx.listener(move |this, _, w, cx| {
+                let auto = regions::automatic(&this.regions, source).is_some();
+                if !this.review || this.source != source || (keep && !auto)
+                    || (this.regions.len() >= MAX_REGIONS && (keep || !auto))
+                {
+                    return;
+                }
+                this.stop_draw();
+                this.status.clear();
+                this.draw = Some(stage::Draw::Region(if keep {
+                    regions::Crop::KeepFull
+                } else {
+                    regions::Crop::Local
+                }));
+                this.show_result = false;
+                w.focus(&this.focus, cx);
+                cx.notify();
+            })))
+    }
+
     fn review_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let destination = self
             .destination
             .as_ref()
             .map(|d| {
                 tr_format!(
-                    "将发送所选区域至 {} · {}",
-                    "Send selected regions to {} · {}",
-                    "將傳送所選區域至 {} · {}",
+                    "将发送选区图片和识别指令至 {} · {}，可能产生费用。",
+                    "Selected images and recognition instructions will be sent to {} · {}. Charges may apply.",
+                    "將傳送選區圖片與辨識指令至 {} · {}，可能產生費用。",
                     d.name,
                     d.model
                 )
             })
-            .unwrap_or_else(|| tr("请先配置支持视觉的模型").to_owned());
+            .unwrap_or_else(|| tr("本机识字和编辑，不发送图片").to_owned());
         let mut rows = div()
             .id("review-rows")
             .flex_1()
@@ -403,6 +435,9 @@ impl Document {
             .track_scroll(&self.scroll)
             .p(px(14.))
             .child(div().mb_2().child(destination))
+            .when_some(self.destination.as_ref(), |d, target| {
+                d.child(note(target.document_address()).mb_2())
+            })
             .child(note("确认前，再次截图并选择「文档识别」可追加源图。").mb_3());
         let count = self.regions.len();
         if self.regions.iter().any(|r| {
@@ -490,32 +525,26 @@ impl Document {
                     )),
                 );
         }
+        let auto = regions::automatic(&self.regions, self.source).is_some();
         let add = count < MAX_REGIONS;
+        let reviewed_destination = self.destination.clone();
         // An incoming capture cannot ride along on a click rendered for an
         // older set of regions. The user must see the revised list first.
         let reviewed = self.regions.clone();
         let can_submit = count != 0 && self.draw.is_none() && self.drag.is_none();
         let submit = if self.destination.is_some() {
-            "确认识别"
+            "确认发送并识别"
         } else {
             "在本地编辑"
         };
-        rows.child(
+        rows.child(div().mt_2().mb_2().child(self.scope())).child(
             horizontal()
                 .flex_wrap()
                 .mt_2()
-                .child(button("doc-add", "在源图上再框选", add).when(add, |b| {
-                    b.on_click(cx.listener(|this, _, w, cx| {
-                        if !this.review || this.regions.len() >= MAX_REGIONS {
-                            return;
-                        }
-                        this.stop_draw();
-                        this.draw = Some(stage::Draw::Region);
-                        this.show_result = false;
-                        w.focus(&this.focus, cx);
-                        cx.notify();
-                    }))
-                }))
+                .child(self.crop_button(false,
+                    if auto { "框选局部并替换整图" } else { "在源图上再框选" },
+                    add || auto, cx))
+                .when(auto, |d| d.child(self.crop_button(true, "保留整图并追加", add, cx)))
                 .child(
                     button("doc-reset", "恢复预览选区", true).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -526,10 +555,7 @@ impl Document {
                                 .sources
                                 .iter()
                                 .enumerate()
-                                .map(|(source, image)| Region {
-                                    source,
-                                    rect: image.full(),
-                                })
+                                .map(|(source, image)| Region::full(source, image.full()))
                                 .collect();
                             this.set_region(0, cx);
                         },
@@ -545,7 +571,17 @@ impl Document {
                                     && this.draw.is_none()
                                     && this.drag.is_none()
                                     && this.regions == reviewed
+                                    && this.destination == reviewed_destination
                                 {
+                                    if this.destination.is_some() {
+                                        let current = vision::destination().ok();
+                                        if current != this.destination {
+                                            this.destination = current;
+                                            this.status = "视觉模型配置已变化，请重新确认".into();
+                                            cx.notify();
+                                            return;
+                                        }
+                                    }
                                     this.start(None, w, cx);
                                 }
                             }))
@@ -658,7 +694,7 @@ impl Render for Document {
                 self.regions.len()
             )
         } else if self.review {
-            String::new()
+            self.scope()
         } else {
             self.summary()
         };
@@ -666,7 +702,7 @@ impl Render for Document {
             "已取消"
         } else if self.failed.iter().any(Option::is_some) {
             "部分选区失败"
-        } else if self.destination.is_none() && !self.review {
+        } else if self.destination.is_none() {
             "本机识字"
         } else {
             "视觉模型"

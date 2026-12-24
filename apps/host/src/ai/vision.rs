@@ -38,6 +38,12 @@ impl Destination {
         format!("{}{path}", self.address.trim_end_matches('/'))
     }
 
+    /// The configured service address including a custom document endpoint.
+    /// With automatic routing the protocol may choose a compatible suffix.
+    pub fn document_address(&self) -> String {
+        format!("{}{}", self.address.trim_end_matches('/'), self.request_path)
+    }
+
     pub(super) fn new(p: &Provider, model: &Model) -> Self {
         Self {
             name: p.name.clone(),
@@ -306,9 +312,13 @@ pub fn recognize(
 pub(crate) fn convert(
     source: crate::surface::Snapshot,
     html: bool,
+    confirmed: Option<Destination>,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let dest = destination()?;
+    let dest = match confirmed {
+        Some(dest) => dest,
+        None => destination()?,
+    };
     let (w, h, bytes) = source.frame();
     let url = encode(w, h, bytes, [0, 0, w, h], cancel, false)?;
     drop(source);

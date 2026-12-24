@@ -32,12 +32,12 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::RecordRegion, "区域录制"),
     (Action::Qr, "二维码识别"),
     (Action::Table, "表格"),
-    (Action::Ocr, "识字"),
-    (Action::Translate, "翻译"),
-    (Action::ImageTranslate, "图片翻译"),
-    (Action::Document, "文档识别…"),
+    (Action::Ocr, "本机识字"),
+    (Action::Translate, "翻译 · 发送识别文字和指令"),
+    (Action::ImageTranslate, "图片翻译 · 发送选区图片"),
+    (Action::Document, "文档识别 · 多图预览…"),
     (Action::Annotate, "文字标注"),
-    (Action::ConvertMenu, "图片转文档"),
+    (Action::ConvertMenu, "快速转文档 · 选格式即发送图片"),
 ];
 const OUTPUT: &[(Action, &str)] = &[
     (Action::Pin, "贴图"),
@@ -168,6 +168,8 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
         overflow.extend(TOOLS.iter().chain(OUTPUT).copied().filter(|(a, _)| {
             (picker || *a != Action::Sample)
                 && !SIMPLE_TOOLS.contains(a) && !SIMPLE_OUTPUT.contains(a)
+        }).map(|(a, label)| {
+            (a, if a == Action::ConvertMenu { "快速转文档 · 确认后发送图片" } else { label })
         }));
     } else {
         tools = TOOLS.iter().copied().filter(|(a, _)| picker || *a != Action::Sample).collect();

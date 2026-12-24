@@ -330,8 +330,8 @@ impl Canvas {
             ))
         } else {
             let action = tr(match self.editor.auto_action {
-                Some(Action::Ocr) => "拖动框选后贴图识字    Esc 取消",
-                Some(Action::Translate) => "拖动框选后贴图翻译    Esc 取消",
+                Some(Action::Ocr) => "框选后在本机识字    Esc 取消",
+                Some(Action::Translate) => "框选后发送识别文字和翻译指令    Esc 取消",
                 Some(Action::ImageTranslate) => "拖动框选后发送图片翻译    Esc 取消",
                 Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
                 Some(Action::Qr) => "拖动框选后识别二维码    Esc 取消",

@@ -1,5 +1,5 @@
 //! Image → Markdown/HTML. Freeze the masked pixels at the user's format
-//! choice. Only the capture thread shows the dialog, after conversion.
+//! choice. A simplified toolbar always requires a separate send confirmation.
 use super::*;
 use std::sync::{
     Arc,
@@ -42,11 +42,56 @@ pub(super) fn start(hwnd: HWND, html: bool) {
     if busy {
         return notice(hwnd, Some("正在转换上一张图片"));
     }
-    let Some((bitmap, image)) = CANVASES.with_borrow(|all| {
+    let Some((bitmap, image, confirm)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        Some((c.bmp, Snapshot::recognition(c)?))
+        Some((c.bmp, Snapshot::recognition(c)?, c.editor.simple_toolbar))
     }) else {
         return notice(hwnd, Some("无法生成遮挡后的选区，未发送图片"));
+    };
+    let confirmed = if confirm {
+        let target = match crate::ai::vision::destination() {
+            Ok(target) => target,
+            Err(error) => {
+                unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        wide(tr(&error)).as_ptr(),
+                        wide(tr("图片转文档")).as_ptr(),
+                        MB_OK | MB_ICONWARNING,
+                    )
+                };
+                return;
+            }
+        };
+        let format = if html { "HTML" } else { "Markdown" };
+        let (width, height, _) = image.frame();
+        let text = platform_win::tr_format!(
+            "将选区图片（{width} × {height}）和转换指令发送到以下服务以生成 {format}，可能产生费用。\n\n{} · {}\n{}\n\n确认发送？",
+            "Send the selected image ({width} × {height}) and instructions to generate {format}? Charges may apply.\n\n{} · {}\n{}\n\nSend now?",
+            "將選區圖片（{width} × {height}）與轉換指令傳送至下列服務以產生 {format}，可能產生費用。\n\n{} · {}\n{}\n\n確認傳送？",
+            target.name,
+            target.model,
+            target.document_address()
+        );
+        let choice = unsafe {
+            MessageBoxW(
+                hwnd,
+                wide(&text).as_ptr(),
+                wide(tr("图片转文档")).as_ptr(),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            )
+        };
+        if choice != IDYES
+            || !session::foreground(hwnd)
+            || !CANVASES
+                .with_borrow(|map| map.get(&hwnd).is_some_and(|c| c.bmp == bitmap && !c.pinned))
+            || ACTIVE.with_borrow(Option::is_some)
+        {
+            return;
+        }
+        Some(target)
+    } else {
+        None
     };
     let dest = hwnd as usize;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -56,7 +101,7 @@ pub(super) fn start(hwnd: HWND, html: bool) {
         .name("image-document".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::ai::vision::convert(image, html, &stop)
+                crate::ai::vision::convert(image, html, confirmed, &stop)
             }))
             .unwrap_or_else(|_| Err("图片转文档失败".into()));
             if send.send(result).is_ok() && !stop.load(Ordering::Acquire) {
