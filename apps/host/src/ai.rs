@@ -1,6 +1,7 @@
 //! Providers are read only on settings edits and explicit AI actions.
 //! No selected passage or conversation is included in persisted settings.
 mod http;
+pub mod image_translate;
 mod inference;
 use inference::LEVELS;
 pub use inference::{Connection, Effort, ReasoningMode, Thinking, ThinkingOptions};
@@ -93,19 +94,22 @@ impl Default for ModelSettings {
     fn default() -> Self {
         let model = "deepseek-v4-flash";
         Self {
-            providers: vec![Provider {
-                id: "deepseek".into(),
-                name: "DeepSeek".into(),
-                base_url: "https://api.deepseek.com".into(),
-                protocol: "openai-chat".into(),
-                enabled: true,
-                models: vec![Model {
-                    id: model.into(),
-                    name: "DeepSeek V4 Flash".into(),
+            providers: vec![
+                Provider {
+                    id: "deepseek".into(),
+                    name: "DeepSeek".into(),
+                    base_url: "https://api.deepseek.com".into(),
+                    protocol: "openai-chat".into(),
+                    enabled: true,
+                    models: vec![Model {
+                        id: model.into(),
+                        name: "DeepSeek V4 Flash".into(),
+                        ..Default::default()
+                    }],
                     ..Default::default()
-                }],
-                ..Default::default()
-            }],
+                },
+                image_translate::official_provider(),
+            ],
             assignments: FEATURES
                 .into_iter()
                 .map(|feature| Assignment {
@@ -151,6 +155,7 @@ pub struct Toolbar {
     pub source: usize,
     pub target: usize,
     pub translate: String,
+    pub image_translate: String,
     pub explain: String,
     pub translation_thinking: usize,
     pub explanation_thinking: usize,
@@ -164,6 +169,7 @@ impl Default for Toolbar {
             source: 0,
             target: 0,
             translate: DEFAULT_TRANSLATE_PROMPT.into(),
+            image_translate: image_translate::DEFAULT_PROMPT.into(),
             explain: DEFAULT_EXPLAIN_PROMPT.into(),
             translation_thinking: 0,
             explanation_thinking: 2,
@@ -214,8 +220,8 @@ impl Toolbar {
                 return Err(format!("请为“{}”填写提示词，最多 6000 个字符", item.name));
             }
         }
-        for text in [&self.translate, &self.explain] {
-            if text.trim().is_empty() || text.encode_utf16().count() > 6000 {
+        for text in [&self.translate, &self.explain, &self.image_translate] {
+            if text.trim().is_empty() || text.contains('\0') || text.encode_utf16().count() > 6000 {
                 return Err("提示词不能为空，最多 6000 个字符".into());
             }
         }
@@ -440,6 +446,14 @@ pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
     }
     let mut seen = HashSet::new();
     for item in &next.0.assignments {
+        if item.feature == image_translate::FEATURE {
+            if !seen.insert(&item.feature)
+                || !image_translate::valid_choice(&next.0.providers, item)
+            {
+                return Err(image_translate::NO_MODEL.into());
+            }
+            continue;
+        }
         if (!FEATURES.contains(&item.feature.as_str()) && !item.feature.starts_with("custom:"))
             || !seen.insert(&item.feature)
             || !next

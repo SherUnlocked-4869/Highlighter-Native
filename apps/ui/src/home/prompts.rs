@@ -14,6 +14,7 @@ pub(super) struct Prompts {
     pub(super) custom: Vec<custom::Editor>,
     pub(super) scroll: gpui::ScrollHandle,
     pub(super) translate: Entity<input::TextInput>,
+    pub(super) image_translate: Entity<input::TextInput>,
     pub(super) explain: Entity<input::TextInput>,
     pub(super) engine: Option<u8>,
     persist: bool,
@@ -44,6 +45,14 @@ impl Prompts {
                 .map(|s| s.explain.clone())
                 .unwrap_or_default(),
         );
+        let image_translate = field(
+            "图片翻译提示词",
+            7,
+            settings
+                .as_ref()
+                .map(|s| s.image_translate.clone())
+                .unwrap_or_default(),
+        );
         let custom = settings
             .as_ref()
             .map(|s| {
@@ -59,6 +68,7 @@ impl Prompts {
             scroll: gpui::ScrollHandle::new(),
             settings,
             translate,
+            image_translate,
             explain,
             engine: None,
             persist: ai::transcript::enabled(),
@@ -250,6 +260,11 @@ impl Home {
         for (label, hint, field) in [
             ("翻译提示词", "用于划词工具栏的“翻译”功能", &p.translate),
             ("解释提示词", "用于划词工具栏的“解释”功能", &p.explain),
+            (
+                "图片翻译提示词",
+                "仅用于发送图片时，目标语言由程序指定",
+                &p.image_translate,
+            ),
         ] {
             group = group.child(
                 self.spot(
@@ -378,8 +393,13 @@ impl Home {
             }
             let enabled = id != 5 || s.follow_up;
             let button = self.picker.setting(
-                format!("selection-options-{id}"), label, names, current,
-                builtin_picker_width(), enabled, cx,
+                format!("selection-options-{id}"),
+                label,
+                names,
+                current,
+                builtin_picker_width(),
+                enabled,
+                cx,
                 move |this, next, _w, cx| {
                     if id == 4 {
                         // Search engine belongs to the explicit editor

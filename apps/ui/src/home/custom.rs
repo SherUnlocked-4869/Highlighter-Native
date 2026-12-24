@@ -128,13 +128,16 @@ impl Home {
         let mut next = p.settings.as_ref().ok()?.clone();
         next.translate = p.translate.read(cx).query().trim().to_owned();
         next.explain = p.explain.read(cx).query().trim().to_owned();
+        next.image_translate = p.image_translate.read(cx).query().trim().to_owned();
         for item in &mut next.custom {
             let e = p.custom.iter().find(|e| e.id == item.id)?;
             item.name = e.name.read(cx).query().trim().to_owned();
             item.prompt = e.prompt.read(cx).query().trim().to_owned();
             item.thinking = e.thinking;
         }
-        let warning = if next.translate.is_empty() || next.explain.is_empty() {
+        let warning = if next.image_translate.is_empty() {
+            Some("图片翻译提示词不能为空")
+        } else if next.translate.is_empty() || next.explain.is_empty() {
             Some("翻译和解释提示词不能为空")
         } else if next
             .custom

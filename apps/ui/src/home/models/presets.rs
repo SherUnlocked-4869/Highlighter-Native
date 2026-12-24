@@ -331,7 +331,8 @@ pub(super) fn recommended(url: &str, id: &str) -> ai::ModelCapabilities {
             | "o3"
             | "gemini-2.5-flash"
             | "gemini-2.5-pro"
-    ) || name.contains("-vl-");
+    ) || name.contains("-vl-")
+        || (ai::image_translate::index_model(id) && ai::image_translate::official(url));
     let thinking = ai::Thinking::recommended(url, id);
     ai::ModelCapabilities {
         vision,
