@@ -550,6 +550,20 @@ impl Home {
             }
         })
         .detach();
+        cx.observe_window_visibility(w, |this, visibility, _, cx| {
+            if this.page == BATTERY_PAGE
+                && let Some(page) = &this.battery
+            {
+                page.update(cx, |page, cx| {
+                    if visibility.is_visible() {
+                        page.show(cx);
+                    } else {
+                        page.leave();
+                    }
+                });
+            }
+        })
+        .detach();
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.refresh(w, cx);
@@ -562,7 +576,10 @@ impl Home {
                 {
                     page.update(cx, |page, cx| page.show(w, cx));
                 }
-                if this.page == BATTERY_PAGE && let Some(page) = &this.battery {
+                if this.page == BATTERY_PAGE
+                    && w.is_visible()
+                    && let Some(page) = &this.battery
+                {
                     page.update(cx, |page, cx| page.show(cx));
                 }
             } else {
@@ -807,6 +824,12 @@ impl Home {
         self.cancel_recording(w);
         self.picker.close();
         self.save_style_slider(w, cx);
+        if self.page == BATTERY_PAGE
+            && page != BATTERY_PAGE
+            && let Some(page) = &self.battery
+        {
+            page.update(cx, |page, _| page.leave());
+        }
         if self.page == 9 && page != 9
             && let Some(usage) = &self.usage
         {
@@ -919,7 +942,9 @@ impl Home {
         }
         if page == BATTERY_PAGE {
             let battery = self.battery.get_or_insert_with(|| cx.new(battery::Page::new));
-            battery.update(cx, |page, cx| page.show(cx));
+            if w.is_visible() {
+                battery.update(cx, |page, cx| page.show(cx));
+            }
         }
         if page == 2 {
             self.refresh(w, cx);

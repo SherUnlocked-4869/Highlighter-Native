@@ -9,50 +9,47 @@ const CACHE_TIME: Duration = Duration::from_secs(15);
 const READ_BUDGET: Duration = Duration::from_millis(1200);
 const DISPLAY_LIMIT: Duration = Duration::from_millis(1500);
 
-#[derive(Default)]
-struct Source {
-    last: Batch,
-    partial: Vec<Device>,
-    // A slow driver can outlive the display deadline. Never queue another
-    // read for this source until the previous call actually returns.
-    pending: Option<Instant>,
-}
+mod readings;
+use readings::{Reading, Readings, State};
 
 pub(super) struct Page {
-    sources: [Source; READERS.len()],
-    last_request: Option<Instant>,
+    readings: Readings,
     timeout: Option<gpui::Task<()>>,
+    expiry: Option<gpui::Task<()>>,
     refresh: FocusHandle,
 }
 
 impl Page {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            sources: Default::default(),
-            last_request: None,
+            readings: Default::default(),
             timeout: None,
+            expiry: None,
             refresh: cx.focus_handle().tab_index(0).tab_stop(true),
         }
     }
 
     pub(super) fn show(&mut self, cx: &mut Context<Self>) {
-        if self.last_request.is_none_or(|t| t.elapsed() >= CACHE_TIME) {
-            self.request(cx);
-        }
+        self.readings.show();
+        self.request(false, cx);
+        cx.notify();
     }
 
-    fn request(&mut self, cx: &mut Context<Self>) {
-        if self.timeout.is_some() {
+    pub(super) fn leave(&mut self) {
+        self.readings.visible = false;
+        // Existing calls may finish into the cache. No driver is restarted,
+        // and neither progress nor timeouts invalidate an off-screen page.
+    }
+
+    fn request(&mut self, force: bool, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        if !self.readings.start(started, force) {
             return;
         }
-        let started = Instant::now();
-        self.last_request = Some(started);
         for (index, reader) in READERS.into_iter().enumerate() {
-            if self.sources[index].pending.is_some() {
+            if !self.readings.current(index, started) {
                 continue;
             }
-            self.sources[index].pending = Some(started);
-            self.sources[index].partial.clear();
             let (tx, rx) = async_channel::bounded(8);
             let task = cx.background_spawn(async move {
                 reader(started + READ_BUDGET, &|devices| {
@@ -67,31 +64,22 @@ impl Page {
                         devices.extend(more);
                     }
                     let _ = this.update(cx, |page, cx| {
-                        if page.last_request != Some(started) || page.timeout.is_none() {
-                            return;
-                        }
-                        let source = &mut page.sources[index];
-                        source.partial.extend(devices);
-                        // First visit streams immediately. On refresh, keep the
-                        // previous cards together until the new batch is ready.
-                        if source.last.devices.is_empty() {
-                            source.partial.sort_by(|a, b| a.name.cmp(&b.name));
+                        if page
+                            .readings
+                            .progress(index, started, devices, Instant::now())
+                        {
                             cx.notify();
                         }
                     });
                 }
                 let batch = task.await;
                 let _ = this.update(cx, |page, cx| {
-                    page.sources[index].pending = None;
-                    if page.last_request != Some(started) || page.timeout.is_none() {
-                        return;
+                    if page.readings.finish(index, started, batch, Instant::now()) {
+                        cx.notify();
                     }
-                    page.sources[index].partial.clear();
-                    page.sources[index].last = batch;
-                    if !page.sources.iter().any(|s| s.pending == Some(started)) {
+                    if !page.readings.reading {
                         page.timeout = None;
                     }
-                    cx.notify();
                 });
             })
             .detach();
@@ -100,18 +88,19 @@ impl Page {
         self.timeout = Some(cx.spawn(async move |this, cx| {
             limit.await;
             let _ = this.update(cx, |page, cx| {
-                if page.last_request != Some(started) {
-                    return;
+                if page.readings.timeout(started) {
+                    cx.notify();
                 }
-                // Do not show a previous session's level as a current reading.
-                for source in &mut page.sources {
-                    if source.pending == Some(started) {
-                        source.last.devices = std::mem::take(&mut source.partial);
-                        source.last.issue = Some(Issue::Incomplete);
-                    }
+            });
+        }));
+        // Only age the visible caption. This one-shot never reads the hardware.
+        let expiry = cx.background_executor().timer(CACHE_TIME);
+        self.expiry = Some(cx.spawn(async move |this, cx| {
+            expiry.await;
+            let _ = this.update(cx, |page, cx| {
+                if page.readings.visible {
+                    cx.notify();
                 }
-                page.timeout = None;
-                cx.notify();
             });
         }));
         cx.notify();
@@ -221,13 +210,19 @@ fn paint_ring(bounds: Bounds<Pixels>, level: Level, window: &mut Window) {
     }
 }
 
-fn meter(level: Level, compact: bool) -> Div {
-    let value = match level {
+fn level_text(level: Level, state: State) -> String {
+    match level {
         Level::Percent(n) => format!("{n}%"),
         Level::Estimated(n) => format!("≈{n}%"),
         Level::Bars(n, total) => format!("{n}/{total}"),
+        Level::Unknown if state == State::Reading => tr("读取中…").to_owned(),
         Level::Unknown => tr("未上报").to_owned(),
-    };
+    }
+}
+
+fn meter(level: Level, state: State, compact: bool) -> Div {
+    let previous = state == State::Previous && !matches!(level, Level::Unknown);
+    let value = level_text(level, state);
     let color = match level {
         Level::Percent(0..=10)
         | Level::Estimated(0..=10)
@@ -238,6 +233,8 @@ fn meter(level: Level, compact: bool) -> Div {
     };
     let font_size = if matches!(level, Level::Unknown) {
         platform_win::locale::pick(12., 9., 12.)
+    } else if previous {
+        if compact { 13. } else { 15. }
     } else if matches!(level, Level::Bars(_, 10..) | Level::Estimated(_)) {
         if compact { 14. } else { 16. }
     } else if compact {
@@ -253,6 +250,7 @@ fn meter(level: Level, compact: bool) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .flex_col()
         .child(
             gpui::canvas(
                 |_, _, _| (),
@@ -267,8 +265,17 @@ fn meter(level: Level, compact: bool) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(font_size))
                 .text_color(rgb(color))
+                .line_height(px(font_size + 2.))
                 .child(value),
         )
+        .when(previous, |d| {
+            d.child(
+                note("上次读数")
+                    .text_size(px(10.))
+                    .line_height(px(12.))
+                    .whitespace_nowrap(),
+            )
+        })
 }
 
 struct FullName(String);
@@ -286,7 +293,8 @@ impl Render for FullName {
     }
 }
 
-fn card(index: usize, device: &Device, compact: bool) -> Div {
+fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
+    let device = reading.device;
     let (kind, glyph) = label(device.kind);
     let name = device.name.clone();
     let caption = div()
@@ -316,7 +324,7 @@ fn card(index: usize, device: &Device, compact: bool) -> Div {
         .flex()
         .flex_col()
         .items_center()
-        .child(meter(device.level, compact))
+        .child(meter(device.level, reading.state, compact))
         .child(caption)
         .child(
             div()
@@ -336,50 +344,22 @@ fn card(index: usize, device: &Device, compact: bool) -> Div {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let reading = self.timeout.is_some();
+        let reading = self.readings.reading;
         let compact = general::compact();
         let mut messages = Vec::new();
-        let mut devices: Vec<&Device> = Vec::new();
-        for source in &self.sources {
-            // Compare sources, never sibling slots on the same USB receiver.
-            let previous = devices.len();
-            let rows = if source.last.devices.is_empty() {
-                &source.partial
-            } else {
-                &source.last.devices
+        let devices = self.readings.rows(Instant::now());
+        for issue in self.readings.issues() {
+            let message = match issue {
+                Issue::Incomplete => "部分外设未响应，请稍后刷新。",
+                Issue::ReaderUnavailable => "扩展读取器不可用，部分外设可能无法显示。",
+                Issue::MicDriver => {
+                    "已识别 DJI 麦克风接收器。读取电量需要为状态接口（MI_06）启用 WinUSB 驱动。"
+                }
+                Issue::MicUnavailable => "暂时读不到 DJI 麦克风电量，请检查接收器连接后刷新。",
+                Issue::NoTransmitters => "DJI 接收器未连接发射器。",
             };
-            for device in rows {
-                if let Some(id) = device.container
-                    && let Some(existing) = devices[..previous]
-                        .iter_mut()
-                        .find(|other| other.container == Some(id))
-                {
-                    if matches!(existing.level, Level::Unknown)
-                        || matches!(
-                            (existing.level, device.level),
-                            (Level::Bars(..) | Level::Estimated(_), Level::Percent(_))
-                        )
-                    {
-                        *existing = device;
-                    }
-                    continue;
-                }
-                devices.push(device);
-            }
-            if source.pending == self.last_request && reading {
-                continue;
-            }
-            if let Some(issue) = source.last.issue {
-                let message = match issue {
-                    Issue::Incomplete => "部分外设未响应，请稍后刷新。",
-                    Issue::ReaderUnavailable => "扩展读取器不可用，部分外设可能无法显示。",
-                    Issue::MicDriver => "已识别 DJI 麦克风接收器。读取电量需要为状态接口（MI_06）启用 WinUSB 驱动。",
-                    Issue::MicUnavailable => "暂时读不到 DJI 麦克风电量，请检查接收器连接后刷新。",
-                    Issue::NoTransmitters => "DJI 接收器未连接发射器。",
-                };
-                if !messages.contains(&message) {
-                    messages.push(message);
-                }
+            if !messages.contains(&message) {
+                messages.push(message);
             }
         }
         let refresh = control(
@@ -391,7 +371,7 @@ impl Render for Page {
         .focus_visible(|v| v.border_color(rgb(0x155fb0)))
         .when(reading, |v| v.opacity(0.65))
         .when(!reading, |v| {
-            v.on_click(cx.listener(|this, _, _, cx| this.request(cx)))
+            v.on_click(cx.listener(|this, _, _, cx| this.request(true, cx)))
         });
         let header = div()
             .flex()
@@ -418,7 +398,7 @@ impl Render for Page {
                         devices
                             .into_iter()
                             .enumerate()
-                            .map(|(i, device)| card(i, device, compact)),
+                            .map(|(i, reading)| card(i, reading, compact)),
                     ),
             );
         } else if !reading && messages.is_empty() {
