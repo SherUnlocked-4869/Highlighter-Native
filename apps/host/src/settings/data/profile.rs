@@ -33,6 +33,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         PrivacyRules::KEY,
         "PinZoomStep",
         TRAY.0,
+        TRAY_INSTANT.0,
         GAME.0,
         LOG.0,
         OCR.0,
@@ -110,6 +111,9 @@ pub(super) fn valid(values: &Profile) -> bool {
                         <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
                             crate::local_ocr::Options::valid(u32::from_le_bytes(bytes))
                         })
+                    } else if name == TRAY_INSTANT.0 {
+                        <[u8; 4]>::try_from(v.as_slice())
+                            .is_ok_and(|bytes| u32::from_le_bytes(bytes) <= 1)
                     } else if name == PrivacyRules::KEY {
                         <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
                             PrivacyRules::decode(u32::from_le_bytes(bytes)).is_some()
@@ -122,6 +126,16 @@ pub(super) fn valid(values: &Profile) -> bool {
                 })
             })
         })
+}
+
+#[test]
+fn tray_quick_capture_is_optional_and_strictly_boolean() {
+    let mut values = Profile::from([(TRAY.0.to_owned(), None)]);
+    assert!(valid(&values));
+    for flag in 0u32..=2 {
+        values.insert(TRAY_INSTANT.0.to_owned(), Some(flag.to_le_bytes().to_vec()));
+        assert_eq!(valid(&values), flag <= 1);
+    }
 }
 
 #[test]

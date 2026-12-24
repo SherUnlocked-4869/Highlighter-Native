@@ -194,6 +194,7 @@ fn stale_close_and_late_timer_are_ignored() {
 struct Host {
     icon: NOTIFYICONDATAW,
     click: tray::Click,
+    instant_capture: bool,
     game_mode: bool,
     show_tray: bool,
     change: Option<settings::data::Change>,
@@ -455,11 +456,13 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
     }
 }
 
-fn set_tip(icon: &mut NOTIFYICONDATAW, hotkey: Option<bool>, soak: bool) {
+fn set_tip(icon: &mut NOTIFYICONDATAW, hotkey: Option<bool>, soak: bool, instant: bool) {
     let tip = caption(if hotkey == Some(false) {
         "Highlighter Native · 快捷键注册失败"
     } else if soak {
         "Highlighter Native · 托盘长测"
+    } else if instant {
+        "Highlighter · 单击立即截图，右键打开菜单"
     } else {
         "Highlighter · 单击截图，双击打开主界面"
     });
@@ -467,18 +470,22 @@ fn set_tip(icon: &mut NOTIFYICONDATAW, hotkey: Option<bool>, soak: bool) {
     icon.szTip[..tip.len()].copy_from_slice(&tip);
 }
 
+fn refresh_tip() {
+    let icon = STATE.with_borrow_mut(|state| {
+        set_tip(&mut state.icon, state.hotkey, false, state.instant_capture);
+        state.show_tray.then_some(state.icon)
+    });
+    if let Some(icon) = icon {
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
+    }
+}
+
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe {
         match msg {
             locale::CHANGED => {
                 locale::reload();
-                let icon = STATE.with_borrow_mut(|state| {
-                    set_tip(&mut state.icon, state.hotkey, false);
-                    state.show_tray.then_some(state.icon)
-                });
-                if let Some(icon) = icon {
-                    Shell_NotifyIconW(NIM_MODIFY, &icon);
-                }
+                refresh_tip();
                 surface::refresh_language();
             }
             PROBE => return menu(hwnd, None),
@@ -780,11 +787,13 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             hIcon: custom_icon.unwrap_or_else(|| LoadIconW(null_mut(), IDI_APPLICATION)),
             ..Default::default()
         };
-        set_tip(&mut icon, hotkey, soak);
+        let instant_capture = real_tray && settings::enabled(settings::TRAY_INSTANT);
+        set_tip(&mut icon, hotkey, soak, instant_capture);
         let restored = RegisterWindowMessageW(w!("TaskbarCreated"));
         STATE.set(Host {
             icon,
             click: tray::Click::default(),
+            instant_capture,
             game_mode: false,
             change: None,
             installer: None,

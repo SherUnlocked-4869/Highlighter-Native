@@ -182,6 +182,7 @@ enum OptionId {
     Compact,
     Start,
     Tray,
+    TrayInstant,
     Game,
     Log,
     Module(usize),
@@ -199,10 +200,12 @@ impl Home {
     fn preference(&mut self, id: OptionId, on: bool, w: &mut Window, cx: &mut Context<Self>) {
         let ok = match id {
             OptionId::Start => prefs::set_auto_start(on),
-            OptionId::Tray | OptionId::Game => {
+            OptionId::Tray | OptionId::TrayInstant | OptionId::Game => {
                 let cmd = match (id, on) {
                     (OptionId::Game, true) => GAME_ON,
                     (OptionId::Game, false) => GAME_OFF,
+                    (OptionId::TrayInstant, true) => TRAY_INSTANT_ON,
+                    (OptionId::TrayInstant, false) => TRAY_INSTANT_OFF,
                     (_, true) => TRAY_ON,
                     _ => TRAY_OFF,
                 };
@@ -224,7 +227,7 @@ impl Home {
             match id {
                 OptionId::Start => self.general.start = on,
                 OptionId::Tray => self.general.tray = on,
-                OptionId::Game => (),
+                OptionId::Game | OptionId::TrayInstant => (),
                 OptionId::Compact => self.general.appearance.compact = on,
                 OptionId::Log => self.general.log = on,
                 OptionId::Module(index) => {
@@ -435,6 +438,13 @@ impl Home {
                 "启用系统托盘",
                 "关闭后，关闭主窗口将退出应用。",
                 self.general.tray,
+                cx,
+            ))
+            .child(self.toggle_row(
+                OptionId::TrayInstant,
+                "单击立即截图",
+                "开启后不等待双击。打开主界面请用托盘右键菜单。",
+                self.states & TRAY_INSTANT_STATE != 0,
                 cx,
             ))
             .child(self.toggle_row(

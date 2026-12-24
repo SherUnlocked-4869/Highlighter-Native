@@ -991,6 +991,20 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
         return 0;
     }
     let p = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_KEYDOWN)
+        && CANVASES.with_borrow_mut(|all| {
+            let Some(c) = all.get_mut(&hwnd) else { return false };
+            c.editor.tray_click.is_some()
+                && crate::tray::FollowUp::consume(
+                    &mut c.editor.tray_click,
+                    msg,
+                    unsafe { GetMessageTime() as u32 },
+                    (c.screen.x + p.0, c.screen.y + p.1),
+                )
+        })
+    {
+        return 0;
+    }
     if live::event(hwnd, msg, wp, lp, p) {
         return 0;
     }
@@ -1764,6 +1778,20 @@ pub fn open(owner: HWND, quiet: bool) {
 
 pub(super) fn open_at(owner: HWND, point: Option<POINT>) {
     capture(owner, false, point, crate::home::CAPTURE);
+}
+
+pub(super) fn open_immediate(owner: HWND, point: POINT, guard: crate::tray::FollowUp) {
+    let suspended = session::suspended();
+    open_at(owner, Some(point));
+    // The next queued mouse event may land on a fresh or a resumed editor.
+    let active = unsafe { GetForegroundWindow() };
+    CANVASES.with_borrow_mut(|all| {
+        if let Some(c) = all.get_mut(&active)
+            && (!c.pinned || suspended == Some(active))
+        {
+            c.editor.tray_click = Some(guard);
+        }
+    });
 }
 
 pub(super) fn region(owner: HWND, command: usize) {

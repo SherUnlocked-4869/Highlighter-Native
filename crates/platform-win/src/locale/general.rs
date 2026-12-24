@@ -45,6 +45,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "启动与托盘" => ("Startup and tray", "啟動與托盤"),
         "开机自动启动" => ("Start at login", "開機自動啟動"),
         "登录时启动到托盘。禁用托盘时打开主窗口。" => ("Start in the tray. If the tray is disabled, open the main window.", "登入時啟動到托盤。停用托盤時開啟主視窗。"),
+        "单击立即截图" => ("Capture immediately on click", "按一下立即截圖"),
+        "开启后不等待双击。打开主界面请用托盘右键菜单。" => ("Skip the double-click delay. Right-click the tray icon to open the main window.", "開啟後不等待按兩下。請用系統匣右鍵選單開啟主介面。"),
         "启用系统托盘" => ("Enable system tray", "啟用系統托盤"),
         "关闭后，关闭主窗口将退出应用。" => ("When disabled, closing the main window quits the app.", "停用後，關閉主視窗將結束應用程式。"),
         "游戏模式" => ("Game mode", "遊戲模式"),

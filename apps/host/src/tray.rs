@@ -10,6 +10,107 @@ pub(super) struct Click {
     after_double: bool,
 }
 
+#[derive(Debug, PartialEq)]
+enum Release {
+    Ignore,
+    Wait,
+    Capture,
+}
+
+impl Click {
+    fn double(&mut self, instant: bool, enabled: bool) -> bool {
+        self.pending = None;
+        self.after_double = true;
+        !instant || !enabled
+    }
+
+    fn release(&mut self, point: POINT, instant: bool, enabled: bool, until: Instant) -> Release {
+        self.pending = None;
+        if std::mem::take(&mut self.after_double) || !enabled {
+            Release::Ignore
+        } else if instant {
+            Release::Capture
+        } else {
+            self.pending = Some((point, until));
+            Release::Wait
+        }
+    }
+
+    fn due(&mut self, now: Instant, enabled: bool) -> Option<POINT> {
+        if now < self.pending?.1 {
+            return None;
+        }
+        let (point, _) = self.pending.take()?;
+        enabled.then_some(point)
+    }
+}
+
+// Explorer may send the second press to the newly visible screenshot window.
+// Limit the guard to its first press, the original location and the system interval.
+pub(super) struct FollowUp {
+    origin: POINT,
+    first: u32,
+    delay: u32,
+    radius: (u32, u32),
+    pressed: bool,
+}
+
+impl FollowUp {
+    fn new(origin: POINT, delay: u32) -> Self {
+        unsafe {
+            Self {
+                origin,
+                first: GetMessageTime() as u32,
+                delay,
+                radius: (
+                    (GetSystemMetrics(SM_CXDOUBLECLK) / 2).max(1) as u32,
+                    (GetSystemMetrics(SM_CYDOUBLECLK) / 2).max(1) as u32,
+                ),
+                pressed: false,
+            }
+        }
+    }
+
+    pub(super) fn consume(slot: &mut Option<Self>, msg: u32, now: u32, (x, y): (i32, i32)) -> bool {
+        let Some(mut guard) = slot.take() else {
+            return false;
+        };
+        if msg == WM_LBUTTONUP {
+            return guard.pressed;
+        }
+        if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+            && !guard.pressed
+            && now.wrapping_sub(guard.first) <= guard.delay
+            && x.abs_diff(guard.origin.x) <= guard.radius.0
+            && y.abs_diff(guard.origin.y) <= guard.radius.1
+        {
+            guard.pressed = true;
+            *slot = Some(guard);
+            return true;
+        }
+        false
+    }
+}
+
+pub(super) fn cancel(hwnd: HWND) {
+    unsafe { KillTimer(hwnd, TIMER) };
+    STATE.with_borrow_mut(|s| s.click = Click::default());
+}
+
+pub(super) fn set_instant(hwnd: HWND, on: bool) -> bool {
+    update_instant(hwnd, on, |value| settings::set(settings::TRAY_INSTANT, value))
+}
+
+fn update_instant(hwnd: HWND, on: bool, persist: impl FnOnce(bool) -> bool) -> bool {
+    if !persist(on) {
+        return false;
+    }
+    cancel(hwnd);
+    STATE.with_borrow_mut(|s| s.instant_capture = on);
+    refresh_tip();
+    true
+}
+
 pub(super) fn install(icon: &NOTIFYICONDATAW) -> bool {
     unsafe {
         if Shell_NotifyIconW(NIM_ADD, icon) == 0 {
@@ -22,13 +123,15 @@ pub(super) fn install(icon: &NOTIFYICONDATAW) -> bool {
     }
 }
 
+fn coordinates(bits: usize) -> Option<POINT> {
+    let x = bits as i16 as i32;
+    let y = (bits >> 16) as i16 as i32;
+    ((x, y) != (-1, -1)).then_some(POINT { x, y })
+}
+
 fn anchor(hwnd: HWND, packed: Option<usize>) -> POINT {
-    if let Some(bits) = packed {
-        let x = bits as i16 as i32;
-        let y = (bits >> 16) as i16 as i32;
-        if (x, y) != (-1, -1) {
-            return POINT { x, y };
-        }
+    if let Some(point) = packed.and_then(coordinates) {
+        return point;
     }
     let mut cursor = POINT::default();
     unsafe {
@@ -50,7 +153,7 @@ fn anchor(hwnd: HWND, packed: Option<usize>) -> POINT {
     cursor
 }
 
-pub(super) fn menu_position(mut p: POINT) -> (POINT, u32) {
+pub(super) fn menu_position(p: POINT) -> (POINT, u32) {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as _,
         ..Default::default()
@@ -60,7 +163,10 @@ pub(super) fn menu_position(mut p: POINT) -> (POINT, u32) {
             return (p, 0);
         }
     }
-    let r = info.rcWork;
+    menu_bounds(p, info.rcWork)
+}
+
+fn menu_bounds(mut p: POINT, r: RECT) -> (POINT, u32) {
     if r.right <= r.left || r.bottom <= r.top {
         return (p, 0);
     }
@@ -77,6 +183,9 @@ pub(super) fn menu_position(mut p: POINT) -> (POINT, u32) {
 }
 
 pub(super) fn event(hwnd: HWND, wp: usize, lp: isize) -> isize {
+    if !STATE.with_borrow(|s| s.show_tray) {
+        return 0;
+    }
     let message = lp as u32 & 0xffff;
     let v4 = lp as u32 >> 16 == 1;
     // Version 4 delivers both mouse notifications and WM_CONTEXTMENU.
@@ -87,33 +196,35 @@ pub(super) fn event(hwnd: HWND, wp: usize, lp: isize) -> isize {
             unsafe {
                 KillTimer(hwnd, TIMER);
             }
-            STATE.with_borrow_mut(|s| {
-                s.click.pending = None;
-                s.click.after_double = true;
-            });
-            open_ui(hwnd);
+            if STATE.with_borrow_mut(|s| {
+                s.click
+                    .double(s.instant_capture, !s.game_mode && s.tools.is_some())
+            }) {
+                open_ui(hwnd);
+            }
         }
         WM_LBUTTONUP => {
             let point = anchor(hwnd, v4.then_some(wp));
             let delay = unsafe { GetDoubleClickTime() };
-            let queue = STATE.with_borrow_mut(|s| {
-                if std::mem::take(&mut s.click.after_double) || s.game_mode || s.tools.is_none() {
-                    return false;
-                }
-                s.click.pending =
-                    Some((point, Instant::now() + Duration::from_millis(delay.into())));
-                true
+            let action = STATE.with_borrow_mut(|s| {
+                s.click.release(
+                    point,
+                    s.instant_capture,
+                    !s.game_mode && s.tools.is_some(),
+                    Instant::now() + Duration::from_millis(delay.into()),
+                )
             });
-            if queue && unsafe { SetTimer(hwnd, TIMER, delay, None) } == 0 {
-                STATE.with_borrow_mut(|s| s.click.pending = None);
-                surface::open_at(hwnd, Some(point));
+            match action {
+                Release::Wait if unsafe { SetTimer(hwnd, TIMER, delay, None) } != 0 => {}
+                Release::Wait | Release::Capture => {
+                    cancel(hwnd);
+                    surface::open_immediate(hwnd, point, FollowUp::new(point, delay));
+                }
+                Release::Ignore => {}
             }
         }
         KEY_SELECT | WM_CONTEXTMENU | WM_RBUTTONUP if message != WM_RBUTTONUP || !v4 => {
-            unsafe {
-                KillTimer(hwnd, TIMER);
-            }
-            STATE.with_borrow_mut(|s| s.click = Click::default());
+            cancel(hwnd);
             return menu(
                 hwnd,
                 Some(anchor(hwnd, (v4 && message != KEY_SELECT).then_some(wp))),
@@ -126,12 +237,10 @@ pub(super) fn event(hwnd: HWND, wp: usize, lp: isize) -> isize {
 
 pub(super) fn fire(hwnd: HWND) {
     let point = STATE.with_borrow_mut(|s| {
-        let (_, until) = s.click.pending?;
-        if Instant::now() < until {
-            return None;
-        }
-        let (point, _) = s.click.pending.take()?;
-        (!s.game_mode).then_some(point)
+        s.click.due(
+            Instant::now(),
+            s.show_tray && !s.game_mode && s.tools.is_some(),
+        )
     });
     if STATE.with_borrow(|s| s.click.pending.is_none()) {
         unsafe {
@@ -140,5 +249,103 @@ pub(super) fn fire(hwnd: HWND) {
     }
     if let Some(point) = point {
         surface::open_at(hwnd, Some(point));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_setting_write_preserves_the_previous_gesture() {
+        let now = Instant::now();
+        STATE.with_borrow_mut(|s| {
+            s.click.release(POINT { x: -80, y: 20 }, false, true, now);
+        });
+        assert!(!update_instant(null_mut(), true, |_| false));
+        STATE.with_borrow_mut(|s| {
+            assert!(!s.instant_capture);
+            assert_eq!(s.click.due(now, true).unwrap().x, -80);
+        });
+    }
+
+    #[test]
+    fn default_waits_once_and_a_double_opens_only_home() {
+        let now = Instant::now();
+        let until = now + Duration::from_millis(350);
+        let mut click = Click::default();
+        let point = POINT { x: -8, y: 32 };
+        assert_eq!(click.release(point, false, true, until), Release::Wait);
+        assert!(click.due(now, true).is_none());
+        assert_eq!(click.due(until, true).unwrap().x, -8);
+        assert!(click.due(until, true).is_none());
+        assert_eq!(click.release(point, false, true, until), Release::Wait);
+        assert!(click.double(false, true));
+        assert_eq!(click.release(point, false, true, until), Release::Ignore);
+        assert!(click.due(until, true).is_none());
+    }
+
+    #[test]
+    fn fast_double_issues_one_capture_and_game_mode_can_still_open_home() {
+        let mut click = Click::default();
+        let t = Instant::now();
+        let p = POINT::default();
+        assert_eq!(click.release(p, true, true, t), Release::Capture);
+        assert!(!click.double(true, true));
+        assert_eq!(click.release(p, true, true, t), Release::Ignore);
+        assert!(click.due(t, true).is_none());
+        assert_eq!(click.release(p, false, true, t), Release::Wait);
+        assert!(click.due(t, false).is_none());
+        assert!(click.due(t, true).is_none());
+        assert_eq!(click.release(p, true, false, t), Release::Ignore);
+        assert!(click.double(true, false));
+        assert_eq!(click.release(p, true, false, t), Release::Ignore);
+    }
+
+    #[test]
+    fn second_press_guard_is_local_one_shot_and_wrap_safe() {
+        let guard = || {
+            Some(FollowUp {
+                origin: POINT { x: -600, y: 307 },
+                first: u32::MAX - 200,
+                delay: 500,
+                radius: (2, 2),
+                pressed: false,
+            })
+        };
+        let near = (-599, 306);
+        let mut slot = guard();
+        assert!(FollowUp::consume(&mut slot, WM_LBUTTONDOWN, 1, near));
+        assert!(FollowUp::consume(&mut slot, WM_LBUTTONUP, 700, (-800, 450)));
+        assert!(!FollowUp::consume(&mut slot, WM_LBUTTONDOWN, 2, near));
+        for (msg, t, point) in [
+            (WM_LBUTTONDOWN, 1, (-580, 307)),
+            (WM_LBUTTONDBLCLK, 300, near),
+            (WM_RBUTTONDOWN, 1, near),
+            (WM_KEYDOWN, 1, near),
+            (WM_LBUTTONUP, 1, near),
+        ] {
+            let mut slot = guard();
+            assert!(!FollowUp::consume(&mut slot, msg, t, point));
+            assert!(slot.is_none());
+        }
+    }
+
+    #[test]
+    fn signed_coordinates_and_work_area_keep_the_clicked_monitor() {
+        assert!(coordinates(0xffff_ffff).is_none());
+        let p = coordinates(((-10i16 as u16 as usize) << 16) | (-5i16 as u16 as usize)).unwrap();
+        assert_eq!((p.x, p.y), (-5, -10));
+        let work = RECT {
+            left: -1920,
+            top: -1080,
+            right: 0,
+            bottom: -40,
+        };
+        let (clamped, align) = menu_bounds(p, work);
+        assert_eq!((clamped.x, clamped.y), (-5, -41));
+        assert_eq!(align, TPM_RIGHTALIGN | TPM_BOTTOMALIGN);
+        let (clamped, align) = menu_bounds(POINT { x: -2000, y: -1090 }, work);
+        assert_eq!((clamped.x, clamped.y, align), (-1920, -1080, 0));
     }
 }

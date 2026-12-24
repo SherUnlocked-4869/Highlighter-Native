@@ -32,6 +32,7 @@ use windows_sys::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Switch(&'static str, bool);
 pub const TRAY: Switch = Switch("EnableTray", true);
+pub const TRAY_INSTANT: Switch = Switch("TrayInstantCapture", false);
 pub const GAME: Switch = Switch("GameMode", false);
 pub const LOG: Switch = Switch("RunLog", false);
 pub const OCR: Switch = Switch("EnableOcr", true);

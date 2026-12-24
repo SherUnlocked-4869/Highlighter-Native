@@ -284,6 +284,9 @@ pub const TRAY_ON: usize = 47;
 pub const TRAY_OFF: usize = 48;
 pub const GAME_ON: usize = 49;
 pub const GAME_OFF: usize = 50;
+pub const TRAY_INSTANT_ON: usize = 76;
+pub const TRAY_INSTANT_OFF: usize = 77;
+pub const TRAY_INSTANT_STATE: usize = 1 << 25;
 pub const TOGGLE_PINS: usize = 51;
 pub const FULL_SCREEN_DRAW: usize = 52;
 pub const TOGGLE_PROXY: usize = 53;
@@ -527,12 +530,15 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             return 1;
         }
         OCR_STATUS => return crate::local_ocr::status() as isize,
-        TRAY_ON | TRAY_OFF | GAME_ON | GAME_OFF => {
+        TRAY_ON | TRAY_OFF | TRAY_INSTANT_ON | TRAY_INSTANT_OFF | GAME_ON | GAME_OFF => {
             if unsafe { GetForegroundWindow() } != window {
                 return 0;
             }
             let ok = match command {
                 TRAY_ON | TRAY_OFF => set_tray(host, command == TRAY_ON),
+                TRAY_INSTANT_ON | TRAY_INSTANT_OFF => {
+                    tray::set_instant(host, command == TRAY_INSTANT_ON)
+                }
                 _ => set_game(host, command == GAME_ON),
             };
             if !ok {
@@ -668,6 +674,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 | ((clipboard_options() as isize) << 16)
                 | ((clipboard_fallback() as isize) << 21)
                 | ((winc_ocr() as isize) << 24)
+                | ((s.instant_capture as isize) * TRAY_INSTANT_STATE as isize)
                 | (((preferences::get("LongCaptureHorizontal") == Some(1)) as isize) << 22);
             if command == snapshot::COMMAND_ID {
                 snapshot::publish(t, s.game_mode, states as usize)

@@ -180,6 +180,7 @@ pub(super) struct Editor {
     pub tool: Tool,
     pub whiteboard: bool,
     pub auto_action: Option<Action>,
+    pub(super) tray_click: Option<crate::tray::FollowUp>,
     pub fast_save: Option<bool>,
     pub skip_history: bool,
     pub skip_history_locked: bool,

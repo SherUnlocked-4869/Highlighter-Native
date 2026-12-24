@@ -224,6 +224,7 @@ pub(crate) fn surface_notice(message: &'static str) {
 }
 
 pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
+    crate::tray::cancel(hwnd);
     STATE.with_borrow_mut(|s| {
         if s.game_mode == enabled {
             return;

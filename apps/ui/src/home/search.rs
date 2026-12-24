@@ -125,6 +125,7 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
     (7, 0, "界面缩放", ""),
     (STARTUP_PAGE, 0, "开机自动启动", "启动与托盘 开机自启 登录"),
     (STARTUP_PAGE, 0, "启用系统托盘", ""),
+    (STARTUP_PAGE, 0, "单击立即截图", "托盘 快截 双击"),
     (STARTUP_PAGE, 0, "游戏模式", ""),
     (DIAGNOSTICS_PAGE, 0, "运行日志", ""),
     (3, 1, "启用文字识别", "通用 功能模块 插件 文本识别 OCR general modules"),

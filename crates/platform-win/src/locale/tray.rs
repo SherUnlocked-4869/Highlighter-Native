@@ -9,6 +9,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "退出" => ("Quit", "結束"),
         "快速保存到截图导出目录" => ("Quick save to capture folder", "快速儲存至截圖匯出目錄"),
         "Highlighter Native · 快捷键注册失败" => ("Highlighter Native · Shortcut registration failed", "Highlighter Native · 快速鍵註冊失敗"),
+        "Highlighter · 单击立即截图，右键打开菜单" => ("Highlighter · Click to capture now, right-click for menu", "Highlighter · 按一下立即截圖，右鍵開啟選單"),
         "Highlighter · 单击截图，双击打开主界面" => ("Highlighter · Click to capture, double-click to open", "Highlighter · 按一下截圖，按兩下開啟主介面"),
         "请从开始菜单重新打开 Highlighter Native。" => ("Reopen Highlighter Native from the Start menu.", "請從開始功能表重新開啟 Highlighter Native。"),
         "剪贴板" => ("Clipboard", "剪貼簿"),
