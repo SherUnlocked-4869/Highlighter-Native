@@ -1,5 +1,6 @@
 //! Only the tray host sees the control that preceded the panel. Associate
 //! that identity with this opening, without retaining any clipboard content.
+use std::{ffi::c_void, ptr::NonNull};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
@@ -39,35 +40,80 @@ impl Destination {
         }
     }
     pub fn clear(panel: HWND) {
+        if let Some(panel) = NonNull::new(panel) {
+            Properties(panel).clear();
+        }
+    }
+    pub fn set(self, panel: HWND) {
+        if let Some(panel) = NonNull::new(panel) {
+            Properties(panel).set(self);
+        }
+    }
+    pub fn get(panel: HWND) -> Option<Self> {
+        let target = Properties(NonNull::new(panel)?).get()?;
+        target.valid().then_some(target)
+    }
+}
+
+// HWND is an opaque, borrowed window identifier. Never dereference it or free
+// the values of these properties. Only publish OWNER after both handles.
+#[derive(Clone, Copy)]
+struct Properties(NonNull<c_void>);
+impl Properties {
+    fn clear(self) {
+        let panel = self.0.as_ptr();
         unsafe {
             RemovePropW(panel, OWNER);
             RemovePropW(panel, WINDOW);
             RemovePropW(panel, CONTROL);
         }
     }
-    pub fn set(self, panel: HWND) {
-        Self::clear(panel);
-        let pair = ((self.pid as usize) << 32) | self.thread as usize;
+    fn set(self, target: Destination) {
+        self.clear();
+        if !target.valid() {
+            return;
+        }
+        let panel = self.0.as_ptr();
+        let pair = ((target.pid as usize) << 32) | target.thread as usize;
         unsafe {
-            if !self.valid()
-                || SetPropW(panel, WINDOW, self.window as _) == 0
-                || SetPropW(panel, CONTROL, self.focus as _) == 0
+            if SetPropW(panel, WINDOW, target.window as _) == 0
+                || SetPropW(panel, CONTROL, target.focus as _) == 0
                 || SetPropW(panel, OWNER, pair as _) == 0
             {
-                Self::clear(panel);
+                self.clear();
             }
         }
     }
-    pub fn get(panel: HWND) -> Option<Self> {
+    fn get(self) -> Option<Destination> {
+        let panel = self.0.as_ptr();
         unsafe {
-            let pair = GetPropW(panel, OWNER) as usize;
-            let target = Self {
-                window: GetPropW(panel, WINDOW) as usize,
-                focus: GetPropW(panel, CONTROL) as usize,
+            let pair = NonNull::new(GetPropW(panel, OWNER))?;
+            let window = NonNull::new(GetPropW(panel, WINDOW))?;
+            let focus = NonNull::new(GetPropW(panel, CONTROL))?;
+            if GetPropW(panel, OWNER) != pair.as_ptr() {
+                return None;
+            }
+            let pair = pair.as_ptr() as usize;
+            Some(Destination {
+                window: window.as_ptr() as usize,
+                focus: focus.as_ptr() as usize,
                 pid: (pair >> 32) as u32,
                 thread: pair as u32,
-            };
-            target.valid().then_some(target)
+            })
         }
     }
+}
+
+#[test]
+fn null_panel_has_no_paste_target() {
+    let panel = std::ptr::null_mut();
+    Destination::clear(panel);
+    Destination {
+        window: 0,
+        focus: 0,
+        pid: 0,
+        thread: 0,
+    }
+    .set(panel);
+    assert!(Destination::get(panel).is_none());
 }
