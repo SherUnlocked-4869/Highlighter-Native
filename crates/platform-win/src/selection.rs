@@ -6,6 +6,9 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+#[cfg(feature = "selection-timing")]
+pub mod latency;
+
 // Lifecycle hints only. Neither message can authorize a selection or a copy.
 pub const TOOLBAR_READY: u32 = WM_APP + 46;
 pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;

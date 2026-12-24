@@ -8,6 +8,7 @@ license-file.workspace = true
 
 [features]
 session-probe = []
+selection-timing = ["platform-win/selection-timing"]
 
 [build-dependencies]
 embed-resource.workspace = true

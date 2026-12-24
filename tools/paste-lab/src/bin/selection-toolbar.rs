@@ -16,6 +16,8 @@ use bar::{Bar, screen};
 use model::{Action, Area, Target};
 use platform_win::session::{Ack, Kind, Pipe, SelectionFallbacks, valid_lookup};
 use std::time::{Duration, Instant};
+#[cfg(feature = "selection-timing")]
+use platform_win::selection::latency::{Stage, Trace};
 use windows::Win32::{
     System::Com::*,
     UI::Accessibility::{CUIAutomation8, IUIAutomation2},
@@ -172,6 +174,12 @@ fn publish(
 }
 
 fn run() -> Option<()> {
+    #[cfg(feature = "selection-timing")]
+    let mut trace = {
+        let mut trace = Trace::default();
+        trace.mark(Stage::HelperEntry);
+        trace
+    };
     let until = Instant::now() + Duration::from_secs(12);
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--capture-regions"] {
@@ -246,9 +254,13 @@ fn run() -> Option<()> {
     };
     let source = watch::Source::start(target, desktop)?;
     let (_apartment, client) = automation()?;
+    #[cfg(feature = "selection-timing")]
+    trace.mark(Stage::UiaBegin);
     let direct = uia::Selection::read(&client, target, desktop, gesture, || {
         pipe.as_ref().is_some_and(|p| source.pending(p, 0))
     });
+    #[cfg(feature = "selection-timing")]
+    trace.mark(Stage::UiaEnd);
     let resolved = match direct {
         Some(selection) if fallbacks.winc => {
             pipe.as_mut()?.winc_ocr(None).ok()?;
@@ -280,6 +292,8 @@ fn run() -> Option<()> {
         }
         None => return None,
     };
+    #[cfg(feature = "selection-timing")]
+    trace.mark(Stage::Resolved);
     let monitor = bar::selection_screen(selection.bounds)?;
     if !hosted && monitor != desktop {
         return None;
@@ -295,6 +309,8 @@ fn run() -> Option<()> {
         pipe.is_some(),
         &source,
     )?;
+    #[cfg(feature = "selection-timing")]
+    trace.mark(Stage::Ready);
     if let Some(host) = pipe.as_ref().and_then(Pipe::toolbar_window) {
         unsafe {
             PostMessageW(
@@ -305,6 +321,8 @@ fn run() -> Option<()> {
             );
         }
     }
+    #[cfg(feature = "selection-timing")]
+    trace.publish();
     let choice = bar.choose(target, until, &source)?;
     if choice.action == Action::Close || (choice.action.uses_panel() && choice.private) {
         return None;

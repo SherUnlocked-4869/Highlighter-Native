@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
+[features]
+selection-timing = ["windows-sys/Win32_System_Performance", "windows-sys/Win32_System_Diagnostics_Debug"]
+
 [dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",

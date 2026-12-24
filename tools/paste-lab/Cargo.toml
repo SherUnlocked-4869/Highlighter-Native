@@ -7,6 +7,7 @@ license-file.workspace = true
 
 [features]
 overlap-probe = []
+selection-timing = ["platform-win/selection-timing"]
 
 [dependencies]
 platform-win.workspace = true

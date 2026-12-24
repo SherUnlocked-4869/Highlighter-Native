@@ -2,6 +2,8 @@
 use super::*;
 use platform_win::selection::{Target, Tool, ToolbarSettings};
 use ui_process::TimedChild;
+#[cfg(feature = "selection-timing")]
+use platform_win::selection::latency::{Stage, Trace};
 mod focus;
 mod keys;
 pub(crate) use focus::owns as owns_clipboard;
@@ -501,6 +503,11 @@ pub(super) fn toolbar_exited(hwnd: HWND, pid: usize) {
 impl Tools {
     fn launch_toolbar(&mut self, host: HWND, mut next: NextToolbar) {
         self.relay.cancel_toolbar();
+        #[cfg(feature = "selection-timing")]
+        let mut trace = match &next {
+            NextToolbar::Replace(_, until, _) => Trace::dispatch((*until - RESELECT_LIMIT).elapsed()),
+            _ => Trace::default(),
+        };
         let gesture = match &next {
             NextToolbar::Replace(_, _, Some([x1, y1, x2, y2])) => {
                 Some(format!("--selection-gesture:{x1}:{y1}:{x2}:{y2}"))
@@ -521,7 +528,14 @@ impl Tools {
             args.push(flag);
         }
         let launched = child_path("selection-toolbar.exe")
-            .and_then(|exe| UiChild::spawn(&exe, &args, true))
+            .and_then(|exe| {
+                #[cfg(feature = "selection-timing")]
+                trace.mark(Stage::SpawnBegin);
+                let child = UiChild::spawn(&exe, &args, true);
+                #[cfg(feature = "selection-timing")]
+                trace.mark(Stage::SpawnEnd);
+                child
+            })
             .and_then(|child| {
                 self.relay.toolbar(
                     host,
@@ -532,6 +546,8 @@ impl Tools {
                     gesture.is_some(),
                 )
             });
+        #[cfg(feature = "selection-timing")]
+        if launched.is_ok() { trace.publish(); }
         self.notice = launched.is_err().then_some("无法启动划词工具栏");
         self.toolbar = launched.ok().map(|child| Toolbar {
             child,
