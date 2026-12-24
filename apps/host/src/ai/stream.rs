@@ -241,20 +241,36 @@ pub(super) fn response(
     body: impl Fn(bool) -> Value,
     on_delta: impl FnMut(Fragment<'_>),
 ) -> Result<String, String> {
-    let mut stream = Stream {
-        pending: Vec::new(),
-        json: Vec::new(),
-        output: String::new(),
-        on_delta,
-        detail_size: 0,
-        done: false,
-        events: false,
-        finished: false,
-    };
+    let mut stream = Stream::new(on_delta);
     http::request(
         provider,
         cancel,
         |responses| Some(body(responses)),
+        |chunk| stream.push(chunk),
+    )?;
+    let text = stream.finish()?;
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("已停止生成".into());
+    }
+    Ok(text)
+}
+
+pub(super) fn image_response(
+    provider: &Provider,
+    cancel: &AtomicBool,
+    body: impl Fn(bool) -> Value,
+    mut on_delta: impl FnMut(&str),
+) -> Result<String, String> {
+    let mut stream = Stream::new(|fragment| {
+        if let Fragment::Answer(text) = fragment {
+            on_delta(text);
+        }
+    });
+    http::image_request(
+        provider,
+        cancel,
+        http::Kind::ImageTranslation,
+        body,
         |chunk| stream.push(chunk),
     )?;
     let text = stream.finish()?;
@@ -277,6 +293,18 @@ struct Stream<F> {
     finished: bool,
 }
 impl<F: FnMut(Fragment<'_>)> Stream<F> {
+    fn new(on_delta: F) -> Self {
+        Self {
+            pending: Vec::new(),
+            json: Vec::new(),
+            output: String::new(),
+            on_delta,
+            detail_size: 0,
+            done: false,
+            events: false,
+            finished: false,
+        }
+    }
     fn push(&mut self, chunk: &[u8]) -> Result<bool, String> {
         for part in chunk.split_inclusive(|byte| *byte == b'\n') {
             self.pending.extend_from_slice(part);
@@ -333,6 +361,7 @@ impl<F: FnMut(Fragment<'_>)> Stream<F> {
             serde_json::from_slice(data).map_err(|_| "无法解析模型响应，请检查 API 地址与协议")?;
         let kind = chunk["type"].as_str().unwrap_or_default();
         if !chunk["error"].is_null()
+            || chunk["status"] == "incomplete"
             || matches!(kind, "error" | "response.failed" | "response.incomplete")
         {
             return Err("生成未完成，请检查模型、使用额度和上下文长度".into());

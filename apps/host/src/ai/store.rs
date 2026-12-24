@@ -9,12 +9,14 @@ use zeroize::Zeroizing;
 pub(super) enum AiPreference {
     Providers,
     Toolbar,
+    ImageTranslationConsent,
 }
 impl AiPreference {
     fn key(self) -> &'static str {
         match self {
             Self::Providers => "AIProvidersV1",
             Self::Toolbar => "AIToolbarV1",
+            Self::ImageTranslationConsent => "AIImageTranslationConsentV1",
         }
     }
     fn load(self) -> Result<Option<Vec<u8>>, ()> {

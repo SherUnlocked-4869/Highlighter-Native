@@ -1,6 +1,6 @@
 //! Async WinHTTP driven by one request worker. Only a missing route can
 //! select a compatible path on the same host. Never follow a redirect.
-use super::{Provider, endpoint, local, valid_header};
+use super::{Provider, endpoint, image_translate, local, valid_header};
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
@@ -67,7 +67,7 @@ fn check(cancel: &AtomicBool, start: Instant, limit: Duration) -> Result<(), Str
     }
     Ok(())
 }
-fn headers(provider: &Provider, post: bool) -> Result<Zeroizing<Vec<u16>>, String> {
+fn headers(provider: &Provider, post: bool, index: bool) -> Result<Zeroizing<Vec<u16>>, String> {
     static SESSION: OnceLock<String> = OnceLock::new();
     let session = SESSION.get_or_init(|| {
         format!(
@@ -86,6 +86,9 @@ fn headers(provider: &Provider, post: bool) -> Result<Zeroizing<Vec<u16>>, Strin
     for (name, value) in &provider.headers {
         if !valid_header(name, value) {
             return Err("自定义请求头无效".into());
+        }
+        if index && name.eq_ignore_ascii_case("user-agent") {
+            continue;
         }
         text.push_str(name);
         text.push_str(": ");
@@ -106,6 +109,13 @@ fn headers(provider: &Provider, post: bool) -> Result<Zeroizing<Vec<u16>>, Strin
     }
     Ok(Zeroizing::new(wide(&text)))
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Text,
+    Image,
+    ImageTranslation,
+}
 pub(super) fn request(
     provider: &Provider,
     cancel: &AtomicBool,
@@ -113,7 +123,7 @@ pub(super) fn request(
     payload: impl Fn(bool) -> Option<serde_json::Value>,
     read: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<(), String> {
-    request_bounded(provider, cancel, payload, read, false, None)
+    request_bounded(provider, cancel, payload, read, Kind::Text, None)
 }
 
 // OCR shares a single deadline across all batches. Enforce it even during
@@ -125,12 +135,13 @@ pub(super) fn request_until(
     payload: impl Fn(bool) -> Option<serde_json::Value>,
     read: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<(), String> {
-    request_bounded(provider, cancel, payload, read, false, Some(deadline))
+    request_bounded(provider, cancel, payload, read, Kind::Text, Some(deadline))
 }
 
 pub(super) fn image_request(
     provider: &Provider,
     cancel: &AtomicBool,
+    kind: Kind,
     payload: impl Fn(bool) -> serde_json::Value,
     read: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<(), String> {
@@ -139,7 +150,7 @@ pub(super) fn image_request(
         cancel,
         |responses| Some(payload(responses)),
         read,
-        true,
+        kind,
         None,
     )
 }
@@ -149,18 +160,26 @@ fn request_bounded(
     cancel: &AtomicBool,
     payload: impl Fn(bool) -> Option<serde_json::Value>,
     mut read: impl FnMut(&[u8]) -> Result<bool, String>,
-    image: bool,
+    kind: Kind,
     deadline: Option<Instant>,
 ) -> Result<(), String> {
     if !provider.enabled {
         return Err("该模型供应商已禁用，请前往“模型与翻译”启用".into());
     }
     let base = endpoint(&provider.base_url)?;
-    if provider.api_key.is_empty() && !local(&base) {
+    let direct = kind == Kind::ImageTranslation;
+    let image = kind != Kind::Text;
+    let index = image_translate::official(&provider.base_url)
+        && matches!(
+            provider.connection.request_path.as_str(),
+            "" | "/chat/completions"
+        )
+        && matches!(provider.connection.models_path.as_str(), "" | "/models");
+    if provider.api_key.is_empty() && !local(&base) && !index {
         return Err("请先在“模型与翻译”设置中为该供应商配置 API 密钥".into());
     }
     provider.connection.validate()?;
-    let timeout = provider.connection.timeout_secs;
+    let timeout = provider.connection.timeout_secs.or(direct.then_some(120));
     let limit = Duration::from_secs(timeout.unwrap_or(180) as u64);
     let ms = timeout.map(|s| (s * 1000) as i32);
     let start = Instant::now();
@@ -173,7 +192,11 @@ fn request_bounded(
     };
     let session = Handle::new(unsafe {
         WinHttpOpen(
-            w!("Highlighter-Native"),
+            if index {
+                w!("Index-Translate-Client/1.0")
+            } else {
+                w!("Highlighter-Native")
+            },
             access,
             null(),
             null(),
@@ -207,7 +230,7 @@ fn request_bounded(
             break;
         }
         for responses in [true, false] {
-            if responses && provider.protocol != "openai-responses" {
+            if responses && (provider.protocol != "openai-responses" || (direct && index)) {
                 continue;
             }
             check(cancel, start, limit)?;
@@ -258,12 +281,20 @@ fn request_bounded(
             if !image && raw.len() > 4 * 1024 * 1024 {
                 return Err("对话内容过长，请缩短原文或追问".into());
             }
-            let headers = headers(provider, post)?;
+            let headers = headers(provider, post, index)?;
             let transfer = transfer::Transfer::new(req, headers, raw, cancel, start, limit)?;
             let status = transfer.send()?;
             match status {
                 200..=299 => {}
+                // A fallback POST would send the same image twice.
+                404 if direct => {
+                    return Err("未找到图片翻译模型或接口，请检查功能模型和请求路径".into());
+                }
                 404 if custom.is_empty() => continue,
+                412 if index => {
+                    return Err("bilibili 拒绝了请求，请检查官方接口地址和请求头".into());
+                }
+                413 if image => return Err("图片过大，请缩小选区".into()),
                 300..=399 => return Err("供应商地址发生重定向，请填写最终 API 地址".into()),
                 401 | 403 => return Err("模型服务拒绝访问，请检查 API 密钥和模型权限".into()),
                 408 => return Err(REQUEST_TIMEOUT.into()),

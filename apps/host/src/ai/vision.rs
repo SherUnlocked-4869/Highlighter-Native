@@ -15,17 +15,17 @@ const UNREADABLE: &str = "没有可用的识别结果";
 const TOO_LARGE: &str = "图片过大，请缩小选区";
 const CANCELLED: &str = "已取消";
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Destination {
     pub name: String,
     pub model: String,
     provider: String,
-    address: String,
+    pub address: String,
     protocol: String,
     request_path: String,
 }
 impl Destination {
-    fn new(p: &Provider, model: &Model) -> Self {
+    pub(super) fn new(p: &Provider, model: &Model) -> Self {
         Self {
             name: p.name.clone(),
             model: model.id.clone(),
@@ -155,7 +155,7 @@ pub fn write_png(
     sink.flush().map_err(|_| String::from("无法写入图片"))
 }
 
-fn encode(
+pub(super) fn encode(
     w: u32,
     h: u32,
     bgra: &[u8],
@@ -194,6 +194,7 @@ fn call(
     http::image_request(
         provider,
         cancel,
+        http::Kind::Image,
         |responses| {
             let mut body = if responses {
                 json!({"model":model.id,"stream":false,
