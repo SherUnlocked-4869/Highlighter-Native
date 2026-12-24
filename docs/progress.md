@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="image-translation-setup-20261224"></a>
+## 2026-12-24 15:55 · 图片翻译已制包
+
+[0.9.3.16 x64 安装包](../dist/history/0.9.3-20261224.1553.00016/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261224.1553.00016/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261224.1553.00016/build.json)。产品版本 `0.9.3`，文件版本 `0.9.3.16`，构建号 `20261224.1553.00016`，源码 `6cc72eddb248`，构建输入 `clean`。未签名，35,740,298 字节。SHA-256 `8adc1df26754b0836483e30bf36a47c3e4442d95407fe8726ffa51427037c612`。
+
+**交付范围**　包含[图片翻译](#image-translation-20261224)、默认 bilibili 35B 分配、9B 与自定义视觉模型切换、独立预览和发送确认。保留截图 OCR 翻译、划词文字翻译和手动选择安装目录。用户自行安装，未运行安装程序或产品，未请求真实模型，未推送。
+
+**核验**　`tools/setup/test-build-info.ps1` 通过。`tools/setup/build.ps1 -VerifyPayload` 使用锁定依赖离线构建并核对 17 项解包哈希。独立执行 7-Zip 完整性检查和解包，五个 x64 程序逐一匹配 Release，安装包、宿主与主界面版本和构建标识一致。已复核四项 OCR 资源、图标、许可、包含图片翻译配置的使用说明及电量读取器源码 ZIP 内 142 个文件的内容。发布件与归档及两份校验文件均符合构建清单，`payloadVerified` 为 `true`。[上一版 0.9.3.15](../dist/history/0.9.3-20261223.2225.00015/build.json) 的安装包与校验文件已保留。
+
 <a id="image-translation-20261224"></a>
 ## 2026-12-24 15:50 · 选区图片直接翻译
 
