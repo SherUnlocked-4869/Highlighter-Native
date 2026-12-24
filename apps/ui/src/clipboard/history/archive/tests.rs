@@ -263,3 +263,41 @@ fn damaged_image_caches_fall_back_to_valid_original() {
         assert_eq!(fs::read(sample.data(id)).unwrap(), original);
     }
 }
+
+#[test]
+fn borrowed_archive_comparison_checks_every_field_length_and_order() {
+    let mut items: Vec<_> = (0..5)
+        .map(|i| {
+            let mut item = Item::new(text(i)).unwrap();
+            item.id = i;
+            item.recorded = 20 + i as u64;
+            item.pinned = i < 2;
+            item.source = Some("sample.exe".into());
+            item
+        })
+        .collect();
+    let last: Vec<_> = items.iter().map(Meta::of).collect();
+    assert!(Meta::unchanged(items.iter(), &last));
+    assert!(!Meta::unchanged(items.iter().skip(1), &last));
+    assert!(!Meta::unchanged(items.iter().take(4), &last));
+    assert!(!Meta::unchanged(items.iter(), &last[..4]));
+    assert!(!Meta::unchanged(items.iter().rev(), &last));
+    for i in 0..items.len() {
+        let old = &last[i];
+        items[i].source = Some("different.exe".into());
+        assert!(!Meta::unchanged(items.iter(), &last));
+        items[i].source = None;
+        assert!(!Meta::unchanged(items.iter(), &last));
+        items[i].source.clone_from(&old.source);
+        items[i].pinned = !old.pinned;
+        assert!(!Meta::unchanged(items.iter(), &last));
+        items[i].pinned = old.pinned;
+        items[i].recorded += 1;
+        assert!(!Meta::unchanged(items.iter(), &last));
+        items[i].recorded = old.stamp;
+        items[i].id += 100;
+        assert!(!Meta::unchanged(items.iter(), &last));
+        items[i].id = old.id;
+    }
+    assert!(Meta::unchanged(items.iter(), &last));
+}

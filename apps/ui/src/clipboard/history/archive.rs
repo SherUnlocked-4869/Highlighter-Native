@@ -142,6 +142,19 @@ impl Meta {
         index.extend_from_slice(&self.stamp.to_le_bytes());
         index.push(self.pinned as u8 | (isolated as u8) << 1);
     }
+    // Compare by reference. Creating two temporary Meta values per record
+    // would increment and decrement every shared source name twice.
+    fn unchanged<'a>(mut entries: impl Iterator<Item = &'a Item>, last: &[Self]) -> bool {
+        let mut prior = last.iter();
+        entries.all(|item| {
+            prior.next().is_some_and(|m| {
+                m.id == item.id
+                    && m.stamp == item.recorded
+                    && m.pinned == item.pinned
+                    && m.source == item.source
+            })
+        }) && prior.next().is_none()
+    }
     fn of(item: &Item) -> Self {
         Self {
             id: item.id,
@@ -381,7 +394,7 @@ impl Writer {
             && h.disk.load(Ordering::Relaxed) != usize::MAX
             && self.tile_budget == tile_budget
             && self.isolated == h.isolated
-            && entries().map(Meta::of).eq(self.last.iter().cloned())
+            && Meta::unchanged(entries(), &self.last)
         {
             return;
         }

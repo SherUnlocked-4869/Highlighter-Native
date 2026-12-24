@@ -47,6 +47,12 @@ pub(super) struct RetainedTop {
 }
 
 impl Change {
+    // Filtering, a later slice of results and jumping to a visible ID change
+    // only the presentation. Keep the old retry path after a failed save.
+    fn check_archive(self, failed: bool) -> bool {
+        failed || !matches!(self, Self::Filter | Self::Progress | Self::Jump(_))
+    }
+
     // A deleted item, or an unpinned item in the pinned filter, leaves
     // a gap. Keep the first surviving visible row without selecting it.
     // A new archive search may clear the old grid before it returns.
@@ -132,11 +138,15 @@ impl Change {
 }
 
 impl Panel {
-    fn persist(&mut self, cx: &mut Context<Self>) {
+    fn persist(&mut self, change: Change, cx: &mut Context<Self>) {
         if self.session {
             capacity::publish(self);
         }
-        if let Some((writer, _)) = &mut self.archive {
+        if let Some((writer, _)) = &mut self.archive
+            && change.check_archive(
+                self.history.disk.load(std::sync::atomic::Ordering::Relaxed) == usize::MAX,
+            )
+        {
             writer.queue(&self.history);
         }
         for thumb in self.history.retired.drain(..) {
@@ -150,7 +160,7 @@ impl Panel {
     pub(super) fn arrival(&mut self, id: usize, before: usize, cx: &mut Context<Self>) {
         self.invalidate_intent();
         self.grid.invalidate_label(id);
-        self.persist(cx);
+        self.persist(Change::Background(id), cx);
         if self.parked {
             return;
         }
@@ -202,7 +212,7 @@ impl Panel {
         self.invalidate_intent();
         self.confirming = false;
         self.grid.clear_labels();
-        self.persist(cx);
+        self.persist(change, cx);
         // Hidden sessions still update counts and persist opted-in records.
         // Delay filtering and layout, except for an explicit preview or query.
         if self.parked
@@ -410,4 +420,21 @@ fn progressive_results_keep_selection_preview_action_and_top_by_id() {
     let no_selection = Change::Progress.reconcile(&[10, 9, 8], &[11, 10, 9, 8], None, None, top);
     assert_eq!(no_selection.anchor.item_ix, 2);
     assert!(no_selection.selected.is_none());
+}
+
+#[test]
+fn view_updates_skip_healthy_archive_and_never_suppress_a_retry() {
+    for change in [Change::Filter, Change::Progress, Change::Jump(3)] {
+        assert!(!change.check_archive(false));
+        assert!(change.check_archive(true));
+    }
+    for change in [
+        Change::Background(1),
+        Change::Pin(2),
+        Change::Remove(3),
+        Change::Select(Some(4)),
+        Change::Select(None),
+    ] {
+        assert!(change.check_archive(false) && change.check_archive(true));
+    }
 }
