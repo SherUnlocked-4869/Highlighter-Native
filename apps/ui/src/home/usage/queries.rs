@@ -9,12 +9,12 @@ pub(super) struct Queue {
     epoch: u64,
     running: bool,
     generation: u64,
-    pending: Option<Request>,
+    pending: Option<Box<Request>>,
 }
 
 enum Finish {
     Apply,
-    Start(u64, Request),
+    Start(u64, Box<Request>),
     Discard,
 }
 
@@ -41,7 +41,12 @@ impl Queue {
     fn request(&mut self, request: Request) -> Option<(u64, Request)> {
         self.generation = self.generation.wrapping_add(1);
         if self.running {
-            self.pending = Some(request);
+            // Allocate at most one pending slot per burst of filter changes.
+            if let Some(pending) = self.pending.as_deref_mut() {
+                *pending = request;
+            } else {
+                self.pending = Some(Box::new(request));
+            }
             None
         } else {
             self.running = true;
@@ -282,7 +287,7 @@ impl Usage {
                     this.queries.cache = cache;
                 }
                 match this.queries.finish(generation) {
-                    Finish::Start(generation, next) => this.start_query(generation, next, cx),
+                    Finish::Start(generation, next) => this.start_query(generation, *next, cx),
                     Finish::Apply if this.visible => this.receive(answer, cx),
                     _ => {}
                 }
@@ -397,8 +402,11 @@ mod tests {
     fn twenty_filters_keep_one_running_and_only_publish_the_last_answer() {
         let mut q = Queue::default();
         let (first, _) = q.request(request(0)).unwrap();
+        let mut slot = None;
         for i in 1..=20 {
             assert!(q.request(request(i)).is_none());
+            let current = std::ptr::from_ref(q.pending.as_deref().unwrap());
+            assert_eq!(*slot.get_or_insert(current), current);
         }
         // Applies to a stale success and a stale failure alike.
         let Finish::Start(last, req) = q.finish(first) else {

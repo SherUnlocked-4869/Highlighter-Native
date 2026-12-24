@@ -716,7 +716,8 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
     }).collect();
     let mut build_activity = |kind: &str| -> ActivitySummary {
         let rows: Vec<&&ActivityRow> = activities.iter().filter(|r| r.kind == kind).collect();
-        let mut totals: BTreeMap<&str, (u64, std::collections::HashSet<(Source, &str)>, i64)> = BTreeMap::new();
+        type ActivityTotals<'a> = (u64, std::collections::HashSet<(Source, &'a str)>, i64);
+        let mut totals: BTreeMap<&str, ActivityTotals<'_>> = BTreeMap::new();
         let mut all_sessions = std::collections::HashSet::new();
         let mut calls = 0u64;
         for row in &rows {
