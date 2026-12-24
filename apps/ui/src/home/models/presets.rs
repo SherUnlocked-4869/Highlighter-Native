@@ -335,7 +335,7 @@ pub(super) fn recommended(url: &str, id: &str) -> ai::ModelCapabilities {
         || (ai::image_translate::index_model(id) && ai::image_translate::official(url));
     let thinking = ai::Thinking::recommended(url, id);
     ai::ModelCapabilities {
-        vision,
+        vision: vision.then_some(true),
         context,
         thinking,
         ..Default::default()

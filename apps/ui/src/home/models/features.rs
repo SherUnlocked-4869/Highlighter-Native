@@ -131,7 +131,12 @@ impl Models {
             .iter()
             .map(|(feature, _)| {
                 if feature == image::FEATURE {
-                    return image::assignment(&providers, &previous);
+                    let prior = self
+                        .image_draft
+                        .as_ref()
+                        .map(std::slice::from_ref)
+                        .unwrap_or(&self.saved.assignments);
+                    return image::assignment(&providers, prior);
                 }
                 let selected = previous.iter().find(|a| a.feature == *feature).or_else(|| {
                     if feature.starts_with("custom:") {
@@ -163,22 +168,59 @@ impl Models {
         Ok(())
     }
 
+    fn changed_feature(&mut self, index: usize) {
+        let Some(features) = &self.features else {
+            return;
+        };
+        let Some(row) = features.rows.get(index) else {
+            return;
+        };
+        if row.feature == image::FEATURE {
+            self.image_draft = Some(row.clone());
+        } else {
+            self.assignments = Some(features.rows.clone());
+        }
+        self.notice.clear();
+    }
+
     fn save_features(&mut self) -> Result<(), String> {
         let Some(features) = &self.features else {
             return Ok(());
         };
-        let mut next = self.saved.clone();
-        for (i, row) in features.rows.iter().enumerate() {
-            if row.feature == image::FEATURE && row.provider_id.is_empty() {
-                // Do not disable the automatic default for a legacy profile
-                // that has never had an eligible provider.
-                if !image::assignment(&next.providers, &next.assignments)
-                    .provider_id
-                    .is_empty()
-                {
-                    next.assignments.retain(|a| a.feature != image::FEATURE);
-                    next.assignments.push(image::unassigned());
+        let next = features.merged(
+            &self.saved,
+            self.assignments.is_some(),
+            self.image_draft.as_ref(),
+        )?;
+        self.saved = ai::save_models(&next)?;
+        self.assignments = None;
+        self.image_draft = None;
+        Ok(())
+    }
+}
+
+impl Features {
+    fn merged(
+        &self,
+        saved: &ModelSettings,
+        text_edited: bool,
+        image_draft: Option<&Assignment>,
+    ) -> Result<ModelSettings, String> {
+        let mut next = saved.clone();
+        for (i, row) in self.rows.iter().enumerate() {
+            // Do not create or rewrite chat/OCR/custom defaults when only
+            // switching image translation, even with a vision-only catalog.
+            if row.feature == image::FEATURE {
+                let Some(draft) = image_draft else { continue };
+                if draft != row || !image::valid_choice(&next.providers, row) {
+                    return Err("请先保存供应商配置，再保存功能模型".into());
                 }
+            } else if image_draft.is_some() && !text_edited {
+                continue;
+            }
+            if row.feature == image::FEATURE && row.provider_id.is_empty() {
+                next.assignments.retain(|a| a.feature != image::FEATURE);
+                next.assignments.push(image::unassigned());
                 continue;
             }
             if row.model.is_empty() {
@@ -186,11 +228,11 @@ impl Models {
                     "“{}”没有可用模型，请更换供应商",
                     "No model available for “{}”. Choose another provider.",
                     "「{}」沒有可用模型，請更換供應商",
-                    features.labels[i].1.name()
+                    self.labels[i].1.name()
                 ));
             }
             let committed = next.providers.iter().find(|p| p.id == row.provider_id);
-            let draft = features.providers.iter().find(|p| p.id == row.provider_id);
+            let draft = self.providers.iter().find(|p| p.id == row.provider_id);
             if !committed.zip(draft).is_some_and(|(p, d)| {
                 p.base_url == d.base_url
                     && p.protocol == d.protocol
@@ -209,9 +251,7 @@ impl Models {
                 next.assignments.push(row.clone());
             }
         }
-        self.saved = ai::save_models(&next)?;
-        self.assignments = None;
-        Ok(())
+        Ok(next)
     }
 }
 
@@ -240,6 +280,48 @@ fn choose_provider(providers: &[Provider], row: &mut Assignment, id: String) -> 
 }
 
 #[test]
+fn image_only_save_leaves_text_defaults_and_existing_ocr_assignments_untouched() {
+    let saved = ModelSettings::default();
+    let mut image_row = image::assignment(&saved.providers, &saved.assignments);
+    image_row.model = "Index-Translate-9B".into();
+    let mut features = Features {
+        providers: saved.providers.clone(),
+        rows: vec![
+            Assignment {
+                feature: "chat".into(),
+                ..Default::default()
+            },
+            Assignment {
+                feature: "ocr-translate".into(),
+                provider_id: image_row.provider_id.clone(),
+                model: image::DEFAULT_MODEL.into(),
+            },
+            image_row.clone(),
+        ],
+        labels: Vec::new(),
+    };
+    let next = features.merged(&saved, false, Some(&image_row)).unwrap();
+    assert_eq!(
+        image::assignment(&next.providers, &next.assignments).model,
+        "Index-Translate-9B"
+    );
+    assert!(next.assignments.starts_with(&saved.assignments));
+    assert_eq!(next.assignments.len(), saved.assignments.len() + 1);
+    let unchanged = next.clone();
+    features.rows[2] = image::unassigned();
+    assert!(features.merged(&next, false, Some(&image_row)).is_err());
+    let off = features
+        .merged(&next, false, Some(&image::unassigned()))
+        .unwrap();
+    assert!(
+        image::assignment(&off.providers, &off.assignments)
+            .provider_id
+            .is_empty()
+    );
+    assert!(next == unchanged);
+}
+
+#[test]
 fn image_assignment_survives_unrelated_changes_and_never_fails_over() {
     let mut settings = ModelSettings::default();
     let mut row = image::assignment(&settings.providers, &settings.assignments);
@@ -254,7 +336,7 @@ fn image_assignment_survives_unrelated_changes_and_never_fails_over() {
             Model {
                 id: "vision".into(),
                 capabilities: ai::ModelCapabilities {
-                    vision: true,
+                    vision: Some(true),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -389,7 +471,7 @@ impl Features {
                                     let Some(provider_id) = key else {
                                         return;
                                     };
-                                    let rows = {
+                                    {
                                         let Some(features) = this.features.as_mut() else {
                                             return;
                                         };
@@ -399,10 +481,8 @@ impl Features {
                                         if !choose_provider(&features.providers, row, provider_id) {
                                             return;
                                         }
-                                        features.rows.clone()
-                                    };
-                                    this.assignments = Some(rows);
-                                    this.notice.clear();
+                                    }
+                                    this.changed_feature(i);
                                     cx.notify();
                                 },
                                 cx,
@@ -425,7 +505,7 @@ impl Features {
                                     else {
                                         return;
                                     };
-                                    let rows = {
+                                    {
                                         let Some(features) = this.features.as_mut() else {
                                             return;
                                         };
@@ -433,10 +513,8 @@ impl Features {
                                             return;
                                         };
                                         row.model = model;
-                                        features.rows.clone()
-                                    };
-                                    this.assignments = Some(rows);
-                                    this.notice.clear();
+                                    }
+                                    this.changed_feature(i);
                                     cx.notify();
                                 },
                                 cx,

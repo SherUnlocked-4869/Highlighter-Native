@@ -134,6 +134,12 @@ fn selection_ocr_consent_is_never_restored_from_a_profile() {
 }
 
 #[test]
+fn image_translation_consent_is_never_imported_from_a_profile() {
+    let profile = Profile::from([("AIImageTranslationConsentV1".to_owned(), Some(vec![1]))]);
+    assert!(!valid(&profile));
+}
+
+#[test]
 fn privacy_backup_accepts_older_profiles_and_rejects_invalid_switches() {
     let mut profile = Profile::from([("Theme".to_owned(), None)]);
     assert!(valid(&profile));
@@ -233,6 +239,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
                 REDUCE_MOTION.0,
                 "SaveSelectionConversations",
                 "AIProvidersV1",
+                "AIImageTranslationConsentV1",
                 RETIRED_AI_DEFAULTS,
                 "LocalSearchV1",
                 "RecordingSettingsV1",

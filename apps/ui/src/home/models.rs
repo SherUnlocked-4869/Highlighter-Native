@@ -30,6 +30,7 @@ pub(super) struct Models {
     filter: Field,
     features: Option<features::Features>,
     assignments: Option<Vec<Assignment>>,
+    image_draft: Option<Assignment>,
     dialog: Option<dialog::Dialog>,
     trail: motion::Trail,
     notice: String,
@@ -248,6 +249,7 @@ impl Models {
             load_error,
             features: None,
             assignments: None,
+            image_draft: None,
             dialog: None,
             trail: Default::default(),
             notice: String::new(),
@@ -295,6 +297,10 @@ impl Models {
         }
         self.saved = result?;
         self.assignments = draft;
+        self.image_draft = self
+            .image_draft
+            .take()
+            .filter(|row| ai::image_translate::valid_choice(&self.saved.providers, row));
         // Rebuild only open editors. Do not retain the replacement key or its undo state.
         self.cards = self
             .saved
@@ -354,6 +360,7 @@ impl Models {
                         this.cards.retain(|c| c.base.id != id);
                         this.activate(0, None, w, cx);
                         this.assignments = None;
+                        this.image_draft = None;
                         this.notice = "供应商已删除，请保存以生效".into();
                         cx.notify();
                     }
@@ -711,7 +718,11 @@ impl Render for Models {
                     .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
                 )
         } else if let Some(features) = &self.features {
-            features.view(self.assignments.is_some(), &self.picker, cx)
+            features.view(
+                self.assignments.is_some() || self.image_draft.is_some(),
+                &self.picker,
+                cx,
+            )
         } else {
             self.provider_tab(w, cx)
         };

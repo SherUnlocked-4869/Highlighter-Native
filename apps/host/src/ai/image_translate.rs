@@ -24,7 +24,7 @@ pub(super) fn official_provider() -> Provider {
                 id: id.into(),
                 name: id.into(),
                 capabilities: ModelCapabilities {
-                    vision: true,
+                    vision: Some(true),
                     tasks: vec!["translation".into()],
                     ..Default::default()
                 },
@@ -46,8 +46,9 @@ pub fn index_model(id: &str) -> bool {
 }
 
 pub fn available(provider: &Provider, model: &Model) -> bool {
-    // Existing catalogs predate the vision flag for these official IDs.
-    model.capabilities.vision || (index_model(&model.id) && official(&provider.base_url))
+    model
+        .capabilities
+        .image_input(&provider.base_url, &model.id)
 }
 
 pub fn unassigned() -> Assignment {
@@ -83,7 +84,7 @@ pub fn assignment(providers: &[Provider], assignments: &[Assignment]) -> Assignm
             && matches!(p.connection.request_path.as_str(), "" | "/chat/completions")
             && p.models
                 .iter()
-                .any(|m| m.id.eq_ignore_ascii_case(DEFAULT_MODEL))
+                .any(|m| m.id.eq_ignore_ascii_case(DEFAULT_MODEL) && available(p, m))
     });
     let mut named = candidates
         .clone()
@@ -100,12 +101,23 @@ pub fn assignment(providers: &[Provider], assignments: &[Assignment]) -> Assignm
     let model = provider
         .models
         .iter()
-        .find(|m| m.id.eq_ignore_ascii_case(DEFAULT_MODEL))
+        .find(|m| m.id.eq_ignore_ascii_case(DEFAULT_MODEL) && available(provider, m))
         .unwrap();
     Assignment {
         feature: FEATURE.into(),
         provider_id: provider.id.clone(),
         model: model.id.clone(),
+    }
+}
+
+// Resolve once in the settings draft. A later provider deletion must clear
+// that exact choice instead of making another provider the implicit default.
+pub(super) fn resolve_default(settings: &mut ModelSettings) {
+    if !settings.assignments.iter().any(|a| a.feature == FEATURE) {
+        let row = assignment(&settings.providers, &settings.assignments);
+        if !row.provider_id.is_empty() {
+            settings.assignments.push(row);
+        }
     }
 }
 
@@ -155,6 +167,22 @@ pub fn remember(dest: &Destination, trust: bool) -> Result<(), String> {
         AiPreference::ImageTranslationConsent,
         &trust.then_some(dest),
     )
+}
+
+fn configured(settings: &ModelSettings) -> Option<Destination> {
+    route(settings).ok().map(|(p, m)| Destination::new(p, m))
+}
+
+pub(super) fn clear_changed_consent(
+    old: &ModelSettings,
+    next: &ModelSettings,
+) -> Result<(), String> {
+    // Switching away and back must not revive an old approval. Clear it
+    // before replacing the provider record, so a failed save is safe too.
+    if configured(old) != configured(next) {
+        store::save(AiPreference::ImageTranslationConsent, &None::<Destination>)?;
+    }
+    Ok(())
 }
 
 fn prompt(language: usize, instructions: &str) -> Result<String, String> {
@@ -273,6 +301,47 @@ mod tests {
         );
         assert!(valid_choice(&providers, &small));
         assert!(assignment(&providers, &[unassigned()]).model.is_empty());
+    }
+
+    #[test]
+    fn legacy_vision_inference_yields_to_an_explicit_opt_out() {
+        let mut p = official_provider();
+        let m = &mut p.models[0];
+        m.capabilities = serde_json::from_str("{}").unwrap();
+        assert!(m.capabilities.image_input(BASE, &m.id));
+        assert!(!m.capabilities.image_input("https://example.test/v1", &m.id));
+        m.capabilities.vision = Some(false);
+        let saved: Provider = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        assert!(!available(&saved, &saved.models[0]));
+        assert!(available(&saved, &saved.models[1]));
+        assert!(assignment(&[saved], &[]).provider_id.is_empty());
+    }
+
+    #[test]
+    fn a_resolved_destination_cannot_follow_deletion_or_a_different_provider() {
+        let mut settings = ModelSettings::default();
+        let mut copy = official_provider();
+        copy.name = "Duplicate".into();
+        copy.id = "duplicate".into();
+        settings.providers.push(copy);
+        resolve_default(&mut settings);
+        resolve_default(&mut settings);
+        assert_eq!(
+            settings
+                .assignments
+                .iter()
+                .filter(|a| a.feature == FEATURE)
+                .count(),
+            1
+        );
+        let original = configured(&settings).unwrap();
+        assert_eq!(original.name, "bilibili");
+        settings.providers[0].enabled = false;
+        assert!(configured(&settings).as_ref() == Some(&original));
+        settings.providers[1].connection.request_path = "/alternative".into();
+        assert!(configured(&settings).as_ref() != Some(&original));
+        settings.providers.remove(1);
+        assert!(configured(&settings).is_none());
     }
 
     #[test]

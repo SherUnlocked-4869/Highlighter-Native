@@ -58,8 +58,10 @@ pub struct ModelCapabilities {
     pub tasks: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub vision: bool,
+    // The old catalog omitted false values. Distinguish an absent capability
+    // from an explicit opt-out, including for known Index vision models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,6 +71,11 @@ pub struct ModelCapabilities {
 }
 
 impl ModelCapabilities {
+    pub fn image_input(&self, base: &str, id: &str) -> bool {
+        self.vision
+            .unwrap_or_else(|| image_translate::index_model(id) && image_translate::official(base))
+    }
+
     fn empty(&self) -> bool {
         self == &Self::default()
     }
@@ -331,6 +338,7 @@ impl Secrets {
         store::load(AiPreference::Providers).map(Self)
     }
     fn masked(mut self) -> ModelSettings {
+        image_translate::resolve_default(&mut self.0);
         for p in &mut self.0.providers {
             p.clear_key = false;
             p.has_api_key = !p.api_key.is_empty();
@@ -452,6 +460,7 @@ pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
             return Err("请检查功能模型分配，所选模型不存在或功能重复".into());
         }
     }
+    image_translate::clear_changed_consent(&old.0, &next.0)?;
     store::save(AiPreference::Providers, &next.0)?;
     Ok(next.masked())
 }
@@ -628,8 +637,8 @@ impl ModelSettings {
         (provider.enabled
             && !provider.base_url.trim().is_empty()
             && model.supports("chat")
-            && model.capabilities.vision)
-            .then_some((provider, model))
+            && model.capabilities.vision == Some(true))
+        .then_some((provider, model))
     }
 
     fn selected(&self, feature: &str) -> Option<(&Provider, &Model)> {

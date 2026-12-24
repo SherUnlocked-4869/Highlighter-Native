@@ -39,7 +39,7 @@ pub(super) fn tags(m: &Model, url: &str) -> Div {
             .gap(px(4.))
             .flex_wrap()
             .child(chip(length(caps.context), 0x526174, 0xe9edf5));
-    if caps.vision {
+    if caps.image_input(url, &m.id) {
         tags = tags.child(chip(tr("图片").to_owned(), 0x137952, 0xe3f6ed));
     }
     if caps.supports_thinking(url, &m.id) {
@@ -138,6 +138,7 @@ impl Detail {
         cx: &mut Context<Models>,
     ) -> Div {
         let id = value(&self.id, cx);
+        let image_input = self.caps.image_input(url, id);
         let options = self.caps.thinking_options(url, id);
         let supported = !options.levels.is_empty();
         let mode = options.mode;
@@ -209,11 +210,11 @@ impl Detail {
                             .flex_1()
                             .child(note("支持图片输入"))
                             .child(
-                                switch("vision", "支持图片输入", self.caps.vision)
+                                switch("vision", "支持图片输入", image_input)
                                     .track_focus(&self.vision)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(d) = &mut this.editor(i).detail {
-                                            d.caps.vision = !d.caps.vision;
+                                            d.caps.vision = Some(!image_input);
                                         }
                                         cx.notify();
                                     })),

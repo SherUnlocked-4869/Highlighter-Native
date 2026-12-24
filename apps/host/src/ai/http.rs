@@ -174,7 +174,7 @@ fn request_bounded(
             provider.connection.request_path.as_str(),
             "" | "/chat/completions"
         )
-        && matches!(provider.connection.models_path.as_str(), "" | "/models");
+        && (direct || matches!(provider.connection.models_path.as_str(), "" | "/models"));
     if provider.api_key.is_empty() && !local(&base) && !index {
         return Err("请先在“模型与翻译”设置中为该供应商配置 API 密钥".into());
     }

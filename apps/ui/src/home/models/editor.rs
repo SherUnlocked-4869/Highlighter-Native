@@ -229,7 +229,7 @@ impl Editor {
     pub fn follow_renames(&self, provider: &Provider, assignments: &mut [Assignment]) {
         for a in assignments
             .iter_mut()
-            .filter(|a| a.provider_id == provider.id)
+            .filter(|a| a.provider_id == provider.id && a.feature != ai::image_translate::FEATURE)
         {
             if let Some(index) = self
                 .origins
