@@ -21,7 +21,10 @@ impl Arrival {
     // the panel activates, independently of the original pixels used by OCR.
     fn prepare(offer: Offer) -> Result<Self, &'static str> {
         let (content, open) = match offer {
-            Offer::Search(_) | Offer::OpenLink(_) | Offer::Answer(..) => {
+            Offer::Search(_)
+            | Offer::OpenLink(_)
+            | Offer::Answer(..)
+            | Offer::ImageTranslation(_) => {
                 return Err("不支持的剪贴板操作");
             }
             Offer::Lookup(query) => return Ok(Self::Lookup(query)),

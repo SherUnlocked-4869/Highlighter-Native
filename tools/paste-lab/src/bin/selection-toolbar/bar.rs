@@ -629,6 +629,18 @@ impl Bar {
         true
     }
 
+    pub fn hide_for_capture(&self) -> bool {
+        unsafe {
+            if let Some(tips) = &self.1 {
+                SendMessageW(tips.hwnd, TTM_ACTIVATE, 0, 0);
+            }
+            ShowWindow(self.0, SW_HIDE);
+            windows::Win32::Graphics::Dwm::DwmFlush().is_ok()
+                && IsWindowVisible(self.0) == 0
+                && GetAsyncKeyState(VK_ESCAPE as i32) >= 0
+        }
+    }
+
     pub fn feedback(&self, status: &'static str, target: Target, source: &Source) {
         if self.cancelled()
             || !source.anchored()

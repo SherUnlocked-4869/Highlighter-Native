@@ -358,6 +358,8 @@ pub enum Tool {
     Custom9,
     Custom10,
     Custom11,
+    // Keep the original eight DWORD IDs and all twelve custom slots stable.
+    ImageTranslate,
 }
 impl Tool {
     pub fn custom(slot: u8) -> Option<Self> {
@@ -379,7 +381,9 @@ impl Tool {
         .copied()
     }
     pub fn slot(self) -> Option<u8> {
-        (self as u8).checked_sub(Self::Custom0 as u8)
+        (self as u8)
+            .checked_sub(Self::Custom0 as u8)
+            .filter(|_| (self as u8) <= Self::Custom11 as u8)
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -390,6 +394,7 @@ impl Tool {
             Self::Lookup => "查历史",
             Self::Collect => "收录",
             Self::Translate => "翻译",
+            Self::ImageTranslate => "图片翻译",
             Self::Explain => "解释",
             _ => "自定义功能",
         }
@@ -436,13 +441,13 @@ impl ToolbarSettings {
         result
     }
     pub fn enabled(self, action: Tool) -> bool {
-        action.slot().is_none() && self.visible & (1 << action as u8) != 0
+        (action as usize) < self.order.len() && self.visible & (1 << action as u8) != 0
     }
     pub fn empty(self) -> bool {
         self.visible == 0
     }
     pub fn toggle(&mut self, action: Tool) {
-        if action.slot().is_some() {
+        if action as usize >= self.order.len() {
             return;
         }
         self.visible ^= 1 << action as u8;

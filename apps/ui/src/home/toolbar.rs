@@ -90,6 +90,7 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
         Tool::Copy => ("\u{e8c8}", "复制划词内容到系统剪贴板"),
         Tool::Search => ("\u{e721}", "使用默认浏览器搜索划词内容"),
         Tool::Translate => ("\u{e8c1}", "按照语言方向和翻译提示词翻译划词内容"),
+        Tool::ImageTranslate => ("\u{eb9f}", "先核对截图范围，再将选区图片发送给图片翻译模型"),
         Tool::Explain => ("\u{ea80}", "使用解释提示词解读划词内容"),
         Tool::Open => ("\u{e8a7}", "在默认浏览器中打开选中的网址"),
         Tool::SingleLine => ("\u{e8e4}", "将选中的多行文字合并为一行复制"),
@@ -116,7 +117,7 @@ impl Home {
             self.message = (next.empty()
                 && !self
                     .custom_settings()
-                    .is_some_and(|s| s.custom.iter().any(|a| a.enabled)))
+                    .is_some_and(|s| s.any_extra(next)))
             .then_some("未启用任何功能，划词时不会显示工具栏");
         } else {
             self.message = Some("划词工具设置未保存");
@@ -125,19 +126,10 @@ impl Home {
     }
 
     fn ordered_tools(&self) -> Vec<Tool> {
-        let mut buttons = self.toolbar.order.to_vec();
-        if let Some(settings) = self.custom_settings() {
-            for a in settings.ordered() {
-                if let Some(tool) = Tool::custom(a.slot) {
-                    buttons.insert(a.position.min(buttons.len()), tool);
-                }
-            }
-        }
-        if !self.toolbar.enabled(Tool::Open) {
-            buttons.retain(|v| *v != Tool::Open);
-            buttons.push(Tool::Open);
-        }
-        buttons
+        self.custom_settings().map_or_else(
+            || self.toolbar.order.to_vec(),
+            |s| s.ordered_tools(self.toolbar),
+        )
     }
 
     fn apply_order(
@@ -158,18 +150,14 @@ impl Home {
         } else {
             self.custom_settings().cloned()
         };
-        let mut builtin = 0;
-        for (pos, tool) in buttons.into_iter().enumerate() {
-            if let Some(slot) = tool.slot() {
-                if let Some(s) = &mut custom
-                    && let Some(a) = s.custom.iter_mut().find(|v| v.slot == slot)
-                {
-                    a.position = pos;
-                }
-            } else {
-                next.order[builtin] = tool;
-                builtin += 1;
-            }
+        if let Some(s) = &mut custom {
+            s.set_extra_order(&buttons);
+        }
+        let fixed = buttons
+            .into_iter()
+            .filter(|t| t.slot().is_none() && *t != Tool::ImageTranslate);
+        for (slot, tool) in next.order.iter_mut().zip(fixed) {
+            *slot = tool;
         }
         let old = self.toolbar;
         if sorting && let Some(engine) = self.prompts.as_ref().and_then(|p| p.engine) {
@@ -208,6 +196,13 @@ impl Home {
         }
     }
     fn toggle_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {
+        if tool == Tool::ImageTranslate {
+            if let Some(mut s) = self.custom_settings().cloned() {
+                s.image_button = Some(!s.image_enabled(self.toolbar));
+                self.save_actions(s, w, cx);
+            }
+            return;
+        }
         if tool.slot().is_some() {
             self.change_custom(custom::Change::Toggle(tool), w, cx);
             return;
@@ -282,7 +277,11 @@ impl Home {
         let count = buttons.len() - usize::from(!self.toolbar.enabled(Tool::Open));
         for (i, tool) in buttons.into_iter().enumerate() {
             let custom = self.custom_settings().and_then(|s| s.action(tool));
-            let enabled = custom.map_or_else(|| self.toolbar.enabled(tool), |v| v.enabled);
+            let enabled = if tool == Tool::ImageTranslate {
+                self.custom_settings().is_some_and(|s| s.image_enabled(self.toolbar))
+            } else {
+                custom.map_or_else(|| self.toolbar.enabled(tool), |v| v.enabled)
+            };
             let movable = i < count;
             let (glyph, description) = description(tool);
             let label = custom.map_or_else(|| tr(tool.label()).to_owned(), |v| v.name.clone());

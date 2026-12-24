@@ -193,6 +193,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "复制划词内容到系统剪贴板" => ("Copy the selection to the clipboard", "複製劃詞內容到系統剪貼簿"),
         "使用默认浏览器搜索划词内容" => ("Search for the selection in your default browser", "使用預設瀏覽器搜尋劃詞內容"),
         "按照语言方向和翻译提示词翻译划词内容" => ("Translate using your languages and translation prompt", "按照語言方向和翻譯提示詞翻譯劃詞內容"),
+        "先核对截图范围，再将选区图片发送给图片翻译模型" => ("Review the crop before sending it to your image translation model", "先核對截圖範圍，再將選區圖片傳送給圖片翻譯模型"),
         "使用解释提示词解读划词内容" => ("Explain the selection using your explanation prompt", "使用解釋提示詞解讀劃詞內容"),
         "在默认浏览器中打开选中的网址" => ("Open the selected URL in your default browser", "在預設瀏覽器中開啟選取的網址"),
         "将选中的多行文字合并为一行复制" => ("Join the selected lines and copy them as one line", "將選取的多行文字合併為一行複製"),

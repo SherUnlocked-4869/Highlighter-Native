@@ -50,6 +50,7 @@ pub(super) enum Action {
     Copy,
     Search,
     Translate,
+    ImageTranslate,
     Explain,
     Custom(Tool),
     Open,
@@ -82,6 +83,7 @@ impl Action {
             self,
             Self::Search
                 | Self::Translate
+                | Self::ImageTranslate
                 | Self::Explain
                 | Self::Custom(_)
                 | Self::Open
@@ -104,6 +106,7 @@ impl Action {
             // Panel actions never fall through to a clipboard operation.
             Self::Search
             | Self::Translate
+            | Self::ImageTranslate
             | Self::Explain
             | Self::Custom(_)
             | Self::Open
@@ -266,7 +269,14 @@ impl Layout {
                 let before = custom
                     .iter()
                     .filter(move |(_, _, index)| *index == gap)
-                    .map(|(tool, label, _)| (*tool, label.as_str()));
+                    .map(|(tool, label, _)| {
+                        let label = if *tool == Tool::ImageTranslate {
+                            platform_win::locale::tool_label(tool.label())
+                        } else {
+                            label.as_str()
+                        };
+                        (*tool, label)
+                    });
                 let builtin = settings
                     .order
                     .get(gap)
@@ -288,6 +298,7 @@ impl Layout {
                     Tool::Copy => Action::Copy,
                     Tool::Search => Action::Search,
                     Tool::Translate => Action::Translate,
+                    Tool::ImageTranslate => Action::ImageTranslate,
                     Tool::Explain => Action::Explain,
                     Tool::Open => Action::Open,
                     Tool::SingleLine => Action::SingleLine,
@@ -444,4 +455,13 @@ mod tests {
         assert_eq!(layout.hit(single.0 - 1, single.1), None);
         assert_eq!(layout.hit(single.2, single.1), None);
     }
+}
+
+#[test]
+fn image_translation_requires_review_without_copy_or_text_answer() {
+    let action = Action::ImageTranslate;
+    assert!(action.uses_panel());
+    assert_eq!(action.answer(), None);
+    assert_eq!(action.text("never forwarded"), None);
+    assert_eq!(Action::Translate.answer(), Some(Tool::Translate));
 }

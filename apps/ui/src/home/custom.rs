@@ -114,7 +114,7 @@ impl Home {
             && !p
                 .settings
                 .as_ref()
-                .is_ok_and(|s| s.custom.iter().any(|a| a.enabled))
+                .is_ok_and(|s| s.any_extra(self.toolbar))
         {
             Some("未启用任何功能，划词时不会显示工具栏")
         } else {
@@ -199,12 +199,7 @@ impl Home {
                 {
                     return;
                 }
-                let removed = next.custom.remove(i);
-                for a in &mut next.custom {
-                    if a.position > removed.position {
-                        a.position -= 1;
-                    }
-                }
+                next.remove_custom(i, self.toolbar);
                 "自定义功能已删除"
             }
             Change::Add => {

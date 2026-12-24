@@ -25,6 +25,10 @@ pub enum Kind {
 }
 
 pub type ToolbarButton = (Tool, String, usize);
+// Slots 0..12 remain available to custom actions. This wire ID is not a
+// custom answer ID and never carries a user-defined label.
+const IMAGE_BUTTON: u8 = 12;
+const MAX_BUTTONS: u8 = IMAGE_BUTTON + 1;
 mod winc;
 pub use winc::WincMask;
 
@@ -44,7 +48,7 @@ impl SelectionFallbacks {
 
     fn parse(header: u8) -> Option<(u8, Self)> {
         let count = header & 63;
-        (count <= 12).then_some((
+        (count <= MAX_BUTTONS).then_some((
             count,
             Self {
                 clipboard: header & 128 != 0,
@@ -58,10 +62,10 @@ impl SelectionFallbacks {
 fn selection_fallback_flags_are_independent_and_counts_remain_bounded() {
     for header in 0..=u8::MAX {
         let Some((count, flags)) = SelectionFallbacks::parse(header) else {
-            assert!(header & 63 > 12);
+            assert!(header & 63 > MAX_BUTTONS);
             continue;
         };
-        assert!(count <= 12);
+        assert!(count <= MAX_BUTTONS);
         assert_eq!(flags.header(count), header);
         assert_eq!(flags.clipboard, header & 128 != 0);
         assert_eq!(flags.winc, header & 64 != 0);
@@ -85,6 +89,7 @@ pub enum Offer {
     Search(String),
     OpenLink(String),
     Answer(Tool, String, [i32; 4]),
+    ImageTranslation(Option<[i32; 4]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +127,7 @@ const TRANSLATE: u8 = 7;
 const EXPLAIN: u8 = 8;
 const CUSTOM: u8 = 9;
 const CUSTOM_LAST: u8 = CUSTOM + 11;
+const IMAGE_TRANSLATION: u8 = CUSTOM_LAST + 1;
 const BOUNDS: usize = 4 * size_of::<i32>();
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
@@ -156,6 +162,24 @@ fn bounded_text(text: &str, limit: usize) -> bool {
 
 fn valid_bounds([left, top, right, bottom]: [i32; 4]) -> bool {
     right.checked_sub(left).is_some_and(|w| w > 0) && bottom.checked_sub(top).is_some_and(|h| h > 0)
+}
+
+fn encode_bounds(bounds: [i32; 4]) -> [u8; BOUNDS] {
+    let mut bytes = [0; BOUNDS];
+    for (chunk, coord) in bytes.chunks_exact_mut(4).zip(bounds) {
+        chunk.copy_from_slice(&coord.to_le_bytes());
+    }
+    bytes
+}
+
+fn read_bounds(input: &mut impl Read) -> io::Result<[i32; 4]> {
+    let mut bytes = [0; BOUNDS];
+    input.read_exact(&mut bytes)?;
+    let mut bounds = [0; 4];
+    for (coord, chunk) in bounds.iter_mut().zip(bytes.chunks_exact(4)) {
+        *coord = i32::from_le_bytes(chunk.try_into().unwrap());
+    }
+    valid_bounds(bounds).then_some(bounds).ok_or_else(invalid)
 }
 
 fn valid_button(label: &str, gap: usize) -> bool {
@@ -435,13 +459,21 @@ impl Pipe {
         buttons: &[ToolbarButton],
         fallbacks: SelectionFallbacks,
     ) -> io::Result<()> {
-        if self.kind != Kind::Text || self.sender || self.serial != Some(1) || buttons.len() > 12 {
+        if self.kind != Kind::Text
+            || self.sender
+            || self.serial != Some(1)
+            || buttons.len() > MAX_BUTTONS as usize
+        {
             return Err(invalid());
         }
         let mut data = vec![fallbacks.header(buttons.len() as u8)];
         let mut seen = 0u16;
         for (tool, label, gap) in buttons {
-            let slot = tool.slot().ok_or_else(invalid)?;
+            let slot = if *tool == Tool::ImageTranslate && label == tool.label() {
+                IMAGE_BUTTON
+            } else {
+                tool.slot().ok_or_else(invalid)?
+            };
             if !valid_button(label, *gap) || seen & (1 << slot) != 0 {
                 return Err(invalid());
             }
@@ -466,14 +498,20 @@ impl Pipe {
             let mut header = [0u8; 3];
             self.input.read_exact(&mut header)?;
             let [slot, gap, size] = header;
-            let tool = Tool::custom(slot).ok_or_else(invalid)?;
+            let tool = if slot == IMAGE_BUTTON {
+                Tool::ImageTranslate
+            } else {
+                Tool::custom(slot).ok_or_else(invalid)?
+            };
             if size > 64 || seen & (1 << slot) != 0 {
                 return Err(invalid());
             }
             let mut bytes = vec![0; size as usize];
             self.input.read_exact(&mut bytes)?;
             let label = String::from_utf8(bytes).map_err(|_| invalid())?;
-            if !valid_button(&label, gap as usize) {
+            if !valid_button(&label, gap as usize)
+                || (tool == Tool::ImageTranslate && label != tool.label())
+            {
                 return Err(invalid());
             }
             seen |= 1 << slot;
@@ -569,6 +607,20 @@ impl Pipe {
         .read()
     }
 
+    /// Request a reviewable crop. Do not forward selected text, approximate
+    /// ranges, or image data from an accessibility provider.
+    pub fn image_translation(&mut self, bounds: Option<[i32; 4]>) -> io::Result<Ack> {
+        if self.kind != Kind::Text || bounds.is_some_and(|b| !valid_bounds(b)) {
+            return Err(invalid());
+        }
+        if let Some(pid) = self.toolbar_host {
+            unsafe { AllowSetForegroundWindow(pid) };
+        }
+        let region = bounds.map(encode_bounds);
+        self.write_frame(IMAGE_TRANSLATION, &[], region.as_slice().as_flattened())?
+            .read()
+    }
+
     pub fn answer(&mut self, tool: Tool, text: &str, bounds: [i32; 4]) -> io::Result<Ack> {
         if self.kind == Kind::Panel || !valid_bounds(bounds) {
             return Err(invalid());
@@ -581,10 +633,7 @@ impl Pipe {
         if !bounded_text(text, answer_limit(self.kind, tag)) {
             return Err(invalid());
         }
-        let mut prefix = [0; BOUNDS];
-        for (bytes, coord) in prefix.chunks_exact_mut(4).zip(bounds) {
-            bytes.copy_from_slice(&coord.to_le_bytes());
-        }
+        let prefix = encode_bounds(bounds);
         // The non-activating toolbar received the click. Let its verified
         // pipe peer pass activation on to the result it is about to create.
         if let Some(pid) = self.toolbar_host {
@@ -709,20 +758,21 @@ impl Pipe {
         }
         let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
         let offer = match header[4] {
+            IMAGE_TRANSLATION if self.kind == Kind::Text && matches!(len, 0 | BOUNDS) => {
+                let region = (len == BOUNDS)
+                    .then(|| read_bounds(&mut self.input))
+                    .transpose()?;
+                Offer::ImageTranslation(region)
+            }
             tag @ (TRANSLATE | EXPLAIN | CUSTOM..=CUSTOM_LAST)
                 if self.kind != Kind::Panel
                     && (BOUNDS + 1..=BOUNDS + answer_limit(self.kind, tag) * 3).contains(&len) =>
             {
-                let mut prefix = [0; BOUNDS];
-                self.input.read_exact(&mut prefix)?;
-                let mut bounds = [0; 4];
-                for (coord, bytes) in bounds.iter_mut().zip(prefix.chunks_exact(4)) {
-                    *coord = i32::from_le_bytes(bytes.try_into().unwrap());
-                }
+                let bounds = read_bounds(&mut self.input)?;
                 let mut bytes = vec![0; len - BOUNDS];
                 self.input.read_exact(&mut bytes)?;
                 let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-                if !valid_bounds(bounds) || !bounded_text(&text, answer_limit(self.kind, tag)) {
+                if !bounded_text(&text, answer_limit(self.kind, tag)) {
                     return Err(invalid());
                 }
                 let tool = match tag {
@@ -892,4 +942,44 @@ fn session_pipe_rejects_crossed_roles_wrong_receipts_and_oversized_frames() {
     let mut toolbar = Pipe::open(r2, w1, Kind::Text, false).unwrap();
     assert_eq!(toolbar.offer_text(" 原文\n🙂").unwrap(), Ack::Busy);
     receiver.join().unwrap();
+}
+
+#[test]
+fn image_translation_pipe_transfers_only_review_bounds_and_keeps_all_custom_slots() {
+    let (from_toolbar, write_offer) = io::pipe().unwrap();
+    let (from_host, write_reply) = io::pipe().unwrap();
+    let bounds = [-1840, 35, -500, 70];
+    let flags = SelectionFallbacks {
+        clipboard: true,
+        winc: true,
+    };
+    let mut buttons: Vec<_> = (0..12)
+        .map(|slot| (Tool::custom(slot).unwrap(), format!("extra {slot}"), 4))
+        .collect();
+    buttons.insert(3, (Tool::ImageTranslate, "图片翻译".into(), 3));
+    let expected = buttons.clone();
+    let host = std::thread::spawn(move || {
+        let mut host = Pipe::host(from_toolbar, write_reply, Kind::Text).unwrap();
+        assert!(
+            host.send_buttons(&[(Tool::ImageTranslate, "other".into(), 3)], flags)
+                .is_err()
+        );
+        host.send_buttons(&buttons, flags).unwrap();
+        for region in [Some(bounds), None] {
+            assert!(matches!(host.receive().unwrap(), Offer::ImageTranslation(b) if b == region));
+            host.respond(Ack::Stored).unwrap();
+        }
+    });
+    let mut toolbar = Pipe::open(from_host, write_offer, Kind::Text, false).unwrap();
+    assert_eq!(toolbar.read_buttons().unwrap(), (expected, flags));
+    assert!(
+        toolbar
+            .answer(Tool::ImageTranslate, "must not send", bounds)
+            .is_err()
+    );
+    assert!(toolbar.image_translation(Some([0, 0, 0, 1])).is_err());
+    for region in [Some(bounds), None] {
+        assert_eq!(toolbar.image_translation(region).unwrap(), Ack::Stored);
+    }
+    host.join().unwrap();
 }

@@ -485,6 +485,16 @@ fn guarded_text(
 }
 
 impl Selection {
+    /// Only a single verified UIA range gives us precise pixels. A multiline
+    /// union may include unrelated columns, and an Edit anchor is just a point.
+    pub fn image_bounds(&self) -> Option<[i32; 4]> {
+        let Source::Direct(span) = &self.source else {
+            return None;
+        };
+        let Area(l, t, r, b) = self.bounds;
+        (span.lines.len() == 1).then_some([l, t, r, b])
+    }
+
     pub fn is_optical(&self) -> bool {
         matches!(&self.source, Source::Optical(..))
     }

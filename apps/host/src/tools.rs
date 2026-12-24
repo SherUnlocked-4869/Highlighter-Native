@@ -244,7 +244,6 @@ pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
 }
 
 pub(super) fn reload_custom(hwnd: HWND) -> bool {
-    let buttons = crate::ai::custom_buttons();
     STATE.with_borrow_mut(|s| {
         let Some(tools) = s.tools.as_mut() else {
             return false;
@@ -252,7 +251,7 @@ pub(super) fn reload_custom(hwnd: HWND) -> bool {
         // A slot can be reused or its prompt changed without a label change.
         // Withdraw the old click authority even when the layout looks identical.
         tools.dismiss(hwnd);
-        tools.custom = buttons;
+        tools.custom = crate::ai::custom_buttons(tools.actions);
         true
     })
 }
@@ -270,6 +269,7 @@ pub(super) fn toolbar_settings(hwnd: HWND, value: Option<u32>) -> isize {
                 }
                 tools.dismiss(hwnd);
                 tools.actions = settings;
+                tools.custom = crate::ai::custom_buttons(settings);
             }
         }
         tools.actions.encode() as isize

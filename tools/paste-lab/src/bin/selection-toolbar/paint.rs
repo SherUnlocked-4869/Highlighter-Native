@@ -134,6 +134,9 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
             .min(stroke(&[(2., 5.), (4., 8.), (7., 10.)]))
             .min(stroke(&[(8., 15.), (11., 6.), (12., 6.), (15., 15.)]))
             .min(stroke(&[(9., 12.), (14., 12.)])),
+        Action::ImageTranslate => frame(8., 8., 7.)
+            .min(ring(5.5, 5.5, 1.4))
+            .min(stroke(&[(1.5, 13.), (5., 9.), (8., 12.), (11., 7.), (15., 12.)])),
         Action::Explain => {
             let bulb = ring(8., 6., 5.5).max(y - 9.8);
             bulb.min(stroke(&[

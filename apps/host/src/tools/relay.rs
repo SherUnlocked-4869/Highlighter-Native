@@ -73,9 +73,9 @@ impl Link {
                     match item.action {
                         SelectionAction::Collect => pipe.offer_text(text),
                         SelectionAction::Lookup => pipe.lookup(text),
-                        SelectionAction::Browse(_) | SelectionAction::Answer(..) => {
-                            Ok(Ack::Rejected)
-                        }
+                        SelectionAction::Browse(_)
+                        | SelectionAction::Answer(..)
+                        | SelectionAction::ImageTranslation(_) => Ok(Ack::Rejected),
                     }
                 })?
             }
@@ -118,6 +118,7 @@ enum SelectionAction {
     Lookup,
     Browse(bool),
     Answer(Tool, [i32; 4]),
+    ImageTranslation(Option<[i32; 4]>),
 }
 
 struct Selection {
@@ -299,6 +300,9 @@ impl Relay {
                     Ok(Offer::OpenLink(text)) => (SelectionAction::Browse(true), text),
                     Ok(Offer::Answer(tool, text, bounds)) => {
                         (SelectionAction::Answer(tool, bounds), text)
+                    }
+                    Ok(Offer::ImageTranslation(bounds)) => {
+                        (SelectionAction::ImageTranslation(bounds), String::new())
                     }
                     _ => return,
                 };
@@ -484,6 +488,7 @@ fn browse(item: Selection, open: bool, engine: u8) {
 }
 
 pub(crate) fn incoming(host: HWND) {
+    let mut crop = None;
     STATE.with_borrow_mut(|s| {
         let Some(tools) = s.tools.as_mut() else {
             return;
@@ -503,6 +508,7 @@ pub(crate) fn incoming(host: HWND) {
             SelectionAction::Browse(true) => Tool::Open,
             SelectionAction::Browse(false) => Tool::Search,
             SelectionAction::Answer(tool, _) => *tool,
+            SelectionAction::ImageTranslation(_) => Tool::ImageTranslate,
         };
         if !tools.selection_enabled()
             || !tools.tool_enabled(requested)
@@ -522,6 +528,15 @@ pub(crate) fn incoming(host: HWND) {
         };
         let lookup = match item.action {
             SelectionAction::Collect => None,
+            SelectionAction::ImageTranslation(bounds) => {
+                let window = bar.window as HWND;
+                if s.game_mode || !bar.owns(window) || unsafe { IsWindowVisible(window) != 0 } {
+                    let _ = reply.try_send(Ack::Rejected);
+                } else {
+                    crop = Some((item, bounds));
+                }
+                return;
+            }
             SelectionAction::Browse(open) => {
                 browse(item, open, tools.actions.engine);
                 return;
@@ -550,6 +565,16 @@ pub(crate) fn incoming(host: HWND) {
             });
         }
     });
+    // Capturing a display creates windows and may synchronously reenter the
+    // host. Release the state borrow first and recheck the original target.
+    if let Some((item, bounds)) = crop {
+        if item.valid(Target::current(), Instant::now()) {
+            let _ = item.reply.try_send(Ack::Stored);
+            surface::translation_selection(host, bounds);
+        } else {
+            let _ = item.reply.try_send(Ack::Rejected);
+        }
+    }
 }
 
 pub(crate) fn poll(host: HWND) {

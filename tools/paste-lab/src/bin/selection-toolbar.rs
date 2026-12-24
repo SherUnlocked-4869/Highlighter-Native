@@ -327,6 +327,16 @@ fn run() -> Option<()> {
             || Instant::now() >= until
         {
             "目标已变化或超时，已取消"
+        } else if choice.action == Action::ImageTranslate {
+            if !bar.hide_for_capture()
+                || !source.anchored()
+                || !target.accepts(Target::current())
+                || Instant::now() >= until
+            {
+                return None;
+            }
+            return (pipe.image_translation(selection.image_bounds()).ok()? == Ack::Stored)
+                .then_some(());
         } else if matches!(choice.action, Action::Search | Action::Open) {
             match pipe.browse(&selection.text, choice.action == Action::Open) {
                 Ok(Ack::Stored) => return Some(()),

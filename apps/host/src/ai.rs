@@ -9,6 +9,7 @@ mod ocr;
 pub(crate) use ocr::{CHARS as OCR_BATCH_UNITS, translate_ocr};
 mod store;
 mod stream;
+mod toolbar_buttons;
 pub mod transcript;
 pub mod vision;
 use platform_win::selection::Tool;
@@ -152,6 +153,8 @@ impl CustomAction {
 #[serde(default)]
 pub struct Toolbar {
     pub custom: Vec<CustomAction>,
+    pub image_button: Option<bool>,
+    image_position: Option<usize>,
     pub source: usize,
     pub target: usize,
     pub translate: String,
@@ -166,6 +169,8 @@ impl Default for Toolbar {
     fn default() -> Self {
         Self {
             custom: Vec::new(),
+            image_button: None,
+            image_position: None,
             source: 0,
             target: 0,
             translate: DEFAULT_TRANSLATE_PROMPT.into(),
@@ -231,11 +236,6 @@ impl Toolbar {
         let slot = tool.slot()?;
         self.custom.iter().find(|a| a.slot == slot)
     }
-    pub fn ordered(&self) -> Vec<&CustomAction> {
-        let mut items: Vec<_> = self.custom.iter().collect();
-        items.sort_by_key(|v| v.position);
-        items
-    }
     pub fn save(&self) -> Result<(), String> {
         self.validate()?;
         store::save(AiPreference::Toolbar, self)
@@ -246,26 +246,13 @@ pub fn toolbar() -> Result<Toolbar, String> {
     settings.validate()?;
     Ok(settings)
 }
-/// Do not transfer prompts, keys or model identifiers to the toolbar process.
-pub(crate) fn custom_buttons() -> Vec<(Tool, String, usize)> {
-    let Ok(settings) = toolbar() else {
-        return Vec::new();
-    };
-    settings
-        .ordered()
-        .into_iter()
-        .enumerate()
-        .filter_map(|(rank, a)| {
-            if !a.enabled {
-                return None;
-            }
-            Some((
-                Tool::custom(a.slot)?,
-                a.name.clone(),
-                a.position.saturating_sub(rank).min(8),
-            ))
-        })
-        .collect()
+/// Only labels and gaps travel to the toolbar, never prompts, keys or model IDs.
+pub(crate) fn custom_buttons(
+    layout: platform_win::selection::ToolbarSettings,
+) -> Vec<(Tool, String, usize)> {
+    toolbar()
+        .map(|s| s.extra_buttons(layout))
+        .unwrap_or_default()
 }
 pub fn local(url: &Url) -> bool {
     match url.host() {

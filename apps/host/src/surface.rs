@@ -310,6 +310,8 @@ impl Canvas {
                 pick("松开确认    Esc 取消调整", "Release to apply    Esc to cancel", "放開確認    Esc 取消調整")
             } else if self.editor.marked() {
                 pick("Esc 退出", "Esc to exit", "Esc 退出")
+            } else if self.editor.auto_action == Some(Action::ImageTranslate) {
+                tr("调整范围后点击「图片翻译」    F6 重选    Esc 取消")
             } else {
                 pick("拖边角调整    Ctrl+拖动移动    Esc 退出", "Drag edges to resize    Ctrl+drag to move    Esc to exit", "拖曳邊角調整    Ctrl+拖曳移動    Esc 退出")
             };
@@ -1764,6 +1766,43 @@ pub(super) fn region(owner: HWND, command: usize) {
 }
 
 fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
+    capture_with_selection(owner, quiet, point, command, None);
+}
+
+pub(super) fn translation_selection(owner: HWND, bounds: Option<[i32; 4]>) {
+    let point = bounds.map(|[x, y, _, _]| POINT { x, y });
+    capture_with_selection(
+        owner,
+        false,
+        point,
+        crate::home::REGION_IMAGE_TRANSLATE,
+        bounds,
+    );
+}
+
+// UIA and the captured display use physical desktop coordinates. Never clip
+// a stale or cross-monitor range into a plausible-looking selection.
+fn selection_crop(screen: Area, [left, top, right, bottom]: [i32; 4]) -> Option<Area> {
+    let x = left.checked_sub(screen.x)?;
+    let y = top.checked_sub(screen.y)?;
+    let w = right.checked_sub(left)?;
+    let h = bottom.checked_sub(top)?;
+    (x >= 0
+        && y >= 0
+        && w >= 8
+        && h >= 8
+        && x.checked_add(w)? <= screen.w
+        && y.checked_add(h)? <= screen.h)
+        .then_some(Area { x, y, w, h })
+}
+
+fn capture_with_selection(
+    owner: HWND,
+    quiet: bool,
+    point: Option<POINT>,
+    command: usize,
+    bounds: Option<[i32; 4]>,
+) {
     if !quiet && long::activate() {
         return;
     }
@@ -1838,6 +1877,14 @@ fn capture(owner: HWND, quiet: bool, point: Option<POINT>, command: usize) {
             }
             _ => None,
         };
+        if command == REGION_IMAGE_TRANSLATE
+            && let Some(crop) = bounds.and_then(|b| selection_crop(a, b))
+        {
+            // Preselection is only a suggestion. No synthetic release and
+            // no upload until a real click on the image translation tool.
+            c.selection = crop;
+            c.editing = true;
+        }
         let window = show(owner, quiet, c);
         if !quiet && !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
             if let Some(shutter) = shutter {
@@ -2383,5 +2430,34 @@ pub fn recovery() {
         if delay == 600 && bytes > before + 20 * 1024 * 1024 {
             std::process::exit(8)
         }
+    }
+}
+
+#[test]
+fn image_translation_preselects_physical_range_or_requires_manual_crop() {
+    let screen = Area {
+        x: -1920,
+        y: -200,
+        w: 1920,
+        h: 1080,
+    };
+    assert_eq!(
+        selection_crop(screen, [-1850, -100, -1600, -79]),
+        Some(Area {
+            x: 70,
+            y: 100,
+            w: 250,
+            h: 21,
+        })
+    );
+    for bounds in [
+        [-32, 12, 20, 40],
+        [-1921, -100, -1870, -80],
+        [-1890, 100, -1883, 130],
+        [-1890, 870, -1870, 900],
+        [i32::MIN, -10, i32::MAX, 100],
+        [-1900, -110, -1910, 500],
+    ] {
+        assert!(selection_crop(screen, bounds).is_none());
     }
 }

@@ -17,6 +17,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "复制" => ("Copy", "複製"),
         "搜索" => ("Search", "搜尋"),
         "翻译" => ("Translate", "翻譯"),
+        "图片翻译" => ("Translate image", "圖片翻譯"),
+        "调整范围后点击「图片翻译」    F6 重选    Esc 取消" => ("Adjust the crop and click Translate image    F6 to reselect    Esc to cancel", "調整範圍後點選「圖片翻譯」    F6 重選    Esc 取消"),
         "解释" => ("Explain", "解釋"),
         "跳转" => ("Open", "跳轉"),
         "单行复制" => ("Copy one line", "單行複製"),
