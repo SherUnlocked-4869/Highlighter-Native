@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>同区域对比 · Highlighter Native 交互提案</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#f4f6fa;--paper:#fff;--ink:#19263c;--muted:#56657b;--edge:#d9e0eb;--blue:#145cb4;--tint:#e9f2ff;--green:#066d58;--mark:#fff0bb;--dark:#172441;--soft:#f9fbfe;--grid:#d5dfed;--blank:#e4eaf2}
+body{font: .925rem/1.65 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;color:var(--ink);margin:0;background:linear-gradient(150deg,#e9eff8,#f3f5f9 45%,#e8eef7);min-block-size:100vh;display:grid;place-items:center;padding:clamp(.75rem,3vw,3.25rem)}
+:where(h1,h2,h3,p,ul,figure,dl,dd,fieldset){margin:0;padding:0}
+:where(button,input,select){font:inherit;color:inherit;accent-color:var(--blue)}
+button,select,input[type=search]{border:1px solid var(--edge);background:var(--paper);border-radius:.55rem;min-block-size:2.35rem;padding:.38rem .82rem}
+button{cursor:pointer;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;line-height:1.45}
+button:hover:not(:disabled),select:hover{border-color:var(--blue);background:var(--tint);color:var(--blue)}
+button:active:not(:disabled){box-shadow:inset 0 0 0 1px var(--blue)}
+button:disabled{cursor:default;color:#59677b;background:var(--blank)}
+button.primary{background:var(--blue);border-color:var(--blue);color:white}
+button.primary:hover:not(:disabled){background:#08478e;color:white}
+button.primary:disabled{background:var(--blank);color:#546276;border-color:var(--edge)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+h1:focus,h2[tabindex]:focus{outline:0}
+[hidden]{display:none!important}
+svg{inline-size:1.2rem;block-size:1.2rem;flex:none;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+h1{font-size:1.12rem;letter-spacing:-.025em}h2{font-size:1.5rem;line-height:1.38;letter-spacing:-.04em}h3{font-size:1rem}
+small,.note,footer{font-size:.815rem;color:var(--muted)}
+button.quiet{background:transparent;border-color:transparent;color:var(--muted)}
+label{cursor:pointer;display:inline-flex;align-items:center;gap:.5rem;min-block-size:2.1rem}
+input[type=checkbox]{inline-size:1.05rem;block-size:1.05rem;flex:none;margin:0}
+kbd{font: .8rem "Segoe UI",sans-serif;color:var(--muted);background:var(--bg);border:1px solid var(--edge);border-radius:.35rem;padding:.07rem .38rem}
+.skip{position:absolute;inset-inline-start:1rem;inset-block-start:-8rem;background:white;color:var(--blue);padding:.5rem}.skip:focus{inset-block-start:1rem}
+.shell{inline-size:min(71rem,100%);min-inline-size:0;background:var(--bg);border:1px solid #cad5e6;border-radius:1.1rem;box-shadow:0 1rem 3.5rem #17356215,0 3px 6px #29477409}
+.row,header,footer{display:flex;flex-wrap:wrap;align-items:center;gap:.7rem}
+header,footer{padding:.95rem 1.4rem}
+header{gap:.85rem}
+.logo{display:grid;place-items:center;background:var(--blue);color:white;inline-size:2rem;block-size:2rem;border-radius:.6rem}
+.tag{font-size:.76rem;letter-spacing:.04em;display:inline-flex;align-items:center;gap:.42rem;padding:.17rem .6rem;border:1px solid var(--edge);border-radius:6px;color:var(--muted);background:var(--soft);font-weight:550}
+.end{margin-inline-start:auto}
+#open{inline-size:min(16rem,100%);justify-content:flex-start;color:var(--muted);font-weight:400}
+.layout{display:grid;grid-template-columns:12.5rem minmax(0,1fr);padding-inline:.75rem}
+nav{padding:.65rem .75rem .75rem 0;display:flex;flex-direction:column;gap:.35rem}
+nav p{padding:.2rem .9rem .6rem;font-weight:600;font-size:.8rem;color:var(--muted)}
+nav button{border-color:transparent;background:transparent;justify-content:flex-start;gap:.8rem;padding:.85rem .9rem;font-size:.945rem;text-align:start}
+nav button[aria-current]{background:var(--paper);color:var(--blue);box-shadow:0 3px 8px #2545770b;border-color:var(--edge);font-weight:650}
+nav button svg{inline-size:1.28rem;block-size:1.28rem}
+nav .sub{margin-block-start:auto;border-block-start:1px solid var(--edge);padding:.9rem .8rem 0;color:var(--muted);font-size:.795rem}
+.sub strong{display:block;color:var(--ink);margin-block-end:.3rem}
+main{min-inline-size:0;min-block-size:34rem;border-radius:.85rem;border:1px solid var(--edge);background:var(--paper);padding:clamp(1.1rem,2.4vw,2rem);display:flex;flex-direction:column;gap:1.1rem}
+.intro p{margin-block-start:.32rem;color:var(--muted);font-size:.91rem}
+.sheet{background-color:#f1f5fb;background-image:radial-gradient(var(--grid) .8px,transparent .95px);background-size:14px 14px;border:1px solid var(--edge);padding:clamp(.8rem,2.15vw,1.7rem);border-radius:.8rem}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem}
+.sheet figcaption,.cap{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-block-end:.55rem;font-size:.815rem;font-weight:600;color:var(--muted)}
+.box{border:1px solid #cad5e6;background:var(--paper);box-shadow:0 .35rem .8rem #1539620b;border-radius:.7rem;min-inline-size:0;overflow-wrap:anywhere}
+.snaptop{display:flex;align-items:center;gap:.48rem;background:var(--dark);color:#f3f7ff;padding:.62rem .9rem;border-radius: .65rem .65rem 0 0;font-size:.76rem;letter-spacing:.035em}
+.snaptop::before{content:"";border-radius:50%;inline-size:.55rem;block-size:.55rem;background:#59d5b8;box-shadow:0 0 0 3px #59d5b826}
+.snaptop span{margin-inline-start:auto;color:#dbe6ff}
+.stats{padding:1rem}
+.stats strong{font:650 1.95rem/1.13 "Segoe UI",sans-serif;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.statline{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-block-end:.6rem}
+.statline b,.ok{font-size:.83rem;color:var(--green)}.statline b.pending,.warn{color:#885108}
+.track{block-size:.54rem;border-radius:6px;background:var(--blank);margin-block:.38rem .8rem}
+.track span{display:block;block-size:100%;border-radius:inherit;background:#188972;inline-size:var(--len)}
+.metric{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap;justify-content:space-between;padding:.34rem .4rem;font-size:.865rem;margin-inline:-.4rem;border-radius:.35rem}
+.metric span{font-variant-numeric:tabular-nums;font-weight:600}
+.diff .changed{background:var(--mark);color:#704000;box-shadow:inset 3px 0 0 #e5951e}
+.metric i{font-style:normal;display:none;margin-inline-end:.5rem;font-size:.785rem}.diff .changed i{display:inline}
+.result{font-size:.85rem;padding:.8rem .95rem;border-radius:.55rem;color:#134989;background:var(--tint);margin-block-start:auto}
+.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.7rem}
+section{display:flex;flex-direction:column;gap:1rem;flex:1}
+.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
+.fake{min-block-size:15rem;display:grid;place-items:center;text-align:center;color:var(--muted);border:1px dashed #879ab9;border-radius:.6rem;background:#f9fbfdee;padding:1.25rem}
+.sample{padding:1.15rem;overflow-wrap:anywhere}.sample h3{margin-block-end:.6rem}
+.sample dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.6rem 1.1rem;margin-block:1rem}
+.sample dt{color:var(--muted)}
+.mask{display:inline-block;height:1.02em;inline-size:80%;max-inline-size:10rem;border-radius:3px;vertical-align:middle;background:#1e2a3d}
+.options{display:grid;gap:.55rem;align-content:start;border:0;min-inline-size:0}
+.options legend{margin-block-end:.6rem;font-weight:650}
+.options label,.paper{background:var(--paper);border-radius:.6rem;border:1px solid var(--edge);padding:.55rem .8rem}
+.options label:has(:checked){border-color:#7aa8dd;background:var(--tint);color:#134989}
+.options label:has(:disabled){color:var(--muted);cursor:default}
+.options label span{margin-inline-start:auto;font-size:.795rem}
+.paper{white-space:pre-wrap;overflow-wrap:anywhere;min-block-size:9.3rem}
+.switches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(12rem,100%),1fr));gap:.6rem}
+.switches button{flex-direction:column;gap:.18rem;padding:.7rem;align-items:flex-start}
+.switches button[aria-pressed=true]{border-color:var(--blue);background:var(--tint);box-shadow:inset 0 0 0 1px var(--blue);color:var(--blue)}
+.details{padding:1rem;background:var(--soft);border-radius:.55rem;border:1px solid var(--edge)}
+.details strong{color:var(--blue)}
+.details p{font-size:.86rem;margin-block-start:.4rem}
+footer{padding-block:.72rem;justify-content:space-between}
+dialog{inline-size:min(34rem,94%);max-block-size:86vh;max-block-size:86dvh;padding:1.25rem;border:1px solid var(--edge);border-radius:1rem;color:var(--ink);box-shadow:0 2rem 5rem #14213438;overscroll-behavior:contain}
+dialog::backdrop{background:#172a4760}
+dialog h2{font-size:1.1rem}
+search{display:grid;gap:.35rem;margin-block:.5rem .8rem}
+#matches{list-style:none;display:grid;gap:.35rem;overflow-y:auto;max-block-size:42vh;overscroll-behavior:contain;padding:.4rem}
+#matches button{inline-size:100%;justify-content:space-between;text-align:start;flex-wrap:wrap}
+#matches small{font-weight:400}
+@media(max-width:58rem){
+.layout{grid-template-columns:minmax(0,1fr)}nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0 0 .6rem}nav p,.sub{display:none}nav button{padding:.65rem .4rem;justify-content:center;gap:.4rem;font-size:.86rem}main{min-block-size:28rem}
+}
+@media(max-width:43rem){
+body{padding:0;display:block}.shell{border:none;border-radius:0}header,footer{padding:.8rem 1rem}#open{inline-size:100%}nav{grid-template-columns:repeat(2,minmax(0,1fr))}.duo{grid-template-columns:minmax(0,1fr);gap:.8rem}.end{margin-inline-start:0}#open kbd,dialog form{margin-inline-start:auto}.sheet{padding:.8rem}h2{font-size:1.27rem}.actions button{flex:1 1 auto}.actions .note{flex:1 1 100%}main{padding:1rem}footer{gap:.35rem}.sample{padding:.85rem}.sample dl{gap:.5rem}#reset{padding-inline:.25rem}
+}
+.home-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(13.25rem,100%),1fr));gap:.7rem}
+.home-grid button{flex-direction:column;align-items:stretch;text-align:start;min-inline-size:0;gap:.4rem;padding:.9rem 1rem;box-shadow:0 2px 3px #15396208}
+.home-grid button[aria-pressed=true]{border-color:var(--blue);background:var(--tint);box-shadow:0 0 0 1px var(--blue)}
+.home-grid button small,.home-grid button span{overflow-wrap:anywhere}
+.home-grid button small{font-weight:400}
+.home-grid span{display:flex;justify-content:space-between;align-items:center;gap:.3rem}
+.home-grid span::after{content:"›";font-size:1.15rem;color:var(--blue)}
+#allActions{display:grid;gap:.65rem}
+#chooser fieldset{border:0;min-inline-size:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(12rem,100%),1fr));column-gap:.6rem;row-gap:.18rem;padding:.45rem 0 .85rem}
+#chooser fieldset legend{font-weight:650}
+#choices{overflow-y:auto;max-block-size:49vh;overscroll-behavior:contain;border-block:1px solid var(--edge);padding:.55rem .28rem 0;margin-block:.6rem}
+#choices label{font-size:.88rem;padding:.25rem;border-radius:.45rem}
+#choices label:has(:checked){background:var(--tint);color:var(--blue)}
+#choices label:has(:disabled){color:var(--muted);cursor:default}
+#chooseState{margin-block:.5rem}
+#toolRows,#allActions{align-content:start}
+.tool-row{display:flex;gap:.32rem;align-items:center;flex-wrap:wrap}
+.tool-row button{font-weight:500;font-size:.88rem;padding-inline:.68rem;flex:0 1 auto}
+.tool-row button[aria-pressed=true],.toolbar button[aria-pressed=true],.tool-row button[aria-expanded=true]{border-color:var(--blue);background:var(--tint);color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
+#extraTools{padding:.8rem;margin-block-start:.8rem}
+#extraTools .cap{margin-block:.35rem}
+#workTools{display:grid;gap:.6rem}
+#toolRows .snaptop{padding:.4rem .85rem}
+#toolRows .sample{padding:1rem}
+#homeTarget,#toolTarget{margin-top:.75rem}
+#docRange[open]{display:grid;gap:1rem}
+#docSheet .snippet{border:2px solid var(--blue);background:var(--tint);margin-block-start:.75rem;padding:.6rem .8rem;border-radius:.45rem}
+#docSheet.whole{box-shadow:0 0 0 2px var(--blue)}
+#docOutside{font-size:.875rem;color:var(--muted)}
+.whole #docOutside{color:#79460a}
+#rangeOptions input{inline-size:1rem;block-size:1rem;flex:none}
+#fullNav,.inline{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+#fullNav button{font-size:.86rem}
+@media(max-width:58rem){nav{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:43rem){nav{grid-template-columns:repeat(2,minmax(0,1fr))}.home-grid{grid-template-columns:1fr 1fr;gap:.5rem}.home-grid button{padding:.7rem;font-size:.9rem}.home-grid span::after{display:none}.tool-row button{padding-inline:.57rem}#chooseState{font-size:.86rem}}
+@media(max-width:23rem){.home-grid{grid-template-columns:1fr}}
+@media(pointer:coarse){button,label,select,input[type=search]{min-block-size:2.75rem}}
+@media(forced-colors:active){nav button[aria-current],.switches button[aria-pressed=true],.diff .changed{border:2px solid Highlight}.mask,.track{border:2px solid CanvasText}.track span{border-block-end:4px solid Highlight}}
+</style>
+</head>
+<body>
+<div class="shell">
+<header>
+<a href="#work" class="skip">跳到操作区</a>
+<div class="logo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 3h6v6M10 21H4v-6M8 3H4v5m16 8v5h-5M8 12h8m-4-4v8"/></svg></div>
+<h1 lang="en">Highlighter Native</h1><span class="tag">交互提案</span>
+<button type="button" id="open" class="end" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>查找操作<kbd class="end">Ctrl K</kbd></button>
+</header>
+<div class="layout">
+<nav aria-label="场景切换">
+<p>试用场景</p>
+<button type="button" data-key="compare" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5H3v14h6m6 0h6V5h-6M12 2v20"/></svg>同区域对比</button>
+<button type="button" data-key="share"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 5 9 8 11 3-2 8-6 8-11V5zM9 12l2 2 4-5"/></svg>分享前复核</button>
+<button type="button" data-key="translate"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12M9 2v3m4 0c-1 6-4 9-10 12m2-9c1 3 3 5 6 6m1 7 5-12 5 12m-8-4h6"/></svg>识字与翻译</button>
+<button type="button" data-key="combine"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="5" rx="2"/><path d="M7 5H4v16h16V5h-3M8 12h8m-8 4h5"/></svg>合并复制</button>
+<button type="button" data-key="shortcuts"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z"/></svg>常用操作</button>
+<button type="button" data-key="strip"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 2v15a3 3 0 0 0 3 3h15M2 5h15a3 3 0 0 1 3 3v14M8 16l6-6m-5 0h5v5"/></svg>截图工具栏</button>
+<div class="sub"><strong>这六项放在哪里？</strong>在首页、截图、贴图和剪贴板中就近提供。左侧菜单只用于切换演示。</div>
+</nav>
+<main id="work" tabindex="-1">
+<section id="compare">
+<div class="intro"><h2 tabindex="-1">同区域对比</h2><p>在一张贴图上选择「重截此区域」，核对范围后，新旧画面并排显示。</p></div>
+<div class="toolbar"><span class="tag" id="screen">显示器 1　·　880 × 540</span><label class="end" for="moved"><input type="checkbox" id="moved">模拟切换显示器</label></div>
+<div class="sheet duo diff" id="pair">
+<figure><figcaption>原贴图 <time>14:20</time></figcaption><div class="box">
+<div class="snaptop">北岸　/　发布验收<span>Build 18</span></div>
+<div class="stats"><div class="statline"><strong>38 / 44</strong><b class="pending">待修复</b></div><small>通过检查</small>
+<div class="track"><span style="--len:86.36%"></span></div>
+<div class="metric changed">截图与标注<span>14 / 18</span></div><div class="metric changed">多屏适配<span>10 / 12</span></div><div class="metric">本机识字<span>14 / 14</span></div></div></div></figure>
+<figure id="after"><figcaption>本次截取 <time id="time">14:32</time></figcaption><div class="box">
+<div class="snaptop">北岸　/　发布验收<span id="build">Build 19</span></div>
+<div class="stats"><div class="statline"><strong id="total">42 / 44</strong><b id="state" class="pending">待修复</b></div><small>通过检查</small>
+<div class="track"><span id="bar" style="--len:95.45%"></span></div>
+<div class="metric changed">截图与标注<span><i id="d1">+3</i><span id="v1">17 / 18</span></span></div><div class="metric changed">多屏适配<span><i id="d2">+1</i><span id="v2">11 / 12</span></span></div><div class="metric">本机识字<span>14 / 14</span></div></div></div></figure>
+<div id="blocked" class="fake" hidden>屏幕位置已改变。<br>需要重新选择截图范围。</div>
+</div>
+<div class="actions"><button type="button" id="retake" class="primary">重截此区域…</button><button type="button" id="highlight" aria-pressed="true">隐藏差异标记</button><button type="button" class="quiet end" id="back">还原示例</button></div>
+<p class="result" id="summary" role="status">两项发生变化，新增 4 项通过。原贴图保持不变。</p>
+</section>
+<section id="share" hidden>
+<div class="intro"><h2 tabindex="-1">分享前复核</h2><p>先检查本机识字找到的内容，再手动补遮。示例里有一处项目代号需要你决定。</p></div>
+<div class="sheet duo">
+<div class="box"><div class="snaptop">交付单 <span>HN-024</span></div>
+<div class="sample"><h3>灰度版本验收</h3><dl>
+<dt>联系邮箱</dt><dd id="mail"></dd><dt>测试地址</dt><dd id="addr"></dd><dt>项目代号</dt><dd id="code"></dd><dt>交付内容</dt><dd>Windows 桌面版</dd>
+</dl><small>示例数据 · 本次已开启 IPv4 规则</small></div></div>
+<fieldset class="options" id="masks"><legend>预览将复制的画面</legend>
+<label for="c0"><input id="c0" type="checkbox" checked>遮挡邮箱<span>规则命中</span></label>
+<label for="c1"><input id="c1" type="checkbox" checked>遮挡 IPv4<span>规则命中</span></label>
+<label for="c2"><input id="c2" type="checkbox">补遮代号<span>人工判断</span></label>
+<small>自动检测可能漏掉敏感内容。旧图和历史版本仍然保留。</small>
+</fieldset>
+</div>
+<label for="reviewed"><input type="checkbox" id="reviewed">已核对合成图中仍然可见的内容</label>
+<div class="actions"><button type="button" class="primary" id="copySafe" disabled>仅复制合成图</button><span class="note">跳过本次截图历史和自动另存，请求 Windows 跳过历史及同步。</span></div>
+<p class="result" id="safety" role="status"></p>
+</section>
+<section id="translate" hidden>
+<div class="intro"><h2 tabindex="-1">识字与翻译</h2><p>先看清哪些内容会交给服务商。示例用同一块选区演示三种处理方式。</p></div>
+<div class="switches" id="modes">
+<button type="button" aria-pressed="true">本机识字<small>仅在电脑上处理</small></button>
+<button type="button" aria-pressed="false">文字翻译<small>发送识别文字和指令</small></button>
+<button type="button" aria-pressed="false">图片翻译<small>发送选区图片和指令</small></button>
+</div>
+<div class="sheet duo">
+<figure><figcaption>选区预览</figcaption><div class="box">
+<div class="snaptop" lang="en">Build report <span>19</span></div>
+<div class="sample" lang="en"><h3>Two checks remaining</h3><p>Review display scaling before release.</p><div class="track"><span style="--len:95.45%"></span></div><small>42 / 44 passed</small></div></div></figure>
+<div><p class="cap" id="payloadLabel">本机识字结果</p><div class="paper" id="payload"></div></div>
+</div>
+<div class="actions"><button type="button" id="translateGo" class="primary">复制识别文字</button><span class="note" id="route"></span></div>
+<p class="result" id="translation" role="status">识字在本机完成，不调用模型服务。</p>
+</section>
+<section id="combine" hidden>
+<div class="intro"><h2 tabindex="-1">合并复制</h2><p>在剪贴板里按需要的顺序点选文字。核对后只复制一次，原来的记录保持独立。</p></div>
+<div class="sheet duo">
+<fieldset class="options" id="clips"><legend>按勾选顺序排列</legend>
+<label for="p0"><input type="checkbox" id="p0">北岸 · 交付记录<span></span></label>
+<label for="p1"><input type="checkbox" id="p1">通过 42 项检查<span></span></label>
+<label for="p2"><input type="checkbox" id="p2">下次复核多屏缩放<span></span></label>
+<label for="p3"><input type="checkbox" id="p3" disabled>附件图片<span>仅支持文字</span></label>
+</fieldset>
+<div><p class="cap">合并结果</p><div class="paper" id="combined"></div></div>
+</div>
+<div class="actions"><label for="sep">分隔符</label><select id="sep"><option>换行</option><option>空行</option><option>逗号</option><option>空格</option></select><button type="button" id="clear" class="quiet">取消全选</button><button type="button" id="copyClips" class="primary end">合并复制</button></div>
+<p class="result" id="clipResult" role="status"></p>
+</section>
+<section id="shortcuts" hidden>
+<div class="intro"><h2 tabindex="-1">常用操作</h2><p>把日常动作固定在首页，名称和说明一起点击。这里只演示选择与定位，不会触发系统操作。</p></div>
+<div class="toolbar">
+<button id="pinnedOnly" aria-pressed="true">我的常用</button>
+<button id="fullList" aria-pressed="false">全部操作 · 26</button>
+<button id="choose" class="end" aria-haspopup="dialog">调整常用…</button>
+</div>
+<div id="favorites" class="home-grid"></div>
+<div id="allActions" hidden>
+<div id="fullNav"><button id="captureTab" aria-pressed="true">截图 · 14</button><button id="deskTab" aria-pressed="false">桌面工具 · 12</button></div>
+<div class="home-grid" id="actionGrid"></div>
+</div>
+<div class="details" id="homePick"><div role="status"><strong id="homeName"></strong><p id="homeDesc"></p></div><button id="homeTarget" hidden></button></div>
+<p class="result">调整常用只改变本页排列。原有快捷键保留，改键集中到「设置 → 快捷键」。没有绑定时也可以从首页使用。</p>
+</section>
+<section id="strip" hidden>
+<div class="intro"><h2 tabindex="-1">截图工具栏</h2><p>试试找「遮挡」「文档识别」和「导出 PDF」。用文字展示分组，图标、大小和换行由原生窗口决定。</p></div>
+<div class="toolbar"><button id="simple" aria-pressed="true">精简</button><button id="expanded" aria-pressed="false">完整</button><span class="tag end" id="toolCount"></span></div>
+<div class="sheet" id="toolRows">
+<div class="box"><div class="snaptop">选区预览<span>880 × 540</span></div><div class="sample"><h3>北岸　/　发布验收</h3><p>联系邮箱　demo@example.test</p><small>仅演示操作位置，示例图保持不变。</small></div></div>
+<div id="workTools">
+<div class="cap" id="barLabel">常用工具</div>
+<div class="tool-row" id="buttonsBar" role="group" aria-labelledby="barLabel"></div>
+<div id="extraTools" class="box" hidden></div>
+</div>
+</div>
+<div class="details"><div role="status"><strong id="toolName"></strong><p id="toolDesc"></p></div><button id="toolTarget" hidden></button></div>
+<p class="result">工具位置保持稳定，只有主动切换时才更改模式。敏感内容可先用实心遮挡再核对。此处按钮仅展示用途。</p>
+</section>
+</main>
+</div>
+<footer><span>离线演示 · 均为合成样本，不读取屏幕、不改剪贴板、不联网。</span><button type="button" id="reset" class="quiet">重置演示</button></footer>
+</div>
+<dialog id="docRange" aria-labelledby="rangeTitle">
+<h2 id="rangeTitle">文档识别 · 确认范围</h2>
+<p class="note">示例已在源图中框选一处。整图还含有不在选区内的联系信息。</p>
+<div class="box" id="docSheet">
+<div class="snaptop">源图 1 <span>880 × 540</span></div>
+<div class="sample">
+<p id="docOutside">联系邮箱　demo@example.test</p>
+<div class="snippet"><strong>局部选区 · 460 × 96</strong><p>通过 42 项检查，还剩 2 项。</p></div>
+</div>
+</div>
+<fieldset class="options" id="rangeOptions">
+<legend>要交给视觉模型的内容</legend>
+<label><input type="radio" name="scope" value="part" checked>仅处理刚框选的局部</label>
+<label><input type="radio" name="scope" value="both">保留整图，再追加局部</label>
+</fieldset>
+<p id="docSummary" class="result" role="status"></p>
+<div class="row"><form method="dialog"><button autofocus>取消</button></form><button id="docGo" class="primary end">模拟确认范围</button></div>
+</dialog>
+<dialog id="chooser" aria-labelledby="chooseTitle">
+<form method="dialog">
+<div class="row"><h2 id="chooseTitle">调整常用</h2><button type="button" id="defaults" class="end quiet">恢复示例</button></div>
+<p class="note" id="chooseState" role="status"></p>
+<div id="choices"></div>
+<div class="row"><button type="submit" value="cancel" autofocus>取消</button><button type="submit" value="ok" id="apply" class="end primary">应用到演示</button></div>
+</form>
+</dialog>
+<dialog id="picker" aria-labelledby="pickTitle">
+<div class="row"><h2 id="pickTitle">查找操作</h2><form method="dialog" class="end"><button>关闭</button></form></div>
+<search><label for="q">查找现有命令和提案</label><input type="search" id="q" autofocus placeholder="试试“翻译”“复制”“贴图”"></search>
+<p class="note" id="count" role="status"></p>
+<p class="note">↑ ↓ 选择，回车试用提案或查看现有入口，Esc 返回。</p>
+<ul id="matches" role="list"></ul>
+<div class="details" id="info" tabindex="-1" hidden><strong id="label"></strong><p id="desc"></p><p id="where"></p></div>
+</dialog>
+<dialog id="frame" aria-labelledby="frameTitle">
+<h2 id="frameTitle">确认取景范围</h2>
+<p class="note" id="frameText"></p>
+<div class="sheet"><div class="box sample"><h3>北岸　/　发布验收</h3><p id="nextBuild"></p><small>仅预览本次选区，不提交给模型。</small></div></div>
+<form method="dialog" class="row"><button value="cancel" autofocus>取消</button><button class="primary end" value="ok">确认并对比</button></form>
+</dialog>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const all=s=>Array.from(document.querySelectorAll(s));
+const nav=all("nav button");
+nav.forEach(button=>button.setAttribute("aria-controls",button.dataset.key));
+function show(key){
+  nav.forEach(b=>{
+    const active=b.dataset.key===key;
+    $(b.dataset.key).hidden=!active;
+    if(active)b.setAttribute("aria-current","page");
+    else b.removeAttribute("aria-current");
+  });
+  const heading=$(key).querySelector("h2");
+  document.title=heading.textContent+" · Highlighter Native 交互提案";
+  heading.focus();
+}
+nav.forEach(b=>b.addEventListener("click",()=>show(b.dataset.key)));
+let newer=false, marker=true, monitor=1;
+function updatePair(){
+  const moved=$("moved").checked;
+  $("screen").textContent=moved?"上次范围已失效":"显示器 "+monitor+"　·　880 × 540";
+  $("retake").textContent=moved?"重新框选…":"重截此区域…";
+  $("highlight").disabled=moved;
+  $("highlight").setAttribute("aria-pressed",String(marker));
+  $("highlight").textContent=marker?"✓ 标出变化":"标出变化";
+  $("pair").classList.toggle("diff",marker&&!moved);
+  $("after").hidden=moved;
+  $("blocked").hidden=!moved;
+  $("time").textContent=newer?"14:41":"14:32";
+  $("build").textContent=newer?"Build 20":"Build 19";
+  $("total").textContent=newer?"44 / 44":"42 / 44";
+  $("state").textContent=newer?"已通过":"待修复";
+  $("state").classList.toggle("pending",!newer);
+  $("bar").style.setProperty("--len",newer?"100%":"95.45%");
+  $("v1").textContent=newer?"18 / 18":"17 / 18";
+  $("v2").textContent=newer?"12 / 12":"11 / 12";
+  $("d1").textContent=newer?"+4":"+3";
+  $("d2").textContent=newer?"+2":"+1";
+  $("summary").textContent=moved?"屏幕已变更，停止复用原坐标。示例会在另一块屏幕上重新框选。":
+    "与原贴图相比，两行有变化，新增 "+(newer?6:4)+" 项通过。原贴图保持不变。";
+}
+$("moved").addEventListener("change",updatePair);
+$("highlight").addEventListener("click",()=>{marker=!marker;updatePair()});
+function initialPair(){monitor=1;newer=false;marker=true;$("moved").checked=false;updatePair()}
+$("back").addEventListener("click",initialPair);
+$("retake").addEventListener("click",()=>{
+  $("frame").returnValue="cancel";
+  $("frameTitle").textContent=$("moved").checked?"确认新选区":"确认取景范围";
+  $("frameText").textContent=$("moved").checked?"已在另一块屏幕上模拟重新框选，请确认选中的内容。":"复用上次的 880 × 540 范围。确认后更新本次截取的画面。";
+  $("nextBuild").textContent=newer?"示例切回 Build 19 · 42 / 44":"示例更新至 Build 20 · 44 / 44";
+  $("frame").showModal();
+});
+$("frame").addEventListener("close",()=>{
+  if($("frame").returnValue!=="ok")return;
+  if($("moved").checked)monitor=3-monitor;
+  $("moved").checked=false;newer=!newer;updatePair();
+});
+const masks=all("#masks input");
+function masked(){
+  const fields=["mail","addr","code"];
+  const values=["demo@example.test","192.0.2.24","北岸"];
+  fields.forEach((id,i)=>{
+    const out=$(id);
+    out.textContent="";
+    if(masks[i].checked){
+      const block=document.createElement("span");block.className="mask";
+      block.setAttribute("role","img");block.setAttribute("aria-label","已遮挡");out.append(block);
+    }else out.textContent=values[i];
+  });
+  $("reviewed").checked=false;
+  safe();
+}
+function safe(){
+  const checked=$("reviewed").checked;
+  $("copySafe").disabled=!checked;
+  const visible=masks.map((m,i)=>m.checked?"":["邮箱","IPv4","代号"][i]).filter(Boolean);
+  $("safety").textContent=(visible.length?visible.join("、")+"仍然可见。":"示例中的三个字段均已遮挡。")+
+    (checked?"已核对。其他应用仍可能读取复制内容。":"请自行检查可能漏掉的信息。");
+}
+$("masks").addEventListener("change",masked);
+$("reviewed").addEventListener("change",safe);
+$("copySafe").addEventListener("click",()=>{
+  if(!$("reviewed").checked)return;
+  $("safety").textContent="已模拟复制当前合成图。未改动系统剪贴板，旧图及已有历史未删除。";
+});
+let mode=0;
+const options=all("#modes button");
+const raw="Build report 19\nTwo checks remaining\nReview display scaling before release.\n42 / 44 passed";
+function setMode(i){
+  mode=i;options.forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
+  $("payloadLabel").textContent=["本机识字结果","将发送的文字","将发送的图片"][i];
+  $("payload").textContent=i===2?"预览中的完整选区，包括标题、进度条和画面上的所有文字。\n\n同时发送目标语言与翻译指令。":raw;
+  $("payload").lang=i===2?"zh-CN":"en";
+  $("route").textContent=["本机 OCR · 无服务商","文字模型 A · 简体中文 · 可能计费","视觉模型 B · 简体中文 · 可能计费"][i];
+  $("translateGo").textContent=["复制识别文字","模拟确认文字翻译","模拟确认图片翻译"][i];
+  $("translation").textContent=["识字在本机完成，不调用模型服务。","只提供文字、段落编号和翻译指令。请先核对识字结果。","将发送选区图片，请先检查标注、背景与遮挡。此处模拟首次确认。"][i];
+}
+options.forEach((b,i)=>b.addEventListener("click",()=>setMode(i)));
+$("translateGo").addEventListener("click",()=>{
+  $("translation").textContent=mode===0?"已模拟复制识别文字。系统剪贴板保持原样。":
+    "示例译文 · 构建报告 19　还剩两项检查。发布前请复核显示缩放。已通过 42 / 44 项。"+(mode===2?"图中进度条接近完成。":"")+"（未发送请求）";
+});
+let order=[];
+const clips=all("#clips input:not(:disabled)");
+function renderClips(){
+  const sep=["\n","\n\n","，"," "][$("sep").selectedIndex];
+  $("combined").textContent=order.length?order.map(i=>clips[i].nextSibling.textContent).join(sep):"请先选择两段或更多文字。";
+  clips.forEach((c,i)=>{
+    c.checked=order.includes(i);
+    c.parentElement.querySelector("span").textContent=c.checked?"第 "+(order.indexOf(i)+1)+" 段":"";
+  });
+  $("copyClips").disabled=order.length<2;
+  $("clear").disabled=!order.length;
+  $("clipResult").textContent="已选 "+order.length+" 段。取消勾选后再选，可将这段移至末尾。不会自动粘贴到其他窗口。";
+}
+clips.forEach((c,i)=>c.addEventListener("change",()=>{
+  if(c.checked)order.push(i);else order=order.filter(n=>n!==i);
+  renderClips();
+}));
+$("sep").addEventListener("change",renderClips);
+$("clear").addEventListener("click",()=>{order=[];renderClips();clips[0].focus()});
+$("copyClips").addEventListener("click",()=>{
+  if(order.length>=2)$("clipResult").textContent="已将 "+order.length+" 段合为一份模拟副本。原记录和系统剪贴板均未改动。";
+});
+const commands=[["区域截图","截图","自由框选、智能标注与导出"],
+["截取全屏","截图","捕获鼠标所在显示器"],
+["截取焦点窗口","截图","捕获当前活动窗口"],
+["延迟截图","截图","倒计时后开始区域截图"],
+["长截图","截图","框选滚动区域并自动拼接"],
+["文字识别","截图","截图后提取中文、英文等文字"],
+["截图翻译","截图","识别选区文字并在贴图原位显示译文"],
+["图片翻译","截图","将选区图片直接发送给多模态模型翻译"],
+["表格识别","截图","恢复截图中的行列并保存到 Excel"],
+["二维码识别","截图","扫描二维码内容或打开其中的链接"],
+["截图贴图","截图","截图完成后直接贴到桌面"],
+["截图并复制","截图","完成选区后立即复制"],
+["截图并快速保存","截图","将选区直接保存为 PNG"],
+["截图并另存为","截图","选择截图文件名及保存位置"],
+["打开剪贴板历史","桌面工具","查看、搜索和粘贴本地记录"],
+["打开本地搜索","桌面工具","使用 Everything 快速查找本机文件并打开或定位"],
+["解释剪贴板文本","桌面工具","只读剪贴板并送入解释窗口，不写回剪贴板"],
+["打开截图历史","桌面工具","回顾、复制和重新编辑截图"],
+["打开截图导出目录","桌面工具","打开默认截图保存位置"],
+["贴出本地图片","桌面工具","选择图片并固定到桌面"],
+["全屏画布","桌面工具","在白色全屏画布中绘制"],
+["显示或隐藏全部贴图","桌面工具","批量控制桌面贴图"],
+["退出全部贴图穿透","桌面工具","立即让所有贴图退出点击穿透状态"],
+["开始/停止录制","桌面工具","空闲时开始全屏录制，录制中停止"],
+["暂停/继续录制","桌面工具","暂停或继续当前录制，未录制时无效"],
+["翻译代理开关","桌面工具","启动或停止 Index-Translate 本地代理（沉浸式翻译用）"],
+["呼出划词工具栏","划词","选中文字后用快捷键呼出工具栏"]];
+const initialFavorites=[0,11,10,5,12,18];
+let favorites=[],draft=[],every=false,desk=false,selectedHome=0;
+function choice(button,active){button.setAttribute("aria-pressed",String(active))}
+function jump(id,key){
+  const el=$(id);el.hidden=!key;el.onclick=null;
+  if(key){
+    const label=nav.find(item=>item.dataset.key===key).textContent;
+    el.textContent="试用「"+label+"」";el.onclick=()=>show(key);
+  }
+}
+function explainHome(i){
+  selectedHome=i;
+  const [name,group,desc]=commands[i];
+  $("homeName").textContent=name;
+  $("homeDesc").textContent=desc+"。原入口在「快捷操作 → "+group+"」。";
+  const target={0:"strip",5:"translate",6:"translate",7:"translate",10:"compare",11:"share",14:"combine"};
+  jump("homeTarget",target[i]);
+  all(".home-grid button").forEach(b=>choice(b,b.dataset.id===String(i)));
+}
+function renderHome(){
+  $("allActions").hidden=!every;$("favorites").hidden=every;
+  choice($("pinnedOnly"),!every);choice($("fullList"),every);
+  choice($("captureTab"),!desk);choice($("deskTab"),desk);
+  const ids=every?Array.from({length:desk?12:14},(_,i)=>i+(desk?14:0)):favorites;
+  $("favorites").replaceChildren();$("actionGrid").replaceChildren();
+  const grid=every?$("actionGrid"):$("favorites");
+  ids.forEach(i=>{
+    const b=document.createElement("button"),name=document.createElement("span"),sub=document.createElement("small");
+    b.type="button"; b.dataset.id=String(i);
+    name.textContent=commands[i][0];sub.textContent=commands[i][2];
+    b.append(name,sub);b.addEventListener("click",()=>explainHome(i));grid.append(b);
+  });
+  explainHome(ids.includes(selectedHome)?selectedHome:ids[0]);
+}
+$("pinnedOnly").onclick=()=>{every=false;renderHome()};
+$("fullList").onclick=()=>{every=true;renderHome()};
+$("captureTab").onclick=()=>{desk=false;renderHome()};
+$("deskTab").onclick=()=>{desk=true;renderHome()};
+function updateChoices(){
+  $("chooseState").textContent="已选 "+draft.length+" / 6。按勾选顺序显示，至少留一项。"+(draft.length===6?"继续添加前请先取消一项。":"");
+  $("apply").disabled=!draft.length;
+  all("#choices input").forEach((c,i)=>{
+    c.checked=draft.includes(i);c.disabled=!c.checked&&draft.length>=6;
+    c.nextElementSibling.textContent=(c.checked?String(draft.indexOf(i)+1)+" · ":"")+commands[i][0];
+  });
+}
+function startChoose(){
+  draft=[...favorites];
+  const root=$("choices");root.replaceChildren();
+  for(const [start,end] of [[0,14],[14,26]]){
+    const group=document.createElement("fieldset"),title=document.createElement("legend");
+    title.textContent=commands[start][1];group.append(title);root.append(group);
+    for(let i=start;i<end;i++){
+      const l=document.createElement("label"),c=document.createElement("input");
+      c.type="checkbox";l.append(c,document.createElement("span"));group.append(l);
+      c.addEventListener("change",()=>{
+        if(c.checked&&draft.length<6)draft.push(i);else draft=draft.filter(j=>j!==i);
+        updateChoices();
+      });
+    }
+  }
+  updateChoices();$("chooser").returnValue="cancel";$("chooser").showModal();root.scrollTop=0;
+}
+$("choose").onclick=startChoose;
+$("defaults").onclick=()=>{draft=[...initialFavorites];updateChoices()};
+$("chooser").addEventListener("close",()=>{
+  if($("chooser").returnValue!=="ok"||!draft.length)return;
+  favorites=[...draft];every=false;selectedHome=favorites[0];renderHome();
+});
+const allTools=["选择","矩形","椭圆","箭头","直线","画笔","高亮","马赛克","遮挡","一键隐私涂抹","文字","序号","水印","放大镜","取色","颜色","细","中","粗","撤销","重做","长截图","区域录制","二维码识别","表格","识字","翻译","图片翻译","文档识别…","文字标注","图片转文档"];
+const allOutputs=["贴图","实时贴图","保存","导出 PDF","成品样式","复制","关闭"];
+const extra=["层级","删除","收图","收录识字","拆图…"];
+const primary=["选择","矩形","箭头","文字","遮挡","撤销","识字"];
+const primaryOutput=["贴图","保存","复制","关闭"];
+const docModes=all('#rangeOptions input');
+function docUpdate(){
+  const both=docModes[1].checked;
+  $("docSheet").classList.toggle("whole",both);
+  $("docOutside").textContent=both?"联系邮箱　demo@example.test":"范围外 · 联系邮箱不随局部发送";
+  $("docSummary").textContent=both?"2 个区域 · 包括邮箱和完整源图，局部内容将重复处理。":"1 个区域 · 只包含检查结果。此示例没有真实请求。";
+  $("docGo").disabled=false;
+}
+function previewRange(){
+  docModes[0].checked=true;docUpdate();$("docRange").showModal();
+}
+$("rangeOptions").onchange=docUpdate;
+$("docGo").onclick=()=>{
+  $("docSummary").textContent=docModes[1].checked?"已模拟确认整图加局部，包含联系邮箱。未发送请求。":"已模拟确认只处理局部，不含联系邮箱。未发送请求。";
+  $("docGo").disabled=true;
+};
+const tips={
+  "文档识别…":"先预览，可追加多张源图。现有版本框选局部后仍会保留原整图，若只需局部请移除整图。",
+  "图片转文档":"现有版本选择 Markdown 或 HTML 后即可调用视觉模型。建议合并到文档入口，先确认实际发送范围。",
+  "选择":"选择或调整已有标注。","遮挡":"手动覆盖敏感区域。可继续去「分享前复核」检查漏掉的文字。",
+  "马赛克":"把小方格内的颜色取平均。隐藏敏感内容请用实心遮挡。",
+  "一键隐私涂抹":"在本机扫描画面里能识别的文字，按已开启的规则添加遮挡，仍需人工核对。",
+  "识字":"在电脑上识别选区中的文字。","翻译":"本机识字，再把识别文字交给翻译模型。",
+  "图片翻译":"把选区图片交给视觉模型。注意背景、标注和敏感内容。",
+  "贴图":"固定本次画面。希望追踪前后变化时，可试用「同区域对比」。",
+  "实时贴图":"持续更新指定区域的画面。","导出 PDF":"选择文件位置，保留 PDF 格式。",
+  "关闭":"退出当前截图。","复制":"只模拟复制动作。此处不会读写系统剪贴板。",
+  "保存":"将截图保存到文件。使用「本次不存历史」时，主动选择保存仍然会写文件。",
+  "收图":"仅收集图片。","收录识字":"收集并在本机识别文字。","表格":"将识别到的表格保存为 Excel 文件。",
+  "区域录制":"按当前选区录制，录制结束后会保存视频。","删除":"移除当前选中的标注。"
+};
+let full=false;
+function explainTool(name){
+  $("toolName").textContent=name;
+  $("toolDesc").textContent=tips[name]||("选中「"+name+"」。此处只演示寻找入口，未执行真实操作。");
+  jump("toolTarget",({"遮挡":"share","复制":"share","一键隐私涂抹":"share","贴图":"compare","识字":"translate","图片翻译":"translate","翻译":"translate"})[name]);
+  if(name==="文档识别…"||name==="图片转文档"){
+    const b=$("toolTarget");b.hidden=false;b.textContent="试用「确认文档范围」";b.onclick=previewRange;
+  }
+  all("#workTools button[data-name]").forEach(b=>choice(b,b.dataset.name===name));
+}
+function toolButton(name){
+  const b=document.createElement("button");b.type="button";b.textContent=name;b.dataset.name=name;
+  b.onclick=()=>explainTool(name);return b;
+}
+function renderTools(){
+  const list=full?allTools:primary,outputs=full?allOutputs:primaryOutput;
+  choice($("simple"),!full);choice($("expanded"),full);
+  $("barLabel").textContent=full?"完整工具 · 假设已开启取色":"常用工具";
+  $("toolCount").textContent="主栏 "+(list.length+outputs.length+1)+" 项，含更多";
+  const bar=$("buttonsBar"),other=$("extraTools"),more=document.createElement("button");
+  more.type="button";more.id="more";more.textContent="更多";more.setAttribute("aria-expanded","false");more.setAttribute("aria-controls","extraTools");
+  other.hidden=true;other.replaceChildren();
+  more.onclick=()=>{other.hidden=!other.hidden;more.setAttribute("aria-expanded",String(!other.hidden))};
+  bar.replaceChildren(...list.map(toolButton),more,...outputs.map(toolButton));
+  const docs=["文档识别…","图片转文档"];
+  for(const [label,names] of [["绘制、识别与处理",allTools.filter(n=>!list.includes(n)&&!docs.includes(n))],["文档 · 先确认范围",docs.filter(n=>!list.includes(n))],["其他输出",allOutputs.filter(n=>!outputs.includes(n))],["更多操作",extra]]){
+    if(!names.length)continue;
+    const row=document.createElement("div"),title=document.createElement("p");
+    title.className="cap";title.textContent=label;row.className="tool-row";
+    row.append(...names.map(toolButton));other.append(title,row);
+  }
+  explainTool("选择");
+}
+$("simple").onclick=()=>{full=false;renderTools()};
+$("expanded").onclick=()=>{full=true;renderTools()};
+$("workTools").addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&!$("extraTools").hidden){e.preventDefault();$("more").click();$("more").focus()}
+});
+const proposals=nav.map((b,i)=>[b.textContent,"交互提案",["贴图 再截一次 对照 差异 比较","保护 隐私 涂抹 遮挡 私密 复制","识别 OCR 本地 图片翻译 文字翻译 截图翻译","多选 文字 拼接 剪贴板 合并粘贴","首页 快捷操作 固定 命令 精简","精简 完整 工具 栏 标注 遮挡 导出 PDF 文档识别 图片转文档"][i],b.dataset.key]);
+const picker=$("picker"),query=$("q");
+const aliases={"文字识别":"OCR 提取文字 识字 取字","截图翻译":"翻译文字 文字翻译 译文","图片翻译":"翻译画面 视觉模型 译图","打开截图历史":"找图 以前的截图 旧图","截图贴图":"固定到桌面 贴在屏幕上","截图并复制":"复制图片 拷贝 复制截图","退出全部贴图穿透":"找回贴图 恢复贴图 取消穿透 退出穿透","打开剪贴板历史":"找回复制内容 历史记录","打开截图导出目录":"保存位置 截图在哪 打开文件夹","截图并快速保存":"一键保存 快速保存","呼出划词工具栏":"划词翻译 选文","打开本地搜索":"搜文件 查找文件"};
+let announce;
+function find(){
+  const terms=query.value.trim().toLowerCase().split(/\s+/u);
+  const hits=proposals.concat(commands).filter(row=>terms.every(t=>[...row.slice(0,3),aliases[row[0]]||""].join(" ").toLowerCase().includes(t)));
+  const list=$("matches");list.replaceChildren();$("info").hidden=true;
+  clearTimeout(announce);
+  const message=hits.length?hits.length+" 项匹配。提案可试用，现有命令显示入口和快捷键位置。":"没有匹配项，可换成“识字”或“复制”。";
+  announce=setTimeout(()=>{$("count").textContent=message},130);
+  for(const [name,group,desc,key] of hits){
+    const li=document.createElement("li"),button=document.createElement("button"),note=document.createElement("small");
+    button.type="button";button.textContent=name;note.textContent=key?"试用提案 ›":group+" · 查看入口";
+    button.append(note);li.append(button);list.append(li);
+    button.addEventListener("click",()=>{
+      if(key){picker.close();show(key);return;}
+      $("info").hidden=false;$("label").textContent=name;
+      $("desc").textContent=desc;
+      $("where").textContent=(group==="划词"?"先选中文字，再用已绑定的快捷键呼出。":"快捷操作 → "+group+" → "+name+"。")+"改键请到「设置 → 快捷键」。";
+      $("info").focus();
+    });
+  }
+  list.scrollTop=0;
+}
+function openPicker(){
+  if(document.querySelector("dialog[open]"))return;
+  query.value="";$("count").textContent="";find();picker.showModal();query.focus();
+}
+$("open").addEventListener("click",openPicker);
+query.addEventListener("input",e=>{if(!e.isComposing)find()});
+query.addEventListener("compositionend",find);
+picker.addEventListener("keydown",event=>{
+  if(event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.metaKey||event.shiftKey)return;
+  const hits=all("#matches button"),at=hits.indexOf(event.target);
+  if(!hits.length||(event.target!==query&&at===-1))return;
+  if(event.key==="Enter"&&event.target===query){
+    event.preventDefault();hits[0].click();return;
+  }
+  if(!["ArrowDown","ArrowUp"].includes(event.key))return;
+  event.preventDefault();
+  if(at===-1)hits[event.key==="ArrowDown"?0:hits.length-1].focus();
+  else if((at===0&&event.key==="ArrowUp")||(at===hits.length-1&&event.key==="ArrowDown"))query.focus();
+  else hits[at+(event.key==="ArrowDown"?1:-1)].focus();
+});
+document.addEventListener("keydown",e=>{
+  if(!e.isComposing && e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase()==="k"){
+    e.preventDefault();
+    if(picker.open){query.focus();query.select();}else openPicker();
+  }
+});
+function resetAll(){
+  initialPair();
+  favorites=[...initialFavorites];every=false;desk=false;selectedHome=0;renderHome();
+  full=false;renderTools();
+  masks.forEach((c,i)=>{c.checked=i!==2});masked();
+  setMode(0);order=[0,2];$("sep").selectedIndex=0;renderClips();
+}
+$("reset").addEventListener("click",()=>{resetAll();show("compare")});
+resetAll();
+function jumpFromHash(){
+  const key=location.hash.slice(1);
+  if(nav.some(b=>b.dataset.key===key))show(key);
+}
+window.addEventListener("hashchange",jumpFromHash);
+jumpFromHash();
+</script>
+</body>
+</html>
