@@ -21,6 +21,8 @@ mod records;
 mod recovery;
 mod sources;
 #[cfg(test)]
+pub(in crate::clipboard) mod samples;
+#[cfg(test)]
 mod tests;
 pub(crate) use photos::Photo;
 pub(crate) use records::Record;

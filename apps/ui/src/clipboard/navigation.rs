@@ -156,7 +156,7 @@ impl Panel {
         if self.nav.focused(w) == Some(Stop::Search) {
             if step > 0 {
                 w.focus(self.nav.handle(Stop::History), cx);
-                if self.scan.busy() {
+                if self.scan.busy() && self.rows.is_empty() {
                     // Down can beat the debounced archive search. Keep the
                     // navigation with that scan, never a copy/paste request.
                     self.scan.move_after = Some(step);
@@ -175,7 +175,7 @@ impl Panel {
             w.focus(self.nav.handle(Stop::History), cx);
             // Bring the existing selection into view first, without skipping
             // the first result after changing a category.
-            if self.scan.busy() {
+            if self.scan.busy() && self.rows.is_empty() {
                 self.scan.move_after = Some(0);
             } else {
                 self.move_by(0, cx);

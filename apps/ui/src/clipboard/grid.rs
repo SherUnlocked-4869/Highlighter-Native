@@ -377,7 +377,6 @@ impl Panel {
     fn turn_page(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         if !self.can_page(forward)
             || self.parked
-            || self.scan.busy()
             || self.rows.is_empty()
             || self.preview
             || self.confirming

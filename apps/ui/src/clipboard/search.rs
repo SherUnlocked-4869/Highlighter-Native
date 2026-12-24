@@ -2,6 +2,8 @@
 //! holds at most one decrypted record and one page window of short fragments.
 use super::*;
 use grid::Hit;
+#[cfg(test)]
+mod tests;
 use history::archive::Record;
 use std::{
     collections::{HashMap, HashSet},
@@ -34,7 +36,6 @@ pub(super) struct Scan {
     previous: Option<usize>,
     detail: Option<usize>,
     pub(super) retained: Option<updates::RetainedTop>,
-    filtering: bool,
     results: Results,
     job: Option<Job>,
     page: Option<Job>,
@@ -71,26 +72,95 @@ fn find(record: &Record, query: &str) -> Result<Option<Hit>, &'static str> {
     }
 }
 
-fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Results {
-    let mut out = Results::default();
-    let letters = Record::letters(query);
-    for (id, record) in records {
-        if stop.load(Ordering::Acquire) {
-            break;
+const DEBOUNCE_MS: u64 = 32;
+
+impl Results {
+    fn merge(&mut self, mut more: Self) {
+        self.failed |= more.failed;
+        self.ids.extend(more.ids);
+        let available = grid::VIEW.saturating_sub(self.hits.len());
+        self.hits.extend(more.hits.drain().take(available));
+    }
+}
+
+struct Batch {
+    results: Results,
+    finished: bool,
+}
+
+// Read in display order. Yield after the first short slice, the first
+// confirmed match, a page and a window. The remaining archive contributes
+// IDs only. Only a single page window of short display snippets is retained.
+struct Reader<'a> {
+    records: std::vec::IntoIter<(usize, Record)>,
+    query: &'a str,
+    letters: u128,
+    stop: &'a AtomicBool,
+    first: bool,
+    found: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(records: Vec<(usize, Record)>, query: &'a str, stop: &'a AtomicBool) -> Self {
+        Self {
+            records: records.into_iter(),
+            query,
+            letters: Record::letters(query),
+            stop,
+            first: true,
+            found: 0,
         }
-        if !record.possible(letters) {
-            continue;
+    }
+
+    fn next_batch(&mut self) -> Option<Batch> {
+        if self.records.len() == 0 {
+            return None;
         }
-        match find(&record, query) {
-            Ok(Some(hit)) => {
-                out.ids.insert(id);
-                if out.hits.len() < grid::VIEW {
-                    out.hits.insert(id, hit);
+        let mut results = Results::default();
+        let start = std::time::Instant::now();
+        let goal = match self.found {
+            0 if !self.first => 1,
+            n if n < grid::PAGE => grid::PAGE,
+            n if n < grid::VIEW => grid::VIEW,
+            _ => usize::MAX,
+        };
+        for (index, (id, record)) in self.records.by_ref().enumerate() {
+            if self.stop.load(Ordering::Acquire) {
+                return None;
+            }
+            if record.possible(self.letters) {
+                match find(&record, self.query) {
+                    Ok(Some(hit)) => {
+                        results.ids.insert(id);
+                        if self.found < grid::VIEW {
+                            results.hits.insert(id, hit);
+                        }
+                        self.found += 1;
+                    }
+                    Ok(None) => {}
+                    Err(_) => results.failed = true,
                 }
             }
-            Ok(None) => {}
-            Err(_) => out.failed = true,
+            if self.found >= goal
+                || self.first
+                    && (index + 1 >= grid::PAGE || start.elapsed() >= Duration::from_millis(8))
+            {
+                break;
+            }
         }
+        self.first = false;
+        (!self.stop.load(Ordering::Acquire)).then_some(Batch {
+            results,
+            finished: self.records.len() == 0,
+        })
+    }
+}
+
+fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Results {
+    let mut reader = Reader::new(records, query, stop);
+    let mut out = Results::default();
+    while let Some(batch) = reader.next_batch() {
+        out.merge(batch.results);
     }
     out
 }
@@ -103,18 +173,13 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> bool {
         let query = self.query.trim().to_lowercase();
-        let filtering = matches!(change, Change::Filter);
+        let progressive = matches!(change, Change::Filter | Change::Select(None));
         if query == self.scan.query && self.scan.revision == self.history.saved_revision {
             if !self.scan.busy() && !self.scan.results.failed {
                 return false;
             }
-            // The archive scan only uses the query. Category and pinned
-            // filters are applied later by show_results, using live values.
-            if self.scan.busy() && filtering && self.scan.filtering {
-                self.scan.move_after = None;
-                cx.notify();
-                return true;
-            }
+            // An in-flight category change also changes which originals
+            // should be checked first. Cancel and reprioritize that pass.
         }
         if self.scan.busy() && self.selected.is_none() {
             self.selected = self
@@ -122,20 +187,20 @@ impl Panel {
                 .previous
                 .filter(|id| self.history.get(*id).is_some());
         }
-        let detail = self
-            .detail_id()
-            .or(self.scan.detail)
-            .filter(|id| {
-                Some(*id) == self.selected && matches!(change, Change::Filter | Change::Select(None))
-            });
+        let detail = self.detail_id().or(self.scan.detail).filter(|id| {
+            Some(*id) == self.selected && matches!(change, Change::Filter | Change::Select(None))
+        });
         self.scan = Scan::default();
+        if self.status == "部分历史暂时无法搜索，记录已保留" {
+            self.status = if self.recording.is_some() { "正在记录" } else { "记录已暂停" };
+        }
         if detail.is_some() {
             self.preview = true;
         }
         if query.is_empty() {
             return false;
         }
-        let records = self.history.records();
+        let records = self.history.records(self.category, self.pinned_only);
         if records.is_empty() {
             return false;
         }
@@ -152,7 +217,7 @@ impl Panel {
         }
         self.scan.detail = detail;
         self.scan.retained = retained;
-        self.scan.filtering = filtering;
+        let intent = self.intent;
         self.wait_for_search();
         self.more = false;
         self.recent = None;
@@ -160,52 +225,99 @@ impl Panel {
         let current = stop.clone();
         let task = cx.spawn(async move |panel, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(120))
+                .timer(Duration::from_millis(DEBOUNCE_MS))
                 .await;
-            let results = cx
-                .background_spawn(async move { scan(records, &query, &cancelled) })
-                .await;
-            let _ = panel.update(cx, |this, cx| {
-                if current.load(Ordering::Acquire) {
-                    return;
-                }
-                this.scan.job.take();
-                this.selected = this.scan.previous.take();
-                // Only the stable ID survives a filter change. A detail
-                // which is no longer a hit must not reappear or be copied.
-                if this
-                    .scan
-                    .detail
-                    .take()
-                    .is_some_and(|id| Some(id) == this.selected)
-                {
-                    this.preview = true;
-                }
-                if results.failed {
-                    this.status = "部分历史暂时无法搜索，记录已保留";
-                }
-                this.scan.results = results;
-                let recent = this.recent;
-                let retained = this.scan.retained.take();
-                this.show_results(change, retained, cx);
-                if recent.is_some() {
-                    this.recent = recent;
-                }
-                if let Some(step) = this.scan.move_after.take()
-                    && !this.parked
-                    && !this.rows.is_empty()
-                    && this.search_ready(cx)
-                {
-                    let focus = this.nav.handle(Stop::History).clone();
-                    if this
-                        .window
-                        .update(cx, |_, w, _| w.is_window_active() && focus.is_focused(w))
-                        .unwrap_or(false)
-                    {
-                        this.move_in_grid(step, false, cx);
+            if current.load(Ordering::Acquire) {
+                return;
+            }
+            let (tx, rx) = async_channel::bounded(1);
+            let _worker = cx.background_spawn(async move {
+                let mut reader = Reader::new(records, &query, &cancelled);
+                while let Some(batch) = reader.next_batch() {
+                    if tx.send(batch).await.is_err() {
+                        return;
                     }
                 }
             });
+            let mut published = false;
+            while let Ok(batch) = rx.recv().await {
+                if current.load(Ordering::Acquire) {
+                    return;
+                }
+                let finished = batch.finished;
+                if panel
+                    .update(cx, |this, cx| {
+                        // Hiding drops the job. An explicit history lookup may
+                        // legitimately start before the panel is brought forward.
+                        if current.load(Ordering::Acquire) {
+                            return;
+                        }
+                        for id in batch.results.hits.keys() {
+                            this.grid.invalidate_label(*id);
+                        }
+                        this.scan.results.merge(batch.results);
+                        if !finished && !progressive {
+                            return;
+                        }
+                        if finished {
+                            this.scan.job.take();
+                        }
+                        if this.intent != intent {
+                            // A pointer/keyboard selection, copy or newer preview
+                            // always wins over a late match for the previous ID.
+                            this.scan.previous = None;
+                            this.scan.detail = None;
+                            this.scan.retained = None;
+                            this.scan.move_after = None;
+                        }
+                        let restore = this.scan.previous.filter(|id| {
+                            this.selected.is_none() && (finished || this.scan.matches(*id))
+                        });
+                        let first = !published || restore.is_some();
+                        published = true;
+                        let visible_change = if first { change } else { Change::Progress };
+                        let retained = if first { this.scan.retained } else { None };
+                        if let Some(id) = restore {
+                            this.selected = Some(id);
+                            if this.scan.detail == Some(id) {
+                                this.preview = true;
+                            }
+                            this.scan.previous = None;
+                            this.scan.detail = None;
+                        }
+                        if finished {
+                            this.scan.previous = None;
+                            this.scan.detail = None;
+                            this.scan.retained = None;
+                        }
+                        if this.scan.failed() && this.intent == intent {
+                            this.status = "部分历史暂时无法搜索，记录已保留";
+                        }
+                        let recent = this.recent;
+                        this.show_results(visible_change, retained, cx);
+                        if recent.is_some() {
+                            this.recent = recent;
+                        }
+                        if !this.parked && !this.rows.is_empty()
+                            && this.search_ready(cx)
+                            && let Some(step) = this.scan.move_after.take()
+                        {
+                            let focus = this.nav.handle(Stop::History).clone();
+                            if this
+                                .window
+                                .update(cx, |_, w, _| w.is_window_active() && focus.is_focused(w))
+                                .unwrap_or(false)
+                            {
+                                this.move_in_grid(step, false, cx);
+                            }
+                        }
+                    })
+                    .is_err()
+                    || finished
+                {
+                    return;
+                }
+            }
         });
         self.scan.job = Some(Job { stop, _task: task });
         cx.notify();
@@ -216,7 +328,7 @@ impl Panel {
     // first page. Fetch just those fragments, never rescan all originals.
     pub(super) fn page_fragments(&mut self, cx: &mut Context<Self>) {
         self.scan.page.take();
-        if self.scan.results.ids.is_empty() {
+        if self.scan.busy() || self.scan.results.ids.is_empty() {
             return;
         }
         self.scan

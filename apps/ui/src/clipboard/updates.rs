@@ -6,6 +6,8 @@ use gpui::ListOffset;
 #[derive(Clone, Copy)]
 pub(super) enum Change {
     Filter,
+    // More confirmed results for the exact same input, never a new selection.
+    Progress,
     Select(Option<usize>),
     Jump(usize),
     Background(usize),
@@ -52,7 +54,7 @@ impl Change {
         if matches!(self, Self::Filter) {
             // While typing, several queries may replace one another before
             // any results arrive. The old grid is already empty by then.
-            if panel.scan.busy() {
+            if panel.scan.busy() && panel.rows.is_empty() {
                 return panel.scan.retained;
             }
             panel.selected?;
@@ -82,7 +84,7 @@ impl Change {
         let position = |id| rows.iter().position(|&row| id == row);
         let previous = selected.filter(|id| rows.contains(id));
         let next = match self {
-            Self::Filter | Self::Select(None) => previous,
+            Self::Filter | Self::Progress | Self::Select(None) => previous,
             Self::Select(Some(id)) => rows.contains(&id).then_some(id).or(previous),
             // Ctrl+J targets this exact record. An excluded or expired row
             // must not leave an unrelated item armed for the next Enter.
@@ -101,7 +103,7 @@ impl Change {
         // ListState::reset discards measured heights. Restore by item ID
         // and offset rather than asking the unmeasured list to reveal a row.
         let preserved_top = match self {
-            Self::Background(_) if previous.is_some() => old
+            Self::Progress | Self::Background(_) if previous.is_some() || matches!(self, Self::Progress) => old
                 .get(top.item_ix)
                 .and_then(|&id| position(id))
                 .map(|item_ix| ListOffset { item_ix, ..top }),
@@ -122,7 +124,7 @@ impl Change {
             selected: next,
             recent,
             anchor,
-            keep_preview: matches!(self, Self::Background(_) | Self::Pin(_))
+            keep_preview: matches!(self, Self::Progress | Self::Background(_) | Self::Pin(_))
                 && previous.is_some()
                 && next == selected,
         }
@@ -326,7 +328,7 @@ impl Panel {
                 "当前筛选中没有这条新记录"
             };
         }
-        self.page_fragments(cx);
+        if !self.scan.busy() { self.page_fragments(cx); }
         cx.notify();
     }
 
@@ -392,4 +394,20 @@ fn focused_a_remove_and_unpin_do_not_arm_the_neighbor() {
     let removed_last = update(Change::Remove(1), 1, &[]);
     assert_eq!(removed_last.selected, None);
     assert!(update(Change::Pin(2), 2, &[2, 4, 3, 1]).keep_preview);
+}
+
+#[test]
+fn progressive_results_keep_selection_preview_action_and_top_by_id() {
+    let top = ListOffset { item_ix: 1, offset_in_item: px(11.) };
+    let command = CopyAction { row: RowAction { id: 9, revision: 14 }, recognized: None };
+    let later = Change::Progress.reconcile(&[10, 9, 8], &[12, 11, 10, 9, 8, 6], Some(9), None, top);
+    assert!(later.keep_preview && command.valid(later.selected, 14, None));
+    assert_eq!(later.anchor.item_ix, 3);
+    assert_eq!(later.anchor.offset_in_item, px(11.));
+    let expired = Change::Progress.reconcile(&[10, 9, 8], &[10, 8], Some(9), None, top);
+    assert!(expired.selected.is_none());
+    assert!(!expired.keep_preview && !command.valid(expired.selected, 14, None));
+    let no_selection = Change::Progress.reconcile(&[10, 9, 8], &[11, 10, 9, 8], None, None, top);
+    assert_eq!(no_selection.anchor.item_ix, 2);
+    assert!(no_selection.selected.is_none());
 }

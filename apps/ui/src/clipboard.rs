@@ -1457,7 +1457,9 @@ impl Render for Panel {
                             .items_center()
                             .justify_center()
                             .gap_2()
-                            .child(if self.history.len() > 0 {
+                            .child(if self.scan.failed() {
+                                tr("部分历史暂时无法搜索，记录已保留")
+                            } else if self.history.len() > 0 {
                                 tr("暂无匹配记录")
                             } else if recording {
                                 tr("等待下一次复制")

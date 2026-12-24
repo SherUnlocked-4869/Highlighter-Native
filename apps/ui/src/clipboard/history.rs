@@ -683,14 +683,22 @@ impl History {
     ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
         self.filter_view(query, category, false, |_| false)
     }
-    pub(super) fn records(&self) -> Vec<(usize, archive::Record)> {
-        self.items
-            .iter()
-            .filter_map(|item| match &item.content {
-                Content::Saved(record) => Some((item.id, record.clone())),
-                _ => None,
-            })
-            .collect()
+    pub(super) fn records(&self, category: Category, pinned_only: bool) -> Vec<(usize, archive::Record)> {
+        // Preserve display order within each group. Other categories still
+        // participate in counts and can reuse the finished search.
+        let mut visible = Vec::new();
+        let mut other = Vec::new();
+        for item in &self.items {
+            let Content::Saved(record) = &item.content else { continue; };
+            let group = if (!pinned_only || item.pinned) && category.matches(item) {
+                &mut visible
+            } else {
+                &mut other
+            };
+            group.push((item.id,record.clone()));
+        }
+        visible.append(&mut other);
+        visible
     }
     pub fn filter_view(
         &self,

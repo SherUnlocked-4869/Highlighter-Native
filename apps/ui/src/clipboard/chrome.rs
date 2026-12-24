@@ -82,6 +82,9 @@ impl Panel {
             } else {
                 format!("{counts} · {}", self.image_status())
             }
+        } else if self.scan.busy() && !self.rows.is_empty() && self.pending_copy.is_none() {
+            let count = self.counts[self.category as usize];
+            tr_format!("正在搜索 · 已找到 {count} 条", "Searching · {count} found", "搜尋中 · 已找到 {count} 筆")
         } else if self.session
             && matches!(
                 self.status,
