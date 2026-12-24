@@ -238,39 +238,77 @@ fn completed_legacy_sessions_are_skipped_and_corrupt_receipts_not_replaced() {
     assert_eq!(f.pending(), 1);
 }
 
+fn silent_fixture(f: &Fixture, webm: bool) -> (PathBuf, &'static str) {
+    let ffmpeg = std::env::var_os("HIGHLIGHTER_TEST_FFMPEG").unwrap();
+    let (name, ext, codec) = if webm {
+        (LEGACY_VIDEO_PART_NAME, "webm", "libvpx")
+    } else {
+        (VIDEO_PART_NAME, "mp4", "libx264")
+    };
+    let raw = f.session.join(name);
+    assert!(
+        Command::new(ffmpeg)
+            .args([
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=64x64:rate=10:duration=1",
+                "-c:v",
+                codec,
+                "-f",
+                ext
+            ])
+            .arg(&raw)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap()
+            .success()
+    );
+    (raw, ext)
+}
+
+#[test]
+#[ignore = "requires explicit HIGHLIGHTER_TEST_FFMPEG with libx264 and libvpx"]
+fn silent_recovery_keeps_markers_and_reprobes_a_shorter_recording() {
+    for webm in [false, true] {
+        let f = Fixture::new(false);
+        let (raw, ext) = silent_fixture(&f, webm);
+        let original = fs::read(&raw).unwrap();
+        let journal = f.session.join("markers-v1.json");
+        fs::write(&journal, b"[0,400,800,1000,2400]").unwrap();
+        f.retry().unwrap();
+        f.retry().unwrap();
+        let saved = f.projects();
+        assert_eq!(saved.len(), 1);
+        let p = &saved[0];
+        assert_eq!(p.duration_ms, 0);
+        assert_eq!(p.markers_ms, [0, 400, 800, 1000, 2400]);
+        assert_eq!(p.edits.len(), 1);
+        assert!(p.path.ends_with(ext));
+        let (actual, tracks) = projects::media_info(&p.path).unwrap();
+        assert_eq!(actual, 1000);
+        assert!(tracks.is_empty());
+        let mut playable = p.markers_ms.clone();
+        markers::bound(&mut playable, actual);
+        assert_eq!(playable, [0, 400, 800]);
+        let png = projects::pin_frame_png(&p.path, playable[2]).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(fs::read(raw).unwrap(), original);
+        assert_eq!(fs::read(journal).unwrap(), b"[0,400,800,1000,2400]");
+        assert_eq!(f.pending(), 0);
+    }
+}
+
 #[test]
 #[ignore = "requires explicit HIGHLIGHTER_TEST_FFMPEG"]
 fn ffmpeg_recovery_repairs_wav_without_changing_sources_and_resumes_legacy_webm() {
     let ffmpeg = std::env::var_os("HIGHLIGHTER_TEST_FFMPEG").unwrap();
     for webm in [false, true] {
         let f = Fixture::new(false);
-        let (name, ext, codec) = if webm {
-            (LEGACY_VIDEO_PART_NAME, "webm", "libvpx")
-        } else {
-            (VIDEO_PART_NAME, "mp4", "libx264")
-        };
-        let raw = f.session.join(name);
-        assert!(
-            Command::new(&ffmpeg)
-                .args([
-                    "-loglevel",
-                    "error",
-                    "-nostdin",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=size=64x64:rate=10:duration=1",
-                    "-c:v",
-                    codec,
-                    "-f",
-                    ext
-                ])
-                .arg(&raw)
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let (raw, ext) = silent_fixture(&f, webm);
         let original = fs::read(&raw).unwrap();
         let audio = f.session.join(tracks::RAW[0]);
         assert!(
