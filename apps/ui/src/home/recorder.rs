@@ -187,6 +187,10 @@ impl Home {
             }
             self.search
                 .update(cx, |input, cx| input.focus_and_select_all(w, cx));
+        } else if key == "escape" && self.favorite_draft.is_some()
+            && !self.search.focus_handle(cx).is_focused(w)
+        {
+            self.finish_favorites(false, w, cx);
         } else if self.search.focus_handle(cx).is_focused(w) {
             match key {
                 "escape" => {

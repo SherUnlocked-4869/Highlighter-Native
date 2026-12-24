@@ -52,6 +52,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
     .chain(crate::home::KEY_COMMANDS.map(|cmd| (format!("Shortcut.{cmd}"), 4)))
     .chain(
         [
+            (favorites::KEY, favorites::MAX_BYTES),
             ("ClipboardPolicyV1", 40_000),
             ("LocalSearchV1", crate::settings::search::MAX_BYTES),
             ("RecordingSettingsV1", crate::settings::recording::MAX_BYTES),
@@ -111,6 +112,8 @@ pub(super) fn valid(values: &Profile) -> bool {
                         <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
                             crate::local_ocr::Options::valid(u32::from_le_bytes(bytes))
                         })
+                    } else if name == favorites::KEY {
+                        favorites::Favorites::decode(v).is_some()
                     } else if name == TRAY_INSTANT.0 {
                         <[u8; 4]>::try_from(v.as_slice())
                             .is_ok_and(|bytes| u32::from_le_bytes(bytes) <= 1)

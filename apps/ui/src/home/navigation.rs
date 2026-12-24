@@ -88,7 +88,7 @@ pub(super) fn settings_links() -> impl Iterator<Item = (Route, &'static str, &'s
 impl Route {
     fn root(self) -> Self {
         match self {
-            Route(0, 1) | Route(4, _) => Route(self.0, 0),
+            Route(0, 1 | FAVORITES_TAB) | Route(4, _) => Route(self.0, 0),
             _ => self,
         }
     }
@@ -100,6 +100,7 @@ impl Route {
     }
     pub(super) fn aliases(self) -> &'static str {
         match self {
+            Route(0, FAVORITES_TAB) => "常用 快捷操作 固定 收藏 favorites favourites pinned",
             Route(0, 1) => "快捷功能 其它 其他 桌面工具 Other Desktop tools",
             Route(0, SHORTCUTS_TAB) => "快捷功能 管理快捷键 快捷鍵 热键 熱鍵 hotkeys shortcuts",
             Route(0, _) => "快捷功能 快速功能 quick actions",

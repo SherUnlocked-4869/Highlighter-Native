@@ -114,11 +114,14 @@ use platform_win::selection::ToolbarSettings;
 const BATTERY_PAGE: usize = 12;
 mod navigation;
 use navigation::{Route, STARTUP_PAGE, PROXY_PAGE, DIAGNOSTICS_PAGE};
-const TABS: [&str; 3] = ["截图", "桌面工具", "快捷键"];
+mod favorites;
+use highlighter_host::settings::favorites::Favorites;
+const TABS: [&str; 4] = ["截图", "桌面工具", "快捷键", "常用"];
+const FAVORITES_TAB: usize = 3;
 const SHORTCUTS_TAB: usize = 2;
 type QuickCommand = (usize, &'static str, &'static str, &'static str);
 // The last group is binding-only. Selection happens in the foreground app.
-const QUICK_GROUPS: [&[QuickCommand]; TABS.len()] = [
+const QUICK_GROUPS: [&[QuickCommand]; 3] = [
     &[
         (CAPTURE, "区域截图", "自由框选、智能标注与导出", "\u{e722}"),
         (REGION_FULL, "截取全屏", "捕获鼠标所在显示器", "\u{e740}"),
@@ -198,6 +201,8 @@ struct Home {
     shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
     quick_tab: usize,
+    favorites: Favorites,
+    favorite_draft: Option<Favorites>,
     quick_recording: highlighter_host::recording::Status,
     quick_sync: chrome::QuickSync,
     last_settings: Route,
@@ -471,7 +476,7 @@ impl Home {
             install_capture(hwnd as isize);
             let owner = hwnd as usize;
             updates::listen(w, RECORD_STATE_CHANGED, cx, move |home, cx| {
-                if home.current_route() == Route(0, 1) {
+                if home.shows_recording() {
                     home.sync_quick_recording(owner, None, cx);
                 } else if home.page == 11 && let Some(page) = &home.video_page {
                     page.update(cx, |page, cx| page.request_status(cx));
@@ -547,9 +552,7 @@ impl Home {
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.refresh(w, cx);
-                if this.current_route() == Route(0, 1) {
-                    this.desktop_status(w, cx);
-                }
+                this.desktop_status(w, cx);
                 if this.page == 3 && this.tab == 0 {
                     this.folders[Folder::Export as usize].refresh_destination(w, cx);
                 }
@@ -580,6 +583,8 @@ impl Home {
             cx.notify();
         })
         .detach();
+        let favorites = Favorites::load();
+        let quick_tab = if favorites.startup { FAVORITES_TAB } else { 0 };
         let mut home = Self {
             states: 0,
             settings_sync: Default::default(),
@@ -597,11 +602,13 @@ impl Home {
             keep_shots: gallery::enabled(),
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
-            quick_tab: 0,
+            quick_tab,
+            favorites,
+            favorite_draft: None,
             quick_recording: Default::default(),
             quick_sync: Default::default(),
             last_settings: Route(7, 0),
-            last_workspace: Route(0, 0),
+            last_workspace: Route(0, quick_tab),
             return_to_settings: false,
             drawer: false,
             rail_indicator: Default::default(),
@@ -638,7 +645,7 @@ impl Home {
             clips: None,
             draft: None,
             page: 0,
-            tab: 0,
+            tab: quick_tab,
             search,
             focus,
             hits: vec![],
@@ -652,6 +659,9 @@ impl Home {
         home.refresh(w, cx);
         home.load_skin(w, cx);
         home.open_requested_page(w, cx);
+        if home.current_route() == Route(0, FAVORITES_TAB) {
+            home.desktop_status(w, cx);
+        }
         home
     }
     pub(crate) fn request(w: &Window, cmd: usize) -> usize {
@@ -830,6 +840,7 @@ impl Home {
             self.shots = None;
         }
         let next = Route(page, tab);
+        self.favorite_draft = None;
         self.reveal_route(next);
         self.drawer = false;
         self.return_to_settings = matches!(page, 6 | 9 | 11)
@@ -924,9 +935,7 @@ impl Home {
             self.show_bridge(w, cx);
         }
         self.tab = tab;
-        if next == Route(0, 1) {
-            self.desktop_status(w, cx);
-        }
+        self.desktop_status(w, cx);
         self.message = None;
         self.hits.clear();
         input::sync_text(&self.search, "", w, cx);

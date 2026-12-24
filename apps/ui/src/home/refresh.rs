@@ -171,7 +171,7 @@ impl Home {
                         && let Some(video) = &home.video_page
                     {
                         video.update(cx, |video, cx| video.request_status(cx));
-                    } else if home.current_route() == Route(0, 1) {
+                    } else if home.shows_recording() {
                         home.sync_quick_recording(owner, None, cx);
                     }
                 }

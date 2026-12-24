@@ -1,6 +1,7 @@
 //! Current-account switches. Read at action boundaries, never in paint loops.
 pub mod data;
 pub mod diagnostics;
+pub mod favorites;
 pub mod mask;
 pub mod output;
 mod privacy;

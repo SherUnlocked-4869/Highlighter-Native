@@ -314,7 +314,8 @@ impl Home {
 
     fn quick_tabs(&self, cx: &Context<Self>) -> Div {
         let mut tabs = div().flex().items_center().gap(px(6.));
-        for (i, &name) in TABS[..SHORTCUTS_TAB].iter().enumerate() {
+        for i in [0, 1, FAVORITES_TAB] {
+            let name = TABS[i];
             let active = self.tab == i;
             tabs = tabs.child(
                 div().id(("quick-tab", i)).track_focus(&self.quick_focus[i])
@@ -366,7 +367,7 @@ impl Home {
             let _ = home.update(cx, |home, cx| {
                 home.quick_sync.running = false;
                 let again = std::mem::take(&mut home.quick_sync.pending);
-                if home.current_route() != Route(0, 1) { return; }
+                if !home.shows_recording() { return; }
                 if !ok && home.message.is_none() {
                     home.message = Some("录制状态不可用");
                 }
@@ -381,10 +382,16 @@ impl Home {
     }
 
     pub(super) fn desktop_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(owner) = handle(w) {
+        if self.shows_recording() && let Some(owner) = handle(w) {
             self.sync_quick_recording(owner as usize, None, cx);
         }
-        self.show_bridge(w, cx);
+        if self.shows_proxy() {
+            self.show_bridge(w, cx);
+        }
+    }
+
+    pub(super) fn pause_available(&self) -> bool {
+        matches!(self.quick_recording.phase, video::PHASE_RECORDING | video::PHASE_PAUSED)
     }
 
     fn quick_action(&self, cmd: usize, name: &'static str) -> (&'static str, bool) {
@@ -482,6 +489,9 @@ impl Home {
             } else {
                 launch = launch.cursor_default().text_color(rgb(MUTED));
             }
+            if self.tab == FAVORITES_TAB {
+                return self.spot(name, row.child(launch.child(self.favorite_key(cmd))));
+            }
             row = row.child(launch);
         }
         // The editable key stays outside the command's hit area.
@@ -489,7 +499,7 @@ impl Home {
             .font_family("Cascadia Mono").focus_visible(|d| d.border_color(rgb(INK)))))
     }
 
-    fn quick_group(&self, heading: &'static str, rows: &[QuickCommand], tile: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn quick_group(&self, heading: &'static str, rows: &[QuickCommand], tile: bool, cx: &mut Context<Self>) -> Div {
         let mut card = div().w_full().flex().p(px(4.)).bg(self.general.surface(0xffffff))
             .when(!tile, |d| d.flex_col())
             .rounded(general::edge(12.)).border_1().border_color(rgb(LINE));
@@ -515,6 +525,9 @@ impl Home {
         let wide = available >= platform_win::locale::pick(706., 885., 706.);
         let shortcuts = self.tab == SHORTCUTS_TAB;
         let mut page = div().w_full().flex().flex_col().gap(px(if general::compact() { 10. } else { 16. }));
+        if self.tab == FAVORITES_TAB {
+            return self.favorites_page(page, self.quick_tabs(cx), cx);
+        }
         if shortcuts {
             page = page.child(note("点击右侧按键框后录入组合键（输入法组合键等无效按键会被忽略），右键可清除。红色警告表示快捷键冲突或不可用。"));
         } else {
@@ -524,7 +537,7 @@ impl Home {
         }
         for (tab, labels) in [
             ["范围", "识别", "输出"],
-            ["查找", "贴图与画布", "录屏与代理"],
+            ["查找", "贴图与画布", "录屏"],
         ].into_iter().enumerate() {
             if !shortcuts && tab != self.tab { continue; }
             let (scope, rest) = QUICK_GROUPS[tab].split_at(5);
@@ -533,7 +546,22 @@ impl Home {
             let band = !shortcuts && available >= platform_win::locale::pick(625., 820., 625.);
             page = page.child(self.quick_group(labels[0], scope, band, cx).flex_none());
             let left = self.quick_group(labels[1], tools, false, cx);
-            let right = self.quick_group(labels[2], output, false, cx);
+            let right = if tab == 1 {
+                let (recording, proxy) = output.split_at(2);
+                let recording = if shortcuts || self.pause_available() {
+                    recording
+                } else {
+                    &recording[..1]
+                };
+                div().flex_1().min_w_0().flex().flex_col().gap(px(12.))
+                    .child(self.quick_group(labels[2], recording, false, cx).flex_none())
+                    .when(!shortcuts && !self.pause_available()
+                        && self.highlight.as_ref().is_some_and(|h| h.matches(&["暂停/继续录制"])),
+                        |d| d.child(self.spot("暂停/继续录制", note("录制中可用"))))
+                    .child(self.quick_group("翻译代理", proxy, false, cx).flex_none())
+            } else {
+                self.quick_group(labels[2], output, false, cx)
+            };
             page = if wide {
                 page.child(div().flex().items_start().gap(px(14.)).child(left).child(right))
             } else {

@@ -106,7 +106,7 @@ impl Home {
         if self.system.bridge.is_none() {
             self.system.bridge = Some(Form::new(w, cx));
             updates::listen(w, proxy::CHANGED, cx, |home, cx| {
-                if home.page == PROXY_PAGE || home.current_route() == Route(0, 1) {
+                if home.page == PROXY_PAGE || home.shows_proxy() {
                     home.bridge_command(Action::Status, cx);
                 }
             });
@@ -165,19 +165,20 @@ impl Home {
                 .background_spawn(async move { proxy::control(action) })
                 .await;
             let _ = home.update(cx, |home, cx| {
+                let on_home = home.shows_proxy();
                 let Some(form) = &mut home.system.bridge else {
                     return;
                 };
                 form.busy = false;
                 form.status = Some(status);
-                if home.page == 0 && home.tab == 1 && !matches!(action, Action::Status) {
+                if on_home && !matches!(action, Action::Status) {
                     home.message = Some(match status {
                         Status::Running { .. } => "翻译代理已启动",
                         Status::Idle => "翻译代理已停止",
                         Status::Error(message) => message,
                     });
                 }
-                if std::mem::take(&mut form.refresh) && (home.page == PROXY_PAGE || (home.page == 0 && home.tab == 1)) {
+                if std::mem::take(&mut form.refresh) && (home.page == PROXY_PAGE || on_home) {
                     home.bridge_command(Action::Status, cx);
                 }
                 cx.notify();
