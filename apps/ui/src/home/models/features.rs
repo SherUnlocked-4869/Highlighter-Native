@@ -124,7 +124,10 @@ impl Models {
             3,
             (
                 image::FEATURE.into(),
-                Caption::BuiltIn("图片翻译", "直接发送选区图片，默认使用 bilibili 35B"),
+                Caption::BuiltIn(
+                    "图片翻译",
+                    "默认 bilibili 35B。其他模型请先在供应商中开启「支持图片输入」。",
+                ),
             ),
         );
         let rows = labels

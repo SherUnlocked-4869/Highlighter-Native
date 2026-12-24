@@ -25,6 +25,19 @@ pub struct Destination {
     request_path: String,
 }
 impl Destination {
+    /// The image confirmation must include any custom request path. Index
+    /// uses Chat Completions even in an older Responses provider profile.
+    pub fn translation_url(&self) -> String {
+        let path = if !self.request_path.is_empty() {
+            &self.request_path
+        } else if self.protocol == "openai-responses" && !image_translate::official(&self.address) {
+            "/responses"
+        } else {
+            "/chat/completions"
+        };
+        format!("{}{path}", self.address.trim_end_matches('/'))
+    }
+
     pub(super) fn new(p: &Provider, model: &Model) -> Self {
         Self {
             name: p.name.clone(),

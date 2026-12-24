@@ -112,6 +112,9 @@ impl Output {
             }
             Err(e) => {
                 self.showing_previous = !self.complete.is_empty();
+                if self.showing_previous {
+                    self.text.clear();
+                }
                 Err(e)
             }
         }
@@ -156,6 +159,7 @@ struct Translation {
     destination: Option<api::Destination>,
     confirm: bool,
     remember: bool,
+    remembered_target: Option<usize>,
     busy: Option<Arc<AtomicBool>>,
     reader: Entity<Reading>,
     output: Output,
@@ -206,6 +210,7 @@ impl Translation {
             destination: None,
             confirm: true,
             remember: false,
+            remembered_target: None,
             busy: None,
             reader: cx.new(Reading::new),
             output: Output::default(),
@@ -228,9 +233,11 @@ impl Translation {
         }
         match api::destination() {
             Ok(dest) => {
-                self.remember = api::trusted(&dest);
+                self.remembered_target = api::trusted_language(&dest);
                 self.destination = Some(dest);
-                if self.remember {
+                if let Some(target) = self.remembered_target {
+                    self.language = target;
+                    self.remember = true;
                     self.start(cx);
                 } else {
                     self.report("请确认发送范围和模型", false, cx);
@@ -253,21 +260,23 @@ impl Translation {
                 self.destination = None;
                 self.confirm = true;
                 self.remember = false;
+                self.remembered_target = None;
                 return self.report(e, true, cx);
             }
         };
         if self.destination.as_ref() != Some(&dest) {
             self.destination = Some(dest);
             self.remember = false;
+            self.remembered_target = None;
             self.confirm = true;
             return self.report("图片翻译模型已更改，请重新确认", false, cx);
         }
-        if self.confirm
-            && self.remember
-            && let Err(e) = api::remember(&dest, true)
-        {
-            self.remember = false;
-            return self.report(e, true, cx);
+        if self.remember && self.remembered_target != Some(self.language) {
+            if let Err(e) = api::remember(&dest, self.language) {
+                self.remember = self.remembered_target.is_some();
+                return self.report(e, true, cx);
+            }
+            self.remembered_target = Some(self.language);
         }
         self.confirm = false;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -472,6 +481,7 @@ mod tests {
         assert_eq!(output.visible(), "第二");
         assert!(output.finish(Err("取消".into())).is_err());
         assert_eq!(output.visible(), "第一版");
+        assert!(output.text.is_empty());
         output.begin();
         output.finish(Ok("第三版".into())).unwrap();
         assert_eq!(output.visible(), "第三版");

@@ -163,18 +163,20 @@ impl Translation {
                 .text_color(p.muted)
                 .child(format!("{width} × {height} · {zoom}")),
         );
-        for (id, label, mode) in [
-            ("out", "−", Zoom::Step(-1)),
-            ("in", "+", Zoom::Step(1)),
-            ("original", "100%", Zoom::Set(100)),
-            ("fit", "适应", Zoom::Set(-1)),
+        for (id, label, name, mode) in [
+            ("out", "−", "缩小", Zoom::Step(-1)),
+            ("in", "+", "放大", Zoom::Step(1)),
+            ("original", "100%", "100%", Zoom::Set(100)),
+            ("fit", "适应", "适应", Zoom::Set(-1)),
         ] {
-            bar = bar.child(action(id, label, false, true).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.port.borrow_mut().magnify(mode, None);
-                    cx.notify();
-                },
-            )));
+            bar = bar.child(
+                action(id, label, false, true)
+                    .aria_label(tr(name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.port.borrow_mut().magnify(mode, None);
+                        cx.notify();
+                    })),
+            );
         }
         div()
             .size_full()
@@ -275,7 +277,7 @@ impl Translation {
                         .bg(p.soft)
                         .text_color(p.on_soft)
                         .child(div().child(format!("{} · {}", dest.name, dest.model)))
-                        .child(div().text_size(px(12.)).child(dest.address.clone())),
+                        .child(div().text_size(px(12.)).child(dest.translation_url())),
                 )
                 .when(self.source.size != self.source.original, |d| {
                     d.child(
@@ -292,7 +294,12 @@ impl Translation {
                         .items_center()
                         .gap(px(7.))
                         .cursor_pointer()
-                        .role(Role::Button)
+                        .role(Role::CheckBox)
+                        .aria_toggled(if self.remember {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
                         .tab_index(0)
                         .aria_label(tr("此模型下次直接翻译"))
                         .child(
@@ -329,26 +336,28 @@ impl Translation {
         let mut head = strip(p).child(div().flex_1().min_w_0().text_ellipsis().child(tr("译文")));
         if self.remember && !self.confirm {
             head = head.child(action("revoke", "恢复确认", false, !busy).when(!busy, |v| {
-                v.on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(d) = &this.destination {
-                        match api::remember(d, false) {
-                            Ok(()) => {
-                                this.remember = false;
-                                this.report("下次发送前将再次确认", false, cx);
-                            }
-                            Err(e) => this.report(e, true, cx),
-                        }
+                v.on_click(cx.listener(|this, _, _, cx| match api::forget() {
+                    Ok(()) => {
+                        this.remember = false;
+                        this.remembered_target = None;
+                        this.report("下次发送前将再次确认", false, cx);
                     }
+                    Err(e) => this.report(e, true, cx),
                 }))
             }));
         }
-        for (label, delta) in [("A−", -1), ("A+", 1)] {
-            head = head.child(action(label, label, false, true).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.reader
-                        .update(cx, |reader, cx| reader.resize_text(delta, cx));
-                },
-            )));
+        for (label, name, delta) in [("A−", "减小译文字号", -1), ("A+", "增大译文字号", 1)]
+        {
+            head = head.child(
+                action(label, label, false, true)
+                    .aria_label(tr(name))
+                    .w(px(29.))
+                    .px_0()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reader
+                            .update(cx, |reader, cx| reader.resize_text(delta, cx));
+                    })),
+            );
         }
         head = head.child(self.picker.setting(
             "image-target",

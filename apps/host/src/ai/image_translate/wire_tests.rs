@@ -29,6 +29,10 @@ fn index_request_is_visual_not_a_document_or_ocr_prompt() {
     for model in &provider.models {
         let body = payload(&provider, model, &prompt, &sample(), false);
         assert_eq!(body["model"], model.id);
+        assert_eq!(
+            Destination::new(&provider, model).translation_url(),
+            format!("{BASE}/chat/completions")
+        );
         assert_eq!(body["temperature"], 0.0);
         assert_eq!(body["max_tokens"], 4096);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
@@ -146,10 +150,23 @@ fn exchange(responses: bool, status: &str, body: &'static str) -> (Result<String
         .unwrap();
     });
     let (p, m) = route(&request).unwrap();
+    let dest = Destination::new(p, m);
+    assert_eq!(
+        dest.translation_url(),
+        format!(
+            "{}/{}",
+            p.base_url,
+            if responses {
+                "responses"
+            } else {
+                "chat/completions"
+            }
+        )
+    );
     let mut chunks = String::new();
     let result = send(
         &request,
-        &Destination::new(p, m),
+        &dest,
         "test",
         sample(),
         &AtomicBool::new(false),
@@ -188,4 +205,27 @@ fn loopback_does_not_resend_after_404_or_accept_cutoff() {
     );
     assert!(result.is_err());
     assert_eq!(chunks, "半句");
+}
+
+#[test]
+fn loopback_refuses_empty_answers_http_errors_and_partial_streams() {
+    for (status, message) in [
+        ("302 Found", "重定向"),
+        ("413 Payload Too Large", "图片过大"),
+        ("429 Too Many Requests", "请求频繁"),
+    ] {
+        let (result, chunks) = exchange(false, status, "do not expose server text");
+        let error = result.unwrap_err();
+        assert!(error.contains(message) && !error.contains("server text"));
+        assert!(chunks.is_empty());
+    }
+    let (result, chunks) = exchange(true, "200 OK", r#"{"output":[]}"#);
+    assert!(result.is_err() && chunks.is_empty());
+    let (result, chunks) = exchange(
+        false,
+        "200 OK",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"开头\"}}]}\n\n",
+    );
+    assert!(result.unwrap_err().contains("未完成"));
+    assert_eq!(chunks, "开头");
 }

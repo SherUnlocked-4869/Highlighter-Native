@@ -626,7 +626,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "截图 OCR 翻译" => ("Capture OCR translation", "截圖 OCR 翻譯"),
         "截图识别文字后调用翻译" => ("Translate the text recognised in a capture", "截圖辨識文字後呼叫翻譯"),
         "图片翻译" => ("Image translation", "圖片翻譯"),
-        "直接发送选区图片，默认使用 bilibili 35B" => ("Send the selected image. Defaults to bilibili 35B.", "直接傳送選取範圍圖片，預設使用 bilibili 35B"),
+        "默认 bilibili 35B。其他模型请先在供应商中开启「支持图片输入」。" => ("Defaults to bilibili 35B. Enable Image input in the provider settings for other models.", "預設 bilibili 35B。其他模型請先在供應商中開啟「支援圖片輸入」。"),
         "请在「模型与翻译 → 功能模型」为图片翻译选择支持图片输入的模型" => ("Select a vision model for image translation in Models and translation → Feature models", "請在「模型與翻譯 → 功能模型」為圖片翻譯選擇支援圖片輸入的模型"),
         "划词翻译" => ("Selection translation", "劃詞翻譯"),
         "划词工具栏“翻译”按钮" => ("The “Translate” button on the selection toolbar", "劃詞工具列「翻譯」按鈕"),

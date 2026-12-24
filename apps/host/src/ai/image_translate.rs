@@ -143,7 +143,7 @@ fn route(settings: &ModelSettings) -> Result<(&Provider, &Model), String> {
 fn permit() -> Result<(), String> {
     use crate::settings::{AI, TRANSLATION, enabled};
     if !enabled(TRANSLATION) || !enabled(AI) {
-        return Err("图片翻译需要在「通用 → 功能模块」启用翻译和 AI".into());
+        return Err("请在「设置 → 模型与翻译」启用翻译和 AI".into());
     }
     Ok(())
 }
@@ -156,17 +156,38 @@ pub fn destination() -> Result<Destination, String> {
 }
 
 // Only one opt-in is remembered, separately from provider configuration.
-// Never inherit consent from imported settings or another model.
-pub fn trusted(dest: &Destination) -> bool {
-    store::load::<Option<Destination>>(AiPreference::ImageTranslationConsent)
-        .is_ok_and(|saved| saved.as_ref() == Some(dest))
+// Store the chosen language with it, so the next automatic request never
+// spends a second call correcting an unintended default language.
+#[derive(Serialize, Deserialize)]
+struct Consent {
+    destination: Destination,
+    language: usize,
+}
+impl Consent {
+    fn language_for(&self, dest: &Destination) -> Option<usize> {
+        (&self.destination == dest && self.language < TARGET.len()).then_some(self.language)
+    }
 }
 
-pub fn remember(dest: &Destination, trust: bool) -> Result<(), String> {
-    store::save(
-        AiPreference::ImageTranslationConsent,
-        &trust.then_some(dest),
-    )
+pub fn trusted_language(dest: &Destination) -> Option<usize> {
+    store::load::<Option<Consent>>(AiPreference::ImageTranslationConsent)
+        .ok()??
+        .language_for(dest)
+}
+
+pub fn remember(dest: &Destination, language: usize) -> Result<(), String> {
+    if language >= TARGET.len() {
+        return Err("翻译目标语言无效".into());
+    }
+    let consent = Consent {
+        destination: dest.clone(),
+        language,
+    };
+    store::save(AiPreference::ImageTranslationConsent, &Some(consent))
+}
+
+pub fn forget() -> Result<(), String> {
+    store::save(AiPreference::ImageTranslationConsent, &None::<Consent>)
 }
 
 fn configured(settings: &ModelSettings) -> Option<Destination> {
@@ -180,7 +201,7 @@ pub(super) fn clear_changed_consent(
     // Switching away and back must not revive an old approval. Clear it
     // before replacing the provider record, so a failed save is safe too.
     if configured(old) != configured(next) {
-        store::save(AiPreference::ImageTranslationConsent, &None::<Destination>)?;
+        forget()?;
     }
     Ok(())
 }
@@ -301,6 +322,32 @@ mod tests {
         );
         assert!(valid_choice(&providers, &small));
         assert!(assignment(&providers, &[unassigned()]).model.is_empty());
+    }
+
+    #[test]
+    fn consent_keeps_the_confirmed_language_only_for_its_destination() {
+        let p = official_provider();
+        let dest = Destination::new(&p, &p.models[0]);
+        let mut saved: Consent = serde_json::from_value(
+            serde_json::to_value(Consent {
+                destination: dest.clone(),
+                language: 1,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.language_for(&dest), Some(1));
+        assert!(prompt(1, "test").unwrap().contains("日文"));
+        assert!(prompt(2, "test").unwrap().contains("英文"));
+        assert_eq!(
+            saved.language_for(&Destination::new(&p, &p.models[1])),
+            None
+        );
+        let mut changed = dest.clone();
+        changed.address = "https://example.test".into();
+        assert_eq!(saved.language_for(&changed), None);
+        saved.language = TARGET.len();
+        assert_eq!(saved.language_for(&dest), None);
     }
 
     #[test]
