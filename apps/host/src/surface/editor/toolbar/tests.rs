@@ -97,6 +97,20 @@ fn themed_buttons_use_rgb_without_tinting_the_stroke_or_export() {
 }
 
 #[test]
+fn simple_document_menu_distinguishes_preview_from_two_confirmed_sends() {
+    let simple = document_actions(true);
+    let full = document_actions(false);
+    assert_eq!(simple.len(), 3);
+    assert_eq!(full.len(), 2);
+    assert!(simple[0].0 == Action::Document && simple[0].1.contains("预览"));
+    for (idx, html) in [false, true].into_iter().enumerate() {
+        assert!(full[idx].0 == Action::Convert(html));
+        assert!(simple[idx + 1].0 == Action::Convert(html));
+        assert!(simple[idx + 1].1.contains("确认后发送图片"));
+    }
+}
+
+#[test]
 fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
     let mut c = canvas();
     let mut seen = 0;
@@ -134,13 +148,26 @@ fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
                         c.editor.simple_toolbar = true;
                         let layout = c.strip();
                         assert!(!Rc::ptr_eq(&full, &layout));
-                        let available = |layout: &Strip| {
-                            let mut items = layout.items.iter().map(|e| e.0).collect::<Vec<_>>();
-                            items.extend(layout.overflow.iter().map(|e| e.0));
+                        let available = |layout: &Strip, simple: bool| {
+                            let mut items = Vec::new();
+                            for a in layout
+                                .items
+                                .iter()
+                                .map(|e| e.0)
+                                .chain(layout.overflow.iter().map(|e| e.0))
+                            {
+                                if a == Action::ConvertMenu {
+                                    items.extend(document_actions(simple).iter().map(|e| e.0));
+                                } else {
+                                    items.push(a);
+                                }
+                            }
                             items
                         };
-                        let normal = available(&full);
-                        let simple = available(&layout);
+                        let normal = available(&full, false);
+                        let simple = available(&layout, true);
+                        assert!(!layout.overflow.iter().any(|e| e.0 == Action::Document));
+                        assert!(layout.overflow.iter().any(|e| e.0 == Action::ConvertMenu));
                         assert_eq!(simple.len(), normal.len());
                         for action in normal {
                             assert_eq!(simple.iter().filter(|&&a| a == action).count(), 1);

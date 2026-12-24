@@ -168,9 +168,10 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
         output = simple_output.as_slice();
         overflow.extend(TOOLS.iter().chain(OUTPUT).copied().filter(|(a, _)| {
             (picker || *a != Action::Sample)
+                && *a != Action::Document
                 && !SIMPLE_TOOLS.contains(a) && !SIMPLE_OUTPUT.contains(a)
         }).map(|(a, label)| {
-            (a, if a == Action::ConvertMenu { "快速转文档 · 确认后发送图片" } else { label })
+            (a, if a == Action::ConvertMenu { "文档 · 预览或快速转换…" } else { label })
         }));
     } else {
         tools = TOOLS.iter().copied().filter(|(a, _)| picker || *a != Action::Sample).collect();
@@ -706,15 +707,30 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
     }
 }
 
+fn document_actions(simple: bool) -> &'static [(Action, &'static str)] {
+    if simple {
+        &[
+            (Action::Document, "文档识别 · 多图预览…"),
+            (Action::Convert(false), "快速转 Markdown · 确认后发送图片"),
+            (Action::Convert(true), "快速转 HTML · 确认后发送图片"),
+        ]
+    } else {
+        &[
+            (Action::Convert(false), "转为 Markdown"),
+            (Action::Convert(true), "转为 HTML"),
+        ]
+    }
+}
+
 pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
     match action {
-        Action::ConvertMenu => popup(
-            hwnd,
-            &[
-                (Action::Convert(false), "转为 Markdown"),
-                (Action::Convert(true), "转为 HTML"),
-            ],
-        ),
+        Action::ConvertMenu => {
+            let layout =
+                CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.editor.simple_toolbar));
+            if let Some(simple) = layout {
+                popup(hwnd, document_actions(simple));
+            }
+        }
         Action::Arrange => popup(
             hwnd,
             &[
