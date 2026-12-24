@@ -239,15 +239,19 @@ impl Window {
             while self.read(|c| c.editor.status) == Some(SAVING) {
                 assert!(
                     Instant::now() < deadline,
-                    "PNG completion timer did not arrive"
+                    "PNG result did not arrive"
                 );
                 let mut msg = MSG::default();
-                if PeekMessageW(&mut msg, self.0, WM_TIMER, WM_TIMER, PM_REMOVE) != 0 {
+                if PeekMessageW(&mut msg, self.0, export::READY, export::READY, PM_REMOVE) != 0
+                    || PeekMessageW(&mut msg, self.0, WM_TIMER, WM_TIMER, PM_REMOVE) != 0
+                {
                     assert_eq!(msg.hwnd, self.0);
-                    assert_eq!(
-                        (msg.message, msg.wParam, msg.lParam),
-                        (WM_TIMER, export::TIMER, 0)
-                    );
+                    if msg.message == WM_TIMER {
+                        assert_eq!((msg.wParam, msg.lParam), (export::TIMER, 0));
+                    } else {
+                        assert_eq!(msg.message, export::READY);
+                        assert_ne!(msg.wParam, 0);
+                    }
                     DispatchMessageW(&msg);
                     UpdateWindow(self.0);
                 } else {
@@ -257,7 +261,7 @@ impl Window {
         }
         assert_eq!(
             self.read(|c| c.editor.status),
-            Some("PNG 已保存到程序旁的 Screenshots 文件夹")
+            Some("PNG 已保存")
         );
         self.check();
     }

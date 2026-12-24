@@ -11,6 +11,10 @@ use std::{fs, os::windows::fs::MetadataExt, thread};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub(super) const TIMER: usize = 102;
+pub(super) const READY: u32 = WM_APP + 145;
+type WorkResult = Result<Completed, &'static str>;
+mod receipt;
+use receipt::Worker;
 type Outcome = Result<(), &'static str>;
 enum Completed {
     File,
@@ -22,7 +26,7 @@ struct Job {
     success: &'static str,
     close_on_success: bool,
     table_cancel: Option<Arc<AtomicBool>>,
-    worker: thread::JoinHandle<Result<Completed, &'static str>>,
+    worker: Worker,
 }
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
@@ -79,7 +83,7 @@ fn feedback(hwnd: HWND, result: Outcome, message: &'static str) {
 fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
-            .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
+            .is_some_and(|j| !j.window.is_null() || !j.worker.handle.is_finished())
     }) {
         return Err("正在保存上一张截图");
     }
@@ -110,28 +114,26 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
         None
     };
     let updating = revision.is_some();
-    match thread::Builder::new()
-        .name("save-capture".into())
-        .spawn(move || {
-            let image = if pdf { image.opaque() } else { image };
-            match path {
-                Some(path) => file::write(&image, path, pdf),
-                None => write(&image),
-            }?;
-            if let Some(revision) = revision {
-                let failed = "PNG 已保存，历史版本未写入，请刷新截图历史";
-                return revision
-                    .ok()
-                    .flatten()
-                    .ok_or(failed)?
-                    .save(image.frame(), image.alpha, false)
-                    .map(Completed::History)
-                    .map_err(|_| failed);
-            } else if let Some(source) = archive {
-                gallery::saved(&image, source);
-            }
-            Ok(Completed::File)
-        }) {
+    match Worker::spawn(hwnd, "save-capture", move || {
+        let image = if pdf { image.opaque() } else { image };
+        match path {
+            Some(path) => file::write(&image, path, pdf),
+            None => write(&image),
+        }?;
+        if let Some(revision) = revision {
+            let failed = "PNG 已保存，历史版本未写入，请刷新截图历史";
+            return revision
+                .ok()
+                .flatten()
+                .ok_or(failed)?
+                .save(image.frame(), image.alpha, false)
+                .map(Completed::History)
+                .map_err(|_| failed);
+        } else if let Some(source) = archive {
+            gallery::saved(&image, source);
+        }
+        Ok(Completed::File)
+    }) {
         Ok(worker) => {
             if updating {
                 update(hwnd, |c| reannotate::track_save(c, false));
@@ -227,17 +229,14 @@ fn schedule(
 ) -> Outcome {
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
-            .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
+            .is_some_and(|j| !j.window.is_null() || !j.worker.handle.is_finished())
     }) {
         return Err("正在处理上一张图片");
     }
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪导出结果");
     }
-    match thread::Builder::new()
-        .name("image-export".into())
-        .spawn(run)
-    {
+    match Worker::spawn(hwnd, "image-export", run) {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
@@ -280,7 +279,7 @@ pub(super) fn pdf(hwnd: HWND) {
 fn dialog(hwnd: HWND, pdf: bool) {
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
-            .is_some_and(|j| !j.window.is_null() || !j.worker.is_finished())
+            .is_some_and(|j| !j.window.is_null() || !j.worker.handle.is_finished())
     }) {
         feedback(hwnd, Err("正在保存上一张截图"), "");
         return;
@@ -318,16 +317,14 @@ pub(super) fn changed(hwnd: HWND) {
     });
 }
 
-pub(super) fn progress(hwnd: HWND) {
-    let finished =
-        ACTIVE.with_borrow_mut(|job| job.take_if(|j| j.window == hwnd && j.worker.is_finished()));
-    if let Some(job) = finished {
+pub(super) fn progress(hwnd: HWND, token: Option<usize>) {
+    if let Some((job, result)) = receipt::take(hwnd, token) {
         unsafe {
             KillTimer(hwnd, TIMER);
         }
         let mut target = None;
         let mut success = job.success;
-        let result = match job.worker.join().unwrap_or(Err("保存线程异常结束")) {
+        let result = match result {
             Ok(Completed::Table(workbook)) => {
                 if !session::foreground(hwnd) {
                     feedback(hwnd, Err("请返回原窗口重新识别表格"), "");
@@ -411,6 +408,6 @@ pub(crate) fn finish_export() {
         if let Some(cancel) = &job.table_cancel {
             cancel.store(true, Ordering::Release);
         }
-        let _ = job.worker.join();
+        let _ = job.worker.handle.join();
     }
 }

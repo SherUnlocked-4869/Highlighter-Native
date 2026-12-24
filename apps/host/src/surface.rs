@@ -1108,7 +1108,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 });
                 InvalidateRect(hwnd, null_mut(), 0);
             }
-            WM_TIMER if wp == export::TIMER => export::progress(hwnd),
+            export::READY => export::progress(hwnd, Some(wp)),
+            WM_TIMER if wp == export::TIMER => export::progress(hwnd, None),
             WM_TIMER if wp == PIN_PRESS => {
                 KillTimer(hwnd, PIN_PRESS);
                 let mut cursor = POINT::default();
