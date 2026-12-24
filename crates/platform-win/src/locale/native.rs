@@ -397,6 +397,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "未保存，无法生成图片" => ("Could not create the image. Nothing saved.", "未儲存，無法產生圖片"),
         "无法跟踪保存结果，未保存" => ("Cannot track the result. Nothing saved.", "無法追蹤儲存結果，未儲存"),
         "已导出 PDF" => ("PDF exported", "已匯出 PDF"),
+        "PNG 已保存，截图历史写入失败" => ("PNG saved. Could not add it to capture history.", "PNG 已儲存，截圖歷史寫入失敗"),
         "PNG 已保存" => ("PNG saved", "PNG 已儲存"),
         "无法启动截图保存" => ("Could not start saving capture", "無法啟動截圖儲存"),
         "标注图已保存" => ("Annotated image saved", "標註圖已儲存"),

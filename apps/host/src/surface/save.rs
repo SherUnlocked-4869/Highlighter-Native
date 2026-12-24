@@ -106,8 +106,11 @@ impl<W: Write> Write for CheckedOutput<W> {
     }
 }
 
-fn reserve(directory: &Path, long: bool, reuse: bool) -> Result<(PathBuf, File), &'static str> {
-    let name = crate::settings::output::file_stem(long);
+fn reserve(
+    directory: &Path,
+    name: &str,
+    mut reuse: bool,
+) -> Result<(PathBuf, File, bool), &'static str> {
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -120,8 +123,17 @@ fn reserve(directory: &Path, long: bool, reuse: bool) -> Result<(PathBuf, File),
         } else {
             format!("{name}-{n}.png")
         });
-        match options.open(&path) {
-            Ok(file) => return Ok((path, file)),
+        let opened = options.open(&path).or_else(|error| {
+            // A write-only destination must still work if history is enabled.
+            if reuse && error.kind() == io::ErrorKind::PermissionDenied {
+                reuse = false;
+                options.access_mode(GENERIC_WRITE | DELETE).open(&path)
+            } else {
+                Err(error)
+            }
+        });
+        match opened {
+            Ok(file) => return Ok((path, file, reuse)),
             Err(error)
                 if error.kind() == io::ErrorKind::AlreadyExists
                     || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) =>
@@ -167,14 +179,6 @@ pub(super) fn encode_revision(
         .map_err(io::Error::other)
 }
 
-pub(super) fn png(snapshot: &Snapshot, directory: &Path) -> Result<PathBuf, &'static str> {
-    let mut image = Image::from_frame(snapshot.frame()).ok_or("截图格式无效")?;
-    image.alpha = snapshot.alpha;
-    quick_png(directory, false, |output| {
-        image.encode(output).map_err(io::Error::other)
-    })
-}
-
 pub(super) fn quick_png(
     directory: &Path,
     long: bool,
@@ -190,11 +194,30 @@ pub(super) fn write_new_png(
     long: bool,
     reuse: bool,
     encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
-) -> Result<(PathBuf, File), &'static str> {
-    let (path, file) = reserve(directory, long, reuse)?;
+) -> Result<(PathBuf, Option<File>), &'static str> {
+    let name = crate::settings::output::file_stem(long);
+    write_named_png(directory, &name, reuse, encode)
+}
+
+#[cfg(test)]
+pub(super) fn sample_png(
+    directory: &Path,
+    reuse: bool,
+    encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
+) -> Result<(PathBuf, Option<File>), &'static str> {
+    write_named_png(directory, "synthetic", reuse, encode)
+}
+
+fn write_named_png(
+    directory: &Path,
+    name: &str,
+    reuse: bool,
+    encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
+) -> Result<(PathBuf, Option<File>), &'static str> {
+    let (path, file, readable) = reserve(directory, name, reuse)?;
     let encoded = encode(BufWriter::with_capacity(64 * 1024, &file));
     if encoded.is_ok() && file.sync_all().is_ok() {
-        return Ok((path, file));
+        return Ok((path, readable.then_some(file)));
     }
     // Mark only our exclusive, newly created file for deletion on close.
     let discard = FILE_DISPOSITION_INFO { DeleteFile: true };

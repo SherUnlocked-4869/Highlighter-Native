@@ -1,7 +1,6 @@
 //! A clipboard copy has one frame and up to two independent destinations.
 //! Decide before clipboard publication, enqueue only after it succeeds.
 use super::*;
-use std::io::Seek;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 #[derive(Clone)]
@@ -123,7 +122,7 @@ impl Writes {
                     })
                 });
             match result {
-                Ok((_, file)) => saved = Some(file),
+                Ok((_, file)) => saved = file,
                 Err(_) => self.save_failed(),
             }
         }
@@ -131,17 +130,7 @@ impl Writes {
             return;
         }
         // A failed export must not suppress the history entry, and vice versa.
-        let result = if let Some(mut file) = saved {
-            let small = thumbnail(w, h, bytes, alpha, top);
-            publish(self.source, w, h, &small, |mut out| {
-                file.rewind()?;
-                io::copy(&mut file, &mut out)?;
-                out.flush()
-            })
-        } else {
-            persist(self.source, frame, alpha, top)
-        };
-        if result.is_err() {
+        if persist(self.source, frame, alpha, top, saved).is_err() {
             failure();
         }
     }

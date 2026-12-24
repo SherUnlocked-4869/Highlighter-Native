@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
+mod quick_png;
 
 thread_local! {
     pub(super) static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };

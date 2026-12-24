@@ -31,8 +31,19 @@ struct Job {
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
-fn write(image: &Snapshot) -> Outcome {
-    save::png(image, &directory()?).map(|_| ())
+fn reuse_png(archive: Option<gallery::Source>, revision: bool, pdf: bool) -> bool {
+    !revision && !pdf && archive == Some(gallery::Source::Quick)
+}
+
+#[test]
+fn only_ordinary_quick_png_can_share_the_export() {
+    use gallery::Source;
+    for source in Source::ALL {
+        assert_eq!(reuse_png(Some(source), false, false), source == Source::Quick);
+        assert!(!reuse_png(Some(source), true, false));
+        assert!(!reuse_png(Some(source), false, true));
+    }
+    assert!(!reuse_png(None, false, false));
 }
 
 pub(crate) fn directory() -> Result<std::path::PathBuf, &'static str> {
@@ -116,10 +127,19 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     let updating = revision.is_some();
     match Worker::spawn(hwnd, "save-capture", move || {
         let image = if pdf { image.opaque() } else { image };
-        match path {
-            Some(path) => file::write(&image, path, pdf),
-            None => write(&image),
-        }?;
+        let saved = match path {
+            Some(path) => {
+                file::write(&image, path, pdf)?;
+                None
+            }
+            None => {
+                let reuse = reuse_png(archive, updating, pdf);
+                let (_, file) = save::write_new_png(&directory()?, false, reuse, |output| {
+                    save::encode_png(&image, output)
+                })?;
+                file
+            }
+        };
         if let Some(revision) = revision {
             let failed = "PNG 已保存，历史版本未写入，请刷新截图历史";
             return revision
@@ -130,7 +150,7 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
                 .map(Completed::History)
                 .map_err(|_| failed);
         } else if let Some(source) = archive {
-            gallery::saved(&image, source);
+            gallery::saved(&image, source, saved)?;
         }
         Ok(Completed::File)
     }) {

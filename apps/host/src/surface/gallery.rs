@@ -419,18 +419,40 @@ fn published(dir: Folder, path: &Path, protect: Option<&str>) {
 }
 fn persist(
     source: Source,
-    (w, h, bytes): (u32, u32, &[u8]),
+    frame: (u32, u32, &[u8]),
     alpha: bool,
     top: bool,
+    saved: Option<fs::File>,
 ) -> Result<(), &'static str> {
-    let (w, h) = (w as usize, h as usize);
-    if w == 0 || h == 0 || w * h > 33_554_432 || bytes.len() != w * h * 4 {
+    let (w, h, bytes) = (frame.0 as usize, frame.1 as usize, frame.2);
+    if w == 0 || h == 0 || w.saturating_mul(h) > 33_554_432 || bytes.len() != w * h * 4 {
         return Err("截图超过历史上限");
     }
     let small = thumbnail(w, h, bytes, alpha, top);
     publish(source, w, h, &small, |out| {
-        save::encode_frame((w as u32, h as u32, bytes), alpha, top, out)
+        archive_png(saved, frame, alpha, top, out)
     })
+}
+
+fn archive_png(
+    saved: Option<fs::File>,
+    frame: (u32, u32, &[u8]),
+    alpha: bool,
+    top: bool,
+    mut out: io::BufWriter<&fs::File>,
+) -> io::Result<()> {
+    use std::io::Seek;
+    let Some(mut file) = saved else {
+        return save::encode_frame(frame, alpha, top, out);
+    };
+    // This exclusively held handle was created for this frame. Never reopen
+    // a user-controlled path or buffer the whole encoded image.
+    let expected = file.metadata()?.len();
+    file.rewind()?;
+    if expected == 0 || io::copy(&mut file, &mut out)? != expected {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    out.flush()
 }
 
 // Save-as can replace a confirmed destination. History cannot: keep the PNG
@@ -489,19 +511,28 @@ fn publish(
     }
     let dir = directory(true).map_err(|_| "无法写入截图历史")?;
     let path = new_path(&dir, source, w, h)?;
+    write_pair(&path, small, encode)?;
+    published(dir, &path, None);
+    notify_home();
+    Ok(())
+}
+
+fn write_pair(
+    path: &Path,
+    small: &[u8],
+    encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
+) -> Result<(), &'static str> {
     let thumb = path.with_extension("thumb");
     let side = write_new(&thumb, |mut out| {
         out.write_all(small)?;
         out.flush()
     });
-    if let Err(e) = write_new(&path, encode) {
+    if let Err(e) = write_new(path, encode) {
         if side.is_ok() {
             let _ = fs::remove_file(thumb);
         }
         return Err(e);
     }
-    published(dir, &path, None);
-    notify_home();
     Ok(())
 }
 
@@ -556,10 +587,16 @@ pub(super) fn long_saved(
         failure()
     }
 }
-pub(super) fn saved(image: &Snapshot, source: Source) {
-    if enabled() && persist(source, image.frame(), image.alpha, false).is_err() {
-        failure()
+pub(super) fn saved(
+    image: &Snapshot,
+    source: Source,
+    saved: Option<fs::File>,
+) -> Result<(), &'static str> {
+    if enabled() && persist(source, image.frame(), image.alpha, false, saved).is_err() {
+        failure();
+        return Err("PNG 已保存，截图历史写入失败");
     }
+    Ok(())
 }
 
 pub(super) enum Frame {
