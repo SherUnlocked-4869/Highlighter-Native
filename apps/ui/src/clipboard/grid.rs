@@ -628,6 +628,8 @@ impl Panel {
         let p = self.nav.palette;
         let id = item.id;
         let current = self.selected == Some(id);
+        let merging = self.merge.is_some();
+        let number = self.merge.as_ref().and_then(|m| m.number(id));
         let weak = owner.clone();
         let image = item.thumbnail.is_some();
         let mut labels = self.grid.labels.borrow_mut();
@@ -636,13 +638,19 @@ impl Panel {
             .or_insert_with(|| Labels::new(item, image, &self.query, &self.scan));
         let description = label.description.clone();
         let row = div()
-            .id(("clip", id))
+            .id((if merging { "merge-choice" } else { "clip" }, id))
             .when(self.changed_id == Some(id), |v| self.changed.row(v, p.accent, 100.))
             .role(Role::ListItem)
             .when(image, |r| r.aria_label(description.clone()))
             .when(!image, |r| {
                 r.aria_label(label.preview.clone())
-                    .aria_description(if item.pinned {
+                    .aria_description(if let Some(n) = number {
+                        SharedString::from(tr_format!(
+                            "合并顺序 {n} · {description}",
+                            "Merge position {n} · {description}",
+                            "合併順序 {n} · {description}"
+                        ))
+                    } else if item.pinned {
                         SharedString::from(format!("{} · {description}", tr("已置顶")))
                     } else {
                         description.clone()
@@ -650,7 +658,7 @@ impl Panel {
             })
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.rows.len())
-            .aria_selected(current)
+            .aria_selected(if merging { number.is_some() } else { current })
             .when(current, |row| row.aria_active_descendant())
             .flex()
             .items_center()
@@ -668,6 +676,12 @@ impl Panel {
             .on_click(move |event, w, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if this.rows.get(index) != Some(&id) || !this.search_ready(cx) {
+                        return;
+                    }
+                    if merging || this.merge.is_some() {
+                        if merging && event.click_count() == 1 {
+                            this.check_merge(id, w, cx);
+                        }
                         return;
                     }
                     if this.preview {
@@ -701,7 +715,8 @@ impl Panel {
                     cx.stop_propagation();
                     w.prevent_default();
                     let _ = weak.update(cx, |this, cx| {
-                        if this.rows.get(index) == Some(&id)
+                        if this.merge.is_none()
+                            && this.rows.get(index) == Some(&id)
                             && this.search_ready(cx)
                             && !this.image_busy
                             && !this.recognition.busy()
@@ -804,7 +819,32 @@ impl Panel {
                     .rounded(p.radius.min(px(8.)))
                     .bg(if current { p.panel } else { p.hover })
                     .text_color(p.muted)
-                    .child(item.stamp()),
+                    .when(merging, |v| {
+                        v.text_size(px(12.))
+                            .border_color(if number.is_some() {
+                                p.primary
+                            } else {
+                                p.outline
+                            })
+                            .bg(if number.is_some() {
+                                p.primary
+                            } else {
+                                p.surface
+                            })
+                            .text_color(if number.is_some() {
+                                p.on_primary
+                            } else {
+                                p.muted
+                            })
+                    })
+                    .child(if merging {
+                        number.map_or_else(
+                            || SharedString::from(" "),
+                            |n| SharedString::from(n.to_string()),
+                        )
+                    } else {
+                        SharedString::from(item.stamp())
+                    }),
             )
             .child(
                 div()

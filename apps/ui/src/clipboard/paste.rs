@@ -96,6 +96,7 @@ impl Panel {
         }
     }
     pub(super) fn hide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.drop_merge();
         self.invalidate_intent();
         self.confirming = false;
         self.detail_scroll = None;

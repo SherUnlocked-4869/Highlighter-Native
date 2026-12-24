@@ -51,6 +51,9 @@ impl Panel {
     }
 
     pub(super) fn header(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        if self.merge.is_some() {
+            return self.merge_header(w, cx);
+        }
         let p = self.nav.palette;
         let recording = self.recording.is_some();
         let revision = self.intent;
@@ -190,6 +193,24 @@ impl Panel {
                     })),
                 )
             })
+            .when(!self.preview, |rail| {
+                rail.child(
+                    quiet(
+                        p,
+                        self.nav
+                            .button(Stop::Merge, ("begin-merge", revision), "合并", false),
+                    )
+                    .flex_none()
+                    .aria_label(tr("合并文本"))
+                    .aria_keyshortcuts("Control+M")
+                    .tooltip(|_, cx| cx.new(|_| Hint("合并文本 · Ctrl+M")).into())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.intent == revision {
+                            this.begin_merge(w, cx)
+                        }
+                    })),
+                )
+            })
             .child(
                 quiet(p, self.nav.button(Stop::Refresh, "refresh", "刷新", false)).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -305,6 +326,9 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.nav.palette;
+        if self.merge.is_some() {
+            return self.merge_footer(w, cx);
+        }
         let (mut footer, padding) = panel_chrome::footer(p, w);
         if let Some(copy) = self.copy_action(false) {
             let action = copy.row;

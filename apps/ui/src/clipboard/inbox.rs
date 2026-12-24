@@ -161,6 +161,7 @@ impl Panel {
             return;
         }
         self.archive_unavailable = false;
+        self.drop_merge();
         self.dismiss_preview(cx);
         self.selected = None;
         self.recent = None;
@@ -249,6 +250,7 @@ impl Panel {
             Ok(Arrival::Collect(_, Display::Background | Display::Text))
         );
         if self.confirming
+            || (self.merge.is_some() && !background)
             || self.reading
             || self.publishing
             || !background
@@ -295,7 +297,7 @@ impl Panel {
             Display::Text => {
                 let first = self.selected.is_none();
                 self.rebuild(Change::Background(id), cx);
-                if first && self.selected.is_some() {
+                if self.merge.is_none() && first && self.selected.is_some() {
                     self.preview = true;
                 }
                 self.status = "已收录划词原文";

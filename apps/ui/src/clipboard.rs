@@ -10,6 +10,7 @@ mod images;
 mod inbox;
 #[cfg(feature = "input-probe")]
 mod media_probe;
+mod merge;
 mod native;
 pub(crate) use capacity::{Capacity, REASONS, read as read_capacity};
 pub(crate) use native::{ReplyWindow, request_clear};
@@ -176,6 +177,7 @@ struct Panel {
     scan: search::Scan,
     category: Category,
     pinned_only: bool,
+    merge: Option<merge::Mode>,
     counts: [usize; Category::TABS.len()],
     history: History,
     archive: Option<(history::archive::Writer, Task<()>)>,
@@ -411,6 +413,9 @@ impl Panel {
                 if this.session {
                     this.hide(w, cx);
                 } else {
+                    if this.drop_merge() {
+                        this.refresh(this.selected, cx);
+                    }
                     this.invalidate_intent();
                     this.confirming = false;
                 }
@@ -486,6 +491,7 @@ impl Panel {
             scan: search::Scan::default(),
             category: Category::All,
             pinned_only: false,
+            merge: None,
             counts: [0; Category::TABS.len()],
             history: History::default(),
             archive: None,
@@ -587,7 +593,8 @@ impl Panel {
         self.rebuild(Change::Filter, cx);
     }
     fn show_lookup(&mut self, text: String, cx: &mut Context<Self>) -> bool {
-        if !platform_win::session::valid_lookup(&text)
+        if self.merge.is_some()
+            || !platform_win::session::valid_lookup(&text)
             || !self.search_ready(cx)
             || self.confirming
             || self.reading
@@ -620,7 +627,7 @@ impl Panel {
         true
     }
     fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
-        if !self.search_ready(cx) {
+        if self.merge.is_some() || !self.search_ready(cx) {
             return;
         }
         self.category = category;
@@ -868,6 +875,9 @@ impl Panel {
     }
     fn apply_options(&mut self, mut options: u32, cx: &mut Context<Self>) {
         self.paste_feedback.take();
+        if self.drop_merge() {
+            self.refresh(self.selected, cx);
+        }
         self.invalidate_intent();
         self.confirming = false;
         self.stop_reads();
@@ -965,6 +975,10 @@ impl Panel {
         if event.prefer_character_input || self.search.read(cx).composing() {
             return;
         }
+        if self.merge.is_some() {
+            self.merge_key(event, w, cx);
+            return;
+        }
         if self.menu_key(event, w, cx)
             || self.sheet_key(event, w, cx)
             || self.navigate(event, w, cx)
@@ -1000,6 +1014,7 @@ impl Panel {
             return;
         }
         let action: fn(&mut Self, &mut Window, &mut Context<Self>) = match key {
+            "m" if modifiers == Modifiers::control() => Self::begin_merge,
             "f" if modifiers == Modifiers::control() => Self::focus_search,
             "j" if modifiers == Modifiers::control() => Self::jump_to_recent,
             "escape" if !modifiers.modified() => |this, w, cx| {
@@ -1050,6 +1065,9 @@ impl Panel {
         cx.notify();
     }
     fn copy_action(&self, text: bool) -> Option<CopyAction> {
+        if self.merge.is_some() {
+            return None;
+        }
         let row = RowAction {
             id: self.selected?,
             revision: self.intent,
@@ -1158,6 +1176,7 @@ impl Panel {
     fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
         if isolated_mode()
+            || self.merge.is_some()
             || self.publishing
             || !action.valid(self.selected, self.intent, self.visible_preview())
             || !self.search_ready(cx)
@@ -1405,6 +1424,9 @@ impl Render for Panel {
         for old in self.history.retired.drain(..) {
             cx.drop_image(old, Some(&mut *window));
         }
+        if let Some(view) = self.merge_document(window, cx) {
+            return view;
+        }
         self.prepare_sheet(cx);
         self.prepare_sheet_drag(window, cx);
         let owner = cx.entity().downgrade();
@@ -1441,8 +1463,14 @@ impl Render for Panel {
                     .id("clip-list")
                     .role(Role::List)
                     .aria_label(tr("剪贴板历史"))
-                    .aria_keyshortcuts("ArrowUp ArrowDown ArrowLeft ArrowRight Space Delete Home End Enter Control+Enter")
-                    .aria_description(if self.preview {
+                    .aria_keyshortcuts(if self.merge.is_some() {
+                        "ArrowUp ArrowDown Space Enter Control+Enter Escape"
+                    } else {
+                        "ArrowUp ArrowDown ArrowLeft ArrowRight Space Delete Home End Enter Control+Enter"
+                    })
+                    .aria_description(if self.merge.is_some() {
+                        tr("空格勾选，Ctrl+Enter 复核，Esc 取消")
+                    } else if self.preview {
                         tr("正在查看全文，翻页键滚动内容，Esc 收起")
                     } else {
                         tr("方向键选择，回车复制，Ctrl+Enter 粘贴，空格预览")

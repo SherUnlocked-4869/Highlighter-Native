@@ -28,6 +28,14 @@ pub(super) enum Stop {
     Pin,
     Remove,
     Clear,
+    Merge,
+    MergeLine,
+    MergeBlank,
+    MergeSpace,
+    MergeComma,
+    MergeBack,
+    MergeReset,
+    MergeStart,
 }
 
 pub(super) struct Navigation {
@@ -42,7 +50,8 @@ impl Navigation {
         let handles = [
             Listen, Close, PinnedJump, Repair, Refresh, Search, Category, Pinned, Recent, History,
             Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin,
-            Remove, Clear,
+            Remove, Clear, Merge, MergeLine, MergeBlank, MergeSpace, MergeComma, MergeBack,
+            MergeReset, MergeStart,
         ]
         .into_iter()
         .enumerate()
@@ -150,6 +159,10 @@ impl Panel {
     }
 
     pub(super) fn move_from_key(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.merge.as_ref().is_some_and(merge::Mode::reviewing) {
+            self.scroll_sheet(if step > 0 { "pagedown" } else { "pageup" }, cx);
+            return;
+        }
         if !self.search_ready(cx) {
             return;
         }

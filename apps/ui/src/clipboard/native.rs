@@ -506,6 +506,7 @@ impl Site {
 
 // The owner can legitimately be null. Treat it as part of the original
 // snapshot even then, rather than sampling a fresh owner after preparation.
+#[derive(Clone, Copy)]
 pub(super) struct CopyTarget {
     site: Site,
     sequence: u32,
@@ -978,17 +979,27 @@ fn prepare_block(
     }
 }
 
+// The ordinary 32,768 UTF-16-unit limit remains unchanged. A separately
+// reviewed merge is bounded in UTF-8 bytes before allocating the Win32 block.
+pub(super) fn prepare_merged(text: &str) -> Result<Prepared, &'static str> {
+    if text.is_empty() || text.len() > super::merge::LIMIT || text.contains('\0') {
+        return Err(INVALID);
+    }
+    text_block(text.encode_utf16().chain([0]).collect())
+}
+
+fn text_block(units: Vec<u16>) -> Result<Prepared, &'static str> {
+    prepare_block(TEXT, units.len() * 2, |out| {
+        for (pair, unit) in out.as_chunks_mut::<2>().0.iter_mut().zip(units) {
+            *pair = unit.to_le_bytes();
+        }
+    })
+}
+
 pub(super) fn prepare(content: &Content) -> Result<Prepared, &'static str> {
     match content {
         Content::Saved(record) => prepare(&record.original()?),
-        Content::Text(text) => {
-            let units = encode(text)?;
-            prepare_block(TEXT, units.len() * 2, |out| {
-                for (pair, unit) in out.as_chunks_mut::<2>().0.iter_mut().zip(units) {
-                    *pair = unit.to_le_bytes();
-                }
-            })
-        }
+        Content::Text(text) => text_block(encode(text)?),
         Content::Image(image) => prepare_block(DIB, image.dib_size(), |out| image.write_dib(out)),
         Content::Archived(photo) => {
             let image = photo.original()?;
@@ -1169,5 +1180,21 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(9));
         watch.update(9);
         assert!(rx.is_empty());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn merged_text_block_preserves_every_utf16_unit_with_just_one_terminator() {
+    let text = "甲👩🏽‍💻\r\nb".repeat(6000);
+    let payload = prepare_merged(&text).unwrap();
+    assert_eq!(payload.format, TEXT);
+    let expected: Vec<_> = text.encode_utf16().chain([0]).collect();
+    assert!(expected.len() > LIMIT);
+    unsafe {
+        let ptr = GlobalLock(payload.block.0).cast::<u16>();
+        assert!(!ptr.is_null());
+        assert_eq!(std::slice::from_raw_parts(ptr, expected.len()), &expected);
+        GlobalUnlock(payload.block.0);
     }
 }
