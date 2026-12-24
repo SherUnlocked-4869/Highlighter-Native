@@ -21,7 +21,7 @@ mod tests;
 mod thumbnail;
 pub(crate) use revision::remove_png_and_preview;
 pub(crate) use thumbnail::ThumbnailBuilder;
-pub use index::{Ocr, index_access, matches_text};
+pub use index::{Ocr, OcrSearch, index_access, matches_text};
 pub(super) use layers::Base;
 pub(crate) use layers::MAX_LAYERS;
 pub(crate) use location::checked_local;

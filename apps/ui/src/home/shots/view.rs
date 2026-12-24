@@ -731,6 +731,13 @@ impl Render for Gallery {
                 )
             })
             .child(batch)
+            .when(self.index.incomplete && !self.index.searching, |v| {
+                v.child(note(platform_win::locale::pick(
+                    "部分文字索引读取失败，结果可能不全。请刷新重试。",
+                    "Some text indexes could not be read. Refresh to retry.",
+                    "部分文字索引讀取失敗，結果可能不全。請重新整理再試。",
+                ).to_owned()))
+            })
             .child(
                 div()
                     .flex_1()
@@ -744,6 +751,8 @@ impl Render for Gallery {
                                 "正在读取截图历史…"
                             } else if self.index.searching {
                                 "正在搜索图中文字…"
+                            } else if self.index.incomplete {
+                                platform_win::locale::pick("请刷新重试", "Refresh to retry", "請重新整理再試")
                             } else if self.items.is_empty() {
                                 "暂无截图历史"
                             } else {

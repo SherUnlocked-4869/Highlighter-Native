@@ -134,10 +134,9 @@ impl Gallery {
             let text = field.query().trim().to_lowercase();
             if this.search != text {
                 this.search = text;
-                this.index.cancel_search();
                 this.index.hits.clear();
-                this.search_ocr(cx);
                 this.apply_filter(cx);
+                this.search_ocr(cx);
                 cx.notify();
             }
         })
@@ -335,7 +334,7 @@ impl Gallery {
                         || sources
                             .iter()
                             .any(|&(source, found)| found && source == item.source)
-                        || self.index.hits.get(&item.ocr_token()) == Some(&true)
+                        || self.index.hits.contains(&item.ocr_token())
                         || item.tags.iter().any(|t| t.to_lowercase().contains(query)))
             })
             .map(|(i, _)| i)

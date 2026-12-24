@@ -2,6 +2,8 @@
 //! in the page's queue, so a restart cannot leave a permanent "running" badge.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+mod search;
+pub use search::OcrSearch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ocr {
@@ -75,16 +77,21 @@ impl Item {
         let Ok(path) = self.path("png") else {
             return false;
         };
-        let Some((file, Ocr::Done(n))) = self.index_file(&path) else {
-            return false;
+        self.check_text(&path, query)
+            .is_some_and(|(matched, _)| matched)
+    }
+    // None means unknown. Only a complete, valid body can prove a miss.
+    fn check_text(&self, path: &Path, query: &str) -> Option<(bool, (u64, Identity))> {
+        let (file, Ocr::Done(n)) = self.index_file(path)? else {
+            return None;
         };
+        let id = Identity::read(&file, false).ok()?;
         let mut text = String::with_capacity(n);
-        if file.take(MAX_BYTES).read_to_string(&mut text).is_err()
-            || text.encode_utf16().count() != n
-        {
-            return false;
+        file.take(MAX_BYTES).read_to_string(&mut text).ok()?;
+        if text.encode_utf16().count() != n || stamp(&path.with_extension("ocr")).ok()? != id {
+            return None;
         }
-        matches_text(&text, query)
+        Some((matches_text(&text, query), id))
     }
     fn recognize(&self, cancel: &AtomicBool) -> Result<String, &'static str> {
         const SIDE: u32 = 2048;
@@ -183,13 +190,17 @@ impl Item {
     }
 }
 
+fn ignores_spaces(query: &str) -> bool {
+    query
+        .chars()
+        .any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch))
+}
+
 // Windows OCR can insert spaces between individual Chinese characters.
 pub fn matches_text(text: &str, query: &str) -> bool {
     !query.is_empty()
         && (text.to_lowercase().contains(query)
-            || query
-                .chars()
-                .any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch))
+            || ignores_spaces(query)
                 && text
                     .chars()
                     .filter(|c| !c.is_whitespace())

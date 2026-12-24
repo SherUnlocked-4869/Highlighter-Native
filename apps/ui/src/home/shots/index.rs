@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 pub(super) struct State {
     pub(super) disabled: Option<&'static str>,
-    // Keep only per-record booleans for this query, never OCR bodies.
-    pub(super) hits: HashMap<u64, bool>,
+    pub(super) hits: HashSet<u64>,
+    pub(super) incomplete: bool,
+    previous: Option<gallery::OcrSearch>,
     pub(super) searching: bool,
     cancel: Arc<AtomicBool>,
     stop_ocr: Arc<AtomicBool>,
@@ -101,63 +102,61 @@ impl State {
 
 impl Gallery {
     pub(super) fn search_ocr(&mut self, cx: &mut Context<Self>) {
-        if self.search.is_empty() {
-            return;
-        }
+        self.index.cancel_search();
+        self.index.incomplete = false;
+        let previous = self.index.previous.take();
         let live: HashSet<_> = self
             .items
             .iter()
             .filter(|i| matches!(i.ocr, Ocr::Done(_)))
             .map(Item::ocr_token)
             .collect();
-        self.index.hits.retain(|token, _| live.contains(token));
-        if self.index.searching || self.index.hits.len() == live.len() {
+        self.index.hits.retain(|id| live.contains(id));
+        if self.search.is_empty() || live.is_empty() {
+            self.index.hits.clear();
             return;
         }
+        let query = self.search.clone();
+        let delay = gallery::OcrSearch::delay_ms(previous.as_ref(), &query, &self.items);
         let cancel = Arc::new(AtomicBool::new(false));
         self.index.cancel = cancel.clone();
         self.index.searching = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(160))
+                .timer(std::time::Duration::from_millis(delay))
                 .await;
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Acquire) {
                 return;
             }
-            let Ok((query, items)) = this.update(cx, |this, _| {
-                (
-                    this.search.clone(),
-                    this.items
-                        .iter()
-                        .filter(|i| {
-                            matches!(i.ocr, Ocr::Done(_))
-                                && !this.index.hits.contains_key(&i.ocr_token())
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                )
+            let Ok(items) = this.update(cx, |this, _| {
+                this.items
+                    .iter()
+                    .filter(|i| live.contains(&i.ocr_token()))
+                    .cloned()
+                    .collect::<Vec<_>>()
             }) else {
                 return;
             };
             let stop = cancel.clone();
-            let hits = cx
-                .background_spawn(async move {
-                    items
-                        .into_iter()
-                        .take_while(|_| !stop.load(Ordering::Relaxed))
-                        .map(|i| (i.ocr_token(), i.matches_ocr(&query)))
-                        .collect::<Vec<_>>()
-                })
+            let result = cx
+                .background_spawn(
+                    async move { gallery::OcrSearch::run(&items, query, previous, &stop) },
+                )
                 .await;
-            if cancel.load(Ordering::Relaxed) {
+            let Some(result) = result else {
                 return;
-            }
+            };
             let _ = this.update(cx, |this, cx| {
+                if cancel.load(Ordering::Acquire) || !Arc::ptr_eq(&cancel, &this.index.cancel) {
+                    return;
+                }
                 this.index.searching = false;
-                this.index.hits.extend(hits);
-                // A refresh during this read can add or replace documents.
-                // Discard late tokens and search only the remaining records.
-                this.search_ocr(cx);
+                this.index.incomplete = result.partial();
+                // Preserve records recognized in the meantime. Every refresh
+                // cancels the pass and starts a new one for that snapshot.
+                this.index.hits.retain(|id| !live.contains(id));
+                this.index.hits.extend(result.hits());
+                this.index.previous = Some(result);
                 this.filter_items(false);
                 cx.notify();
             });
@@ -231,10 +230,13 @@ impl Gallery {
                         this.refresh_pending |= this.loading;
                         match result {
                             Ok(text) if !this.search.is_empty() => {
-                                this.index.hits.insert(
-                                    current.ocr_token(),
-                                    gallery::matches_text(&text, &this.search),
-                                );
+                                let token = current.ocr_token();
+                                if gallery::matches_text(&text, &this.search) {
+                                    this.index.hits.insert(token);
+                                } else {
+                                    this.index.hits.remove(&token);
+                                }
+                                this.index.previous = None;
                                 this.filter_items(false);
                             }
                             Ok(_) => {}
