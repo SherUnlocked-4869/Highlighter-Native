@@ -160,3 +160,52 @@ fn input_bounds_invalid_units_unknown_fields_and_redaction() {
     v["conditions"]["hardware"] = json!("C:/not-for-output");
     assert!(summarize(&v).is_err());
 }
+
+#[test]
+fn backend_receipt_does_not_count_as_visible_feedback_or_change_older_reports() {
+    let mut v = example();
+    let original = summarize(&v).unwrap();
+    let lacks = |report: &Value, name: &str| {
+        report["unmeasured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name))
+    };
+    assert!(!lacks(&original, "save_feedback"));
+    v["latency_us"]["save_receive"] = json!(vec![150; 33]);
+    let backend = summarize(&v).unwrap();
+    assert_eq!(backend["latency_us"]["save_receive"]["status"], "measured");
+    assert!(lacks(&backend, "save_feedback"));
+    assert!(lacks(&backend, "clipboard_search") && lacks(&backend, "clipboard"));
+    assert_eq!(
+        compare(&backend, &original)["unpaired"],
+        json!(["save_receive"])
+    );
+    v["latency_us"]["save_received"] = json!(vec![150; 33]);
+    assert!(summarize(&v).is_err());
+}
+
+#[test]
+fn experience_limits_are_inclusive_and_failures_cannot_be_paired() {
+    for (name, limit) in [
+        ("tray_capture", 150_000),
+        ("save_feedback", 32_000),
+        ("usage_filter", 20_000),
+        ("shot_search", 100_000),
+        ("clipboard_search", 100_000),
+    ] {
+        let mut v = example();
+        v["latency_us"] = json!({(name):vec![limit; 33]});
+        let before = summarize(&v).unwrap();
+        assert_eq!(before["latency_us"][name]["status"], "within_limit");
+        v["latency_us"][name] = json!(vec![limit + 1; 33]);
+        let after = summarize(&v).unwrap();
+        let diff = compare(&after, &before);
+        assert_eq!(diff["delta_us"][name]["p95"], 1);
+        assert_eq!(diff["delta_us"][name]["crossed_limit"], true);
+        v["latency_us"][name][4] = json!("timeout");
+        let failed = summarize(&v).unwrap();
+        assert_eq!(failed["latency_us"][name]["status"], "failures");
+        assert_eq!(compare(&failed, &before)["delta_us"], json!({}));
+    }
+}

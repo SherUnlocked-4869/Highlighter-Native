@@ -49,6 +49,22 @@ const TARGETS: &[(&str, u64)] = &[
     ("elapsed", 0),
 ];
 
+// Separate optional probes from the original review suite. In particular,
+// a message receipt or backend search result does not prove that it was
+// painted or selectable. An older report must keep its original coverage.
+const EXPERIENCE: &[(&str, u64)] = &[
+    ("tray_capture", 150_000),
+    ("save_feedback", 32_000),
+    ("usage_filter", 20_000),
+    ("shot_search", 100_000),
+    ("clipboard_search", 100_000),
+    ("tray_wait", 0),
+    ("save_receive", 0),
+    ("png_write", 0),
+    ("usage_first", 0),
+    ("selection_ready", 0),
+];
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -282,12 +298,17 @@ fn summarize(v: &Value) -> io::Result<Value> {
         for (name, samples) in metrics {
             let &(_, target) = TARGETS
                 .iter()
+                .chain(EXPERIENCE)
                 .find(|(k, _)| name == k)
                 .ok_or(invalid("unknown latency metric"))?;
             result["latency_us"][name] = latency(name, target, samples, warm)?;
         }
     }
-    for &(name, limit) in TARGETS {
+    let experience = EXPERIENCE
+        .iter()
+        .any(|&(name, _)| !result["latency_us"][name].is_null());
+    let extra = if experience { EXPERIENCE } else { &[] };
+    for &(name, limit) in TARGETS.iter().chain(extra) {
         if limit > 0 && result["latency_us"][name].is_null() {
             missing.push(name);
         }
@@ -330,7 +351,7 @@ fn compare(current: &Value, before: &Value) -> Value {
     let mut deltas = json!({});
     let mut skipped = vec![];
     if mismatches.is_empty() {
-        for &(name, _) in TARGETS {
+        for &(name, _) in TARGETS.iter().chain(EXPERIENCE) {
             let a = &before["latency_us"][name];
             let b = &current["latency_us"][name];
             if a["complete"] != true || b["complete"] != true || a["n"] != b["n"] {
