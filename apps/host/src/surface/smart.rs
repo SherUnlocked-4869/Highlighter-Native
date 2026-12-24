@@ -16,6 +16,7 @@ pub(super) const TIMEOUT: usize = 111;
 struct Target {
     window: usize,
     pid: u32,
+    physical: Area,
     frame: Area,
     client: Option<Area>,
 }
@@ -92,6 +93,7 @@ fn target(hwnd: HWND, screen: Area) -> Option<Target> {
         Some(Target {
             window: hwnd as usize,
             pid,
+            physical: raw,
             frame,
             client,
         })
@@ -195,6 +197,18 @@ impl Regions {
         if unsafe { GetCursorPos(&mut at) } != 0 {
             self.hover(hwnd, (at.x - self.screen.x, at.y - self.screen.y));
         }
+    }
+
+    // The mask froze this Z order before it was shown. Never infer the
+    // original window from the position of a pin after a move or zoom.
+    pub(super) fn covering_window(&self, crop: Area) -> Option<(usize, u32, Area)> {
+        let first = self.windows.iter().find(|w| {
+            w.frame.x < crop.x + crop.w && w.frame.x + w.frame.w > crop.x
+                && w.frame.y < crop.y + crop.h && w.frame.y + w.frame.h > crop.y
+        })?;
+        (contains(first.frame, (crop.x, crop.y))
+            && contains(first.frame, (crop.x + crop.w - 1, crop.y + crop.h - 1)))
+            .then_some((first.window, first.pid, first.physical))
     }
 
     pub(super) fn current(&self) -> Option<Area> {

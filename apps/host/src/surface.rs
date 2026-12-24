@@ -37,6 +37,7 @@ mod session;
 mod shutter;
 mod smart;
 pub(super) mod split;
+mod viewer;
 mod zoom;
 pub(super) use dib::Snapshot;
 use editor::{Action, Editor, Tool};
@@ -901,6 +902,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     }
                     pin.editor.skip_history = skip;
                     let area = pin.screen;
+                    if matches!(action, Action::Pin | Action::PinCopy) && !history_edit {
+                        pin.editor.pin.origin = pin::compare::remember(hwnd, area);
+                    }
                     if action == Action::PinCopy {
                         let result = dib::Packed::render(&pin)
                             .ok_or("无法生成剪贴板图片")

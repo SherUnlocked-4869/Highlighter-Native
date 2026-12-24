@@ -1,6 +1,7 @@
 //! Keep the recovery shortcut until the window accepts pointer input again.
 use super::*;
 mod badge;
+pub(super) mod compare;
 mod frame;
 pub(crate) mod locate;
 pub(super) mod recovery;
@@ -11,6 +12,7 @@ pub(super) use frame::{paint_frame, shape};
 pub(super) struct Info {
     pub(super) id: u64,
     pub(super) long: Option<Box<long_view::View>>,
+    pub(super) origin: Option<Box<compare::Origin>>,
     opacity: u8,
     wheel: i32,
     pub(super) badge: HWND,
@@ -210,6 +212,9 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             AppendMenuW(menu, MF_STRING, id, wide(tr(label)).as_ptr());
         };
         item(17, "重新标注");
+        if !long && !live::pointer_zoom(hwnd) {
+            item(24, pick("重截此区域…", "Recapture and compare…", "重截此區域…"));
+        }
         item(1, if long { "复制原图\tCtrl+C" } else { "复制图片\tCtrl+C" });
         item(2, if long { "保存原图…\tCtrl+S" } else { "保存图片\tCtrl+S" });
         item(8, "识字");
@@ -289,6 +294,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             return change(hwnd, request);
         }
         match command {
+            24 => compare::start(hwnd, id),
             19 => execute(hwnd, Action::Annotate),
             20 => execute(hwnd, Action::OriginalImage),
             21 => execute(hwnd, Action::InlineTranslation),
@@ -489,6 +495,7 @@ pub(super) fn change(hwnd: HWND, request: Request) {
             c.editor.pin = Info {
                 id: new_id(),
                 long: c.editor.pin.long.take(),
+                origin: c.editor.pin.origin.take(),
                 opacity: 100,
                 ..Default::default()
             }
