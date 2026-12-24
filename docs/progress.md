@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="experience-setup-20261224"></a>
+## 2026-12-24 22:12 · 四批体验改进版 Setup
+
+[0.9.3.18 x64 安装包](../dist/history/0.9.3-20261224.2210.00018/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261224.2210.00018/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261224.2210.00018/build.json)。构建号 `20261224.2210.00018`，产品版本 `0.9.3`，文件版本 `0.9.3.18`，源码 `fe90c2e64c35`，构建输入为 `clean`。自[上一版](../dist/history/0.9.3-20261224.1628.00017/build.json)起包含贴图缩放倍率角标及[四批改造](experience-20261224/development-plan.md#status)。安装包 35,989,051 字节，SHA-256 为 `236722f96fc8beea8916cc76b6d2463be0fef537f583889bb572e914a29219a6`。
+
+- 先通过 `tools/setup/test-build-info.ps1`，再以 `tools/setup/build.ps1 -VerifyPayload` 离线构建 Windows x64 Release。脚本核验 17 项文件通过。`dist` 目录与历史归档中的安装包 SHA-256 一致，上一版归档与原校验文件均保留。
+- 独立检查 7-Zip 完整性并解包，对照 5 个 x64 可执行文件、4 个 OCR 资源、说明、许可和源码归档。主窗、宿主、划词浮条、使用说明和电量源码压缩包有更新。电量与 OCR 可执行文件同上版。电量源码归档内 142 个文件与本次构建输入一致。
+- 按常规发行配置，未开启 `selection-timing` 诊断特性。FFmpeg 和 Everything 仍为外部依赖。安装包未签名，支持手选安装目录。用户自行安装测试，本次未运行安装程序、启动产品、访问外设或推送。安装升级、交互和整机性能待实机确认。
+
 <a id="experience-20261224"></a>
 ## 2026-12-24 · 体验评审开发
 
