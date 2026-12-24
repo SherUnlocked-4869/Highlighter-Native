@@ -167,6 +167,9 @@
 | 2.5 | [项目入口](../../README.md)和[交接入口](../handoff.md#latest-build)共用构建记录 | 已核对现有归档的字节数及 SHA-256，保留旧包记录 | 没有新制包 |
 | 3.1 | `9d65889` 后台单队列，首次显示才读，关闭只看大小并允许清除 | 主窗 165 项通过，覆盖 20 次连续切换、离页、坏账本与备份。窗口响应和价格草稿实机待测 | 源码，未入包 |
 | 3.2 | `1414683`、`6e0eae9` 近期只读数据、单次汇总和时段复用 | 用量宿主 27 项，主窗查询 6 项，Release 另跑 3 项，[对照与限制](#usage-evidence)。未测界面输入和长期驻留 | 源码，未入包 |
+| 3.3 | `df48eca` 文字索引追加检索和未知状态 | 图库 7 项、主窗 168 项，Release 1 项，[正文读取对照](#search-evidence)。输入法和实际呈现待测 | 源码，未入包 |
+| 3.4 | `acffd01` 剪贴板优先当前分类、分批交付和稳定选择 | 主窗 172 项，Release 另跑 1 项，[首批和全量耗时](#search-evidence)。实际键盘复制粘贴和窗口交互待测 | 源码，未入包 |
+| 3.5 | `b2d2447` 仅诊断构建启用[分段计时](#selection-evidence) | 共享层 2、浮条 5、宿主 3 项。未取得实机分段和资源峰值，保留进程、缓存及图像快照策略 | 部分实施，待实机证据 |
 
 <a id="quick-png-evidence"></a>
 ### 第一批实测 · 快速保存与历史
@@ -211,3 +214,33 @@ cargo test --locked --offline --release -p highlighter-host --lib -- surface::ga
 ```powershell
 cargo test --release --locked --offline -p highlighter-native --bin highlighter-native -- home::usage::queries::tests::projections:: --ignored --nocapture --test-threads=1
 ```
+
+<a id="search-evidence"></a>
+### 第三批实测 · 历史搜索
+
+同机 Release，各预热 3 对、再按轮次交换先后顺序各测 32 对。表内为毫秒。数值不含输入等待、后台调度、布局与显示。正文和归档样本均在隔离目录合成。两项均逐轮核对结果。
+
+| 搜索项 | 基线 P50 / P95 / 最大 | 改后 P50 / P95 / 最大 | 额外说明 |
+|---|---:|---:|---|
+| 截图 200 张 | 12.40 / 14.03 / 14.31 | 4.66 / 5.32 / 5.40 | 仅剩 10 个候选 |
+| 截图 1,000 张 | 64.10 / 70.79 / 71.88 | 23.05 / 25.60 / 25.70 | 仍检查每份排除项的文件身份 |
+| 剪贴板 500 条，首次返回 | 80.82 / 86.99 / 91.91 | 8.24 / 8.34 / 8.36 | 全部完成 P95 为 85.44 |
+| 剪贴板 5,000 条，首次返回 | 808.50 / 833.94 / 859.06 | 8.94 / 9.10 / 9.22 | 全部完成 P95 为 837.47 |
+
+- [截图样本](../../apps/host/src/surface/gallery/tests/ocr_search.rs)从 `demo` 追加为 `demo-t`。基线为同一检查逻辑不带任何历史结果。小于等于 32 个候选等待 32 ms，大范围仍为 160 ms。验证中文跨空格规则切换、改词、回删、取消、目录和文件替换、通知缺口、读取失败和修复。只记录匹配情况和身份，离页丢弃。[64 对原始数据](ocr-pairs.csv)。
+- [剪贴板样本](../../apps/ui/src/clipboard/search/tests.rs)混合文本、链接、文件和图片。文本、链接与路径按应用格式加密落盘。查询 `find me` 含空格，需核验原文。基线等同一读取消费完再筛选，新路径在第一段后即可生成可选列表，先处理最多 50 份归档或约 8 ms 的记录，单条读取不能被中断。输入等待从 120 ms 调为 32 ms。稀疏命中、无命中或慢盘可能需要更久。全量耗时没有稳定改善。[64 对原始数据](clipboard-pairs.csv)。
+- 真实输入至可见、中文输入法、键盘操作和焦点的验收仍需实机。未读取系统剪贴板或用户历史。
+
+```powershell
+cargo test --locked --offline --release -p highlighter-host --lib -- surface::gallery::tests::ocr_search::paired_text_search --ignored --nocapture --test-threads=1
+cargo test --release --locked --offline -p highlighter-native --bin highlighter-native -- clipboard::search::tests::paired_first_slice --ignored --nocapture --test-threads=1
+```
+
+<a id="selection-evidence"></a>
+### 划词诊断构建
+
+`cargo check --locked --offline -p highlighter-host -p paste-lab --features selection-timing` 已通过。普通构建不启用此选项。获准实机测量后，配套编译两个组件并用调试器捕获 `Highlighter.Selection.qpc_us`。只在隔离环境按次测试，使用系统同一高精度时钟。请求时间由已有手势或热键计时反推。按时间窗口配对，多次交叠无法唯一配对时剔除并记录。每次入口单独统计失败和取消。
+
+- `Dispatch − Requested` 包含手势稳定和等候旧浮条退出。`SpawnEnd − SpawnBegin` 只计创建调用。`HelperEntry − SpawnBegin` 计至辅助进程进入业务入口，两者有重叠。
+- `UiaEnd − UiaBegin` 含直接读取及重试。`Resolved − UiaEnd` 含必要的回退和握手。`Ready − Resolved` 到显示并请求更新。`Ready − Requested` 是首帧近似，需要实际点击核对。`Stopped` 表示在完整输出前已停止，不能混入成功耗时。
+- 调试记录只含阶段名和微秒读数，不写运行日志和诊断包。未实际启动程序采样。没有证据支持常驻辅助进程或跨遮挡版本共享快照。

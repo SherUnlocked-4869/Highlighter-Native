@@ -7,6 +7,8 @@
 
 第二批 `b16c6a5` 至 `8818a3e` 实现可选常用页、搜索定位与改键分流、精简截图工具栏、发送范围提示和首次局部替换整图。主窗 162 项、文档相关宿主 19 项通过。合成图片以不同框外背景验证发送数据逐像素一致。使用指南已同步，入口与安装包版本分开记录。
 
+第三批 `9d65889` 至 `b2d2447` 完成用量查询队列和有界近期数据、截图历史增量匹配、剪贴板分批交付及可选划词计时。主窗 172 项通过，4 项较长实验另跑。见[用量](experience-20261224/development-plan.md#usage-evidence)、[搜索](experience-20261224/development-plan.md#search-evidence)及[划词待测条件](experience-20261224/development-plan.md#selection-evidence)。合成筛选的局部加速不代表整机提速，尚无实机测量。
+
 <a id="toolbar-theme-setup-20261224"></a>
 ## 2026-12-24 16:30 · 工具栏外观统一版安装包
 
