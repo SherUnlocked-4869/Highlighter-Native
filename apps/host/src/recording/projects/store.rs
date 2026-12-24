@@ -216,6 +216,7 @@ pub(super) fn read_store(path: &Path) -> Result<ProjectStore, &'static str> {
     if projects.iter().any(|p| {
         p.id.is_empty()
             || !ids.insert(&p.id)
+            || !markers::valid(&p.markers_ms)
             || p.edits.len() > MAX_EDITS
             || p.history
                 .as_ref()

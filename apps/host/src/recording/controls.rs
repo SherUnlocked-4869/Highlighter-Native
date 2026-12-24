@@ -24,6 +24,7 @@ const TIMER: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Mark,
     Pause,
     Stop,
     Mic,
@@ -59,6 +60,7 @@ struct Hud {
     style: ink::Style,
     ink_error: bool,
     status: Status,
+    markers: markers::Summary,
     confirm: bool,
     pressed: Option<Action>,
     expires: Option<Instant>,
@@ -126,7 +128,10 @@ impl Hud {
                 buttons
             }
             PHASE_RECORDING | PHASE_PAUSED => {
-                let mut buttons = Vec::with_capacity(3);
+                let mut buttons = Vec::with_capacity(4);
+                if self.status.phase == PHASE_RECORDING && self.markers.count < markers::LIMIT {
+                    buttons.push((Mark, "标记此刻"));
+                }
                 if self.status.error_code != ERROR_WINDOW_MINIMIZED {
                     buttons.push((
                         Pause,
@@ -158,7 +163,7 @@ impl Hud {
                     | Action::Tool(_)
                     | Action::Color
                     | Action::Weight => 38,
-                    Action::Highlight | Action::System | Action::Mic => 88,
+                    Action::Mark | Action::Highlight | Action::System | Action::Mic => 88,
                     Action::Discard | Action::Keep | Action::Open => 95,
                     Action::Stop if self.status.phase == PHASE_STARTING => 94,
                     _ => 60,
@@ -210,6 +215,21 @@ impl Hud {
         } else {
             "录制中"
         })];
+        let count;
+        if self.markers.count != 0 && !self.more {
+            count = format!(
+                "{} {}",
+                tr(if self.markers.volatile {
+                    "标记暂存内存"
+                } else if self.markers.count == markers::LIMIT {
+                    "标记已满"
+                } else {
+                    "标记"
+                }),
+                self.markers.count
+            );
+            info.insert(0, &count);
+        }
         if self.system && recorder().system_muted.load(Ordering::Acquire) {
             info.push(tr("系统声已静音"));
         }
@@ -456,6 +476,7 @@ fn click(action: Action) {
         Action::Pointer => end_ink(),
         Action::Undo => ink::undo(false),
         Action::Clear => ink::undo(true),
+        Action::Mark => markers::mark(),
         Action::Pause => toggle_pause(),
         Action::Stop => stop(),
         Action::More => HUD.with_borrow_mut(|slot| {
@@ -624,7 +645,9 @@ fn refresh(hwnd: HWND) {
                 edges.clone_from(&hud.edges);
             }
         }
-        changed = hud.status != current;
+        let marks = markers::summary();
+        changed = hud.status != current || hud.markers != marks;
+        hud.markers = marks;
         hud.status = current.clone();
     });
     if finish || current.phase == PHASE_STOPPING {
@@ -926,6 +949,7 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
         style: ink::Style::default(),
         ink_error: false,
         status: status(),
+        markers: Default::default(),
         confirm: false,
         pressed: None,
         expires: None,

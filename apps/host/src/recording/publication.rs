@@ -93,6 +93,8 @@ pub(super) struct Ticket {
     pub recovery: bool,
     pub interrupted: bool,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers_ms: Vec<u64>,
     pub mode: String,
     pub width: u32,
     pub height: u32,
@@ -126,6 +128,11 @@ impl Ticket {
             recovery,
             interrupted: false,
             duration_ms: 0,
+            markers_ms: if recovery {
+                markers::recover(session)
+            } else {
+                Vec::new()
+            },
             mode,
             width,
             height,
@@ -203,7 +210,8 @@ impl Ticket {
         let ticket: Self = serde_json::from_slice(&bytes).map_err(|_| Issue::Conflict)?;
         // Never accept a directory, relative traversal or alternate stream from disk.
         let dest = &ticket.destination;
-        if !ticket.id.starts_with("rec-")
+        if !markers::valid(&ticket.markers_ms)
+            || !ticket.id.starts_with("rec-")
             || ticket.id.len() > 80
             || !ticket.id[4..]
                 .bytes()
@@ -398,6 +406,7 @@ fn finish(
         if stamp(&video).ok() == Some(ticket.video) {
             let _ = fs::remove_file(video);
         }
+        markers::remove_completed(session, &ticket.markers_ms, ticket.duration_ms);
         let _ = fs::remove_file(session.join(META_NAME));
         if fs::remove_file(session.join(RECEIPT)).is_ok() && session_video(session).is_none() {
             let _ = fs::remove_file(session.join(RECOVERED_MARKER));
@@ -422,9 +431,11 @@ pub(super) fn live(
     mode: &str,
     width: u32,
     height: u32,
+    markers_ms: Vec<u64>,
 ) -> Result<Completion, Issue> {
     let mut ticket = Ticket::new(session, output, captured, false)?;
     ticket.duration_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
+    ticket.markers_ms = markers_ms;
     ticket.interrupted = interrupted;
     ticket.mode = mode.into();
     ticket.width = width;

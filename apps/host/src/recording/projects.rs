@@ -114,6 +114,9 @@ pub struct Project {
     pub modified_at: u64,
     #[serde(default)]
     pub duration_ms: u64,
+    /// Ordered source times, independent of edit history and export options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers_ms: Vec<u64>,
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
@@ -640,6 +643,7 @@ pub(super) fn register_at(
         store.insert(Project { id, created_at: now, ..Default::default() })?
     };
     if project.session_id != ticket.id {
+        let interrupted = same_source(project);
         project.session_id = ticket.id.clone();
         project.name = output.file_name().ok_or("无效的文件路径")?.to_string_lossy().into_owned();
         project.path = full.into_owned();
@@ -650,12 +654,21 @@ pub(super) fn register_at(
             project.width = ticket.width;
             project.height = ticket.height;
         }
+        // A recovered partial can be shorter than the interrupted take.
+        // Keep a more complete list from that exact take if journaling failed.
+        if !interrupted || !project.markers_ms.starts_with(&ticket.markers_ms) {
+            project.markers_ms.clone_from(&ticket.markers_ms);
+        }
         if ticket.recovery {
+            if !project.markers_ms.is_empty() {
+                project.duration_ms = 0; // Probe the recovered output before exposing markers.
+            }
             project.hydrate(index_path)?;
             project.status = "recovered".to_owned();
             project.record_recovery(now);
         } else {
             project.duration_ms = ticket.duration_ms;
+            markers::bound(&mut project.markers_ms, project.duration_ms);
             project.status = if ticket.interrupted { "interrupted" } else { "saved" }.to_owned();
         }
     } else if !same_path(project) {
@@ -689,6 +702,7 @@ pub(super) fn record_interrupted_project(
     mode: &str,
     width: u32,
     height: u32,
+    markers_ms: Vec<u64>,
 ) {
     let _ = (|| -> Result<(), &'static str> {
         let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
@@ -720,6 +734,7 @@ pub(super) fn record_interrupted_project(
             created_at: now,
             modified_at: now,
             duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
+            markers_ms,
             mode: mode.to_owned(),
             width,
             height,

@@ -77,7 +77,9 @@ impl Drop for Fixture {
 #[test]
 fn crash_before_or_after_publish_lock_index_and_marker_failures_are_retryable() {
     let f = Fixture::new(false);
+    fs::write(f.session.join("markers-v1.json"), b"[120,315,510]").unwrap();
     let ticket = f.sealed();
+    assert_eq!(ticket.markers_ms, [120, 315, 510]);
     let dest = f.dir.join(&ticket.destination);
     // Simulate a restart after sealing, then a busy project store immediately
     // after moving the file. The source is intentionally not valid FFmpeg input.
@@ -135,6 +137,7 @@ fn crash_before_or_after_publish_lock_index_and_marker_failures_are_retryable() 
     let saved = f.projects();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].name, "重命名");
+    assert_eq!(saved[0].markers_ms, [120, 315, 510]);
     assert_eq!(saved[0].edits.len(), 1);
     assert_eq!(saved[0].edits[0].kind, "recovered");
     assert_eq!(stamp(&dest).unwrap(), ticket.ready.unwrap());
@@ -185,6 +188,8 @@ fn live_track_failure_keeps_source_then_retries_without_publishing_again() {
     let output = f.dir.join("录屏-20261219-120000.mp4");
     let mut ticket = Ticket::new(&f.session, &output, 3, false).unwrap();
     ticket.mixed = 3;
+    ticket.duration_ms = 451;
+    ticket.markers_ms = vec![0, 215, 450];
     ticket.ready = Some(ticket.video);
     ticket.save(&f.session, false).unwrap();
     let store = f.dir.join("RecordingTracks").join(&ticket.id);
@@ -210,6 +215,7 @@ fn live_track_failure_keeps_source_then_retries_without_publishing_again() {
     assert_eq!(projects.len(), 1);
     let p = &projects[0];
     assert_eq!(p.id, old.id);
+    assert_eq!(p.markers_ms, [0, 215, 450]);
     assert_eq!(stamp(Path::new(&p.system_track)).unwrap(), keep);
     assert_eq!(fs::read(&p.microphone_track).unwrap(), wav);
     assert_eq!(p.pending_track_bytes, 0);

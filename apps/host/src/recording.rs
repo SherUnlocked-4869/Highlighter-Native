@@ -27,6 +27,7 @@ use session::timestamp;
 mod status;
 pub use status::*;
 mod controls;
+mod markers;
 mod ink;
 pub(crate) use controls::close as close_controls;
 use crate::settings::recording::{self, RecordingSettings};
@@ -183,6 +184,26 @@ struct ClockState {
     accumulated: Duration,
     active_since: Option<Instant>,
 }
+impl ClockState {
+    fn active_at(&self, now: Instant) -> Option<Duration> {
+        Some(
+            self.accumulated
+                .saturating_add(now.saturating_duration_since(self.active_since?)),
+        )
+    }
+
+    fn pause_at(&mut self, now: Instant) {
+        if let Some(elapsed) = self.active_at(now) {
+            self.accumulated = elapsed;
+            self.active_since = None;
+        }
+    }
+
+    fn resume_at(&mut self, now: Instant) {
+        self.active_since.get_or_insert(now);
+    }
+}
+
 impl ActiveClock {
     fn new() -> Self {
         Self {
@@ -199,19 +220,15 @@ impl ActiveClock {
     }
     pub(super) fn elapsed(&self) -> Duration {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.accumulated + state.active_since.map(|since| since.elapsed()).unwrap_or_default()
+        state.active_at(Instant::now()).unwrap_or(state.accumulated)
     }
     pub(super) fn pause(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(since) = state.active_since.take() {
-            state.accumulated = state.accumulated.saturating_add(since.elapsed());
-        }
+        state.pause_at(Instant::now());
     }
     pub(super) fn resume(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.active_since.is_none() {
-            state.active_since = Some(Instant::now());
-        }
+        state.resume_at(Instant::now());
     }
     fn finish(&self) -> Duration {
         self.pause();
@@ -230,6 +247,7 @@ struct Recorder {
     system_after: AtomicI64,
     highlight: AtomicBool,
     clock: Arc<ActiveClock>,
+    markers: Mutex<Option<markers::Track>>,
     resume_after: AtomicI64,
     mic_after: AtomicI64,
     stop_writer: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -247,6 +265,7 @@ fn recorder() -> &'static Recorder {
         system_after: AtomicI64::new(0),
         highlight: AtomicBool::new(false),
         clock: Arc::new(ActiveClock::new()),
+        markers: Mutex::new(None),
         resume_after: AtomicI64::new(0),
         mic_after: AtomicI64::new(0),
         stop_writer: Mutex::new(None),
@@ -1292,6 +1311,8 @@ fn run_recording(
         if watchdog.is_err() {
             stop.store(true, Ordering::Release);
         } else {
+            *rec.markers.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(markers::Track::new(&session_dir));
             clock.reset();
             status.phase = PHASE_RECORDING;
             status.elapsed_secs = 0;
@@ -1499,6 +1520,8 @@ fn run_recording(
             let _ = fs::remove_file(&path);
         }
     }
+    let track = rec.markers.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let markers_ms = track.map(|t| t.finish(elapsed)).unwrap_or_default();
     if rec.discard.load(Ordering::Acquire) {
         discard_session(&session_dir);
         return Ok(RecordOutcome::Cancelled);
@@ -1510,7 +1533,15 @@ fn run_recording(
                 let mask = ready_tracks
                     .iter()
                     .fold(0u8, |mask, track| mask | track.source.bit());
-                record_interrupted_project(&session, elapsed, tracks_from_mask(mask), target.mode(), width_u32, height_u32);
+                record_interrupted_project(
+                    &session,
+                    elapsed,
+                    tracks_from_mask(mask),
+                    target.mode(),
+                    width_u32,
+                    height_u32,
+                    markers_ms,
+                );
             }
         } else {
             discard_session(&session_dir);
@@ -1535,7 +1566,15 @@ fn run_recording(
             let mask = ready_tracks
                 .iter()
                 .fold(0u8, |mask, track| mask | track.source.bit());
-            record_interrupted_project(&session, elapsed, tracks_from_mask(mask), target.mode(), width_u32, height_u32);
+            record_interrupted_project(
+                &session,
+                elapsed,
+                tracks_from_mask(mask),
+                target.mode(),
+                width_u32,
+                height_u32,
+                markers_ms,
+            );
         }
         return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
     }
@@ -1584,7 +1623,7 @@ fn run_recording(
     let captured = ready_tracks.iter().fold(0, |mask, track| mask | track.source.bit());
     let progress = publication::live(
         &session_dir, ready, &output, captured, audio_report.tracks, elapsed,
-        interrupt.is_some(), target.mode(), width_u32, height_u32,
+        interrupt.is_some(), target.mode(), width_u32, height_u32, markers_ms,
     ).map_err(|issue| match issue {
         publication::Issue::Conflict => ERROR_MEDIA_CONFLICT,
         _ => ERROR_DISK,

@@ -586,6 +586,9 @@ impl Page {
                         .text_color(rgb(0x155fb0)),
                     ),
             )
+            .when(!p.markers.is_empty(), |column| {
+                column.child(self.marker_controls(p, pos, cx))
+            })
             .child(bar)
             .child(times)
             .child(tools)

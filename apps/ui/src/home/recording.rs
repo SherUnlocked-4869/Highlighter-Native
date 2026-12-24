@@ -2,6 +2,7 @@
 mod audio;
 mod editor;
 mod library;
+mod markers;
 mod playback;
 use playback::player_position;
 mod preflight;
@@ -58,6 +59,7 @@ struct PlayerState {
     target: host_recording::ProjectTarget,
     name: String,
     duration_ms: u64,
+    markers: Arc<[u64]>,
     position_ms: u64,
     playing: bool,
     start_ms: u64,

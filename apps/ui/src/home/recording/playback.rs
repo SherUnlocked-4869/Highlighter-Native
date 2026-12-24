@@ -170,6 +170,7 @@ impl Page {
             target: project.target(),
             draft: Draft::new(&project),
             name: project.name,
+            markers: markers::for_source(project.markers_ms, duration_ms),
             duration_ms,
             position_ms: 0,
             playing: play && !self.status.active() && !timeline.clips.is_empty(),
