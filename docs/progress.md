@@ -9,6 +9,8 @@
 
 第三批 `9d65889` 至 `b2d2447` 完成用量查询队列和有界近期数据、截图历史增量匹配、剪贴板分批交付及可选划词计时。主窗 172 项通过，4 项较长实验另跑。见[用量](experience-20261224/development-plan.md#usage-evidence)、[搜索](experience-20261224/development-plan.md#search-evidence)及[划词待测条件](experience-20261224/development-plan.md#selection-evidence)。合成筛选的局部加速不代表整机提速，尚无实机测量。
 
+第四批先接入同区域重截 `07b25f6` 和分享前复核 `15dcd12`。宿主 36 项、共享平台 1 项通过。合成测试覆盖负坐标、窗口替换、连续取消、离屏双图方向与底图隔离、遮挡后复制载荷和确认失效。需本机 Windows OCR 或 Paddle 的两项未运行，未截取桌面或读写实际剪贴板。
+
 <a id="toolbar-theme-setup-20261224"></a>
 ## 2026-12-24 16:30 · 工具栏外观统一版安装包
 
