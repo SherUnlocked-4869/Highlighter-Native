@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn install(worker: Worker, window: HWND) {
+    pub(super) fn install(worker: Worker, window: HWND) {
         ACTIVE.set(Some(Job {
             worker,
             window,
@@ -182,3 +182,6 @@ mod tests {
         job.worker.handle.join().unwrap();
     }
 }
+
+#[cfg(all(test, not(debug_assertions)))]
+mod timings;
