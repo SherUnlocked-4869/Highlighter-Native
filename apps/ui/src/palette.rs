@@ -50,15 +50,11 @@ impl Palette {
     }
 
     pub(super) fn from_appearance(prefs: Appearance, w: &Window) -> Self {
-        let dark = match prefs.theme {
-            1 => false,
-            2 => true,
-            _ => matches!(
-                w.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
-        let t = crate::tones::Tones::resolve(dark, prefs.accent);
+        let dark = prefs.dark(|| matches!(
+            w.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ));
+        let t = crate::tones::resolve(dark, prefs.accent);
         Self {
             background: rgb(t.canvas),
             panel: rgb(t.rail),

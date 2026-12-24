@@ -48,7 +48,7 @@ impl Home {
                     .text_size(px(12.)).child(tr(name))
                     .when(selected, |d| d.child(icon("\u{e73e}").text_size(px(11.)).text_color(field_focus_color()))))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if Appearance::set_theme(index as u32) {
+                    if prefs::set_theme(index as u32) {
                         this.general.appearance.theme = index as u32;
                         this.message = None;
                     } else {
@@ -62,7 +62,7 @@ impl Home {
     }
 
     fn apply_swatch(&mut self, color: u32, cx: &mut Context<Self>) {
-        if Appearance::set_accent(color) {
+        if prefs::set_accent(color) {
             self.general.appearance.accent = color;
             self.message = None;
         } else {
@@ -87,7 +87,7 @@ impl Home {
                 .child(motion::lift(div().size(px(23.)).rounded_full().bg(ink)
                     .flex().items_center().justify_center()
                     .when(selected, |d| d.child(icon("\u{e73e}").text_size(px(12.))
-                        .text_color(gpui::rgb(Tones::resolve(false, value).on_primary)))),
+                        .text_color(gpui::rgb(crate::tones::resolve(false, value).on_primary)))),
                     self.pointed == Some(pointer), 2.))
                 .on_click(cx.listener(move |this, _, _, cx| this.apply_swatch(value, cx)));
             row = row.child(self.track_pointer(swatch, pointer, cx));

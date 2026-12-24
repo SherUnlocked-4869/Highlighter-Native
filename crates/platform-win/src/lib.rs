@@ -1,6 +1,7 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("Highlighter Native requires Windows 11 x64");
 
+pub mod appearance;
 pub mod battery;
 mod clipboard;
 pub mod locale;

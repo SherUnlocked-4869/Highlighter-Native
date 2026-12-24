@@ -98,31 +98,16 @@ pub fn set(key: Switch, value: bool) -> bool {
     preferences::set(key.0, u32::from(value))
 }
 
-#[derive(Clone, Copy)]
-pub struct Appearance {
-    pub theme: u32,
-    pub accent: u32,
-    pub radius: u32,
-    pub compact: bool,
+pub use platform_win::appearance::Appearance;
+
+pub fn set_theme(theme: u32) -> bool {
+    theme <= 2 && preferences::set("Theme", theme)
 }
-impl Appearance {
-    pub fn load() -> Self {
-        Self {
-            theme: preferences::get("Theme").unwrap_or(0).min(2),
-            accent: preferences::get("MainColor").unwrap_or(0x155fb0) & 0xffffff,
-            radius: preferences::get("BorderRadius").unwrap_or(13).min(20),
-            compact: enabled(COMPACT),
-        }
-    }
-    pub fn set_theme(theme: u32) -> bool {
-        theme <= 2 && preferences::set("Theme", theme)
-    }
-    pub fn set_accent(rgb: u32) -> bool {
-        rgb <= 0xffffff && preferences::set("MainColor", rgb)
-    }
-    pub fn set_radius(radius: u32) -> bool {
-        radius <= 20 && preferences::set("BorderRadius", radius)
-    }
+pub fn set_accent(rgb: u32) -> bool {
+    rgb <= 0xffffff && preferences::set("MainColor", rgb)
+}
+pub fn set_radius(radius: u32) -> bool {
+    radius <= 20 && preferences::set("BorderRadius", radius)
 }
 
 const STARTUP: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");

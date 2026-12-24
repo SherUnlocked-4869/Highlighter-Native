@@ -32,18 +32,14 @@ pub(super) fn apply(theme: Appearance, w: &Window) {
     apply_with_style(theme, w, style::Sheet::default());
 }
 fn apply_with_style(mut theme: Appearance, w: &Window, sheet: style::Sheet) {
-    let dark = match theme.theme {
-        1 => false,
-        2 => true,
-        _ => matches!(
-            w.appearance(),
-            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
-        ),
-    };
+    let dark = theme.dark(|| matches!(
+        w.appearance(),
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+    ));
     let overrides = if high_contrast() { style::Overrides::default() } else { sheet.theme(dark) };
     theme.accent = overrides.accent.unwrap_or(theme.accent);
     theme.radius = overrides.radius.unwrap_or(theme.radius);
-    PALETTE.set(Some((theme, dark, overrides, Tones::resolve(dark, theme.accent))));
+    PALETTE.set(Some((theme, dark, overrides, crate::tones::resolve(dark, theme.accent))));
 }
 pub(super) fn compact() -> bool {
     PALETTE.get().is_some_and(|(a, ..)| a.compact)
@@ -59,7 +55,7 @@ fn luma(c: u32) -> u32 {
 }
 pub(super) fn colors() -> Tones {
     PALETTE.get().map(|(_, _, _, tones)| tones)
-        .unwrap_or_else(|| Tones::resolve(false, 0x155fb0))
+        .unwrap_or_else(|| crate::tones::resolve(false, 0x155fb0))
 }
 
 pub(crate) fn edge(radius_px: f32) -> gpui::Pixels {
@@ -110,7 +106,7 @@ pub(super) fn rgb(c: u32) -> gpui::Rgba {
         0xdfe5ec | 0xe0e6ee | 0xd8e1eb | 0xd7e1ec | 0xd3dfec | 0xd9e2ee => t.divider,
         0x899aaa | 0xb7c3d2 => t.outline,
         0x155fb0 | 0x1759ae | 0x1d63b4 | 0x1b62b0 => t.primary,
-        0x104f95 => return t.emphasis(false),
+        0x104f95 => t.emphasis(false),
         // A search spotlight contains mixed controls with their own foregrounds.
         // Use its outline alone when Windows supplies the contrast colors.
         0xe5f1ff if high_contrast() => t.surface,
@@ -276,7 +272,7 @@ impl Home {
         match self.general.dragging.take() {
             None => return,
             Some(Slider::Radius) => {
-                if !Appearance::set_radius(self.general.appearance.radius) {
+                if !prefs::set_radius(self.general.appearance.radius) {
                     self.general.appearance = Appearance::load();
                     self.message = Some("无法保存圆角");
                 }

@@ -4,28 +4,18 @@ use gpui::{App, Bounds, Div, ElementId, EntityId, Pixels, Rgba, Stateful, Window
     div, px, prelude::*};
 use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use highlighter_host::settings::{REDUCE_MOTION, enabled};
-use std::{mem::size_of, ptr::addr_of_mut, time::Duration};
-use windows_sys::Win32::UI::{
-    Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
-    WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW},
-};
+use std::{ptr::addr_of_mut, time::Duration};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 
 fn windows_allows_motion() -> bool {
     let mut animated = 0i32;
-    let mut contrast = HIGHCONTRASTW {
-        cbSize: size_of::<HIGHCONTRASTW>() as u32,
-        ..Default::default()
-    };
     // Always read contrast, even when client animations are already off.
-    let known = unsafe {
-        SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, addr_of_mut!(contrast).cast(), 0)
-    } != 0;
-    let high_contrast = known && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
-    crate::tones::use_system_colors(high_contrast);
+    let contrast = platform_win::appearance::contrast_mode();
+    crate::tones::use_system_colors(contrast == Some(true));
     let allowed = unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, addr_of_mut!(animated).cast(), 0)
     } != 0;
-    known && !high_contrast && allowed && animated != 0
+    contrast == Some(false) && allowed && animated != 0
 }
 
 pub(crate) fn refresh(cx: &mut App) {

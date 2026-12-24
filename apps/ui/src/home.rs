@@ -354,7 +354,7 @@ pub(crate) fn action_button(
         .text_color(if primary { general::on_accent() } else { rgb(0x20344a) })
         .bg(rgb(if primary { 0x155fb0 } else { 0xfafcfe }))
         .border_color(gpui::rgb(if primary { t.primary } else { t.outline }))
-        .active(move |v| v.bg(if primary { t.emphasis(true) } else { gpui::rgb(t.pressed) }))
+        .active(move |v| v.bg(gpui::rgb(if primary { t.emphasis(true) } else { t.pressed })))
         .focus_visible(move |v| v.border_color(gpui::rgb(if primary { t.on_primary } else { t.ink })))
 }
 
