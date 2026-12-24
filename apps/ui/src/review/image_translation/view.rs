@@ -139,9 +139,8 @@ impl Translation {
                     cx.defer(move |cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.painted = Some(ok);
-                            if ok {
-                                this.open(cx);
-                            } else {
+                            this.open(cx);
+                            if !ok && matches!(this.opening, Opening::Open) {
                                 this.report("原图显示失败", true, cx);
                             }
                             cx.notify();
@@ -414,7 +413,7 @@ impl Translation {
             } else {
                 "重新翻译"
             };
-            let enabled = self.painted == Some(true) && self.opening == Opening::Open;
+            let enabled = self.painted == Some(true) && matches!(self.opening, Opening::Open);
             actions = actions.child(
                 action("translate", label, true, enabled).when(enabled, |v| {
                     v.on_click(cx.listener(|this, _, _, cx| this.start(cx)))

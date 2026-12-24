@@ -7,6 +7,7 @@ use highlighter_host::ai::image_translate as api;
 use picture::{Viewport, Zoom};
 use std::{
     cell::RefCell,
+    fs::File,
     io::Write,
     sync::{
         Arc,
@@ -51,7 +52,7 @@ impl Source {
 }
 
 pub(crate) fn launch() {
-    let Ok((width, height, bytes, mut ack)) = platform_win::session::split_source() else {
+    let Ok((width, height, bytes, ack)) = platform_win::session::image_translation_source() else {
         return;
     };
     let Some(source) = Source::new(width, height, bytes) else {
@@ -65,9 +66,9 @@ pub(crate) fn launch() {
         input::bind,
         move |w, cx| Translation::new(source, signal, w, cx),
         move || {
-            ack.write_all(&[1])?;
-            let _ = ready.try_send(());
-            Ok(())
+            ready
+                .try_send(ack)
+                .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
         },
     );
 }
@@ -117,11 +118,27 @@ impl Output {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Opening {
+enum Opening<W = File> {
     Waiting,
-    Acknowledged,
+    Ready(W),
     Open,
+    Failed,
+}
+
+impl<W: Write> Opening<W> {
+    fn acknowledge(&mut self, painted: Option<bool>) -> std::io::Result<bool> {
+        let (Self::Ready(ack), Some(ok)) = (&mut *self, painted) else {
+            return Ok(false);
+        };
+        let sent = ack.write_all(&[u8::from(ok)]);
+        if !ok || sent.is_err() {
+            *self = Self::Failed;
+            sent?;
+            return Err(std::io::Error::other("preview unavailable"));
+        }
+        *self = Self::Open;
+        Ok(true)
+    }
 }
 
 struct Translation {
@@ -157,7 +174,7 @@ impl Drop for Translation {
 impl Translation {
     fn new(
         source: Source,
-        ready: async_channel::Receiver<()>,
+        ready: async_channel::Receiver<File>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -166,9 +183,9 @@ impl Translation {
         w.focus(&focus, cx);
         let port = Viewport::restored(source.size, -1, [0.; 2]);
         cx.spawn(async move |view, cx| {
-            if ready.recv().await.is_ok() {
+            if let Ok(ack) = ready.recv().await {
                 let _ = view.update(cx, |this, cx| {
-                    this.opening = Opening::Acknowledged;
+                    this.opening = Opening::Ready(ack);
                     this.open(cx);
                 });
             }
@@ -204,10 +221,11 @@ impl Translation {
     // Do not start automatically until the exact upload has painted and
     // we have acknowledged the window. Never re-run on a DPI change.
     fn open(&mut self, cx: &mut Context<Self>) {
-        if self.opening != Opening::Acknowledged || self.painted != Some(true) {
-            return;
+        match self.opening.acknowledge(self.painted) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(_) => return cx.quit(),
         }
-        self.opening = Opening::Open;
         match api::destination() {
             Ok(dest) => {
                 self.remember = api::trusted(&dest);
@@ -223,7 +241,10 @@ impl Translation {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() || self.painted != Some(true) || self.opening != Opening::Open {
+        if self.busy.is_some()
+            || self.painted != Some(true)
+            || !matches!(self.opening, Opening::Open)
+        {
             return;
         }
         let dest = match api::destination() {
@@ -377,7 +398,7 @@ impl Translation {
             image_pin::ImagePin,
             settings::{self, enabled},
         };
-        if self.busy.is_some() {
+        if self.busy.is_some() || !matches!(self.opening, Opening::Open) {
             return;
         }
         if !enabled(settings::OCR) || !enabled(settings::TRANSLATION) {
@@ -402,6 +423,26 @@ impl Translation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_successful_first_frame_acknowledgement_enables_sending() {
+        let mut reply = Vec::new();
+        let mut startup = Opening::Waiting;
+        assert!(!startup.acknowledge(Some(true)).unwrap());
+        startup = Opening::Ready(&mut reply);
+        assert!(!startup.acknowledge(None).unwrap());
+        assert!(startup.acknowledge(Some(true)).unwrap());
+        assert!(!startup.acknowledge(Some(true)).unwrap());
+        assert_eq!(reply, vec![1]);
+        let mut reply = Vec::new();
+        let mut startup = Opening::Ready(&mut reply);
+        assert!(startup.acknowledge(Some(false)).is_err());
+        assert!(!startup.acknowledge(Some(true)).unwrap());
+        assert_eq!(reply, vec![0]);
+        let mut closed_pipe = Opening::Ready(&mut [0u8; 0][..]);
+        assert!(closed_pipe.acknowledge(Some(true)).is_err());
+        assert!(matches!(closed_pipe, Opening::Failed));
+    }
 
     #[test]
     fn preview_is_top_down_and_opaque_with_no_change_in_color() {

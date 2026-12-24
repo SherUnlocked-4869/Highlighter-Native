@@ -166,8 +166,8 @@ fn valid_bounds([left, top, right, bottom]: [i32; 4]) -> bool {
 
 fn encode_bounds(bounds: [i32; 4]) -> [u8; BOUNDS] {
     let mut bytes = [0; BOUNDS];
-    for (chunk, coord) in bytes.chunks_exact_mut(4).zip(bounds) {
-        chunk.copy_from_slice(&coord.to_le_bytes());
+    for (chunk, coord) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(bounds) {
+        *chunk = coord.to_le_bytes();
     }
     bytes
 }
@@ -176,8 +176,8 @@ fn read_bounds(input: &mut impl Read) -> io::Result<[i32; 4]> {
     let mut bytes = [0; BOUNDS];
     input.read_exact(&mut bytes)?;
     let mut bounds = [0; 4];
-    for (coord, chunk) in bounds.iter_mut().zip(bytes.chunks_exact(4)) {
-        *coord = i32::from_le_bytes(chunk.try_into().unwrap());
+    for (coord, &chunk) in bounds.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *coord = i32::from_le_bytes(chunk);
     }
     valid_bounds(bounds).then_some(bounds).ok_or_else(invalid)
 }
@@ -308,17 +308,36 @@ pub fn paragraph_editor() -> io::Result<(File, File)> {
 
 /// One-shot transfer from the tray, independent of clipboard listening.
 pub fn split_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
-    let (mut input, output, _) = inherited()?;
-    let (w, h) = source_size(&mut input)?;
+    one_image(b"HLS1")
+}
+
+// Keep ordinary document/split/QR frames out of the upload route even if
+// child arguments are mixed up. Only accept both pipes from the same peer.
+pub const IMAGE_TRANSLATION_PROTOCOL: &[u8; 4] = b"HLI1";
+
+pub fn image_translation_source() -> io::Result<(u32, u32, Vec<u8>, File)> {
+    one_image(IMAGE_TRANSLATION_PROTOCOL)
+}
+
+fn one_image(protocol: &[u8; 4]) -> io::Result<(u32, u32, Vec<u8>, File)> {
+    let (mut input, output, pid) = inherited()?;
+    if protocol == IMAGE_TRANSLATION_PROTOCOL && pipe_creator(&input)? != pid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let (w, h) = image_size(&mut input, protocol)?;
     let mut pixels = vec![0u8; w as usize * h as usize * 4];
     input.read_exact(&mut pixels)?;
     Ok((w, h, pixels, output))
 }
 
 fn source_size(input: &mut File) -> io::Result<(u32, u32)> {
+    image_size(input, b"HLS1")
+}
+
+fn image_size(input: &mut impl Read, protocol: &[u8; 4]) -> io::Result<(u32, u32)> {
     let mut header = [0u8; 12];
     input.read_exact(&mut header)?;
-    if &header[..4] != b"HLS1" {
+    if &header[..4] != protocol {
         return Err(invalid());
     }
     let w = u32::from_le_bytes(header[4..8].try_into().unwrap());
@@ -327,6 +346,19 @@ fn source_size(input: &mut File) -> io::Result<(u32, u32)> {
         return Err(invalid());
     }
     Ok((w, h))
+}
+
+#[test]
+fn image_translation_rejects_document_frames_and_invalid_sizes() {
+    let image = |tag: &[u8; 4], w: u32, h: u32| {
+        let bytes = [tag.as_slice(), &w.to_le_bytes(), &h.to_le_bytes()].concat();
+        image_size(&mut bytes.as_slice(), IMAGE_TRANSLATION_PROTOCOL)
+    };
+    assert_eq!(image(b"HLI1", 15, 21).unwrap(), (15, 21));
+    assert!(image(b"HLS1", 15, 21).is_err());
+    assert!(image(b"HLI1", 0, 21).is_err());
+    assert!(image(b"HLI1", 9000, 9000).is_err());
+    assert!(image(b"HLI1", u32::MAX, u32::MAX).is_err());
 }
 
 pub const MAX_TRANSCRIPT: usize = 2 * 1024 * 1024;

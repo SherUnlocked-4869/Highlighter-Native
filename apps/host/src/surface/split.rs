@@ -230,7 +230,11 @@ fn launch(hwnd: HWND, kind: Kind) {
         .spawn(move || {
             let send = || -> std::io::Result<()> {
                 let (w, h, pixels) = image.frame();
-                pipe.write_all(b"HLS1")?;
+                pipe.write_all(if kind == Kind::ImageTranslation {
+                    platform_win::session::IMAGE_TRANSLATION_PROTOCOL
+                } else {
+                    b"HLS1"
+                })?;
                 pipe.write_all(&w.to_le_bytes())?;
                 pipe.write_all(&h.to_le_bytes())?;
                 pipe.write_all(pixels)?;
