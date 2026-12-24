@@ -11,9 +11,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const DATA_FILE: &str = "usage.json";
-const BACKUP_FILE: &str = "usage.json.bak";
-const SNAPSHOT_FILE: &str = "snapshots.json";
+pub(super) const DATA_FILE: &str = "usage.json";
+pub(super) const BACKUP_FILE: &str = "usage.json.bak";
+pub(super) const SNAPSHOT_FILE: &str = "snapshots.json";
 const DATA_VERSION: u32 = 1;
 const MAX_DATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;

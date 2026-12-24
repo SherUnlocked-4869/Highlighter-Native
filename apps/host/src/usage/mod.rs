@@ -8,6 +8,8 @@ pub mod dsh;
 pub mod exchange;
 pub mod opencode;
 pub mod pricing;
+mod revision;
+pub use revision::StoreRevision;
 pub mod query;
 pub mod scan;
 pub mod store;

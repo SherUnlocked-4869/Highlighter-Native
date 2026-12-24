@@ -461,6 +461,7 @@ impl Usage {
                     }
                     Err(error) => { this.message = Some(error.message().to_owned()); }
                 }
+                this.queries.invalidate_cache();
                 this.reload_queries(cx);
                 if this.visible { this.schedule_auto(w, cx); }
                 cx.notify();

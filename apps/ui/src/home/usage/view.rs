@@ -1188,6 +1188,7 @@ impl Usage {
         self.price_origin = None;
         self.price_errors.clear();
         self.prices = validated;
+        self.queries.invalidate_cache();
         self.reload_queries(cx);
         self.price_receipt.confirm(if deleted { "模型单价已删除" } else { "模型单价已保存" }, cx);
         cx.notify();
@@ -1357,6 +1358,7 @@ impl Usage {
                     self.message = Some(u("config.usage.dashboard.import-overlap"));
                 }
                 self.import_text = None; self.import_preview = None; self.import_error = None;
+                self.queries.invalidate_cache();
                 self.reload_queries(cx);
             }
             Err(error) => { let message = error.message(); self.import_error = Some(message.clone()); self.message = Some(message); }

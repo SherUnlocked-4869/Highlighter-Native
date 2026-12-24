@@ -13,6 +13,7 @@ pub mod recording;
 mod setup_exit;
 pub mod settings;
 mod sha256;
+mod file_identity;
 mod surface;
 pub mod table;
 pub mod update;

@@ -1,9 +1,12 @@
 //! Only the currently visible page can publish an answer. A burst of changes
 //! costs at most one running read and one pending read, including hour drilldown.
 use super::*;
+mod recent;
 
 #[derive(Default)]
 pub(super) struct Queue {
+    cache: recent::Cache,
+    epoch: u64,
     running: bool,
     generation: u64,
     pending: Option<Request>,
@@ -46,7 +49,13 @@ impl Queue {
         }
     }
 
+    pub(super) fn invalidate_cache(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.cache = recent::Cache::default();
+    }
+
     fn invalidate(&mut self) {
+        self.invalidate_cache();
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
     }
@@ -64,6 +73,7 @@ impl Queue {
     }
 }
 
+#[derive(Debug)]
 struct Dashboard {
     last_scan_at: Option<i64>,
     db_size_bytes: u64,
@@ -79,6 +89,7 @@ struct Dashboard {
     projects: Vec<DetailProject>,
 }
 
+#[derive(Debug)]
 enum Answer {
     Disabled(u64),
     Page(Box<Dashboard>),
@@ -90,23 +101,25 @@ enum Answer {
 }
 
 impl Request {
-    fn read(self) -> Result<Answer, String> {
-        let Self { store, view } = self;
-        if matches!(view, View::Disabled) {
-            // Management needs file sizes only. Do not parse a private ledger
-            // or enumerate any CLI logs while collection is disabled.
-            return Ok(Answer::Disabled(store.data_size_bytes()));
-        }
-        match view {
+    fn query(
+        &self,
+        data: &husage::UsageData,
+        db_size: u64,
+        snapshots: Result<Vec<husage::exchange::SnapshotMeta>, String>,
+    ) -> Result<Answer, String> {
+        match &self.view {
             View::Dashboard { spec, yearly, day } => {
-                let data = store.load().map_err(|e| e.message().to_owned())?;
-                let result = Dashboard::build(&store, &data, &spec, yearly, day)
+                let result = Dashboard::build(data, spec, *yearly, day.clone(), db_size, snapshots)
                     .map_err(|_| platform_win::locale::usage_text(RANGE_INVALID).to_owned())?;
                 Ok(Answer::Page(Box::new(result)))
             }
             View::Hour { spec, day, owner } => {
-                let hours = store.load().ok().and_then(|data| query::hourly(&data, &spec, &day).ok());
-                Ok(Answer::Hour { owner, day, hours })
+                let hours = query::hourly(data, spec, day).ok();
+                Ok(Answer::Hour {
+                    owner: *owner,
+                    day: day.clone(),
+                    hours,
+                })
             }
             View::Disabled => unreachable!(),
         }
@@ -115,11 +128,12 @@ impl Request {
 
 impl Dashboard {
     fn build(
-        store: &husage::Store,
         data: &husage::UsageData,
         spec: &QuerySpec,
         yearly: bool,
         day: Option<String>,
+        db_size_bytes: u64,
+        snapshots: Result<Vec<husage::exchange::SnapshotMeta>, String>,
     ) -> Result<Self, RangeError> {
         let summary = query::summary(data, spec)?;
         let daily = query::daily(data, spec)?;
@@ -152,9 +166,9 @@ impl Dashboard {
             .transpose()?;
         Ok(Self {
             last_scan_at: data.last_scan_at,
-            db_size_bytes: store.data_size_bytes(),
+            db_size_bytes,
             prices: data.prices.clone(),
-            snapshots: husage::exchange::list_snapshots(store).map_err(|e| e.message()),
+            snapshots,
             sources: UsageSource::ALL
                 .iter()
                 .map(|&source| {
@@ -255,13 +269,23 @@ impl Usage {
     }
 
     fn start_query(&mut self, generation: u64, request: Request, cx: &mut Context<Self>) {
-        let task = cx.background_spawn(async move { request.read() });
+        let epoch = self.queries.epoch;
+        let mut cache = std::mem::take(&mut self.queries.cache);
+        let task = cx.background_spawn(async move {
+            let answer = cache.read(&request);
+            (answer, cache)
+        });
         cx.spawn(async move |this, cx| {
-            let answer = task.await;
-            let _ = this.update(cx, |this, cx| match this.queries.finish(generation) {
-                Finish::Start(generation, next) => this.start_query(generation, next, cx),
-                Finish::Apply if this.visible => this.receive(answer, cx),
-                _ => {}
+            let (answer, cache) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.queries.epoch == epoch && this.visible && this.enabled {
+                    this.queries.cache = cache;
+                }
+                match this.queries.finish(generation) {
+                    Finish::Start(generation, next) => this.start_query(generation, next, cx),
+                    Finish::Apply if this.visible => this.receive(answer, cx),
+                    _ => {}
+                }
             });
         })
         .detach();
@@ -359,6 +383,7 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod projections;
     use std::fs;
 
     fn request(index: usize) -> Request {
@@ -415,11 +440,10 @@ mod tests {
             Self(husage::Store::at(dir))
         }
         fn read(&self, view: View) -> Result<Answer, String> {
-            Request {
+            recent::Cache::default().read(&Request {
                 store: self.0.clone(),
                 view,
-            }
-            .read()
+            })
         }
     }
     impl Drop for TestStore {
