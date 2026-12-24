@@ -32,6 +32,30 @@ fn quick_command(cmd: usize, status: &video::Status) -> Option<usize> {
     }
 }
 
+pub(super) enum RailModel {
+    Idle,
+    Loading,
+    Read(Option<String>),
+}
+
+impl RailModel {
+    fn begin(&mut self) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        *self = Self::Loading;
+        true
+    }
+
+    fn finish(&mut self, models_opened: bool, label: Option<String>) -> bool {
+        if models_opened || !matches!(self, Self::Loading) {
+            return false;
+        }
+        *self = Self::Read(label);
+        true
+    }
+}
+
 pub(super) fn assigned_model(settings: &ai::ModelSettings) -> String {
     let primary = settings
         .assignments
@@ -186,27 +210,45 @@ impl Home {
                     .child(caption_button(true, cx))))
     }
 
-    // Read once when creating the home window. Subsequent renders can use
-    // the model page's last successful save without opening the key store.
-    pub(super) fn rail_model() -> Option<String> {
-        ai::models().ok().map(|settings| assigned_model(&settings))
-    }
-
-    pub(super) fn status_rail(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn status_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if !matches!(self.page, 0 | 3 | 4) || (self.page == 3 && self.tab == 2) {
             return div();
         }
         let narrow = crate::window_frame::breakpoint_width(w) < px(960.);
         let gap = if narrow { 8. } else { 18. };
-        let model = if self.page == 4
-            && let Some(models) = &self.models
-        {
+        // Once opened, the model page owns the latest successfully saved state.
+        // The initial background read only returns a display name.
+        let model = if let Some(models) = &self.models {
             models.read(cx).rail_model()
         } else {
-            self.rail_model.clone()
+            if self.rail_model.begin() {
+                let home = cx.entity().downgrade();
+                w.on_next_frame(move |_, cx| {
+                    let _ = home.update(cx, |home, cx| {
+                        if home.models.is_some() {
+                            return;
+                        }
+                        cx.spawn(async move |home, cx| {
+                            let label = cx.background_spawn(async {
+                                ai::models().ok().map(|settings| assigned_model(&settings))
+                            }).await;
+                            let _ = home.update(cx, |home, cx| {
+                                if home.rail_model.finish(home.models.is_some(), label) {
+                                    cx.notify();
+                                }
+                            });
+                        }).detach();
+                    });
+                });
+            }
+            match &self.rail_model {
+                RailModel::Read(model) => model.clone(),
+                _ => Some("读取中…".to_owned()),
+            }
         };
         let model = model.unwrap_or_else(|| "读取失败".to_owned());
         let (model, tone) = match model.as_str() {
+            "读取中…" => (tr(&model).to_owned(), MUTED),
             "读取失败" | "未配置" => (tr(&model).to_owned(), WARN),
             _ => (model, ACCENT),
         };
@@ -214,6 +256,7 @@ impl Home {
         // bits. Count saved key chords independent of registration status.
         let configured = self.keys.iter().filter(|&&key| key as u32 != 0).count();
         let readable = self.states != 0 && self.keys.iter().all(|key| *key != 0);
+        let waiting = !readable && self.settings_sync.reading();
         let keys = if readable {
             platform_win::tr_format!(
                 "{configured}/{} 已配置",
@@ -221,10 +264,14 @@ impl Home {
                 "{configured}/{} 已設定",
                 KEY_COMMANDS.len()
             )
+        } else if waiting {
+            tr("读取中…").to_owned()
         } else {
             tr("读取失败").to_owned()
         };
-        let key_tone = if !readable || configured == 0 {
+        let key_tone = if waiting {
+            MUTED
+        } else if !readable || configured == 0 {
             WARN
         } else {
             OK
@@ -503,6 +550,21 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_label_reads_once_and_never_replaces_a_saved_model() {
+        let mut state = RailModel::Idle;
+        assert!(state.begin());
+        assert!(!state.begin());
+        assert!(!state.finish(true, Some("old".into())));
+        assert!(!matches!(state, RailModel::Read(_)));
+        let mut state = RailModel::Idle;
+        assert!(state.begin());
+        assert!(state.finish(false, None));
+        assert!(!state.begin());
+        assert!(!state.finish(false, Some("late".into())));
+        assert!(matches!(state, RailModel::Read(None)));
+    }
 
     #[test]
     fn recording_buttons_request_only_the_visible_action() {

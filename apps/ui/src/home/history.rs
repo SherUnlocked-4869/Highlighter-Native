@@ -35,10 +35,10 @@ impl Controls {
                 .map(|i| &self.budgets[i]),
         }
     }
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        let policy = ClipboardPolicy::load().ok();
-        let limits = policy.as_ref().map(|p| p.limits).unwrap_or_default();
-        let storage = policy.as_ref().map(|p| p.storage).unwrap_or_default();
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Option<Box<Self>> {
+        let policy = ClipboardPolicy::load().ok()?;
+        let limits = policy.limits;
+        let storage = policy.storage;
         let sizes = [
             storage.payload_mib,
             storage.disk_mib,
@@ -48,7 +48,7 @@ impl Controls {
             let (label, range, ..) = BUDGETS[i];
             input::field(cx, w, label, range, 4 + i as isize, sizes[i].to_string())
         });
-        let names = policy.map(|p| p.excluded.join("\n")).unwrap_or_default();
+        let names = policy.excluded.join("\n");
         let excluded = input::field(cx, w, "排除应用", "", 7, names);
         excluded.update(cx, |editor, _| editor.multiline(4));
         let limit = input::field(
@@ -75,7 +75,7 @@ impl Controls {
             })
             .detach();
         }
-        Self {
+        Some(Box::new(Self {
             limit,
             days,
             budgets,
@@ -91,7 +91,7 @@ impl Controls {
             pending: None,
             rail: Rc::default(),
             dragging: false,
-        }
+        }))
     }
     fn policy(&self, options: u32, cx: &App) -> Result<ClipboardPolicy, &'static str> {
         let field = self.excluded.read(cx);
@@ -230,18 +230,20 @@ impl Counts {
     }
 
     pub(super) fn apply(self, home: &mut Home) {
+        let Some(clips) = &mut home.clips else { return };
         if let Some(policy) = self.policy {
-            home.clips.saved_storage = policy.storage;
-            home.clips.saved_limit = policy.limits.ordinary;
+            clips.saved_storage = policy.storage;
+            clips.saved_limit = policy.limits.ordinary;
         }
-        home.clips.stats = self.stats;
-        home.clips.counts = self.stats.map(|stats| (stats.ordinary, stats.pinned));
+        clips.stats = self.stats;
+        clips.counts = self.stats.map(|stats| (stats.ordinary, stats.pinned));
     }
 }
 
 impl Home {
     fn clear_records(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.clips.pending.is_some() {
+        let Some(clips) = &mut self.clips else { return };
+        if clips.pending.is_some() {
             return;
         }
         let Some(owner) = handle(w) else { return };
@@ -263,7 +265,9 @@ impl Home {
         let response = cx.spawn_in(w, async move |home, cx| {
             let result = rx.recv().await;
             let _ = home.update_in(cx, |this, w, cx| {
-                this.clips.pending.take();
+                if let Some(clips) = &mut this.clips {
+                    clips.pending.take();
+                }
                 this.refresh(w, cx);
                 this.message = match result {
                     Ok(0) => None,
@@ -280,7 +284,7 @@ impl Home {
                 cx.notify();
             });
         });
-        self.clips.pending = Some((reply, response));
+        clips.pending = Some((reply, response));
         self.message = None;
         cx.notify();
     }
@@ -291,7 +295,8 @@ impl Home {
             cx.notify();
             return;
         }
-        let next = match self.clips.policy(value, cx) {
+        let Some(clips) = &self.clips else { return };
+        let next = match clips.policy(value, cx) {
             Ok(limits) => limits,
             Err(e) => {
                 self.message = Some(e);
@@ -320,7 +325,9 @@ impl Home {
             cx.spawn_in(w, async move |home, cx| {
                 if let Ok(0) = answer.await {
                     let _ = home.update_in(cx, |this, w, cx| {
-                        if this.clips.policy(this.clipboard_draft(), cx).as_ref() == Ok(&next) {
+                        if let Some(clips) = &this.clips
+                            && clips.policy(this.clipboard_draft(), cx).as_ref() == Ok(&next)
+                        {
                             this.commit_clipboard(next, w, cx)
                         }
                     });
@@ -351,7 +358,8 @@ impl Home {
         cx.notify();
     }
     fn drag_limit(&mut self, x: Pixels, w: &mut Window, cx: &mut Context<Self>) {
-        let rail = self.clips.rail.get();
+        let Some(clips) = &self.clips else { return };
+        let rail = clips.rail.get();
         if rail.size.width <= px(0.) {
             return;
         }
@@ -360,18 +368,17 @@ impl Home {
     }
     fn set_limit(&mut self, n: i32, w: &mut Window, cx: &mut Context<Self>) {
         let text = n.clamp(100, 5000).to_string();
-        self.clips.limit.update(cx, |field, cx| {
+        let Some(clips) = &self.clips else { return };
+        clips.limit.update(cx, |field, cx| {
             if field.query() != text && !field.composing() {
                 field.replace_all(&text, w, cx);
             }
         });
     }
-    fn preview_limit(&self, cx: &mut Context<Self>) -> Div {
-        let available = self.clips.counts.is_some();
-        let (ordinary, pins) = self.clips.counts.unwrap_or_default();
-        let value = self
-            .clips
-            .limit
+    fn preview_limit(&self, clips: &Controls, cx: &mut Context<Self>) -> Div {
+        let available = clips.counts.is_some();
+        let (ordinary, pins) = clips.counts.unwrap_or_default();
+        let value = clips.limit
             .read(cx)
             .query()
             .trim()
@@ -379,7 +386,7 @@ impl Home {
             .unwrap_or(100)
             .clamp(100, 5000);
         let ratio = (value - 100) as f32 / 4900.;
-        let rail = self.clips.rail.clone();
+        let rail = clips.rail.clone();
         let amount = ordinary.saturating_sub(value);
         let effect = if amount == 0 {
             tr("不会淘汰普通记录").to_string()
@@ -431,13 +438,14 @@ impl Home {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
-                                            this.clips.dragging = true;
+                                            let Some(clips) = &mut this.clips else { return };
+                                            clips.dragging = true;
                                             this.drag_limit(e.position.x, w, cx);
                                         }),
                                     )
                                     .on_mouse_move(cx.listener(
                                         |this, e: &gpui::MouseMoveEvent, w, cx| {
-                                            if this.clips.dragging
+                                            if this.clips.as_ref().is_some_and(|c| c.dragging)
                                                 && e.pressed_button == Some(MouseButton::Left)
                                             {
                                                 this.drag_limit(e.position.x, w, cx)
@@ -446,11 +454,15 @@ impl Home {
                                     ))
                                     .on_mouse_up(
                                         MouseButton::Left,
-                                        cx.listener(|this, _, _, _| this.clips.dragging = false),
+                                        cx.listener(|this, _, _, _| {
+                                            if let Some(c) = &mut this.clips { c.dragging = false }
+                                        }),
                                     )
                                     .on_mouse_up_out(
                                         MouseButton::Left,
-                                        cx.listener(|this, _, _, _| this.clips.dragging = false),
+                                        cx.listener(|this, _, _, _| {
+                                            if let Some(c) = &mut this.clips { c.dragging = false }
+                                        }),
                                     )
                             })
                             .child(
@@ -496,8 +508,8 @@ impl Home {
                 tr("启用剪贴板历史后可按当前记录数预览。").into()
             }))
     }
-    fn management(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
-        let clearable = enabled && self.clips.pending.is_none();
+    fn management(&self, clips: &Controls, enabled: bool, cx: &mut Context<Self>) -> Div {
+        let clearable = enabled && clips.pending.is_none();
         let actions = self
             .spot("打开剪贴板历史", div().flex().flex_wrap().gap(px(8.)))
             .child(
@@ -549,12 +561,34 @@ impl Home {
         card()
             .py(px(12.))
             .gap(px(8.))
-            .child(note(self.clips.summary(enabled)))
+            .child(note(clips.summary(enabled)))
             .child(actions)
             .child(cleanup)
     }
 
     pub(super) fn clipboard_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
+        if self.states == 0 {
+            if self.settings_sync.reading() {
+                return container.child(note("读取中…"));
+            }
+            return container
+                .child(note("托盘暂时无响应"))
+                .child(control("retry-host", "重试", true)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.refresh(w, cx);
+                        cx.notify();
+                    })));
+        }
+        let Some(clips) = &self.clips else {
+            return container
+                .child(note("剪贴板设置读取失败，已保留原有设置"))
+                .child(control("retry-clips", "重试", true)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.clips = Controls::new(w, cx);
+                        this.refresh(w, cx);
+                        cx.notify();
+                    })));
+        };
         let mut settings = card();
         let draft = self.clipboard_draft();
         for (flag, label) in [
@@ -586,24 +620,24 @@ impl Home {
         let enabled = self.states & ((ENABLED as usize) << 16) != 0;
         let privacy = card().child(
             self.spot("排除应用", form_row().border_b(px(0.)))
-                .child(field_label("排除应用", &self.clips.excluded)
+                .child(field_label("排除应用", &clips.excluded)
                     .child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
                 .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec))
-                    .rounded_md().overflow_hidden().child(self.clips.excluded.clone())),
+                    .rounded_md().overflow_hidden().child(clips.excluded.clone())),
         );
         let limits = card()
-            .child(self.spot("普通记录数量上限", numeric("普通记录数量上限", 100, 5000, &self.clips.limit)))
-            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数", 1, 365, &self.clips.days)))
-            .children(BUDGETS.into_iter().zip(&self.clips.budgets)
+            .child(self.spot("普通记录数量上限", numeric("普通记录数量上限", 100, 5000, &clips.limit)))
+            .child(self.spot("普通记录保留天数", numeric("普通记录保留天数", 1, 365, &clips.days)))
+            .children(BUDGETS.into_iter().zip(&clips.budgets)
                 .map(|((name, _, min, max), field)| {
                     self.spot(name.trim_end_matches("（MiB）"), numeric(name, min, max, field))
                 }))
             .child(self.spot("隐藏后释放面板", form_row().border_b(px(0.)))
                 .child(div().flex_1().min_w_0().child(tr("隐藏后释放面板")))
                 .child(self.picker.setting(
-                    "release-clips", "隐藏后释放面板", DELAYS, self.clips.release, 160., true, cx,
+                    "release-clips", "隐藏后释放面板", DELAYS, clips.release, 160., true, cx,
                     |this, index, _, cx| {
-                        this.clips.release = index;
+                        if let Some(clips) = &mut this.clips { clips.release = index }
                         this.message = None;
                         cx.notify();
                     },
@@ -626,10 +660,10 @@ impl Home {
                 .child(div().flex_1().child(tr("打开剪贴板历史"))).child(self.shortcut(CLIPBOARD, cx))))
             .child(card().gap(px(8.)).py(px(12.))
                 .child(note("数据来自本机历史库的汇总统计，标有「估算」的值为近似值。"))
-                .child(self.clips.capacity_card(enabled))
-                .child(self.preview_limit(cx)))
+                .child(clips.capacity_card(enabled))
+                .child(self.preview_limit(clips, cx)))
             .child(title("清理记录"))
-            .child(self.management(enabled, cx))
+            .child(self.management(clips, enabled, cx))
     }
 }
 

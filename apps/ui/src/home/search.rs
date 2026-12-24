@@ -579,7 +579,7 @@ impl Home {
             (1, "翻译提示词") => self.prompts.as_ref().map(|p| &p.translate),
             (1, "解释提示词") => self.prompts.as_ref().map(|p| &p.explain),
             (1, "图片翻译提示词") => self.prompts.as_ref().map(|p| &p.image_translate),
-            (2, _) => self.clips.input_for(label),
+            (2, _) => self.clips.as_ref().and_then(|clips| clips.input_for(label)),
             (3, "截图选区遮罩") => Some(&self.mask),
             (3, "截图导出目录") => Some(&self.folders[Folder::Export as usize].path),
             (3, "截图历史存储目录") => Some(&self.folders[Folder::History as usize].path),

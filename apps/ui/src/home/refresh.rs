@@ -23,6 +23,10 @@ enum Outcome {
 }
 
 impl SettingsSync {
+    pub(super) fn reading(&self) -> bool {
+        self.running || self.pending
+    }
+
     fn begin(&mut self, editing: bool) -> bool {
         if self.running {
             self.pending = true;

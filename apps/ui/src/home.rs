@@ -185,7 +185,7 @@ fn quick_commands() -> impl Iterator<Item = (usize, QuickCommand)> {
 struct Home {
     states: usize,
     settings_sync: refresh::SettingsSync,
-    rail_model: Option<String>,
+    rail_model: chrome::RailModel,
     general: general::General,
     picker: filter_popup::Picker,
     system: system::System,
@@ -235,7 +235,7 @@ struct Home {
     video_scroll: gpui::ScrollHandle,
     battery: Option<Entity<battery::Page>>,
     prompts: Option<prompts::Prompts>,
-    clips: history::Controls,
+    clips: Option<Box<history::Controls>>,
     draft: Option<u32>,
     page: usize,
     tab: usize,
@@ -583,7 +583,7 @@ impl Home {
         let mut home = Self {
             states: 0,
             settings_sync: Default::default(),
-            rail_model: Self::rail_model(),
+            rail_model: chrome::RailModel::Idle,
             general: general::General::new(w, cx),
             picker: filter_popup::Picker::new(w, cx),
             system: system::System::default(),
@@ -635,7 +635,7 @@ impl Home {
             video_scroll: gpui::ScrollHandle::new(),
             battery: None,
             prompts: None,
-            clips: history::Controls::new(w, cx),
+            clips: None,
             draft: None,
             page: 0,
             tab: 0,
@@ -820,7 +820,6 @@ impl Home {
             && page != 4
             && let Some(models) = &self.models
         {
-            self.rail_model = models.read(cx).rail_model();
             models.update(cx, |models, _| models.clear_hit());
         }
         if page == 6 {
@@ -850,6 +849,9 @@ impl Home {
             } else {
                 self.prompts = Some(prompts::Prompts::new(w, cx));
             }
+        }
+        if page == 2 && self.clips.is_none() {
+            self.clips = history::Controls::new(w, cx);
         }
         if page == 4 && self.models.is_none() {
             let models = cx.new(|cx| models::Models::new(w, cx));
