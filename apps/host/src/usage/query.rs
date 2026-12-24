@@ -2,7 +2,7 @@
 //! days derived from UTC half-hour buckets; a project filter switches to the
 //! detail index because the ledger has no project dimension.
 use super::details::{ActivityRow, DetailStatus, SessionBucket};
-use super::pricing::{CostFields, PriceTable};
+use super::pricing::PriceTable;
 use super::store::UsageData;
 use super::time::{self, DayRange, Period, RangeError, TimeZone};
 use super::types::{Bucket, Source, Totals};
@@ -231,12 +231,11 @@ pub struct HeatmapPayload {
     pub weeks: Vec<Vec<Option<HeatCell>>>,
 }
 
-#[derive(Clone)]
-struct ScopeRow {
+struct ScopeRow<'a> {
     hour_start: i64,
     source: Source,
-    model: String,
-    totals: Totals,
+    model: &'a str,
+    totals: &'a Totals,
 }
 
 fn scoped_ledger<'a>(data: &'a UsageData, spec: &QuerySpec, range: &DayRange) -> impl Iterator<Item = &'a Bucket> {
@@ -256,55 +255,89 @@ fn scoped_sessions<'a>(data: &'a UsageData, spec: &QuerySpec, range: &DayRange) 
 
 /// Ledger rows for the selected filters. A project filter uses the detail index,
 /// exactly like the original session-bucket query method.
-fn scoped_rows(data: &UsageData, spec: &QuerySpec, range: &DayRange) -> Vec<ScopeRow> {
-    let mut out = Vec::new();
-    if spec.project.is_some() {
-        for row in scoped_sessions(data, spec, range) {
-            out.push(ScopeRow { hour_start: row.hour_start, source: row.source, model: row.model.clone(), totals: row.totals });
-        }
-    } else {
-        for row in scoped_ledger(data, spec, range) {
-            out.push(ScopeRow { hour_start: row.hour_start, source: row.source, model: row.model.clone(), totals: row.totals });
-        }
-    }
-    out
+fn scoped_rows<'a>(data: &'a UsageData, spec: &'a QuerySpec, range: &'a DayRange) -> impl Iterator<Item = ScopeRow<'a>> {
+    let by_project = spec.project.is_some();
+    let ledger = scoped_ledger(data, spec, range).take(if by_project { 0 } else { usize::MAX });
+    let sessions = scoped_sessions(data, spec, range).take(if by_project { usize::MAX } else { 0 });
+    ledger.map(|row| ScopeRow {
+        hour_start: row.hour_start, source: row.source, model: &row.model, totals: &row.totals,
+    }).chain(sessions.map(|row| ScopeRow {
+        hour_start: row.hour_start, source: row.source, model: &row.model, totals: &row.totals,
+    }))
 }
 
-fn add_priced_cost(target: &mut CostFields, unpriced: &mut BTreeSet<String>, prices: &PriceTable, tz: TimeZone, row: &ScopeRow) {
-    if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { return; }
-    let day = time::zoned_day(row.hour_start, tz);
-    let cost = prices.model_cost(&row.model, &row.totals, Some(&day));
-    target.add(cost, &row.model, unpriced);
+// A half-hour often occurs in many sources, models, sessions and activities.
+// Cache only within one query. Compare the exact epoch before reusing a slot
+// so unusual offsets, repeated DST hours and non-aligned input stay distinct.
+struct Calendar {
+    tz: TimeZone,
+    slots: Vec<Option<(i64, i64, u16)>>,
 }
 
-fn priced_totals(rows: &[ScopeRow], prices: &PriceTable, tz: TimeZone) -> PricedTotals {
-    let mut totals = Totals::default();
-    let mut cost = CostFields::default();
-    let mut unpriced = BTreeSet::new();
-    for row in rows {
-        totals.add(&row.totals);
-        add_priced_cost(&mut cost, &mut unpriced, prices, tz, row);
+impl Calendar {
+    fn new(tz: TimeZone) -> Self { Self { tz, slots: Vec::new() } }
+
+    fn parts(&mut self, epoch: i64) -> Option<(i64, u16)> {
+        const SLOTS: usize = 32 * 48;
+        if self.slots.is_empty() { self.slots.resize(SLOTS, None); }
+        let slot = &mut self.slots[(epoch.div_euclid(1800) as usize) % SLOTS];
+        if let Some((key, day, hour)) = *slot && key == epoch { return Some((day, hour)); }
+        let (y, m, d, hour, ..) = time::zoned_parts(epoch, self.tz);
+        let day = time::days_from_civil(y, m, d)?;
+        *slot = Some((epoch, day, hour));
+        Some((day, hour))
     }
-    let mut cost = cost.finish(&unpriced);
-    if cost.cost_cny.is_none() { cost.cost_cny = None; }
-    PricedTotals { totals, cost_cny: cost.cost_cny, unpriced_models: cost.unpriced_models }
+}
+
+// Local-day conversion matters only for dated prices. Keep the cost of
+// unpriced models and legacy all-time prices independent of calendar math.
+fn cost_at(prices: &PriceTable, model: &str, totals: &Totals, epoch: i64, tz: TimeZone) -> Option<f64> {
+    if prices.is_empty() { return None; }
+    let day = (prices.versioned && prices.has(model)).then(|| time::zoned_day(epoch, tz));
+    prices.model_cost(model, totals, day.as_deref())
+}
+
+#[derive(Default)]
+struct Accumulator<'a> {
+    totals: Totals,
+    cost: Option<f64>,
+    unpriced: BTreeSet<&'a str>,
+}
+
+impl<'a> Accumulator<'a> {
+    fn add(&mut self, row: &ScopeRow<'a>, cost: Option<f64>) {
+        self.totals.add(row.totals);
+        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { return; }
+        match cost {
+            Some(cost) => self.cost = Some(self.cost.unwrap_or(0.0) + cost),
+            None => { self.unpriced.insert(row.model); }
+        }
+    }
+
+    fn finish(self) -> PricedTotals {
+        PricedTotals { totals: self.totals, cost_cny: self.cost, unpriced_models: self.unpriced.len() as u64 }
+    }
 }
 
 pub fn summary(data: &UsageData, spec: &QuerySpec) -> Result<SummaryPayload, RangeError> {
     let range = spec.range()?;
     let prices = PriceTable::new(&data.prices);
-    let rows = scoped_rows(data, spec, &range);
-    let totals = priced_totals(&rows, &prices, spec.tz);
-    let details = details_summary(data, spec, &range, &prices);
+    let mut sum = Accumulator::default();
+    for row in scoped_rows(data, spec, &range) {
+        sum.add(&row, cost_at(&prices, row.model, row.totals, row.hour_start, spec.tz));
+    }
+    let totals = sum.finish();
+    let mut calendar = Calendar::new(spec.tz);
+    let details = details_summary(data, spec, &range, &prices, &mut calendar);
     let last7 = time::rolling_days(7, spec.tz, spec.now);
     let last30 = time::rolling_days(30, spec.tz, spec.now);
-    let rows7 = scoped_rows(data, spec, &last7);
-    let rows30 = scoped_rows(data, spec, &last30);
-    let t7 = rows7.iter().fold(Totals::default(), |mut acc, r| { acc.add(&r.totals); acc });
-    let t30 = rows30.iter().fold(Totals::default(), |mut acc, r| { acc.add(&r.totals); acc });
+    let mut t7 = Totals::default();
+    let mut t30 = Totals::default();
     let mut active_days = BTreeSet::new();
-    for row in &rows30 {
-        if row.totals.active() { active_days.insert(time::zoned_day(row.hour_start, spec.tz)); }
+    for row in scoped_rows(data, spec, &last30) {
+        t30.add(row.totals);
+        if last7.contains_epoch(row.hour_start) { t7.add(row.totals); }
+        if row.totals.active() { active_days.insert(calendar.parts(row.hour_start).map_or(0, |p| p.0)); }
     }
     let active_days = active_days.len() as u64;
     let billable30 = if t30.billable_total_tokens != 0 { t30.billable_total_tokens } else { t30.total_tokens };
@@ -387,9 +420,9 @@ fn trend_buckets<'a>(
         TrendStep::Day => vec![WeekdayHour::default(); 7 * 24],
         TrendStep::Hour => Vec::new(),
     };
+    let mut calendar = Calendar::new(spec.tz);
     let mut collect = |epoch: i64, model: &'a str, totals: &Totals, detail: Option<&'a SessionBucket>| {
-        let (y, m, d, hour, ..) = time::zoned_parts(epoch, spec.tz);
-        let Some(local_day) = time::days_from_civil(y, m, d) else { return; };
+        let Some((local_day, hour)) = calendar.parts(epoch) else { return; };
         if hour >= 24 || local_day < first { return; }
         let index = match step {
             TrendStep::Day => (local_day - first) as usize,
@@ -455,26 +488,19 @@ pub fn hourly(data: &UsageData, spec: &QuerySpec, day: &str) -> Result<HourlyPay
 pub fn breakdown(data: &UsageData, spec: &QuerySpec) -> Result<BreakdownPayload, RangeError> {
     let range = spec.range()?;
     let prices = PriceTable::new(&data.prices);
-    let rows = scoped_rows(data, spec, &range);
-    let totals = priced_totals(&rows, &prices, spec.tz);
-    let total_billable = if totals.totals.billable_total_tokens != 0 { totals.totals.billable_total_tokens } else { totals.totals.total_tokens };
-    struct Acc { totals: Totals, cost: Option<f64>, unpriced: BTreeSet<String> }
-    impl Default for Acc { fn default() -> Self { Self { totals: Totals::default(), cost: None, unpriced: BTreeSet::new() } } }
-    let mut grouped: BTreeMap<(Source, String), Acc> = BTreeMap::new();
-    for row in &rows {
-        let acc = grouped.entry((row.source, row.model.clone())).or_default();
-        acc.totals.add(&row.totals);
-        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { continue; }
-        let day = time::zoned_day(row.hour_start, spec.tz);
-        match prices.model_cost(&row.model, &row.totals, Some(&day)) {
-            Some(cost) => acc.cost = Some(acc.cost.unwrap_or(0.0) + cost),
-            None => { acc.unpriced.insert(row.model.clone()); }
-        }
+    let mut grouped: BTreeMap<(Source, &str), Accumulator> = BTreeMap::new();
+    let mut sum = Accumulator::default();
+    for row in scoped_rows(data, spec, &range) {
+        let cost = cost_at(&prices, row.model, row.totals, row.hour_start, spec.tz);
+        sum.add(&row, cost);
+        grouped.entry((row.source, row.model)).or_default().add(&row, cost);
     }
+    let totals = sum.finish();
+    let total_billable = if totals.totals.billable_total_tokens != 0 { totals.totals.billable_total_tokens } else { totals.totals.total_tokens };
     let mut flat_models: Vec<BreakdownModel> = grouped.iter().map(|((source, model), acc)| {
         let billable = if acc.totals.billable_total_tokens != 0 { acc.totals.billable_total_tokens } else { acc.totals.total_tokens };
         BreakdownModel {
-            source: *source, model: model.clone(), totals: acc.totals, cost_cny: acc.cost,
+            source: *source, model: (*model).to_owned(), totals: acc.totals, cost_cny: acc.cost,
             unpriced_models: acc.unpriced.len() as u64,
             pricing: if prices.has(model) { "manual" } else { "none" },
             share_pct: if total_billable > 0 { ((billable as f64 / total_billable as f64) * 10000.0).round() / 100.0 } else { 0.0 },
@@ -518,13 +544,13 @@ pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<Heatm
     struct DayAgg { billable: u64, total: u64, conversations: u64, models: BTreeMap<(Source, String), u64> }
     impl Default for DayAgg { fn default() -> Self { Self { billable: 0, total: 0, conversations: 0, models: BTreeMap::new() } } }
     let mut days: BTreeMap<String, DayAgg> = BTreeMap::new();
-    for row in &rows {
+    for row in rows {
         let day = time::zoned_day(row.hour_start, spec.tz);
         let agg = days.entry(day).or_default();
         agg.billable = agg.billable.saturating_add(row.totals.billable_total_tokens);
         agg.total = agg.total.saturating_add(row.totals.total_tokens);
         agg.conversations = agg.conversations.saturating_add(row.totals.conversation_count);
-        *agg.models.entry((row.source, row.model.clone())).or_default() += row.totals.total_tokens;
+        *agg.models.entry((row.source, row.model.to_owned())).or_default() += row.totals.total_tokens;
     }
     let max = days.values().map(|d| d.billable).max().unwrap_or(0);
     let mut active_days = 0;
@@ -573,7 +599,7 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
-fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices: &PriceTable) -> Option<DetailsSummary> {
+fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices: &PriceTable, calendar: &mut Calendar) -> Option<DetailsSummary> {
     let mut relevant = Vec::new();
     for source in Source::ALL {
         if spec.includes(source) && data.details.status.contains_key(&source) { relevant.push(source); }
@@ -584,70 +610,61 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
     } else if relevant.iter().any(|s| data.details.status.get(s) == Some(&DetailStatus::Partial)) {
         DetailStatus::Partial
     } else { DetailStatus::Ready };
-    let filtered_sessions: Vec<&SessionBucket> = data.details.sessions.iter().filter(|row| {
-        spec.includes(row.source) && range.contains_epoch(row.hour_start)
-            && spec.model.as_deref().is_none_or(|m| row.model == m)
-    }).collect();
-    let sessions_filtered: Vec<&SessionBucket> = filtered_sessions.iter().copied().filter(|row| {
-        spec.project.as_deref().is_none_or(|p| row.project == p)
-    }).collect();
-    // Projects ignore the project filter so the dropdown keeps every option.
-    struct GroupAgg {
-        id: String, name: String, source: Source, title: String, projects: String, models: BTreeSet<String>,
-        first: i64, last: i64, totals: Totals, active_seconds: f64, cost: Option<f64>, unpriced: BTreeSet<String>,
+    // Map keys, titles, and model names borrow from the immutable ledger.
+    // Only the visible ranks need owned strings. Preserve map iteration order
+    // as the final tie breaker for all three stable sorts.
+    #[derive(Default)]
+    struct Group<'a> {
+        title: &'a str,
+        project: &'a str,
+        models: BTreeSet<&'a str>,
+        first: i64,
+        last: i64,
+        active_seconds: f64,
+        sum: Accumulator<'a>,
     }
-    fn add_group(agg: &mut GroupAgg, row: &SessionBucket, prices: &PriceTable, tz: TimeZone) {
-        agg.totals.add(&row.totals);
-        agg.models.insert(row.model.clone());
-        if agg.first == 0 || row.first_at < agg.first { agg.first = row.first_at; }
-        if row.last_at > agg.last { agg.last = row.last_at; }
-        agg.active_seconds += row.active_seconds;
-        if row.title.len() > agg.title.len() { agg.title = row.title.clone(); }
-        if agg.name.is_empty() { agg.name = row.project_name.clone(); }
-        if agg.projects.is_empty() { agg.projects = row.project_name.clone(); }
-        if row.totals.total_tokens == 0 && row.totals.billable_total_tokens == 0 { return; }
-        let day = time::zoned_day(row.hour_start, tz);
-        match prices.model_cost(&row.model, &row.totals, Some(&day)) {
-            Some(cost) => agg.cost = Some(agg.cost.unwrap_or(0.0) + cost),
-            None => { agg.unpriced.insert(row.model.clone()); }
+    impl<'a> Group<'a> {
+        fn add(&mut self, row: &'a SessionBucket, cost: Option<f64>) {
+            self.models.insert(row.model.as_str());
+            if self.first == 0 || row.first_at < self.first { self.first = row.first_at; }
+            self.last = self.last.max(row.last_at);
+            self.active_seconds += row.active_seconds;
+            if row.title.len() > self.title.len() { self.title = &row.title; }
+            if self.project.is_empty() { self.project = &row.project_name; }
+            self.sum.add(&ScopeRow {
+                hour_start: row.hour_start, source: row.source, model: &row.model, totals: &row.totals,
+            }, cost);
+        }
+        fn models(&self) -> Vec<String> {
+            self.models.iter().take(12).map(|name| (*name).to_owned()).collect()
         }
     }
-    let mut project_map: BTreeMap<String, GroupAgg> = BTreeMap::new();
-    for row in &filtered_sessions {
-        if row.project.is_empty() { continue; }
-        let agg = project_map.entry(row.project.clone()).or_insert_with(|| GroupAgg {
-            id: row.project.clone(), name: row.project_name.clone(), source: row.source, title: String::new(),
-            projects: String::new(), models: BTreeSet::new(), first: 0, last: 0, totals: Totals::default(),
-            active_seconds: 0.0, cost: None, unpriced: BTreeSet::new(),
-        });
-        if agg.name.is_empty() { agg.name = row.project_name.clone(); }
-        add_group(agg, row, prices, spec.tz);
+    let mut project_map: BTreeMap<&str, Group> = BTreeMap::new();
+    let mut session_map: BTreeMap<(Source, &str), Group> = BTreeMap::new();
+    for row in &data.details.sessions {
+        if !spec.includes(row.source) || !range.contains_epoch(row.hour_start)
+            || spec.model.as_deref().is_some_and(|m| row.model != m) { continue; }
+        let cost = cost_at(prices, &row.model, &row.totals, row.hour_start, spec.tz);
+        // Projects ignore the project filter so the dropdown keeps every option.
+        if !row.project.is_empty() {
+            project_map.entry(&row.project).or_default().add(row, cost);
+        }
+        if spec.project.as_deref().is_none_or(|p| row.project == p) {
+            session_map.entry((row.source, &row.session)).or_default().add(row, cost);
+        }
     }
     let project_count = project_map.len() as u64;
-    let mut projects: Vec<DetailProject> = project_map.into_values().map(|agg| DetailProject {
-        id: agg.id, name: agg.name, models: agg.models.into_iter().take(12).collect(), first: agg.first,
-        last: agg.last, totals: agg.totals, active_seconds: agg.active_seconds, cost_cny: agg.cost,
-        unpriced_models: agg.unpriced.len() as u64,
+    let mut project_ranks: Vec<_> = project_map.into_iter().collect();
+    project_ranks.sort_by(|(_, a), (_, b)| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens)
+        .then_with(|| a.project.cmp(b.project)));
+    let projects = project_ranks.into_iter().take(250).map(|(id, agg)| DetailProject {
+        id: id.to_owned(), name: agg.project.to_owned(), models: agg.models(), first: agg.first,
+        last: agg.last, totals: agg.sum.totals, active_seconds: agg.active_seconds, cost_cny: agg.sum.cost,
+        unpriced_models: agg.sum.unpriced.len() as u64,
     }).collect();
-    projects.sort_by(|a, b| b.totals.total_tokens.cmp(&a.totals.total_tokens).then_with(|| a.name.cmp(&b.name)));
-    projects.truncate(250);
-    let mut session_map: BTreeMap<(Source, String), GroupAgg> = BTreeMap::new();
-    for row in &sessions_filtered {
-        let agg = session_map.entry((row.source, row.session.clone())).or_insert_with(|| GroupAgg {
-            id: row.session.clone(), name: String::new(), source: row.source, title: row.title.clone(),
-            projects: row.project_name.clone(), models: BTreeSet::new(), first: 0, last: 0,
-            totals: Totals::default(), active_seconds: 0.0, cost: None, unpriced: BTreeSet::new(),
-        });
-        add_group(agg, row, prices, spec.tz);
-    }
     let session_count = session_map.len() as u64;
-    let all_sessions: Vec<DetailSession> = session_map.into_values().map(|agg| DetailSession {
-        id: agg.id, source: agg.source, title: agg.title, project_name: agg.projects,
-        models: agg.models.into_iter().take(12).collect(), first: agg.first, last: agg.last,
-        totals: agg.totals, active_seconds: agg.active_seconds, cost_cny: agg.cost,
-        unpriced_models: agg.unpriced.len() as u64,
-    }).collect();
-    let mut amounts: Vec<u64> = all_sessions.iter().map(|s| s.totals.total_tokens).collect();
+    let all_sessions: Vec<_> = session_map.iter().collect();
+    let mut amounts: Vec<u64> = all_sessions.iter().map(|(_, s)| s.sum.totals.total_tokens).collect();
     amounts.sort_unstable();
     let percentile = |p: f64| -> u64 {
         if amounts.is_empty() { return 0; }
@@ -656,60 +673,62 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
     };
     let median = percentile(0.5);
     let p90 = percentile(0.9);
-    let active_seconds = all_sessions.iter().map(|s| s.active_seconds).sum();
-    let pick = |sort_by: &dyn Fn(&DetailSession, &DetailSession) -> std::cmp::Ordering| -> Vec<DetailSession> {
-        let mut list = all_sessions.clone();
-        list.sort_by(sort_by);
-        list.truncate(100);
-        list
-    };
-    let token_rank = pick(&|a, b| b.totals.total_tokens.cmp(&a.totals.total_tokens).then_with(|| a.id.cmp(&b.id)));
-    let cost_rank = pick(&|a, b| {
-        let x = a.cost_cny.unwrap_or(-1.0); let y = b.cost_cny.unwrap_or(-1.0);
-        y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.totals.total_tokens.cmp(&a.totals.total_tokens))
+    let active_seconds = all_sessions.iter().map(|(_,s)| s.active_seconds).sum();
+    let mut token_rank = all_sessions.clone();
+    let mut cost_rank = all_sessions.clone();
+    let mut active_rank = all_sessions;
+    token_rank.sort_by(|((_, id_a), a), ((_, id_b), b)| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens)
+        .then_with(|| id_a.cmp(id_b)));
+    cost_rank.sort_by(|(_, a), (_, b)| {
+        let x = a.sum.cost.unwrap_or(-1.0); let y = b.sum.cost.unwrap_or(-1.0);
+        y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens))
     });
-    let active_rank = pick(&|a, b| b.active_seconds.partial_cmp(&a.active_seconds).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.totals.total_tokens.cmp(&a.totals.total_tokens)));
+    active_rank.sort_by(|(_, a), (_, b)| b.active_seconds.partial_cmp(&a.active_seconds)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens)));
     let mut seen = BTreeSet::new();
     let mut session_ranks = Vec::new();
-    for row in token_rank.into_iter().chain(cost_rank).chain(active_rank) {
-        if seen.insert((row.source, row.id.clone())) { session_ranks.push(row); }
+    for rank in [token_rank, cost_rank, active_rank] {
+        for (&(source, id), agg) in rank.into_iter().take(100) {
+            if seen.insert((source, id)) {
+                session_ranks.push(DetailSession {
+                    id: id.to_owned(), source, title: agg.title.to_owned(), project_name: agg.project.to_owned(),
+                    models: agg.models(), first: agg.first, last: agg.last, totals: agg.sum.totals,
+                    active_seconds: agg.active_seconds, cost_cny: agg.sum.cost,
+                    unpriced_models: agg.sum.unpriced.len() as u64,
+                });
+            }
+        }
     }
     // Activities: scope by range/source/project. For a model filter, include a
     // tool call when its own model matches or its session has a token bucket for
     // that model in the range (mirrors the original EXISTS clause).
-    let mut model_sessions: BTreeSet<(Source, String)> = BTreeSet::new();
-    if let Some(model) = spec.model.as_deref() {
-        for row in &data.details.sessions {
-            if row.model == model && spec.includes(row.source) && range.contains_epoch(row.hour_start) {
-                if spec.project.as_deref().is_none_or(|p| row.project == p) {
-                    model_sessions.insert((row.source, row.session.clone()));
-                }
-            }
-        }
-    }
+    // With a model filter, the set of qualifying session IDs is exactly
+    // the session ranking input above, before its top-100 truncation.
     let activities: Vec<&ActivityRow> = data.details.activities.iter().filter(|row| {
         if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { return false; }
         if let Some(project) = spec.project.as_deref() && row.project != project { return false; }
         if let Some(model) = spec.model.as_deref() {
-            if row.model != model && !model_sessions.contains(&(row.source, row.session.clone())) { return false; }
+            if row.model != model && !session_map.contains_key(&(row.source, row.session.as_str())) { return false; }
         }
         true
     }).collect();
-    let build_activity = |kind: &str| -> ActivitySummary {
+    let mut build_activity = |kind: &str| -> ActivitySummary {
         let rows: Vec<&&ActivityRow> = activities.iter().filter(|r| r.kind == kind).collect();
-        let mut totals: BTreeMap<String, (u64, BTreeSet<(Source, String)>, i64)> = BTreeMap::new();
-        let mut all_sessions = BTreeSet::new();
+        let mut totals: BTreeMap<&str, (u64, std::collections::HashSet<(Source, &str)>, i64)> = BTreeMap::new();
+        let mut all_sessions = std::collections::HashSet::new();
         let mut calls = 0u64;
         for row in &rows {
             calls = calls.saturating_add(row.calls);
-            all_sessions.insert((row.source, row.session.clone()));
-            let entry = totals.entry(row.name.clone()).or_default();
+            all_sessions.insert((row.source, row.session.as_str()));
+            let entry = totals.entry(row.name.as_str()).or_default();
             entry.0 = entry.0.saturating_add(row.calls);
-            entry.1.insert((row.source, row.session.clone()));
+            entry.1.insert((row.source, row.session.as_str()));
             entry.2 = entry.2.max(row.last_at);
         }
         let mut top: Vec<ActivityItem> = totals.iter().map(|(name, (calls, sessions, last))| ActivityItem {
-            name: name.clone(), calls: *calls, sessions: sessions.len() as u64, last: *last,
+            name: (*name).to_owned(), calls: *calls, sessions: sessions.len() as u64, last: *last,
             category: if kind == "tool" { Some(tool_category(name).to_owned()) } else { None },
         }).collect();
         top.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
@@ -717,20 +736,20 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
         top.truncate(64);
         let mut summary = ActivitySummary { calls, sessions: all_sessions.len() as u64, count, top, categories: Vec::new(), weeks: Vec::new() };
         if kind == "tool" {
-            let mut categories: BTreeMap<String, u64> = BTreeMap::new();
-            let mut week_map: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+            let mut category_of = BTreeMap::new();
+            let mut categories: BTreeMap<&str, u64> = BTreeMap::new();
+            let mut week_map: BTreeMap<i64, BTreeMap<&str, u64>> = BTreeMap::new();
             for row in &rows {
-                let category = tool_category(&row.name).to_owned();
-                *categories.entry(category.clone()).or_default() += row.calls;
-                let day = time::zoned_day(row.hour_start, spec.tz);
-                let weekday = time::weekday_index(row.hour_start, spec.tz) as i64;
-                let start = time::add_days(&day, -weekday);
+                let category = *category_of.entry(row.name.as_str()).or_insert_with(|| tool_category(&row.name));
+                *categories.entry(category).or_default() += row.calls;
+                let day = calendar.parts(row.hour_start).map_or(0, |p| p.0);
+                let start = day - (day + 3).rem_euclid(7);
                 *week_map.entry(start).or_default().entry(category).or_default() += row.calls;
             }
-            let mut cats: Vec<ActivityCategory> = categories.into_iter().map(|(name, calls)| ActivityCategory { name, calls }).collect();
+            let mut cats: Vec<ActivityCategory> = categories.into_iter().map(|(name, calls)| ActivityCategory { name: name.to_owned(), calls }).collect();
             cats.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
             summary.categories = cats;
-            let mut weeks: Vec<ActivityWeek> = week_map.into_iter().map(|(start, calls)| ActivityWeek { start, calls }).collect();
+            let mut weeks: Vec<ActivityWeek> = week_map.into_iter().map(|(start, calls)| ActivityWeek { start: time::day_key(start), calls: calls.into_iter().map(|(k,v)| (k.to_owned(),v)).collect() }).collect();
             weeks.sort_by(|a, b| a.start.cmp(&b.start));
             if weeks.len() > 104 { weeks = weeks.split_off(weeks.len() - 104); }
             summary.weeks = weeks;
@@ -742,3 +761,6 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
         skills: build_activity("skill"), tools: build_activity("tool"),
     })
 }
+
+#[cfg(test)]
+mod tests;
