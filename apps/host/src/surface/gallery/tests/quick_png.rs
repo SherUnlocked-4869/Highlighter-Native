@@ -76,10 +76,10 @@ fn failed_publication_keeps_the_export_and_existing_file_without_temp_or_thumbna
     assert_eq!(fs::read_dir(&sample.0).unwrap().count(), 2);
 }
 
+#[cfg(not(debug_assertions))]
 #[test]
 #[ignore = "explicit release-mode comparison with real file writes in a private sample directory"]
 fn paired_timings() {
-    assert!(!cfg!(debug_assertions));
     let sample = Sample::new();
     for (w, h, alpha) in [
         (640, 360, false),

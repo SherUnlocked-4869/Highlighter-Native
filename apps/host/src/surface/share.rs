@@ -301,7 +301,11 @@ mod tests {
                 .unwrap();
             let start = size_of::<BITMAPINFOHEADER>();
             assert_eq!(encoded.len(), start + (w * h * 4) as usize);
-            for (sent, seen) in encoded[start..].chunks_exact(4).zip(pixels.chunks_exact(4)) {
+            let (sent_pixels, rest) = encoded[start..].as_chunks::<4>();
+            let (shown_pixels, tail) = pixels.as_chunks::<4>();
+            assert!(rest.is_empty() && tail.is_empty());
+            assert_eq!(sent_pixels.len(), shown_pixels.len());
+            for (sent, seen) in sent_pixels.iter().zip(shown_pixels) {
                 assert_eq!(&sent[..3], &seen[..3]);
                 assert_eq!(sent[3], 255);
             }

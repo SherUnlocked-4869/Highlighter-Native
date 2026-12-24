@@ -161,7 +161,7 @@ impl View {
                 return false;
             }
             let clip = IntersectClipRect(dc, pane.x, pane.y, pane.x + pane.w, pane.y + pane.h);
-            let ok = if clip == NULLREGION as i32 {
+            let ok = if clip == NULLREGION {
                 true
             } else if clip == 0 {
                 false
