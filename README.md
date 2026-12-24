@@ -4,11 +4,11 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
-**最近交付为 0.9.3 Windows x64 安装包（2026-12-20 15:30）。** 构建号 `20261220.1529.00008`，文件版本 `0.9.3.8`，基于 `eaf130d302b5`。支持[升级时自动请求退出](docs/progress.md#setup-host-exit-20261220)，可在「关于与更新」核对构建号。
+**[最近交付的 Windows x64 安装包、构建清单和校验值](docs/handoff.md#latest-build)**　请在「关于与更新」按完整构建号核对本机版本。安装目录可手选，支持[升级时自动请求退出](docs/progress.md#setup-host-exit-20261220)。
 
 0.9.3 安装包新增独立 `highlighter-ocr.exe`、三份模型和 ONNX Runtime 1.27.0，可在「截图与录制 → 文本识别」查看状态。详见[使用说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。
 
-安装包 **35,146,322 字节**，SHA-256 `232bcc8c6f8ef68d4084dedb531db3f4aafd448620a5b64afcbec77472e4c625`，未签名。安装包和校验文件保存在本机 `dist/` 目录。见[构建清单](dist/history/0.9.3-20261220.1529.00008/build.json)和[同版本交付记录](docs/handoff.md#最近交付和安装说明)。
+[体验改进开发计划](docs/experience-20261224/development-plan.md)按批次区分源码实现、离线验证、制包和实机反馈。历史安装包及校验文件保留在本机 `dist/`，见[历次交付](docs/handoff.md#最近交付和安装说明)。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
