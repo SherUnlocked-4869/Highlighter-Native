@@ -89,11 +89,12 @@ fn paired_timings() {
     ] {
         let bgra = pixels(w, h, alpha);
         let frame = (w, h, bgra.as_slice());
-        for i in 0..=32 {
+        for i in 0..35 {
             for reuse in [i % 2 == 0, i % 2 != 0] {
                 let (micros, size) = pair(&sample, frame, alpha, reuse);
-                if i > 0 {
-                    eprintln!("quick-png,{w},{h},{alpha},{i},{reuse},{micros},{size}");
+                if i >= 3 {
+                    let round = i - 2;
+                    eprintln!("quick-png,{w},{h},{alpha},{round},{reuse},{micros},{size}");
                 }
             }
         }
