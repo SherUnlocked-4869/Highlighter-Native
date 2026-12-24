@@ -1653,8 +1653,7 @@ mod tests {
         assert!(frame[center + 2] > 10);
         let ring = (32 * 64 + 48) * 4;
         assert!(frame[ring + 1] > 10);
-        let corner = (0 * 64 + 0) * 4;
-        assert_eq!(&frame[corner..corner + 4], &[10, 10, 10, 10]);
+        assert_eq!(&frame[..4], &[10, 10, 10, 10]);
         draw_cursor_highlight(&mut frame, 64, 64, -100.0, 140.0);
         let mut tiny = vec![0u8; 8];
         draw_cursor_highlight(&mut tiny, 1, 1, 0.0, 0.0);
