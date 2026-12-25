@@ -1,5 +1,5 @@
-//! Render at the exact size used for button hit testing. GDI draws grayscale
-//! text into the color buffer. Only the final pass assigns premultiplied alpha.
+//! Render at the exact size used for button hit testing. Only text is
+//! supersampled. The final pass assigns premultiplied alpha.
 use super::*;
 
 // A top-down 32-bit DIB stores RGB literals as B, G, R, unused on Windows.
@@ -66,9 +66,40 @@ impl Canvas<'_> {
         }
     }
 
+    // Average the white-on-black glyph mask, never the button background.
+    // One coverage value for all three channels keeps colored fringes out of
+    // the layered window, including on light text over the accent color.
+    fn label(
+        &mut self,
+        Area(l, t, r, b): Area,
+        ink: u32,
+        mask: &[u32],
+        stride: usize,
+        scale: usize,
+    ) {
+        let full = (255 * scale * scale) as f32;
+        for y in t..b {
+            let start = y as usize * self.width;
+            let row = &mut self.pixels[start + l as usize..start + r as usize];
+            let band = (y - t) as usize * scale * stride;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let mut sum = 0;
+                for dy in 0..scale {
+                    let offset = band + dy * stride + x * scale;
+                    sum += mask[offset..offset + scale]
+                        .iter()
+                        .map(|p| p & 255)
+                        .sum::<u32>();
+                }
+                if sum != 0 {
+                    *pixel = mix(*pixel, ink, sum as f32 / full);
+                }
+            }
+        }
+    }
+
     fn alpha(&mut self, radius: usize) {
         let height = self.pixels.len() / self.width;
-        // GDI text operations may have cleared the high byte.
         for pixel in &mut *self.pixels {
             *pixel |= 0xff000000;
         }
@@ -188,10 +219,21 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
     }
 }
 
+// At 150% the 20 px GDI font produced just 16 shades on Chinese labels.
+// Use a larger outline for text metrics and drawing, limiting the raster
+// size on very high DPI displays. Layout and input stay in physical pixels.
+fn text_scale(layout: Layout) -> i32 {
+    match layout.px(13) {
+        ..=26 => 4,
+        27..=52 => 2,
+        _ => 1,
+    }
+}
+
 fn face(layout: Layout, value: i32) -> HFONT {
     unsafe {
         CreateFontW(
-            -layout.px(13),
+            -layout.px(13) * text_scale(layout),
             0,
             0,
             0,
@@ -209,10 +251,14 @@ fn face(layout: Layout, value: i32) -> HFONT {
     }
 }
 
+const MAX_PREVIEW_DIP: i32 = 540;
+
 // Measure with the same font and DPI used for painting. No action should
 // receive unpreviewed trailing text merely because a line was too long.
 pub(super) fn preview(layout: Layout, text: &str) -> Option<(Vec<String>, i32)> {
-    let limit = (layout.width() - layout.px(68)).clamp(layout.px(310), layout.px(540));
+    let scale = text_scale(layout);
+    let limit =
+        (layout.width() - layout.px(68)).clamp(layout.px(310), layout.px(MAX_PREVIEW_DIP)) * scale;
     unsafe {
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
@@ -259,7 +305,7 @@ pub(super) fn preview(layout: Layout, text: &str) -> Option<(Vec<String>, i32)> 
                     rest = next;
                 }
             }
-            (!lines.is_empty()).then_some((lines, widest))
+            (!lines.is_empty()).then_some((lines, (widest + scale - 1) / scale))
         })();
         if !old.is_null() {
             SelectObject(dc, old);
@@ -270,28 +316,54 @@ pub(super) fn preview(layout: Layout, text: &str) -> Option<(Vec<String>, i32)> 
     }
 }
 
-// SAFETY: bits must point to the entire top-down 32-bit DIB selected in dc.
-unsafe fn paint(
-    dc: HDC,
-    bits: *mut u32,
-    width: i32,
-    height: i32,
-    view: View,
-    theme: ToolbarTheme,
-) -> bool {
+type Label = (Vec<u16>, Area, u32, HFONT, DRAW_TEXT_FORMAT);
+
+// Reuse one small DIB across the frame. Rendering the whole toolbar at 4x
+// would also multiply the cost of icons, margins and multi-row layouts.
+fn draw_labels(dc: HDC, canvas: &mut Canvas<'_>, labels: Vec<Label>, scale: i32) -> bool {
+    let width = labels.iter().map(|(_, a, ..)| a.2 - a.0).max().unwrap_or(0) * scale;
+    let height = labels.iter().map(|(_, a, ..)| a.3 - a.1).max().unwrap_or(0) * scale;
+    with_dib(dc, width, height, |bits| unsafe {
+        if SetBkMode(dc, TRANSPARENT as _) == 0 || SetTextColor(dc, 0xffffff) == CLR_INVALID {
+            return false;
+        }
+        for (text, area, ink, font, flags) in labels {
+            let mut rect = RECT {
+                right: (area.2 - area.0) * scale,
+                bottom: (area.3 - area.1) * scale,
+                ..Default::default()
+            };
+            if SelectObject(dc, font).is_null()
+                || PatBlt(dc, 0, 0, rect.right, rect.bottom, BLACKNESS) == 0
+                || DrawTextW(dc, text.as_ptr(), -1, &mut rect, flags | DT_NOPREFIX) == 0
+                || GdiFlush() == 0
+            {
+                return false;
+            }
+            // GDI has finished writing. End the borrow before the next draw.
+            let mask = std::slice::from_raw_parts(bits, (width * height) as usize);
+            canvas.label(area, ink, mask, width as usize, scale as usize);
+        }
+        true
+    })
+}
+
+fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> bool {
+    let width = canvas.width as i32;
+    let height = (canvas.pixels.len() / canvas.width) as i32;
     let px = |n| view.layout.px(n);
+    let scale = text_scale(view.layout);
+    let physical = |n: i32| (n + scale - 1) / scale;
+    let single = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     let tones = theme.tones;
     let radius = px(theme.radius).min(width / 2).min(height / 2);
     let font = face(view.layout, FW_MEDIUM as i32);
     let emphasis = face(view.layout, FW_SEMIBOLD as i32);
     let old_font = unsafe { SelectObject(dc, font) };
-    let len = width as usize * height as usize;
     let mut labels = Vec::new();
-    {
-        let mut canvas = Canvas {
-            pixels: unsafe { std::slice::from_raw_parts_mut(bits, len) },
-            width: width as usize,
-        };
+    let drawn = if old_font.is_null() || font.is_null() || emphasis.is_null() {
+        false
+    } else {
         let border = px(1);
         canvas.pixels.fill(tones.divider);
         canvas.rounded(
@@ -300,13 +372,29 @@ unsafe fn paint(
             tones.surface,
         );
         if let Some(status) = view.status {
-            labels.push((
-                platform_win::wide(platform_win::locale::tr(status)),
-                Area(px(6), 0, width - px(6), height),
-                tones.ink,
-                font,
-                DT_CENTER,
-            ));
+            let text = platform_win::wide(platform_win::locale::tr(status));
+            let flags = DT_CENTER | DT_WORDBREAK;
+            let available = width - px(6) * 2;
+            let mut measure = RECT {
+                right: available * scale,
+                ..Default::default()
+            };
+            let h = unsafe {
+                DrawTextW(
+                    dc,
+                    text.as_ptr(),
+                    -1,
+                    &mut measure,
+                    flags | DT_NOPREFIX | DT_CALCRECT,
+                )
+            };
+            // A status can replace a tall OCR preview. Size the mask to
+            // the message itself and center it in the original frame.
+            let w = physical(measure.right).min(available);
+            let h = physical(h).min(height);
+            let x = (width - w) / 2;
+            let y = (height - h) / 2;
+            labels.push((text, Area(x, y, x + w, y + h), tones.ink, font, flags));
         } else {
             if view.layout.preview_height() != 0 {
                 let top = height - view.layout.preview_height();
@@ -322,17 +410,22 @@ unsafe fn paint(
                     badge,
                     tones.selected_ink,
                     emphasis,
-                    DT_CENTER,
+                    DT_CENTER | single,
                 ));
                 PREVIEW.with_borrow(|lines| {
                     for (i, line) in lines.iter().enumerate() {
                         let y = top + px(6 + i as i32 * 19);
                         labels.push((
                             platform_win::wide(line),
-                            Area(px(53), y, width - px(10), y + px(19)),
+                            Area(
+                                px(53),
+                                y,
+                                (width - px(10)).min(px(53 + MAX_PREVIEW_DIP + 5)),
+                                y + px(19),
+                            ),
                             tones.ink,
                             font,
-                            DT_LEFT,
+                            DT_LEFT | single,
                         ));
                     }
                 });
@@ -375,62 +468,39 @@ unsafe fn paint(
                     GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32 - 1, &mut measured)
                 };
                 let label_width = if measured_ok != 0 {
-                    measured.cx.clamp(0, available)
+                    physical(measured.cx).clamp(0, available)
                 } else {
                     available
                 };
                 let left = (area.0 + area.2 - px(22) - label_width) / 2;
                 let top = (area.1 + area.3 - px(16)) / 2;
                 canvas.icon(action, left, top, px(16), ink);
+                // A custom label can consist solely of zero-width characters.
+                // Keep its icon without making an empty mask fail the frame.
+                if label_width == 0 {
+                    continue;
+                }
                 let text_x = left + px(22);
                 labels.push((
                     wide,
                     Area(text_x, area.1, text_x + label_width, area.3),
                     ink,
                     face,
-                    DT_CENTER,
+                    DT_CENTER | single,
                 ));
             }
         }
-    }
-
-    // Do not access DIB memory while GDI has pending text writes. Grayscale
-    // antialiasing avoids subpixel color fringes on a composited surface.
+        labels.is_empty() || draw_labels(dc, canvas, labels, scale)
+    };
     unsafe {
-        SetBkMode(dc, TRANSPARENT as _);
-        for (text, Area(left, top, right, bottom), ink, face, align) in labels {
-            let mut rect = RECT {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            SelectObject(dc, face);
-            SetTextColor(dc, platform_win::appearance::colorref(ink));
-            let mut flags = DT_NOPREFIX | align;
-            if view.status.is_some() {
-                flags |= DT_WORDBREAK;
-                let mut measure = rect;
-                let h = DrawTextW(dc, text.as_ptr(), -1, &mut measure, flags | DT_CALCRECT);
-                rect.top += (bottom - top - h).max(0) / 2;
-            } else {
-                flags |= DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-            }
-            DrawTextW(dc, text.as_ptr(), -1, &mut rect, flags);
-        }
         SelectObject(dc, old_font);
         DeleteObject(font);
         DeleteObject(emphasis);
-        if GdiFlush() == 0 {
-            return false;
-        }
-        Canvas {
-            pixels: std::slice::from_raw_parts_mut(bits, len),
-            width: width as usize,
-        }
-        .alpha(radius as usize);
     }
-    true
+    if drawn {
+        canvas.alpha(radius as usize);
+    }
+    drawn
 }
 
 pub(super) fn present(hwnd: HWND, view: View) -> bool {
@@ -463,10 +533,38 @@ fn with_bitmap(
 ) -> bool {
     let width = view.layout.width();
     let height = view.layout.height();
-    // Bound the temporary bitmap even with a long custom list at high DPI.
-    if view.layout.buttons().next().is_none()
-        || i64::from(width) * i64::from(height) > 8 * 1024 * 1024
-    {
+    if view.layout.buttons().next().is_none() {
+        return false;
+    }
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return false;
+        }
+        let drawn = with_dib(dc, width, height, |bits| {
+            let mut canvas = Canvas {
+                pixels: std::slice::from_raw_parts_mut(bits, (width * height) as usize),
+                width: width as usize,
+            };
+            paint(dc, &mut canvas, view, theme)
+                && consume(
+                    dc,
+                    SIZE {
+                        cx: width,
+                        cy: height,
+                    },
+                    canvas.pixels,
+                )
+        });
+        DeleteDC(dc);
+        drawn
+    }
+}
+
+// Restore the selected bitmap even if painting fails. The same bound
+// applies to both the final frame and its temporary text mask.
+fn with_dib(dc: HDC, width: i32, height: i32, draw: impl FnOnce(*mut u32) -> bool) -> bool {
+    if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 8 * 1024 * 1024 {
         return false;
     }
     let info = BITMAPINFO {
@@ -482,10 +580,6 @@ fn with_bitmap(
         ..Default::default()
     };
     unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return false;
-        }
         let mut bits = null_mut();
         let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         let previous = if bitmap.is_null() {
@@ -493,24 +587,13 @@ fn with_bitmap(
         } else {
             SelectObject(dc, bitmap)
         };
-        let drawn = !previous.is_null()
-            && !bits.is_null()
-            && paint(dc, bits.cast(), width, height, view, theme)
-            && consume(
-                dc,
-                SIZE {
-                    cx: width,
-                    cy: height,
-                },
-                std::slice::from_raw_parts(bits.cast(), width as usize * height as usize),
-            );
+        let drawn = !previous.is_null() && !bits.is_null() && draw(bits.cast());
         if !previous.is_null() {
             SelectObject(dc, previous);
         }
         if !bitmap.is_null() {
             DeleteObject(bitmap);
         }
-        DeleteDC(dc);
         drawn
     }
 }
@@ -527,6 +610,65 @@ mod tests {
             true
         }));
         frame
+    }
+
+    #[test]
+    fn label_averages_only_its_own_samples_over_the_existing_fill() {
+        let bg = 0x155fb0;
+        let ink = 0xffffff;
+        let mut pixels = [bg; 8];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width: 4,
+        };
+        // Two 2x2 samples per row and unused space left by a wider label.
+        let mask = [
+            [ink, ink, ink, 0, ink, ink],
+            [ink, ink, ink, 0, ink, ink],
+            [0, 0, 0, 0, ink, ink],
+            [0, 0, ink, 0, ink, ink],
+        ];
+        canvas.label(Area(1, 0, 3, 2), ink, mask.as_flattened(), 6, 2);
+        assert_eq!(pixels[..4], [bg, ink, mix(bg, ink, 0.5), bg]);
+        assert_eq!(pixels[4..], [bg, bg, mix(bg, ink, 0.25), bg]);
+    }
+
+    #[test]
+    fn compact_labels_at_150_percent_have_smooth_edges_without_color_fringes() {
+        use std::collections::HashSet;
+        for dark in [false, true] {
+            let theme = ToolbarTheme::new(Tones::resolve(dark, 0x155fb0), 11, true);
+            let layout = Layout::new(144, true).with_button_height(theme.side);
+            let view = View {
+                layout,
+                hover: Some(Action::Translate),
+                ..VIEW.get()
+            };
+            let frame = pixels(view, theme);
+            assert_eq!(layout.height(), 63);
+            for (action, area, _) in layout.buttons() {
+                let button = theme.button(
+                    action == Action::Copy,
+                    false,
+                    view.hover == Some(action),
+                    false,
+                    false,
+                );
+                // Exclude the icon, rounded corners and border. Only the
+                // actual label should contribute intermediate colors here.
+                let mut colors = HashSet::new();
+                for y in area.1 + 5..area.3 - 5 {
+                    for x in area.0 + layout.px(32)..area.2 - layout.px(6) {
+                        colors.insert(frame[(y * layout.width() + x) as usize]);
+                    }
+                }
+                let ramp: HashSet<_> = (0..=256)
+                    .map(|i| 0xff000000 | mix(button.fill, button.ink, i as f32 / 256.))
+                    .collect();
+                assert!(colors.is_subset(&ramp), "{action:?}");
+                assert!(colors.len() > 16, "{action:?}: {} shades", colors.len());
+            }
+        }
     }
 
     #[test]
