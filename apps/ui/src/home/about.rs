@@ -41,10 +41,15 @@ enum Busy {
     Install,
 }
 
+fn same_source(checked: Option<&str>, draft: &str) -> bool {
+    checked.is_some_and(|s| !s.is_empty() && s == draft.trim())
+}
+
 pub(super) struct Page {
     home: WeakEntity<Home>,
     source: Entity<input::TextInput>,
     saved_source: String,
+    checked_source: Option<String>,
     expanded: bool,
     source_error: bool,
     busy: Option<Busy>,
@@ -70,10 +75,21 @@ impl Page {
             value.clone(),
         );
         source.update(cx, |field, _| field.compact = true);
+        cx.observe(&source, |this, source, cx| {
+            if this.checked_source.is_some()
+                && !same_source(this.checked_source.as_deref(), source.read(cx).query())
+            {
+                this.invalidate();
+                this.message = Some("更新源已修改，请保存并重新检查".into());
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             home,
             source,
             saved_source: value,
+            checked_source: None,
             expanded: false,
             source_error: message.is_some(),
             busy: None,
@@ -90,10 +106,22 @@ impl Page {
         cx.notify();
     }
 
+    fn invalidate(&mut self) {
+        self.checked_source = None;
+        self.release = None;
+        self.available = false;
+        self.downloaded = None;
+    }
+
+    fn current(&self, cx: &App) -> bool {
+        same_source(self.checked_source.as_deref(), self.source.read(cx).query())
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
+        self.invalidate();
         let source = self.source.read(cx).query().trim().to_owned();
         if let Err(error) = host_update::save_source(&source) {
             self.source_error = true;
@@ -104,17 +132,12 @@ impl Page {
         self.saved_source = source.clone();
         self.source_error = false;
         if source.is_empty() {
-            self.release = None;
-            self.available = false;
-            self.downloaded = None;
             self.message = Some("未配置更新源；发布源与签名证书尚未落实。".to_owned());
             cx.notify();
             return;
         }
         self.busy = Some(Busy::Check);
-        self.release = None;
-        self.available = false;
-        self.downloaded = None;
+        self.checked_source = Some(source.clone());
         self.message = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -123,11 +146,19 @@ impl Page {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                if !this.current(cx) {
+                    this.invalidate();
+                    this.message = Some("更新源已修改，请保存并重新检查".into());
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(release) => {
-                        this.available =
-                            host_update::is_newer(&release.version, host_update::current_version())
-                                .unwrap_or(false);
+                        this.available = host_update::is_newer(
+                            &release.version,
+                            &host_update::current_version(),
+                        )
+                        .unwrap_or(false);
                         this.release = Some(release);
                     }
                     Err(error) => this.message = Some(error.to_owned()),
@@ -139,7 +170,7 @@ impl Page {
     }
 
     fn download(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || !self.available || !self.current(cx) {
             return;
         }
         let Some(release) = self.release.clone() else {
@@ -154,6 +185,12 @@ impl Page {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                if !this.current(cx) {
+                    this.invalidate();
+                    this.message = Some("更新源已修改，请保存并重新检查".into());
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(path) => {
                         this.downloaded = Some(path);
@@ -168,7 +205,7 @@ impl Page {
     }
 
     fn install(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || !self.available || !self.current(cx) {
             return;
         }
         let (Some(release), Some(path)) = (self.release.clone(), self.downloaded.clone()) else {
@@ -230,6 +267,20 @@ impl Page {
                     return;
                 }
             };
+            let unchanged = this.update_in(cx, |this, _, cx| {
+                let same =
+                    this.current(cx) && this.available && this.release.as_ref() == Some(&release);
+                if !same {
+                    this.busy = None;
+                    this.invalidate();
+                    this.message = Some("更新源已修改，请保存并重新检查".into());
+                    cx.notify();
+                }
+                same
+            });
+            if !matches!(unchanged, Ok(true)) {
+                return;
+            }
             if let Err(error) = host_update::request_install(&release) {
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.busy = None;
@@ -368,7 +419,7 @@ impl Render for Page {
                     "已是最新版本（{version}）",
                     "Up to date ({version})",
                     "已是最新版本（{version}）",
-                    version = release.version
+                    version = host_update::current_version()
                 )
             };
             let mut card = div()
@@ -381,7 +432,7 @@ impl Render for Page {
                 .text_size(px(13.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(caption);
-            if !release.notes.is_empty() {
+            if self.available && !release.notes.is_empty() {
                 card = card
                     .child(
                         div()
@@ -416,7 +467,7 @@ impl Render for Page {
             .flex_col()
             .gap(px(10.))
             .child(title("Highlighter"))
-            .child(note(format!("Highlighter Native  {}", crate::VERSION)))
+            .child(note(format!("Highlighter Native  {}", host_update::current_version())))
             .child(note(build_label()))
             .child(toolbar::heading("软件更新"))
             .child(note(
@@ -427,4 +478,14 @@ impl Render for Page {
                 page.child(note(state.unwrap_or_default()))
             })
     }
+}
+
+#[test]
+fn a_check_or_download_cannot_float_to_a_different_update_source() {
+    let a = "https://example.com/a.json";
+    assert!(same_source(Some(a), &format!(" {a} ")));
+    assert!(!same_source(None, a));
+    assert!(!same_source(Some(""), ""));
+    assert!(!same_source(Some(a), ""));
+    assert!(!same_source(Some(a), "https://example.com/b.json"));
 }

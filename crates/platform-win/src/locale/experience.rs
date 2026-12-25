@@ -223,6 +223,14 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "重试未完成步骤" => ("Retry unfinished steps", "重試未完成步驟"),
         "重试此帧" => ("Retry frame", "重試此幀"),
+        "更新源已修改，请保存并重新检查" => (
+            "Source changed. Save and check again.",
+            "更新來源已修改，請儲存並重新檢查",
+        ),
+        "此版本不高于当前版本，请重新检查更新" => (
+            "This version is not newer. Check for updates again.",
+            "此版本不高於目前版本，請重新檢查更新",
+        ),
         _ => return None,
     })
 }

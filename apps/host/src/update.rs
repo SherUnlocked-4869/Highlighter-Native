@@ -76,33 +76,33 @@ pub struct Release {
     pub notes: String,
 }
 
-pub fn current_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+pub fn current_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match crate::build_id::current().revision {
+        0 => version.to_owned(),
+        n => format!("{version}.{n}"),
+    }
 }
 
-fn parse_version(value: &str) -> Option<[u32; 3]> {
-    if value.is_empty()
-        || value.len() > 32
-        || value.chars().any(|c| !(c.is_ascii_digit() || c == '.'))
-    {
-        return None;
-    }
+// A legacy release compares like revision zero. Only a stamped build may
+// provide a fourth component, within the Windows file-version range.
+fn parse_version(value: &str) -> Option<[u32; 4]> {
     let mut parts = value.split('.');
-    let major = parts.next()?;
-    let minor = parts.next()?;
-    let patch = parts.next()?;
-    if parts.next().is_some()
-        || [major, minor, patch]
-            .iter()
-            .any(|part| part.is_empty() || part.len() > 6)
-    {
-        return None;
+    let mut numbers = [0; 4];
+    for n in &mut numbers[..3] {
+        let part = parts.next()?;
+        if part.is_empty() || part.len() > 6 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *n = part.parse().ok()?;
     }
-    Some([
-        major.parse().ok()?,
-        minor.parse().ok()?,
-        patch.parse().ok()?,
-    ])
+    if let Some(revision) = parts.next() {
+        if revision.len() > 5 || !revision.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        numbers[3] = u32::from(revision.parse::<std::num::NonZeroU16>().ok()?.get());
+    }
+    parts.next().is_none().then_some(numbers)
 }
 
 fn validate_https(value: &str, invalid: &'static str) -> Result<Url, &'static str> {
@@ -504,8 +504,16 @@ fn verify_file(path: &Path, release: &Release) -> Result<(), &'static str> {
     verify_authenticode(path, &release.signer)
 }
 
+fn validate_upgrade(release: Release) -> Result<Release, &'static str> {
+    let release = validate_release(release)?;
+    if !is_newer(&release.version, &current_version())? {
+        return Err("此版本不高于当前版本，请重新检查更新");
+    }
+    Ok(release)
+}
+
 pub fn download(input: &Release) -> Result<PathBuf, &'static str> {
-    let release = validate_release(input.clone())?;
+    let release = validate_upgrade(input.clone())?;
     let dir = updates_dir()?;
     let final_path = installer_path(&dir, &release)?;
     if final_path.is_file() && verify_file(&final_path, &release).is_ok() {
@@ -614,7 +622,7 @@ pub fn download(input: &Release) -> Result<PathBuf, &'static str> {
 }
 
 pub fn verify_installer(release: &Release, path: &Path) -> Result<(), &'static str> {
-    let release = validate_release(release.clone())?;
+    let release = validate_upgrade(release.clone())?;
     let dir = updates_dir()?;
     let expected = installer_path(&dir, &release)?;
     if path != expected {
@@ -624,7 +632,7 @@ pub fn verify_installer(release: &Release, path: &Path) -> Result<(), &'static s
 }
 
 pub(crate) fn verify_release(release: &Release) -> Result<PathBuf, &'static str> {
-    let release = validate_release(release.clone())?;
+    let release = validate_upgrade(release.clone())?;
     let dir = updates_dir()?;
     let path = installer_path(&dir, &release)?;
     verify_file(&path, &release)?;
@@ -632,7 +640,7 @@ pub(crate) fn verify_release(release: &Release) -> Result<PathBuf, &'static str>
 }
 
 pub fn request_install(release: &Release) -> Result<(), &'static str> {
-    let release = validate_release(release.clone())?;
+    let release = validate_upgrade(release.clone())?;
     let bytes = serde_json::to_vec(&release).map_err(|_| REQUEST_BAD)?;
     if bytes.is_empty() || bytes.len() > REQUEST_LIMIT {
         return Err(REQUEST_BAD);
@@ -657,10 +665,10 @@ pub(crate) fn receive(
     }
     let mut bytes = vec![0u8; size];
     reader.read_exact(&mut bytes)?;
-    let release: Release = serde_json::from_slice(&bytes)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    let release = validate_release(release)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let release: Release =
+        serde_json::from_slice(&bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let release =
+        validate_upgrade(release).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
     let mut pending = PENDING
         .lock()
         .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
@@ -749,6 +757,48 @@ mod tests {
         assert_eq!(is_newer("0.9.2", "0.9.3"), Ok(false));
         assert_eq!(is_newer("1.0.0", "0.99.99"), Ok(true));
         assert_eq!(is_newer("next", "0.9.3"), Err(MANIFEST_VERSION));
+    }
+
+    #[test]
+    fn legacy_patch_revisions_and_installed_build_are_distinct() {
+        for (candidate, current, expected) in [
+            ("0.9.4", "0.9.3.21", true),
+            ("0.9.3.21", "0.9.4", false),
+            ("0.9.4.1", "0.9.4", true),
+            ("0.9.4", "0.9.4.1", false),
+            ("0.9.4.00021", "0.9.4.21", false),
+            ("0.9.4.22", "0.9.4.21", true),
+            ("0.9.4.9", "0.9.4.10", false),
+            ("0.9.5", "0.9.4.65535", true),
+        ] {
+            assert_eq!(is_newer(candidate, current), Ok(expected));
+        }
+        for bad in [
+            "0.9.4.0",
+            "0.9.4.",
+            "0.9.4.65536",
+            "0.9.4.000001",
+            "0.9.4.1.1",
+            "0.9.4.-1",
+            "0.9.4.+1",
+            "0.9.4.2 ",
+            "0.9.4.beta",
+            "0.9.4.3/1",
+        ] {
+            assert_eq!(is_newer(bad, "0.9.4"), Err(MANIFEST_VERSION));
+        }
+        let installed = current_version();
+        assert_eq!(
+            parse_version(&installed).unwrap()[3],
+            u32::from(crate::build_id::current().revision)
+        );
+        let mut r = sample();
+        r.version = installed;
+        assert!(validate_upgrade(r.clone()).is_err());
+        r.version = "0.1.1".into();
+        assert!(validate_upgrade(r.clone()).is_err());
+        r.version = "99.0.1.1".into();
+        assert!(validate_upgrade(r).is_ok());
     }
 
     #[test]
