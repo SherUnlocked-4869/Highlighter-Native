@@ -17,7 +17,7 @@ REQUEST = 0x8000 + 142
 WM_CLOSE = 0x10
 
 
-def compile_fixture(work, name, legacy_case=None):
+def compile_fixture(work, name, case=None):
     compiler = shutil.which("makensis.exe")
     if not compiler:
         cache = Path(os.environ["LOCALAPPDATA"]) / "electron-builder/Cache/nsis-3.0.4.1"
@@ -27,14 +27,23 @@ def compile_fixture(work, name, legacy_case=None):
     root = Path(compiler).parent
     os.environ["NSISDIR"] = str(root.parent if root.name.lower() == "bin" else root)
     source = HERE / "HostExit.nsh"
-    version = "0.9.3.8" if legacy_case == "new zero" else "0.9.3.7"
-    if legacy_case:
+    version = {
+        "new zero": "0.9.3.8",
+        "old accept": "0.9.3.21",
+        "old cancel": "0.9.3.21",
+        "old first": "0.9.3.8",
+        "drafts": "0.9.4.0",
+        "pending write": "0.9.4.1",
+    }.get(case, "0.9.3.7")
+    if case:
         # Substitute just the version resource (Python's own version is unrelated)
         # and the answer in a private, silent copy. Keep the real comparison,
         # process identity, recording checks and WM_CLOSE delivery.
         code = source.read_text(encoding="utf-8")
         code = code.replace('GetDLLVersion "$4"', 'GetDLLVersion "$EXEPATH"')
-        if legacy_case != "legacy cancel":
+        if case in {"old accept", "new zero"}:
+            code = code.replace("/SD IDCANCEL IDOK query_host", "/SD IDOK IDOK query_host")
+        if case != "legacy cancel":
             code = code.replace("/SD IDCANCEL IDOK legacy_approved", "/SD IDOK IDOK legacy_approved")
         source = work / "legacy.nsh"
         source.write_text(code, encoding="utf-8")
@@ -163,6 +172,9 @@ def run(work, name):
             "wrong directory": "原安装目录", "recording": "录屏", "data busy": "备份",
             "unresponsive": "没有响应", "still running": "尚未退出", "contended": "占用",
             "legacy recording": "录屏", "new zero": "无法确认退出状态",
+            "old first": "旧版无法检查", "old cancel": "旧版无法检查",
+            "drafts": "截图修订与贴图 1，文档与录屏编辑 2，译文草稿 3",
+            "pending write": "尚有未保存或正在处理",
         }.get(case, "")
         assert result.returncode == expected and fragment in reason, (case, result.returncode, reason)
 
@@ -174,8 +186,10 @@ def run(work, name):
         ("recording", 2), ("data busy", 3), ("unsupported", 4), ("unknown", 99),
         ("unresponsive", 4), ("still running", 1), ("contended", 1), ("accepted", 1),
         ("legacy accept", 0), ("legacy cancel", 0), ("legacy recording", 0), ("new zero", 0),
+        ("old first", 1), ("old cancel", 1), ("old accept", 1),
+        ("drafts", 0x03020105), ("pending write", 5),
     ]:
-        if reply == 0:
+        if reply == 0 or case.startswith("old ") or case in {"drafts", "pending write"}:
             compile_fixture(work, name, case)
         pipe, child = mp.Pipe()
         proc = mp.Process(target=host, args=(child, name, case, reply), daemon=True)
@@ -191,7 +205,7 @@ def run(work, name):
                 extra = kernel.OpenMutexW(0x100000, False, "Local\\" + name)
                 assert extra, case
             previous = {"wrong directory": work, "no previous": ""}.get(case, Path(sys.executable).parent)
-            success = case in ("accepted", "legacy accept")
+            success = case in ("accepted", "legacy accept", "old accept")
             probe(previous, 0 if success else 2 if case == "legacy cancel" else 10)
             assert proc.is_alive() == (not success and case != "contended"), case
         finally:
@@ -202,6 +216,9 @@ def run(work, name):
             proc.join(5)
         assert proc.exitcode == 0, (case, proc.exitcode)
         expected = [(REQUEST, proc.pid, 1)] if previous and previous != work and reply is not None else []
+        if case in {"old first", "old cancel"}:
+            # The very first request could exit a 0.9.3.8–21 host.
+            expected = []
         if case == "legacy accept":
             expected.append((WM_CLOSE, 0, 0))
         messages = pipe.recv()
