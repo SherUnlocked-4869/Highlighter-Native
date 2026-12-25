@@ -6,38 +6,43 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 **[最近交付的 Windows x64 安装包、构建清单和校验值](docs/handoff.md#latest-build)**　请在「关于与更新」按完整构建号核对本机版本。安装目录可手选，支持[升级时自动请求退出](docs/progress.md#setup-host-exit-20261220)。
 
-0.9.3 安装包新增独立 `highlighter-ocr.exe`、三份模型和 ONNX Runtime 1.27.0，可在「截图与录制 → 文本识别」查看状态。详见[使用说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。
+安装包包含独立 `highlighter-ocr.exe`、三份模型和 ONNX Runtime 1.27.0，可在「设置 → 文字识别」查看状态。详见[使用说明](docs/tools-guide.txt)和[本机 OCR 资源清单](apps/ocr/README.md)。
 
-[体验改进开发计划](docs/experience-20261224/development-plan.md)按批次区分源码实现、离线验证、制包和实机反馈。历史安装包及校验文件保留在本机 `dist/`，见[历次交付](docs/handoff.md#最近交付和安装说明)。
+[0.9.4 开发计划](docs/experience-20261225/development-plan.md)和[上一轮体验改进](docs/experience-20261224/development-plan.md)按批次区分源码实现、离线验证、制包和实机反馈。历史安装包及校验文件保留在本机 `dist/`，见[历次交付](docs/handoff.md#最近交付和安装说明)。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
-**本次构建**　同时包含此前的[区域录制](docs/handoff.md#region-recording-delivery)、本地搜索、录屏工作台、剪辑与导出功能。FFmpeg 与 Everything 需另行提供。实机效果待确认。[Winc 的 Windows 选区限制](docs/handoff.md#091-四项实机反馈)仍需留意。
+**本次新增**　截图历史选两张即可对比，长截图暂停后可撤回上一段。剪贴板可按时间和来源筛选，托盘可按应用暂停自动划词。表格识别可框选复制，录屏标记可整理成 Markdown 与配图。
+
+同时包含此前的[区域录制](docs/handoff.md#region-recording-delivery)、本地搜索、录屏工作台、剪辑与导出功能。FFmpeg 与 Everything 需另行提供。实机效果待确认。[Winc 的 Windows 选区限制](docs/handoff.md#091-四项实机反馈)仍需留意。
 
 [新会话交接](docs/handoff.md) · [区域录制后的开发清单](docs/development-roadmap.md) · [DeepSeek 接手开发与提示词](docs/deepseek-handoff.md) · [用量页专项说明](docs/usage-handoff.md) · [开发约定](AGENTS.md) · [进度与版本](docs/progress.md) · [重写方案](docs/rust-rewrite-decision-2026-12-16.md) · [使用说明](docs/tools-guide.txt)
 
 ## 当前开发范围
 
-新会话按[交接清单](docs/handoff.md)修改源码。停止阶段 A 的测试、采样与重复打包，资源优先用于实际产品。安装和交互体验以用户实机反馈为准。以下是当前对齐的交互目标，具体范围和剩余缺口见交接清单。
+开发按[交接清单](docs/handoff.md)推进，使用合成或脱敏样本做离线检查。以下列出交互目标，安装与实机体验以用户反馈为准。
 
 | 入口 | 用户应看到的结果 |
 |---|---|
 | 安装完成后选择启动、桌面或开始菜单、再次启动 | 打开真实首页，已有主窗则还原并激活。单屏也能工作。示例消息列表只用于开发 |
-| 托盘 | 按原版，左键单击截图，双击打开首页，右键在点击位置显示完整菜单 |
+| 托盘 | 默认左键单击截图，双击打开首页，右键在点击位置显示完整菜单。开启「单击立即截图」时可从右键菜单回到首页 |
 | 贴图 | 新图默认可操作。右键打开菜单，明确选择后仅当前一张穿透。支持按图恢复 |
 | 截图工具栏 | 按原版补齐标注选择与编辑、颜色线宽、图形、马赛克、序号、水印、放大镜、识别和输出等真实动作 |
 | 划词与剪贴板 | 保留选文、焦点和现有条目。用户没有请求时不抢前台、不改系统剪贴板 |
-| 设备电量 | 在「工具箱 → 设备电量」按需查看名称、类型和电量。含[多品牌外设适配](docs/progress.md#peripheral-battery-multibrand)和[读取器修复](docs/progress.md#peripheral-battery-repair)，实际支持范围取决于设备和驱动。 |
+| 设备电量 | 在「概览 → 设备电量」按需查看名称、类型、电量和上次读取时间。含[多品牌外设适配](docs/progress.md#peripheral-battery-multibrand)和[读取器修复](docs/progress.md#peripheral-battery-repair)，实际支持范围取决于设备和驱动。 |
 
 ## 现有版本
 
-- [Highlighter Native 0.9.3 安装包](dist/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。已核对 16 项包内文件，未签名。保存工作后可直接运行向导，手动选目录，点击「安装」会请求已安装的 Native 退出。旧版可能需要确认，实机效果待确认。
-- 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复或导入原版 ZIP。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
-- 本次安装包的主窗有 13 个一级入口，包含设备电量。独立 AI 对话页和独立翻译页继续排除。已接入页面仍有功能缺口，详见[交接文档](docs/handoff.md)。
+- [Highlighter Native 0.9.4 安装包](dist/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.4-x64.exe.sha256)。本地未签名。请先保存工作，向导允许手动选择目录。升级运行中的 0.9.3.8 至 0.9.3.21 时，向导会在请求退出前提醒保存。
+- 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复。可在「设置 → 数据与备份」预览未加密原版 ZIP 中的截图并选择导入。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
+- [主窗导航](apps/ui/src/home/navigation.rs)有 7 个主入口和 16 个设置入口。「工作区」包含快捷操作、截图历史、录屏，「工具」包含剪贴板历史、本地搜索，「概览」包含用量统计、设备电量。独立 AI 对话页和独立翻译页继续排除。
+- 「设置 → 快捷键」管理 [27 条命令](apps/host/src/home.rs)。新装默认不绑定本地搜索，旧版升级保留已有选择。Ctrl+K 可搜索，Shift+Enter 定位改键。Ctrl+Shift+F10 可退出全部贴图穿透。
 - 截图历史默认保留 200 张，图片及手动识别后的文字索引未加密。剪贴板文字和路径累计超过 1 MiB 后回退到 0.5.1 可能无法加载历史。
 - 新版录屏项目首次成功写入后使用 V2。降级前请先[导出旧版项目记录，另存视频和分轨](docs/progress.md#recording-rollback-c3)。含隔离条目的剪贴板历史也需要支持 V2 的版本读取。
 
 ### 历史版本
+
+- [Highlighter Native 0.9.3.21 安装包](dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。已核对 17 项包内文件，含 MITNC-1.1 许可及截图、划词工具栏文字优化。未签名。
 
 - [Highlighter Native 0.9.2 安装包](dist/Highlighter-Native-Setup-0.9.2-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.2-x64.exe.sha256)。截图悬停吸附、贴图缩放定位与重绘、剪贴板搜索框圆角和鼠标划词选区查找。
 
