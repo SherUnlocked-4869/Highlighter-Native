@@ -483,6 +483,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pdf.is_some() {
+            return self.pdf_panel(cx);
+        }
         if let Some(text) = self.sync_query.take() {
             input::sync_text(&self.query, &text, w, cx);
         }

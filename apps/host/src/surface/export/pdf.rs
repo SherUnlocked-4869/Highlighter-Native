@@ -1,7 +1,7 @@
 //! Stream RGB rows directly into each page. The two root objects and four
 //! offsets per page are the only PDF state kept across images.
 use super::*;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Seek, Write};
 
 struct Document<W> {
     out: W,
@@ -128,11 +128,11 @@ pub(super) fn encode(image: &Snapshot, out: impl Write + Seek) -> io::Result<()>
 
 pub(in crate::surface) fn history(
     items: &[gallery::Item],
+    failed_page: &mut Option<usize>,
     out: BufWriter<&fs::File>,
 ) -> io::Result<usize> {
     let mut doc = Document::new(out)?;
-    for item in items {
-        let mark = doc.out.stream_position()?;
+    for (index, item) in items.iter().enumerate() {
         let mut broken_image = false;
         let result = doc.page(item.width, item.height, true, |encoder| {
             let mut write_failed = false;
@@ -145,14 +145,9 @@ pub(in crate::surface) fn history(
             read
         });
         if broken_image {
-            // Undo a truncated or deleted capture, including its partially
-            // written compressed bytes. Output failures always abort the batch.
-            doc.out.flush()?;
-            doc.out.get_ref().set_len(mark)?;
-            doc.out.seek(SeekFrom::Start(mark))?;
-        } else {
-            result?;
+            *failed_page = Some(index);
         }
+        result?;
     }
     doc.finish()
 }

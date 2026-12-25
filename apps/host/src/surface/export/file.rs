@@ -134,6 +134,16 @@ pub(crate) fn write_to(
     path: PathBuf,
     encode: impl FnOnce(BufWriter<&fs::File>) -> std::io::Result<()>,
 ) -> Result<(), &'static str> {
+    publish(path, true, encode)
+}
+
+pub(in crate::surface) fn publish(
+    path: PathBuf,
+    replace: bool,
+    encode: impl FnOnce(BufWriter<&fs::File>) -> std::io::Result<()>,
+) -> Result<(), &'static str> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
     let parent = path.parent().ok_or("未选择保存位置")?;
     let temp = parent.join(format!(
         ".highlighter-{}-{}.tmp",
@@ -151,7 +161,17 @@ pub(crate) fn write_to(
     let output = BufWriter::with_capacity(65536, &file);
     let result = encode(output).and_then(|_| file.sync_all());
     drop(file);
-    if result.is_err() || fs::rename(&temp, &path).is_err() {
+    let published = result.is_ok()
+        && if replace {
+            fs::rename(&temp, &path).is_ok()
+        } else {
+            // A numbered sibling was never approved for overwrite. No
+            // check-then-rename race, even if another exporter won the name.
+            let utf16 =
+                |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+            unsafe { MoveFileW(utf16(&temp).as_ptr(), utf16(&path).as_ptr()) != 0 }
+        };
+    if !published {
         let _ = fs::remove_file(temp);
         return Err("保存失败，请检查文件占用和目录权限");
     }

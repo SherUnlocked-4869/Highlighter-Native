@@ -16,7 +16,7 @@ const BATCH_COUNT: usize = 6;
 // Keep batch output no larger than the previous single largest HD tile.
 const BATCH_BYTES: usize = 960 * 480 * 4;
 
-fn card_image((w, h, bytes): (u32, u32, Vec<u8>)) -> Option<image::RgbaImage> {
+pub(super) fn card_image((w, h, bytes): (u32, u32, Vec<u8>)) -> Option<image::RgbaImage> {
     // An overallocated file buffer can exceed the tile's share even when
     // every pixel fits. Release its spare capacity on the worker thread.
     image::RgbaImage::from_raw(w, h, bytes.into_boxed_slice().into_vec())

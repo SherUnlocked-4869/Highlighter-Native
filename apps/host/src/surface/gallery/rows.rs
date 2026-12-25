@@ -2,6 +2,22 @@
 //! Keep the decoder and one scratch row, even for a full-length scrolling capture.
 use super::*;
 impl Item {
+    pub(super) fn checked_png(&self) -> io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        let file = fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path("png")?)?;
+        if Identity::read(&file, false)? != (self.bytes, self.file) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(file)
+    }
+
     pub(in crate::surface) fn rgb_rows(
         &self,
         mut consume: impl FnMut(u32, &[u8]) -> io::Result<()>,
@@ -10,7 +26,7 @@ impl Item {
         if self.bytes > 140 * 1024 * 1024 || self.width > 262_144 {
             return Err(invalid());
         }
-        let file = fs::File::open(self.original().ok_or_else(invalid)?)?;
+        let file = self.checked_png()?;
         let mut png = png::Decoder::new_with_limits(
             io::BufReader::new(file),
             png::Limits {

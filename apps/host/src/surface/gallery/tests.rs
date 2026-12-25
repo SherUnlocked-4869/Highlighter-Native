@@ -432,3 +432,55 @@ fn session_bookmark_tracks_versions_and_rejects_replacement_roots() {
     assert_ne!(other.directory, next.directory);
     assert!(!other.items[0].matches_key(&key));
 }
+
+#[test]
+fn pdf_review_preserves_all_51_pages_and_protects_existing_volumes() {
+    let sample = Sample::new();
+    for n in 0..51 { sample.add(n); }
+    let items = live(&mut catalog::Catalog::default());
+    let path = sample.0.join("核对.pdf");
+    assert_eq!(pdf_batch::write(&path, &items).unwrap(), 51);
+    assert!(!path.exists());
+    for (i, count) in [(1,50), (2,1)] {
+        let data = fs::read(sample.0.join(format!("核对-{i:02}.pdf"))).unwrap();
+        assert!(String::from_utf8_lossy(&data).contains(&format!("/Count {count} /Kids")));
+        assert!(data.ends_with(b"%%EOF\n"));
+    }
+    let first = sample.0.join("核对-01.pdf");
+    fs::remove_file(&first).unwrap();
+    assert_eq!(pdf_batch::write(&path, &items).unwrap_err().written, 0);
+    assert!(!first.exists());
+    fs::remove_file(items[50].original().unwrap()).unwrap();
+    let stale = pdf_batch::write(&sample.0.join("stale.pdf"), &items).unwrap_err();
+    assert_eq!((stale.written, stale.invalid), (0, Some(50)));
+    assert!(!sample.0.join("stale-01.pdf").exists());
+}
+
+#[test]
+fn pdf_review_rejects_corrupt_and_replaced_sources_without_destroying_output() {
+    let sample = Sample::new();
+    let src = sample.add(1);
+    let items = live(&mut catalog::Catalog::default());
+    let path = sample.0.join("previous.pdf");
+    fs::write(&path, b"previous").unwrap();
+    fs::remove_file(&src).unwrap();
+    sample.add(1);
+    assert_eq!(pdf_batch::write(&path, &items).unwrap_err().invalid, Some(0));
+    fs::write(&src, vec![7; sample.1.len()]).unwrap();
+    let corrupt = live(&mut catalog::Catalog::default());
+    assert!(pdf_batch::write(&path, &corrupt).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"previous");
+}
+
+#[test]
+fn pdf_review_reports_completed_volume_when_next_page_is_corrupt() {
+    let sample = Sample::new();
+    for i in 0..51 { sample.add(i); }
+    let broken = sample.add(0);
+    fs::write(broken, vec![0; sample.1.len()]).unwrap();
+    let items = live(&mut catalog::Catalog::default());
+    let error = pdf_batch::write(&sample.0.join("split.pdf"), &items).unwrap_err();
+    assert_eq!((error.written, error.invalid), (50, Some(50)));
+    assert!(sample.0.join("split-01.pdf").exists());
+    assert!(!sample.0.join("split-02.pdf").exists());
+}

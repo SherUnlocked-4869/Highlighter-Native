@@ -15,6 +15,7 @@ use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod bookmark;
 mod index;
 mod peek;
+mod pdf;
 mod thumbnails;
 mod view;
 mod viewer;
@@ -80,6 +81,7 @@ pub(super) struct Gallery {
     focus: FocusHandle,
     target: Option<search::Highlight>,
     preview: Option<Preview>,
+    pdf: Option<pdf::Review>,
     viewer: viewer::Viewer,
     trail: motion::Trail,
     message: String,
@@ -219,6 +221,7 @@ impl Gallery {
             focus: cx.focus_handle(),
             target: None,
             preview: None,
+            pdf: None,
             viewer: Default::default(),
             trail: Default::default(),
             message: String::new(),
@@ -239,6 +242,10 @@ impl Gallery {
     }
 
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
+        if self.pdf.is_some() {
+            self.refresh_pending = true;
+            return;
+        }
         if self.loading || self.busy {
             return;
         }
@@ -397,6 +404,13 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf.is_some() {
+            if e.keystroke.key == "escape" {
+                self.leave_pdf(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.filters.is_open() {
             return;
         }
@@ -731,51 +745,6 @@ impl Gallery {
                     }
                     this.refresh(false, cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    fn export_pdf(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.busy || self.departing.is_some() || self.selected.is_empty() {
-            return;
-        }
-        let Some(owner) = handle(w).map(|hwnd| hwnd as isize) else {
-            return;
-        };
-        let items = self.picked();
-        let total = items.len();
-        self.busy = true;
-        self.message = "正在导出 PDF…".into();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { gallery::export_pdf(owner, items) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                this.message = match result {
-                    Ok(None) => String::new(),
-                    Ok(Some(n)) if n == total => platform_win::tr_format!(
-                        "已导出 {n} 页 PDF",
-                        "PDF pages exported · {n}",
-                        "已匯出 {n} 頁 PDF"
-                    ),
-                    Ok(Some(n)) => {
-                        let cap = if total > 50 {
-                            tr("，单次最多 50 页")
-                        } else {
-                            ""
-                        };
-                        platform_win::tr_format!(
-                            "已导出 {n} 页 PDF，{} 项未导出{cap}",
-                            "PDF pages exported · {n}. Skipped {}{cap}",
-                            "已匯出 {n} 頁 PDF，{} 項未匯出{cap}",
-                            total.saturating_sub(n)
-                        )
-                    }
-                    Err(error) => error.into(),
-                };
                 cx.notify();
             });
         })

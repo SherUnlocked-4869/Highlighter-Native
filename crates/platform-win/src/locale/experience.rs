@@ -26,6 +26,16 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "文档有未导出的修改。关闭会丢失这些修改。" => ("This document contains changes that have not been exported. Closing will discard them.", "文件有未匯出的修改。關閉會遺失這些修改。"),
         "请先完成编辑或等待保存，再重试安装更新" => ("Finish editing or wait for saves, then retry the update", "請先完成編輯或等待儲存，再重試安裝更新"),
         "请先完成编辑或等待保存，再重试数据操作" => ("Finish editing or wait for saves, then retry the data operation", "請先完成編輯或等待儲存，再重試資料操作"),
+        "有截图已变化、缺失或损坏，请核对页序" => ("Review missing, changed or damaged pages", "有截圖已變化、缺失或損壞，請核對頁序"),
+        "分卷文件名已存在或不可用，请另选名称" => ("Some volume names are unavailable. Choose another name.", "分卷檔名已存在或不可用，請另選名稱"),
+        "核对 PDF 页序" => ("Review PDF pages", "核對 PDF 頁序"),
+        "移除不可用项" => ("Remove unavailable pages", "移除不可用項目"),
+        "确认分卷导出" => ("Export volumes", "確認分卷匯出"),
+        "上一组" => ("Previous group", "上一組"),
+        "下一组" => ("Next group", "下一組"),
+        "超过 50 页将分卷，文件名会追加 -01、-02 等序号。分卷不会覆盖已有文件。" => ("Over 50 pages, files get -01, -02, etc. Existing volumes are never overwritten.", "超過 50 頁將分卷，檔名會加上 -01、-02 等序號。分卷不會覆蓋已有檔案。"),
+        "移除只影响本次 PDF，截图历史会保留。" => ("Removing pages here keeps the originals in history.", "移除只影響本次 PDF，截圖歷史會保留。"),
+        "缺失、变化或损坏" => ("Missing, changed or damaged", "缺失、變化或損壞"),
         _ => return None,
     })
 }
