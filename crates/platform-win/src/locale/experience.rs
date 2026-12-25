@@ -102,6 +102,17 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
             "Confirm to clear all unpinned items, including hidden results.",
             "再次確認將清空所有未置頂項目，包括篩選外記錄",
         ),
+        "按应用暂停自动划词" => (
+            "Pause automatic selection per app",
+            "按應用程式暫停自動劃詞",
+        ),
+        "暂停最近划词的应用" => ("Pause last selection app", "暫停最近劃詞的應用程式"),
+        "暂停当前应用" => ("Pause current app", "暫停目前應用程式"),
+        "请先选中文字，再从这里暂停" => (
+            "Select text first, then pause here",
+            "請先選取文字，再從這裡暫停",
+        ),
+        "恢复自动划词" => ("Resume automatic selection", "恢復自動劃詞"),
         _ => return None,
     })
 }

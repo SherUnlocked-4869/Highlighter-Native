@@ -11,6 +11,7 @@ pub(super) use keys::{handle as hotkey, recording, request as shortcut_request, 
 pub(super) mod gesture;
 pub(super) use focus::Foreground;
 pub(super) use gesture::{EVENT as GESTURE, handle as gesture_event};
+pub(super) mod pause;
 mod relay;
 pub(super) use relay::{ARRIVAL, RECEIPT, TRANSFER_TIMER, incoming, poll, send_image};
 pub(crate) use relay::{explain_clipboard, has_answer, restore_answer};
@@ -36,6 +37,20 @@ enum NextToolbar {
 }
 
 impl NextToolbar {
+    fn automatic_pid(&self) -> Option<u32> {
+        match self {
+            Self::Replace(target, _, Some(_)) => Some(target.pid),
+            _ => None,
+        }
+    }
+
+    fn cancel_automatic(&mut self, pid: u32, running: Option<u32>) {
+        if self.automatic_pid() == Some(pid) || (running == Some(pid) && matches!(self, Self::Idle))
+        {
+            *self = Self::Dismiss;
+        }
+    }
+
     fn hotkey(target: Option<Target>, now: Instant) -> Self {
         target.map_or(Self::Dismiss, |t| {
             Self::Replace(t, now + RESELECT_LIMIT, None)
@@ -61,6 +76,7 @@ impl NextToolbar {
 
 struct Toolbar {
     child: TimedChild,
+    automatic_pid: Option<u32>,
     window: usize,
     next: NextToolbar,
 }
@@ -107,11 +123,23 @@ pub(super) struct Tools {
     notice: Option<&'static str>,
     keys: keys::Keys,
     automatic: gesture::Automatic,
+    pauses: pause::Session,
     actions: ToolbarSettings,
     custom: Vec<(Tool, String, usize)>,
 }
 
 impl Tools {
+    fn cancel_automatic(&mut self, hwnd: HWND, pid: u32) {
+        self.automatic.cancel_process(hwnd, pid);
+        if let Some(bar) = &mut self.toolbar {
+            bar.next.cancel_automatic(pid, bar.automatic_pid);
+            if bar.automatic_pid == Some(pid) {
+                self.relay.cancel_toolbar();
+                bar.dismiss_if_ready();
+            }
+        }
+    }
+
     fn selection_enabled(&self) -> bool {
         (!self.actions.empty() || !self.custom.is_empty())
             && (self.automatic.active() || self.selection == Some(true))
@@ -435,6 +463,12 @@ fn request_selection(request: NextToolbar) {
         let Some(tools) = s.tools.as_mut() else {
             return;
         };
+        if request
+            .automatic_pid()
+            .is_some_and(|id| tools.pauses.blocked(id))
+        {
+            return;
+        }
         focus::cancel_lookup(tools, s.icon.hWnd);
         tools.relay.answers.cancel(s.icon.hWnd);
         if let Some(bar) = tools.toolbar.as_mut().filter(|bar| bar.child.running()) {
@@ -459,10 +493,15 @@ pub(super) fn toolbar_pending(pid: usize, mode: isize) -> bool {
                         && tools.toolbar.as_ref().is_some_and(|bar| {
                             bar.child.pid as usize == pid
                                 && matches!(bar.next, NextToolbar::Idle)
+                                && bar.automatic_pid.is_none_or(|id| {
+                                    tools.automatic.active() && !tools.pauses.blocked(id)
+                                })
                                 && match mode {
                                     0 => bar.window == 0,
+                                    selection::AUTO_READ => bar.automatic_pid.is_some(),
                                     selection::WINC_READ => {
-                                        tools.automatic.active() && crate::home::winc_ocr_allowed()
+                                        bar.automatic_pid.is_some()
+                                            && crate::home::winc_ocr_allowed()
                                     }
                                     _ => false,
                                 }
@@ -519,6 +558,9 @@ impl Tools {
         else {
             return;
         };
+        if gesture.is_some() && (!self.automatic.active() || self.pauses.blocked(target.pid)) {
+            return;
+        }
         let until = Instant::now() + TOOLBAR_LIMIT;
         let options = format!("--toolbar-actions:{}", self.actions.encode());
         let snapshot = target.session_args();
@@ -549,8 +591,12 @@ impl Tools {
         #[cfg(feature = "selection-timing")]
         if launched.is_ok() { trace.publish(); }
         self.notice = launched.is_err().then_some("无法启动划词工具栏");
+        if launched.is_ok() && self.automatic.enabled {
+            self.pauses.remember(target);
+        }
         self.toolbar = launched.ok().map(|child| Toolbar {
             child,
+            automatic_pid: gesture.is_some().then_some(target.pid),
             window: 0,
             next: NextToolbar::Idle,
         });

@@ -530,7 +530,9 @@ impl Selection {
             text,
         };
         selection
-            .unchanged(client, target, screen, || current(pipe))
+            .unchanged(client, target, screen, |mode| {
+                mode == platform_win::selection::WINC_READ && current(pipe)
+            })
             .then_some(selection)
     }
 
@@ -590,11 +592,13 @@ impl Selection {
                     Probe::Stop => Probe::Stop,
                 }
             },
-            pending,
+            &pending,
             || started.elapsed(),
             std::thread::sleep,
         )?;
-        Self::read_span(client, target, element, span, bounds)
+        Self::read_span(client, target, element, span, bounds, || {
+            gesture.is_none() || pending()
+        })
     }
 
     fn safe_focus(target: Target) -> bool {
@@ -610,6 +614,7 @@ impl Selection {
         target: Target,
         screen: Area,
         first: &Span,
+        permitted: impl Fn() -> bool,
     ) -> Option<Self> {
         unsafe {
             if !Self::safe_focus(target) {
@@ -636,7 +641,7 @@ impl Selection {
             {
                 return None;
             }
-            Self::read_span(client, target, element, span, bounds)
+            Self::read_span(client, target, element, span, bounds, permitted)
         }
     }
 
@@ -646,6 +651,7 @@ impl Selection {
         element: IUIAutomationElement,
         span: Span,
         bounds: Area,
+        permitted: impl Fn() -> bool,
     ) -> Option<Self> {
         unsafe {
             let text = guarded_text(
@@ -659,7 +665,7 @@ impl Selection {
                         .is_ok_and(|same| same.as_bool())
                         && target.accepts(Target::current())
                 },
-                || span.text(),
+                || permitted().then(|| span.text()).flatten(),
                 || {
                     non_password(&element)
                         && non_password(&span.provider)
@@ -740,7 +746,7 @@ impl Selection {
             text,
         };
         selection
-            .unchanged(client, next, screen, || false)
+            .unchanged(client, next, screen, |_| false)
             .then_some((selection, next))
     }
 
@@ -749,11 +755,14 @@ impl Selection {
         client: &IUIAutomation2,
         target: Target,
         screen: Area,
-        winc_allowed: impl Fn() -> bool,
+        permitted: impl Fn(isize) -> bool,
     ) -> bool {
+        let winc_allowed = || permitted(platform_win::selection::WINC_READ);
         match &self.source {
             Source::Direct(first) => self
-                .read_matching(client, target, screen, first)
+                .read_matching(client, target, screen, first, || {
+                    permitted(platform_win::selection::AUTO_READ)
+                })
                 .is_some_and(|now| self.text == now.text),
             Source::Optical(gesture, original) => {
                 winc::sample(

@@ -182,6 +182,9 @@ pub(super) fn read(
             return None;
         }
         let _mute = Muted(host);
+        if !live() {
+            return None;
+        }
         let mut ignored = 0;
         let sent = SendMessageTimeoutW(
             target.focus as HWND,
@@ -223,7 +226,7 @@ pub(super) fn read(
         }
         // Delayed rendering may change the sequence while our handle still
         // holds the lock. No other writer can have opened the clipboard here.
-        let text = selected(4096);
+        let text = live().then(|| selected(4096)).flatten();
         if GetClipboardOwner() != owner || GetOpenClipboardWindow() != host || EmptyClipboard() == 0
         {
             return None;

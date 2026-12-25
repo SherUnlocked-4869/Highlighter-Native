@@ -317,6 +317,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             "区域截图"
         });
         let pins = surface::through_pins(hwnd);
+        let pauses = tools::pause::snapshot();
         let valid = AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture.as_ptr()) != 0
             && surface::modes::append(m, game)
             && image_pin::file::append(m, game)
@@ -338,6 +339,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
             && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
+            && pauses.append(m)
             && match recording.phase {
                 crate::recording::PHASE_STARTING => {
                     AppendMenuW(m, MF_STRING, RECORDING_STOP_MENU, caption("取消录制").as_ptr()) != 0
@@ -439,6 +441,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             RECOVER_PINS => surface::recover_all(hwnd),
             RESTORE_ANSWER => tools::restore_answer(),
             STOP_PROXY => proxy::from_host(proxy::Action::Stop),
+            n if pauses.handles(n) => pauses.apply(hwnd, n),
             n if n >= surface::locate::FIRST => {
                 if let Some(&(id, pin, _, _)) = pins.get(n - surface::locate::FIRST) {
                     surface::recover_one(hwnd, pin, id);

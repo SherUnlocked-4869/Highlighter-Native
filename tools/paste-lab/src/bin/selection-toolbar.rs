@@ -327,9 +327,11 @@ fn run() -> Option<()> {
     if choice.action == Action::Close || (choice.action.uses_panel() && choice.private) {
         return None;
     }
-    let unchanged = selection.unchanged(&client, target, monitor, || {
-        pipe.as_ref()
-            .is_some_and(|p| source.pending(p, platform_win::selection::WINC_READ))
+    let unchanged = selection.unchanged(&client, target, monitor, |mode| {
+        if gesture.is_none() {
+            return mode == platform_win::selection::AUTO_READ;
+        }
+        pipe.as_ref().is_some_and(|p| source.pending(p, mode))
     });
     if bar::selection_screen(selection.bounds) != Some(monitor)
         || !bar.confirm(target, until, &source)

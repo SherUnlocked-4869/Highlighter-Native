@@ -209,6 +209,7 @@ fn intent_guard_cold_panel_drops_changed_expired_and_cancelled_selections() {
 #[derive(Default)]
 pub(super) struct Relay {
     incoming: Option<Receiver<Selection>>,
+    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) answers: answers::Answers,
     panel: Option<Link>,
     pending: Option<Pending>,
@@ -229,6 +230,9 @@ impl Relay {
     }
 
     pub(super) fn cancel_toolbar(&mut self) {
+        if let Some(flag) = self.cancelled.take() {
+            flag.store(true, Ordering::Release);
+        }
         self.incoming.take();
     }
 
@@ -248,6 +252,8 @@ impl Relay {
         })?;
         let running = Box::new(owner.running_check());
         let pid = owner.pid;
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = flag.clone();
         let (tx, rx) = sync_channel(1);
         thread::Builder::new()
             .name("selection-receipt".into())
@@ -262,7 +268,9 @@ impl Relay {
                         && crate::home::winc_ocr_allowed()
                         && target.is_winc_editor(),
                 };
-                if link.send_buttons(&custom, fallbacks).is_err() {
+                if cancelled.load(Ordering::Acquire)
+                    || link.send_buttons(&custom, fallbacks).is_err()
+                {
                     return;
                 }
                 if fallbacks.winc
@@ -284,7 +292,9 @@ impl Relay {
                         .serve_selection_source(|range| {
                             let (next, text) =
                                 compatibility::read(host as HWND, target, range, || {
-                                    Instant::now() < until && (running)()
+                                    !cancelled.load(Ordering::Acquire)
+                                        && Instant::now() < until
+                                        && (running)()
                                 })?;
                             target = next;
                             Some((next.sequence, text))
@@ -324,6 +334,7 @@ impl Relay {
                     let _ = link.respond(ack);
                 }
             })?;
+        self.cancelled = Some(flag);
         self.incoming = Some(rx);
         Ok(owner)
     }

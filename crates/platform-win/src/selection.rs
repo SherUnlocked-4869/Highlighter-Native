@@ -15,6 +15,7 @@ pub const DISMISS_TOOLBAR: u32 = WM_APP + 47;
 // A slow reader may not have created an HWND to dismiss yet.
 pub const TOOLBAR_PENDING: u32 = WM_APP + 143;
 pub const WINC_READ: isize = 1;
+pub const AUTO_READ: isize = 2;
 
 // A hint for gesture timing and initial web focus discovery only. The
 // foreground, process, control, selection and gesture still need validation.

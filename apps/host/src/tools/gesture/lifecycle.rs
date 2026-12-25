@@ -129,6 +129,9 @@ pub(crate) fn system(hwnd: HWND, msg: u32, wp: usize) {
         let Some(tools) = state.tools.as_mut() else {
             return;
         };
+        if msg == WM_WTSSESSION_CHANGE && matches!(wp, 5 | 6) {
+            tools.pauses = Default::default();
+        }
         let auto = &mut tools.automatic;
         if !auto.enabled {
             return;
@@ -143,7 +146,7 @@ pub(crate) fn system(hwnd: HWND, msg: u32, wp: usize) {
                 }
                 return;
             }
-            (WM_WTSSESSION_CHANGE, 7) => auto.blocked |= LOCKED,
+            (WM_WTSSESSION_CHANGE, 6 | 7) => auto.blocked |= LOCKED,
             (WM_WTSSESSION_CHANGE, 5 | 8) => auto.blocked &= !LOCKED,
             (WM_POWERBROADCAST, PBT_APMSUSPEND) => auto.blocked |= SUSPENDED,
             (

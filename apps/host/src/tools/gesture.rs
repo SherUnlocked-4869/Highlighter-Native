@@ -210,6 +210,18 @@ unsafe extern "system" fn mouse(code: i32, wp: usize, lp: isize) -> isize {
     }
 }
 
+impl Automatic {
+    pub(super) fn cancel_process(&mut self, hwnd: HWND, pid: u32) {
+        if let Some(monitor) = &mut self.monitor
+            && monitor.selection.take_if(|s| s.target.pid == pid).is_some()
+        {
+            unsafe {
+                KillTimer(hwnd, TIMER);
+            }
+        }
+    }
+}
+
 pub(crate) fn handle(hwnd: HWND) {
     let inbox = STATE.with(|state| {
         state
@@ -255,6 +267,7 @@ pub(crate) fn handle(hwnd: HWND) {
             && time.elapsed() < Duration::from_millis(450)
             && let Some(target) = Target::current()
             && target.window == window as usize
+            && !tools.pauses.blocked(target.pid)
             && !tools
                 .clipboard
                 .as_ref()
