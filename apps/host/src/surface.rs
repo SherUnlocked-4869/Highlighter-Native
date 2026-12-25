@@ -2039,7 +2039,7 @@ fn pin_pixels(
     width: i32,
     height: i32,
     pixels: &[u8],
-    long: Option<(Area, bool)>,
+    long: Option<(Area, bool, bool)>,
     translate: bool,
 ) -> bool {
     let mut info = MONITORINFO {
@@ -2047,7 +2047,7 @@ fn pin_pixels(
         ..Default::default()
     };
     unsafe {
-        let monitor = if let Some((a, _)) = long {
+        let monitor = if let Some((a, _, _)) = long {
             MonitorFromPoint(
                 POINT {
                     x: a.x + a.w / 2,
@@ -2075,7 +2075,8 @@ fn pin_pixels(
     canvas.pinned = true;
     canvas.editing = true;
     canvas.editor.skip_history = translate;
-    if let Some((anchor, horizontal)) = long {
+    if let Some((anchor, horizontal, skip)) = long {
+        canvas.editor.skip_history = skip;
         long_view::place(&mut canvas, anchor, info.rcWork, horizontal, panel);
     } else {
         canvas.screen = canvas.zoom.fit_image(source, info.rcWork);

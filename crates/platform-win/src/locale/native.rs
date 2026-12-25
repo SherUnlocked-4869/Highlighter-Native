@@ -141,7 +141,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "本次不存历史" => ("Skip history", "本次不存歷史"),
         "历史已关闭，勾选可跳过复制后自动保存" => ("History is off. Select to skip autosave on copy.", "歷史已關閉，勾選可略過複製後自動儲存"),
         "本次截图不写入历史、修订或缩略图，只对这次截图有效，不改变设置" => ("Skip history, revisions and thumbnails for this capture only. Your settings stay unchanged.", "本次截圖不寫入歷史、修訂或縮圖，只對這次截圖有效，不變更設定"),
-        "本次不写入截图历史、修订和缩略图，复制时的自动保存也会跳过。复制仍会进入 Windows 剪贴板，系统和其他工具可能保留副本。长截图与区域录制不受此开关影响。" => ("Skip history, revisions, thumbnails and autosave on copy. Windows and other tools may keep clipboard copies. Scrolling captures and region recordings are unaffected.", "本次不寫入截圖歷史、修訂和縮圖，複製時也會略過自動儲存。複製仍會進入 Windows 剪貼簿，系統和其他工具可能保留副本。長截圖與區域錄製不受此開關影響。"),
+        "本次不写入截图历史、修订和缩略图，复制时的自动保存也会跳过。复制仍会进入 Windows 剪贴板，系统和其他工具可能保留副本。长截图会沿用此选择。区域录制单独保存。" => ("Skip history, revisions, thumbnails and autosave on copy. Windows and other tools may keep clipboard copies. Scrolling captures inherit this choice. Region recordings are saved separately.", "本次不寫入截圖歷史、修訂和縮圖，複製時也會略過自動儲存。複製仍會進入 Windows 剪貼簿，系統和其他工具可能保留副本。長截圖會沿用此選擇。區域錄製單獨儲存。"),
         "重新标注" => ("Annotate again", "重新標註"),
         "复制原图\tCtrl+C" => ("Copy original\tCtrl+C", "複製原圖\tCtrl+C"),
         "复制图片\tCtrl+C" => ("Copy image\tCtrl+C", "複製圖片\tCtrl+C"),

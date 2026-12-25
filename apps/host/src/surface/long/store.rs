@@ -108,6 +108,9 @@ pub(super) struct Roll {
     thumb_rows: usize,
 }
 
+fn archive_requested(skip_history: bool, global: bool) -> bool {
+    !skip_history && global
+}
 impl Roll {
     pub(super) fn len(&self) -> usize {
         self.length
@@ -310,7 +313,7 @@ impl Roll {
         Ok(out)
     }
 
-    pub(super) fn save(&self, path: Option<PathBuf>) -> Result<(), &'static str> {
+    pub(super) fn save(&self, path: Option<PathBuf>, skip_history: bool) -> Result<(), &'static str> {
         let (w, h) = self.size();
         if w == 0 || h == 0 {
             return Err("没有可保存的画面");
@@ -318,7 +321,7 @@ impl Roll {
         self.source.read(|bytes| {
             // Use the exact trimmed scanlines during the first encode. The
             // live stitch preview has already discarded most of the detail.
-            let history = gallery::enabled();
+            let history = archive_requested(skip_history, gallery::enabled());
             let mut thumbnail =
                 (history && w * h <= 33_554_432).then(|| gallery::ThumbnailBuilder::new(w, h));
             let encode = |output: io::BufWriter<&File>,
@@ -361,6 +364,14 @@ impl Roll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_capture_can_only_restrict_history() {
+        assert!(archive_requested(false, true));
+        assert!(!archive_requested(true, true));
+        assert!(!archive_requested(false, false));
+        assert!(!archive_requested(true, false));
+    }
 
     #[test]
     fn history_uses_trimmed_strips_on_both_axes() {

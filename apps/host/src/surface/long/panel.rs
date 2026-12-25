@@ -23,9 +23,10 @@ const fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     }
 }
 const FRAME: RECT = rect(8, 8, 404, 554);
-const BUTTONS: [(Button, RECT); 10] = [
+const BUTTONS: [(Button, RECT); 11] = [
     (Button::Close, rect(371, 16, 30, 30)),
-    (Button::Drag, rect(9, 9, 402, 44)),
+    (Button::SkipHistory, rect(210, 16, 152, 30)),
+    (Button::Drag, rect(9, 9, 196, 44)),
     (Button::Vertical, rect(24, 388, 122, 32)),
     (Button::Horizontal, rect(149, 388, 122, 32)),
     (Button::Adjust, rect(274, 388, 122, 32)),
@@ -161,6 +162,11 @@ fn tooltips(hwnd: HWND, s: &State) {
         for (index, (button, bounds)) in BUTTONS.into_iter().enumerate() {
             let text = match button {
                 Button::Close => pick(w!("取消长截图"), w!("Cancel scrolling capture"), w!("取消長截圖")),
+                Button::SkipHistory => pick(
+                    w!("跳过本次长图的截图历史与缩略图。手动保存仍会写入文件"),
+                    w!("Skip history and thumbnail for this capture. Manual saves still write the file."),
+                    w!("略過本次長圖的截圖歷史與縮圖。手動儲存仍會寫入檔案"),
+                ),
                 Button::Vertical => pick(w!("纵向拼接"), w!("Stitch vertically"), w!("縱向拼接")),
                 Button::Horizontal => pick(w!("横向拼接"), w!("Stitch horizontally"), w!("橫向拼接")),
                 Button::Adjust => pick(w!("调整截图区域"), w!("Adjust capture region"), w!("調整截圖區域")),
@@ -486,6 +492,8 @@ impl Paint {
         let label = match b {
             Drag => return,
             Close => "",
+            SkipHistory if s.skip_history => pick("✓ 本次不存历史", "✓ Skip history", "✓ 本次不存歷史"),
+            SkipHistory => pick("□ 本次不存历史", "□ Skip history", "□ 本次不存歷史"),
             Vertical => "纵向",
             Horizontal => "横向",
             Adjust if s.adjusting => "完成",
@@ -499,6 +507,7 @@ impl Paint {
             Copy => "复制",
         };
         let active = match b {
+            SkipHistory => s.skip_history,
             Vertical => !s.horizontal,
             Horizontal => s.horizontal,
             Adjust => s.adjusting,
@@ -556,7 +565,7 @@ impl Paint {
         let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         match b {
             Close => self.icon(b, cx, cy, foreground),
-            Toggle => self.font(1, || self.label(r, label, foreground, DT_CENTER)),
+            Toggle | SkipHistory => self.font(1, || self.label(r, label, foreground, DT_CENTER)),
             _ if platform_win::locale::current() == platform_win::locale::Language::English => {
                 let width = (r.right - r.left - 29).min(tr(label).len() as i32 * 8 + 10);
                 let left = cx - (width + 18) / 2;
@@ -644,7 +653,7 @@ impl Paint {
             if s.running { 0x34c759 } else { 0x8e8e93 },
         );
         self.font(0, || {
-            self.label(rect(41, 9, 320, 43), "长截图", 0xf5f5f5, DT_LEFT)
+            self.label(rect(41, 9, 162, 43), "长截图", 0xf5f5f5, DT_LEFT)
         });
         self.surface(rect(21, 385, 378, 38), 10, EDIT);
         self.font(2, || {

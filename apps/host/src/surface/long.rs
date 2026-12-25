@@ -19,6 +19,7 @@ const CLASS_NAME: *const u16 = w!("Highlighter.Native.LongCapture");
 enum Button {
     Close,
     Drag,
+    SkipHistory,
     Vertical,
     Horizontal,
     Adjust,
@@ -40,6 +41,7 @@ struct State {
     link: worker::Link,
     running: bool,
     horizontal: bool,
+    skip_history: bool,
     adjusting: bool,
     busy: bool,
     sampling: bool,
@@ -63,6 +65,7 @@ impl State {
         match b {
             Button::Drag | Button::Close => true,
             _ if self.busy => false,
+            Button::SkipHistory => true,
             Button::Vertical | Button::Horizontal => {
                 self.count == 0 && !self.running && !self.sampling
             }
@@ -206,6 +209,9 @@ fn act(hwnd: HWND, b: Button) {
             }
             return;
         }
+        Button::SkipHistory => {
+            change(hwnd, |s| s.skip_history = !s.skip_history);
+        }
         Button::Vertical | Button::Horizontal => {
             change(hwnd, |s| s.horizontal = b == Button::Horizontal);
         }
@@ -281,7 +287,7 @@ fn act(hwnd: HWND, b: Button) {
                 None
             };
             change(hwnd, |s| {
-                s.request(Request::Export(b, values, path));
+                s.request(Request::Export(b, values, path, s.skip_history));
             });
         }
     }
@@ -358,12 +364,12 @@ fn ready(hwnd: HWND) {
             }
             return;
         }
-        Reply::Output(action, w, h, bytes) => {
+        Reply::Output(action, w, h, bytes, skip_history) => {
             let result = if action == Button::Pin {
                 let owner = crate::STATE.with_borrow(|s| s.icon.hWnd);
                 let origin =
                     change(hwnd, |s| (s.overlay, s.horizontal)).and_then(|(window, horizontal)| {
-                        overlay::area(window).map(|a| (a, horizontal))
+                        overlay::area(window).map(|a| (a, horizontal, skip_history))
                     });
                 origin
                     .is_some_and(|origin| {
@@ -376,7 +382,7 @@ fn ready(hwnd: HWND) {
                 prior.ok_or("复制已取消").and_then(|before| {
                     dib::Packed::from_top_down(w, h, &bytes)
                         .ok_or("无法分配图片内存")?
-                        .publish(hwnd, before, false)
+                        .publish(hwnd, before, skip_history)
                 })
             };
             if let Err(e) = result {
@@ -385,9 +391,10 @@ fn ready(hwnd: HWND) {
                     s.status = e.into();
                 });
             } else {
-                // Long capture starts a distinct session, governed by the global switch.
-                gallery::Frame::Bytes(w as u32, h as u32, bytes, true)
-                    .submit(gallery::Source::Long);
+                if !skip_history {
+                    gallery::Frame::Bytes(w as u32, h as u32, bytes, true)
+                        .submit(gallery::Source::Long);
+                }
                 unsafe {
                     DestroyWindow(hwnd);
                 }
@@ -551,7 +558,7 @@ pub(crate) fn activate() -> bool {
     true
 }
 
-fn open(area: Area, source: HWND) -> Result<(), &'static str> {
+fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str> {
     if area.w < 80 || area.h < 80 {
         return Err("长截图选区至少需要 80 × 80 像素");
     }
@@ -624,6 +631,7 @@ fn open(area: Area, source: HWND) -> Result<(), &'static str> {
                 overlay,
                 link,
                 running: false,
+                skip_history,
                 horizontal: crate::preferences::get("LongCaptureHorizontal") == Some(1),
                 adjusting: false,
                 busy: false,
@@ -656,12 +664,12 @@ pub(super) fn start(hwnd: HWND) {
     if activate() {
         return;
     }
-    let Some((area, marked)) = CANVASES.with_borrow(|all| {
+    let Some((area, marked, skip_history)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let mut a = c.selection;
         a.x += c.screen.x;
         a.y += c.screen.y;
-        Some((a, c.editor.marked()))
+        Some((a, c.editor.marked(), c.editor.skip_history))
     }) else {
         return;
     };
@@ -677,7 +685,7 @@ pub(super) fn start(hwnd: HWND) {
     {
         return;
     }
-    if let Err(e) = open(area, hwnd) {
+    if let Err(e) = open(area, hwnd, skip_history) {
         update(hwnd, |c| c.editor.status = Some(e));
         unsafe {
             InvalidateRect(hwnd, null_mut(), 0);

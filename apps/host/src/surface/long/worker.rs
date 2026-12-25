@@ -13,7 +13,7 @@ pub(super) enum Request {
     Capture(Area, bool),
     Release,
     Trim([usize; 2]),
-    Export(Button, [usize; 2], Option<PathBuf>),
+    Export(Button, [usize; 2], Option<PathBuf>, bool),
 }
 pub(super) enum Reply {
     Update {
@@ -25,7 +25,7 @@ pub(super) enum Reply {
         confidence: u8,
         delay: Option<u32>,
     },
-    Output(Button, usize, usize, Vec<u8>),
+    Output(Button, usize, usize, Vec<u8>, bool),
     Saved,
     Error(&'static str),
 }
@@ -182,17 +182,17 @@ impl Session {
                     delay: None,
                 })
             }
-            Request::Export(action, values, path) => {
+            Request::Export(action, values, path, skip_history) => {
                 self.roll.trim(values)?;
                 if matches!(action, Button::Save | Button::Fast) {
-                    self.roll.save(path)?;
+                    self.roll.save(path, skip_history)?;
                     return Ok(Reply::Saved);
                 }
                 let (w, h) = self.roll.size();
                 if action == Button::Pin && w * h > 33_554_432 {
                     return Err("图片过大，无法贴图，请保存为文件");
                 }
-                Ok(Reply::Output(action, w, h, self.roll.pixels()?))
+                Ok(Reply::Output(action, w, h, self.roll.pixels()?, skip_history))
             }
         }
     }
