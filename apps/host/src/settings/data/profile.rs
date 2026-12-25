@@ -26,6 +26,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         "SelectionClipboardFallback",
         "ScreenshotHistory",
         "ScreenshotHistoryLimit",
+        "ScreenshotHistoryAlertMiB",
         "CaptureOutputStylePreset",
         "LongCaptureHorizontal",
         "AfterOcr",

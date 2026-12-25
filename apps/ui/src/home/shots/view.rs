@@ -483,6 +483,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.cleanup.is_some() {
+            return self.cleanup_panel(cx);
+        }
         if self.pdf.is_some() {
             return self.pdf_panel(cx);
         }
@@ -556,6 +559,12 @@ impl Render for Gallery {
                         self.items.len(),
                         bytes as f64 / 1048576.
                     ))),
+            )
+            .child(
+                button("gallery-capacity", "空间管理").on_click(cx.listener(|this,_,_,cx| {
+                    this.space_options = !this.space_options;
+                    cx.notify();
+                })),
             )
             .child(
                 button("refresh-gallery", "刷新").on_click(cx.listener(|this, _, _, cx| {
@@ -714,6 +723,7 @@ impl Render for Gallery {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .child(stats)
+            .children(self.capacity_options(bytes, cx))
             .child(filters)
             .when_some(self.index.progress(&self.items), |v, (label, action)| {
                 v.child(

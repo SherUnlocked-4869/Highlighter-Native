@@ -484,3 +484,43 @@ fn pdf_review_reports_completed_volume_when_next_page_is_corrupt() {
     assert!(sample.0.join("split-01.pdf").exists());
     assert!(!sample.0.join("split-02.pdf").exists());
 }
+
+#[test]
+fn cleanup_estimates_whole_documents_protects_open_base_and_checks_again_on_commit() {
+    let sample = Sample::new();
+    let first = sample.add(0);
+    sample.add(1);
+    sample.add(2);
+    let mut home = catalog::Catalog::default();
+    let rows = live(&mut home);
+    let input = EditInput::prepare(rows.last().unwrap(), |_| Ok(vec![1,2,3,255])).unwrap();
+    let edit = Edit::open(&input.identity, &[], 1, 1, std::ptr::null_mut(), 0).unwrap();
+    fs::write(version(&first,2), &sample.1).unwrap();
+    let list = home.listing(directory(false).unwrap(),true).unwrap();
+    let id = list.directory.unwrap();
+    let all = list.items;
+    let protected = Cleanup::preview(id.clone(),all.clone(),None).unwrap();
+    assert_eq!(protected.blocked(),1);
+    assert_eq!(protected.versions(),2);
+    assert_eq!(protected.bytes(),2*sample.1.len() as u64);
+    assert!(!all.last().unwrap().remove());
+    drop(edit);
+    let oldest = Cleanup::preview(id.clone(),all.clone(),Some(1)).unwrap();
+    assert_eq!(oldest.items().len(),1);
+    assert_eq!(oldest.versions(),2);
+    assert_eq!(oldest.bytes(),2*sample.1.len() as u64);
+    let late = Edit::open(&input.identity, &[], 1, 1, std::ptr::null_mut(), 0).unwrap();
+    assert!(oldest.clone().remove().is_empty());
+    drop(late);
+    fs::write(version(&first,3), &sample.1).unwrap();
+    assert!(oldest.remove().is_empty());
+    assert_eq!(live(&mut home).len(),3);
+    let latest = live(&mut home);
+    let wrong = DirectoryId {index: id.index.wrapping_add(1), ..id.clone()};
+    assert!(Cleanup::preview(wrong, latest.clone(),None).is_err());
+    let approved = Cleanup::preview(id,latest,Some(1)).unwrap();
+    assert_eq!(approved.versions(),3);
+    assert_eq!(approved.remove().len(),1);
+    assert_eq!(live(&mut home).len(),2);
+    assert!(!first.exists() && !version(&first,2).exists() && !version(&first,3).exists());
+}

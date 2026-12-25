@@ -249,27 +249,31 @@ impl Item {
         }
     }
 
-    pub fn remove(&self) -> bool {
-        let Some((head, _)) = self.claim(true) else {
-            return false;
-        };
+    fn removal_handles(&self) -> Option<Vec<(&Self, fs::File)>> {
+        let (head, _) = self.claim(true)?;
         // Claim every file in the confirmed snapshot before removing any.
         // Delete by handle; a same-name replacement must never be targeted.
-        let Some(mut previous) = self
+        let mut previous = self
             .previous
             .iter()
             .rev()
             .map(|i| i.lock_png(true).map(|file| (i, file)))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return false;
-        };
+            .collect::<Option<Vec<_>>>()?;
         if self.previous.first().unwrap_or(self).version > 1
             && !matches!(stamp(&self.folder.path.join(self.document_id()).with_extension("png")), Err(e) if e.kind() == io::ErrorKind::NotFound)
         {
-            return false;
+            return None;
         }
         previous.push((self, head));
+        Some(previous)
+    }
+
+    pub(super) fn available_for_cleanup(&self) -> bool {
+        self.removal_handles().is_some()
+    }
+
+    pub fn remove(&self) -> bool {
+        let Some(previous) = self.removal_handles() else { return false };
         let Ok(_guard) = cache::purge(
             &self.folder.path,
             &self.folder.prefix,
@@ -452,6 +456,9 @@ fn remove_sides(path: &Path) {
 pub(crate) struct Edit {
     current: Arc<Mutex<Head>>,
     anchor: Arc<Item>,
+    // Hold the immutable base without FILE_SHARE_DELETE. A bulk cleanup
+    // in the home process must claim the whole document or skip it.
+    _base_lock: Arc<fs::File>,
     pixels: [u8; 32],
     pub(crate) output: (u32, u32),
     // A flattened copy's canvas still has the original layers until closed.
@@ -522,6 +529,7 @@ impl Edit {
                 committed: 0,
                 layers: digest,
             })),
+            _base_lock: Arc::new(anchor.lock_png(false)?),
             anchor: Arc::new(anchor),
             pixels: identity[2 * ITEM_ID..IDENTITY - 4].try_into().ok()?,
             panel: panel as usize,
@@ -653,6 +661,7 @@ impl Revision {
                 committed: self.order,
                 layers: digest,
             })),
+            _base_lock: Arc::new(_copy),
             anchor: Arc::new(item),
             output: (w, h),
             flat_only: self.edit.flat_only

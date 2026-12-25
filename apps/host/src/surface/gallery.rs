@@ -4,6 +4,8 @@
 use super::{Snapshot, dib, export, save};
 use crate::preferences;
 mod cache;
+mod capacity;
+pub use capacity::{Cleanup, capacity_mib, set_capacity_mib, CAPACITIES};
 mod catalog;
 mod change;
 mod copy;

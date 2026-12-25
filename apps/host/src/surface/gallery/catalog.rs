@@ -89,7 +89,8 @@ impl Catalog {
             let Some((key, item)) = view
                 .items
                 .iter()
-                .find(|(key, _)| key.as_str() != id && protect != Some(key.as_str()))
+                .find(|(key, item)| key.as_str() != id && protect != Some(key.as_str())
+                    && item.available_for_cleanup())
             else {
                 break;
             };

@@ -13,6 +13,7 @@ use std::{
 };
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod bookmark;
+mod capacity;
 mod index;
 mod peek;
 mod pdf;
@@ -26,6 +27,7 @@ type Field = Entity<input::TextInput>;
 enum Removal {
     Items(Vec<Item>),
     History,
+    Capacity(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,9 @@ pub(super) struct Gallery {
     target: Option<search::Highlight>,
     preview: Option<Preview>,
     pdf: Option<pdf::Review>,
+    limit_mib: u32,
+    space_options: bool,
+    cleanup: Option<capacity::Review>,
     viewer: viewer::Viewer,
     trail: motion::Trail,
     message: String,
@@ -222,6 +227,9 @@ impl Gallery {
             target: None,
             preview: None,
             pdf: None,
+            limit_mib: gallery::capacity_mib(),
+            space_options: false,
+            cleanup: None,
             viewer: Default::default(),
             trail: Default::default(),
             message: String::new(),
@@ -242,7 +250,7 @@ impl Gallery {
     }
 
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
-        if self.pdf.is_some() {
+        if self.pdf.is_some() || self.cleanup.is_some() {
             self.refresh_pending = true;
             return;
         }
@@ -404,6 +412,14 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cleanup.is_some() {
+            if e.keystroke.key == "escape" && !self.busy {
+                self.cleanup = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         if self.pdf.is_some() {
             if e.keystroke.key == "escape" {
                 self.leave_pdf(cx);
@@ -667,89 +683,6 @@ impl Gallery {
             false
         });
         self.filter_items(false);
-    }
-    fn remove(&mut self, scope: Removal, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.loading {
-            return;
-        }
-        // Freeze the exact documents counted in the prompt. Do not re-list
-        // after confirmation or apply a filter to the full-history action.
-        let (items, clear_history) = match scope {
-            Removal::History => (self.items.clone(), true),
-            Removal::Items(items) => (items, false),
-        };
-        if items.is_empty() { return; }
-        let total = items.len();
-        let single = (!clear_history && total == 1).then(|| items[0].thumbnail_token());
-        let question = if clear_history {
-            platform_win::tr_format!(
-                "确定清空全部 {} 条截图历史？包括筛选和分页未显示的记录。",
-                "Clear all {} captures, including those hidden by filters or pagination?",
-                "確定清空全部 {} 筆截圖歷史？包括篩選和分頁未顯示的記錄。",
-                items.len()
-            )
-        } else {
-            platform_win::tr_format!(
-                "确定删除 {} 条截图历史？",
-                "Delete {} captures?",
-                "確定刪除 {} 筆截圖歷史？",
-                items.len()
-            )
-        };
-        self.thumbs.pause();
-        let answer = w.prompt(
-            gpui::PromptLevel::Warning,
-            &question,
-            Some(tr(
-                "原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。",
-            )),
-            &[tr("删除"), tr("取消")],
-            cx,
-        );
-        self.busy = true;
-        cx.spawn(async move |this, cx| {
-            let yes = matches!(answer.await, Ok(0));
-            let removed = if yes && this.upgrade().is_some() {
-                cx.background_spawn(async move {
-                    items.iter()
-                        .filter(|i| i.remove())
-                        .map(Item::thumbnail_token)
-                        .collect::<HashSet<_>>()
-                })
-                .await
-            } else {
-                HashSet::new()
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                if yes {
-                    let failed = total - removed.len();
-                    this.message = if failed == 0 {
-                        if !cx.reduce_motion() && let Some(token) = single
-                            && this.shown().iter().any(|&i| this.items[i].thumbnail_token() == token)
-                        {
-                            this.departing = Some((token, std::time::Instant::now()));
-                        }
-                        "已删除".into()
-                    } else {
-                        platform_win::tr_format!(
-                            "{failed} 条未能删除",
-                            "Failed to delete {failed}",
-                            "{failed} 筆未能刪除"
-                        )
-                    };
-                    // A single fading card keeps its existing tile until the
-                    // layout switches. It cannot start another thumbnail read.
-                    if this.departing.is_none() && !removed.is_empty() {
-                        this.forget_removed(&removed, cx);
-                    }
-                    this.refresh(false, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
     fn export(&mut self, cx: &mut Context<Self>) {
         let items = self.picked();

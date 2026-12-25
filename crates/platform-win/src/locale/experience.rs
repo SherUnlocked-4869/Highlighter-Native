@@ -46,6 +46,17 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "已取消区域录制准备，选区保留" => ("Recording preparation cancelled. Selection kept.", "已取消區域錄製準備，選區保留"),
         "无法检查录制环境，请重试" => ("Could not check recorder. Try again.", "無法檢查錄製環境，請重試"),
         "正在结束上次录制检查，请稍后重试" => ("Previous check is stopping. Try again shortly.", "正在結束上次錄製檢查，請稍後重試"),
+        "容量提醒" => ("Capacity alert", "容量提醒"),
+        "清理预览" => ("Review cleanup", "清理預覽"),
+        "空间管理" => ("Storage", "空間管理"),
+        "无法保存容量提醒设置" => ("Could not save storage alert settings", "無法儲存容量提醒設定"),
+        "预览清理最旧记录" => ("Review oldest captures", "預覽清理最舊記錄"),
+        "按各版 PNG 估算，不含缓存。容量提醒不会自动删除记录。" => ("Based on PNG versions, excluding caches. Alerts never remove captures.", "依各版 PNG 估算，不含快取。容量提醒不會自動刪除記錄。"),
+        "正在核对记录和版本…" => ("Checking captures and versions…", "正在核對記錄和版本…"),
+        "所选记录正在编辑、已变化或无法操作，请关闭编辑器并刷新。" => ("Selected captures are in use, changed or unavailable. Close editors and refresh.", "所選記錄正在編輯、已變化或無法操作，請關閉編輯器並重新整理。"),
+        "确认删除清单内的全部版本？" => ("Delete all versions in this list?", "確認刪除清單內的所有版本？"),
+        "仅删除以下记录及其全部版本、标签和文字索引。保留手动保存的文件。" => ("Only listed captures, their versions, tags and text indexes will be removed. Manually saved files are kept.", "僅刪除下列記錄及其所有版本、標籤和文字索引。保留手動儲存的檔案。"),
+        "清理中断，部分记录可能正在编辑或已变化。请刷新核对。" => ("Cleanup stopped. Some items changed or are being edited. Refresh to review.", "清理中斷，部分記錄可能正在編輯或已變化。請重新整理核對。"),
         _ => return None,
     })
 }
