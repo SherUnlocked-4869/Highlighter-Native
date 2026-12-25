@@ -49,7 +49,7 @@ fn default_chord(i: usize) -> u32 {
 pub(super) struct Keys {
     values: [u32; N],
     registered: [bool; N],
-    failed_save: bool,
+    failed_save: [bool; N],
     recording: bool,
 }
 fn name(i: usize) -> String {
@@ -60,7 +60,10 @@ impl Keys {
     fn answer(&self, index: usize, game_mode: bool) -> usize {
         let key = self.values[index];
         let conflict = key != 0 && !self.registered[index] && !game_mode;
-        key as usize | ((conflict as usize) << 32) | (1 << 33) | ((self.failed_save as usize) << 34)
+        key as usize
+            | ((conflict as usize) << 32)
+            | (1 << 33)
+            | ((self.failed_save[index] as usize) << 34)
     }
 
     fn state(&self, i: usize) -> Option<bool> {
@@ -88,6 +91,38 @@ impl Keys {
             };
         }
     }
+    // Register first, persist last. Never write the failed chord. While a key
+    // is being recorded the UI has temporarily suspended all registrations.
+    fn replace(
+        &mut self,
+        i: usize,
+        code: u32,
+        mut release: impl FnMut(&mut Self) -> bool,
+        mut register: impl FnMut(&mut Self),
+        persist: impl FnOnce(u32) -> bool,
+    ) -> Option<&'static str> {
+        let old = self.values[i];
+        if code != old && !release(self) {
+            return Some("无法释放原快捷键");
+        }
+        self.values[i] = code;
+        if code != 0 && !self.registered[i] {
+            register(self);
+            if !self.registered[i] {
+                self.values[i] = old;
+                if old != 0 && code != old {
+                    register(self);
+                }
+                return Some(if old != 0 && !self.registered[i] {
+                    "原快捷键无法恢复，请重新录入"
+                } else {
+                    "新快捷键不可用，已保留原设置"
+                });
+            }
+        }
+        self.failed_save[i] = !persist(code);
+        self.failed_save[i].then_some("快捷键仅本次有效")
+    }
     pub(super) fn pause(&mut self, hwnd: HWND) {
         for i in 0..N {
             self.release(hwnd, i);
@@ -103,7 +138,10 @@ impl Keys {
 
 impl Tools {
     pub(crate) fn home_bindings(&self, game_mode: bool) -> (u32, [usize; N]) {
-        (self.actions.encode(), std::array::from_fn(|i| self.keys.answer(i, game_mode)))
+        (
+            self.actions.encode(),
+            std::array::from_fn(|i| self.keys.answer(i, game_mode)),
+        )
     }
 
     pub(super) fn sync(&mut self, hotkey: &mut Option<bool>) {
@@ -133,23 +171,18 @@ impl Tools {
         code: u32,
         hotkey: &mut Option<bool>,
     ) -> Option<&'static str> {
-        if !self.keys.release(hwnd, i) {
-            return Some("无法释放原快捷键");
-        }
-        self.keys.values[i] = code;
-        self.keys.register(hwnd, i);
+        let result = self.keys.replace(
+            i,
+            code,
+            |keys| keys.release(hwnd, i),
+            |keys| keys.register(hwnd, i),
+            |value| preferences::set(&name(i), value),
+        );
         self.sync(hotkey);
         if i == 1 && !self.selection_enabled() {
             self.dismiss(hwnd);
         }
-        self.keys.failed_save = !preferences::set(&name(i), code);
-        if self.keys.failed_save {
-            Some("快捷键仅本次有效")
-        } else if code != 0 && !self.keys.registered[i] {
-            Some("快捷键冲突或不可用")
-        } else {
-            None
-        }
+        result
     }
 }
 
@@ -162,8 +195,6 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
                 .unwrap_or_else(|| {
                     if i == 0 && s.hotkey.is_some() {
                         default_chord(0)
-                    } else if home::KEY_COMMANDS[i] == home::LOCAL_SEARCH {
-                        LOCAL_SEARCH_CHORD
                     } else {
                         0
                     }
@@ -197,12 +228,15 @@ pub(crate) fn request(hwnd: HWND, command: usize) -> isize {
     STATE.with_borrow_mut(|s| {
         let Some(t) = s.tools.as_mut() else { return 0 };
         let op = command & (!0usize << 40);
-        if op == SHORTCUT_SET && !s.game_mode {
+        if op == SHORTCUT_SET && !s.game_mode && !t.keys.recording {
             let code = (command >> 8) as u32;
             if !home::valid_chord(code) {
                 return 0;
             }
             t.notice = t.change_key(hwnd, index, code, &mut s.hotkey);
+            if t.keys.values[index] != code {
+                return (t.keys.answer(index, false) | home::SHORTCUT_REJECTED) as isize;
+            }
         } else if op != SHORTCUT_GET {
             return 0;
         }
@@ -264,9 +298,9 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
         }
         Some(
             command @ (home::PIN_LOCAL
-                | home::OPEN_PICTURES
-                | home::EXIT_THROUGH
-                | home::TOGGLE_PINS),
+            | home::OPEN_PICTURES
+            | home::EXIT_THROUGH
+            | home::TOGGLE_PINS),
         ) => home::picture_action(hwnd, command),
         Some(home::EXPLAIN_CLIPBOARD) => {
             // This action can send text to the configured provider. Ignore a
@@ -282,5 +316,70 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
         Some(home::REGION_IMAGE_TRANSLATE) if !pressed(lp) => {}
         Some(command) => surface::region(hwnd, command),
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_change_only_commits_effective_combinations() {
+        let mut keys = Keys::default();
+        let old = default_chord(0);
+        let new = (VK_F2 as u32) << 16;
+        let release = |k: &mut Keys| {
+            k.registered[0] = false;
+            true
+        };
+        for (previous, recovered) in [(old, true), (old, false), (0, false)] {
+            keys.values[0] = previous;
+            keys.registered[0] = previous != 0;
+            let result = keys.replace(
+                0,
+                new,
+                release,
+                |k| {
+                    k.registered[0] = k.values[0] == old && recovered;
+                },
+                |_| panic!("must not persist a conflict"),
+            );
+            assert!(result.is_some());
+            assert_eq!(keys.values[0], previous);
+            assert_eq!(keys.registered[0], recovered);
+            assert_eq!(
+                keys.answer(0, false) & (1 << 32) != 0,
+                previous != 0 && !recovered
+            );
+        }
+        assert_eq!(
+            keys.replace(0, new, release, |k| k.registered[0] = true, |v| v == new),
+            None
+        );
+        assert_eq!(keys.state(0), Some(true));
+        assert!(
+            keys.replace(0, old, |_| false, |_| panic!(), |_| panic!())
+                .is_some()
+        );
+        assert_eq!(keys.values[0], new);
+        assert!(
+            keys.replace(0, 0, release, |_| panic!(), |_| false)
+                .is_some()
+        );
+        assert_eq!(keys.state(0), None);
+        assert_ne!(keys.answer(0, false) & (1 << 34), 0);
+        assert_eq!(keys.answer(1, false) & (1 << 34), 0);
+        assert_eq!(keys.replace(0, 0, release, |_| panic!(), |v| v == 0), None);
+    }
+
+    #[test]
+    fn legacy_search_binding_is_migrated_by_setup_only() {
+        let setup = include_str!("../../../../tools/setup/HighlighterNative.nsi");
+        assert!(setup.contains(&format!(
+            r#""Shortcut.{}" 0x{LOCAL_SEARCH_CHORD:08X}"#,
+            home::LOCAL_SEARCH
+        )));
+        assert!(setup.contains("$OldVersion == \"0.9.3\""));
+        assert!(home::valid_chord(LOCAL_SEARCH_CHORD));
     }
 }

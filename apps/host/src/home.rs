@@ -329,6 +329,8 @@ pub const SHOW_PICKER: usize = 20;
 pub const FAST_SAVE: usize = 21;
 pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
+// Transient SET result only. Lower bits carry the effective previous binding.
+pub const SHORTCUT_REJECTED: usize = 1 << 35;
 pub const KEY_COMMANDS: [usize; 27] = [
     CAPTURE,
     SELECTION_KEY,

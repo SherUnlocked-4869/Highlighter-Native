@@ -385,6 +385,17 @@ Section "Highlighter Native · 截图、划词和剪贴板" Main
       WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Highlighter Native" '"$INSTDIR\highlighter-host.exe" --start-to-tray'
     ${EndIf}
   ${EndIf}
+  ; Only a 0.9.3 upgrade had an implicit Alt+F. Preserve explicit zero and
+  ; user chords. A clean install or resetting preferences leaves it unbound.
+  ${If} $Previous != ""
+  ${AndIf} $OldVersion == "0.9.3"
+    ClearErrors
+    ReadRegDWORD $0 HKCU "Software\Highlighter-Native\Preferences" "Shortcut.58"
+    ${If} ${Errors}
+      WriteRegDWORD HKCU "Software\Highlighter-Native\Preferences" "Shortcut.58" 0x00460001
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
   !insertmacro files discard
   RMDir "$Stage"
   ${If} $Previous != ""

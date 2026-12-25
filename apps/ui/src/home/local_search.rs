@@ -500,7 +500,7 @@ impl Render for Page {
             .child(icon("\u{e721}"))
             .child(general::label(
                 "打开本地搜索",
-                "也可在快捷键设置中自定义快捷键",
+                "可在「快捷键」中绑定 Alt+F 或其他组合",
             ))
             .child(
                 control("open-local-search", "打开", true)
