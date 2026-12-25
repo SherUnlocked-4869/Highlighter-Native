@@ -26,6 +26,7 @@ pub(in crate::clipboard) mod samples;
 mod tests;
 pub(crate) use photos::Photo;
 pub(crate) use records::Record;
+pub(in crate::clipboard) use records::Watch;
 pub(super) use records::fingerprint;
 use recovery::Fault;
 

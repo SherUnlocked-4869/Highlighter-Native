@@ -1,6 +1,8 @@
 //! The V1 .dat file remains the source of truth. Only the small, encrypted
 //! summaries in this exact generation of records.bin may be used for display.
 use super::*;
+mod watch;
+pub(in crate::clipboard) use watch::Watch;
 use std::sync::{Mutex, OnceLock};
 
 pub(super) const FILE: &str = "summaries.bin";

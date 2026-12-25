@@ -160,3 +160,139 @@ fn paired_first_slice() {
         }
     }
 }
+
+fn sparse(n: usize) -> Samples {
+    Samples::new(
+        (0..n).map(|i| {
+            let label = if i + 1 == n {
+                "稀有目标"
+            } else {
+                "标有目稀"
+            };
+            Content::Text(format!("{} {i} {label}", "存档文本".repeat(36)))
+        }),
+        true,
+    )
+}
+
+#[test]
+fn extensions_reuse_complete_results_but_never_stale_or_failed_rows() {
+    let mut sample = sparse(91);
+    let stop = AtomicBool::new(false);
+    let scope = (Category::All, false);
+    let rows = sample.saved.records(scope.0, scope.1);
+    let results = scan(rows.clone(), "稀有", &stop);
+    assert!(!results.failed);
+    assert_eq!(results.ids, HashSet::from([91]));
+    let mut prior = Scan {
+        scope: Some(scope),
+        revision: 5,
+        query: "稀有".into(),
+        watch: Some(Watch::start(&rows).unwrap()),
+        results,
+        ..Default::default()
+    };
+    for (term, rev, range) in [
+        ("稀", 5, scope),
+        ("稀有", 5, scope),
+        ("稀目", 5, scope),
+        ("稀有目", 6, scope),
+        ("稀有目", 5, (Category::Text, false)),
+        ("稀有目", 5, (Category::All, true)),
+    ] {
+        assert!(prior.take_candidates(term, rev, range).is_none());
+    }
+    prior.results.failed = true;
+    assert!(prior.take_candidates("稀有目", 5, scope).is_none());
+    prior.results.failed = false;
+    let mut next = rows.clone();
+    let watch = candidates(&mut next, prior.take_candidates("稀有目", 5, scope)).unwrap();
+    assert_eq!(next.len(), 1);
+    let found = scan(next, "稀有目", &stop);
+    assert_eq!(found.ids, scan(rows.clone(), "稀有目", &stop).ids);
+    let mut none = rows.clone();
+    assert!(candidates(&mut none, Some((watch, HashSet::new()))).is_some());
+    assert!(none.is_empty());
+    let watch = Watch::start(&rows).unwrap();
+    let mut fresh = rows.clone();
+    fresh.swap(1, 2);
+    assert!(!watch.accepts(&fresh));
+    let replacement = sparse(91);
+    assert!(!watch.accepts(&replacement.saved.records(scope.0, scope.1)));
+    sample.saved.remove(1);
+    assert!(!watch.accepts(&sample.saved.records(scope.0, scope.1)));
+    let mut added = rows.clone();
+    added.push((92, rows[0].1.clone()));
+    assert!(!watch.accepts(&added));
+    sample.corrupt(40);
+    let mut all = rows;
+    candidates(&mut all, Some((watch, found.ids)));
+    assert_eq!(all.len(), 91);
+    assert!(scan(all, "稀有目标", &stop).failed);
+}
+
+#[test]
+fn pending_sources_do_not_retain_payloads_for_reuse() {
+    let sample = mixed(15, false);
+    assert!(Watch::start(&sample.saved.records(Category::All, false)).is_none());
+    assert!(narrower("查", "查找"));
+    assert!(!narrower("", "查"));
+    assert!(!narrower("查", "查a"));
+}
+
+#[test]
+#[ignore = "Release timings of synthetic encrypted Chinese clipboard originals"]
+fn sparse_and_empty_measure_first_actionable_and_complete() {
+    for n in [500, 5000] {
+        let sample = sparse(n);
+        let stop = AtomicBool::new(false);
+        let records = || sample.saved.records(Category::All, false);
+        for (kind, query, previous) in
+            [("last", "稀有目标", "稀有"), ("none", "稀有稀有", "稀有稀")]
+        {
+            let before = scan(records(), previous, &stop);
+            let expected = sample
+                .reference
+                .filter_view(query, Category::All, false, |_| false);
+            assert_eq!(expected.0.len(), usize::from(kind == "last"));
+            assert!(!before.failed);
+            for round in 0..10 {
+                for reuse in [round % 2 == 0, round % 2 != 0] {
+                    let prior =
+                        reuse.then(|| (Watch::start(&records()).unwrap(), before.ids.clone()));
+                    let now = Instant::now();
+                    let mut rows = records();
+                    let witness = candidates(&mut rows, prior).unwrap();
+                    let checked = rows.len();
+                    let mut reader = Reader::new(rows, query, &stop);
+                    let mut out = Results::default();
+                    let mut first = None;
+                    loop {
+                        let batch = reader.next_batch();
+                        let finished = batch.as_ref().is_none_or(|b| b.finished);
+                        if let Some(b) = batch {
+                            out.merge(b.results);
+                        }
+                        let shown = sample
+                            .saved
+                            .filter_view(query, Category::All, false, |id| out.ids.contains(&id));
+                        if first.is_none() && !shown.0.is_empty() {
+                            first = Some(now.elapsed().as_micros());
+                        }
+                        if finished {
+                            assert!(witness.unchanged());
+                            assert!(!out.failed);
+                            assert_eq!(expected, shown);
+                            break;
+                        }
+                    }
+                    let total = now.elapsed().as_micros();
+                    if round >= 2 {
+                        let first = first.map(|x| x.to_string()).unwrap_or_default();
+                        println!("prefix,{n},{kind},{round},{reuse},{checked},{first},{total}");
+                    }
+                }
+            }
+        }
+    }
+}

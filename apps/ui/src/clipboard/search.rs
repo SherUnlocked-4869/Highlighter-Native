@@ -4,7 +4,7 @@ use super::*;
 use grid::Hit;
 #[cfg(test)]
 mod tests;
-use history::archive::Record;
+use history::archive::{Record, Watch};
 use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
@@ -33,6 +33,8 @@ pub(super) struct Scan {
     pub(super) move_after: Option<isize>,
     query: String,
     revision: u64,
+    scope: Option<(Category, bool)>,
+    watch: Option<Watch>,
     previous: Option<usize>,
     detail: Option<usize>,
     pub(super) retained: Option<updates::RetainedTop>,
@@ -40,7 +42,35 @@ pub(super) struct Scan {
     job: Option<Job>,
     page: Option<Job>,
 }
+type Candidates = (Watch, HashSet<usize>);
+
+fn narrower(previous: &str, query: &str) -> bool {
+    !previous.is_empty() && query.len() > previous.len() && query.starts_with(previous)
+        && history::verbatim_query(previous) == history::verbatim_query(query)
+}
+
+fn candidates(
+    records: &mut Vec<(usize, Record)>,
+    previous: Option<Candidates>,
+) -> Option<Watch> {
+    if let Some((watch, ids)) = previous
+        && watch.accepts(records)
+    {
+        records.retain(|(id, _)| ids.contains(id));
+        return Some(watch);
+    }
+    Watch::start(records)
+}
+
 impl Scan {
+    fn take_candidates(&mut self, query: &str, revision: u64, scope: (Category,bool)) -> Option<Candidates> {
+        if self.busy() || self.page.is_some() || self.failed() || revision != self.revision
+            || self.scope != Some(scope) || !narrower(&self.query,query) {
+            return None;
+        }
+        Some((self.watch.take()?,std::mem::take(&mut self.results.ids)))
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -190,6 +220,8 @@ impl Panel {
         let detail = self.detail_id().or(self.scan.detail).filter(|id| {
             Some(*id) == self.selected && matches!(change, Change::Filter | Change::Select(None))
         });
+        let scope = (self.category, self.pinned_only);
+        let previous = self.scan.take_candidates(&query, self.history.saved_revision, scope);
         self.scan = Scan::default();
         if self.status == "部分历史暂时无法搜索，记录已保留" {
             self.status = if self.recording.is_some() { "正在记录" } else { "记录已暂停" };
@@ -200,13 +232,14 @@ impl Panel {
         if query.is_empty() {
             return false;
         }
-        let records = self.history.records(self.category, self.pinned_only);
+        let mut records = self.history.records(self.category, self.pinned_only);
         if records.is_empty() {
             return false;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         self.scan.query = query.clone();
+        self.scan.scope = Some(scope);
         self.scan.revision = self.history.saved_revision;
         self.dismiss_preview(cx);
         self.scan.previous = self.selected.take();
@@ -232,15 +265,24 @@ impl Panel {
             }
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx.background_spawn(async move {
+                let mut watch = candidates(&mut records, previous);
+                if cancelled.load(Ordering::Acquire) { return; }
+                // An empty previous result also needs a final notification.
+                // Resident text, metadata and image OCR still use filter_view.
+                if records.is_empty() {
+                    let _ = tx.send((Batch { results:Results::default(), finished:true },watch)).await;
+                    return;
+                }
                 let mut reader = Reader::new(records, &query, &cancelled);
                 while let Some(batch) = reader.next_batch() {
-                    if tx.send(batch).await.is_err() {
+                    let verified = if batch.finished {watch.take().filter(Watch::unchanged)} else {None};
+                    if tx.send((batch,verified)).await.is_err() {
                         return;
                     }
                 }
             });
             let mut published = false;
-            while let Ok(batch) = rx.recv().await {
+            while let Ok((batch,verified)) = rx.recv().await {
                 if current.load(Ordering::Acquire) {
                     return;
                 }
@@ -261,6 +303,7 @@ impl Panel {
                         }
                         if finished {
                             this.scan.job.take();
+                            if !this.scan.failed() { this.scan.watch = verified; }
                         }
                         if this.intent != intent {
                             // A pointer/keyboard selection, copy or newer preview
@@ -371,6 +414,8 @@ impl Panel {
                     }
                 }
                 if result.failed {
+                    this.scan.watch = None;
+                    this.scan.results.failed = true;
                     this.status = "部分原记录暂时无法读取，历史已保留";
                 }
                 cx.notify();
