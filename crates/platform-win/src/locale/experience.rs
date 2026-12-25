@@ -36,6 +36,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "超过 50 页将分卷，文件名会追加 -01、-02 等序号。分卷不会覆盖已有文件。" => ("Over 50 pages, files get -01, -02, etc. Existing volumes are never overwritten.", "超過 50 頁將分卷，檔名會加上 -01、-02 等序號。分卷不會覆蓋已有檔案。"),
         "移除只影响本次 PDF，截图历史会保留。" => ("Removing pages here keeps the originals in history.", "移除只影響本次 PDF，截圖歷史會保留。"),
         "缺失、变化或损坏" => ("Missing, changed or damaged", "缺失、變化或損壞"),
+        "这一帧位于已剪掉的区间，仍要贴出原片画面吗？" => ("This frame is outside the edit. Pin it from the original video?", "這一幀位於已剪去的區間，仍要貼出原片畫面嗎？"),
+        "原片已变更或不可用，请重新打开录制项目" => ("Source changed or unavailable. Reopen the recording project.", "原片已變更或無法使用，請重新開啟錄製專案"),
         _ => return None,
     })
 }

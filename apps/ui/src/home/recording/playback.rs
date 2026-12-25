@@ -179,6 +179,7 @@ impl Page {
             session: None,
             preview: Default::default(),
             image: None,
+            presented: None,
             loading: true,
             error: None,
             bar_bounds: Rc::new(RefCell::new(None)),
@@ -253,6 +254,7 @@ impl Page {
                         {
                             let next =
                                 Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]));
+                            player.presented = Some(frame.point);
                             if let Some(old) = player.image.replace(next) {
                                 cx.drop_image(old, Some(w));
                             }

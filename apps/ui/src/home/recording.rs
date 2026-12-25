@@ -67,6 +67,7 @@ struct PlayerState {
     session: Option<host_recording::PlayerSession>,
     preview: preview::Preview,
     image: Option<Arc<gpui::RenderImage>>,
+    presented: Option<host_recording::FramePoint>,
     loading: bool,
     error: Option<String>,
     bar_bounds: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -96,6 +97,8 @@ struct PlayerState {
 
 impl PlayerState {
     fn clear_image(&mut self, cx: &mut gpui::App) {
+        self.presented = None;
+        self.pin_task = None;
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }

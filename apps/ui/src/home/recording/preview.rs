@@ -134,6 +134,8 @@ impl Page {
             .timeline
             .locate(position_ms.min(player.duration_ms), player.playing);
         player.stop_preview(cx);
+        player.presented = None;
+        player.pin_task = None;
         player.position_ms = position;
         player.start_ms = position;
         player.play_started = None;

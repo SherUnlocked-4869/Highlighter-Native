@@ -808,7 +808,7 @@ impl Page {
                     })),
             )
             .child(
-                if p.pin_task.is_some() || p.loading || p.timeline.clips.is_empty() {
+                if p.pin_task.is_some() || p.loading || p.presented.is_none() {
                     control("pin-frame", "贴出当前帧", false)
                         .opacity(0.5)
                         .cursor_default()
@@ -842,34 +842,51 @@ impl Page {
         let Some(p) = self.player.as_mut() else {
             return;
         };
-        if p.pin_task.is_some() {
+        if p.pin_task.is_some() || p.loading {
             return;
         }
-        let pos = player_position(p);
-        let Some(clip) = p
-            .timeline
-            .clips
-            .iter()
-            .min_by_key(|c| pos.abs_diff(pos.clamp(c.start, c.end - 1)))
-        else {
-            return;
-        };
-        let time = pos.clamp(clip.start, clip.end.saturating_sub(40).max(clip.start));
+        let Some(point) = p.presented else { return };
+        let time = point.time_ms();
         let path = p.target.path.clone();
         if u64::from(p.dimensions.0) * u64::from(p.dimensions.1) > 9_000_000 {
             p.error = Some("当前帧超过贴图的 900 万像素限制".into());
             cx.notify();
             return;
         }
-        p.playing = false;
-        p.play_started = None;
-        p.stop_preview(cx);
-        p.position_ms = time;
+        let clips = p.timeline.clips.clone();
+        let confirmed = outside(&clips, time).then(|| w.prompt(
+            gpui::PromptLevel::Warning,
+            tr("这一帧位于已剪掉的区间，仍要贴出原片画面吗？"),
+            Some(&stamp(time)),
+            &[tr("取消"), tr("贴出当前帧")],
+            cx,
+        ));
+        if p.playing {
+            p.position_ms = player_position(p);
+            p.playing = false;
+            p.play_started = None;
+            p.stop_preview(cx);
+        }
+        let head = p.position_ms;
         p.error = None;
         p.pin_task = Some(cx.spawn_in(w, async move |this, cx| {
+            if let Some(confirm) = confirmed {
+                let proceed = matches!(confirm.await, Ok(1));
+                let valid = this.update(cx, |this,cx| {
+                    let Some(p) = this.player.as_mut() else { return false };
+                    let valid = proceed && this.visible && !p.playing && !p.loading &&
+                        p.presented == Some(point) && p.timeline.clips == clips && head == p.position_ms;
+                    if !valid {
+                        p.pin_task = None;
+                        cx.notify();
+                    }
+                    valid
+                });
+                if !valid.unwrap_or(false) { return; }
+            }
             let result = cx
                 .background_spawn(async move {
-                    let png = host_recording::pin_frame_png(&path, time)?;
+                    let png = point.png(&path)?;
                     let width =
                         u32::from_be_bytes(png[16..20].try_into().map_err(|_| "无法读取原片帧")?);
                     let height =
@@ -890,14 +907,12 @@ impl Page {
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
-                if !this.visible {
-                    return;
-                }
                 let Some(p) = this.player.as_mut() else {
                     return;
                 };
                 p.pin_task = None;
-                if p.position_ms == time && !p.playing {
+                if this.visible && p.position_ms == head && !p.playing && !p.loading
+                    && p.presented == Some(point) && p.timeline.clips == clips {
                     p.error = match result {
                         Ok(job) => {
                             if handle(w).is_some_and(|hwnd| job.send(hwnd)) {
@@ -942,4 +957,15 @@ impl Page {
         }
         cx.notify();
     }
+}
+
+fn outside(clips: &[Clip], time: u64) -> bool {
+    !clips.iter().any(|clip| clip.contains(time))
+}
+
+#[test]
+fn pin_checks_presentation_time_without_clamping_to_kept_intervals() {
+    let clips = [Clip { start: 0, end: 500 }, Clip { start: 1500, end: 2500 }];
+    for t in [0, 480, 499, 1500, 2300, 2499] { assert!(!outside(&clips,t)); }
+    for t in [500, 700, 1300, 1499, 2500] { assert!(outside(&clips,t)); }
 }

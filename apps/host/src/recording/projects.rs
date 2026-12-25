@@ -7,6 +7,8 @@ mod audio_tests;
 #[cfg(test)]
 mod storage_tests;
 mod store;
+mod frames;
+pub use frames::{FramePoint, FrameSource};
 mod archive;
 mod relocate;
 pub(crate) use relocate::preserve_projects;
@@ -1485,14 +1487,20 @@ pub fn media_info(target: &str) -> Result<(u64, Vec<String>), &'static str> {
 /// Original source frame, with no editor decorations or preview scaling.
 /// Keep the same 9 MP limit as ImagePin and never write a still to disk.
 pub fn pin_frame_png(target: &str, ms: u64) -> Result<Vec<u8>, &'static str> {
-    let path = valid_media_path(target)?;
+    FrameSource::read(target)?.at(ms).png(target)
+}
+
+fn extract(path: &Path, ms: u64, filter: Option<String>) -> Result<Vec<u8>, &'static str> {
     let mut command = Command::new(media_ffmpeg()?);
     command
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
         .arg(format!("{:.3}", ms as f64 / 1000.))
         .arg("-i")
-        .arg(path)
-        .args([
+        .arg(path);
+    if let Some(filter) = filter {
+        command.arg("-vf").arg(filter);
+    }
+    command.args([
             "-map",
             "0:v:0",
             "-frames:v",
@@ -1543,6 +1551,7 @@ pub fn video_thumbnail(
 
 /// Complete, top-down BGRA pixels ready for GPUI's RenderImage.
 pub struct PreviewFrame {
+    pub point: FramePoint,
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
@@ -1592,7 +1601,7 @@ impl Drop for PlayerSession {
         self.stop();
     }
 }
-fn read_preview_frame(reader: &mut impl Read) -> Option<PreviewFrame> {
+fn read_preview_frame(reader: &mut impl Read, point: FramePoint) -> Option<PreviewFrame> {
     // Preview is at most 1920 × 720 before up to 20% padding on each side.
     const LIMIT: usize = 16 * 1024 * 1024;
     let mut signature = [0u8; 8];
@@ -1632,7 +1641,7 @@ fn read_preview_frame(reader: &mut impl Read) -> Option<PreviewFrame> {
     for pixel in bgra.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    Some(PreviewFrame { width: info.width, height: info.height, bgra })
+    Some(PreviewFrame { point, width: info.width, height: info.height, bgra })
 }
 pub struct PreviewEffects<'a> {
     pub cancelled: Arc<AtomicBool>,
@@ -1654,6 +1663,7 @@ pub fn start_player(
 ) -> Result<PlayerSession, &'static str> {
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
+    let (source, source_lock) = FrameSource::locked(&path)?;
     let fps = fps.clamp(1, 30);
     let width = max_width.clamp(160, 1920);
     let mut command = Command::new(ffmpeg);
@@ -1706,7 +1716,7 @@ pub fn start_player(
     if playing {
         command
             .args(["-t", &duration, "-vf"])
-            .arg(format!("fps={fps},{scale}"));
+            .arg(format!("{},{scale}", frames::grid(fps)));
     } else {
         command.args(["-frames:v", "1", "-vf", &scale]);
     }
@@ -1772,7 +1782,10 @@ pub fn start_player(
     let reader = match thread::Builder::new()
         .name("highlighter-player".into())
         .spawn(move || {
-            while let Some(frame) = read_preview_frame(&mut stdout) {
+            let _source_lock = source_lock;
+            let mut point = FramePoint { source, start: start_ms, fps: if playing { fps } else { 0 }, number: 0 };
+            while let Some(frame) = read_preview_frame(&mut stdout, point) {
+                point.number += 1;
                 *thread_latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
             }
             thread_finished.store(true, Ordering::Release);
