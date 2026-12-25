@@ -57,11 +57,7 @@ pub(in crate::surface) fn remember(hwnd: HWND, crop: Area) -> Option<Box<Origin>
 }
 
 fn allowed(a: Area) -> bool {
-    a.w > 0
-        && a.h > 0
-        && a.w <= 32767
-        && a.h <= 32767
-        && i64::from(a.w) * i64::from(a.h) <= 16_777_216
+    crate::surface::gallery::comparison_size(a.w as u32, a.h as u32)
 }
 
 fn current(hwnd: HWND, id: u64) -> bool {

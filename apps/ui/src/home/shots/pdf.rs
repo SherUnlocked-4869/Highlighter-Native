@@ -116,11 +116,15 @@ impl Gallery {
         if self.busy {
             return;
         }
+        self.release_pdf(cx);
+        self.message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn release_pdf(&mut self, cx: &mut App) {
         if let Some(mut review) = self.pdf.take() {
             review.release(cx);
         }
-        self.message.clear();
-        cx.notify();
     }
 
     fn pdf_step(&mut self, step: Step, cx: &mut Context<Self>) {

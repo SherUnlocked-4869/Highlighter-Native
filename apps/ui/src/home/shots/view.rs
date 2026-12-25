@@ -483,6 +483,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.comparison.is_some() {
+            return self.compare_panel(cx);
+        }
         if self.cleanup.is_some() {
             return self.cleanup_panel(cx);
         }
@@ -647,7 +650,10 @@ impl Render for Gallery {
                 self.shown().len(),
                 self.rows.len()
             )));
-        let batch = search::mark(hit, &["批量导出和删除截图", "导出 PDF", "识别图中文字"], div())
+        let batch = search::mark(hit, &["批量导出和删除截图", "导出 PDF", "识别图中文字", "双图对比"], div())
+            .when(hit.is_some_and(|h| h.matches(&["双图对比"])) && self.selected.len() != 2, |d| {
+                d.child(note("选中两张截图后可以对比指定版本。"))
+            })
             .when(hit.is_some_and(|h| h.matches(&["导出 PDF"])) && self.selected.is_empty(), |d| {
                 d.child(note("先选择截图，再导出 PDF。"))
             })
@@ -690,6 +696,9 @@ impl Render for Gallery {
                 "已選 {} 項",
                 self.selected.len()
             )))
+            .when(self.selected.len() == 2, |v| {
+                v.child(button("compare-pair", "对比").on_click(cx.listener(|this, _, w, cx| this.compare(w, cx))))
+            })
             .when(!self.selected.is_empty(), |v| {
                 v.child(
                     button("export-selected", "导出选中项")

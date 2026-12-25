@@ -74,6 +74,16 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "高级 · 自定义 CSS" => ("Advanced · Custom CSS", "進階 · 自訂 CSS"),
         "高级 · 更新源地址" => ("Advanced · Update source URL", "進階 · 更新來源位址"),
         "收起高级选项" => ("Hide advanced options", "收合進階選項"),
+        "对比图片已变更或无法读取，请重新选择" => ("A capture changed or is unavailable. Select both again.", "對比圖片已變更或無法讀取，請重新選擇"),
+        "对比单图上限为 1677 万像素，长边最多 32767 像素" => ("Each image must be at most 16,777,216 pixels and 32,767 pixels on its longest side.", "對比單圖上限為 1677 萬像素，長邊最多 32767 像素"),
+        "双图对比" => ("Compare captures", "雙圖對比"),
+        "对比" => ("Compare", "對比"),
+        "上一版本" => ("Previous revision", "上一版本"),
+        "下一版本" => ("Next revision", "下一版本"),
+        "并排对比" => ("Side by side", "並排對比"),
+        "按住切换" => ("Hold to switch", "按住切換"),
+        "选中两张截图后可以对比指定版本。" => ("Select two captures to compare revisions.", "選中兩張截圖後可以對比指定版本。"),
+        "滚轮同步缩放，拖动同步平移。可分别切换版本。" => ("Use the wheel to zoom and drag to pan both. Choose each revision separately.", "滾輪同步縮放，拖動同步平移。可分別切換版本。"),
         _ => return None,
     })
 }

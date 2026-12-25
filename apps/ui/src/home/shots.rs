@@ -14,6 +14,7 @@ use std::{
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod bookmark;
 mod capacity;
+mod compare;
 mod index;
 mod peek;
 mod pdf;
@@ -83,6 +84,7 @@ pub(super) struct Gallery {
     focus: FocusHandle,
     target: Option<search::Highlight>,
     preview: Option<Preview>,
+    comparison: Option<compare::Pair>,
     pdf: Option<pdf::Review>,
     limit_mib: u32,
     space_options: bool,
@@ -163,6 +165,8 @@ impl Gallery {
                 } else {
                     this.refresh_pending = true;
                 }
+            } else {
+                this.compare_blur(cx);
             }
         })
         .detach();
@@ -171,6 +175,7 @@ impl Gallery {
                 cx.notify();
             } else {
                 this.thumbs.pause();
+                this.compare_blur(cx);
             }
         })
         .detach();
@@ -188,6 +193,8 @@ impl Gallery {
             this.thumbs.pause();
             this.thumbs.retain(|_| false, cx);
             this.clear_preview(None, cx);
+            this.release_comparison(cx);
+            this.release_pdf(cx);
         })
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(50.));
@@ -226,6 +233,7 @@ impl Gallery {
             focus: cx.focus_handle(),
             target: None,
             preview: None,
+            comparison: None,
             pdf: None,
             limit_mib: gallery::capacity_mib(),
             space_options: false,
@@ -239,6 +247,7 @@ impl Gallery {
     }
     pub(super) fn locate(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.filters.close();
+        self.release_comparison(cx);
         self.target = None;
         if name == "截图历史" { return; }
         if name == "截图标签与搜索" {
@@ -250,7 +259,7 @@ impl Gallery {
     }
 
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
-        if self.pdf.is_some() || self.cleanup.is_some() {
+        if self.pdf.is_some() || self.cleanup.is_some() || self.comparison.is_some() {
             self.refresh_pending = true;
             return;
         }
@@ -412,6 +421,10 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.comparison.is_some() {
+            self.compare_key(e, cx);
+            return;
+        }
         if self.cleanup.is_some() {
             if e.keystroke.key == "escape" && !self.busy {
                 self.cleanup = None;
