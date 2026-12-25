@@ -511,11 +511,14 @@ mod export_tests {
             png.next_frame(&mut data).unwrap();
             drop(png);
             let reference = roll.pixels().unwrap();
+            let (bgra, src_tail) = reference.as_chunks::<4>();
+            let (rgb, dst_tail) = data.as_chunks::<3>();
+            assert!(src_tail.is_empty() && dst_tail.is_empty());
+            assert_eq!(bgra.len(), rgb.len());
             assert!(
-                reference
-                    .chunks_exact(4)
-                    .zip(data.chunks_exact(3))
-                    .all(|(src, rgb)| [src[2], src[1], src[0]] == rgb)
+                bgra.iter()
+                    .zip(rgb)
+                    .all(|(src, dst)| [src[2], src[1], src[0]] == *dst)
             );
             assert!(small.finish().is_some());
             std::fs::remove_file(&path).unwrap();

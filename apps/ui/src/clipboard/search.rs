@@ -206,15 +206,15 @@ impl Panel {
         let query = self.query.trim().to_lowercase();
         let progressive = matches!(change, Change::Filter | Change::Select(None));
         let same_metadata = self.scan.metadata == self.scope;
+        // Only a completed, successful pass is reusable. An in-flight
+        // category change must reprioritize the pending originals.
         if same_metadata
             && query == self.scan.query
             && self.scan.revision == self.history.saved_revision
+            && !self.scan.busy()
+            && !self.scan.results.failed
         {
-            if !self.scan.busy() && !self.scan.results.failed {
-                return false;
-            }
-            // An in-flight category change also changes which originals
-            // should be checked first. Cancel and reprioritize that pass.
+            return false;
         }
         if self.scan.busy() && self.selected.is_none() {
             self.selected = self
