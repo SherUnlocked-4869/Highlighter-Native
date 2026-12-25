@@ -1,6 +1,7 @@
 //! Render at the exact size used for button hit testing. Only text is
 //! supersampled. The final pass assigns premultiplied alpha.
 use super::*;
+use platform_win::toolbar_text;
 
 // A top-down 32-bit DIB stores RGB literals as B, G, R, unused on Windows.
 // Interpolate on each channel independently without allocating a larger image.
@@ -77,22 +78,13 @@ impl Canvas<'_> {
         stride: usize,
         scale: usize,
     ) {
-        let full = (255 * scale * scale) as f32;
         for y in t..b {
             let start = y as usize * self.width;
             let row = &mut self.pixels[start + l as usize..start + r as usize];
-            let band = (y - t) as usize * scale * stride;
             for (x, pixel) in row.iter_mut().enumerate() {
-                let mut sum = 0;
-                for dy in 0..scale {
-                    let offset = band + dy * stride + x * scale;
-                    sum += mask[offset..offset + scale]
-                        .iter()
-                        .map(|p| p & 255)
-                        .sum::<u32>();
-                }
-                if sum != 0 {
-                    *pixel = mix(*pixel, ink, sum as f32 / full);
+                let a = toolbar_text::coverage(mask, stride, scale, x, (y - t) as usize);
+                if a != 0. {
+                    *pixel = mix(*pixel, ink, a);
                 }
             }
         }
@@ -219,21 +211,11 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
     }
 }
 
-// At 150% the 20 px GDI font produced just 16 shades on Chinese labels.
-// Use a larger outline for text metrics and drawing, limiting the raster
-// size on very high DPI displays. Layout and input stay in physical pixels.
-fn text_scale(layout: Layout) -> i32 {
-    match layout.px(13) {
-        ..=26 => 4,
-        27..=52 => 2,
-        _ => 1,
-    }
-}
-
 fn face(layout: Layout, value: i32) -> HFONT {
+    let height = layout.px(13);
     unsafe {
         CreateFontW(
-            -layout.px(13) * text_scale(layout),
+            -height * toolbar_text::scale(height),
             0,
             0,
             0,
@@ -256,7 +238,7 @@ const MAX_PREVIEW_DIP: i32 = 540;
 // Measure with the same font and DPI used for painting. No action should
 // receive unpreviewed trailing text merely because a line was too long.
 pub(super) fn preview(layout: Layout, text: &str) -> Option<(Vec<String>, i32)> {
-    let scale = text_scale(layout);
+    let scale = toolbar_text::scale(layout.px(13));
     let limit =
         (layout.width() - layout.px(68)).clamp(layout.px(310), layout.px(MAX_PREVIEW_DIP)) * scale;
     unsafe {
@@ -320,39 +302,28 @@ type Label = (Vec<u16>, Area, u32, HFONT, DRAW_TEXT_FORMAT);
 
 // Reuse one small DIB across the frame. Rendering the whole toolbar at 4x
 // would also multiply the cost of icons, margins and multi-row layouts.
-fn draw_labels(dc: HDC, canvas: &mut Canvas<'_>, labels: Vec<Label>, scale: i32) -> bool {
+fn draw_labels(canvas: &mut Canvas<'_>, labels: Vec<Label>, scale: i32) -> bool {
     let width = labels.iter().map(|(_, a, ..)| a.2 - a.0).max().unwrap_or(0) * scale;
     let height = labels.iter().map(|(_, a, ..)| a.3 - a.1).max().unwrap_or(0) * scale;
-    with_dib(dc, width, height, |bits| unsafe {
-        if SetBkMode(dc, TRANSPARENT as _) == 0 || SetTextColor(dc, 0xffffff) == CLR_INVALID {
+    let Some(mut mask) = toolbar_text::Mask::new(width, height) else {
+        return false;
+    };
+    for (text, area, ink, font, flags) in labels {
+        let w = (area.2 - area.0) * scale;
+        let h = (area.3 - area.1) * scale;
+        let Some(glyphs) = (unsafe { mask.draw(font, &text, flags, w, h) }) else {
             return false;
-        }
-        for (text, area, ink, font, flags) in labels {
-            let mut rect = RECT {
-                right: (area.2 - area.0) * scale,
-                bottom: (area.3 - area.1) * scale,
-                ..Default::default()
-            };
-            if SelectObject(dc, font).is_null()
-                || PatBlt(dc, 0, 0, rect.right, rect.bottom, BLACKNESS) == 0
-                || DrawTextW(dc, text.as_ptr(), -1, &mut rect, flags | DT_NOPREFIX) == 0
-                || GdiFlush() == 0
-            {
-                return false;
-            }
-            // GDI has finished writing. End the borrow before the next draw.
-            let mask = std::slice::from_raw_parts(bits, (width * height) as usize);
-            canvas.label(area, ink, mask, width as usize, scale as usize);
-        }
-        true
-    })
+        };
+        canvas.label(area, ink, glyphs.pixels(), width as usize, scale as usize);
+    }
+    true
 }
 
 fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> bool {
     let width = canvas.width as i32;
     let height = (canvas.pixels.len() / canvas.width) as i32;
     let px = |n| view.layout.px(n);
-    let scale = text_scale(view.layout);
+    let scale = toolbar_text::scale(px(13));
     let physical = |n: i32| (n + scale - 1) / scale;
     let single = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     let tones = theme.tones;
@@ -490,7 +461,7 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
                 ));
             }
         }
-        labels.is_empty() || draw_labels(dc, canvas, labels, scale)
+        labels.is_empty() || draw_labels(canvas, labels, scale)
     };
     unsafe {
         SelectObject(dc, old_font);

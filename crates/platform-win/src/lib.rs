@@ -8,6 +8,7 @@ pub mod locale;
 pub mod paste;
 pub mod selection;
 pub mod session;
+pub mod toolbar_text;
 mod transitions;
 pub use clipboard::ClipboardPolicy;
 pub use transitions::Opening;
