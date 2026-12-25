@@ -15,11 +15,29 @@ thread_local! {
     static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+fn read_for(host: &Host) -> Option<surface::drafts::Summary> {
+    let home = host
+        .child
+        .as_ref()
+        .filter(|p| !p.exited())
+        .map(UiChild::id)
+        .or_else(|| host.embedded.is_some().then(std::process::id));
+    surface::drafts::read(home)
+}
+
+fn read() -> Option<surface::drafts::Summary> {
+    STATE.with(|state| read_for(&*state.try_borrow().ok()?))
+}
+
 pub(super) fn check_edits() -> Result<(), isize> {
+    check(read())
+}
+
+fn check(summary: Option<surface::drafts::Summary>) -> Result<(), isize> {
     if ASKING.get() {
         return Err(UNAVAILABLE);
     }
-    let edits = surface::drafts::read().ok_or(UNAVAILABLE)?;
+    let edits = summary.ok_or(UNAVAILABLE)?;
     if edits.clean() {
         Ok(())
     } else {
@@ -29,7 +47,7 @@ pub(super) fn check_edits() -> Result<(), isize> {
 
 pub(super) fn show_edits(hwnd: HWND) {
     let hint = locale::tr("请先完成编辑或等待保存，再重试安装更新");
-    let message = match surface::drafts::read().filter(|s| !s.clean()) {
+    let message = match read().filter(|s| !s.clean()) {
         Some(summary) => format!("{}\n\n{hint}", summary.message()),
         None => hint.to_owned(),
     };
@@ -47,7 +65,7 @@ pub(super) fn confirm_close(hwnd: HWND) -> bool {
     if ASKING.get() {
         return false;
     }
-    let Some(edits) = surface::drafts::read() else {
+    let Some(edits) = read() else {
         return false;
     };
     if edits.clean() {
@@ -84,7 +102,7 @@ pub(super) fn confirm_close(hwnd: HWND) -> bool {
         )
     };
     ASKING.set(false);
-    answer == IDYES && !edits.writing() && surface::drafts::read() == Some(edits)
+    answer == IDYES && !edits.writing() && read() == Some(edits)
 }
 
 pub(super) fn exiting() -> bool {
@@ -104,7 +122,7 @@ pub(super) fn reserve(host: &Host) -> Result<OwnedHandle, isize> {
         return Err(DATA_BUSY);
     }
     let guard = settings::data::try_operation().map_err(|_| DATA_BUSY)?;
-    check_edits()?;
+    check(read_for(host))?;
     Ok(guard)
 }
 

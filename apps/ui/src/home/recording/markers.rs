@@ -77,6 +77,19 @@ impl Page {
                 button.opacity(0.45).cursor_default()
             });
         }
+        let can_review = enabled
+            && self.rename.is_none()
+            && p.audio.prompt.is_none()
+            && p.pin_task.is_none()
+            && !p.draft.saving
+            && !p.draft.blocked;
+        let button = action_button("marker-steps", tr("整理图文步骤").into(), false, can_review);
+        let owner = marks.clone();
+        actions = actions.child(if can_review {
+            button.on_click(cx.listener(move |this, _, w, cx| this.open_steps(&owner, w, cx)))
+        } else {
+            button
+        });
         let paint = marks.clone();
         let bounds = p.bar_bounds.clone();
         let lane = div()

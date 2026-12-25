@@ -50,7 +50,13 @@ unsafe extern "system" fn find(hwnd: HWND, param: LPARAM) -> i32 {
 /// Check only live, owned single-editor processes. Missing state during
 /// startup, shutdown or a failed query must never authorize an update.
 pub fn pending(pid: u32) -> (bool, bool) {
+    marked(pid).unwrap_or((true, false))
+}
+
+/// The home process can be idle or warming without an editor. Only a page
+/// which opted in to protecting its transient work needs to be counted.
+pub fn marked(pid: u32) -> Option<(bool, bool)> {
     let mut query = Query { pid, state: 0 };
     unsafe { EnumWindows(Some(find), (&mut query as *mut Query) as LPARAM) };
-    (query.state != CLEAN, query.state == SAVING)
+    (query.state != 0).then_some((query.state != CLEAN, query.state == SAVING))
 }

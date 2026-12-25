@@ -528,6 +528,9 @@ impl Page {
     }
 
     pub(super) fn editor_panel(&self, p: &PlayerState, width: f32, cx: &mut Context<Self>) -> Div {
+        if let Some(s) = &p.steps {
+            return self.step_panel(s, width, cx);
+        }
         let pos = player_position(p);
         let status = if p.draft.error.is_some() {
             "保存失败"

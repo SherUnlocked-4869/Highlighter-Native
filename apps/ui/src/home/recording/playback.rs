@@ -171,6 +171,7 @@ impl Page {
             draft: Draft::new(&project),
             name: project.name,
             markers: markers::for_source(project.markers_ms, duration_ms),
+            steps: None,
             duration_ms,
             position_ms: 0,
             playing: play && !self.status.active() && !timeline.clips.is_empty(),
@@ -237,6 +238,9 @@ impl Page {
                         return false;
                     };
                     delay = if player.session.is_some() { 50 } else { 180 };
+                    if player.steps.as_ref().is_some_and(steps::Review::writing) {
+                        cx.notify();
+                    }
                     if player.session.is_none() && !player.exporting {
                         return true;
                     }

@@ -120,6 +120,9 @@ impl Page {
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        if player.steps.is_some() {
+            return;
+        }
         let audio = if player.playing {
             let audio = player.audio.preview();
             if audio.is_none() {

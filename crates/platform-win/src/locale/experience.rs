@@ -158,6 +158,71 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "已取消导出步骤" => ("Step export cancelled", "已取消匯出步驟"),
         "请至少选择一个标记" => ("Select at least one marker", "請至少選擇一個標記"),
+        "整理图文步骤" => ("Create illustrated steps", "整理圖文步驟"),
+        "请先完成图文步骤或返回剪辑" => (
+            "Finish the steps or return to editing first",
+            "請先完成圖文步驟或返回剪輯",
+        ),
+        "写下这一步的操作（可选）" => (
+            "Describe this action (optional)",
+            "寫下這一步的操作（可選）",
+        ),
+        "加入步骤" => ("Include step", "加入步驟"),
+        "含已剪掉的画面" => ("Outside retained clips", "含已剪掉的畫面"),
+        "图文步骤" => ("Illustrated steps", "圖文步驟"),
+        "定位待复核" => ("Next unchecked", "定位待複核"),
+        "将从下一张继续，已写入的配图不用重新取帧。" => (
+            "Retry resumes at the next frame without extracting the saved images again.",
+            "將從下一張繼續，已寫入的配圖不用重新取幀。",
+        ),
+        "将新建文件夹，保存 steps.md 和原片 PNG 配图。不会复制或上传视频。" => {
+            (
+                "A new folder will contain steps.md and PNG frames. The video stays in place and is not uploaded.",
+                "將新增資料夾，儲存 steps.md 和原片 PNG 配圖。不會複製或上傳影片。",
+            )
+        }
+        "已写入配图" => ("Images saved", "已寫入配圖"),
+        "已剪掉" => ("Cut out", "已剪掉"),
+        "已复核" => ("Reviewed", "已複核"),
+        "打开所在文件夹" => ("Show in folder", "開啟所在資料夾"),
+        "按标记时间取原片画面，不含剪辑效果。默认只选保留片段，逐张确认后导出。" => {
+            (
+                "Frames come from the original video without edits. Only retained clips are selected by default. Confirm each image before export.",
+                "按標記時間取原片畫面，不含剪輯效果。預設只選保留片段，逐張確認後匯出。",
+            )
+        }
+        "放弃本次整理" => ("Discard progress", "放棄本次整理"),
+        "核对并导出" => ("Review and export", "核對並匯出"),
+        "正在选择保存目录…" => ("Choosing a folder…", "正在選擇儲存目錄…"),
+        "此标记未选中，加入后可预览" => (
+            "Include this marker to preview it",
+            "此標記未選取，加入後可預覽",
+        ),
+        "此步已复核" => ("Step reviewed", "此步已複核"),
+        "步骤文档和配图已保存" => ("Document and images saved", "步驟文件和配圖已儲存"),
+        "步骤说明" => ("Step description", "步驟說明"),
+        "每步说明最多 4096 个字符" => (
+            "Use up to 4,096 characters per step",
+            "每步說明最多 4096 個字元",
+        ),
+        "确认此步" => ("Confirm step", "確認此步"),
+        "继续整理" => ("Keep editing", "繼續整理"),
+        "返回剪辑" => ("Back to editor", "返回剪輯"),
+        "返回将丢弃本次步骤说明和复核进度。已导出的文件不会删除。" => (
+            "Going back discards these descriptions and review progress. Exported files will be kept.",
+            "返回將捨棄本次步驟說明和複核進度。已匯出的檔案不會刪除。",
+        ),
+        "返回核对" => ("Back to review", "返回核對"),
+        "选择图文步骤保存目录" => {
+            ("Choose a folder for the steps", "選擇圖文步驟儲存目錄")
+        }
+        "选择目录并导出" => ("Choose folder and export", "選擇目錄並匯出"),
+        "配图已齐，请重试写入文档或更换目录。" => (
+            "Images are ready. Retry the document or choose a different folder.",
+            "配圖已齊，請重試寫入文件或更換目錄。",
+        ),
+        "重试未完成步骤" => ("Retry unfinished steps", "重試未完成步驟"),
+        "重试此帧" => ("Retry frame", "重試此幀"),
         _ => return None,
     })
 }

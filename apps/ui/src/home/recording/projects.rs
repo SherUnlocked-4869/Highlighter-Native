@@ -99,7 +99,7 @@ impl Draft {
         self.blocked = false;
     }
 
-    fn pending(&self) -> bool {
+    pub(super) fn pending(&self) -> bool {
         self.dirty.is_some() || self.saving || self.error.is_some()
     }
 
@@ -343,6 +343,9 @@ impl Page {
     }
 
     pub(in crate::home) fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.end_steps(false, cx) {
+            return false;
+        }
         if self.project_write_pending() {
             self.message = Some(
                 if self.library.running {
@@ -383,7 +386,7 @@ impl Page {
     }
 
     pub(in crate::home) fn player_close(&mut self, cx: &mut Context<Self>) {
-        if self.defer_save(AfterSave::Close, cx) {
+        if self.end_steps(false, cx) || self.defer_save(AfterSave::Close, cx) {
             return;
         }
         if let Some(mut p) = self.player.take() {

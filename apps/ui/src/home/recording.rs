@@ -11,6 +11,7 @@ mod projects;
 use projects::{AfterSave, Draft, ProjectJobs};
 mod recovery;
 mod status_sync;
+mod steps;
 mod timeline;
 mod workbench;
 mod zoom;
@@ -60,6 +61,7 @@ struct PlayerState {
     name: String,
     duration_ms: u64,
     markers: Arc<[u64]>,
+    steps: Option<steps::Review>,
     position_ms: u64,
     playing: bool,
     start_ms: u64,
@@ -304,7 +306,9 @@ impl Page {
     }
 
     pub(super) fn exporting(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.exporting)
+        self.player
+            .as_ref()
+            .is_some_and(|p| p.exporting || p.steps.as_ref().is_some_and(steps::Review::writing))
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -326,6 +330,9 @@ impl Page {
         }
         if event.is_held {
             return false;
+        }
+        if self.player.as_ref().is_some_and(|p| p.steps.is_some()) {
+            return self.step_key(event, w, cx);
         }
         if let Some((_, field)) = &self.rename
             && field.read(cx).focus_handle(cx).is_focused(w)
@@ -462,6 +469,7 @@ impl Page {
     }
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        platform_win::draft::mark(Some(self.owner as _), false, false);
         self.picker.close();
         self.history_wait = Default::default();
         self.probe_wait = Default::default();
@@ -490,6 +498,9 @@ impl Page {
     pub(super) fn focus_hit(
         &mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>,
     ) -> Option<&'static str> {
+        if self.player.as_ref().is_some_and(|p| p.steps.is_some()) {
+            return Some("请先完成图文步骤或返回剪辑");
+        }
         let editor = matches!(name, "内置播放器" | "剪辑与导出" | "标注文字" | "添加标注" |
             "删除标注" | "分析空闲片段" | "系统音轨" | "麦克风音轨");
         if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some()) {
@@ -1176,6 +1187,15 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (dirty, writing) = self.player.as_ref().map_or((false, false), |p| {
+            (
+                p.draft.pending() || p.steps.as_ref().is_some_and(|s| s.dirty(cx)),
+                p.draft.saving
+                    || p.exporting
+                    || p.steps.as_ref().is_some_and(steps::Review::writing),
+            )
+        });
+        platform_win::draft::mark(Some(self.owner as _), dirty, writing);
         let editor_width = (f32::from(_w.viewport_size().width) - 32.).clamp(300., 1280.);
         if let Some(p) = &self.player
             && !self.status.active()

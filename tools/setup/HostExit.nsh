@@ -132,7 +132,7 @@ Function TryReserveForInstall
     IntOp $7 $5 >> 16
     IntOp $7 $7 & 255
     IntOp $8 $5 >> 24
-    StrCpy $Problem "尚有未保存或正在处理的内容。截图修订与贴图 $6，文档 $7，译文草稿 $8。请返回处理后重试安装。"
+    StrCpy $Problem "尚有未保存或正在处理的内容。截图修订与贴图 $6，文档与录屏编辑 $7，译文草稿 $8。请返回处理后重试安装。"
     Goto release
   recording:
     StrCpy $Problem "请先结束录屏，等待录制保存或恢复完成、控制条关闭后再重试。"

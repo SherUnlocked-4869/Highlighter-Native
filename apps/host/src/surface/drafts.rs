@@ -10,11 +10,15 @@ pub(crate) struct Summary {
     writing: bool,
 }
 
-pub(crate) fn read() -> Option<Summary> {
+pub(crate) fn read(home_pid: Option<u32>) -> Option<Summary> {
     let mut summary = Summary {
         writing: long::saving(),
         ..Summary::default()
     };
+    if let Some((dirty, busy)) = home_pid.and_then(platform_win::draft::marked) {
+        summary.documents += usize::from(dirty);
+        summary.writing |= busy;
+    }
     let readers = CANVASES.with(|items| {
         let items = items.try_borrow().ok()?;
         let mut readers = Vec::new();
@@ -55,9 +59,9 @@ impl Summary {
 
     pub(crate) fn message(self) -> String {
         platform_win::tr_format!(
-            "未保存的编辑\n截图修订与贴图 {}　文档 {}　译文草稿 {}",
-            "Unsaved changes\nScreenshot or pin edits {}   Documents {}   Translation drafts {}",
-            "未儲存的編輯\n截圖修訂與貼圖 {}　文件 {}　譯文草稿 {}",
+            "未保存的编辑\n截图修订与贴图 {}　文档与录屏编辑 {}　译文草稿 {}",
+            "Unsaved changes\nScreenshot or pin edits {}   Documents and recording edits {}   Translation drafts {}",
+            "未儲存的編輯\n截圖修訂與貼圖 {}　文件與錄影編輯 {}　譯文草稿 {}",
             self.edits,
             self.documents,
             self.translations
