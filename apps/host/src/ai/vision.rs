@@ -312,13 +312,10 @@ pub fn recognize(
 pub(crate) fn convert(
     source: crate::surface::Snapshot,
     html: bool,
-    confirmed: Option<Destination>,
+    confirmed: Destination,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let dest = match confirmed {
-        Some(dest) => dest,
-        None => destination()?,
-    };
+    let dest = confirmed;
     let (w, h, bytes) = source.frame();
     let url = encode(w, h, bytes, [0, 0, w, h], cancel, false)?;
     drop(source);

@@ -10,6 +10,12 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "以下功能的模型将变更。未配置的功能需手动指定，仍要保存吗？" => ("Review changes to these features. Unassigned models must be chosen manually. Save?", "以下功能的模型將變更。未設定的功能需手動指定，仍要儲存嗎？"),
         "配置已变化，请重新核对后保存" => ("Settings changed. Review them again before saving.", "設定已變更，請重新核對後儲存"),
         "暂不可用" => ("Unavailable", "暫時無法使用"),
+        "快速转文档 · 预览后确认发送图片" => ("Quick conversion · Check the image before sending", "快速轉文件 · 預覽後確認傳送圖片"),
+        "待发送图片" => ("Image to send", "待傳送圖片"),
+        "确认发送这张图片？" => ("Send this image?", "確認傳送這張圖片？"),
+        "选区已变化，请重新确认" => ("Selection changed. Review it again.", "選區已變更，請重新確認"),
+        "请先关闭其他预览或等待转换完成" => ("Close the other preview or wait for conversion.", "請先關閉其他預覽或等待轉換完成"),
+        "无法打开图片预览，未发送图片" => ("Could not preview the image. Nothing was sent.", "無法開啟圖片預覽，未傳送圖片"),
         _ => return None,
     })
 }

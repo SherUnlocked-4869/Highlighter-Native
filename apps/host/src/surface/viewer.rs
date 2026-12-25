@@ -96,10 +96,10 @@ fn preview(dc: HDC, dest: Area, image: &Snapshot) -> bool {
 }
 
 impl View {
-    fn ticket(&self) -> Option<share::Ticket> {
+    fn ticket(&self) -> Option<controls::Ticket> {
         match &self.content {
             Content::Compare(_) => None,
-            Content::Review(panel) => Some(panel.ticket),
+            Content::Review(panel) => Some(panel.ticket.clone()),
         }
     }
     fn size(&self, latest: bool) -> Pt {
@@ -346,7 +346,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if let Some(ticket) = old.as_ref().and_then(|(_, v)| v.ticket())
                     && ticket.same_owner()
                 {
-                    EnableWindow(ticket.source, 1);
+                    EnableWindow(ticket.source(), 1);
                 }
                 drop(old);
                 return DefWindowProcW(hwnd, msg, wp, lp);
@@ -390,6 +390,19 @@ pub(super) fn review(screen: Area, ticket: share::Ticket, image: Snapshot) -> bo
         view,
         pick("分享前复核", "Review before sharing", "分享前複核"),
     )
+}
+
+pub(super) fn document(screen: Area, review: convert::Review, image: Snapshot) -> bool {
+    let owner = review.source;
+    let view = View {
+        base: image,
+        content: Content::Review(controls::Panel::document(review)),
+        theme: ToolbarTheme::load(),
+        transform: Transform::default(),
+        swapped: false,
+        single: true,
+    };
+    open(owner, screen, view, tr("图片转文档"))
 }
 
 fn open(owner: HWND, screen: Area, view: View, title: &str) -> bool {
@@ -442,7 +455,7 @@ fn open(owner: HWND, screen: Area, view: View, title: &str) -> bool {
             return false;
         }
         let review = view.ticket();
-        if let Some(ticket) = review
+        if let Some(ticket) = &review
             && (!ticket.current() || !session::foreground(owner) || IsWindowEnabled(owner) == 0)
         {
             DestroyWindow(hwnd);

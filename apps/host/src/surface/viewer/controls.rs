@@ -1,7 +1,34 @@
 //! Confirmation is bound to the displayed snapshot. Enter alone, an old
 //! mouse release, a failed paint or a background window cannot confirm.
 use super::*;
-use share::{Scan, Ticket};
+use share::Scan;
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub(super) enum Ticket {
+    Copy(share::Ticket),
+    Document(Rc<convert::Review>),
+}
+impl Ticket {
+    pub(super) fn source(&self) -> HWND {
+        match self {
+            Self::Copy(t) => t.source,
+            Self::Document(t) => t.source,
+        }
+    }
+    pub(super) fn same_owner(&self) -> bool {
+        match self {
+            Self::Copy(t) => t.same_owner(),
+            Self::Document(t) => t.same_owner(),
+        }
+    }
+    pub(super) fn current(&self) -> bool {
+        match self {
+            Self::Copy(t) => t.current(),
+            Self::Document(t) => t.current(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
@@ -15,20 +42,34 @@ pub(super) struct Panel {
     pressed: Option<Command>,
     painted: bool,
     publishing: bool,
+    clipped: bool,
 }
 
 impl Panel {
-    pub(super) fn new(ticket: Ticket) -> Self {
+    pub(super) fn new(ticket: share::Ticket) -> Self {
+        Self::with_ticket(Ticket::Copy(ticket))
+    }
+
+    pub(super) fn document(review: convert::Review) -> Self {
+        Self::with_ticket(Ticket::Document(Rc::new(review)))
+    }
+
+    fn with_ticket(ticket: Ticket) -> Self {
         Self {
             ticket,
             pressed: None,
             painted: false,
             publishing: false,
+            clipped: false,
         }
     }
 
     pub(super) fn title(&self) -> String {
-        match self.ticket.scan {
+        let scan = match &self.ticket {
+            Ticket::Copy(ticket) => ticket.scan,
+            Ticket::Document(r) => return format!("{} · {}", tr("待发送图片"), r.format()),
+        };
+        match scan {
             Scan::Applied(n) => platform_win::tr_format!(
                 "本地识别已遮挡 {} 处，仍可能遗漏",
                 "Covered {} matches locally. Check for omissions.",
@@ -77,32 +118,56 @@ impl Panel {
             );
             return;
         }
-        label(
-            dc,
-            row(0),
-            pick(
-                "只复制这张合成图，不自动保存、不入图库、不发送",
-                "Copies only this flattened image. No auto-save, gallery entry or upload.",
-                "只複製這張合成圖，不自動儲存、不加入圖庫、不傳送",
-            ),
-            t.ink,
-        );
-        label(
-            dc,
-            row(1),
-            pick(
-                "请求 Windows 跳过历史与同步，旧历史保留，其他应用仍可读取",
-                "Asks Windows to skip history and sync. Old history remains. Other apps can read it.",
-                "要求 Windows 跳過歷史與同步，舊歷史保留，其他應用程式仍可讀取",
-            ),
-            t.warning,
-        );
-        let guide = pick(
-            "滚轮缩放 · 拖动平移 · 0 适应",
-            "Wheel to zoom · Drag to pan · 0 to fit",
-            "滾輪縮放 · 拖動平移 · 0 適應",
-        );
-        label(dc, row(2), &format!("{zoom}%     {guide}"), t.secondary);
+        if let Ticket::Document(r) = &self.ticket {
+            let model = format!("{} · {}", r.target.name, r.target.model);
+            let addr = r.target.document_address();
+            label(dc, row(0), &model, t.ink);
+            label(dc, row(1), &addr, t.secondary);
+            label(
+                dc,
+                row(2),
+                pick(
+                    "仅保留马赛克和遮挡，普通画笔与矩形不随图发送。可能计费。",
+                    "Only masks and mosaic remain. Ink and boxes are omitted. Charges may apply.",
+                    "僅保留馬賽克和遮擋，普通畫筆與矩形不隨圖傳送。可能計費。",
+                ),
+                t.warning,
+            );
+            self.clipped = [model, addr].iter().any(|s| {
+                let text = wide(s);
+                let mut size = SIZE::default();
+                (unsafe {
+                    GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut size) == 0
+                }) || size.cx > l.size.0 - l.px(10)
+            });
+        } else {
+            label(
+                dc,
+                row(0),
+                pick(
+                    "只复制这张合成图，不自动保存、不入图库、不发送",
+                    "Copies only this flattened image. No auto-save, gallery entry or upload.",
+                    "只複製這張合成圖，不自動儲存、不加入圖庫、不傳送",
+                ),
+                t.ink,
+            );
+            label(
+                dc,
+                row(1),
+                pick(
+                    "请求 Windows 跳过历史与同步，旧历史保留，其他应用仍可读取",
+                    "Asks Windows to skip history and sync. Old history remains. Other apps can read it.",
+                    "要求 Windows 跳過歷史與同步，舊歷史保留，其他應用程式仍可讀取",
+                ),
+                t.warning,
+            );
+            let guide = pick(
+                "滚轮缩放 · 拖动平移 · 0 适应",
+                "Wheel to zoom · Drag to pan · 0 to fit",
+                "滾輪縮放 · 拖動平移 · 0 適應",
+            );
+            label(dc, row(2), &format!("{zoom}%     {guide}"), t.secondary);
+        }
         for (command, r) in buttons(l) {
             let style = theme.button(
                 command == Command::Copy,
@@ -127,6 +192,11 @@ impl Panel {
             let text = match command {
                 Command::Mask => pick("继续遮挡  F5", "Redact  F5", "繼續遮擋  F5"),
                 Command::Cancel => pick("取消  Esc", "Cancel  Esc", "取消  Esc"),
+                Command::Copy if matches!(self.ticket, Ticket::Document(_)) => pick(
+                    "确认发送  Ctrl+Enter",
+                    "Send  Ctrl+Enter",
+                    "確認傳送  Ctrl+Enter",
+                ),
                 Command::Copy => pick(
                     "确认复制  Ctrl+Enter",
                     "Copy  Ctrl+Enter",
@@ -171,7 +241,7 @@ fn invoke(hwnd: HWND, action: Command) {
     if !pin::focused(hwnd) || !unsafe { GetCapture() }.is_null() {
         return;
     }
-    let Some((ticket, payload)) = edit(hwnd, |v| {
+    let Some((ticket, payload, clipped)) = edit(hwnd, |v| {
         let Content::Review(panel) = &mut v.content else {
             return None;
         };
@@ -183,25 +253,63 @@ fn invoke(hwnd: HWND, action: Command) {
                 return None;
             }
             panel.publishing = true;
-            dib::Packed::pack_ref(&v.base)
+            if matches!(&panel.ticket, Ticket::Copy(_)) {
+                dib::Packed::pack_ref(&v.base)
+            } else {
+                None
+            }
         } else {
             None
         };
-        Some((panel.ticket, packed))
+        Some((panel.ticket.clone(), packed, panel.clipped))
     })
     .flatten() else {
         return;
     };
+    if let Ticket::Document(review) = &ticket
+        && action == Command::Copy
+    {
+        if clipped {
+            let message = format!(
+                "{} · {}\n{}\n\n{}",
+                review.target.name,
+                review.target.model,
+                review.target.document_address(),
+                tr("确认发送这张图片？")
+            );
+            if unsafe {
+                MessageBoxW(
+                    hwnd,
+                    wide(&message).as_ptr(),
+                    wide(tr("图片转文档")).as_ptr(),
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                )
+            } != IDYES
+            {
+                edit(hwnd, |view| {
+                    if let Content::Review(panel) = &mut view.content {
+                        panel.publishing = false;
+                    }
+                });
+                return;
+            }
+        }
+        send_document(hwnd, review);
+        return;
+    }
     let result = if action == Command::Copy {
         payload
             .ok_or("未复制，无法生成图片")
-            .and_then(|data| ticket.publish(hwnd, data))
+            .and_then(|data| match ticket {
+                Ticket::Copy(t) => t.publish(hwnd, data),
+                _ => unreachable!(),
+            })
     } else {
         Ok(())
     };
     // Releasing ownership and closing windows can re-enter both procedures.
     if edit(hwnd, |v| {
-        v.ticket().is_some_and(|t| t.source == ticket.source)
+        v.ticket().is_some_and(|t| t.source() == ticket.source())
     }) == Some(true)
     {
         unsafe {
@@ -209,14 +317,47 @@ fn invoke(hwnd: HWND, action: Command) {
         }
     }
     if action == Command::Copy {
-        ticket.finish(result);
+        if let Ticket::Copy(t) = ticket {
+            t.finish(result);
+        }
     } else if ticket.same_owner() {
         unsafe {
-            SetForegroundWindow(ticket.source);
-            SetFocus(ticket.source);
+            SetForegroundWindow(ticket.source());
+            SetFocus(ticket.source());
         }
         if action == Command::Mask && ticket.current() {
-            execute(ticket.source, Action::Pick(Tool::Mask));
+            execute(ticket.source(), Action::Pick(Tool::Mask));
+        }
+    }
+}
+
+fn send_document(hwnd: HWND, review: &Rc<convert::Review>) {
+    // Transfer the already displayed pixels, never re-render a different crop.
+    // Take ownership before enabling the source: Win32 can re-enter this code.
+    let valid = review.current()
+        && pin::focused(hwnd)
+        && unsafe {
+            GetWindow(hwnd, GW_OWNER) == review.source && IsWindowVisible(review.source) != 0
+        };
+    let view = CURRENT.with_borrow_mut(|slot| {
+        let (owner, v) = slot.as_ref()?;
+        if *owner != hwnd
+            || !matches!(v.ticket(), Some(Ticket::Document(t)) if Rc::ptr_eq(&t, review))
+        {
+            return None;
+        }
+        slot.take().map(|(_, v)| v)
+    });
+    let Some(view) = view else { return };
+    unsafe {
+        if review.same_owner() {
+            EnableWindow(review.source, 1);
+        }
+        DestroyWindow(hwnd);
+        if valid && review.current() {
+            SetForegroundWindow(review.source);
+            SetFocus(review.source);
+            review.send(view.base);
         }
     }
 }

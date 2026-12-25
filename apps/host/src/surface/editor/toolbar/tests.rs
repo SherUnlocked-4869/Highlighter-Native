@@ -107,6 +107,7 @@ fn simple_document_menu_distinguishes_preview_from_two_confirmed_sends() {
         assert!(full[idx].0 == Action::Convert(html));
         assert!(simple[idx + 1].0 == Action::Convert(html));
         assert!(simple[idx + 1].1.contains("确认后发送图片"));
+        assert_eq!(full[idx].1, simple[idx + 1].1);
     }
 }
 

@@ -1,5 +1,5 @@
-//! Image → Markdown/HTML. Freeze the masked pixels at the user's format
-//! choice. A simplified toolbar always requires a separate send confirmation.
+//! Quick conversion uses the exact masked pixels shown in the native viewer.
+//! A conversion cannot be started without the previously reviewed destination.
 use super::*;
 use std::sync::{
     Arc,
@@ -30,69 +30,112 @@ fn notice(hwnd: HWND, message: Option<&'static str>) {
     }
 }
 
-pub(super) fn start(hwnd: HWND, html: bool) {
-    let busy = ACTIVE.with_borrow_mut(|job| {
+pub(super) struct Review {
+    pub(super) source: HWND,
+    bitmap: HBITMAP,
+    crop: Area,
+    revision: u64,
+    pub(super) html: bool,
+    pub(super) target: crate::ai::vision::Destination,
+}
+
+impl Review {
+    pub(super) fn same_owner(&self) -> bool {
+        CANVASES.with_borrow(|all| all.get(&self.source).is_some_and(|c| c.bmp == self.bitmap))
+    }
+
+    fn matches(&self, c: &Canvas) -> bool {
+        c.bmp == self.bitmap
+            && !c.pinned
+            && c.editing
+            && c.pass.interactive()
+            && !c.editor.composing
+            && !c.editor.busy()
+            && !reannotate::saving(c)
+            && self.crop == c.selection
+            && self.revision == c.editor.content_key()
+    }
+
+    pub(super) fn current(&self) -> bool {
+        CANVASES.with_borrow(|all| all.get(&self.source).is_some_and(|c| self.matches(c)))
+    }
+
+    pub(super) fn format(&self) -> &'static str {
+        if self.html { "HTML" } else { "Markdown" }
+    }
+
+    pub(super) fn send(&self, image: Snapshot) {
+        if !session::foreground(self.source) || !self.current() || busy() {
+            if self.same_owner() {
+                notice(self.source, Some("选区已变化，请重新确认"));
+            }
+            return;
+        }
+        submit(
+            self.source,
+            self.bitmap,
+            image,
+            self.html,
+            self.target.clone(),
+        );
+    }
+}
+
+fn busy() -> bool {
+    ACTIVE.with_borrow_mut(|job| {
         if job.as_ref().is_some_and(|j| {
             j.window.is_null() && !matches!(j.reply.try_recv(), Err(TryRecvError::Empty))
         }) {
             *job = None;
         }
         job.is_some()
-    });
-    if busy {
-        return notice(hwnd, Some("正在转换上一张图片"));
+    })
+}
+
+pub(super) fn start(hwnd: HWND, html: bool) {
+    if busy() || viewer::active() {
+        return notice(hwnd, Some("请先关闭其他预览或等待转换完成"));
     }
-    let Some((bitmap, image, confirm)) = CANVASES.with_borrow(|all| {
+    let target = match crate::ai::vision::destination() {
+        Ok(target) => target,
+        Err(error) => {
+            unsafe {
+                MessageBoxW(
+                    hwnd,
+                    wide(tr(&error)).as_ptr(),
+                    wide(tr("图片转文档")).as_ptr(),
+                    MB_OK | MB_ICONWARNING,
+                )
+            };
+            return;
+        }
+    };
+    let Some((screen, review, image)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        Some((c.bmp, Snapshot::recognition(c)?, c.editor.simple_toolbar))
+        let review = Review {
+            source: hwnd,
+            bitmap: c.bmp,
+            crop: c.selection,
+            revision: c.editor.content_key(),
+            html,
+            target,
+        };
+        Some((c.screen, review, Snapshot::recognition(c)?))
     }) else {
         return notice(hwnd, Some("无法生成遮挡后的选区，未发送图片"));
     };
-    let confirmed = if confirm {
-        let target = match crate::ai::vision::destination() {
-            Ok(target) => target,
-            Err(error) => {
-                unsafe {
-                    MessageBoxW(
-                        hwnd,
-                        wide(tr(&error)).as_ptr(),
-                        wide(tr("图片转文档")).as_ptr(),
-                        MB_OK | MB_ICONWARNING,
-                    )
-                };
-                return;
-            }
-        };
-        let format = if html { "HTML" } else { "Markdown" };
-        let (width, height, _) = image.frame();
-        let text = platform_win::tr_format!(
-            "将选区图片（{width} × {height}）和转换指令发送到以下服务以生成 {format}，可能产生费用。\n\n{} · {}\n{}\n\n确认发送？",
-            "Send the selected image ({width} × {height}) and instructions to generate {format}? Charges may apply.\n\n{} · {}\n{}\n\nSend now?",
-            "將選區圖片（{width} × {height}）與轉換指令傳送至下列服務以產生 {format}，可能產生費用。\n\n{} · {}\n{}\n\n確認傳送？",
-            target.name,
-            target.model,
-            target.document_address()
-        );
-        let choice = unsafe {
-            MessageBoxW(
-                hwnd,
-                wide(&text).as_ptr(),
-                wide(tr("图片转文档")).as_ptr(),
-                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-            )
-        };
-        if choice != IDYES
-            || !session::foreground(hwnd)
-            || !CANVASES
-                .with_borrow(|map| map.get(&hwnd).is_some_and(|c| c.bmp == bitmap && !c.pinned))
-            || ACTIVE.with_borrow(Option::is_some)
-        {
-            return;
-        }
-        Some(target)
-    } else {
-        None
-    };
+    if !viewer::document(screen, review, image) {
+        notice(hwnd, Some("无法打开图片预览，未发送图片"));
+    }
+}
+
+fn submit(
+    hwnd: HWND,
+    bitmap: HBITMAP,
+    image: Snapshot,
+    html: bool,
+    confirmed: crate::ai::vision::Destination,
+) {
     let dest = hwnd as usize;
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
@@ -197,5 +240,50 @@ pub(super) fn finish(hwnd: HWND) {
         }
         Err(reason) => notice(hwnd, Some(reason)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn displayed_document_is_bound_to_the_crop_and_revision_in_both_layouts() {
+        let area = Area {
+            x: 0,
+            y: 0,
+            w: 96,
+            h: 64,
+        };
+        for simple in [false, true] {
+            let mut c = Canvas::allocate_dib(area, BitmapSource::Fill(220)).unwrap();
+            c.editing = true;
+            c.editor.simple_toolbar = simple;
+            c.selection = area;
+            let review = Review {
+                source: null_mut(),
+                bitmap: c.bmp,
+                crop: c.selection,
+                revision: c.editor.content_key(),
+                html: false,
+                target: serde_json::from_value(serde_json::json!({
+                    "name":"synthetic","model":"model","address":"https://service.invalid",
+                    "protocol":"openai-chat","provider":"only","request_path":"/document"
+                }))
+                .unwrap(),
+            };
+            assert!(review.matches(&c));
+            assert_eq!(
+                review.target.document_address(),
+                "https://service.invalid/document"
+            );
+            c.selection.w -= 1;
+            assert!(!review.matches(&c));
+            c.selection = area;
+            let original = Snapshot::recognition(&c).unwrap();
+            c.editor.redact(&[area]).unwrap();
+            assert!(!review.matches(&c));
+            let masked = Snapshot::recognition(&c).unwrap();
+            assert!(original.frame().2 != masked.frame().2);
+        }
     }
 }

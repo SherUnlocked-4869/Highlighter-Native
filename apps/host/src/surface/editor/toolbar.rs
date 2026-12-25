@@ -39,7 +39,7 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::ImageTranslate, "图片翻译 · 发送选区图片"),
     (Action::Document, "文档识别 · 多图预览…"),
     (Action::Annotate, "文字标注"),
-    (Action::ConvertMenu, "快速转文档 · 选格式即发送图片"),
+    (Action::ConvertMenu, "快速转文档 · 预览后确认发送图片"),
 ];
 const OUTPUT: &[(Action, &str)] = &[
     (Action::Pin, "贴图"),
@@ -706,8 +706,8 @@ fn document_actions(simple: bool) -> &'static [(Action, &'static str)] {
         ]
     } else {
         &[
-            (Action::Convert(false), "转为 Markdown"),
-            (Action::Convert(true), "转为 HTML"),
+            (Action::Convert(false), "快速转 Markdown · 确认后发送图片"),
+            (Action::Convert(true), "快速转 HTML · 确认后发送图片"),
         ]
     }
 }
