@@ -135,6 +135,10 @@ impl Canvas {
 }
 
 impl Session {
+    pub(super) fn edits_pin(&self) -> bool {
+        self.target.is_some()
+    }
+
     pub(super) fn paint(&self, c: &Canvas, dc: HDC) -> bool {
         let view = self.view;
         let src = c.selection;
@@ -866,7 +870,12 @@ pub(super) fn recognize(hwnd: HWND, action: Action) -> bool {
     true
 }
 
-pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>) -> bool {
+pub(super) fn confirm(
+    hwnd: HWND,
+    action: Action,
+    copy_start: Option<(u32, HWND)>,
+    private_copy: bool,
+) -> bool {
     let target = CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.reedit.as_ref()?.target);
     let Some(target) = target else { return false };
     if !target.current() || !session::foreground(hwnd) {
@@ -898,7 +907,7 @@ pub(super) fn confirm(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)
     if action == Action::PinCopy {
         let result = dib::Packed::render(next)
             .ok_or("无法生成剪贴板图片")
-            .and_then(|p| p.publish(hwnd, prior, next.editor.skip_history));
+            .and_then(|p| p.publish(hwnd, prior, private_copy || next.editor.skip_history));
         if let Err(reason) = result {
             failure(reason);
             return true;

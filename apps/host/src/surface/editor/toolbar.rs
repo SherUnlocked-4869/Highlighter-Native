@@ -1,6 +1,8 @@
 use super::*;
 use platform_win::appearance::colorref;
 mod history;
+mod mode;
+use mode::Mode;
 mod icons;
 mod text;
 use text::{CENTER, Text};
@@ -118,7 +120,7 @@ fn separator(a: Action) -> bool {
 }
 
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, Tool, i32, i32, bool),
+    key: (Area, Area, bool, Tool, i32, i32, bool, Mode),
     layout: Rc<Strip>,
 }
 
@@ -154,30 +156,31 @@ fn output_width(rows: usize, side: i32) -> i32 {
     columns * (side + GAP) - GAP + DIVIDER
 }
 
-fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: bool) -> Strip {
+fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: bool, mode: Mode) -> Strip {
     let available = (screen.w - HORIZONTAL_INSET).max(side);
     let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (side + GAP)).max(1) as usize;
     let mut overflow = Vec::new();
+    let all_output = mode.output();
     let simple_output;
     let output;
     let mut tools;
     if simple {
         let direct = |action: &Action| {
-            TOOLS.iter().chain(OUTPUT).find(|(a, _)| a == action).copied()
+            TOOLS.iter().chain(all_output).find(|(a, _)| a == action).copied()
         };
         tools = SIMPLE_TOOLS.iter().filter_map(direct).collect::<Vec<_>>();
-        simple_output = SIMPLE_OUTPUT.iter().filter_map(direct).collect::<Vec<_>>();
+        simple_output = mode.simple_output().iter().filter_map(direct).collect::<Vec<_>>();
         output = simple_output.as_slice();
-        overflow.extend(TOOLS.iter().chain(OUTPUT).copied().filter(|(a, _)| {
-            (picker || *a != Action::Sample)
+        overflow.extend(TOOLS.iter().chain(all_output).copied().filter(|(a, _)| {
+            mode.available(*a) && (picker || *a != Action::Sample)
                 && *a != Action::Document
-                && !SIMPLE_TOOLS.contains(a) && !SIMPLE_OUTPUT.contains(a)
+                && !SIMPLE_TOOLS.contains(a) && !mode.simple_output().contains(a)
         }).map(|(a, label)| {
             (a, if a == Action::ConvertMenu { "文档 · 预览或快速转换…" } else { label })
         }));
     } else {
-        tools = TOOLS.iter().copied().filter(|(a, _)| picker || *a != Action::Sample).collect();
-        output = OUTPUT;
+        tools = TOOLS.iter().copied().filter(|(a, _)| mode.available(*a) && (picker || *a != Action::Sample)).collect();
+        output = all_output;
     }
     let groups = groups(tool);
     let mut options = Vec::new();
@@ -268,8 +271,9 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
             .chain(std::iter::once(&(Action::More, "更多")))
             .chain(output)
         {
-            let sep = left > 0 && (separator(action) || (!picker && action == Action::Palette));
-            if (balance && row == 0 && action == Action::Long)
+            let sep = left > 0 && (separator(action) || (!picker && action == Action::Palette)
+                || mode.edits_image() && action == Action::Qr || action == output[0].0);
+            if (balance && row == 0 && action == mode.row_break())
                 || left + side + if sep { DIVIDER } else { 0 } > available
             {
                 row += 1;
@@ -302,8 +306,10 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
             overflow.insert(0, t);
         }
     };
-    // Label Copy only if all commands still fit on their original rows.
-    if let [.., (Action::Copy, _, copy), (Action::Close, _, close)] = items.as_mut_slice()
+    // Keep the two pin actions adjacent even on the compact toolbar.
+    if mode == Mode::Pin {
+        mode::label_updates(&mut items, side, available, &mut width);
+    } else if let [.., (Action::Copy, _, copy), (Action::Close, _, close)] = items.as_mut_slice()
         && side > 30
         && copy.top == close.top
         && close.right + 42 <= available
@@ -314,13 +320,14 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
         width = width.max(close.right);
     }
     // Align the output group with the right edge on a balanced two-row bar.
+    let output_start = items.len() - output.len();
     if balance
         && rows == 2
         && overflow.is_empty()
-        && let Some(outputs) = items.last_chunk_mut::<{ OUTPUT.len() }>()
+        && let Some(outputs) = items.get_mut(output_start..)
         && outputs[0].2.top == step
     {
-        let dx = width - outputs[OUTPUT.len() - 1].2.right;
+        let dx = width - outputs[output.len() - 1].2.right;
         if let Some(divider) = dividers.last_mut()
             && divider.top >= step
         {
@@ -338,7 +345,7 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
             overflow.extend_from_slice(group);
         }
     }
-    overflow.extend_from_slice(EXTRA);
+    overflow.extend(EXTRA.iter().copied().filter(|(a, _)| mode.available(*a)));
     let extra = if show_options {
         option_height + PANEL_GAP
     } else {
@@ -789,6 +796,7 @@ impl Canvas {
             dpi,
             self.toolbar_side(),
             self.editor.simple_toolbar,
+            Mode::from_editor(&self.editor),
         );
         let mut cache = self.editor.strip_cache.borrow_mut();
         if let Some(entry) = cache.as_ref().filter(|entry| entry.key == key) {
@@ -802,7 +810,7 @@ impl Canvas {
             w: r.w * 96 / dpi,
             h: r.h * 96 / dpi,
         };
-        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool, key.5, key.6);
+        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool, key.5, key.6, key.7);
         let px = |v: i32| (v * dpi + 48) / 96;
         for rect in layout
             .items
@@ -945,7 +953,7 @@ impl Canvas {
         let layout = self.strip();
         if let Some(&(_, label, rect)) = layout.items.iter().find(|(a, _, _)| *a == action) {
             dirty(rect);
-            if let Some(tip) = self.tip_bounds(layout.outer, rect, label) {
+            if let Some(tip) = self.tip_bounds(layout.outer, rect, self.editor.hint(action, label)) {
                 dirty(tip);
             }
         }
@@ -1115,7 +1123,7 @@ impl Canvas {
             for &(action, label, mut r) in &layout.items {
                 let hover = self.editor.hover_tool == Some(action);
                 if hover && self.editor.pressed.is_none() {
-                    hint = Some((r, label));
+                    hint = Some((r, self.editor.hint(action, label)));
                 }
                 if RectVisible(dc, &r) == 0 {
                     continue;
@@ -1140,12 +1148,13 @@ impl Canvas {
                 }
                 let color = colorref(state.ink);
                 let mut icon = r;
-                let copy_label = action == Action::Copy && r.right - r.left > px(50, dpi);
+                let copy_label = matches!(action, Action::Copy | Action::PinCopy) && r.right - r.left > px(50, dpi);
                 if copy_label {
                     icon.left += px(10, dpi);
                     icon.right = icon.left + px(18, dpi);
                 }
-                let drawn = icons::paint(dc, icon, action, color, swatch, dpi);
+                let glyph = Mode::from_editor(&self.editor).glyph(action);
+                let drawn = icons::paint(dc, icon, glyph, color, swatch, dpi);
                 if drawn && copy_label {
                     r.left = icon.right + px(5, dpi);
                     r.right -= px(7, dpi);

@@ -639,7 +639,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
         return;
     }
     if matches!(action, Action::Pin | Action::PinCopy | Action::Copy)
-        && reannotate::confirm(hwnd, action, copy_start)
+        && reannotate::confirm(hwnd, action, copy_start, private_copy)
     {
         return;
     }
@@ -1258,7 +1258,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             SetTimer(hwnd, PIN_PRESS, 450, None);
                         }
                         c.editor.copy_start = None;
-                        if action == Action::Copy {
+                        if matches!(action, Action::Copy | Action::PinCopy) {
                             c.editor.copy_start = Some(CopyPress {
                                 snapshot: (GetClipboardSequenceNumber(), GetClipboardOwner()),
                                 private: wp & SHIFT_HELD != 0,
@@ -1437,10 +1437,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         return 0;
                     }
                 }
-                if run == Some(Action::Copy) {
+                if let Some(action @ (Action::Copy | Action::PinCopy)) = run {
                     if let Some(press) = copy_start {
                         if press.private == (wp & SHIFT_HELD != 0) {
-                            dispatch(hwnd, Action::Copy, Some(press.snapshot), press.private);
+                            dispatch(hwnd, action, Some(press.snapshot), press.private);
                         } else {
                             update(hwnd, |c| c.editor.status = Some("Shift 状态已变，未复制"));
                             SetTimer(hwnd, FEEDBACK, 2200, None);

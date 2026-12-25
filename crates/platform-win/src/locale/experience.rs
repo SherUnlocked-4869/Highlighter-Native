@@ -57,6 +57,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "确认删除清单内的全部版本？" => ("Delete all versions in this list?", "確認刪除清單內的所有版本？"),
         "仅删除以下记录及其全部版本、标签和文字索引。保留手动保存的文件。" => ("Only listed captures, their versions, tags and text indexes will be removed. Manually saved files are kept.", "僅刪除下列記錄及其所有版本、標籤和文字索引。保留手動儲存的檔案。"),
         "清理中断，部分记录可能正在编辑或已变化。请刷新核对。" => ("Cleanup stopped. Some items changed or are being edited. Refresh to review.", "清理中斷，部分記錄可能正在編輯或已變化。請重新整理核對。"),
+        "更新贴图" => ("Update pin", "更新貼圖"),
+        "更新并复制" => ("Update and copy", "更新並複製"),
+        "更新贴图 · Enter 或 Ctrl+C，不复制" => ("Update pin · Enter or Ctrl+C, no copy", "更新貼圖 · Enter 或 Ctrl+C，不複製"),
+        "撤销 · 没有可撤销的操作" => ("Undo · Nothing to undo", "復原 · 沒有可復原的操作"),
+        "重做 · 没有可重做的操作" => ("Redo · Nothing to redo", "重做 · 沒有可重做的操作"),
         _ => return None,
     })
 }
