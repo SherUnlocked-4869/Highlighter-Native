@@ -66,19 +66,6 @@ fn thumb(dc: HDC, r: RECT, pos: (f32, f32), radius: i32, stroke: i32, fill: u32)
     round(dc, inset(dot, stroke + 1), fill, 0x615852, diameter);
 }
 
-fn text(dc: HDC, mut r: RECT, label: &str, fg: u32) {
-    unsafe {
-        SetTextColor(dc, fg);
-        DrawTextW(
-            dc,
-            wide(label).as_mut_ptr(),
-            -1,
-            &mut r,
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-        );
-    }
-}
-
 impl Panel {
     fn presets(&self, dc: HDC, theme: &ToolbarTheme) {
         let l = self.layout;
@@ -152,17 +139,37 @@ impl Panel {
         unsafe {
             SelectObject(dc, self.font);
             SetBkMode(dc, TRANSPARENT as _);
-            text(dc, apply, pick("确定", "OK", "確定"), colorref(button.ink));
-            let (value, ink) = match &self.input {
-                Some(s) if self.select_all => {
-                    SetBkColor(dc, colorref(tones.primary));
-                    SetBkMode(dc, OPAQUE as _);
-                    (format!("#{s}"), tones.on_primary)
-                }
-                Some(s) => (format!("#{s}|"), tones.ink),
-                None => (hex(color), tones.ink),
+            let text = Text::new(dc, l.px(14).clamp(6, 512));
+            text.draw(apply, &wide(pick("确定", "OK", "確定")), button.ink, CENTER);
+            let value = match &self.input {
+                Some(s) if self.select_all => format!("#{s}"),
+                Some(s) => format!("#{s}|"),
+                None => hex(color),
             };
-            text(dc, field, &value, colorref(ink));
+            let value = wide(&value);
+            let mut ink = tones.ink;
+            if self.input.is_some()
+                && self.select_all
+                && let Some(size) = text.measure(&value)
+            {
+                // The transparent text mask does not paint GDI's OPAQUE
+                // selection background. Keep it confined to the value.
+                let w = size.cx.min(field.right - field.left);
+                let h = size.cy.min(field.bottom - field.top);
+                let left = (field.left + field.right - w) / 2;
+                let top = (field.top + field.bottom - h) / 2;
+                let selection = RECT {
+                    left,
+                    top,
+                    right: left + w,
+                    bottom: top + h,
+                };
+                SetDCBrushColor(dc, colorref(tones.primary));
+                if FillRect(dc, &selection, GetStockObject(DC_BRUSH)) != 0 {
+                    ink = tones.on_primary;
+                }
+            }
+            text.draw(field, &value, ink, CENTER);
         }
     }
 

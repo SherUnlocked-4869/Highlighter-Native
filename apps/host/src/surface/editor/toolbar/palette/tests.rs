@@ -18,6 +18,35 @@ fn center(r: RECT) -> Pt {
 }
 
 #[test]
+fn smooth_palette_labels_keep_the_hex_selection_visible() {
+    let c = canvas(1366, 768, 144);
+    let dest = canvas(1366, 768, 144);
+    let mut panel = Panel::new(&c).unwrap();
+    let theme = &c.editor.toolbar_theme;
+    let field = panel.layout.target(Hit::Hex);
+    let apply = panel.layout.target(Hit::Apply);
+    let colors = |r: RECT| {
+        let mut colors = std::collections::HashSet::new();
+        for y in r.top + 6..r.bottom - 6 {
+            for x in r.left + 8..r.right - 8 {
+                colors.insert(unsafe { GetPixel(dest.dc, x, y) });
+            }
+        }
+        colors
+    };
+    panel.paint(dest.dc, theme);
+    assert!(colors(apply).len() > 16);
+    let highlight = colorref(theme.tones.primary);
+    assert!(!colors(field).contains(&highlight));
+    panel.select_hex();
+    panel.paint(dest.dc, theme);
+    let selected = colors(field);
+    assert!(selected.len() > 16 && selected.contains(&highlight));
+    assert!(selected.contains(&colorref(theme.tones.on_primary)));
+    assert!(selected.contains(&colorref(theme.tones.surface)));
+}
+
+#[test]
 fn presets_and_hex_respect_colorref_and_incomplete_input() {
     let mut panel = Panel::new(&canvas(600, 480, 96)).unwrap();
     assert_eq!(panel.color(), Some(swatch(0)));

@@ -73,7 +73,7 @@ impl Canvas {
     }
 }
 
-pub(super) fn paint(c: &Canvas, dc: HDC) {
+pub(super) fn paint(c: &Canvas, dc: HDC, text: &Text) {
     let [Some(toggle), hint] = c.history_bounds() else {
         return;
     };
@@ -121,25 +121,11 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
         if e.skip_history {
             let mut tick = mark;
             InflateRect(&mut tick, 0, px(3));
-            SetTextColor(dc, colorref(check.ink));
-            DrawTextW(
-                dc,
-                wide("✓").as_mut_ptr(),
-                -1,
-                &mut tick,
-                DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
-            );
+            text.draw(tick, &wide("✓"), check.ink, CENTER);
         }
         area.left = mark.right + px(4);
         area.right -= px(6);
-        SetTextColor(dc, colorref(state.ink));
-        DrawTextW(
-            dc,
-            wide(tr("本次不存历史")).as_mut_ptr(),
-            -1,
-            &mut area,
-            DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
-        );
+        text.draw(area, &wide(tr("本次不存历史")), state.ink, CENTER);
         if let Some(body) = hint {
             let label = if hovered && e.skip_history_locked && !e.skip_history {
                 "历史已关闭，勾选可跳过复制后自动保存"
@@ -157,13 +143,11 @@ pub(super) fn paint(c: &Canvas, dc: HDC) {
                 diameter,
             );
             InflateRect(&mut bounds, -px(8), -px(5));
-            SetTextColor(dc, colorref(t.ink));
-            DrawTextW(
-                dc,
-                wide(tr(label)).as_mut_ptr(),
-                -1,
-                &mut bounds,
-                DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS,
+            text.draw(
+                bounds,
+                &wide(tr(label)),
+                t.ink,
+                DT_WORDBREAK | DT_END_ELLIPSIS,
             );
         }
     }

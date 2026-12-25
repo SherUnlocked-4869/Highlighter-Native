@@ -232,3 +232,74 @@ fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
     c.editor.new_selection();
     assert!(c.editor.simple_toolbar);
 }
+
+#[test]
+fn labels_keep_smooth_edges_and_match_when_repainted_in_a_clipped_tile() {
+    let mut c = canvas();
+    c.editor.strip_dpi = 144;
+    c.editor.simple_toolbar = true;
+    c.editor.hover_tool = Some(Action::Ocr);
+    let full = canvas();
+    for dark in [false, true] {
+        c.editor.toolbar_theme = ToolbarTheme::new(Tones::resolve(dark, 0x155fb0), 11, false);
+        c.toolbar(full.dc);
+        let strip = c.strip();
+        let rect = |a| strip.items.iter().find(|item| item.0 == a).unwrap().2;
+        let mut copy = rect(Action::Copy);
+        copy.left += px(33, 144);
+        copy.right -= px(7, 144);
+        let history = c.history_bounds()[0].unwrap();
+        let toggle = RECT {
+            left: history.x + px(25, 144),
+            top: history.y + 5,
+            right: history.x + history.w - px(7, 144),
+            bottom: history.y + history.h - 5,
+        };
+        let mut tip = c
+            .tip_bounds(strip.outer, rect(Action::Ocr), "本机识字")
+            .unwrap();
+        tip.left += px(10, 144);
+        tip.right -= px(10, 144);
+        for r in [copy, toggle, tip]
+            .into_iter()
+            .chain(strip.captions.iter().map(|v| v.1))
+        {
+            let mut shades = std::collections::HashSet::new();
+            for y in r.top + 3..r.bottom - 3 {
+                for x in r.left..r.right {
+                    shades.insert(unsafe { GetPixel(full.dc, x, y) });
+                }
+            }
+            assert!(
+                shades.len() > 16,
+                "only {} shades at {},{}",
+                shades.len(),
+                r.left,
+                r.top
+            );
+        }
+
+        // The editor redraws a damaged region with a translated viewport.
+        // Start inside a glyph and check both sides of the clipping edge.
+        let tile = canvas();
+        let x = copy.left + 8;
+        let y = copy.top + 5;
+        unsafe {
+            let saved = SaveDC(tile.dc);
+            assert_ne!(saved, 0);
+            assert_ne!(SetViewportOrgEx(tile.dc, 1 - x, 1 - y, null_mut()), 0);
+            assert!(IntersectClipRect(tile.dc, x, y, copy.right, copy.bottom) > 1);
+            c.toolbar(tile.dc);
+            assert_ne!(RestoreDC(tile.dc, saved), 0);
+            for row in y..copy.bottom {
+                assert_eq!(GetPixel(tile.dc, 0, row - y + 1), 0xebebeb);
+                for col in x..copy.right {
+                    assert_eq!(
+                        GetPixel(tile.dc, col - x + 1, row - y + 1),
+                        GetPixel(full.dc, col, row)
+                    );
+                }
+            }
+        }
+    }
+}

@@ -2,6 +2,8 @@ use super::*;
 use platform_win::appearance::colorref;
 mod history;
 mod icons;
+mod text;
+use text::{CENTER, Text};
 pub(in crate::surface) mod palette;
 #[cfg(test)]
 mod tests;
@@ -585,38 +587,26 @@ impl Canvas {
         fallback
     }
 
-    fn tooltip(&self, dc: HDC, bar: Area, r: RECT, label: &str) {
+    fn tooltip(&self, dc: HDC, text: &Text, bar: Area, r: RECT, label: &str) {
         let Some(mut bounds) = self.tip_bounds(bar, r, label) else {
             return;
         };
         let dpi = self.toolbar_dpi();
         let theme = &self.editor.toolbar_theme;
-        unsafe {
-            let mut label = wide(tr(label));
-            let mut size = windows_sys::Win32::Foundation::SIZE::default();
-            if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
-                return;
-            }
-            let width = (size.cx + px(20, dpi)).min(bounds.right - bounds.left);
-            bounds.left = ((r.left + r.right - width) / 2).clamp(bounds.left, bounds.right - width);
-            bounds.right = bounds.left + width;
-            let t = theme.tones;
-            round(
-                dc,
-                bounds,
-                colorref(t.surface),
-                colorref(t.divider),
-                px(theme.button_radius * 2, dpi),
-            );
-            SetTextColor(dc, colorref(t.ink));
-            DrawTextW(
-                dc,
-                label.as_mut_ptr(),
-                -1,
-                &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
-        }
+        let label = wide(tr(label));
+        let Some(size) = text.measure(&label) else { return };
+        let width = (size.cx + px(20, dpi)).min(bounds.right - bounds.left);
+        bounds.left = ((r.left + r.right - width) / 2).clamp(bounds.left, bounds.right - width);
+        bounds.right = bounds.left + width;
+        let t = theme.tones;
+        round(
+            dc,
+            bounds,
+            colorref(t.surface),
+            colorref(t.divider),
+            px(theme.button_radius * 2, dpi),
+        );
+        text.draw(bounds, &label, t.ink, CENTER | DT_END_ELLIPSIS);
     }
 }
 
@@ -1049,7 +1039,7 @@ impl Canvas {
         }
     }
 
-    fn size_chip(&self, dc: HDC) {
+    fn size_chip(&self, dc: HDC, text: &Text) {
         let area = self.preview();
         let mut bounds = self.size_chip_bounds(area);
         unsafe {
@@ -1059,11 +1049,8 @@ impl Canvas {
             let dpi = self.toolbar_dpi();
             let image_dpi = self.editor.strip_dpi.max(96);
             let dip = |v| (v * 96 + image_dpi / 2) / image_dpi;
-            let mut label = wide(&format!("{} × {}", dip(area.w), dip(area.h)));
-            let mut size = windows_sys::Win32::Foundation::SIZE::default();
-            if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) == 0 {
-                return;
-            }
+            let label = wide(&format!("{} × {}", dip(area.w), dip(area.h)));
+            let Some(size) = text.measure(&label) else { return };
             bounds.right = bounds.right.min(bounds.left + size.cx + 16 * dpi / 96);
             let theme = &self.editor.toolbar_theme;
             let t = theme.tones;
@@ -1074,14 +1061,7 @@ impl Canvas {
                 colorref(t.divider),
                 px(theme.button_radius * 2, dpi),
             );
-            SetTextColor(dc, colorref(t.ink));
-            DrawTextW(
-                dc,
-                label.as_mut_ptr(),
-                -1,
-                &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
+            text.draw(bounds, &label, t.ink, CENTER);
         }
     }
 
@@ -1099,8 +1079,9 @@ impl Canvas {
             let dpi = self.toolbar_dpi();
             select_toolbar_font(dc, dpi);
             SetBkMode(dc, TRANSPARENT as _);
+            let text = Text::new(dc, px(13, dpi));
             if self.editor.whiteboard {
-                self.size_chip(dc);
+                self.size_chip(dc, &text);
             }
             if self.editor.adjusting.is_some() {
                 RestoreDC(dc, saved);
@@ -1122,17 +1103,8 @@ impl Canvas {
                     px(theme.radius * 2, dpi),
                 );
             }
-            SetTextColor(dc, colorref(t.secondary));
-            for &(label, mut r) in &layout.captions {
-                if RectVisible(dc, &r) != 0 {
-                    DrawTextW(
-                        dc,
-                        wide(label).as_mut_ptr(),
-                        -1,
-                        &mut r,
-                        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-                    );
-                }
+            for &(label, r) in &layout.captions {
+                text.draw(r, &wide(label), t.secondary, CENTER);
             }
             SetDCBrushColor(dc, colorref(t.divider));
             for r in &layout.dividers {
@@ -1175,37 +1147,22 @@ impl Canvas {
                 }
                 let drawn = icons::paint(dc, icon, action, color, swatch, dpi);
                 if drawn && copy_label {
-                    let mut text = wide(tr(label));
                     r.left = icon.right + px(5, dpi);
                     r.right -= px(7, dpi);
-                    SetTextColor(dc, color);
-                    DrawTextW(
-                        dc,
-                        text.as_mut_ptr(),
-                        -1,
-                        &mut r,
-                        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-                    );
+                    text.draw(r, &wide(tr(label)), state.ink, CENTER);
                 } else if !drawn {
-                    SetTextColor(dc, color);
-                    let mut short = wide(&tr(label).chars().take(2).collect::<String>());
-                    DrawTextW(
-                        dc,
-                        short.as_mut_ptr(),
-                        -1,
-                        &mut r,
-                        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-                    );
+                    let short = wide(&tr(label).chars().take(2).collect::<String>());
+                    text.draw(r, &short, state.ink, CENTER);
                 }
             }
-            history::paint(self, dc);
+            history::paint(self, dc, &text);
             if let Some((r, label)) = hint {
-                self.tooltip(dc, a, r, label);
+                self.tooltip(dc, &text, a, r, label);
             }
             if self.editor.sampling
                 && let Some(((x, y), color)) = self.editor.sample
             {
-                let mut label = wide(&format!(
+                let label = wide(&format!(
                     "{}   RGB({}, {}, {})   Enter {}",
                     hex(color),
                     color & 255,
@@ -1214,9 +1171,7 @@ impl Canvas {
                     tr("复制")
                 ));
                 let mut area = self.sample_bounds((x, y));
-                let mut size = windows_sys::Win32::Foundation::SIZE::default();
-                if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32 - 1, &mut size) != 0
-                {
+                if let Some(size) = text.measure(&label) {
                     area.right = area.right.min(area.left + size.cx + px(20, dpi));
                 }
                 round(
@@ -1226,14 +1181,7 @@ impl Canvas {
                     colorref(t.divider),
                     px(theme.button_radius * 2, dpi),
                 );
-                SetTextColor(dc, colorref(t.ink));
-                DrawTextW(
-                    dc,
-                    label.as_mut_ptr(),
-                    -1,
-                    &mut area,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                );
+                text.draw(area, &label, t.ink, CENTER | DT_END_ELLIPSIS);
             }
             RestoreDC(dc, saved);
         }
