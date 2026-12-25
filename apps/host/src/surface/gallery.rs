@@ -192,6 +192,28 @@ impl Item {
     }
 }
 
+// A file picker may be pointed back at a history file. Neither PNG nor PDF
+// export is allowed to create or replace a managed revision under that name.
+pub(super) fn managed_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|v| v.to_str()) else { return false };
+    if !name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("HN1-") || p.eq_ignore_ascii_case("HN2-")) {
+        return false;
+    }
+    let Ok(folder) = directory(false) else { return false };
+    if !name.get(..folder.prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(&folder.prefix)) {
+        return false;
+    }
+    let tail = name[folder.prefix.len()..].to_ascii_lowercase();
+    if tail.strip_suffix(".png").and_then(parse_id).is_none() {
+        return false;
+    }
+    let parent = path.parent().and_then(|p| p.canonicalize().ok());
+    match (parent, folder.path.canonicalize()) {
+        (Some(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => true,
+    }
+}
+
 fn parse_id(id: &str) -> Option<(&str, Source, u32, u32, u32)> {
     let (id, version) = match id.split_once("-v") {
         None => (id, 1),

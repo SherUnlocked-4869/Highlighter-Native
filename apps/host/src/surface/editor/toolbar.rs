@@ -345,6 +345,12 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
             overflow.extend_from_slice(group);
         }
     }
+    if mode == Mode::History {
+        overflow.splice(0..0, [
+            (Action::SavePng, "另存 PNG"),
+            (Action::SaveCopy, "存为副本 · Ctrl+Shift+S"),
+        ]);
+    }
     overflow.extend(EXTRA.iter().copied().filter(|(a, _)| mode.available(*a)));
     let extra = if show_options {
         option_height + PANEL_GAP

@@ -481,6 +481,8 @@ fn output(action: Action) -> bool {
         action,
         Action::Copy
             | Action::Save
+            | Action::SavePng
+            | Action::SaveCopy
             | Action::Pin
             | Action::PinCopy
             | Action::LivePin
@@ -768,12 +770,26 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             }
             Action::Recognize => session::start(hwnd),
             Action::Collect => session::collect(hwnd),
+            Action::SavePng | Action::SaveCopy => {
+                if session::foreground(hwnd) && reannotate::history(hwnd) {
+                    if action == Action::SaveCopy {
+                        reannotate::save_history(hwnd, false, true);
+                    } else {
+                        export::save_png_as(hwnd);
+                    }
+                }
+                return;
+            }
             Action::Save | Action::Copy => {
                 if !session::foreground(hwnd) {
                     return;
                 }
                 if action == Action::Save {
-                    export::start(hwnd);
+                    if reannotate::history(hwnd) {
+                        reannotate::save_history(hwnd, false, false);
+                    } else {
+                        export::start(hwnd);
+                    }
                     return;
                 }
                 let prior = copy_start
@@ -1549,9 +1565,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     let shift = GetKeyState(VK_SHIFT.into()) < 0;
                     match wp as u16 {
                         VK_C => dispatch(hwnd, Action::Copy, None, shift),
-                        VK_S if reannotate::history(hwnd) => {
-                            reannotate::save_history(hwnd, false, shift)
-                        }
+                        VK_S if shift && reannotate::history(hwnd) => execute(hwnd, Action::SaveCopy),
                         VK_S => execute(hwnd, Action::Save),
                         VK_I if shift => execute(hwnd, Action::Collect),
                         VK_O if shift => execute(hwnd, Action::Recognize),

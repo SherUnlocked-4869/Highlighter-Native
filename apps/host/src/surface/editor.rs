@@ -71,6 +71,8 @@ pub(super) enum Action {
     Redo,
     Copy,
     Save,
+    SavePng,
+    SaveCopy,
     Pin,
     LivePin,
     Long,

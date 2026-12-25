@@ -62,6 +62,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "更新贴图 · Enter 或 Ctrl+C，不复制" => ("Update pin · Enter or Ctrl+C, no copy", "更新貼圖 · Enter 或 Ctrl+C，不複製"),
         "撤销 · 没有可撤销的操作" => ("Undo · Nothing to undo", "復原 · 沒有可復原的操作"),
         "重做 · 没有可重做的操作" => ("Redo · Nothing to redo", "重做 · 沒有可重做的操作"),
+        "保存修订" => ("Save revision", "儲存修訂"),
+        "保存修订 · Ctrl+S，另存见「更多」" => ("Save revision · Ctrl+S. See More for export.", "儲存修訂 · Ctrl+S，另存見「更多」"),
+        "另存 PNG" => ("Export PNG…", "另存 PNG"),
+        "存为副本 · Ctrl+Shift+S" => ("Save copy · Ctrl+Shift+S", "存為副本 · Ctrl+Shift+S"),
+        "该名称由截图历史管理，请换一个文件名" => ("This name belongs to capture history. Choose a new file name.", "該名稱由截圖歷史管理，請換一個檔名"),
         _ => return None,
     })
 }

@@ -524,3 +524,13 @@ fn cleanup_estimates_whole_documents_protects_open_base_and_checks_again_on_comm
     assert_eq!(live(&mut home).len(),2);
     assert!(!first.exists() && !version(&first,2).exists() && !version(&first,3).exists());
 }
+
+#[test]
+fn file_export_cannot_replace_a_managed_version() {
+    let sample = Sample::new();
+    let path = sample.add(1);
+    assert!(managed_name(&path));
+    assert!(managed_name(&version(&path, 2)));
+    assert!(!managed_name(&sample.0.join("HN1-note.png")));
+    assert!(!managed_name(&sample.0.parent().unwrap().join(path.file_name().unwrap())));
+}

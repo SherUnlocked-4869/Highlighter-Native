@@ -163,9 +163,9 @@ impl Session {
                         pick("历史截图", "History", "歷史截圖")
                     };
                     let shortcuts = pick(
-                        "Ctrl+S 保存    Ctrl+Shift+S 存副本    Esc 退出",
-                        "Ctrl+S Save    Ctrl+Shift+S Save copy    Esc Exit",
-                        "Ctrl+S 儲存    Ctrl+Shift+S 存副本    Esc 結束",
+                        "Ctrl+S 保存修订    Ctrl+Shift+S 存为副本    Esc 退出",
+                        "Ctrl+S Save revision    Ctrl+Shift+S Save copy    Esc Exit",
+                        "Ctrl+S 儲存修訂    Ctrl+Shift+S 存為副本    Esc 結束",
                     );
                     let mut title = wide(&format!("{label}    {shortcuts}"));
                     DrawTextW(

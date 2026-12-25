@@ -32,15 +32,62 @@ struct Job {
 thread_local! {
     static ACTIVE: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
-fn reuse_png(archive: Option<gallery::Source>, revision: bool, pdf: bool) -> bool {
-    !revision && !pdf && archive == Some(gallery::Source::Quick)
+fn file_plan(
+    history: bool,
+    pinned: bool,
+    pdf: bool,
+    board: bool,
+    save_as: bool,
+    record: bool,
+) -> (Option<gallery::Source>, bool) {
+    if history || pinned || pdf {
+        return (None, false);
+    }
+    let source = if board {
+        gallery::Source::Canvas
+    } else if save_as {
+        gallery::Source::SaveAs
+    } else {
+        gallery::Source::Quick
+    };
+    (record.then_some(source), true)
+}
+
+#[test]
+fn exporting_history_never_closes_the_editor_or_advances_a_revision() {
+    for record in [true, false] {
+        for save_as in [true, false] {
+            assert_eq!(
+                file_plan(true, false, false, false, save_as, record),
+                (None, false)
+            );
+            assert_eq!(
+                file_plan(false, false, false, false, save_as, record),
+                (
+                    record.then_some(if save_as {
+                        gallery::Source::SaveAs
+                    } else {
+                        gallery::Source::Quick
+                    }),
+                    true
+                )
+            );
+        }
+    }
+}
+
+fn reuse_png(archive: Option<gallery::Source>, history: bool, pdf: bool) -> bool {
+    !history && !pdf && archive == Some(gallery::Source::Quick)
 }
 
 #[test]
 fn only_ordinary_quick_png_can_share_the_export() {
     use gallery::Source;
     for source in Source::ALL {
-        assert_eq!(reuse_png(Some(source), false, false), source == Source::Quick);
+        assert_eq!(
+            reuse_png(Some(source), false, false),
+            source == Source::Quick
+        );
         assert!(!reuse_png(Some(source), true, false));
         assert!(!reuse_png(Some(source), false, true));
     }
@@ -105,69 +152,57 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪保存结果，未保存");
     }
-    let archive = CANVASES.with_borrow(|all| {
-        let c = all.get(&hwnd)?;
-        if pdf || c.pinned || c.editor.skip_history || !gallery::enabled() {
-            return None;
-        }
-        Some(if c.editor.whiteboard {
-            gallery::Source::Canvas
-        } else if path.is_some() {
-            gallery::Source::SaveAs
-        } else {
-            gallery::Source::Quick
-        })
+    // A history editor's PNG is always an independent file. Only the explicit
+    // revision and copy commands may clear dirty state or advance the head.
+    let history = reannotate::history(hwnd);
+    let (archive, close) = CANVASES.with_borrow(|all| {
+        let Some(c) = all.get(&hwnd) else {
+            return (None, false);
+        };
+        file_plan(
+            history,
+            c.pinned,
+            pdf,
+            c.editor.whiteboard,
+            path.is_some(),
+            !c.editor.skip_history && gallery::enabled(),
+        )
     });
-    // File export is independent of the history commit. The destination
-    // gets plain PNG pixels even when the editor's history is layered.
-    let revision = if archive.is_some() && reannotate::history(hwnd) {
-        Some(reannotate::revision(hwnd))
+    let success = if pdf {
+        "已导出 PDF"
     } else {
-        None
+        "PNG 已保存"
     };
-    let updating = revision.is_some();
-    let success = if pdf { "已导出 PDF" } else { "PNG 已保存" };
     let run = status::watch(Some(success), true, move || {
         let image = if pdf { image.opaque() } else { image };
         let saved = match path {
             Some(path) => {
+                if gallery::managed_name(&path) {
+                    return Err("该名称由截图历史管理，请换一个文件名");
+                }
                 file::write(&image, path, pdf)?;
                 None
             }
             None => {
-                let reuse = reuse_png(archive, updating, pdf);
+                let reuse = reuse_png(archive, history, pdf);
                 let (_, file) = save::write_new_png(&directory()?, false, reuse, |output| {
                     save::encode_png(&image, output)
                 })?;
                 file
             }
         };
-        if let Some(revision) = revision {
-            let failed = "PNG 已保存，历史版本未写入，请刷新截图历史";
-            return revision
-                .ok()
-                .flatten()
-                .ok_or(failed)?
-                .save(image.frame(), image.alpha, false)
-                .map(Completed::History)
-                .map_err(|_| failed);
-        } else if let Some(source) = archive {
+        if let Some(source) = archive {
             gallery::saved(&image, source, saved)?;
         }
         Ok(Completed::File)
     });
     match Worker::spawn(hwnd, "save-capture", run) {
         Ok(worker) => {
-            if updating {
-                update(hwnd, |c| reannotate::track_save(c, false));
-            }
             ACTIVE.set(Some(Job {
                 window: hwnd,
                 table_cancel: None,
                 success,
-                close_on_success: !pdf
-                    && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
-                    && session::foreground(hwnd),
+                close_on_success: close && session::foreground(hwnd),
                 worker,
             }));
             Ok(())
@@ -292,6 +327,10 @@ pub(super) fn table(hwnd: HWND) {
         }),
         "正在识别表格…",
     );
+}
+
+pub(super) fn save_png_as(hwnd: HWND) {
+    dialog(hwnd, false);
 }
 
 pub(super) fn pdf(hwnd: HWND) {

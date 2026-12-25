@@ -52,7 +52,15 @@ impl Mode {
     pub(super) fn output(self) -> Group {
         match self {
             Self::Pin => PIN_OUTPUT,
-            Self::Board | Self::History => &[
+            Self::History => &[
+                (Action::Pin, "贴图"),
+                (Action::Save, "保存修订"),
+                (Action::Pdf, "导出 PDF"),
+                (Action::OutputStyle, "成品样式"),
+                (Action::Copy, "复制"),
+                (Action::Close, "关闭"),
+            ],
+            Self::Board => &[
                 (Action::Pin, "贴图"),
                 (Action::Save, "保存"),
                 (Action::Pdf, "导出 PDF"),
@@ -84,6 +92,9 @@ impl Mode {
 impl Editor {
     pub(super) fn hint(&self, action: Action, label: &'static str) -> &'static str {
         match action {
+            Action::Save if Mode::from_editor(self) == Mode::History => {
+                "保存修订 · Ctrl+S，另存见「更多」"
+            }
             Action::Undo if self.cursor == 0 => "撤销 · 没有可撤销的操作",
             Action::Redo if self.redo.is_empty() => "重做 · 没有可重做的操作",
             Action::Copy if Mode::from_editor(self) == Mode::Pin => {
@@ -173,6 +184,13 @@ mod tests {
                             assert_eq!(count(a), usize::from(mode.available(a)));
                         }
                         assert_eq!(count(Action::PinCopy), usize::from(mode == Mode::Pin));
+                        assert_eq!(count(Action::Save), 1);
+                        for action in [Action::SavePng, Action::SaveCopy] {
+                            assert_eq!(count(action), usize::from(mode == Mode::History));
+                        }
+                        if mode == Mode::History {
+                            assert!(layout.items.iter().any(|v| v.1 == "保存修订"));
+                        }
                         if mode == Mode::Pin {
                             assert!(
                                 layout.items.windows(2).any(
