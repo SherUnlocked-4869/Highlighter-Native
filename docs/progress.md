@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="license-setup-20261225"></a>
+## 2026-12-25 14:37 · MITNC-1.1 随 0.9.3.21 交付
+
+[x64 安装包](../dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261225.1435.00021/build.json)。构建号 `20261225.1435.00021`，源码 `cabd555f83ab`，构建输入 `clean`。安装包 35,989,184 字节，SHA-256 为 `74755bd36d6962601bd4ab994eda5ec3c32e1ba1d2bf9b604c13f2297b2f60af`。
+
+- **许可**　[根 LICENSE](../LICENSE) 与[上游 v1.1](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) 仅版权行不同。[README](../README.md) 已同步。根工作区与 OCR 的许可路径核验通过。电量读取器和第三方许可不变，已按 1.0 发布的副本仍适用 1.0。
+- **核验**　编号测试、离线 Release 构建、17 项文件哈希和 7-Zip 完整性检查通过。独立解包的 `LICENSE` 与源码逐字节一致，共 7,942 字节，SHA-256 为 `21d12f672a454f7f1857ae4f268f9643a877f9e59a3ad913b745239ab1b56ec2`。安装器、宿主和主界面构建号一致，5 个 x64 程序与 Release 匹配，OCR 资源与电量读取器源码包 142 项核验通过。
+- **安装**　保留 0.9.3.20 归档和校验文件。新版未签名，支持手选目录。用户自行安装，未启动安装程序或产品，实机升级后的许可文件替换待确认。
+
 <a id="capture-text-20261225"></a>
 ## 2026-12-25 14:20 · 截图与划词工具栏文字优化及 Setup
 
