@@ -362,11 +362,18 @@ fn busy_head_preserves_dependencies_and_retries_eviction() {
             .is_err()
     );
     assert!(base.exists() && head.exists() && next.exists());
+    let later = sample.add(2);
+    assert!(
+        host.retain(directory(false).unwrap(), &later, 2, None)
+            .is_err()
+    );
+    assert!(base.exists() && head.exists() && next.exists() && later.exists());
     drop(busy);
-    let newest = sample.add(2);
+    let newest = sample.add(3);
     host.retain(directory(false).unwrap(), &newest, 1, None)
         .unwrap();
-    assert!(newest.exists() && !next.exists() && !base.exists() && !head.exists());
+    assert!(newest.exists() && !later.exists() && !next.exists());
+    assert!(!base.exists() && !head.exists());
 }
 
 #[test]

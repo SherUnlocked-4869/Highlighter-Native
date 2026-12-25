@@ -86,11 +86,13 @@ impl Catalog {
             if view.items.len() <= limit {
                 break;
             }
+            // Always try the oldest eligible document. remove() claims the whole
+            // revision chain. If busy, warn and retry later instead of silently
+            // evicting a newer document just to satisfy the count limit.
             let Some((key, item)) = view
                 .items
                 .iter()
-                .find(|(key, item)| key.as_str() != id && protect != Some(key.as_str())
-                    && item.available_for_cleanup())
+                .find(|(key, _)| key.as_str() != id && protect != Some(key.as_str()))
             else {
                 break;
             };
