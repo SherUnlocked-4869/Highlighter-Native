@@ -141,7 +141,7 @@ const QUICK_GROUPS: [&[QuickCommand]; 3] = [
     &[
         (CLIPBOARD, "打开剪贴板历史", "查看、搜索和粘贴本地记录", "\u{e77f}"),
         (LOCAL_SEARCH, "打开本地搜索", "使用 Everything 快速查找本机文件并打开或定位", "\u{e721}"),
-        (EXPLAIN_CLIPBOARD, "解释剪贴板文本", "只读剪贴板并送入解释窗口，不写回剪贴板", "\u{e8bd}"),
+        (EXPLAIN_CLIPBOARD, "解释剪贴板文本", "先预览剪贴板文字，确认后发送给模型，不写回剪贴板", "\u{e8bd}"),
         (OPEN_GALLERY, "打开截图历史", "回顾、复制和重新编辑截图", "\u{e81c}"),
         (OPEN_PICTURES, "打开截图导出目录", "打开默认截图保存位置", "\u{e8da}"),
         (PIN_LOCAL, "贴出本地图片", "选择图片并固定到桌面", "\u{e718}"),

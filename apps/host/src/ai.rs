@@ -557,6 +557,11 @@ pub struct Conversation {
     model: String,
     protocol: String,
 }
+impl Conversation {
+    pub fn destination_label(&self) -> String {
+        format!("{} · {}{}", self.model, self.address.trim_end_matches('/'), self.request_path)
+    }
+}
 fn configured(tool: Tool) -> Option<Conversation> {
     let settings = toolbar().ok();
     let (feature, label) = match tool {

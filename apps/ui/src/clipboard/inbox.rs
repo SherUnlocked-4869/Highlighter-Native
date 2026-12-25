@@ -24,6 +24,7 @@ impl Arrival {
             Offer::Search(_)
             | Offer::OpenLink(_)
             | Offer::Answer(..)
+            | Offer::ClipboardExplanation(..)
             | Offer::ImageTranslation(_) => {
                 return Err("不支持的剪贴板操作");
             }

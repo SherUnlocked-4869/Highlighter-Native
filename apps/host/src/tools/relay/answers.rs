@@ -136,7 +136,7 @@ impl Answers {
                                 return None;
                             }
                             unsafe { AllowSetForegroundWindow(pid) };
-                            pipe.answer(Tool::Explain, &text, bounds).ok()
+                            pipe.clipboard_explanation(sequence, &text, bounds).ok()
                         }
                         Start::Restore => {
                             let data = transcript::latest()?;

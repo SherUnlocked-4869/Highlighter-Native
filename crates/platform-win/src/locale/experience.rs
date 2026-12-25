@@ -16,6 +16,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "选区已变化，请重新确认" => ("Selection changed. Review it again.", "選區已變更，請重新確認"),
         "请先关闭其他预览或等待转换完成" => ("Close the other preview or wait for conversion.", "請先關閉其他預覽或等待轉換完成"),
         "无法打开图片预览，未发送图片" => ("Could not preview the image. Nothing was sent.", "無法開啟圖片預覽，未傳送圖片"),
+        "先预览剪贴板文字，确认后发送给模型，不写回剪贴板" => ("Review clipboard text before sending it to a model. The clipboard is left unchanged.", "先預覽剪貼簿文字，確認後傳送給模型，不寫回剪貼簿"),
+        "核对剪贴板原文，尚未发送" => ("Review clipboard text · Not yet sent", "核對剪貼簿原文，尚未傳送"),
+        "将上方文字发给以下模型，服务可能计费" => ("Send the text above to this model. Charges may apply.", "將上方文字傳送給以下模型，服務可能計費"),
+        "剪贴板内容已变化，请重新打开解释" => ("The clipboard changed. Open Explain again.", "剪貼簿內容已變更，請重新開啟解釋"),
+        "确认发送" => ("Confirm and send", "確認傳送"),
         _ => return None,
     })
 }

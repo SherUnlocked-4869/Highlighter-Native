@@ -27,6 +27,7 @@ mod text;
 pub(crate) use text::reading::Reading;
 
 struct Start {
+    clipboard: Option<u32>,
     id: String,
     source: String,
     route: ai::Conversation,
@@ -38,14 +39,15 @@ struct Start {
 impl Start {
     fn receive(restore: bool) -> Option<Self> {
         if !restore {
-            let (tool, source, rect, link) = platform_win::session::selection_answer().ok()?;
+            let offer = platform_win::session::selection_answer().ok()?;
             return Some(Self {
+                clipboard: offer.clipboard,
                 id: transcript::new_id(),
-                source,
-                route: ai::conversation(tool)?,
-                rect,
+                source: offer.text,
+                route: ai::conversation(offer.action)?,
+                rect: offer.bounds,
                 turns: Vec::new(),
-                link,
+                link: offer.pipe,
             });
         }
         let mut link = Pipe::connect(Kind::Answer).ok()?;
@@ -62,6 +64,7 @@ impl Start {
                 .map(|(q, a)| Turn::completed(Some(q), a)),
         );
         Some(Self {
+            clipboard: None,
             id: saved.id,
             source: saved.source,
             route: saved.route,
@@ -183,6 +186,7 @@ impl Pending {
 }
 
 struct Answer {
+    clipboard: Option<u32>,
     id: String,
     link: Arc<Mutex<Pipe>>,
     recoverable: bool,
@@ -261,6 +265,7 @@ impl Answer {
         Self::attach(w, cx);
         w.focus(&focus, cx);
         let Start {
+            clipboard,
             id,
             source,
             route,
@@ -273,6 +278,7 @@ impl Answer {
         // Acknowledge restore only once a real result window exists.
         let recoverable = !replay || link.respond(Ack::Stored).is_ok();
         let mut this = Self {
+            clipboard,
             id,
             link: Arc::new(Mutex::new(link)),
             recoverable,
@@ -307,7 +313,7 @@ impl Answer {
         if replay {
             this.mark(w, cx);
             this.scroll.scroll_to_bottom();
-        } else {
+        } else if this.clipboard.is_none() {
             this.request(None, false, w, cx);
         }
         this
@@ -342,6 +348,22 @@ impl Answer {
         }
     }
 
+    fn confirm_clipboard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        let Some(sequence) = self.clipboard else { return };
+        if !w.is_window_active() || !self.turns.is_empty() || self.busy() { return; }
+        if sequence == 0 || unsafe { GetClipboardSequenceNumber() } != sequence {
+            self.notice = Some(tr("剪贴板内容已变化，请重新打开解释").to_owned());
+            cx.notify();
+            return;
+        }
+        self.clipboard = None;
+        self.notice = None;
+        w.focus(&self.focus, cx);
+        self.request(None, false, w, cx);
+        cx.notify();
+    }
+
     fn request(
         &mut self,
         question: Option<String>,
@@ -349,7 +371,7 @@ impl Answer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy()
+        if self.clipboard.is_some() || self.busy()
             || (question.is_some() && self.route.disabled.is_some())
             || (retry && self.turns.len() < 2)
         {
@@ -713,6 +735,11 @@ impl Answer {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if self.clipboard.is_some() && key == "escape" && !mods.modified() {
+            w.remove_window();
+            cx.stop_propagation();
+            return;
+        }
         if key == "tab" && !mods.control && !mods.alt && !mods.platform {
             if self.input.read(cx).composing() {
                 return;

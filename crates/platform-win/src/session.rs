@@ -89,6 +89,7 @@ pub enum Offer {
     Search(String),
     OpenLink(String),
     Answer(Tool, String, [i32; 4]),
+    ClipboardExplanation(String, [i32; 4], u32),
     ImageTranslation(Option<[i32; 4]>),
 }
 
@@ -128,6 +129,7 @@ const EXPLAIN: u8 = 8;
 const CUSTOM: u8 = 9;
 const CUSTOM_LAST: u8 = CUSTOM + 11;
 const IMAGE_TRANSLATION: u8 = CUSTOM_LAST + 1;
+const CLIPBOARD_EXPLAIN: u8 = IMAGE_TRANSLATION + 1;
 const BOUNDS: usize = 4 * size_of::<i32>();
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
@@ -279,15 +281,24 @@ fn inherited() -> io::Result<(File, File, u32)> {
     Ok((input, output, pid))
 }
 
-/// Receive exactly one selection before showing the result window. The
-/// receipt covers delivery only. No answer or selection goes to the panel.
-pub fn selection_answer() -> io::Result<(Tool, String, [i32; 4], Pipe)> {
+pub struct SelectionAnswer {
+    pub action: Tool,
+    pub text: String,
+    pub bounds: [i32; 4],
+    pub clipboard: Option<u32>,
+    pub pipe: Pipe,
+}
+
+/// The receipt acknowledges private delivery, never permission to send.
+pub fn selection_answer() -> io::Result<SelectionAnswer> {
     let mut pipe = Pipe::connect(Kind::Answer)?;
-    let Offer::Answer(action, text, bounds) = pipe.receive()? else {
-        return Err(invalid());
+    let (action, text, bounds, clipboard) = match pipe.receive()? {
+        Offer::Answer(action, text, bounds) => (action, text, bounds, None),
+        Offer::ClipboardExplanation(text, bounds, sequence) => (Tool::Explain, text, bounds, Some(sequence)),
+        _ => return Err(invalid()),
     };
     pipe.respond(Ack::Stored)?;
-    Ok((action, text, bounds, pipe))
+    Ok(SelectionAnswer { action, text, bounds, clipboard, pipe })
 }
 
 /// Version three adds the child-local image mapping and first-frame handoff.
@@ -653,6 +664,17 @@ impl Pipe {
             .read()
     }
 
+    pub fn clipboard_explanation(&mut self, sequence: u32, text: &str, bounds: [i32; 4]) -> io::Result<Ack> {
+        if self.kind != Kind::Answer || sequence == 0 || !valid_bounds(bounds)
+            || !bounded_text(text, EXPLAIN_UNITS) {
+            return Err(invalid());
+        }
+        let mut prefix = [0; BOUNDS + 4];
+        prefix[..BOUNDS].copy_from_slice(&encode_bounds(bounds));
+        prefix[BOUNDS..].copy_from_slice(&sequence.to_le_bytes());
+        self.write_frame(CLIPBOARD_EXPLAIN, &prefix, text.as_bytes())?.read()
+    }
+
     pub fn answer(&mut self, tool: Tool, text: &str, bounds: [i32; 4]) -> io::Result<Ack> {
         if self.kind == Kind::Panel || !valid_bounds(bounds) {
             return Err(invalid());
@@ -795,6 +817,21 @@ impl Pipe {
                     .then(|| read_bounds(&mut self.input))
                     .transpose()?;
                 Offer::ImageTranslation(region)
+            }
+            CLIPBOARD_EXPLAIN if self.kind == Kind::Answer
+                && (BOUNDS + 5..=BOUNDS + 4 + EXPLAIN_UNITS * 3).contains(&len) =>
+            {
+                let bounds = read_bounds(&mut self.input)?;
+                let mut seq = [0; 4];
+                self.input.read_exact(&mut seq)?;
+                let sequence = u32::from_le_bytes(seq);
+                let mut bytes = vec![0; len - BOUNDS - 4];
+                self.input.read_exact(&mut bytes)?;
+                let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+                if sequence == 0 || !bounded_text(&text, EXPLAIN_UNITS) {
+                    return Err(invalid());
+                }
+                Offer::ClipboardExplanation(text, bounds, sequence)
             }
             tag @ (TRANSLATE | EXPLAIN | CUSTOM..=CUSTOM_LAST)
                 if self.kind != Kind::Panel
@@ -1013,5 +1050,23 @@ fn image_translation_pipe_transfers_only_review_bounds_and_keeps_all_custom_slot
     for region in [Some(bounds), None] {
         assert_eq!(toolbar.image_translation(region).unwrap(), Ack::Stored);
     }
+    host.join().unwrap();
+}
+
+#[test]
+fn explicit_clipboard_explanation_is_distinct_from_a_selected_text_turn() {
+    let (input, offer) = io::pipe().unwrap();
+    let (reply, output) = io::pipe().unwrap();
+    let bounds = [-1500, 10, -1200, 70];
+    let host = std::thread::spawn(move || {
+        let mut p = Pipe::host(reply, offer, Kind::Answer).unwrap();
+        assert!(p.clipboard_explanation(0, "synthetic", bounds).is_err());
+        assert!(p.clipboard_explanation(5, &"x".repeat(EXPLAIN_UNITS + 1), bounds).is_err());
+        assert_eq!(p.clipboard_explanation(42, "synthetic\n测试", bounds).unwrap(), Ack::Stored);
+    });
+    let mut view = Pipe::open(input, output, Kind::Answer, false).unwrap();
+    assert!(matches!(view.receive().unwrap(), Offer::ClipboardExplanation(text, b, 42)
+        if b == bounds && text == "synthetic\n测试"));
+    view.respond(Ack::Stored).unwrap();
     host.join().unwrap();
 }

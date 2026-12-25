@@ -100,7 +100,9 @@ impl Answer {
             .child(panel_chrome::close(p, close));
 
         let last = self.turns.last();
-        let (phase, color) = if self.busy() {
+        let (phase, color) = if self.clipboard.is_some() {
+            ("核对剪贴板原文，尚未发送", p.accent)
+        } else if self.busy() {
             let phase = if self.pending.is_some() {
                 "正在思考..."
             } else if self.turns.len() == 1 && self.tool == Tool::Translate {
@@ -180,7 +182,11 @@ impl Answer {
                                 div()
                                     .id("source")
                                     .px(px(14.))
-                                    .max_h(px(84.))
+                                    .max_h(if self.clipboard.is_some() {
+                                        (w.viewport_size().height - px(240.)).max(px(108.))
+                                    } else {
+                                        px(84.)
+                                    })
                                     .overflow_y_scroll()
                                     .track_scroll(&self.source_scroll)
                                     .text_size(px(13.))
@@ -191,6 +197,13 @@ impl Answer {
                             .child(scroll::bar(&self.source_scroll, p.muted, cx)),
                     ),
             );
+        if self.clipboard.is_some() {
+            return content.child(
+                div().w_full().text_size(px(12.)).text_color(p.muted)
+                    .child(tr("将上方文字发给以下模型，服务可能计费"))
+                    .child(div().mt(px(4.)).text_color(p.text).child(self.route.destination_label()))
+            );
+        }
         for (i, turn) in self.turns.iter().enumerate() {
             if turn.question.is_some() {
                 content = content.child(
@@ -321,6 +334,21 @@ impl Answer {
 
     fn composer(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.palette;
+        if self.clipboard.is_some() {
+            let (footer, _) = panel_chrome::footer(p, w);
+            let confirm = self.action(
+                panel_chrome::button(p, "confirm-explanation", "确认发送", true),
+                "确认发送", self.notice.is_none(), &self.buttons.send, cx, Self::confirm_clipboard,
+            );
+            let cancel = self.action(
+                panel_chrome::button(p, "cancel-explanation", "取消", false),
+                "取消", true, &self.buttons.retry, cx, |_, w, _| w.remove_window(),
+            );
+            return div().flex_none().flex().flex_col()
+                .when_some(self.notice.as_ref(), |d, message| d.child(
+                    div().mx(px(14.)).mb(px(8.)).text_color(p.danger).child(message.clone())))
+                .child(footer.justify_end().child(cancel).child(confirm));
+        }
         let busy = self.busy();
         let reason = if busy { None } else { self.unavailable() };
         let can_type = !busy && reason.is_none();
