@@ -11,6 +11,82 @@ pub(super) const RECORDING: isize = 2;
 const DATA_BUSY: isize = 3;
 const UNAVAILABLE: isize = 4;
 
+thread_local! {
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn check_edits() -> Result<(), isize> {
+    if ASKING.get() {
+        return Err(UNAVAILABLE);
+    }
+    let edits = surface::drafts::read().ok_or(UNAVAILABLE)?;
+    if edits.clean() {
+        Ok(())
+    } else {
+        Err(edits.refusal())
+    }
+}
+
+pub(super) fn show_edits(hwnd: HWND) {
+    let hint = locale::tr("请先完成编辑或等待保存，再重试安装更新");
+    let message = match surface::drafts::read().filter(|s| !s.clean()) {
+        Some(summary) => format!("{}\n\n{hint}", summary.message()),
+        None => hint.to_owned(),
+    };
+    unsafe {
+        MessageBoxW(
+            hwnd,
+            wide(&message).as_ptr(),
+            caption("Highlighter Native").as_ptr(),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
+pub(super) fn confirm_close(hwnd: HWND) -> bool {
+    if ASKING.get() {
+        return false;
+    }
+    let Some(edits) = surface::drafts::read() else {
+        return false;
+    };
+    if edits.clean() {
+        return true;
+    }
+    ASKING.set(true);
+    let title = caption("Highlighter Native");
+    let (hint, style) = if edits.writing() {
+        (
+            locale::pick(
+                "有操作正在完成，请稍后再退出。",
+                "Wait for pending operations and try again.",
+                "有操作正在完成，請稍後再結束。",
+            ),
+            MB_OK,
+        )
+    } else {
+        (
+            locale::pick(
+                "是否放弃这些修改并退出？选择「否」返回处理。隐藏的译文草稿可从对应贴图的双语对照打开。",
+                "Discard these changes and quit? Choose No to return. Open a hidden translation draft from the pin’s bilingual view.",
+                "是否放棄這些修改並結束？選擇「否」返回處理。隱藏的譯文草稿可從對應貼圖的雙語對照開啟。",
+            ),
+            MB_YESNO | MB_DEFBUTTON2,
+        )
+    };
+    let message = wide(&format!("{}\n\n{hint}", edits.message()));
+    let answer = unsafe {
+        MessageBoxW(
+            hwnd,
+            message.as_ptr(),
+            title.as_ptr(),
+            style | MB_ICONWARNING | MB_SETFOREGROUND,
+        )
+    };
+    ASKING.set(false);
+    answer == IDYES && !edits.writing() && surface::drafts::read() == Some(edits)
+}
+
 pub(super) fn exiting() -> bool {
     STATE.with(|state| state.try_borrow().is_ok_and(|s| s.setup_guard.is_some()))
 }
@@ -27,7 +103,9 @@ pub(super) fn reserve(host: &Host) -> Result<OwnedHandle, isize> {
     {
         return Err(DATA_BUSY);
     }
-    settings::data::try_operation().map_err(|_| DATA_BUSY)
+    let guard = settings::data::try_operation().map_err(|_| DATA_BUSY)?;
+    check_edits()?;
+    Ok(guard)
 }
 
 pub(super) fn request(pid: usize, version: isize) -> isize {

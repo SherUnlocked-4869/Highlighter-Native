@@ -17,6 +17,11 @@ pub(super) struct Session {
     presented: Option<HWND>,
 }
 
+pub(in crate::surface) fn reader(c: &Canvas) -> Option<u32> {
+    let review = c.editor.recognition.review.as_ref()?;
+    (!review.child.exited()).then(|| review.child.id())
+}
+
 fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
     // Bound colour reads on long, mostly off-screen documents. Unclassified
     // entries still retain all source text and their original structural role.

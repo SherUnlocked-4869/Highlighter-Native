@@ -3,6 +3,7 @@
 mod capture_probe;
 mod convert;
 mod dib;
+pub(super) mod drafts;
 mod edges;
 mod editor;
 pub(crate) mod export;

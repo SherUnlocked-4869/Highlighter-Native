@@ -6,7 +6,7 @@ mod marks;
 mod overlay;
 mod paragraphs;
 mod reading;
-mod review;
+pub(super) mod review;
 mod scan;
 mod snapshot;
 mod translate;

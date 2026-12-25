@@ -67,6 +67,15 @@ pub(super) fn document(hwnd: HWND) {
 pub(super) fn image_translation(hwnd: HWND) {
     launch(hwnd, Kind::ImageTranslation);
 }
+pub(super) fn documents() -> Option<Vec<u32>> {
+    EDITORS.with(|editors| {
+        let editors = editors.try_borrow().ok()?;
+        Some(editors.iter()
+            .filter(|e| e.kind == Kind::Document && e.opened && !e.child.exited())
+            .map(|e| e.child.id()).collect())
+    })
+}
+
 pub(crate) fn owns_translation(pid: u32) -> bool {
     EDITORS.with_borrow(|editors| {
         editors.iter().any(|p| {

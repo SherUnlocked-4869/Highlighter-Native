@@ -519,16 +519,22 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             setup_exit::REQUEST => return setup_exit::request(wp, lp),
             UI_MAINTENANCE => {
                 if let Some(change) = settings::data::take() {
-                    STATE.with_borrow_mut(|s| s.change = Some(change));
-                    PostQuitMessage(0);
+                    if setup_exit::check_edits().is_ok() {
+                        STATE.with_borrow_mut(|s| s.change = Some(change));
+                        PostQuitMessage(0);
+                    } else {
+                        tools::surface_notice("请先完成编辑或等待保存，再重试数据操作");
+                    }
                 }
             }
             UI_UPDATE => {
                 if let Some(release) = crate::update::take() {
                     match STATE.with_borrow(setup_exit::reserve) {
                         Err(setup_exit::RECORDING) => tools::surface_notice("正在录制，已暂缓安装更新"),
+                        Err(code) if code & 255 == 5 => setup_exit::show_edits(hwnd),
                         Err(_) => tools::surface_notice("正在处理数据或迁移，已暂缓安装更新"),
                         Ok(guard) => match crate::update::verify_release(&release) {
+                            Ok(_) if setup_exit::check_edits().is_err() => setup_exit::show_edits(hwnd),
                             Ok(path) => {
                                 STATE.with_borrow_mut(|s| {
                                     s.installer = Some(path);
@@ -553,7 +559,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             UI_IDLE => {
                 tools::recording(hwnd, false);
-                STATE.with_borrow_mut(|s| {
+                let quit = STATE.with_borrow_mut(|s| {
                     let now = Instant::now();
                     if let Some(warm) = &mut s.warm_signal
                         && warm.arm(now, Duration::from_millis(s.grace_ms.into()))
@@ -561,10 +567,18 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         if s.show_tray || s.tools.is_none() {
                             s.schedule(hwnd, now);
                         } else {
-                            PostQuitMessage(0);
+                            return true;
                         }
                     }
-                })
+                    false
+                });
+                if quit {
+                    if setup_exit::confirm_close(hwnd) {
+                        PostQuitMessage(0);
+                    } else {
+                        open_ui(hwnd);
+                    }
+                }
             }
             WM_TIMER if wp == REAP_TIMER => {
                 STATE.with_borrow_mut(|s| s.schedule(hwnd, Instant::now()))
@@ -602,7 +616,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 surface::recover_all(hwnd)
             }
-            WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
+            WM_CLOSE => {
+                if setup_exit::confirm_close(hwnd) {
+                    PostQuitMessage(0);
+                }
+            }
+            WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 tools::gesture::system(hwnd, msg, wp);
                 if let Some(icon) = STATE.with_borrow(|s| s.show_tray.then_some(s.icon)) {

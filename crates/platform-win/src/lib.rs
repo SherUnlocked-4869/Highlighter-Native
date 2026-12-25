@@ -4,6 +4,7 @@ compile_error!("Highlighter Native requires Windows 11 x64");
 pub mod appearance;
 pub mod battery;
 mod clipboard;
+pub mod draft;
 pub mod locale;
 pub mod paste;
 pub mod selection;

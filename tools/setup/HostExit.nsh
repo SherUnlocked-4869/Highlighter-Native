@@ -53,12 +53,34 @@ Function TryReserveForInstall
 
   matched:
     StrCpy $Problem "Highlighter Native 暂时没有响应，请等待当前操作完成。"
+    ; 0.9.3.8+ understands busy tasks, but the reply itself can close the
+    ; process before it checks any draft. Warn before that first request.
+    ClearErrors
+    GetDLLVersion "$4" $5 $6
+    IfErrors release
+    IntCmpU $5 0x00000009 0 query_host query_host
+    IntCmpU $6 0x00030008 warn_old_edits query_host 0
+    IntCmpU $6 0x00040000 query_host warn_old_edits query_host
+  warn_old_edits:
+    StrCpy $Problem "旧版无法检查未保存的编辑。请保存工作并从托盘退出后重试。"
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "当前运行的旧版无法汇总未保存的编辑。请先处理截图修订、文档和译文草稿。点击「确定」请求正常退出旧版并继续安装。" /SD IDCANCEL IDOK query_host
+    Goto release
+  query_host:
+    ; Check the same HWND and process handle again after the user prompt.
+    System::Call 'kernel32::WaitForSingleObject(p r2, i 0) i .r3'
+    StrCmp $3 0 exited
+    StrCmp $3 258 0 release
+    System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r5) i .r3'
+    StrCmp $3 0 release
+    StrCmp $5 $1 0 release
     ; WM_APP + 142. Only a successful reply of zero can indicate a legacy host.
     System::Call 'user32::SendMessageTimeoutW(p r0, i 0x808e, p r1, p 1, i 3, i 2000, *p .r5) p .r3'
     StrCmp $3 0 release
     StrCmp $5 1 wait_exit
     StrCmp $5 2 recording
     StrCmp $5 3 data_busy
+    IntOp $6 $5 & 255
+    StrCmp $6 5 unsaved
     StrCpy $Problem "当前版本暂时无法自动退出，请保存工作并从托盘退出后重试。"
     StrCmp $5 0 legacy release
 
@@ -104,6 +126,14 @@ Function TryReserveForInstall
     System::Call 'kernel32::CloseHandle(p r2)'
     !insertmacro try_host_lock
     Return
+  unsaved:
+    IntOp $6 $5 >> 8
+    IntOp $6 $6 & 255
+    IntOp $7 $5 >> 16
+    IntOp $7 $7 & 255
+    IntOp $8 $5 >> 24
+    StrCpy $Problem "尚有未保存或正在处理的内容。截图修订与贴图 $6，文档 $7，译文草稿 $8。请返回处理后重试安装。"
+    Goto release
   recording:
     StrCpy $Problem "请先结束录屏，等待录制保存或恢复完成、控制条关闭后再重试。"
     Goto release

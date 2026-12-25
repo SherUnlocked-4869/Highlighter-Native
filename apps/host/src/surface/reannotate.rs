@@ -288,11 +288,7 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
         target,
         document: None,
         is_copy: false,
-        clean: if target.is_none() {
-            edit.editor.content_key()
-        } else {
-            0
-        },
+        clean: edit.editor.content_key(),
         saving: None,
         prompting: false,
         view,
@@ -381,6 +377,16 @@ fn layers(c: &Canvas, document: &gallery::Edit) -> Result<Option<Vec<u8>>, &'sta
     } else {
         c.editor.history_layers(c.selection)
     }
+}
+
+pub(super) fn pending(c: &Canvas) -> (bool, bool) {
+    let Some(session) = c.editor.reedit.as_ref() else {
+        return (false, false);
+    };
+    let saving = session.prompting || session.saving.is_some();
+    let dirty = saving || c.editor.busy() || c.editor.composing
+        || session.clean != c.editor.content_key();
+    (dirty, saving)
 }
 
 pub(super) fn history(hwnd: HWND) -> bool {

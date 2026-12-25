@@ -1,5 +1,6 @@
 //! One review session with ordered crops. Keep originals in bottom-up BGRA
 //! and share them with the current operation. Only confirmation sends crops.
+mod changes;
 mod export;
 mod formula;
 mod local;
@@ -103,6 +104,7 @@ struct Document {
     failed: Vec<Option<String>>,
     cancel: Arc<AtomicBool>,
     exporting: bool,
+    changes: changes::Changes,
     status: String,
 }
 impl Drop for Document {
@@ -149,6 +151,13 @@ impl Document {
         cx: &mut Context<Self>,
     ) -> Self {
         window_frame::install(w, cx, Some("Highlighter 文档识别"));
+        let view = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            view.update(cx, |this, cx| {
+                this.request_close(w, cx);
+                false
+            }).unwrap_or(true)
+        });
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         let picker = crate::home::Picker::new(w, cx);
@@ -190,6 +199,7 @@ impl Document {
             failed: vec![],
             cancel: Arc::new(AtomicBool::new(false)),
             exporting: false,
+            changes: changes::Changes::new(w),
             status: String::new(),
         }
     }
@@ -345,6 +355,7 @@ impl Document {
             })
             .collect::<Vec<_>>();
         let sources = self.sources.clone();
+        let generation = self.changes.begin_export();
         self.exporting = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -353,6 +364,8 @@ impl Document {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.exporting = false;
+                this.changes.complete(generation, matches!(action, export::Action::ExportMarkdown)
+                    && result.as_ref().is_ok_and(|message| !message.is_empty()));
                 this.status = result.unwrap_or_else(|reason| reason);
                 cx.notify();
             });
@@ -367,7 +380,7 @@ impl Document {
                 self.stop_draw()
             }
             "escape" if self.active.is_some() => self.cancel_run(cx),
-            "escape" if !self.exporting => w.remove_window(),
+            "escape" if !self.exporting => self.request_close(w, cx),
             "enter" if self.adjusting.is_some() => self.commit_adjustment(cx),
             "left" | "right" if self.divider.is_focused(w) => {
                 self.split =
@@ -762,10 +775,7 @@ impl Render for Document {
                     .aria_label(tr("关闭"))
                     .size(px(32.))
                     .text_size(px(19.))
-                    .on_click(cx.listener(|this, _, w, _| {
-                        this.cancel.store(true, Ordering::Release);
-                        w.remove_window();
-                    })),
+                    .on_click(cx.listener(|this, _, w, cx| this.request_close(w, cx))),
             );
         let mut panes = div().flex_1().min_h_0().flex();
         if !narrow || !self.show_result {

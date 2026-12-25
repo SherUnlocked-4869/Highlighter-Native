@@ -217,6 +217,7 @@ pub(super) fn launch() {
         let window = cx.open_window(options, move |w, cx| {
             cx.new(|cx: &mut Context<Review>| {
                 window_frame::install(w, cx, Some("双语对照"));
+                platform_win::draft::mark(home::handle(w), false, false);
                 let view = cx.weak_entity();
                 w.on_window_should_close(cx, move |w, cx| {
                     view.update(cx, |this, cx| {
@@ -708,6 +709,7 @@ impl Review {
 
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit = None;
+        platform_win::draft::mark(home::handle(w), false, false);
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -762,6 +764,7 @@ impl Review {
                 let input = input::field(cx, w, "编辑译文", "", 1, text);
                 input.update(cx, |field, _| field.multiline(edit_lines(w)));
                 w.focus(&input.focus_handle(cx), cx);
+                platform_win::draft::mark(home::handle(w), true, false);
                 self.edit = Some(Edit {
                     id,
                     input,

@@ -21,6 +21,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "将上方文字发给以下模型，服务可能计费" => ("Send the text above to this model. Charges may apply.", "將上方文字傳送給以下模型，服務可能計費"),
         "剪贴板内容已变化，请重新打开解释" => ("The clipboard changed. Open Explain again.", "剪貼簿內容已變更，請重新開啟解釋"),
         "确认发送" => ("Confirm and send", "確認傳送"),
+        "返回处理" => ("Go back", "返回處理"),
+        "放弃并关闭" => ("Discard and close", "放棄並關閉"),
+        "文档有未导出的修改。关闭会丢失这些修改。" => ("This document contains changes that have not been exported. Closing will discard them.", "文件有未匯出的修改。關閉會遺失這些修改。"),
+        "请先完成编辑或等待保存，再重试安装更新" => ("Finish editing or wait for saves, then retry the update", "請先完成編輯或等待儲存，再重試安裝更新"),
+        "请先完成编辑或等待保存，再重试数据操作" => ("Finish editing or wait for saves, then retry the data operation", "請先完成編輯或等待儲存，再重試資料操作"),
         _ => return None,
     })
 }

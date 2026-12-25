@@ -101,6 +101,7 @@ impl Document {
         let Some(index) = self.rows.iter().position(|row| row.id == id) else {
             return;
         };
+        self.changes.changed(self.exporting);
         self.discard_picture(index, cx);
         let row = &mut self.rows[index];
         row.kind = Kind::Figure;
@@ -117,6 +118,7 @@ impl Document {
         if kind >= KINDS.len() || self.rows[index].kind_index() == kind {
             return;
         }
+        self.changes.changed(self.exporting);
         self.discard_picture(index, cx);
         self.stop_draw();
         let row = &mut self.rows[index];
@@ -137,6 +139,7 @@ impl Document {
         if other >= self.rows.len() {
             return;
         }
+        self.changes.changed(self.exporting);
         self.rows.swap(i, other);
         self.list.remeasure_items(i.min(other)..i.max(other) + 1);
         self.select(id, cx);
@@ -161,6 +164,7 @@ impl Document {
             .lines()
             .count()
             .clamp(if row.kind == Kind::Formula { 3 } else { 1 }, 10);
+        let mut previous = changes::text_key(&row.text);
         let editor = input::field(
             cx,
             w,
@@ -175,6 +179,11 @@ impl Document {
             let Some(i) = this.rows.iter().position(|r| r.id == id) else {
                 return;
             };
+            let current = changes::text_key(field.read(cx).query());
+            if current != previous {
+                previous = current;
+                this.changes.changed(this.exporting);
+            }
             let row = &mut this.rows[i];
             if row.kind == Kind::Formula
                 && !field.read(cx).composing()
