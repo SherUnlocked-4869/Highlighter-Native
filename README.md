@@ -1,6 +1,6 @@
 # Highlighter Native
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
@@ -86,6 +86,6 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 许可协议
 
-本项目自有代码采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)，上游说明见 <https://github.com/the-shop/mitnc/tree/main>。该协议以 MIT 条款为基础，明确排除 Anthropic, PBC 及其关联方；它属于 source-available 许可，不是 OSI 认可的开源许可。
+本项目自有代码采用 [MIT + No Capture License（MITNC-1.1）](LICENSE)。该协议属于源码可用（source-available）许可，未经 OSI 认可。符合许可条件的用户可以修改、分发和商用。第 2 条根据 AI 模型训练、研究限制和访问权限等行为界定排除对象及例外，详见[上游 1.1 说明](https://github.com/the-shop/mitnc/blob/v1.1/README.md)。
 
 第三方依赖、[GPUI 衍生示例](apps/ui/LICENSE-GPUI)、[供应商图标](apps/ui/assets/providers/LICENSE-LobeHub.txt)，以及[设备电量读取器](apps/battery-reader/Cargo.toml)中来自 Octans / X-Battery 的 GPL-3.0-only 部分仍适用各自原有许可，不在本次变更范围内。

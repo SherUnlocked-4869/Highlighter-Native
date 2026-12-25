@@ -4,6 +4,8 @@
 
 ## 新会话从这里接手
 
+**2026-12-25 · 自有代码许可已更新至 MITNC-1.1，未制包。** [根 LICENSE](../LICENSE) 与[上游 v1.1](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) 逐字节核对通过，仅替换项目版权行。[README](../README.md) 已同步。根工作区和 OCR 的许可路径、安装脚本的载荷检查均通过。电量读取器和第三方许可不变，已按 1.0 发布的副本仍适用 1.0。
+
 <a id="latest-build"></a>
 **2026-12-25 14:20 · 截图与划词工具栏文字优化已制包，用户自行安装。** [0.9.3.20 x64 安装包](../dist/history/0.9.3-20261225.1418.00020/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261225.1418.00020/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261225.1418.00020/build.json)。构建号 **`20261225.1418.00020`**，源码 `c3a5acdb428a`。已验证 17 项文件并独立解包，宿主和划词浮条均已更新。见[截图文字对照](capture-toolbar/native/README.md)和[验证记录](progress.md#capture-text-20261225)。安装包未签名，未安装、启动产品或推送。
 
