@@ -103,10 +103,15 @@ pub(in crate::surface) fn start(hwnd: HWND) {
             return;
         }
     };
-    if snapshot.marked && !confirm_marked(hwnd) {
+    let settings = RecordingSettings::load();
+    if !confirm_region(hwnd, &settings, snapshot.marked) {
         return;
     }
     if Selection::read(hwnd).as_ref() != Some(&snapshot) {
+        return;
+    }
+    if settings != RecordingSettings::load() {
+        feedback(hwnd, "录制参数已变更，请重新开始区域录制");
         return;
     }
     let host = crate::STATE.with_borrow(|s| s.icon.hWnd as usize);
@@ -114,7 +119,6 @@ pub(in crate::surface) fn start(hwnd: HWND) {
         feedback(hwnd, FAILED);
         return;
     }
-    let settings = RecordingSettings::load();
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
@@ -234,6 +238,28 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unmarked_and_marked_regions_show_the_actual_folder_and_audio_choice() {
+        let mut choices = std::collections::HashSet::new();
+        for flags in 0..4 {
+            let settings = RecordingSettings {
+                save_directory: r"  M:\演示 & sample\视频  ".into(),
+                audio_system: flags & 1 != 0,
+                audio_microphone: flags & 2 != 0,
+                ..Default::default()
+            };
+            let plain = recording_prompt(&settings, false);
+            let marked = recording_prompt(&settings, true);
+            for message in [&plain, &marked] {
+                assert!(message.contains(r"M:\演示 & sample\视频"));
+            }
+            let warning = tr("马赛克和遮挡不会保护视频里的内容。");
+            assert!(marked.contains(warning));
+            assert!(!plain.contains(warning));
+            assert!(choices.insert(plain));
+        }
+    }
+
     #[test]
     fn one_probe_until_cancelled_worker_actually_stops() {
         static GATE: AtomicBool = AtomicBool::new(false);

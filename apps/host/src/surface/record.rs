@@ -102,12 +102,49 @@ fn region_target(screen: Area, selection: Area) -> Result<RegionTarget, &'static
     })
 }
 
-fn confirm_marked(hwnd: HWND) -> bool {
-    let body = format!(
-        "{}\n\n{}",
-        tr("区域录制将忽略当前标注，是否继续？"),
-        tr("马赛克和遮挡不会保护视频里的内容。")
+fn recording_prompt(
+    settings: &crate::settings::recording::RecordingSettings,
+    marked: bool,
+) -> String {
+    use platform_win::locale::pick;
+    let audio = match (settings.audio_system, settings.audio_microphone) {
+        (false, false) => pick("不录声音", "No audio", "不錄聲音"),
+        (true, false) => pick("仅系统声音", "System audio only", "僅系統聲音"),
+        (false, true) => pick("仅麦克风", "Microphone only", "僅麥克風"),
+        (true, true) => pick(
+            "系统声音和麦克风",
+            "System audio and microphone",
+            "系統聲音和麥克風",
+        ),
+    };
+    let directory = recording::output_dir(settings);
+    let output = platform_win::tr_format!(
+        "视频将单独保存到以下目录，跳过截图历史也会保存视频。\n{}\n\n{}",
+        "The video will be saved here even if you skip screenshot history.\n{}\n\n{}",
+        "影片將單獨儲存到以下目錄，略過截圖歷史也會儲存影片。\n{}\n\n{}",
+        directory.display(),
+        audio
     );
+    if marked {
+        format!(
+            "{output}\n\n{}\n{}",
+            tr("马赛克和遮挡不会保护视频里的内容。"),
+            tr("区域录制将忽略当前标注，是否继续？")
+        )
+    } else {
+        format!(
+            "{output}\n\n{}",
+            pick("要录制此区域吗？", "Record this area?", "要錄製此區域嗎？")
+        )
+    }
+}
+
+fn confirm_region(
+    hwnd: HWND,
+    settings: &crate::settings::recording::RecordingSettings,
+    marked: bool,
+) -> bool {
+    let body = recording_prompt(settings, marked);
     let body = wide(&body);
     let title = wide(tr("区域录制"));
     unsafe {
