@@ -8,6 +8,8 @@ mod audio_tests;
 mod storage_tests;
 mod store;
 mod frames;
+mod steps;
+pub use steps::{StepExport, StepProof, StepSpec};
 pub use frames::{FramePoint, FrameSource};
 mod archive;
 mod relocate;

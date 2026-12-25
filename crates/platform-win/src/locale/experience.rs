@@ -139,6 +139,25 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
             "Copied as tab-separated text",
             "選取範圍已複製為定位字元分隔文字",
         ),
+        "操作步骤" => ("Instructions", "操作步驟"),
+        "步骤画面超过 900 万像素，请跳过此标记" => (
+            "This frame exceeds 9 MP. Skip this marker.",
+            "步驟畫面超過 900 萬像素，請略過此標記",
+        ),
+        "步骤图片与预览不一致，请返回重新核对" => (
+            "A frame no longer matches its preview. Review it again.",
+            "步驟圖片與預覽不一致，請返回重新核對",
+        ),
+        "步骤导出目录已变化或不可写，请重新选择" => (
+            "The folder changed or is not writable. Choose another.",
+            "步驟匯出目錄已變更或無法寫入，請重新選擇",
+        ),
+        "写入步骤失败，请检查磁盘空间和目录权限" => (
+            "Could not write the steps. Check disk space and folder permissions.",
+            "寫入步驟失敗，請檢查磁碟空間和資料夾權限",
+        ),
+        "已取消导出步骤" => ("Step export cancelled", "已取消匯出步驟"),
+        "请至少选择一个标记" => ("Select at least one marker", "請至少選擇一個標記"),
         _ => return None,
     })
 }
