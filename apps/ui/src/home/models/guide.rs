@@ -44,7 +44,8 @@ impl Models {
                 Choice {
                     feature,
                     caption,
-                    selected: model.is_some(),
+                    // Never replace existing assignments by accepting a pre-checked list.
+                    selected: false,
                     model,
                 }
             })

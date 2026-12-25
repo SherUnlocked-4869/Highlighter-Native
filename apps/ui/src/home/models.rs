@@ -11,6 +11,7 @@ mod features;
 mod guide;
 mod plans;
 mod presets;
+mod routing;
 
 type Field = Entity<input::TextInput>;
 const MAX_MODELS: usize = 100;
@@ -268,7 +269,7 @@ impl Models {
         }
     }
 
-    fn save_providers(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    fn provider_request(&self, cx: &App) -> Result<ModelSettings, String> {
         let providers = self.providers(cx)?;
         let mut assignments = self.saved.assignments.clone();
         for p in &providers {
@@ -278,14 +279,15 @@ impl Models {
         }
         self.follow_renames(&providers, &mut assignments);
         features::repair(&providers, &mut assignments);
+        Ok(ModelSettings { providers, assignments })
+    }
+
+    fn save_providers(&mut self, mut request: ModelSettings, w: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let mut draft = self.assignments.clone();
         if let Some(rows) = &mut draft {
-            self.follow_renames(&providers, rows);
+            self.follow_renames(&request.providers, rows);
+            features::repair(&request.providers, rows);
         }
-        let mut request = ModelSettings {
-            providers,
-            assignments,
-        };
         for (provider, card) in request.providers.iter_mut().zip(&self.cards) {
             if let Some(editor) = &card.editor {
                 provider.api_key = value(&editor.key, cx).to_owned();
@@ -462,10 +464,8 @@ impl Models {
             let _ = this.update_in(cx, |this, w, cx| {
                 match choice {
                     0 => {
-                        if let Err(error) = this.save_providers(w, cx) {
-                            this.report_save(Err(error), "", cx);
-                            return;
-                        }
+                        this.review_save(Some(target), w, cx);
+                        return;
                     }
                     1 => this.revert(w, cx),
                     _ => return,
@@ -627,22 +627,7 @@ impl Models {
         )
         .when(dirty, |v| {
             v.on_click(cx.listener(|this, _, w, cx| {
-                let i = this.active();
-                let new_plan = this.cards.get(i).is_some_and(|c| {
-                    plans::get(&c.base.preset_id).is_some()
-                        && !this.saved.providers.iter().any(|p| p.id == c.base.id)
-                });
-                let result = this.save_providers(w, cx);
-                if result.is_ok()
-                    && new_plan
-                    && let Some(p) = this.saved.providers.get(i).cloned()
-                {
-                    this.notice = tr("供应商配置已保存").to_owned();
-                    this.guide_plan(p, w, cx);
-                    cx.notify();
-                    return;
-                }
-                this.report_save(result, "供应商配置已保存", cx);
+                this.review_save(None, w, cx);
             }))
         });
         let footer = line()

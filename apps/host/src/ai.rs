@@ -451,11 +451,10 @@ pub fn save_models(value: &ModelSettings) -> Result<ModelSettings, String> {
         }
         if (!FEATURES.contains(&item.feature.as_str()) && !item.feature.starts_with("custom:"))
             || !seen.insert(&item.feature)
-            || !next
-                .0
-                .providers
-                .iter()
-                .any(|p| p.id == item.provider_id && p.models.iter().any(|m| m.id == item.model))
+            || !(item.provider_id.is_empty() && item.model.is_empty()
+                || next.0.providers.iter().any(|p| {
+                    p.id == item.provider_id && p.models.iter().any(|m| m.id == item.model)
+                }))
         {
             return Err("请检查功能模型分配，所选模型不存在或功能重复".into());
         }
@@ -631,9 +630,14 @@ impl ModelSettings {
     // No separate vision route. A disabled or text-only chat assignment is
     // a deliberate choice, not permission to send an image to another model.
     fn vision_model(&self) -> Option<(&Provider, &Model)> {
-        let (provider, model) = self
-            .selected("chat")
-            .or_else(|| self.selected("translation"))?;
+        // Only pre-assignment configurations may use the legacy translation
+        // route. A cleared or stale explicit destination must stay unavailable.
+        let key = if self.assignments.iter().any(|a| a.feature == "chat") {
+            "chat"
+        } else {
+            "translation"
+        };
+        let (provider, model) = self.selected(key)?;
         (provider.enabled
             && !provider.base_url.trim().is_empty()
             && model.supports("chat")
@@ -685,4 +689,20 @@ impl Model {
             .into_iter()
             .any(|name| identity.contains(name))
     }
+}
+
+#[test]
+fn explicit_empty_routes_block_legacy_fallbacks() {
+    let mut cfg = ModelSettings::default();
+    cfg.providers[0].models[0].capabilities.vision = Some(true);
+    cfg.assignments.retain(|a| a.feature != "chat");
+    assert!(cfg.vision_model().is_some());
+    assert!(cfg.selected("custom:example").is_some());
+    for key in ["chat", "custom:example"] {
+        cfg.assignments.push(Assignment { feature: key.into(), ..Default::default() });
+    }
+    assert!(cfg.vision_model().is_none());
+    assert!(cfg.selected("custom:example").is_none());
+    cfg.assignments.last_mut().unwrap().provider_id = "no-longer-configured".into();
+    assert!(cfg.selected("custom:example").is_none());
 }

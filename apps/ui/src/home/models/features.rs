@@ -2,11 +2,15 @@ use super::*;
 use crate::ai::image_translate as image;
 
 const FEATURES: [(&str, &str, &str); 5] = [
-    ("chat", "默认对话模型", "用于图片理解，模型需支持图像输入"),
+    (
+        "chat",
+        "文档识别与快速转文档",
+        "使用支持图片输入的对话模型。未配置时不发送图片。",
+    ),
     (
         "translation",
         "翻译模型",
-        "未分配默认对话模型时，也是图片理解的候选模型",
+        "仅旧版缺少文档配置时作为图片理解候选。手动清空后不再代用。",
     ),
     ("ocr-translate", "截图 OCR 翻译", "截图识别文字后调用翻译"),
     ("toolbar:translate", "划词翻译", "划词工具栏“翻译”按钮"),
@@ -30,37 +34,48 @@ fn provider_label(p: &Provider) -> String {
         platform_win::tr_format!("{}（已停用）", "{} (disabled)", "{}（已停用）", p.name)
     }
 }
-// Repair only existing assignments when a provider or model is deleted.
-// New choices stay in the feature draft until that tab's own save button is used.
-pub(super) fn repair(providers: &[Provider], assignments: &mut Vec<Assignment>) {
-    assignments.retain_mut(|assignment| {
-        if assignment.feature == image::FEATURE {
-            if !image::valid_choice(providers, assignment) {
-                *assignment = image::unassigned();
-            }
-            return true;
-        }
-        let current = providers.iter().find(|p| p.id == assignment.provider_id);
-        if current.is_some_and(|p| {
-            p.models
+// An explicit blank blocks all defaults, including the historical vision
+// and custom-command fallbacks. Never infer consent from provider order.
+pub(super) fn repair(providers: &[Provider], assignments: &mut [Assignment]) {
+    for row in assignments {
+        let valid = if row.feature == image::FEATURE {
+            image::valid_choice(providers, row)
+        } else {
+            providers
                 .iter()
-                .any(|m| m.id == assignment.model && available(m, &assignment.feature))
-        }) {
-            return true;
+                .find(|p| p.id == row.provider_id)
+                .is_some_and(|p| {
+                    p.models
+                        .iter()
+                        .any(|m| m.id == row.model && available(m, &row.feature))
+                })
+        };
+        if !valid {
+            row.provider_id.clear();
+            row.model.clear();
         }
-        for provider in current.into_iter().chain(providers) {
-            if let Some(model) = provider
-                .models
-                .iter()
-                .find(|m| available(m, &assignment.feature))
-            {
-                assignment.provider_id.clone_from(&provider.id);
-                assignment.model.clone_from(&model.id);
-                return true;
-            }
-        }
-        false
-    });
+    }
+}
+
+fn display_row(providers: &[Provider], previous: &[Assignment], feature: &str) -> Assignment {
+    let mut row = previous
+        .iter()
+        .find(|a| a.feature == feature)
+        .or_else(|| {
+            let legacy = if feature.starts_with("custom:") {
+                "toolbar:explain"
+            } else if feature == "chat" {
+                "translation"
+            } else {
+                return None;
+            };
+            previous.iter().find(|a| a.feature == legacy)
+        })
+        .cloned()
+        .unwrap_or_default();
+    row.feature = feature.to_owned();
+    repair(providers, std::slice::from_mut(&mut row));
+    row
 }
 
 // The same draft can remain open across a language change. Translate the
@@ -141,26 +156,7 @@ impl Models {
                         .unwrap_or(&self.saved.assignments);
                     return image::assignment(&providers, prior);
                 }
-                let selected = previous.iter().find(|a| a.feature == *feature).or_else(|| {
-                    if feature.starts_with("custom:") {
-                        previous.iter().find(|a| a.feature == "toolbar:explain")
-                    } else {
-                        None
-                    }
-                });
-                let provider = selected
-                    .and_then(|a| providers.iter().find(|p| p.id == a.provider_id))
-                    .unwrap_or(&providers[0]);
-                let mut options = provider.models.iter().filter(|m| available(m, feature));
-                let model = options
-                    .clone()
-                    .find(|m| selected.is_some_and(|a| a.model == m.id))
-                    .or_else(|| options.next());
-                Assignment {
-                    feature: feature.to_owned(),
-                    provider_id: provider.id.clone(),
-                    model: model.map(|m| m.id.clone()).unwrap_or_default(),
-                }
+                display_row(&providers, &previous, feature)
             })
             .collect();
         self.features = Some(Features {
@@ -221,9 +217,9 @@ impl Features {
             } else if image_draft.is_some() && !text_edited {
                 continue;
             }
-            if row.feature == image::FEATURE && row.provider_id.is_empty() {
-                next.assignments.retain(|a| a.feature != image::FEATURE);
-                next.assignments.push(image::unassigned());
+            if row.provider_id.is_empty() && row.model.is_empty() {
+                next.assignments.retain(|a| a.feature != row.feature);
+                next.assignments.push(row.clone());
                 continue;
             }
             if row.model.is_empty() {
@@ -259,11 +255,12 @@ impl Features {
 }
 
 fn choose_provider(providers: &[Provider], row: &mut Assignment, id: String) -> bool {
-    if row.feature == image::FEATURE && row.provider_id == id {
+    if row.provider_id == id {
         return false;
     }
-    if row.feature == image::FEATURE && id.is_empty() {
-        *row = image::unassigned();
+    if id.is_empty() {
+        row.provider_id.clear();
+        row.model.clear();
         return true;
     }
     let Some(p) = providers.iter().find(|p| p.id == id) else {
@@ -381,11 +378,12 @@ impl Features {
         picker: &crate::home::Picker,
         cx: &mut Context<Models>,
     ) -> Div {
-        let provider_choices: Vec<(Option<String>, String)> = self
+        let mut provider_choices: Vec<(Option<String>, String)> = self
             .providers
             .iter()
             .map(|provider| (Some(provider.id.clone()), provider_label(provider)))
             .collect();
+        provider_choices.insert(0, (Some(String::new()), tr("未配置").to_owned()));
         let mut table = panel()
             .p_3()
             .child(bold("AI 功能列表"))
@@ -406,7 +404,7 @@ impl Features {
                     }
                 })
                 .unwrap_or_else(|| {
-                    tr(if direct && provider.is_none() {
+                    tr(if provider.is_none() {
                         "未配置"
                     } else {
                         "该供应商无适用模型"
@@ -550,5 +548,31 @@ impl Features {
                     })),
                 ),
             )
+    }
+}
+
+#[test]
+fn editor_does_not_fill_an_unassigned_row_from_the_first_provider() {
+    let mut saved = ModelSettings::default();
+    for feature in ["chat", "custom:a"] {
+        let mut row = Assignment {
+            feature: feature.into(),
+            ..Default::default()
+        };
+        saved.assignments.retain(|a| a.feature != feature);
+        saved.assignments.push(row.clone());
+        assert!(
+            display_row(&saved.providers, &saved.assignments, feature)
+                .model
+                .is_empty()
+        );
+        assert!(choose_provider(
+            &saved.providers,
+            &mut row,
+            "deepseek".into()
+        ));
+        assert!(!row.model.is_empty());
+        assert!(choose_provider(&saved.providers, &mut row, String::new()));
+        assert!(row.model.is_empty() && row.provider_id.is_empty());
     }
 }
