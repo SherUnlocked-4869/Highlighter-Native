@@ -501,8 +501,18 @@ impl Page {
         if self.player.as_ref().is_some_and(|p| p.steps.is_some()) {
             return Some("请先完成图文步骤或返回剪辑");
         }
-        let editor = matches!(name, "内置播放器" | "剪辑与导出" | "标注文字" | "添加标注" |
-            "删除标注" | "分析空闲片段" | "系统音轨" | "麦克风音轨");
+        let editor = matches!(
+            name,
+            "内置播放器"
+                | "整理图文步骤"
+                | "剪辑与导出"
+                | "标注文字"
+                | "添加标注"
+                | "删除标注"
+                | "分析空闲片段"
+                | "系统音轨"
+                | "麦克风音轨"
+        );
         if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some()) {
             return Some("请先完成或取消放大焦点选择。");
         }
@@ -522,6 +532,10 @@ impl Page {
             _ if editor && self.player.is_none() => {
                 hint = Some("请先打开一个录制项目，再使用编辑器中的功能。");
                 "录制项目"
+            }
+            "整理图文步骤" if self.player.as_ref().is_some_and(|p| p.markers.is_empty()) => {
+                hint = Some("此项目没有标记。录制时可点「标记此刻」。");
+                "剪辑与导出"
             }
             "标注文字" => {
                 if let Some(p) = &self.player { w.focus(&p.annotation_input.focus_handle(cx), cx); }

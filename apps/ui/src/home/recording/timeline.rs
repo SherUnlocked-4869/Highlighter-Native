@@ -587,7 +587,7 @@ impl Page {
                     ),
             )
             .when(!p.markers.is_empty(), |column| {
-                column.child(self.marker_controls(p, pos, cx))
+                column.child(self.spot("整理图文步骤", self.marker_controls(p, pos, cx)))
             })
             .child(bar)
             .child(times)

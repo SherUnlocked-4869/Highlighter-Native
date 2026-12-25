@@ -231,6 +231,18 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
             "This version is not newer. Check for updates again.",
             "此版本不高於目前版本，請重新檢查更新",
         ),
+        "预览表格、框选复制或导出 XLSX" => (
+            "Review cells, copy a range or export XLSX",
+            "預覽表格、框選複製或匯出 XLSX",
+        ),
+        "选中文字后显示工具栏，可在托盘按应用暂停" => (
+            "Show a toolbar on selection. Pause per app in the tray.",
+            "選取文字後顯示工具列，可在系統匣按應用程式暫停",
+        ),
+        "此项目没有标记。录制时可点「标记此刻」。" => (
+            "No markers in this project. Use Mark now while recording.",
+            "此專案沒有標記。錄製時可點「標記此刻」。",
+        ),
         _ => return None,
     })
 }

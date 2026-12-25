@@ -15,7 +15,12 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
     (0, 1, "桌面工具", "其它 其他 other"),
     (0, FAVORITES_TAB, "常用", "编辑常用 启动时显示常用 收藏 pinned favorites"),
     (5, 0, "更新源地址", ""),
-    (1, 0, "启用自动划词", "启用划词工具栏 自动划词"),
+    (
+        1,
+        0,
+        "启用自动划词",
+        "启用划词工具栏 自动划词 按应用暂停自动划词 恢复自动划词 托盘 pause automatic selection per app",
+    ),
     (1, 0, "剪贴板兼容模式", ""),
     (
         1,
@@ -190,7 +195,18 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
     (11, 0, "恢复中断录制", "恢复素材 异常退出 recovery interrupted"),
     (11, 0, "录制项目", "录制历史 素材 回放 project history"),
     (11, 0, "内置播放器", "播放 预览 回放 player preview"),
-    (11, 0, "剪辑与导出", "裁剪 剪切 导出视频 MP4 WebM FFmpeg edit export"),
+    (
+        11,
+        0,
+        "整理图文步骤",
+        "录屏标记 截图 操作步骤 导出 Markdown PNG marker illustrated instructions",
+    ),
+    (
+        11,
+        0,
+        "剪辑与导出",
+        "裁剪 剪切 导出视频 MP4 WebM FFmpeg edit export",
+    ),
     (11, 0, "系统音轨", "独立音轨 分轨 混音 audio track"),
     (11, 0, "麦克风音轨", "独立音轨 分轨 混音 audio track"),
     (11, 0, "标注文字", "注释 文字标注 annotation"),
@@ -362,6 +378,10 @@ impl Home {
                 RECORD_TOGGLE => ["开始全屏录制", "取消录制", "停止录制"],
                 RECORD_TOGGLE_PAUSE => ["暂停录制", "继续录制", ""],
                 TOGGLE_PROXY => ["启动翻译代理", "停止翻译代理", ""],
+                PIN_LOCAL => ["固定图片到屏幕", "", ""],
+                CLIPBOARD => ["时间筛选", "来源筛选", "近 7 天"],
+                REGION_LONG => ["撤回上一段", "接缝", ""],
+                REGION_TABLE => ["本地表格预览", "TSV", "XLSX"],
                 _ => ["", "", ""],
             };
             let detail = format!("{} {} {} {}", terms(desc), terms(old_action_name(cmd)),
@@ -685,6 +705,34 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), KEY_COMMANDS.len());
+    }
+
+    #[test]
+    fn legacy_and_new_workflow_terms_locate_existing_actions() {
+        for (query, id) in [
+            ("固定图片到屏幕", PIN_LOCAL),
+            ("固定本地图片", PIN_LOCAL),
+            ("时间筛选", CLIPBOARD),
+            ("撤回上一段", REGION_LONG),
+            ("tsv", REGION_TABLE),
+        ] {
+            assert!(
+                hits(query).iter().any(|h| h.anchor == Anchor::Command(id)),
+                "{query}"
+            );
+        }
+        for (query, route, field) in [
+            ("通用 功能模块 启用文字识别", Route(3, 1), "启用文字识别"),
+            ("按应用暂停自动划词", Route(1, 0), "启用自动划词"),
+            ("录屏标记", Route(11, 0), "整理图文步骤"),
+        ] {
+            assert!(
+                hits(query)
+                    .iter()
+                    .any(|h| h.route == route && h.target() == field),
+                "{query}"
+            );
+        }
     }
 
     #[test]
