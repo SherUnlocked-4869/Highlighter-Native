@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="selection-text-setup-20261225"></a>
+## 2026-12-25 14:03 · 划词浮条文字抗锯齿版 Setup
+
+[0.9.3.19 x64 安装包](../dist/history/0.9.3-20261225.1401.00019/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](../dist/history/0.9.3-20261225.1401.00019/Highlighter-Native-Setup-0.9.3-x64.exe.sha256) · [构建清单](../dist/history/0.9.3-20261225.1401.00019/build.json)。构建号 `20261225.1401.00019`，源码 `b51edb4e20c6`，构建输入 `clean`，包含[划词浮条文字修复](#selection-text-20261225)。安装包 35,981,939 字节，SHA-256 为 `bcf72458ae441fe507c819267a9a5c39c1d537ce6b823c5c0a771664597062d8`。
+
+- `tools/setup/test-build-info.ps1` 通过，`tools/setup/build.ps1 -VerifyPayload` 完成离线 Release 构建及 17 项文件校验。常规下载件、历史归档与清单匹配，原 0.9.3.18 安装包和校验文件已保留。
+- 7-Zip 完整性检查和独立解包比对通过。5 个 x64 可执行文件均与本次 Release 一致，安装包、主窗和宿主的构建标识一致。划词浮条已更新，`selection-toolbar.exe` 的 SHA-256 为 `1d18c87ef3e4c0a4af181bd067e47dcdc55bbf9911e1a2b97e9247a6149a2779`。OCR 资源、说明和许可通过核对。两版电量源码 ZIP 内的 142 项文件均与源码匹配。
+- 安装包未签名，支持手选安装目录。用户自行安装测试，待确认笔记本原缩放下的划词文字效果。未运行安装程序、启动应用、访问外设或推送。
+
 <a id="selection-text-20261225"></a>
 ## 2026-12-25 · 划词浮条小字号抗锯齿
 
