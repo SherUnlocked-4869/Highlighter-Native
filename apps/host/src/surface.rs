@@ -2536,3 +2536,16 @@ fn image_translation_preselects_physical_range_or_requires_manual_crop() {
         assert!(selection_crop(screen, bounds).is_none());
     }
 }
+
+pub(crate) fn copy_table_cells(
+    dialog: HWND,
+    value: &str,
+    prior: (u32, HWND),
+    private: bool,
+) -> Result<(), &'static str> {
+    dib::Packed::text_if_current(dialog, value, prior, private, || unsafe {
+        GetForegroundWindow() == dialog
+            && IsWindowVisible(dialog) != 0
+            && IsWindowEnabled(dialog) != 0
+    })
+}

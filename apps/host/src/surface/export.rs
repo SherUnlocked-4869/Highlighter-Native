@@ -19,7 +19,7 @@ use receipt::Worker;
 type Outcome = Result<(), &'static str>;
 enum Completed {
     File,
-    Table(Workbook),
+    Table(Workbook, bool),
     History(gallery::Saved),
 }
 struct Job {
@@ -263,7 +263,7 @@ pub(super) fn document_job(
     run: impl FnOnce() -> Result<Option<Workbook>, &'static str> + Send + 'static,
 ) -> Outcome {
     schedule(hwnd, success, None, move || {
-        run().map(|book| book.map_or(Completed::File, Completed::Table))
+        run().map(|book| book.map_or(Completed::File, |book| Completed::Table(book, false)))
     })
 }
 
@@ -313,8 +313,10 @@ fn schedule(
     }
 }
 pub(super) fn table(hwnd: HWND) {
-    let Some(image) = CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Snapshot::recognition))
-    else {
+    let Some((image, private)) = CANVASES.with_borrow(|all| {
+        let canvas = all.get(&hwnd)?;
+        Some((Snapshot::recognition(canvas)?, canvas.editor.skip_history))
+    }) else {
         feedback(hwnd, Err("无法读取图片"), "");
         return;
     };
@@ -323,7 +325,8 @@ pub(super) fn table(hwnd: HWND) {
         hwnd,
         schedule(hwnd, "表格已保存", Some(cancel.clone()), move || {
             let (w, h, pixels) = image.frame();
-            Workbook::recognize(w, h, pixels, true, &cancel).map(Completed::Table)
+            Workbook::recognize(w, h, pixels, true, &cancel)
+                .map(|book| Completed::Table(book, private))
         }),
         "正在识别表格…",
     );
@@ -386,13 +389,13 @@ pub(super) fn progress(hwnd: HWND, token: Option<usize>) {
         let mut target = None;
         let mut success = job.success;
         let result = match result {
-            Ok(Completed::Table(workbook)) => {
+            Ok(Completed::Table(workbook, private)) => {
                 if !session::foreground(hwnd) {
                     feedback(hwnd, Err("请返回原窗口重新识别表格"), "");
                     return;
                 }
                 let identity = CANVASES.with_borrow(|all| all.get(&hwnd).map(|v| v.bmp));
-                match Workbook::choose(hwnd) {
+                match workbook.preview(hwnd, private) {
                     Ok(Some(path))
                         if session::foreground(hwnd)
                             && CANVASES.with_borrow(|all| {

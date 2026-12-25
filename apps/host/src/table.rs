@@ -1,5 +1,7 @@
 //! Bounded, local table extraction. The workbook uses inline strings so
 //! leading zeroes, long IDs and formula-like text are always preserved as text.
+mod preview;
+mod selection;
 mod xlsx;
 use crate::surface::export::file;
 use std::{
@@ -12,7 +14,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 const NONE: &str = "未识别到至少两行两列的表格";
 const LIMIT: &str = "表格过大，请缩小识别范围";
 
-pub struct Workbook(Vec<u8>);
+pub struct Workbook(std::sync::Arc<Table>);
 impl Workbook {
     pub fn recognize(
         w: u32,
@@ -54,15 +56,16 @@ impl Workbook {
         if cancel.load(Ordering::Acquire) {
             return Err("表格识别已取消");
         }
-        Ok(Self(xlsx::encode(&table.rows, &table.merges)))
+        Ok(Self(std::sync::Arc::new(table)))
     }
-    pub fn choose(hwnd: HWND) -> Result<Option<PathBuf>> {
-        file::choose_format(hwnd, "xlsx")
+    pub fn preview(&self, hwnd: HWND, private: bool) -> Result<Option<PathBuf>> {
+        preview::open(hwnd, self.0.clone(), private)
     }
     pub fn save(self, path: PathBuf) -> Result<()> {
         use std::io::Write;
+        let bytes = xlsx::encode(&self.0.rows, &self.0.merges);
         file::write_to(path, |mut out| {
-            out.write_all(&self.0)?;
+            out.write_all(&bytes)?;
             out.flush()
         })
     }
@@ -87,6 +90,7 @@ struct Merge {
 }
 
 struct Table {
+    columns: usize,
     rows: Vec<Vec<(usize, String)>>,
     merges: Vec<Merge>,
 }
@@ -215,8 +219,8 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
             let end_col = (cuts.partition_point(|&x| x < edge) + 1).clamp(col + 1, columns);
             if let Some(last) = row.last_mut()
                 && last.0 == col
-                && last.1 == end_col
             {
+                last.1 = last.1.max(end_col);
                 if word.x - right > 0.2 * unit
                     || (last.2.ends_with(|c: char| c.is_ascii_alphanumeric())
                         && word.text.starts_with(|c: char| c.is_ascii_alphanumeric()))
@@ -288,7 +292,11 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
         }
         rows.push(kept);
     }
-    Ok(Table { rows, merges })
+    Ok(Table {
+        columns,
+        rows,
+        merges,
+    })
 }
 
 #[cfg(test)]

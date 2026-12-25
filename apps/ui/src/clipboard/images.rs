@@ -243,8 +243,11 @@ impl Panel {
             };
             // The native dialog disables its owner. Keep that activation change
             // separate from clicking away from an ordinary panel.
-            let path = cx
-                .background_spawn(async move { Workbook::choose(owner as _) })
+            let (workbook, path) = cx
+                .background_spawn(async move {
+                    let path = workbook.preview(owner as _, false);
+                    (workbook, path)
+                })
                 .await;
             let save = matches!(&path, Ok(Some(_)));
             let _ = this.update_in(cx, |this, _, cx| {

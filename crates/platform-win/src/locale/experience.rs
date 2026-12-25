@@ -113,6 +113,32 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
             "請先選取文字，再從這裡暫停",
         ),
         "恢复自动划词" => ("Resume automatic selection", "恢復自動劃詞"),
+        "本地表格预览" => ("Local table preview", "本機表格預覽"),
+        "拖选单元格，点行号或列标整行整列选择。粘贴纯文本时数字或公式可能被重新解释，XLSX 保留文本。" => {
+            (
+                "Drag over cells or click row or column headers. Pasting text may convert numbers or formulas. XLSX keeps the original text.",
+                "拖選儲存格，點列號或欄標選取整列或整欄。貼上純文字時數字或公式可能被重新解讀，XLSX 保留文字。",
+            )
+        }
+        "复制选区 (Ctrl+C)" => ("Copy cells (Ctrl+C)", "複製選取範圍 (Ctrl+C)"),
+        "导出整个 XLSX" => ("Save all as XLSX", "匯出整份 XLSX"),
+        "无法打开表格预览" => ("Cannot open table preview", "無法開啟表格預覽"),
+        "表格含不支持的字符，请导出 XLSX" => (
+            "Unsupported character. Save as XLSX instead.",
+            "表格含不支援的字元，請匯出 XLSX",
+        ),
+        "所选单元格为空" => ("Selected cells are empty", "所選儲存格為空"),
+        "选区含可能被执行的公式。仅在信任内容时复制原文。也可以取消并导出文本型 XLSX。" => {
+            (
+                "The selection may run as formulas in a spreadsheet. Copy only if you trust the content, or cancel and export as text in XLSX.",
+                "選取範圍含可能被執行的公式。僅在信任內容時複製原文。也可以取消並匯出文字型 XLSX。",
+            )
+        }
+        "复制表格原文" => ("Copy original text", "複製表格原文"),
+        "选区已复制为制表符分隔文本" => (
+            "Copied as tab-separated text",
+            "選取範圍已複製為定位字元分隔文字",
+        ),
         _ => return None,
     })
 }

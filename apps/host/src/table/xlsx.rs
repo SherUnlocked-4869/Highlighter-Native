@@ -2,7 +2,7 @@
 //! UTF-8 documents. Store them directly to avoid a compression worker.
 use std::fmt::Write;
 
-fn column(mut n: usize) -> String {
+pub(super) fn column(mut n: usize) -> String {
     let mut s = String::new();
     loop {
         s.insert(0, (b'A' + (n % 26) as u8) as char);
@@ -14,18 +14,29 @@ fn column(mut n: usize) -> String {
     s
 }
 fn escape(out: &mut String, value: &str) {
-    for c in value.chars() {
+    for (index, c) in value.char_indices() {
+        // Excel decodes _xHHHH_ even in inline strings. Escape the initial
+        // underscore to keep literal identifiers, and CR before XML normalization.
+        if c == '_'
+            && value.as_bytes().get(index + 1..index + 7).is_some_and(|s| {
+                s[0] == b'x' && s[1..5].iter().all(u8::is_ascii_hexdigit) && s[5] == b'_'
+            })
+        {
+            out.push_str("_x005F_");
+            continue;
+        }
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\t' | '\n' | '\r' => out.push(c),
+            '\r' => out.push_str("&#13;"),
+            '\t' | '\n' => out.push(c),
             '\u{fffe}' | '\u{ffff}' | '\0'..='\u{1f}' => {}
             _ => out.push(c),
         }
     }
 }
-fn cell_ref(row: usize, col: usize) -> String {
+pub(super) fn cell_ref(row: usize, col: usize) -> String {
     format!("{}{}", column(col), row + 1)
 }
 pub(super) fn encode(rows: &[Vec<(usize, String)>], merges: &[super::Merge]) -> Vec<u8> {
@@ -122,4 +133,11 @@ pub(crate) fn zip(parts: &[(&'static str, &str)]) -> Vec<u8> {
     out.extend_from_slice(&offset.to_le_bytes());
     out.extend_from_slice(&[0; 2]);
     out
+}
+
+#[test]
+fn literal_xml_escape_sequences_and_crlf_stay_text() {
+    let mut xml = String::new();
+    escape(&mut xml, " _x0041_ &\r\n_xZZZZ_ 001 ");
+    assert_eq!(xml, " _x005F_x0041_ &amp;&#13;\n_xZZZZ_ 001 ");
 }

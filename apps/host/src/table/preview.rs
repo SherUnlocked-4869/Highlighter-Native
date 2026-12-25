@@ -1,0 +1,388 @@
+//! Native, owned review dialog shared by the capture editor and the clipboard.
+//! Keep the same sparse cells alive until the user closes or chooses a path.
+use super::{Result, Table, file, selection::*, xlsx};
+use platform_win::{locale::tr, wide};
+use std::{cell::RefCell, path::PathBuf, ptr::null_mut, sync::Arc};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{DataExchange::*, LibraryLoader::GetModuleHandleW},
+        UI::{
+            Controls::SetScrollInfo, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+mod grid;
+const CELLS: i32 = 101;
+const GUIDE: i32 = 102;
+const INFO: i32 = 103;
+const SAVE: i32 = 104;
+const COPY: i32 = 105;
+const CLASS: *const u16 = w!("Highlighter.Native.Table.Cells");
+const FAILED: &str = "无法打开表格预览";
+
+struct View {
+    table: Arc<Table>,
+    dialog: HWND,
+    grid: HWND,
+    private: bool,
+    pressed: Option<(u32, HWND)>,
+    selection: Selection,
+    start: Pos,
+    dragging: bool,
+    font: HFONT,
+    path: Option<PathBuf>,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<View>> = const { RefCell::new(None) };
+}
+
+fn edit<R>(hwnd: HWND, f: impl FnOnce(&mut View) -> R) -> Option<R> {
+    CURRENT.with(|slot| {
+        let mut held = slot.try_borrow_mut().ok()?;
+        let v = held.as_mut()?;
+        (!hwnd.is_null() && (hwnd == v.dialog || hwnd == v.grid)).then(|| f(v))
+    })
+}
+
+// A standard dialog template ends with three empty WORD arrays (no menu,
+// default dialog class, empty title). All localized controls are created on init.
+#[repr(C, align(4))]
+struct Template(DLGTEMPLATE, [u16; 3]);
+
+pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Option<PathBuf>> {
+    if owner.is_null() || CURRENT.with_borrow(Option::is_some) {
+        return Err(FAILED);
+    }
+    let template = Template(
+        DLGTEMPLATE {
+            style: WS_POPUP
+                | WS_CAPTION
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN
+                | WS_THICKFRAME
+                | WS_MAXIMIZEBOX
+                | DS_MODALFRAME as u32,
+            cx: 420,
+            cy: 240,
+            ..Default::default()
+        },
+        [0; 3],
+    );
+    unsafe {
+        if IsWindow(owner) == 0 || GetForegroundWindow() != owner {
+            return Err("请返回原窗口重新识别表格");
+        }
+        let module = GetModuleHandleW(null_mut());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(grid::proc),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: CLASS,
+            hInstance: module,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return Err(FAILED);
+        }
+        CURRENT.set(Some(View {
+            table,
+            dialog: null_mut(),
+            grid: null_mut(),
+            private,
+            pressed: None,
+            selection: Selection::default(),
+            start: Pos::default(),
+            dragging: false,
+            font: null_mut(),
+            path: None,
+        }));
+        let result = DialogBoxIndirectParamW(module, &template.0, owner, Some(dialog), 0);
+        let view = CURRENT.take().ok_or(FAILED)?;
+        if !view.font.is_null() {
+            DeleteObject(view.font);
+        }
+        match result {
+            1 => Ok(view.path),
+            0 if !view.dialog.is_null() => Ok(None),
+            _ => Err(FAILED),
+        }
+    }
+}
+
+fn dpi(hwnd: HWND) -> i32 {
+    unsafe { GetDpiForWindow(hwnd) }.clamp(96, 480) as i32
+}
+fn scale(v: i32, d: i32) -> i32 {
+    (v * d + 48) / 96
+}
+fn key(vk: u16) -> bool {
+    unsafe { GetKeyState(vk as i32) < 0 }
+}
+
+fn initialize(hwnd: HWND) -> bool {
+    unsafe {
+        let owner = GetWindow(hwnd, GW_OWNER);
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if owner.is_null()
+            || GetMonitorInfoW(
+                MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            ) == 0
+        {
+            return false;
+        }
+        CURRENT.with_borrow_mut(|s| {
+            if let Some(v) = s {
+                v.dialog = hwnd
+            }
+        });
+        let area = monitor.rcWork;
+        let d = dpi(owner);
+        let width = scale(930, d).min(area.right - area.left);
+        let height = scale(580, d).min(area.bottom - area.top);
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            area.left + (area.right - area.left - width) / 2,
+            area.top + (area.bottom - area.top - height) / 2,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let Some((rows, cols)) = edit(hwnd, |v| (v.table.rows.len(), v.table.columns)) else {
+            return false;
+        };
+        let title = format!("{}    ·    {rows} × {cols}", tr("本地表格预览"));
+        SetWindowTextW(hwnd, wide(&title).as_ptr());
+        let child = |id: i32, class, style, text: &str| {
+            CreateWindowExW(
+                0,
+                class,
+                wide(tr(text)).as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                0,
+                0,
+                1,
+                1,
+                hwnd,
+                id as HMENU,
+                GetModuleHandleW(null_mut()),
+                null_mut(),
+            )
+        };
+        let grid = child(
+            CELLS,
+            CLASS,
+            WS_TABSTOP | WS_BORDER | WS_HSCROLL | WS_VSCROLL,
+            "",
+        );
+        const PLAIN: u32 = 0x80; // SS_NOPREFIX
+        if grid.is_null()
+            || child(GUIDE, w!("STATIC"), PLAIN, "拖选单元格，点行号或列标整行整列选择。粘贴纯文本时数字或公式可能被重新解释，XLSX 保留文本。").is_null()
+            || child(INFO, w!("STATIC"), PLAIN | 0x4000, "").is_null()
+            || child(COPY, w!("BUTTON"), WS_TABSTOP, "复制选区 (Ctrl+C)").is_null()
+            || child(SAVE, w!("BUTTON"), WS_TABSTOP, "导出整个 XLSX").is_null()
+            || child(IDCANCEL, w!("BUTTON"), WS_TABSTOP, "关闭").is_null() {
+            return false;
+        }
+        edit(hwnd, |v| v.grid = grid);
+        set_font(hwnd);
+        layout(hwnd);
+        grid::refresh(grid, true);
+        SetFocus(grid);
+        true
+    }
+}
+
+fn set_font(hwnd: HWND) {
+    unsafe {
+        let font = CreateFontW(
+            -scale(14, dpi(hwnd)),
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as _,
+            0,
+            0,
+            CLEARTYPE_QUALITY as _,
+            0,
+            w!("Microsoft YaHei UI"),
+        );
+        if font.is_null() {
+            return;
+        }
+        let Some(old) = edit(hwnd, |v| std::mem::replace(&mut v.font, font)) else {
+            DeleteObject(font);
+            return;
+        };
+        for id in [GUIDE, INFO, COPY, SAVE, IDCANCEL] {
+            SendDlgItemMessageW(hwnd, id, WM_SETFONT, font as usize, 1);
+        }
+        if !old.is_null() {
+            DeleteObject(old);
+        }
+    }
+}
+
+fn layout(hwnd: HWND) {
+    let Some(grid) = edit(hwnd, |v| v.grid).filter(|g| !g.is_null()) else {
+        return;
+    };
+    unsafe {
+        let mut area = RECT::default();
+        GetClientRect(hwnd, &mut area);
+        let px = |n| scale(n, dpi(hwnd));
+        let gap = px(10);
+        let width = (area.right - gap * 2).max(1);
+        let button = ((width - gap * 2) / 3).clamp(1, px(170));
+        let bottom = area.bottom - gap - px(34);
+        let guide = if width < px(660) { px(68) } else { px(46) };
+        let info = bottom - gap - px(23);
+        MoveWindow(GetDlgItem(hwnd, GUIDE), gap, gap, width, guide, 1);
+        MoveWindow(
+            grid,
+            gap,
+            guide + gap,
+            width,
+            (info - guide - gap * 2).max(1),
+            1,
+        );
+        MoveWindow(GetDlgItem(hwnd, INFO), gap, info, width, px(23), 1);
+        for (i, id) in [IDCANCEL, SAVE, COPY].into_iter().enumerate() {
+            MoveWindow(
+                GetDlgItem(hwnd, id),
+                gap + width - button - (button + gap) * i as i32,
+                bottom,
+                button,
+                px(34),
+                1,
+            );
+        }
+    }
+}
+
+fn notice(dialog: HWND, message: &str) {
+    unsafe {
+        SetDlgItemTextW(dialog, INFO, wide(message).as_ptr());
+    }
+}
+
+fn copy(dialog: HWND, prior: (u32, HWND)) -> Result<()> {
+    let (table, rect, private) = edit(dialog, |v| {
+        (v.table.clone(), v.selection.range(&v.table), v.private)
+    })
+    .ok_or(FAILED)?;
+    let text = table.tsv(rect)?;
+    let private = private || key(VK_SHIFT);
+    if text.formula {
+        let warning =
+            tr("选区含可能被执行的公式。仅在信任内容时复制原文。也可以取消并导出文本型 XLSX。");
+        if unsafe {
+            MessageBoxW(
+                dialog,
+                wide(warning).as_ptr(),
+                wide(tr("复制表格原文")).as_ptr(),
+                MB_ICONWARNING | MB_OKCANCEL | MB_DEFBUTTON2,
+            )
+        } != IDOK
+        {
+            return Ok(());
+        }
+    }
+    if !edit(dialog, |v| v.selection.range(&v.table) == rect).unwrap_or(false) {
+        return Err("窗口已切换，未复制");
+    }
+    crate::surface::copy_table_cells(dialog, &text.value, prior, private)?;
+    notice(
+        dialog,
+        &format!(
+            "{}    ·    {}",
+            rect.address(),
+            tr("选区已复制为制表符分隔文本")
+        ),
+    );
+    Ok(())
+}
+
+fn command(dialog: HWND, id: i32) {
+    unsafe {
+        if id == IDCANCEL {
+            EndDialog(dialog, 0);
+            return;
+        }
+        if GetForegroundWindow() != dialog || IsWindowEnabled(dialog) == 0 {
+            return;
+        }
+        let result = match id {
+            SAVE => match file::choose_format(dialog, "xlsx") {
+                Ok(Some(path)) => {
+                    edit(dialog, |v| v.path = Some(path));
+                    EndDialog(dialog, 1);
+                    return;
+                }
+                Ok(None) => Ok(()),
+                Err(reason) => Err(reason),
+            },
+            COPY => {
+                let prior = edit(dialog, |v| v.pressed.take())
+                    .flatten()
+                    .unwrap_or_else(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
+                copy(dialog, prior)
+            }
+            _ => return,
+        };
+        if let Err(error) = result {
+            notice(dialog, tr(error));
+        }
+        SetFocus(GetDlgItem(dialog, CELLS));
+    }
+}
+
+unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    unsafe {
+        match msg {
+            WM_INITDIALOG => {
+                if !initialize(hwnd) {
+                    EndDialog(hwnd, -1);
+                }
+                return 0;
+            }
+            WM_SIZE => layout(hwnd),
+            WM_DPICHANGED => {
+                set_font(hwnd);
+                layout(hwnd);
+                grid::refresh(GetDlgItem(hwnd, CELLS), true);
+                return 0;
+            }
+            WM_PARENTNOTIFY if wp & 0xffff == WM_LBUTTONDOWN as usize => {
+                let p = POINT {
+                    x: lp as i16 as i32,
+                    y: (lp >> 16) as i16 as i32,
+                };
+                let prior = (ChildWindowFromPoint(hwnd, p) == GetDlgItem(hwnd, COPY))
+                    .then(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
+                edit(hwnd, |v| v.pressed = prior);
+                return 0;
+            }
+            WM_CLOSE => command(hwnd, IDCANCEL),
+            WM_COMMAND if (wp >> 16) == BN_CLICKED as usize => command(hwnd, (wp & 0xffff) as i32),
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                SendDlgItemMessageW(hwnd, CELLS, msg, wp, lp);
+            }
+            _ => return 0,
+        }
+    }
+    1
+}
