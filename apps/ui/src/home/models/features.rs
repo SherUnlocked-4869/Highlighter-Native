@@ -57,7 +57,11 @@ pub(super) fn repair(providers: &[Provider], assignments: &mut [Assignment]) {
     }
 }
 
-fn display_row(providers: &[Provider], previous: &[Assignment], feature: &str) -> Assignment {
+pub(super) fn display_row(
+    providers: &[Provider],
+    previous: &[Assignment],
+    feature: &str,
+) -> Assignment {
     let mut row = previous
         .iter()
         .find(|a| a.feature == feature)
@@ -108,11 +112,15 @@ impl Caption {
     }
 }
 
-pub(super) fn labels() -> Result<Vec<(String, Caption)>, String> {
-    let mut labels: Vec<_> = FEATURES
+pub(super) fn builtins() -> Vec<(String, Caption)> {
+    FEATURES
         .into_iter()
         .map(|(key, label, desc)| (key.to_owned(), Caption::BuiltIn(label, desc)))
-        .collect();
+        .collect()
+}
+
+pub(super) fn labels() -> Result<Vec<(String, Caption)>, String> {
+    let mut labels = builtins();
     let settings = ai::toolbar()?;
     labels.extend(
         settings
