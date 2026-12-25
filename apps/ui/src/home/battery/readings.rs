@@ -6,6 +6,7 @@ use super::*;
 struct Source {
     last: Batch,
     sampled: Option<Instant>,
+    clock: [u16; 3],
     partial: Vec<Device>,
     pending: Option<Instant>,
 }
@@ -25,6 +26,9 @@ impl Source {
         } else {
             self.last = batch;
             self.sampled = Some(started);
+            let mut local = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+            unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local); }
+            self.clock = [local.wHour, local.wMinute, local.wSecond];
         }
     }
 }
@@ -40,6 +44,7 @@ pub(super) enum State {
 pub(super) struct Reading<'a> {
     pub device: &'a Device,
     pub state: State,
+    pub success: Option<(Instant, [u16;3])>,
     latest: bool,
     seen_in: usize,
 }
@@ -193,6 +198,11 @@ impl Readings {
                 let reading = Reading {
                     device,
                     state,
+                    success: if streamed || matches!(device.level, Level::Unknown) {
+                        None
+                    } else {
+                        source.sampled.map(|sample| (sample,source.clock))
+                    },
                     latest: streamed || source.sampled == self.last,
                     seen_in: index,
                 };
@@ -275,6 +285,9 @@ mod tests {
         let early = now + CACHE_TIME - Duration::from_millis(1);
         assert_eq!(list.rows(early)[0].state, State::Current);
         assert_eq!(list.rows(now + CACHE_TIME)[0].state, State::Previous);
+        let stamp = list.rows(early)[0].success.unwrap();
+        assert_eq!(stamp.0,now);
+        assert_eq!(list.rows(now + CACHE_TIME)[0].success,Some(stamp));
         assert!(!list.reading);
         list.visible = false;
         list.show();
@@ -282,7 +295,9 @@ mod tests {
         assert_eq!(list.rows(early)[0].state, State::Previous);
         assert!(list.start(early, true));
         assert_eq!(list.rows(early)[0].state, State::Previous);
+        assert_eq!(list.rows(early)[0].success,Some(stamp));
         list.finish(0, early, batch(Level::Unknown), early);
+        assert_eq!(list.rows(early)[0].success,None);
         finish_rest(&mut list, early);
         let next = early + CACHE_TIME;
         assert!(list.start(next, false));
@@ -299,6 +314,7 @@ mod tests {
         list.finish(1, second, Batch::default(), second);
         assert!(list.timeout(second));
         assert_eq!(list.rows(second)[0].state, State::Previous);
+        assert_eq!(list.rows(second)[0].success.unwrap().0,now);
         assert!(list.issues().any(|i| i == Issue::Incomplete));
         let third = second + DISPLAY_LIMIT;
         assert!(list.start(third, true));

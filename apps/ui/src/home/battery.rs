@@ -326,6 +326,18 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
         .items_center()
         .child(meter(device.level, reading.state, compact))
         .child(caption)
+        .when_some(reading.success, |v,(sample,[hh,mm,ss])| {
+            v.child(note(format!("{hh:02}:{mm:02}:{ss:02}"))
+                .id(("battery-clock", index))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .tooltip(move |_,cx| {
+                    let seconds = sample.elapsed().as_secs();
+                    cx.new(|_| FullName(platform_win::tr_format!(
+                        "上次成功读取距今 {seconds} 秒", "Last successful reading {seconds} s ago", "上次成功讀取距今 {seconds} 秒"
+                    ))).into()
+                }))
+        })
         .child(
             div()
                 .mt_auto()
