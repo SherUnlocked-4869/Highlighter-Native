@@ -391,6 +391,9 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 10,
                 caption("游戏模式").as_ptr(),
             ) != 0
+            && surface::export::status::label().is_none_or(|text| {
+                AppendMenuW(m, MF_GRAYED, 0, text.as_ptr()) != 0
+            })
             && AppendMenuW(m, MF_STRING, 1, caption("打开主界面").as_ptr()) != 0
             && AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null()) != 0
             && AppendMenuW(m, MF_STRING, 3, caption("退出").as_ptr()) != 0;

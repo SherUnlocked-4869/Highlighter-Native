@@ -164,6 +164,25 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_editor_keeps_the_session_result_but_cancelled_recognition_does_not_change_it() {
+        let owner = 132usize as HWND;
+        let (tx,rx) = mpsc::channel();
+        let run = status::watch(Some("PNG 已保存"), true, move || {
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            Err("PNG 已保存，截图历史写入失败")
+        });
+        install(Worker::launch("receipt", run, |_| {}).unwrap(),owner);
+        detach(owner);
+        tx.send(()).unwrap();
+        finish_export();
+        let label = status::label().unwrap();
+        let text = String::from_utf16_lossy(&label);
+        assert!(text.contains(tr("PNG 已保存，截图历史写入失败")));
+        let _ = status::watch(None, false, ||Err("取消"))();
+        assert_eq!(status::label().unwrap(),label);
+    }
+
+    #[test]
     fn disconnected_worker_resolves_to_error_once() {
         let owner = 126usize as HWND;
         let (tx, results) = mpsc::sync_channel(1);

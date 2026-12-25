@@ -38,6 +38,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "缺失、变化或损坏" => ("Missing, changed or damaged", "缺失、變化或損壞"),
         "这一帧位于已剪掉的区间，仍要贴出原片画面吗？" => ("This frame is outside the edit. Pin it from the original video?", "這一幀位於已剪去的區間，仍要貼出原片畫面嗎？"),
         "原片已变更或不可用，请重新打开录制项目" => ("Source changed or unavailable. Reopen the recording project.", "原片已變更或無法使用，請重新開啟錄製專案"),
+        "正在保存…" => ("Saving…", "正在儲存…"),
+        "截图历史版本冲突，已保留编辑内容" => ("History conflict. Edits are still open.", "截圖歷史版本衝突，已保留編輯內容"),
         _ => return None,
     })
 }

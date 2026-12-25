@@ -14,6 +14,7 @@ pub(super) const TIMER: usize = 102;
 pub(super) const READY: u32 = WM_APP + 145;
 type WorkResult = Result<Completed, &'static str>;
 mod receipt;
+pub(crate) mod status;
 use receipt::Worker;
 type Outcome = Result<(), &'static str>;
 enum Completed {
@@ -125,7 +126,8 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
         None
     };
     let updating = revision.is_some();
-    match Worker::spawn(hwnd, "save-capture", move || {
+    let success = if pdf { "已导出 PDF" } else { "PNG 已保存" };
+    let run = status::watch(Some(success), true, move || {
         let image = if pdf { image.opaque() } else { image };
         let saved = match path {
             Some(path) => {
@@ -153,7 +155,8 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
             gallery::saved(&image, source, saved)?;
         }
         Ok(Completed::File)
-    }) {
+    });
+    match Worker::spawn(hwnd, "save-capture", run) {
         Ok(worker) => {
             if updating {
                 update(hwnd, |c| reannotate::track_save(c, false));
@@ -161,11 +164,7 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
             ACTIVE.set(Some(Job {
                 window: hwnd,
                 table_cancel: None,
-                success: if pdf {
-                    "已导出 PDF"
-                } else {
-                    "PNG 已保存"
-                },
+                success,
                 close_on_success: !pdf
                     && placement::current(hwnd).is_some_and(|(_, pin)| !pin)
                     && session::foreground(hwnd),
@@ -256,6 +255,9 @@ fn schedule(
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪导出结果");
     }
+    // Recognition can be cancelled without choosing a file. Only the
+    // following explicit workbook save should replace the last receipt.
+    let run = status::watch(table_cancel.is_none().then_some(success), false, run);
     match Worker::spawn(hwnd, "image-export", run) {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
