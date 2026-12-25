@@ -188,6 +188,21 @@ enum OptionId {
     Module(usize),
 }
 
+/// Search and an explicit expansion share the same flag. Never discard the
+/// field entity on collapse, including during IME composition.
+pub(super) fn advanced_visible(open: bool, saved: &str, draft: &str, error: bool) -> bool {
+    open || error || !saved.is_empty() || !draft.is_empty()
+}
+
+#[test]
+fn advanced_fields_hide_only_pristine_empty_values() {
+    assert!(!advanced_visible(false, "", "", false));
+    assert!(advanced_visible(true, "", "", false));
+    assert!(advanced_visible(false, "", "draft", false));
+    assert!(advanced_visible(false, "saved", "", false));
+    assert!(advanced_visible(false, "", "", true));
+}
+
 pub(super) fn label(name: &'static str, detail: &'static str) -> Div {
     div()
         .flex_1()

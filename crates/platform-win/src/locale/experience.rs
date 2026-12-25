@@ -71,6 +71,9 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "界面缩放随当前屏幕的系统 DPI 自动调整。" => ("The interface follows the system DPI of the current monitor.", "介面縮放隨目前螢幕的系統 DPI 自動調整。"),
         "管理截图历史" => ("Manage capture history", "管理截圖歷史"),
         "查看截图总数和占用空间，清理前需再次确认。" => ("View capture count and storage. Cleanup requires confirmation.", "檢視截圖總數和使用空間，清理前須再次確認。"),
+        "高级 · 自定义 CSS" => ("Advanced · Custom CSS", "進階 · 自訂 CSS"),
+        "高级 · 更新源地址" => ("Advanced · Update source URL", "進階 · 更新來源位址"),
+        "收起高级选项" => ("Hide advanced options", "收合進階選項"),
         _ => return None,
     })
 }

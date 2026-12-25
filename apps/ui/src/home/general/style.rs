@@ -123,6 +123,7 @@ impl Sheet {
 pub(super) struct Style {
     pub(super) field: Entity<input::TextInput>,
     pub(super) sheet: Sheet,
+    expanded: bool,
     saved: String,
     error: Option<&'static str>,
 }
@@ -148,6 +149,7 @@ impl Style {
         Self {
             field,
             saved,
+            expanded: false,
             sheet: parsed.unwrap_or_default(),
             error: parsed.err(),
         }
@@ -165,6 +167,12 @@ impl Style {
 }
 
 impl Home {
+    pub(in crate::home) fn expand_css(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.general.style.expanded = true;
+        w.focus(&self.general.style.field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn save_custom_style(&mut self, cx: &mut Context<Self>) {
         let editor = &mut self.general.style;
         let field = editor.field.read(cx);
@@ -177,12 +185,39 @@ impl Home {
 
     pub(super) fn style_row(&self, cx: &Context<Self>) -> Div {
         let editor = &self.general.style;
+        let required = advanced_visible(
+            false,
+            &editor.saved,
+            editor.field.read(cx).query(),
+            editor.error.is_some(),
+        );
+        if !editor.expanded && !required {
+            return self.spot(
+                NAME,
+                div().child(
+                    control("expand-style", "高级 · 自定义 CSS", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|home, _, w, cx| home.expand_css(w, cx))),
+                ),
+            );
+        }
         let help = "主界面支持 :root、body、body.dark 的 --bg、--surface、--line、--ink、--muted、--primary 和 --radius。颜色用十六进制，圆角用 px。";
         self.spot(NAME, row())
             .items_start()
             .py(px(14.))
             .child(
                 label(NAME, help)
+                    .when(!required, |d| {
+                        d.child(
+                            control("collapse-style", "收起高级选项", false)
+                                .tab_index(0)
+                                .mt(px(8.))
+                                .on_click(cx.listener(|home, _, _, cx| {
+                                    home.general.style.expanded = false;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when_some(editor.error, |d, message| {
                         d.child(note(message).text_color(rgb(0xb42318)))
                     })
@@ -192,7 +227,9 @@ impl Home {
                             .mt(px(8.))
                             .on_click(cx.listener(|home, _, w, cx| {
                                 let editor = &mut home.general.style;
-                                editor.field.update(cx, |field, cx| field.replace_all("", w, cx));
+                                editor
+                                    .field
+                                    .update(cx, |field, cx| field.replace_all("", w, cx));
                                 home.save_custom_style(cx);
                             })),
                     ),

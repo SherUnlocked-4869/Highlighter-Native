@@ -566,8 +566,11 @@ impl Home {
             scroll.set_offset(gpui::point(px(0.), px(0.)));
             return;
         }
-        if page == 5 && let Some(about) = &self.about {
-            w.focus(&about.read(cx).source.focus_handle(cx), cx);
+        if page == 5 && name == "更新源地址" && let Some(about) = &self.about {
+            about.update(cx, |about, cx| about.expand_source(w, cx));
+        }
+        if page == 7 && name == "自定义 CSS" {
+            self.expand_css(w, cx);
         }
         // The installed engine determines which OCR rows actually exist.
         // Wait for their layout before focusing a field or starting the timer.
@@ -681,6 +684,15 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), KEY_COMMANDS.len());
+    }
+
+    #[test]
+    fn advanced_settings_are_found_without_expanding_them_first() {
+        for (query, page) in [("自定义 CSS", 7), ("更新源地址", 5)] {
+            let hit = hits(query)[0];
+            assert!(hit.route == Route(page, 0));
+            assert_eq!(hit.target(), query);
+        }
     }
 
     #[test]

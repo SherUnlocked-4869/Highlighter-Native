@@ -43,7 +43,10 @@ enum Busy {
 
 pub(super) struct Page {
     home: WeakEntity<Home>,
-    pub(super) source: Entity<input::TextInput>,
+    source: Entity<input::TextInput>,
+    saved_source: String,
+    expanded: bool,
+    source_error: bool,
     busy: Option<Busy>,
     release: Option<host_update::Release>,
     available: bool,
@@ -52,11 +55,7 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub(super) fn new(
-        w: &mut Window,
-        cx: &mut Context<Self>,
-        home: WeakEntity<Home>,
-    ) -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, home: WeakEntity<Home>) -> Self {
         let loaded = host_update::load_source();
         let (value, message) = match loaded {
             Ok(value) => (value, None),
@@ -68,12 +67,15 @@ impl Page {
             "更新源地址",
             "https://example.com/update.json",
             0,
-            value,
+            value.clone(),
         );
         source.update(cx, |field, _| field.compact = true);
         Self {
             home,
             source,
+            saved_source: value,
+            expanded: false,
+            source_error: message.is_some(),
             busy: None,
             release: None,
             available: false,
@@ -82,16 +84,25 @@ impl Page {
         }
     }
 
+    pub(super) fn expand_source(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.expanded = true;
+        w.focus(&self.source.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
         let source = self.source.read(cx).query().trim().to_owned();
         if let Err(error) = host_update::save_source(&source) {
+            self.source_error = true;
             self.message = Some(error.to_owned());
             cx.notify();
             return;
         }
+        self.saved_source = source.clone();
+        self.source_error = false;
         if source.is_empty() {
             self.release = None;
             self.available = false;
@@ -114,11 +125,9 @@ impl Page {
                 this.busy = None;
                 match result {
                     Ok(release) => {
-                        this.available = host_update::is_newer(
-                            &release.version,
-                            host_update::current_version(),
-                        )
-                        .unwrap_or(false);
+                        this.available =
+                            host_update::is_newer(&release.version, host_update::current_version())
+                                .unwrap_or(false);
                         this.release = Some(release);
                     }
                     Err(error) => this.message = Some(error.to_owned()),
@@ -259,7 +268,12 @@ impl Render for Page {
         } else {
             check.on_click(cx.listener(|this, _, _, cx| this.check(cx)))
         };
-        let mut actions = div().flex().items_center().flex_wrap().gap(px(8.)).child(check);
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(check);
         if self.available && self.downloaded.is_none() {
             let download = control("update-download", "下载并校验", !busy).tab_index(0);
             actions = actions.child(if busy {
@@ -282,29 +296,65 @@ impl Render for Page {
             Some(Busy::Install) => Some("正在退出并启动安装程序…"),
             None => None,
         };
-        let mut group = toolbar::group()
-            .child(
-                toolbar::entry(false)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .child(tr("更新源地址"))
-                            .child(note("HTTPS 更新清单地址；留空保存可清除")),
-                    )
-                    .child(
-                        div()
-                            .w(px(360.))
-                            .h(px(32.))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(0xd7e1ec))
-                            .bg(rgb(0xffffff))
-                            .child(self.source.clone()),
-                    ),
-            )
-            .child(div().flex().items_center().gap(px(8.)).py(px(8.)).child(actions));
+        let required = general::advanced_visible(
+            false,
+            &self.saved_source,
+            self.source.read(cx).query(),
+            self.source_error || busy,
+        );
+        let mut group = toolbar::group();
+        if self.expanded || required {
+            if !required {
+                actions = actions.child(
+                    control("collapse-source", "收起高级选项", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.expanded = false;
+                            cx.notify();
+                        })),
+                );
+            }
+            group = group
+                .child(
+                    toolbar::entry(false)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(14.))
+                                .child(tr("更新源地址"))
+                                .child(note("HTTPS 更新清单地址；留空保存可清除")),
+                        )
+                        .child(
+                            div()
+                                .w(gpui::relative(0.56))
+                                .max_w(px(420.))
+                                .min_w_0()
+                                .h(px(32.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(0xd7e1ec))
+                                .bg(rgb(0xffffff))
+                                .child(self.source.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(8.))
+                        .child(actions),
+                );
+        } else {
+            group = group.child(
+                div().py(px(6.)).child(
+                    control("expand-source", "高级 · 更新源地址", false)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, w, cx| this.expand_source(w, cx))),
+                ),
+            );
+        }
         if let Some(release) = &self.release {
             let caption = if self.available {
                 platform_win::tr_format!(
@@ -333,7 +383,11 @@ impl Render for Page {
                 .child(caption);
             if !release.notes.is_empty() {
                 card = card
-                    .child(div().font_weight(gpui::FontWeight::NORMAL).child(note(tr("更新说明"))))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .child(note(tr("更新说明"))),
+                    )
                     .child(note(release.notes.clone()));
             }
             group = group.child(card);
