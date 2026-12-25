@@ -25,6 +25,7 @@ enum Button {
     Horizontal,
     Adjust,
     Toggle,
+    Undo,
     Pin,
     Save,
     Fast,
@@ -54,6 +55,7 @@ struct State {
     width: usize,
     height: usize,
     preview: Option<Preview>,
+    seam: Option<usize>,
     copy_start: Option<(u32, HWND)>,
 }
 thread_local! {static ACTIVE:RefCell<Option<State>>=const{RefCell::new(None)};}
@@ -72,6 +74,7 @@ impl State {
             }
             Button::Adjust => !self.running && !self.sampling,
             Button::Toggle => self.running || !self.sampling,
+            Button::Undo => self.seam.is_some() && !self.running && !self.adjusting && !self.sampling,
             Button::Copy => copyable(self.width, self.height),
             Button::Pin => {
                 copyable(self.width, self.height) && self.width * self.height <= 33_554_432
@@ -229,6 +232,14 @@ fn act(hwnd: HWND, b: Button) {
                 .into();
             });
         }
+        Button::Undo => {
+            change(hwnd, |s| {
+                if s.request(Request::Undo) {
+                    s.busy = true;
+                    s.status = "正在撤回拼接…".into();
+                }
+            });
+        }
         Button::Toggle => {
             let run = change(hwnd, |s| {
                 s.adjusting = false;
@@ -306,6 +317,8 @@ fn ready(hwnd: HWND) {
             height,
             count,
             preview,
+            seam,
+            restored_trim,
             status,
             confidence,
             delay,
@@ -315,6 +328,8 @@ fn ready(hwnd: HWND) {
                 s.width = width;
                 s.height = height;
                 s.count = count;
+                s.seam = seam;
+                if restored_trim.is_some() { s.busy = false; }
                 if let Some(p) = preview {
                     s.preview = Some(p);
                 }
@@ -348,9 +363,20 @@ fn ready(hwnd: HWND) {
                 }
                 true
             });
+            if let Some(values)=restored_trim {
+                // Do not hold ACTIVE across synchronous EDIT notifications.
+                for (id,value) in [71,72].into_iter().zip(values) {
+                    unsafe { SetDlgItemTextW(hwnd,id,wide(&value.to_string()).as_ptr()); }
+                }
+            }
             if changes == Some(false) {
                 return;
             }
+        }
+        Reply::TrimError(message) => {
+            change(hwnd,|s| {
+                if !s.busy && !s.running { s.status = message.into(); }
+            });
         }
         Reply::Error(message) => {
             change(hwnd, |s| {
@@ -423,6 +449,10 @@ pub(crate) fn keys(msg: &MSG) -> bool {
     let button = match msg.wParam as u16 {
         VK_ESCAPE => Button::Close,
         VK_SPACE => Button::Toggle,
+        VK_Z if msg.hwnd == hwnd && unsafe {
+            GetKeyState(VK_CONTROL.into()) < 0 && GetKeyState(VK_SHIFT.into()) >= 0
+                && GetKeyState(VK_MENU.into()) >= 0
+        } => Button::Undo,
         VK_RETURN => Button::Copy,
         VK_S if unsafe { GetKeyState(VK_CONTROL.into()) } < 0 => Button::Save,
         _ => return false,
@@ -649,6 +679,7 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
                 width: 0,
                 height: 0,
                 preview: None,
+                seam: None,
                 copy_start: None,
             })
         };

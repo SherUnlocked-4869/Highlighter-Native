@@ -33,6 +33,7 @@ impl Drop for Saving {
 pub(super) enum Request {
     Capture(Area, bool),
     Release,
+    Undo,
     Trim([usize; 2]),
     Export(Button, [usize; 2], Option<PathBuf>, bool, Option<Saving>),
 }
@@ -42,19 +43,32 @@ pub(super) enum Reply {
         width: usize,
         height: usize,
         preview: Option<Preview>,
+        seam: Option<usize>,
+        restored_trim: Option<[usize; 2]>,
         status: &'static str,
         confidence: u8,
         delay: Option<u32>,
     },
     Output(Button, usize, usize, Vec<u8>, bool),
     Saved(Option<&'static str>),
+    TrimError(&'static str),
     Error(&'static str),
+}
+
+struct Undo {
+    previous: Frame,
+    prepend: bool,
+    seam: usize,
+    trim: [usize; 2],
+    position: i64,
+    first: i64,
 }
 
 #[derive(Default)]
 struct Session {
     canvas: Option<Canvas>,
     previous: Option<Frame>,
+    undo: Option<Undo>,
     roll: Roll,
     // Coordinates in an unbounded document. Only extend beyond either
     // recorded edge when scrolling back across an already captured section.
@@ -70,7 +84,6 @@ impl Session {
             return Err(error);
         }
         let (w, h) = (area.w as usize, area.h as usize);
-        let length = if horizontal { w } else { h };
         if let Some(c) = self.canvas.as_ref().filter(|c| c.screen == area) {
             unsafe {
                 let dc = GetDC(null_mut());
@@ -114,6 +127,25 @@ impl Session {
             // has access to this selected bitmap or its memory DC.
             std::slice::from_raw_parts(dib.dsBm.bmBits.cast::<u8>(), w * h * 4)
         };
+        self.append_frame(w, h, pixels, horizontal, since)
+    }
+
+    fn seam(&self) -> Option<usize> {
+        let [start, end] = self.roll.margins();
+        self.undo
+            .as_ref()
+            .map(|last| last.seam.min(self.roll.len() - end).saturating_sub(start))
+    }
+
+    fn append_frame(
+        &mut self,
+        w: usize,
+        h: usize,
+        pixels: &[u8],
+        horizontal: bool,
+        since: Instant,
+    ) -> Result<Reply, &'static str> {
+        let length = if horizontal { w } else { h };
         let frame = Frame::new(w, h, pixels, horizontal);
         let old = self.roll.count();
         let (status, confidence) = if let Some(previous) = &self.previous {
@@ -146,6 +178,20 @@ impl Session {
                             start..start + extra,
                             prepend,
                         )?;
+                        // Do not replace this checkpoint when the user scrolls
+                        // inside already recorded content or matching fails.
+                        self.undo = self.previous.take().map(|previous| Undo {
+                            previous,
+                            prepend,
+                            seam: if prepend {
+                                extra
+                            } else {
+                                self.roll.len() - extra
+                            },
+                            trim: self.roll.margins(),
+                            first: self.first,
+                            position: self.position,
+                        });
                     }
                     self.first = self.first.min(next);
                     self.position = next;
@@ -180,6 +226,8 @@ impl Session {
             width,
             height,
             preview,
+            seam: self.seam(),
+            restored_trim: None,
             status,
             confidence,
             delay: Some((period - cost).max(10.) as u32),
@@ -190,14 +238,40 @@ impl Session {
         match r {
             Request::Capture(a, horizontal) => self.tick(a, horizontal),
             Request::Release => unreachable!(),
-            Request::Trim(values) => {
-                self.roll.trim(values)?;
+            Request::Undo => {
+                let Some(last) = &self.undo else {
+                    return Err("没有可撤回的拼接");
+                };
+                self.roll.undo(last.prepend, last.trim)?;
+                let checkpoint = self.undo.take().unwrap();
+                self.first = checkpoint.first;
+                self.position = checkpoint.position;
+                self.previous = Some(checkpoint.previous);
                 let (width, height) = self.roll.size();
                 Ok(Reply::Update {
                     count: self.roll.count(),
                     width,
                     height,
                     preview: Some(self.roll.preview()),
+                    seam: None,
+                    restored_trim: Some(checkpoint.trim),
+                    status: "已撤回，请滚回上一段附近再继续",
+                    confidence: 0,
+                    delay: None,
+                })
+            }
+            Request::Trim(values) => {
+                if let Err(error) = self.roll.trim(values) {
+                    return Ok(Reply::TrimError(error));
+                }
+                let (width, height) = self.roll.size();
+                Ok(Reply::Update {
+                    count: self.roll.count(),
+                    width,
+                    height,
+                    preview: Some(self.roll.preview()),
+                    seam: self.seam(),
+                    restored_trim: None,
                     status: "裁剪范围已更新",
                     confidence: 0,
                     delay: None,
@@ -260,4 +334,91 @@ pub(super) fn start(hwnd: HWND) -> Option<Link> {
         })
         .ok()?;
     Some(Link { tx, rx })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const W: usize = 196;
+    const H: usize = 224;
+    fn page(horizontal: bool, pos: i32) -> Vec<u8> {
+        // Non-periodic text-like strips. The same document point must have
+        // exactly the same pixels after scrolling in either direction.
+        let mut pixels = Vec::new();
+        for y in 0..H {
+            for x in 0..W {
+                let (at, cross) = if horizontal { (x, y) } else { (y, x) };
+                let rank = (1000 + at as i32 + pos) as u32;
+                let seed = rank.wrapping_mul(2654435761).rotate_left(rank % 13);
+                let value = (seed >> 25) as u8 + ((cross * 41 + rank as usize * 7) % 101) as u8;
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn undo_restores_pixels_matcher_position_and_crop_on_both_edges() {
+        for horizontal in [false, true] {
+            for sign in [-1, 1] {
+                let mut state = Session::default();
+                let read = |s: &mut Session, pos| {
+                    s.append_frame(W, H, &page(horizontal, pos), horizontal, Instant::now())
+                        .unwrap()
+                };
+                read(&mut state, 0);
+                assert!(state.apply(Request::Undo).is_err());
+                state.roll.trim([7, 11]).unwrap();
+                let before = state.roll.pixels().unwrap();
+                let length = state.roll.len();
+                read(&mut state, sign * 50);
+                assert_eq!(state.roll.len(), length + 50);
+                assert_eq!(state.seam(), Some(if sign < 0 { 43 } else { length - 7 }));
+                let enlarged = state.roll.pixels().unwrap();
+                read(&mut state, sign * 25);
+                read(&mut state, sign * 25);
+                assert_eq!(state.position, i64::from(sign * 25));
+                assert_eq!(state.roll.count(), 2);
+                state.roll.trim([2, 5]).unwrap();
+                let Reply::Update {
+                    seam: None,
+                    restored_trim: Some([7, 11]),
+                    count: 1,
+                    ..
+                } = state.apply(Request::Undo).unwrap()
+                else {
+                    panic!("wrong reset")
+                };
+                assert_eq!((state.first, state.position), (0, 0));
+                assert_eq!(state.roll.pixels().unwrap(), before);
+                assert!(state.apply(Request::Undo).is_err());
+                read(&mut state, sign * 50);
+                assert_eq!(state.roll.pixels().unwrap(), enlarged);
+                read(&mut state, sign * 80);
+                assert_eq!(state.roll.count(), 3);
+                state.apply(Request::Undo).unwrap();
+                assert_eq!(state.position, i64::from(sign * 50));
+                assert_eq!(state.roll.pixels().unwrap(), enlarged);
+                assert!(state.apply(Request::Undo).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_trim_or_unmatched_frame_keeps_the_checkpoint() {
+        let mut s = Session::default();
+        for pos in [0, 44] {
+            s.append_frame(W, H, &page(false, pos), false, Instant::now())
+                .unwrap();
+        }
+        assert!(matches!(
+            s.apply(Request::Trim([500, 0])),
+            Ok(Reply::TrimError(_))
+        ));
+        s.append_frame(W, H, &vec![0; W * H * 4], false, Instant::now())
+            .unwrap();
+        assert_eq!(s.roll.count(), 2);
+        s.apply(Request::Undo).unwrap();
+        assert_eq!(s.roll.pixels().unwrap(), page(false, 0));
+    }
 }

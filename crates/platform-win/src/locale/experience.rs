@@ -84,6 +84,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "按住切换" => ("Hold to switch", "按住切換"),
         "选中两张截图后可以对比指定版本。" => ("Select two captures to compare revisions.", "選中兩張截圖後可以對比指定版本。"),
         "滚轮同步缩放，拖动同步平移。可分别切换版本。" => ("Use the wheel to zoom and drag to pan both. Choose each revision separately.", "滾輪同步縮放，拖動同步平移。可分別切換版本。"),
+        "撤回上一段" => ("Undo last strip", "撤回上一段"),
+        "撤回失败，已保留当前拼接" => ("Could not undo. Current capture kept.", "撤回失敗，已保留目前拼接"),
+        "正在撤回拼接…" => ("Undoing last strip…", "正在撤回拼接…"),
+        "已撤回，请滚回上一段附近再继续" => ("Undone. Scroll back to the previous area to resume.", "已撤回，請捲回上一段附近再繼續"),
+        "没有可撤回的拼接" => ("No strip to undo", "沒有可撤回的拼接"),
         _ => return None,
     })
 }

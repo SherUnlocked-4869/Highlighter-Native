@@ -23,14 +23,15 @@ const fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     }
 }
 const FRAME: RECT = rect(8, 8, 404, 554);
-const BUTTONS: [(Button, RECT); 11] = [
+const BUTTONS: [(Button, RECT); 12] = [
     (Button::Close, rect(371, 16, 30, 30)),
     (Button::SkipHistory, rect(210, 16, 152, 30)),
     (Button::Drag, rect(9, 9, 196, 44)),
     (Button::Vertical, rect(24, 388, 122, 32)),
     (Button::Horizontal, rect(149, 388, 122, 32)),
     (Button::Adjust, rect(274, 388, 122, 32)),
-    (Button::Toggle, rect(21, 472, 378, 32)),
+    (Button::Toggle, rect(21, 472, 208, 32)),
+    (Button::Undo, rect(235, 472, 164, 32)),
     (Button::Pin, rect(18, 515, 94, 37)),
     (Button::Save, rect(115, 515, 94, 37)),
     (Button::Fast, rect(212, 515, 93, 37)),
@@ -166,6 +167,11 @@ fn tooltips(hwnd: HWND, s: &State) {
                     w!("跳过本次长图的截图历史与缩略图。手动保存仍会写入文件"),
                     w!("Skip history and thumbnail for this capture. Manual saves still write the file."),
                     w!("略過本次長圖的截圖歷史與縮圖。手動儲存仍會寫入檔案"),
+                ),
+                Button::Undo => pick(
+                    w!("暂停后撤回最近新增的一段，恢复之前的裁剪。彩线标出接缝"),
+                    w!("Pause to undo the latest strip and restore the previous crop. The line marks the seam."),
+                    w!("暫停後撤回最近新增的一段，還原之前的裁剪。彩線標出接縫"),
                 ),
                 Button::Vertical => pick(w!("纵向拼接"), w!("Stitch vertically"), w!("縱向拼接")),
                 Button::Horizontal => pick(w!("横向拼接"), w!("Stitch horizontally"), w!("橫向拼接")),
@@ -501,6 +507,7 @@ impl Paint {
             Toggle if s.running => "暂停",
             Toggle if s.count > 0 => "继续",
             Toggle => "开始",
+            Undo => "撤回上一段",
             Pin => pick("贴图", "Pin", "貼圖"),
             Save => "保存",
             Fast => pick("快存", "Quick save", "快存"),
@@ -565,7 +572,7 @@ impl Paint {
         let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         match b {
             Close => self.icon(b, cx, cy, foreground),
-            Toggle | SkipHistory => self.font(1, || self.label(r, label, foreground, DT_CENTER)),
+            Toggle | SkipHistory | Undo => self.font(1, || self.label(r, label, foreground, DT_CENTER)),
             _ if platform_win::locale::current() == platform_win::locale::Language::English => {
                 let width = (r.right - r.left - 29).min(tr(label).len() as i32 * 8 + 10);
                 let left = cx - (width + 18) / 2;
@@ -630,6 +637,19 @@ impl Paint {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+            if !s.running && !s.sampling && let Some(seam)=s.seam {
+                let length=if s.horizontal {s.width} else {s.height};
+                let (x,y)=((dest.left+dest.right-w)/2,(dest.top+dest.bottom-h)/2);
+                let thick=self.dpi.px(2).max(1);
+                let at=|span:i32| ((seam*span as usize)/length.max(1)) as i32;
+                let line=if s.horizontal {
+                    rect(x+at(w).min((w-thick).max(0)),y,thick.min(w),h)
+                } else {
+                    rect(x,y+at(h).min((h-thick).max(0)),w,thick.min(h))
+                };
+                SetDCBrushColor(self.dc, color(if seam==0 || seam==length {0xc0c0c0} else {ACCENT}));
+                FillRect(self.dc,&line,GetStockObject(DC_BRUSH));
+            }
         }
     }
 

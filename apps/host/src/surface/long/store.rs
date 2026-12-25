@@ -126,6 +126,45 @@ impl Roll {
             (self.cross, length)
         }
     }
+    pub(super) fn margins(&self) -> [usize; 2] {
+        self.trim
+    }
+
+    // Prepending changes display order only. The newest strip always owns
+    // the tail of the byte stream, including after a spill to disk.
+    pub(super) fn undo(&mut self, prepend: bool, trim: [usize; 2]) -> Result<(), &'static str> {
+        const INVALID: &str = "撤回失败，已保留当前拼接";
+        let strip = if prepend {
+            self.strips.front()
+        } else {
+            self.strips.back()
+        }
+        .ok_or(INVALID)?;
+        let previous_len = self.length - strip.length;
+        if self.count() < 2
+            || trim[0].saturating_add(trim[1]) >= previous_len
+            || strip.offset + strip.length * self.cross * 4 != self.source.tail
+        {
+            return Err(INVALID);
+        }
+        let rows = strip.thumb.len() / (self.cross.min(384) * 4);
+        if let Some(file) = &self.source.file {
+            file.set_len(strip.offset as u64).map_err(|_| INVALID)?;
+        } else {
+            self.source.data.truncate(strip.offset);
+        }
+        self.source.tail = strip.offset;
+        self.length = previous_len;
+        self.thumb_rows -= rows;
+        self.trim = trim;
+        if prepend {
+            self.strips.pop_front();
+        } else {
+            self.strips.pop_back();
+        }
+        Ok(())
+    }
+
     pub(super) fn trim(&mut self, values: [usize; 2]) -> Result<(), &'static str> {
         if values[0].saturating_add(values[1]) >= self.length {
             return Err("裁剪范围必须保留至少 1 像素");
@@ -484,4 +523,29 @@ mod export_tests {
         }
         std::fs::remove_dir(&root).unwrap();
     }
+}
+
+#[test]
+fn undo_rewinds_an_exclusive_spill_without_corrupting_the_next_append() {
+    let mut roll = Roll::default();
+    let pixels = vec![73; 2048 * 2048 * 4];
+    roll.extend(2048, 2048, &pixels, false, 0..2048, false)
+        .unwrap();
+    assert!(roll.source.file.is_none());
+    let extra = vec![154; 2048 * 6 * 4];
+    roll.extend(2048, 6, &extra, false, 0..6, true).unwrap();
+    assert!(roll.source.file.is_some());
+    assert!(roll.undo(false, [0, 0]).is_err());
+    assert_eq!(roll.len(), 2054);
+    roll.undo(true, [0, 0]).unwrap();
+    assert_eq!(roll.source.tail, pixels.len());
+    assert_eq!(
+        roll.source.file.as_ref().unwrap().metadata().unwrap().len(),
+        pixels.len() as u64
+    );
+    assert_eq!(roll.pixels().unwrap(), pixels);
+    roll.extend(2048, 6, &extra, false, 0..2, false).unwrap();
+    let output = roll.pixels().unwrap();
+    assert_eq!(&output[..pixels.len()], &pixels);
+    assert_eq!(&output[pixels.len()..], &extra[..2048 * 2 * 4]);
 }
