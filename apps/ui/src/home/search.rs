@@ -231,10 +231,21 @@ pub(super) struct Hit {
     pub anchor: Anchor,
     pub caption: &'static str,
 }
+fn command_route(id: usize, group: usize, edit: bool) -> Route {
+    if edit {
+        Route(0, SHORTCUTS_TAB)
+    } else if id == TOGGLE_PROXY {
+        Route(PROXY_PAGE, 0)
+    } else {
+        Route(0, group)
+    }
+}
+
 impl Hit {
     pub(super) fn target(self) -> &'static str {
         match self.anchor {
             Anchor::Link { target, .. } => target,
+            Anchor::Command(TOGGLE_PROXY) if self.route == Route(PROXY_PAGE, 0) => "代理状态",
             _ => self.caption,
         }
     }
@@ -248,8 +259,8 @@ impl Hit {
         let Anchor::Command(id) = self.anchor else { return None };
         let (group, _) = quick_commands().find(|(_, row)| row.0 == id)?;
         if group == SHORTCUTS_TAB { return None; }
-        let other = if self.route.1 == SHORTCUTS_TAB { group } else { SHORTCUTS_TAB };
-        Some(Self { route: Route(0, other), ..self })
+        let edit = self.route != Route(0, SHORTCUTS_TAB);
+        Some(Self { route: command_route(id, group, edit), ..self })
     }
 
     pub(super) fn path(self) -> String {
@@ -359,8 +370,7 @@ impl Home {
                 .map(|i| labels[i].as_ref())
                 .unwrap_or("");
             let edit = edit_query || (!chord.is_empty() && query.contains(&chord.to_lowercase()));
-            let tab = if edit { SHORTCUTS_TAB } else { group };
-            add(Route(0, tab), Anchor::Command(cmd),
+            add(command_route(cmd, group, edit), Anchor::Command(cmd),
                 &format!("{detail} {chord} {} {bindings}", tabs[group]));
         }
         for &(page, tab, name, keywords) in FIELDS {
@@ -651,7 +661,12 @@ mod tests {
             assert_eq!(rows.len(), 1, "{name}");
             assert!(seen.insert(id));
             let hit = rows[0];
-            assert!(hit.route == Route(0, group), "{name}");
+            if id == TOGGLE_PROXY {
+                assert!(hit.route == Route(PROXY_PAGE, 0));
+                assert_eq!(hit.target(), "代理状态");
+            } else {
+                assert!(hit.route == Route(0, group), "{name}");
+            }
             if id == SELECTION_KEY {
                 assert!(hit.alternate().is_none());
                 assert_eq!(hit.action(), Some("改键"));
@@ -664,6 +679,19 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), KEY_COMMANDS.len());
+    }
+
+    #[test]
+    fn proxy_search_goes_to_the_real_control_or_binding() {
+        for q in ["启动翻译代理", "停止翻译代理", "翻译代理开关"] {
+            let find = |query: &str| hits(query).into_iter()
+                .find(|h| h.anchor == Anchor::Command(TOGGLE_PROXY)).unwrap();
+            let status = find(q);
+            assert_eq!(status.target(), "代理状态");
+            let binding = find(&format!("{q} 改键"));
+            assert!(binding.route == Route(0, SHORTCUTS_TAB));
+            assert_eq!(binding.alternate().unwrap().target(), status.target());
+        }
     }
 
     #[test]

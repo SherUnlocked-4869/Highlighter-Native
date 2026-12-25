@@ -50,6 +50,7 @@ impl Home {
             .text_size(px(12.))
             .bg(rgb(if conflict { 0xffedeb } else { 0xf3f6fa }))
             .text_color(rgb(if conflict { 0xad342f } else { 0x244363 }))
+            .when(conflict, |d| d.child(if self.states & 128 != 0 { "Ⅱ " } else { "! " }))
             .child(self.key_labels[index].clone())
     }
 

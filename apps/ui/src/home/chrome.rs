@@ -489,12 +489,20 @@ impl Home {
             } else {
                 launch = launch.cursor_default().text_color(rgb(MUTED));
             }
-            if self.tab == FAVORITES_TAB {
-                return self.spot(name, row.child(launch.child(self.favorite_key(cmd))));
-            }
-            row = row.child(launch);
+            // The key is a label. A secondary click only navigates, including
+            // for disabled commands. Recording is exclusive to Shortcut settings.
+            let row = row.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                w.prevent_default();
+                this.open_hit(0, SHORTCUTS_TAB, name, w, cx);
+            }));
+            return self.spot(name, if self.tab == FAVORITES_TAB {
+                row.child(launch.child(self.favorite_key(cmd)))
+            } else {
+                row.child(launch).child(self.favorite_key(cmd))
+            });
         }
-        // The editable key stays outside the command's hit area.
+        // This is the only page with editable shortcut fields.
         self.spot(name, row.child(self.shortcut(cmd, cx).tab_index(0)
             .font_family("Cascadia Mono").focus_visible(|d| d.border_color(rgb(INK)))))
     }
@@ -533,7 +541,11 @@ impl Home {
         } else {
             page = page.child(div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
                 .child(self.quick_tabs(cx))
-                .child(note("点击操作名称执行，点击右侧按键框修改快捷键。").text_size(px(12.))));
+                .when(self.tab == 1 && self.bridge_running(), |d| {
+                    d.child(action_button("stop-active-proxy", tr("停止翻译代理").into(), false, true)
+                        .on_click(cx.listener(|home, _, _, cx| home.stop_active_bridge(cx))))
+                })
+                .child(note("单击执行，右键前往快捷键设置。红色键位表示冲突或暂停。").text_size(px(12.))));
         }
         for (tab, labels) in [
             ["范围", "识别", "输出"],
@@ -558,7 +570,7 @@ impl Home {
                     .when(!shortcuts && !self.pause_available()
                         && self.highlight.as_ref().is_some_and(|h| h.matches(&["暂停/继续录制"])),
                         |d| d.child(self.spot("暂停/继续录制", note("录制中可用"))))
-                    .child(self.quick_group("翻译代理", proxy, false, cx).flex_none())
+                    .when(shortcuts, |d| d.child(self.quick_group("翻译代理", proxy, false, cx).flex_none()))
             } else {
                 self.quick_group(labels[2], output, false, cx)
             };

@@ -67,6 +67,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "另存 PNG" => ("Export PNG…", "另存 PNG"),
         "存为副本 · Ctrl+Shift+S" => ("Save copy · Ctrl+Shift+S", "存為副本 · Ctrl+Shift+S"),
         "该名称由截图历史管理，请换一个文件名" => ("This name belongs to capture history. Choose a new file name.", "該名稱由截圖歷史管理，請換一個檔名"),
+        "单击执行，右键前往快捷键设置。红色键位表示冲突或暂停。" => ("Click to run, right-click to manage a shortcut. Red means paused or in use.", "按一下執行，按右鍵前往快速鍵設定。紅色鍵位表示衝突或暫停。"),
         _ => return None,
     })
 }

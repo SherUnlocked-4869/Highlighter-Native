@@ -113,6 +113,19 @@ impl Home {
         }
     }
 
+    pub(in crate::home) fn bridge_running(&self) -> bool {
+        self.system.bridge.as_ref().is_some_and(|form| {
+            !form.busy && !self.system.pending && form.status.is_some_and(Status::running)
+        })
+    }
+
+    pub(in crate::home) fn stop_active_bridge(&mut self, cx: &mut Context<Self>) {
+        if self.bridge_running() {
+            // A delayed click on Stop must never turn an idle proxy on again.
+            self.bridge_command(Action::Stop, cx);
+        }
+    }
+
     pub(in crate::home) fn bridge_action(&self) -> (&'static str, bool) {
         let Some(form) = self.system.bridge.as_ref() else { return ("正在读取…", false) };
         if form.busy { return ("正在切换…", false); }
