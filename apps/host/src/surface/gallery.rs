@@ -460,11 +460,19 @@ fn archive_png(
     frame: (u32, u32, &[u8]),
     alpha: bool,
     top: bool,
+    out: io::BufWriter<&fs::File>,
+) -> io::Result<()> {
+    archive_stream(saved, out, |dest| save::encode_frame(frame, alpha, top, dest))
+}
+
+pub(super) fn archive_stream(
+    saved: Option<fs::File>,
     mut out: io::BufWriter<&fs::File>,
+    encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
 ) -> io::Result<()> {
     use std::io::Seek;
     let Some(mut file) = saved else {
-        return save::encode_frame(frame, alpha, top, out);
+        return encode(out);
     };
     // This exclusively held handle was created for this frame. Never reopen
     // a user-controlled path or buffer the whole encoded image.
@@ -598,15 +606,22 @@ pub(super) fn long_saved(
     w: usize,
     h: usize,
     thumbnail: Option<Vec<u8>>,
+    saved: Option<fs::File>,
     encode: impl FnOnce(io::BufWriter<&fs::File>) -> io::Result<()>,
-) {
-    let Some(small) = thumbnail else {
-        failure();
-        return;
+) -> Option<&'static str> {
+    if !enabled() { return None; }
+    let reason = match thumbnail {
+        None if w.saturating_mul(h) > 33_554_432 => "PNG 已保存，长图超过历史上限",
+        None => "PNG 已保存，截图历史写入失败",
+        Some(small) => {
+            if publish(Source::Long, w, h, &small, |out| archive_stream(saved, out, encode)).is_ok() {
+                return None;
+            }
+            "PNG 已保存，截图历史写入失败"
+        }
     };
-    if publish(Source::Long, w, h, &small, encode).is_err() {
-        failure()
-    }
+    failure();
+    Some(reason)
 }
 pub(super) fn saved(
     image: &Snapshot,

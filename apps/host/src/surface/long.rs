@@ -3,6 +3,7 @@
 use super::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use worker::{Reply, Request};
+pub(super) use worker::saving;
 
 mod matcher;
 mod overlay;
@@ -287,7 +288,8 @@ fn act(hwnd: HWND, b: Button) {
                 None
             };
             change(hwnd, |s| {
-                s.request(Request::Export(b, values, path, s.skip_history));
+                let ticket = matches!(b, Button::Save | Button::Fast).then(worker::Saving::start);
+                s.request(Request::Export(b, values, path, s.skip_history, ticket));
             });
         }
     }
@@ -358,8 +360,11 @@ fn ready(hwnd: HWND) {
                 s.status = message.into();
             });
         }
-        Reply::Saved => {
+        Reply::Saved(warning) => {
             unsafe {
+                if let Some(reason) = warning {
+                    MessageBoxW(hwnd, wide(tr(reason)).as_ptr(), wide(tr("长截图")).as_ptr(), MB_OK | MB_ICONWARNING);
+                }
                 DestroyWindow(hwnd);
             }
             return;

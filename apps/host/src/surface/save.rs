@@ -179,14 +179,6 @@ pub(super) fn encode_revision(
         .map_err(io::Error::other)
 }
 
-pub(super) fn quick_png(
-    directory: &Path,
-    long: bool,
-    encode: impl FnOnce(BufWriter<&File>) -> io::Result<()>,
-) -> Result<PathBuf, &'static str> {
-    write_new_png(directory, long, false, encode).map(|(path, _)| path)
-}
-
 // Keep the just-written handle exclusively open until the history writer
 // finishes. This avoids another compression pass and never reopens by name.
 pub(super) fn write_new_png(

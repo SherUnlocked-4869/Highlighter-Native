@@ -313,7 +313,40 @@ impl Roll {
         Ok(out)
     }
 
-    pub(super) fn save(&self, path: Option<PathBuf>, skip_history: bool) -> Result<(), &'static str> {
+    fn encode(
+        &self,
+        bytes: &[u8],
+        output: io::BufWriter<&File>,
+        mut thumb: Option<&mut gallery::ThumbnailBuilder>,
+    ) -> io::Result<()> {
+        let (w, h) = self.size();
+        let mut encoder = png::Encoder::new(output, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().map_err(io::Error::other)?;
+        let mut stream = writer.stream_writer().map_err(io::Error::other)?;
+        let mut rgb = Vec::with_capacity(w * 3);
+        self.rows(bytes, |row| {
+            if let Some(builder) = thumb.as_mut() {
+                // An optional thumbnail cannot veto the user's export.
+                let _ = builder.push_bgra(row, false);
+            }
+            rgb.clear();
+            for p in row.as_chunks::<4>().0 {
+                rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
+            stream.write_all(&rgb)
+        })?;
+        stream.finish().map_err(io::Error::other)?;
+        writer.finish().map_err(io::Error::other)
+    }
+
+    pub(super) fn save(
+        &self,
+        path: Option<PathBuf>,
+        skip_history: bool,
+    ) -> Result<Option<&'static str>, &'static str> {
         let (w, h) = self.size();
         if w == 0 || h == 0 {
             return Err("没有可保存的画面");
@@ -324,39 +357,23 @@ impl Roll {
             let history = archive_requested(skip_history, gallery::enabled());
             let mut thumbnail =
                 (history && w * h <= 33_554_432).then(|| gallery::ThumbnailBuilder::new(w, h));
-            let encode = |output: io::BufWriter<&File>,
-                          mut thumb: Option<&mut gallery::ThumbnailBuilder>| -> io::Result<()> {
-                let mut encoder = png::Encoder::new(output, w as u32, h as u32);
-                encoder.set_color(png::ColorType::Rgb);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.set_compression(png::Compression::Fast);
-                let mut writer = encoder.write_header().map_err(io::Error::other)?;
-                let mut stream = writer.stream_writer().map_err(io::Error::other)?;
-                let mut rgb = Vec::with_capacity(w * 3);
-                self.rows(bytes, |row| {
-                    if let Some(builder) = thumb.as_mut() {
-                        // An optional thumbnail cannot veto the user's export.
-                        let _ = builder.push_bgra(row, false);
-                    }
-                    rgb.clear();
-                    for p in row.as_chunks::<4>().0 {
-                        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
-                    }
-                    stream.write_all(&rgb)
-                })?;
-                stream.finish().map_err(io::Error::other)?;
-                writer.finish().map_err(io::Error::other)
+            let reuse = thumbnail.is_some();
+            let encode_export =
+                |output: io::BufWriter<&File>| self.encode(bytes, output, thumbnail.as_mut());
+            let saved = match path {
+                Some(path) => {
+                    export::file::write_to(path, encode_export)?;
+                    None
+                }
+                None => save::write_new_png(&export::directory()?, true, reuse, encode_export)?.1,
             };
-            let encode_export = |output: io::BufWriter<&File>| encode(output, thumbnail.as_mut());
-            match path {
-                Some(path) => export::file::write_to(path, encode_export),
-                None => save::quick_png(&export::directory()?, true, encode_export).map(|_| ()),
-            }?;
-            if history {
-                let small = thumbnail.and_then(gallery::ThumbnailBuilder::finish);
-                gallery::long_saved(w, h, small, |output| encode(output, None));
+            if !history {
+                return Ok(None);
             }
-            Ok(())
+            let small = thumbnail.and_then(gallery::ThumbnailBuilder::finish);
+            Ok(gallery::long_saved(w, h, small, saved, |output| {
+                self.encode(bytes, output, None)
+            }))
         })?
     }
 }
@@ -402,5 +419,69 @@ mod tests {
             let count = if horizontal { 280 } else { 160 };
             assert_eq!(&thumb[8..], [100, 0, 0, 255].repeat(count));
         }
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn quick_long_png_archives_the_same_stream_without_reencoding() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(format!(".tmp-long-quick-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for horizontal in [false, true] {
+            let mut roll = Roll::default();
+            let (w, h) = (128, 240);
+            let pixels: Vec<_> = (0..w * h)
+                .flat_map(|i| [i as u8, (i / 128) as u8, 5, 255])
+                .collect();
+            let length = if horizontal { w } else { h };
+            roll.extend(w, h, &pixels, horizontal, 0..length, false)
+                .unwrap();
+            roll.extend(w, h, &pixels, horizontal, 0..62, true).unwrap();
+            roll.trim([7, 11]).unwrap();
+            let (width, height) = roll.size();
+            let mut small = gallery::ThumbnailBuilder::new(width, height);
+            let (path, saved) = save::sample_png(&root, true, |out| {
+                roll.encode(&roll.source.data, out, Some(&mut small))
+            })
+            .unwrap();
+            assert!(File::open(&path).is_err());
+            let history = root.join("history.png");
+            let mut encoded_again = false;
+            {
+                let out = File::create_new(&history).unwrap();
+                gallery::archive_stream(saved, io::BufWriter::new(&out), |_| {
+                    encoded_again = true;
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert!(!encoded_again);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                std::fs::read(&history).unwrap()
+            );
+            let mut png = png::Decoder::new(io::BufReader::new(File::open(&history).unwrap()))
+                .read_info()
+                .unwrap();
+            let mut data = vec![0u8; width * height * 3];
+            png.next_frame(&mut data).unwrap();
+            drop(png);
+            let reference = roll.pixels().unwrap();
+            assert!(
+                reference
+                    .chunks_exact(4)
+                    .zip(data.chunks_exact(3))
+                    .all(|(src, rgb)| [src[2], src[1], src[0]] == rgb)
+            );
+            assert!(small.finish().is_some());
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_file(&history).unwrap();
+        }
+        std::fs::remove_dir(&root).unwrap();
     }
 }

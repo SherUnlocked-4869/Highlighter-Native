@@ -40,6 +40,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "原片已变更或不可用，请重新打开录制项目" => ("Source changed or unavailable. Reopen the recording project.", "原片已變更或無法使用，請重新開啟錄製專案"),
         "正在保存…" => ("Saving…", "正在儲存…"),
         "截图历史版本冲突，已保留编辑内容" => ("History conflict. Edits are still open.", "截圖歷史版本衝突，已保留編輯內容"),
+        "PNG 已保存，长图超过历史上限" => ("PNG saved. The scrolling image exceeds the history limit.", "PNG 已儲存，長圖超過歷史上限"),
         _ => return None,
     })
 }

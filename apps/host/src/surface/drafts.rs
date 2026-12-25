@@ -11,7 +11,10 @@ pub(crate) struct Summary {
 }
 
 pub(crate) fn read() -> Option<Summary> {
-    let mut summary = Summary::default();
+    let mut summary = Summary {
+        writing: long::saving(),
+        ..Summary::default()
+    };
     let readers = CANVASES.with(|items| {
         let items = items.try_borrow().ok()?;
         let mut readers = Vec::new();

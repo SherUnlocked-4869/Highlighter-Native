@@ -9,11 +9,32 @@ use std::{
 };
 use store::Roll;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static SAVES: AtomicUsize = AtomicUsize::new(0);
+
+pub(in crate::surface) fn saving() -> bool {
+    SAVES.load(Ordering::Acquire) != 0
+}
+
+pub(super) struct Saving(export::status::Ticket);
+impl Saving {
+    pub(super) fn start() -> Self {
+        SAVES.fetch_add(1, Ordering::Release);
+        Self(export::status::Ticket::start())
+    }
+}
+impl Drop for Saving {
+    fn drop(&mut self) {
+        SAVES.fetch_sub(1, Ordering::Release);
+    }
+}
+
 pub(super) enum Request {
     Capture(Area, bool),
     Release,
     Trim([usize; 2]),
-    Export(Button, [usize; 2], Option<PathBuf>, bool),
+    Export(Button, [usize; 2], Option<PathBuf>, bool, Option<Saving>),
 }
 pub(super) enum Reply {
     Update {
@@ -26,7 +47,7 @@ pub(super) enum Reply {
         delay: Option<u32>,
     },
     Output(Button, usize, usize, Vec<u8>, bool),
-    Saved,
+    Saved(Option<&'static str>),
     Error(&'static str),
 }
 
@@ -182,17 +203,30 @@ impl Session {
                     delay: None,
                 })
             }
-            Request::Export(action, values, path, skip_history) => {
-                self.roll.trim(values)?;
-                if matches!(action, Button::Save | Button::Fast) {
-                    self.roll.save(path, skip_history)?;
-                    return Ok(Reply::Saved);
+            Request::Export(action, values, path, skip_history, ticket) => {
+                if let Some(mut ticket) = ticket {
+                    let result = self
+                        .roll
+                        .trim(values)
+                        .and_then(|_| self.roll.save(path, skip_history));
+                    ticket.0.finish(match result {
+                        Ok(None) => "PNG 已保存",
+                        Ok(Some(reason)) | Err(reason) => reason,
+                    });
+                    return result.map(Reply::Saved);
                 }
+                self.roll.trim(values)?;
                 let (w, h) = self.roll.size();
                 if action == Button::Pin && w * h > 33_554_432 {
                     return Err("图片过大，无法贴图，请保存为文件");
                 }
-                Ok(Reply::Output(action, w, h, self.roll.pixels()?, skip_history))
+                Ok(Reply::Output(
+                    action,
+                    w,
+                    h,
+                    self.roll.pixels()?,
+                    skip_history,
+                ))
             }
         }
     }
