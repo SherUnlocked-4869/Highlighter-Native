@@ -124,7 +124,7 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
     (7, 0, "皮肤透明度", "外观 背景 壁纸 图片 不透明度 skin"),
     (7, 0, "自定义 CSS", "外观 皮肤 样式 配色 css"),
     (7, 0, "界面语言", "简体中文 繁体中文 簡體中文 繁體中文 英文 英語 中文 English language locale Chinese simplified traditional zh-CN zh-TW en-US 介面語言"),
-    (7, 0, "界面缩放", ""),
+    (7, 0, "界面缩放", "自动 系统 DPI 缩放 scale scaling"),
     (STARTUP_PAGE, 0, "开机自动启动", "启动与托盘 开机自启 登录"),
     (STARTUP_PAGE, 0, "启用系统托盘", ""),
     (STARTUP_PAGE, 0, "单击立即截图", "托盘 快截 双击"),
@@ -153,6 +153,8 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
     (8, 0, "恢复备份", "还原 导入 restore"),
     (DIAGNOSTICS_PAGE, 0, "预览诊断信息", ""),
     (DIAGNOSTICS_PAGE, 0, "导出诊断包", "本地诊断 ZIP"),
+    (8, 0, "管理截图历史", "清空截图历史 历史管理 管理截圖歷史 manage capture history"),
+    (6, 0, "空间管理", "空间占用 容量提醒 清理 截图 history cleanup capacity"),
     (6, 0, "清空截图历史", "清除截图历史 系统与数据 系统数据 clear history"),
     (DIAGNOSTICS_PAGE, 0, "恢复默认设置", ""),
     (10, 0, "运行状态", "服务 连接 状态 服务状态 service status"),
@@ -679,6 +681,13 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), KEY_COMMANDS.len());
+    }
+
+    #[test]
+    fn display_and_backup_aliases_retain_safe_destinations() {
+        assert!(hits("DPI").iter().any(|h| h.target() == "界面缩放" && h.route == Route(7, 0)));
+        assert!(hits("清空截图历史").iter().any(|h| h.target() == "管理截图历史" && h.route == Route(8, 0)));
+        assert!(hits("空间管理").iter().any(|h| h.target() == "空间管理" && h.route == Route(6, 0)));
     }
 
     #[test]

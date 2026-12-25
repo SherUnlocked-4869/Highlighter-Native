@@ -68,6 +68,9 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "存为副本 · Ctrl+Shift+S" => ("Save copy · Ctrl+Shift+S", "存為副本 · Ctrl+Shift+S"),
         "该名称由截图历史管理，请换一个文件名" => ("This name belongs to capture history. Choose a new file name.", "該名稱由截圖歷史管理，請換一個檔名"),
         "单击执行，右键前往快捷键设置。红色键位表示冲突或暂停。" => ("Click to run, right-click to manage a shortcut. Red means paused or in use.", "按一下執行，按右鍵前往快速鍵設定。紅色鍵位表示衝突或暫停。"),
+        "界面缩放随当前屏幕的系统 DPI 自动调整。" => ("The interface follows the system DPI of the current monitor.", "介面縮放隨目前螢幕的系統 DPI 自動調整。"),
+        "管理截图历史" => ("Manage capture history", "管理截圖歷史"),
+        "查看截图总数和占用空间，清理前需再次确认。" => ("View capture count and storage. Cleanup requires confirmation.", "檢視截圖總數和使用空間，清理前須再次確認。"),
         _ => return None,
     })
 }

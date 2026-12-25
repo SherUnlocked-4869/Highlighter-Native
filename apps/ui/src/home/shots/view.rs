@@ -561,7 +561,7 @@ impl Render for Gallery {
                     ))),
             )
             .child(
-                button("gallery-capacity", "空间管理").on_click(cx.listener(|this,_,_,cx| {
+                search::mark(hit, &["空间管理"], button("gallery-capacity", "空间管理")).on_click(cx.listener(|this,_,_,cx| {
                     this.space_options = !this.space_options;
                     cx.notify();
                 })),

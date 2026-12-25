@@ -382,7 +382,7 @@ impl Home {
                     )),
             )
             .child(
-                self.spot("减少动态效果", toolbar::entry(false))
+                self.spot("减少动态效果", toolbar::entry(true))
                     .child(icon("\u{e768}"))
                     .child(label("减少动态效果", "减少页面和菜单的过渡动画，不影响录屏和视频播放。"))
                     .child(self.picker.setting(
@@ -401,16 +401,11 @@ impl Home {
                             cx.notify();
                         },
                     )),
-            )
-            .child(
-                self.spot("界面缩放", toolbar::entry(true))
-                    .child(icon("\u{e799}"))
-                    .child(label("界面缩放", "使用系统 DPI 与窗口缩放"))
-                    .child(tr("自动")),
             );
         container
             .child(title("显示").mt(px(0.)))
             .child(self.display_settings(cx))
+            .child(self.spot("界面缩放", note("界面缩放随当前屏幕的系统 DPI 自动调整。")))
             .child(title("语言与辅助功能"))
             .child(language)
             .child(title("个性化"))

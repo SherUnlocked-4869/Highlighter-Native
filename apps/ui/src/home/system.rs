@@ -264,11 +264,11 @@ impl Home {
             .child(title("本地备份与恢复"))
             .child(self.backup_card(cx))
             .child(
-                row()
-                    .child(label("清空截图历史", "前往截图历史查看文件，清空前需再次确认。"))
+                self.spot("管理截图历史", row())
+                    .child(label("管理截图历史", "查看截图总数和占用空间，清理前需再次确认。"))
                     .child(button("manage-shots", "前往截图历史", false)
                         .when(idle, |b| b.on_click(cx.listener(|this, _, w, cx| {
-                            this.open_hit(6, 0, "清空截图历史", w, cx)
+                            this.open_hit(6, 0, "空间管理", w, cx)
                         })))),
             )
     }
