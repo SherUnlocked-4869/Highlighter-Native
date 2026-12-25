@@ -32,6 +32,7 @@ mod privacy;
 pub(super) mod qr;
 mod reannotate;
 mod record;
+pub(super) use record::cancel_probe as cancel_region_probe;
 pub(super) use reannotate::open_history;
 mod resize;
 mod save;
@@ -989,7 +990,7 @@ fn update(hwnd: HWND, f: impl FnOnce(&mut Canvas)) {
     })
 }
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
-    if privacy::event(hwnd, msg, wp, lp) {
+    if record::probe_event(hwnd, msg, wp) || privacy::event(hwnd, msg, wp, lp) {
         return 0;
     }
     if matches!(

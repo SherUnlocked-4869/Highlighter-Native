@@ -875,6 +875,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        surface::cancel_region_probe();
         if real_tray {
             proxy::shutdown();
             settings::log("exit");

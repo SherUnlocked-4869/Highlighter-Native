@@ -214,6 +214,8 @@ pub(crate) fn prepare_region(
     target: RegionTarget,
     host: usize,
     token: usize,
+    settings: RecordingSettings,
+    cancel: &AtomicBool,
 ) -> Result<RegionStart, &'static str> {
     if recovery_status() == RECOVERY_BUSY {
         return Err("正在恢复录制，请稍候");
@@ -222,12 +224,13 @@ pub(crate) fn prepare_region(
         return Err("已有录制正在进行");
     }
     let plan = plan_region(&target)?;
-    let settings = RecordingSettings::load();
+    if cancel.load(Ordering::Acquire) { return Err(REGION_EXPIRED); }
     let dir = output_dir(&settings);
     if fs::create_dir_all(&dir).is_err() {
         return Err("无法创建录制保存目录");
     }
-    let ffmpeg = find_ffmpeg(Some(&settings)).map_err(error_key)?;
+    let ffmpeg = encoder::find_cancellable(Some(&settings), Some(cancel)).map_err(error_key)?;
+    if cancel.load(Ordering::Acquire) { return Err(REGION_EXPIRED); }
     let output = output_file_path(&dir);
     Ok(RegionStart {
         target,
@@ -253,6 +256,9 @@ pub(crate) fn start_region(prepared: RegionStart) -> Result<(), &'static str> {
         host,
         token,
     } = prepared;
+    if settings != RecordingSettings::load() {
+        return Err("录制参数已变更，请重新开始区域录制");
+    }
     begin_recording(rec)?;
     match plan_region(&target) {
         Ok(current) if current == plan => {}

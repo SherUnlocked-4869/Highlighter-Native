@@ -41,6 +41,11 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "正在保存…" => ("Saving…", "正在儲存…"),
         "截图历史版本冲突，已保留编辑内容" => ("History conflict. Edits are still open.", "截圖歷史版本衝突，已保留編輯內容"),
         "PNG 已保存，长图超过历史上限" => ("PNG saved. The scrolling image exceeds the history limit.", "PNG 已儲存，長圖超過歷史上限"),
+        "录制参数已变更，请重新开始区域录制" => ("Recording settings changed. Start the region recording again.", "錄製參數已變更，請重新開始區域錄製"),
+        "正在检查录制环境，按 Esc 取消" => ("Checking recorder. Press Esc to cancel.", "正在檢查錄製環境，按 Esc 取消"),
+        "已取消区域录制准备，选区保留" => ("Recording preparation cancelled. Selection kept.", "已取消區域錄製準備，選區保留"),
+        "无法检查录制环境，请重试" => ("Could not check recorder. Try again.", "無法檢查錄製環境，請重試"),
+        "正在结束上次录制检查，请稍后重试" => ("Previous check is stopping. Try again shortly.", "正在結束上次錄製檢查，請稍後重試"),
         _ => return None,
     })
 }

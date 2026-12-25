@@ -43,12 +43,24 @@ pub(super) fn ffmpeg_disk_failure(stderr: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 pub(super) fn wait_encoder(child: &mut std::process::Child, timeout: Duration) -> bool {
+    wait_cancellable(child, timeout, None)
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+}
+
+fn wait_cancellable(
+    child: &mut std::process::Child,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if cancelled(cancel) || Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     return false;
@@ -90,6 +102,19 @@ pub(super) fn media_output(
     seconds: u64,
     limit: u64,
 ) -> Option<Vec<u8>> {
+    output_cancellable(command, stderr, seconds, limit, None)
+}
+
+fn output_cancellable(
+    command: &mut Command,
+    stderr: bool,
+    seconds: u64,
+    limit: u64,
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<u8>> {
+    if cancelled(cancel) {
+        return None;
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(if stderr {
@@ -128,9 +153,9 @@ pub(super) fn media_output(
         let _ = child.wait();
         return None;
     };
-    let success = wait_encoder(&mut child, Duration::from_secs(seconds));
+    let success = wait_cancellable(&mut child, Duration::from_secs(seconds), cancel);
     let bytes = reader.join().ok()??;
-    if !success && !stderr {
+    if cancelled(cancel) || (!success && !stderr) {
         return None;
     }
     Some(bytes)
@@ -145,14 +170,27 @@ pub(super) fn ffmpeg_capabilities(path: &Path, option: &str) -> Option<Vec<u8>> 
     )
 }
 
-fn probe_ffmpeg(path: &Path) -> Option<(bool, bool)> {
-    let bytes = ffmpeg_capabilities(path, "-encoders")?;
+fn probe_ffmpeg(path: &Path, cancel: Option<&AtomicBool>) -> Option<(bool, bool)> {
+    let bytes = output_cancellable(
+        Command::new(path).args(["-hide_banner", "-encoders"]),
+        false,
+        4,
+        512 * 1024,
+        cancel,
+    )?;
     Some(parse_ffmpeg_encoders(&String::from_utf8_lossy(&bytes)))
 }
 /// Prefer an encoder beside the executable (or in its tools folder), then
 /// fall back to PATH. Only new recordings require the MP4 encoders. Playback,
 /// stream-copy recovery and independently checked exports can use other builds.
 pub(super) fn find_ffmpeg(settings: Option<&RecordingSettings>) -> Result<PathBuf, u8> {
+    find_cancellable(settings, None)
+}
+
+pub(super) fn find_cancellable(
+    settings: Option<&RecordingSettings>,
+    cancel: Option<&AtomicBool>,
+) -> Result<PathBuf, u8> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -166,7 +204,10 @@ pub(super) fn find_ffmpeg(settings: Option<&RecordingSettings>) -> Result<PathBu
     candidates.push(PathBuf::from("ffmpeg"));
     let mut error = ERROR_NO_ENCODER;
     for candidate in candidates {
-        let Some((h264, aac)) = probe_ffmpeg(&candidate) else {
+        if cancelled(cancel) {
+            break;
+        }
+        let Some((h264, aac)) = probe_ffmpeg(&candidate, cancel) else {
             continue;
         };
         if let Some(settings) = settings {
@@ -216,4 +257,41 @@ fn encoder_capability_and_disk_failure_messages_remain_distinct() {
         error_key(ERROR_ENCODER_AAC),
         "FFmpeg 缺少 AAC 音频编码支持，请关闭声音录制或更换完整版 FFmpeg"
     );
+}
+
+#[test]
+#[ignore = "uses HIGHLIGHTER_TEST_FFMPEG with a generated silent source"]
+fn stop_slow_region_probe_before_process_deadline() {
+    let path = std::env::var_os("HIGHLIGHTER_TEST_FFMPEG").unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let work = thread::spawn(move || {
+        output_cancellable(
+            Command::new(path).args([
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=32x32:rate=10:duration=8",
+                "-f",
+                "null",
+                "-",
+            ]),
+            false,
+            4,
+            512,
+            Some(&flag),
+        )
+    });
+    thread::sleep(Duration::from_millis(250));
+    assert!(!work.is_finished());
+    let now = Instant::now();
+    cancel.store(true, Ordering::Release);
+    assert!(work.join().unwrap().is_none());
+    eprintln!("cancellation to child collection: {:?}", now.elapsed());
+    assert!(now.elapsed() < Duration::from_secs(2));
 }

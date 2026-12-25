@@ -162,70 +162,11 @@ fn restore(hwnd: HWND, message: Option<&'static str>) {
     }
 }
 
-pub(super) fn start(hwnd: HWND) {
-    if recording::status().active() || ACTIVE.with_borrow(|slot| slot.is_some()) {
-        feedback(hwnd, "已有录制正在进行");
-        return;
-    }
-    let Some((screen, selection, marked)) = CANVASES.with_borrow(|all| {
-        let c = all.get(&hwnd)?;
-        if c.pinned
-            || c.editor.whiteboard
-            || c.editor.reedit.is_some()
-            || !c.editing
-            || !c.pass.interactive()
-            || c.editor.busy()
-            || c.editor.composing
-        {
-            return None;
-        }
-        Some((c.screen, c.selection, c.editor.marked()))
-    }) else {
-        return;
-    };
-    let target = match region_target(screen, selection) {
-        Ok(target) => target,
-        Err(message) => {
-            feedback(hwnd, message);
-            return;
-        }
-    };
-    if marked && !confirm_marked(hwnd) {
-        return;
-    }
-    // The dialog can dispatch messages. Re-check that this exact window and
-    // selection still exist, and that another recording did not start.
-    let still_valid = CANVASES.with_borrow(|all| {
-        all.get(&hwnd).is_some_and(|c| {
-            !c.pinned
-                && !c.editor.whiteboard
-                && c.editor.reedit.is_none()
-                && c.editing
-                && c.pass.interactive()
-                && c.screen == screen
-                && c.selection == selection
-        })
-    }) && session::foreground(hwnd);
-    if !still_valid {
-        return;
-    }
-    if recording::status().active() {
-        feedback(hwnd, "已有录制正在进行");
-        return;
-    }
-    let host = crate::STATE.with_borrow(|state| state.icon.hWnd);
-    if host.is_null() {
-        feedback(hwnd, "录制状态不可用");
-        return;
-    }
-    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    let prepared = match recording::prepare_region(target, host as usize, token) {
-        Ok(prepared) => prepared,
-        Err(message) => {
-            feedback(hwnd, message);
-            return;
-        }
-    };
+mod probe;
+pub(super) use probe::{event as probe_event, start};
+pub(crate) use probe::shutdown as cancel_probe;
+
+fn begin(hwnd: HWND, token: usize, prepared: recording::RegionStart) {
     if !hide_window(hwnd) {
         restore(hwnd, Some("无法隐藏截图窗口，已取消区域录制"));
         return;
