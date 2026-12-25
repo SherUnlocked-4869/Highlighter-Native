@@ -89,6 +89,19 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "正在撤回拼接…" => ("Undoing last strip…", "正在撤回拼接…"),
         "已撤回，请滚回上一段附近再继续" => ("Undone. Scroll back to the previous area to resume.", "已撤回，請捲回上一段附近再繼續"),
         "没有可撤回的拼接" => ("No strip to undo", "沒有可撤回的拼接"),
+        "全部时间" => ("All time", "全部時間"),
+        "近 7 天" => ("Last 7 days", "近 7 天"),
+        "时间未知" => ("Unknown date", "時間未知"),
+        "记录时间" => ("Recorded", "記錄時間"),
+        "未知来源" => ("Unknown source", "未知來源"),
+        "与来源或时间筛选不符，请清除筛选后重新发送" => (
+            "Clear the source and date filters, then send again.",
+            "與來源或時間篩選不符，請清除篩選後重新傳送",
+        ),
+        "再次确认将清空所有未置顶项，包括筛选外记录" => (
+            "Confirm to clear all unpinned items, including hidden results.",
+            "再次確認將清空所有未置頂項目，包括篩選外記錄",
+        ),
         _ => return None,
     })
 }

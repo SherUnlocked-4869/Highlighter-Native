@@ -389,7 +389,7 @@ impl Panel {
         let mut top = self.item_anchor();
         let (rows, _) =
             self.history
-                .filter_view(&self.query, self.category, self.pinned_only, |id| {
+                .filter_in(&self.scope, &self.query, self.category, self.pinned_only, |id| {
                     self.scan.matches(id)
                 });
         let old_start = self.limit.saturating_sub(self.rows.len());

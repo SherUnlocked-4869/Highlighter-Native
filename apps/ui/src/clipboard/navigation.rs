@@ -239,7 +239,7 @@ impl Panel {
             return false;
         }
         let Some(stop) = self.nav.focused(w) else {
-            return true;
+            return !(key == "escape" && self.scope_picker.trigger_focused(w));
         };
         if stop == Stop::History && matches!(key, "delete" | "space" | "left" | "right") {
             cx.stop_propagation();

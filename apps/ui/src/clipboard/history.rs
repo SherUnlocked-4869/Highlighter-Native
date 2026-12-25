@@ -189,7 +189,7 @@ pub(super) struct Item {
     pub id: usize,
     pub content: Content,
     pub pinned: bool,
-    recorded: u64,
+    pub(super) recorded: u64,
     pub(super) source: Option<Arc<str>>,
     pub preview: Arc<str>,
     pub detail: String,
@@ -586,6 +586,9 @@ impl History {
         if let Some(item) = self.items.iter_mut().find(|v| v.id == id) {
             // A duplicate may be copied from a different application. Unknown
             // provenance must clear the prior association, even in the same second.
+            if matches!(item.content, Content::Saved(_)) {
+                self.saved_revision = self.saved_revision.wrapping_add(1);
+            }
             item.source = source;
             let Some(notify) = self.notify.as_ref().filter(|_| persistent) else {
                 return;
@@ -683,13 +686,37 @@ impl History {
     ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
         self.filter_view(query, category, false, |_| false)
     }
-    pub(super) fn records(&self, category: Category, pinned_only: bool) -> Vec<(usize, archive::Record)> {
+    pub(super) fn sources(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|i| i.source.as_deref())
+            .collect()
+    }
+    #[cfg(test)]
+    pub(super) fn records(
+        &self,
+        category: Category,
+        pinned_only: bool,
+    ) -> Vec<(usize, archive::Record)> {
+        self.records_in(category, pinned_only, &Default::default())
+    }
+    pub(super) fn records_in(
+        &self,
+        category: Category,
+        pinned_only: bool,
+        scope: &super::filters::Scope,
+    ) -> Vec<(usize, archive::Record)> {
         // Preserve display order within each group. Other categories still
         // participate in counts and can reuse the finished search.
         let mut visible = Vec::new();
         let mut other = Vec::new();
         for item in &self.items {
-            let Content::Saved(record) = &item.content else { continue; };
+            let Content::Saved(record) = &item.content else {
+                continue;
+            };
+            if !scope.matches(item) {
+                continue;
+            }
             let group = if (!pinned_only || item.pinned) && category.matches(item) {
                 &mut visible
             } else {
@@ -700,8 +727,25 @@ impl History {
         visible.append(&mut other);
         visible
     }
+    #[cfg(any(test, feature = "input-probe"))]
     pub fn filter_view(
         &self,
+        query: &str,
+        category: Category,
+        pinned_only: bool,
+        saved_match: impl Fn(usize) -> bool,
+    ) -> (Vec<usize>, [usize; Category::TABS.len()]) {
+        self.filter_in(
+            &Default::default(),
+            query,
+            category,
+            pinned_only,
+            saved_match,
+        )
+    }
+    pub(super) fn filter_in(
+        &self,
+        scope: &super::filters::Scope,
         query: &str,
         category: Category,
         pinned_only: bool,
@@ -711,7 +755,8 @@ impl History {
         let mut counts = [0; Category::TABS.len()];
         let mut rows = Vec::with_capacity(self.len());
         for item in self.items.iter().filter(|item| {
-            (!pinned_only || item.pinned)
+            scope.matches(item)
+                && (!pinned_only || item.pinned)
                 && (item.matches(&mut search)
                     || matches!(item.content, Content::Saved(_)) && saved_match(item.id))
         }) {
@@ -767,6 +812,9 @@ impl History {
             item.pinned = !item.pinned;
             if !item.pinned && item.recorded != 0 {
                 item.recorded = archive::now();
+                if matches!(item.content, Content::Saved(_)) {
+                    self.saved_revision = self.saved_revision.wrapping_add(1);
+                }
             }
             self.place(item);
             self.apply_limits(self.limits);
@@ -825,7 +873,11 @@ impl History {
         query: &str,
         category: Category,
         pinned_only: bool,
+        scope: &super::filters::Scope,
     ) -> Result<usize, &'static str> {
+        if scope.active() && !scope.matches(self.duplicate(&incoming).unwrap_or(&incoming)) {
+            return Err("与来源或时间筛选不符，请清除筛选后重新发送");
+        }
         if pinned_only && !self.duplicate(&incoming).is_some_and(|item| item.pinned) {
             return Err("请先关闭置顶筛选");
         }

@@ -103,6 +103,10 @@ impl Picker {
         self.trail.clear();
     }
 
+    pub(crate) fn trigger_focused(&self, w: &Window) -> bool {
+        self.triggers.borrow().values().any(|h| h.is_focused(w))
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.menu.borrow().is_some()
     }

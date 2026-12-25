@@ -164,9 +164,19 @@ impl Panel {
         if self.parked {
             return;
         }
+        if self.scope.refresh() {
+            self.rebuild(Change::Filter, cx);
+            return;
+        }
+        let in_scope = self.history.get(id).is_some_and(|item| self.scope.matches(item));
+        if !in_scope && self.rows.contains(&id) {
+            // A duplicate moved to a different application or time range.
+            self.rebuild(Change::Filter, cx);
+            return;
+        }
         // A read may finish after the user has opened an empty panel. There
         // is no scroll or selection to disturb, and Refresh is unnecessary.
-        if self.rows.is_empty()
+        if in_scope && self.rows.is_empty()
             && self.query.trim().is_empty()
             && (self.category == Category::All
                 || self.history.get(id).is_some_and(|item| item.kind() == self.category))
@@ -205,7 +215,11 @@ impl Panel {
                 }
             }
         }
-        self.recent = Some(id);
+        if in_scope {
+            self.recent = Some(id);
+        } else if self.recent == Some(id) {
+            self.recent = None;
+        }
         cx.notify();
     }
     pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
@@ -225,6 +239,7 @@ impl Panel {
         {
             return;
         }
+        self.scope.refresh();
         let retained = change.retained_top(self);
         if self.search_saved(change, retained, cx) {
             return;
@@ -240,7 +255,7 @@ impl Panel {
     ) {
         let (matches, counts) =
             self.history
-                .filter_view(&self.query, self.category, self.pinned_only, |id| {
+                .filter_in(&self.scope, &self.query, self.category, self.pinned_only, |id| {
                     self.scan.matches(id)
                 });
         self.counts = counts;

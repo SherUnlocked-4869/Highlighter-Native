@@ -43,7 +43,7 @@ pub(super) fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-pub(super) fn recorded_time(seconds: u64) -> Option<String> {
+fn local_recorded(seconds: u64) -> Option<SYSTEMTIME> {
     if seconds == 0 {
         return None;
     }
@@ -72,6 +72,59 @@ pub(super) fn recorded_time(seconds: u64) -> Option<String> {
             return None;
         }
     }
+    Some(local)
+}
+
+// Local calendar dates, including the current day. Compute both midnights
+// separately so a daylight-saving transition need not last 24 hours.
+pub(super) fn local_days(now: u64, days: u32) -> Option<[u64; 2]> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SystemTimeToFileTime(time: *const SYSTEMTIME, file: *mut FILETIME) -> i32;
+        fn FileTimeToSystemTime(file: *const FILETIME, time: *mut SYSTEMTIME) -> i32;
+        fn TzSpecificLocalTimeToSystemTime(
+            zone: *const std::ffi::c_void,
+            local: *const SYSTEMTIME,
+            utc: *mut SYSTEMTIME,
+        ) -> i32;
+    }
+    fn ticks(time: &SYSTEMTIME) -> Option<u64> {
+        let mut f = FILETIME::default();
+        (unsafe { SystemTimeToFileTime(time, &mut f) } != 0)
+            .then(|| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime))
+    }
+    const DAY: u64 = 86400 * 10_000_000;
+    let local = local_recorded(now)?;
+    let midnight = SYSTEMTIME {
+        wYear: local.wYear,
+        wMonth: local.wMonth,
+        wDay: local.wDay,
+        ..Default::default()
+    };
+    let end = ticks(&midnight)?.checked_add(DAY)?;
+    let unix = |v: u64| {
+        let mut day = SYSTEMTIME::default();
+        let mut utc = SYSTEMTIME::default();
+        let f = FILETIME {
+            dwLowDateTime: v as u32,
+            dwHighDateTime: (v >> 32) as u32,
+        };
+        if unsafe {
+            FileTimeToSystemTime(&f, &mut day) == 0
+                || TzSpecificLocalTimeToSystemTime(null(), &day, &mut utc) == 0
+        } {
+            return None;
+        }
+        (ticks(&utc)? / 10_000_000).checked_sub(11_644_473_600)
+    };
+    Some([
+        unix(end.checked_sub(DAY.checked_mul(days.into())?)?)?,
+        unix(end)?,
+    ])
+}
+
+pub(super) fn recorded_time(seconds: u64) -> Option<String> {
+    let local = local_recorded(seconds)?;
     Some(format!(
         "{:02}/{:02} {:02}:{:02}",
         local.wMonth, local.wDay, local.wHour, local.wMinute

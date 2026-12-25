@@ -63,7 +63,7 @@ impl Panel {
             self.history.disk.load(std::sync::atomic::Ordering::Relaxed) == usize::MAX;
         let retry = self.archive_unavailable || write_failed || anomalies != 0;
         let status = if self.confirming {
-            tr("再次清空以确认，置顶条目会保留").to_owned()
+            tr("再次确认将清空所有未置顶项，包括筛选外记录").to_owned()
         } else if self.archive_unavailable {
             tr_format!(
                 "仅内存 · {available} 条 · 原库无法读取",
@@ -230,8 +230,6 @@ impl Panel {
                 ),
             );
         let search = panel_chrome::field(p, self.nav.handle(Stop::Search).is_focused(w))
-            .mx(px(14.))
-            .mt(px(6.))
             .h(panel_chrome::FIELD_HEIGHT)
             .flex()
             .items_center()
@@ -291,7 +289,7 @@ impl Panel {
             .flex_col()
             .child(top)
             .child(rail)
-            .child(search)
+            .child(self.scope_bar(search, cx))
             .child(chips)
             .when_some(self.recent, |v, id| {
                 v.child(

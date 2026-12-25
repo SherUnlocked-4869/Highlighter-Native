@@ -34,6 +34,7 @@ pub(super) struct Scan {
     query: String,
     revision: u64,
     scope: Option<(Category, bool)>,
+    metadata: filters::Scope,
     watch: Option<Watch>,
     previous: Option<usize>,
     detail: Option<usize>,
@@ -204,7 +205,11 @@ impl Panel {
     ) -> bool {
         let query = self.query.trim().to_lowercase();
         let progressive = matches!(change, Change::Filter | Change::Select(None));
-        if query == self.scan.query && self.scan.revision == self.history.saved_revision {
+        let same_metadata = self.scan.metadata == self.scope;
+        if same_metadata
+            && query == self.scan.query
+            && self.scan.revision == self.history.saved_revision
+        {
             if !self.scan.busy() && !self.scan.results.failed {
                 return false;
             }
@@ -221,7 +226,12 @@ impl Panel {
             Some(*id) == self.selected && matches!(change, Change::Filter | Change::Select(None))
         });
         let scope = (self.category, self.pinned_only);
-        let previous = self.scan.take_candidates(&query, self.history.saved_revision, scope);
+        let previous = if same_metadata {
+            self.scan
+                .take_candidates(&query, self.history.saved_revision, scope)
+        } else {
+            None
+        };
         self.scan = Scan::default();
         if self.status == "部分历史暂时无法搜索，记录已保留" {
             self.status = if self.recording.is_some() { "正在记录" } else { "记录已暂停" };
@@ -232,7 +242,9 @@ impl Panel {
         if query.is_empty() {
             return false;
         }
-        let mut records = self.history.records(self.category, self.pinned_only);
+        let mut records = self
+            .history
+            .records_in(self.category, self.pinned_only, &self.scope);
         if records.is_empty() {
             return false;
         }
@@ -240,6 +252,7 @@ impl Panel {
         let cancelled = stop.clone();
         self.scan.query = query.clone();
         self.scan.scope = Some(scope);
+        self.scan.metadata = self.scope.clone();
         self.scan.revision = self.history.saved_revision;
         self.dismiss_preview(cx);
         self.scan.previous = self.selected.take();

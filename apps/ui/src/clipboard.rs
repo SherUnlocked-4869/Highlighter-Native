@@ -4,6 +4,7 @@ mod chrome;
 #[cfg(feature = "input-probe")]
 mod controlled;
 mod formats;
+mod filters;
 mod grid;
 mod history;
 mod images;
@@ -176,6 +177,8 @@ struct Panel {
     query: String,
     scan: search::Scan,
     category: Category,
+    scope: filters::Scope,
+    scope_picker: crate::home::Picker,
     pinned_only: bool,
     merge: Option<merge::Mode>,
     counts: [usize; Category::TABS.len()],
@@ -490,6 +493,8 @@ impl Panel {
             query: String::new(),
             scan: search::Scan::default(),
             category: Category::All,
+            scope: Default::default(),
+            scope_picker: crate::home::Picker::new(w, cx),
             pinned_only: false,
             merge: None,
             counts: [0; Category::TABS.len()],
@@ -621,6 +626,8 @@ impl Panel {
             return false;
         }
         self.category = Category::All;
+        self.scope_picker.close();
+        self.scope = Default::default();
         self.pinned_only = false;
         self.status = "已查找会话历史，未收录划词";
         self.search_query(text, cx);
@@ -972,7 +979,7 @@ impl Panel {
     // GPUI dispatches key bindings before capture, without the key repeat flag.
     // Keep only repeatable navigation bound and handle one-shot shortcuts here.
     fn shortcut(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if event.prefer_character_input || self.search.read(cx).composing() {
+        if self.scope_picker.is_open() || event.prefer_character_input || self.search.read(cx).composing() {
             return;
         }
         if self.merge.is_some() {
@@ -1447,7 +1454,10 @@ impl Render for Panel {
             .relative()
             .role(Role::Application)
             .aria_label(tr("剪贴板历史"))
-            .key_context("ClipboardPanel")
+            .when(
+                !self.scope_picker.is_open() && !self.scope_picker.trigger_focused(window),
+                |d| d.key_context("ClipboardPanel"),
+            )
             .size_full()
             .flex()
             .flex_col()

@@ -26,6 +26,7 @@ struct Proof {
 pub(super) struct Mode {
     category: Category,
     pinned_only: bool,
+    scope: filters::Scope,
     selected: Option<usize>,
     policy: prefs::ClipboardPolicy,
     order: Order,
@@ -84,6 +85,7 @@ impl Panel {
         self.merge = Some(Mode {
             category: self.category,
             pinned_only: self.pinned_only,
+            scope: std::mem::take(&mut self.scope),
             selected: self.selected,
             policy,
             order: Order::default(),
@@ -105,6 +107,7 @@ impl Panel {
         };
         self.category = mode.category;
         self.pinned_only = mode.pinned_only;
+        self.scope = mode.scope;
         self.selected = mode.selected;
         self.nav.scroll = gpui::ScrollHandle::new();
         self.invalidate_intent();
